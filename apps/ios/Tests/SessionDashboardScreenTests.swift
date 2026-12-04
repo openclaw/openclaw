@@ -112,6 +112,35 @@ struct SessionDashboardScreenTests {
         #expect(script?.contains("__OPENCLAW_NATIVE_WEB_CHROME__") == true)
     }
 
+    @Test @MainActor func `tailscale sign-in keeps the shared token and password out of the dashboard`() throws {
+        var config = try GatewayConnectConfig(
+            url: #require(URL(string: "wss://gateway.tail1.ts.net")),
+            stableID: "manual|gateway.tail1.ts.net|443",
+            tls: nil,
+            token: "secret-token",
+            bootstrapToken: nil,
+            password: "secret-password",
+            nodeOptions: GatewayConnectOptions(
+                role: "node",
+                scopes: [],
+                caps: [],
+                commands: [],
+                permissions: [:],
+                clientId: "ios",
+                clientMode: "node",
+                clientDisplayName: "Phone"))
+        let url = try #require(SessionDashboardScreen.dashboardURL(config: config, sessionKey: "agent:main:main"))
+        let sharedScript = AuthenticatedControlUI.authUserScript(
+            config: config, pageURL: url, storedOperatorToken: nil)
+        #expect(sharedScript?.contains("secret-token") == true)
+
+        config.personalTailscaleAuthentication = true
+        let personalScript = AuthenticatedControlUI.authUserScript(
+            config: config, pageURL: url, storedOperatorToken: nil)
+        #expect(personalScript == nil)
+        #expect(config.operatorCredentials == GatewayNodeSessionCredentials())
+    }
+
     @Test func `dashboard URL routes a global session through its roster agent`() throws {
         let config = try GatewayConnectConfig(
             url: #require(URL(string: "wss://gateway.example.com/openclaw")),

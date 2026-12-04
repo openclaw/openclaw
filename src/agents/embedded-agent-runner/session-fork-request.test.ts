@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { applySessionForkRequest } from "./session-fork-request.js";
+import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
+import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
+import { COMPUTER_TOOL_ACTIONS, createComputerToolSchema } from "../tools/computer-tool-schema.js";
+import { applySessionForkRequest, listSessionForkTools } from "./session-fork-request.js";
+import { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 const responses = { api: "openai-responses" as const, allowedTools: [] };
 const user = (text: string) => ({ role: "user", content: [{ type: "input_text", text }] });
@@ -76,7 +80,7 @@ it.each([
   expect(payload.tool_choice).toEqual(api === "anthropic-messages" ? { type: "none" } : "auto");
 });
 
-it("replays for a fork that runs tools only when the parent lists them and no hosted tool", () => {
+it("replays for a fork that runs tools only when the parent lists them", () => {
   const own = { input: [user("Q"), user("Review")], max_output_tokens: 512 };
   const parent = (tools: unknown[]) => ({
     tools,
@@ -96,7 +100,60 @@ it("replays for a fork that runs tools only when the parent lists them and no ho
   expect(fork([note])).toEqual({ ...parent([note]), input: own.input });
   // The caller's own output limit survives the replay.
   expect(fork([note], true)).toMatchObject({ tools: [note], max_output_tokens: 512 });
-  // The parent never listed the fork's tool, or listed one the provider runs itself.
+  // A hosted tool stays listed with the parent's bytes; a fork that runs tools may use it.
+  const search = { type: "web_search" };
+  expect(fork([note, search])).toEqual({ ...parent([note, search]), input: own.input });
+  // The parent never listed the fork's tool.
   expect(fork([{ type: "function", name: "other" }])).toEqual(own);
-  expect(fork([note, { type: "web_search" }])).toEqual(own);
+});
+
+it("keeps the session's tool choice in a cache prewarm", () => {
+  const request = () => ({
+    model: "m",
+    tools: [{ type: "function", name: "lookup" }],
+    prompt_cache_options: { prewarm: true },
+    input: [user("Parent question"), user(".")],
+  });
+  const payload: Record<string, unknown> = request();
+  applySessionForkRequest(payload, { ownOutputLimit: false, cachePrewarm: true }, responses);
+  // A tool_choice change would change the cached prefix the prewarm exists to read.
+  expect(payload).toEqual(request());
+});
+
+it("retains pinned schema bytes when an equivalent rebuilt tool orders its fields differently", () => {
+  const tool = { ...createStubTool("write"), parameters: { type: "object", properties: {} } };
+  const pin = {
+    prefix: "System",
+    tools: [
+      { ...describeSessionToolDefinition(tool), parameters: { properties: {}, type: "object" } },
+    ],
+  };
+  const [listed] = listSessionForkTools(pin, [tool]);
+  expect(JSON.stringify(listed!.parameters)).toBe(JSON.stringify(pin.tools[0]!.parameters));
+  expect(listed!.execute).toBe(tool.execute);
+});
+
+it("replays only the source tool definitions when discovery changes before a cache prewarm", () => {
+  const computer = {
+    ...createStubTool("computer"),
+    parameters: createComputerToolSchema(COMPUTER_TOOL_ACTIONS),
+  };
+  const updated = {
+    ...computer,
+    parameters: createComputerToolSchema([...COMPUTER_TOOL_ACTIONS, "get_browser_state"]),
+  };
+  const missing = createStubTool("source_only");
+  const extra = createStubTool("fork_only");
+  const pin = { prefix: "System", tools: [missing, computer].map(describeSessionToolDefinition) };
+  const rebuilt = [extra, updated];
+
+  const prewarm = listSessionForkTools(pin, rebuilt, { cachePrewarm: true });
+  expect(prewarm.map(describeSessionToolDefinition)).toEqual(pin.tools);
+  expect(prewarm.some(isAgentToolExecutionAvailable)).toBe(false);
+
+  const ordinary = listSessionForkTools(pin, rebuilt);
+  expect(ordinary.map(describeSessionToolDefinition)).toEqual(
+    [missing, updated, extra].map(describeSessionToolDefinition),
+  );
+  expect(ordinary.map(isAgentToolExecutionAvailable)).toEqual([false, true, true]);
 });

@@ -79,7 +79,6 @@ const CRON_NESTABLE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   "failureAlert",
   "owner",
   "pacing",
-  "activeHours",
   "idleOnly",
   "cyberAccessProgram",
   "payload",

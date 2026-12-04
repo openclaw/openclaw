@@ -53,7 +53,6 @@ export const respondOpenAi = requestWith(expectOpenAiNonStreamingResponsesJson);
 export const readResponse = requestWith(expectResponses, { stream: false });
 export const responseOpenAi = requestWith(expectResponses, { stream: false, ...openAi });
 export const streamResponse = requestWith(expectResponses, { stream: true });
-export const streamOpenAi = requestWith(expectResponses, { stream: true, ...openAi });
 export const postPlain = requestWith(postResponses, { stream: false });
 export const postStream = requestWith(postResponses, { stream: true });
 

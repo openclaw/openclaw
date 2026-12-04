@@ -7,6 +7,8 @@ import {
 import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { runModelsAuthLoginFlowForGateway } from "../../commands/models/auth.js";
+import { normalizeAgentModelRefForConfig } from "../../config/model-input.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import {
@@ -20,6 +22,7 @@ import { toSavedAuthSetupKind } from "../../system-agent/setup-inference-core.js
 import { WizardSession } from "../../wizard/session.js";
 import { refreshModelAuthStateAfterMutation } from "../model-auth-refresh.js";
 import { createProviderBrowserAuthSession } from "../provider-browser-auth.js";
+import { createProviderAuthNodes } from "../server-plugins.js";
 import {
   captureLocalStateMutationGuard,
   localStateOwnerChangedError,
@@ -27,7 +30,11 @@ import {
 import { buildModelsListResult } from "./models-list-result.js";
 import { startGatewayWizard } from "./setup-admission.js";
 import { resolveSystemAgentSessionOwnerKey } from "./system-agent-session-owner.js";
-import { runSetupActivation, startSetupActivationWizard } from "./system-agent-setup-wizard.js";
+import {
+  admitProviderSignIn,
+  runSetupActivation,
+  startSetupActivationWizard,
+} from "./system-agent-setup-wizard.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
@@ -86,9 +93,6 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
       }
       const assertLoginCurrent = () => {
         assertOwner?.();
-        if (client.invalidated || !client.connect.scopes?.includes("operator.admin")) {
-          throw new Error("Provider login authority is no longer active.");
-        }
         const current = resolveChoice();
         if (
           !current ||
@@ -100,10 +104,11 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
           throw new Error("That provider login is no longer available.");
         }
       };
-      // An agent without a chosen model gets this account's recommended model (else its
-      // first available one), verified and selected by the saved-sign-in activation owner.
+      // An agent without a chosen model gets the model the sign-in recommends (as
+      // `openclaw onboard` applies it), else the catalog's recommended model, else the
+      // first available one, verified and selected by the saved-sign-in activation owner.
       // A primary set by the operator, before or during sign-in, is never replaced.
-      const resolveFirstModel = async (profileId: string) => {
+      const resolveFirstModel = async (profileId: string, signInModel: string | undefined) => {
         const config = context.getRuntimeConfig();
         const agentId = params.agentId ?? resolveDefaultAgentId(config);
         if (resolveNativeModelPrimary(config, agentId)) {
@@ -113,41 +118,51 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         const { models } = await buildModelsListResult({
           source: { kind: "gateway", context },
           agentId,
-          // Discover the new account's own catalog before choosing from it.
+          // An unfinished listing is not evidence that the account has no model.
+          waitForCatalogRefresh: true,
           params: { agentId, provider: choice.providerId, refresh: true },
         });
-        const usable = models.filter(
-          (model) =>
-            normalizeProviderId(model.provider) === provider &&
-            model.available === true &&
-            model.manualSelectionAllowed !== false,
-        );
-        const model = usable.find((entry) => entry.recommended === true) ?? usable[0];
-        if (!model) {
+        if (resolveNativeModelPrimary(context.getRuntimeConfig(), agentId)) {
+          return undefined;
+        }
+        const usable = models
+          .filter(
+            (model) =>
+              normalizeProviderId(model.provider) === provider &&
+              model.available === true &&
+              model.manualSelectionAllowed !== false,
+          )
+          .map((model) => ({
+            model,
+            ref: model.id.startsWith(`${model.provider}/`)
+              ? model.id
+              : `${model.provider}/${model.id}`,
+          }));
+        const recommended = signInModel && normalizeAgentModelRefForConfig(signInModel);
+        const first =
+          usable.find(({ ref }) => normalizeAgentModelRefForConfig(ref) === recommended) ??
+          usable.find(({ model }) => model.recommended === true) ??
+          usable[0];
+        if (!first) {
           context.logGateway.info(
             `${choice.choiceLabel}: sign-in saved; the account lists no available model to select`,
           );
         }
-        return model
+        return first
           ? {
-              name: model.name,
-              activation: {
-                kind: toSavedAuthSetupKind(profileId),
-                ...(params.agentId ? { agentId: params.agentId } : {}),
-                modelRef: model.id.startsWith(`${model.provider}/`)
-                  ? model.id
-                  : `${model.provider}/${model.id}`,
-                selectModel: true,
-              },
+              kind: toSavedAuthSetupKind(profileId),
+              ...(params.agentId ? { agentId: params.agentId } : {}),
+              modelRef: first.ref,
+              selectModel: true,
             }
           : undefined;
       };
+      const ownerKey = resolveSystemAgentSessionOwnerKey({ client });
       if (choice.appGuidedAuth && choice.credentialOnly !== true) {
         await startSetupActivationWizard({
           request: options,
           sessionId: params.sessionId,
-          ownerKey: resolveSystemAgentSessionOwnerKey({ client }),
-          connectionBound: true,
+          ownerKey,
           isLocalClient: client.internal?.isLocalClient === true,
           assertCurrent: assertLoginCurrent,
           activation: {
@@ -160,11 +175,22 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         });
         return;
       }
+      // The sign-in outlives its socket: the user leaves for the provider's page and
+      // comes back on a new connection. The retained grant still stops it on revocation.
       await startGatewayWizard({
         request: options,
         sessionId: params.sessionId,
-        connectionBound: true,
         assertCurrent: assertLoginCurrent,
+        ...(ownerKey
+          ? {
+              admit: (create: () => WizardSession, assertCurrent: () => void) =>
+                admitProviderSignIn(
+                  { sessionId: params.sessionId, ownerKey, starter: client, context },
+                  create,
+                  assertCurrent,
+                ),
+            }
+          : {}),
         createSession: (assertCurrent) =>
           new WizardSession(
             async (prompter, signal, runner) => {
@@ -180,6 +206,13 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                     openUrl,
                     browserOrigin: client.browserOrigin,
                     authPolicy: client.authPolicy,
+                    onRefusal: (failure) =>
+                      runner.pushProgress(
+                        failure.message,
+                        undefined,
+                        failure.message,
+                        failure.reason,
+                      ),
                   })
                 : undefined;
               const assertFlowCurrent = () => {
@@ -201,6 +234,7 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                   signal: browser?.signal ?? signal,
                   isRemote: !params.expectedOwnerId,
                   openUrl,
+                  nodes: createProviderAuthNodes(),
                   browserAuthorization: browser?.available ? browser.authorize : undefined,
                   assertCurrent: assertFlowCurrent,
                   beforePersistentEffect: () => {
@@ -218,23 +252,27 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
               }
               if (result.modelAccess && !result.modelAccess.applied) {
                 throw new ProviderCredentialsSavedError(
-                  "Your sign-in and model access were saved, but OpenClaw has not confirmed that model access is active. Close this dialog. Open Settings and select Apply changes, then send /models.",
+                  "Your sign-in and model access were saved, but OpenClaw has not confirmed that model access is active. Close this dialog. Open Settings and select Apply changes.",
                 );
               }
               if (result.authRefresh !== "refreshed") {
                 throw new ProviderCredentialsSavedError(
-                  "Your sign-in was saved, but the connection update could not be confirmed. Send /login refresh in chat to try again.",
+                  "Your sign-in was saved, but the connection update could not be confirmed. Close this dialog and reopen Models to check it.",
                 );
               }
               const profileId = result.profiles[0]?.profileId;
-              const first =
+              const activation =
                 params.selectModel === true && profileId
-                  ? await resolveFirstModel(profileId)
+                  ? await racePromiseWithAbortSignal(() => {
+                      // The credential save is complete; model discovery is safe to cancel.
+                      runner.finishPreparation();
+                      return resolveFirstModel(profileId, result.defaultModel);
+                    }, signal)
                   : undefined;
-              if (first) {
+              if (activation) {
                 try {
                   await runSetupActivation({
-                    activation: first.activation,
+                    activation: { ...activation, requireUnconfiguredPrimary: true },
                     isLocalClient: client.internal?.isLocalClient === true,
                     prompter,
                     signal,
@@ -244,10 +282,10 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                   });
                 } catch (error) {
                   signal.throwIfAborted();
-                  throw new ProviderCredentialsSavedError(
-                    `Your sign-in was saved, but ${first.name} could not be set up for this agent: ${formatErrorMessage(error)} Choose a model in Settings → Models.`,
-                    { cause: error },
-                  );
+                  // Activation's message already says the sign-in is saved and why the check failed.
+                  throw new ProviderCredentialsSavedError(formatErrorMessage(error), {
+                    cause: error,
+                  });
                 }
               }
             },

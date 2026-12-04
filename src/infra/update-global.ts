@@ -74,7 +74,7 @@ type NpmLifecyclePolicyGate =
   | { policy: NpmLifecyclePolicy | null; error: null }
   | { policy: null; error: string };
 
-function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
+export function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
   const parsed = parseSemver(version);
   if (!parsed) {
     return null;
@@ -145,11 +145,14 @@ function isExplicitPackageInstallSpec(value: string): boolean {
   );
 }
 
-function resolveNpmInstallScriptsAllowFlag(
+export function npmInstallScriptsAllowArgs(
   spec: string,
   installCwd: string | null | undefined,
   policy: NpmLifecyclePolicy,
-): string {
+): string[] {
+  if (policy === "unflagged") {
+    return [];
+  }
   const normalized = spec.trim();
   const unaliased = stripPrimaryPackageAlias(normalized);
   let identity =
@@ -210,7 +213,7 @@ function resolveNpmInstallScriptsAllowFlag(
       "npm cannot allow lifecycle scripts for this install target; use a package URL or local path without commas",
     );
   }
-  return `--allow-scripts=${identity || PRIMARY_PACKAGE_NAME}`;
+  return [`--allow-scripts=${identity || PRIMARY_PACKAGE_NAME}`];
 }
 
 function resolveNpmAliasPackageName(spec: string): string | null {
@@ -619,13 +622,14 @@ function inferPnpmProjectRoot(pkgRoot?: string | null): string | null {
     return null;
   }
   const parts = nodeModulesRoot.split(path.sep);
-  // Nested virtual-store packages still belong to the enclosing isolated project.
+  // Virtual-store packages still belong to the enclosing isolated project. A
+  // project-local store is `<project>/node_modules/.pnpm` (pnpm 12) or `<project>/.pnpm` (pnpm 11).
   const storeIndex = parts.length - 3;
-  return path.dirname(
-    parts[storeIndex] === ".pnpm" && parts[storeIndex - 1] === "node_modules"
-      ? parts.slice(0, storeIndex).join(path.sep)
-      : nodeModulesRoot,
-  );
+  if (parts[storeIndex] !== ".pnpm") {
+    return path.dirname(nodeModulesRoot);
+  }
+  const projectEnd = parts[storeIndex - 1] === "node_modules" ? storeIndex - 1 : storeIndex;
+  return parts.slice(0, projectEnd).join(path.sep) || path.sep;
 }
 
 function inferPnpmIsolatedGlobalRootFromPackageRoot(pkgRoot?: string | null): string | null {
@@ -1122,9 +1126,7 @@ export function globalInstallArgs(
     resolved.command,
     "i",
     "-g",
-    ...(npmLifecyclePolicy !== "unflagged"
-      ? [resolveNpmInstallScriptsAllowFlag(spec, installCwd, npmLifecyclePolicy)]
-      : []),
+    ...npmInstallScriptsAllowArgs(spec, installCwd, npmLifecyclePolicy),
     ...(installPrefix ? ["--prefix", installPrefix] : []),
     spec,
     ...NPM_GLOBAL_INSTALL_QUIET_FLAGS,
@@ -1183,4 +1185,3 @@ export async function cleanupGlobalRenameDirs(params: {
   }
   return { removed };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

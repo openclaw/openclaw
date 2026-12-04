@@ -170,7 +170,10 @@ export async function executeGitWorktreeOperation(
     case "worktree.eviction-source":
       return readWorktreeSourceDependencies(operation.input);
     case "worktree.eviction-repositories":
-      return await prepareWorktreeEvictionRepositories(operation.input.repoRoots);
+      return await prepareWorktreeEvictionRepositories(
+        operation.input.repoRoots,
+        operation.input.includeHeads,
+      );
     case "worktree.eviction-classify":
       return await classifyWorktreeEvictions(operation.input.records);
     case "worktree.eviction-purge":

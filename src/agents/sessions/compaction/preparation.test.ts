@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { getMessageFromEntryForCompaction } from "../../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
 import { collectCompactionPreparationEntryFact } from "../../../../packages/agent-core/src/harness/compaction/compaction-preparation.js";
 import { MAX_COMPACTION_SUMMARY_CHARS } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
+import { convertToLlm } from "../../../../packages/agent-core/src/harness/messages.js";
 import { projectSessionContextMessage } from "../../../../packages/agent-core/src/harness/session/session.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
+import { resolveProjectedRequestPressure } from "../../embedded-agent-runner/run/preemptive-compaction.js";
 import { createZeroUsageFixture } from "../../test-helpers/usage-fixtures.js";
 import {
   collectMessageTokenPressureFact,
@@ -19,7 +21,7 @@ import type {
   AgentCompactionPreparationOptions,
   AgentCompactionPreparationEntryFact,
 } from "./preparation.types.js";
-import { estimateCompactedRequestTokens } from "./request-budget.js";
+import { createCompactionRequestBudget, estimateCompactedRequestTokens } from "./request-budget.js";
 
 function userEntry(
   id: string,
@@ -133,6 +135,51 @@ function prepareWithFactParity(entries: SessionEntry[], input: AgentCompactionPr
 }
 
 describe("prepareAgentCompactionWork", () => {
+  it("keeps the next foreground request within the window when its fixed prefix consumes the reserve", () => {
+    const contextWindow = 32_768;
+    const reserveTokens = 8_192;
+    const systemPrompt = "Follow the project instructions. ".repeat(3_000);
+    const archive = Array.from({ length: 32 }, (_, index) =>
+      userEntry(
+        `archive-${index}`,
+        "Archived project details. ".repeat(180),
+        index ? `archive-${index - 1}` : null,
+      ),
+    );
+    const question = "Return the archive code.";
+    const latest = archive.at(-1)!;
+    const pending = userEntry("pending", question, latest.id);
+    const requestBudget = createCompactionRequestBudget({
+      contextWindow,
+      reserveTokens,
+      systemPrompt,
+      pendingPrompt: question,
+      pendingUserIdempotencyKey: pending.id,
+    });
+    expect(requestBudget.fixedTokens + reserveTokens).toBeGreaterThan(contextWindow);
+    const work = prepareWithFactParity([...archive, pending], {
+      ...options(),
+      mode: "auto",
+      systemPrompt,
+      settings: { enabled: true, keepRecentTokens: 20_000, reserveTokens },
+      requestBudget,
+      pendingUserEntryId: pending.id,
+      requestState: "unresolved",
+    });
+    if (work.status !== "prepared") {
+      throw new Error("Expected the archive to be compacted");
+    }
+    const retained = work.projectReplacement(work.preparation, "The archive code is copper.");
+    expect(retained).toContainEqual(latest.message);
+    expect(retained).toContainEqual(pending.message);
+    const next = resolveProjectedRequestPressure({
+      context: { systemPrompt, messages: convertToLlm(retained) },
+      contextTokenBudget: contextWindow,
+      reserveTokens: 0,
+    });
+    expect(next.route).toBe("fits");
+  });
+
   it("preserves admitted pending input and composes its retention and summary budgets", () => {
     const pending = userEntry("pending", "Keep this unprocessed request.", "history");
     const answer: SessionMessageEntry = {
@@ -192,7 +239,7 @@ describe("prepareAgentCompactionWork", () => {
     expect(() =>
       prepareWithFactParity(entries, {
         ...input,
-        requestBudget: { ...input.requestBudget, fixedTokens: 10_001 },
+        requestBudget: { ...input.requestBudget, fixedTokens: 12_001 },
       }),
     ).toThrow("No further history compaction can make this request fit");
 

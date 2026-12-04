@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import {
+  resolveAmbientOwnerAgentId,
+  resolveNativeModelPrimary,
+} from "../agents/agent-scope-config.js";
 import { resolveAgentDir, resolveAgentEffectiveModelPrimary } from "../agents/agent-scope.js";
 import type { SetupRuntimeCredential } from "../agents/auth-profiles/setup-access.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
@@ -33,6 +36,7 @@ import {
   resolveSystemAgentConfiguredRouteFromConfig,
   type SystemAgentConfiguredRoute,
 } from "./inference-route.js";
+import { describeClaudeCliAuthFailure } from "./setup-inference-claude-cli.js";
 import { stageCodexCandidate } from "./setup-inference-codex.js";
 import {
   type ActivateSetupInferenceParams,
@@ -283,6 +287,12 @@ async function activateCandidate(
   }
   const cfg = snapshot.runtimeConfig ?? snapshot.config;
   const routeAgentId = resolveAmbientOwnerAgentId(cfg, params.agentId);
+  // Use the same baseline as the commit guard, even if setup started after a config change.
+  if (params.requireUnconfiguredPrimary && resolveNativeModelPrimary(cfg, routeAgentId)) {
+    throw new SetupInferenceOwnerDriftError(
+      "The agent already has a default model. Open Models to choose a different one.",
+    );
+  }
   const ctx: StageContext = {
     params,
     snapshot,
@@ -301,13 +311,10 @@ async function activateCandidate(
     },
   };
   const staged = await stageCandidate(ctx);
+  // Each error is a complete sentence; a saved credential adds only that fact.
   const failure = (result: Extract<ActivateSetupInferenceResult, { ok: false }>) => ({
     ...result,
-    ...(ctx.effects.credentialsSaved
-      ? {
-          error: `Credentials saved; default unchanged. ${result.error} Choose the saved sign-in in Model Setup to retry without signing in again.`,
-        }
-      : {}),
+    ...(ctx.effects.credentialsSaved ? { error: `Your sign-in is saved. ${result.error}` } : {}),
     disposition: "rejected-before-promotion" as const,
   });
   if ("error" in staged) {
@@ -488,6 +495,13 @@ async function verifyAndActivateCandidate(
   });
   throwIfSetupInferenceCancelled(params);
   if (!verification.ok) {
+    if (params.kind === "claude-cli" && verification.status === "auth") {
+      const { error } = verification;
+      const diagnosis = await withGeneration(() =>
+        describeClaudeCliAuthFailure(route.runConfig, error, params.signal),
+      );
+      return failure({ ...verification, ...diagnosis });
+    }
     return failure(verification);
   }
   const evidence =

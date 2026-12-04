@@ -28,13 +28,31 @@
 - Bind target before first side effect. Never redirect failed writes across accounts, profiles, Gateways, sessions; report/reconcile original target.
 - Timeouts may follow accepted writes: owner's idempotency/outcome reconciliation before retry. Existing transport/failover contracts (including model-call auth-profile failover) never authorize redirecting unrelated user-bound writes.
 
+## Operator Admission
+
+Detail for the root rule [decide authority once](../../AGENTS.md#decide-authority-once).
+
+- `decideOperatorAdmission` (`operator-admission.ts`) uses prepared facts and committed config. Produce `TurnGrant` through `decideTurnGrant`. Config reloads and role policy edits apply at the next admission.
+- Admit queued, replayed, or recovered work that starts a turn under its original authenticated source. Apply that operation's start requirements and require the original durable access-policy grant when one was recorded. Use [display-only recovery](../../docs/concepts/multi-user.md#restarted-command-output-without-requester-custody) for supported legacy command output without requester custody.
+- Use the existing admission, approval, or mutation owner for a distinct operation initiated within a turn. `captureGatewayOperatorContinuation` can narrow the handoff's scopes under current policy while the parent keeps its admission. When handing a permission change from a command to the session writer, bind the physical store, session ID, and lifecycle revision, including `null`.
+- Resolve command-owner selectors against the verified sender, channel, and account at ingress or admission. Let `resolveTurnToolSurface` enforce owner-only execution. Tools use `grant.owner` for owner-dependent behavior. Keep turn kind and provenance out of grant derivation.
+- Build operator admission refusals with `operatorRefusalText` or `OperatorRefusalError` from `operator-refusal.ts`. Give each new cause one next step.
+- Add new permission facts to admission and grant fields to `decideTurnGrant`. Verify that equivalent requests with the same authenticated source and target agree across entry points in `operator-admission.table.test.ts`. Cover recovered exec in `owed-exec-requester.test.ts`.
+- Keep the lists for `no-operator-permission-read` and `no-turn-authority-derivation` (`scripts/lib/`) shrink-only. Resolve findings through the admitted grant or the existing owner of the new operation.
+
+## Stop on access loss
+
+- The writer determines what access was lost. Once session access loss, an access-lowering role change, or profile retirement commits, the writer requests Stop through `stopWorkStartedBy` (`chat-abort-stop-work.ts`). The Stop owner matches work by its recorded requester and uses the writer's access-loss decision. Scope session-local Stop to the exact agent, physical store, and session incarnation.
+- After definitive revocation or expiry of a durable plugin grant, request Stop for that exact grant through the [Gateway access-policy lifetime capability](../../docs/plugins/sdk-overview/infrastructure.md#gateway-access-policy-lifetime).
+- If the access-change API reports Stop, return `stopped` or `unconfirmed` separately from the write result. Committed access loss remains in effect when Stop is `unconfirmed`.
+
 ## Run Authority And Worker Upgrades
 
 - Run liveness: `src/infra/agent-run-registry.ts`; worker-turn liveness: `src/gateway/worker-environments/placement-turn-claims.ts`.
-- Compose live-authority checks in one synchronous pre-commit guard.
+- Compose liveness fences (run, turn claim) in one synchronous pre-commit guard; they never re-read authority.
 - Sessionless runs: retain prepared admission authority without session projection; canonical reservation owns deduplication. Source-specific RPC waits end only on that source's replay publication, never lifecycle completion/another source. Cancellation targets captured controller source ownership.
 - Worker launch/recovery/reclaim/RPC: exact live placement, environment, owner epoch, placement generation, turn claim required.
-- Incompatible execution-context dialects: Reject/reprovision; never legacy payloads, local downgrade, or revived pre-restart claims.
+- Incompatible execution-context dialects: Reject/reprovision; never local downgrade or revived pre-restart claims. Requester process Stop is separately negotiated against both the actual node supervisor and installed bundle. Its legacy assignment omits only requester facts, retaining permission, approval, containment, sandbox and placement restrictions. Old nodes retain foreground Stop; background termination after access loss can be unconfirmed until the node is updated and reconnected.
 
 ## Session Row Projection
 

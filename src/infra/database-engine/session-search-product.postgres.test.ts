@@ -307,6 +307,8 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
   });
 
   it("folds diacritics, completes prefixes, ranks proximity and treats operators literally", async () => {
+    await append("accent", "accent-hit", "I sent the résumé yesterday.");
+    expect(await hitIds("résumé".normalize("NFD"))).toEqual(["accent-hit"]);
     const ranked = await search("cafe copper lantern");
     expect(ranked.hits.map((hit) => hit.messageId)).toEqual(["phrase-hit", "scattered-hit"]);
     expect(ranked.hits[0]!.score).toBeGreaterThan(ranked.hits[1]!.score);
@@ -323,7 +325,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(await hitIds("会议 missing -")).toEqual([]);
   });
 
-  it("snippets the passage holding a punctuation-joined match and keeps its punctuation", async () => {
+  it("finds punctuation-joined phrases and keeps their source punctuation in snippets", async () => {
     await append(
       "filename",
       "filename-hit",
@@ -333,6 +335,46 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(hits.map((hit) => hit.messageId)).toEqual(["filename-hit"]);
     expect(hits[0]!.snippet).toContain("fix to server.py landed");
     expect(hits[0]!.snippet).not.toContain("Opening");
+
+    // The real adjacency is past the per-word position limit; the decoy's last
+    // two positions collapse into one at the document-wide limit.
+    await append("late", "late-hit", `deploy ${"status=ok ".repeat(300)}STÁTUS\nDEGRADED`);
+    await append("apart", "apart-hit", `deploy ${"x ".repeat(16_380)}status still degraded`);
+    expect(await hitIds("deploy status=degraded")).toEqual(["late-hit"]);
+    expect(await hitIds("deploy status=degra", { match: "prefix" })).toEqual(["late-hit"]);
+  });
+
+  it("locates complete native clauses across the source lines of a selected hit", async () => {
+    const target = scope("inspection");
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    await appendTranscriptMessage(target, {
+      eventId: "inspection-hit",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "context ".repeat(80) },
+          { type: "text", text: "The TOML párser accepted the beta settings." },
+          { type: "text", text: "I found the marker beside beta.toml in 西東京市." },
+          { type: "text", text: "Unrelated commentary." },
+        ],
+      },
+    });
+    for (const [query, expected] of [
+      ["beta.toml", [2]],
+      ["beta.tom", [2]],
+      ["parser marker", [1, 2]],
+      ["parser 東京", [1, 2]],
+      // The document matches this dotted phrase, but neither line does by itself.
+      ["settings.I", undefined],
+    ] as const) {
+      const { hits } = await search(query, {
+        sessionId: target.sessionId,
+        includeMatchLines: true,
+        match: "prefix",
+      });
+      expect(hits.map((hit) => hit.messageId)).toEqual(["inspection-hit"]);
+      expect(hits[0]!.matchLines, query).toEqual(expected);
+    }
   });
 
   it("indexes a small replacement before committing the transcript rewrite", async () => {

@@ -5,10 +5,11 @@ import {
   resolveClawHubSkillStatusLinkSync,
 } from "../lifecycle/clawhub-status.js";
 import { readClawHubSkillsLockfileStatusSync } from "../lifecycle/clawhub-store.js";
-import { resolveSkillKey } from "../loading/frontmatter.js";
 import { resolveSkillSource } from "../loading/source.js";
+import { resolveSkillKey } from "../skill-key.js";
 import type { SkillEntry } from "../types.js";
-import type { WorkspaceSkillStatusFacts } from "./status.types.js";
+import { findMissingSkillFiles } from "./missing-files.js";
+import type { SkillStatusEntry, WorkspaceSkillStatusFacts } from "./status.types.js";
 
 /** Read beside the skill files; Gateway configuration still determines eligibility. */
 export function readWorkspaceSkillStatusFacts(params: {
@@ -23,6 +24,16 @@ export function readWorkspaceSkillStatusFacts(params: {
     managedParent === path.resolve(params.workspaceDir)
       ? workspaceLock
       : readClawHubSkillsLockfileStatusSync(managedParent);
+  const missingFiles = new Map<string, NonNullable<SkillStatusEntry["missingFiles"]>>();
+  for (const { file, target, line } of findMissingSkillFiles(
+    params.entries.flatMap(({ skill }) => (skill.readContent === undefined ? [skill] : [])),
+    [params.workspaceDir],
+    "status",
+  )) {
+    const found = missingFiles.get(file) ?? { count: 0, first: { target, line } };
+    found.count++;
+    missingFiles.set(file, found);
+  }
   return {
     workspaceDir: params.workspaceDir,
     managedSkillsDir: params.managedSkillsDir,
@@ -42,6 +53,7 @@ export function readWorkspaceSkillStatusFacts(params: {
             })
           : undefined;
       const card = readLocalSkillCardSync(entry.skill.baseDir);
+      const missing = missingFiles.get(entry.skill.filePath);
       const content =
         card && params.skillCardKey === skillKey
           ? readLocalSkillCardContentSync(entry.skill.baseDir)
@@ -51,6 +63,7 @@ export function readWorkspaceSkillStatusFacts(params: {
         filePath: entry.skill.filePath,
         ...(clawhub ? { clawhub } : {}),
         ...(card ? { skillCard: { ...card, ...(content !== undefined ? { content } : {}) } } : {}),
+        ...(missing ? { missingFiles: missing } : {}),
       };
     }),
   };

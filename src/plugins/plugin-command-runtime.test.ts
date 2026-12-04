@@ -15,11 +15,13 @@ import { createPluginRecord } from "./loader-records.js";
 import {
   createPluginCommandRuntime,
   executePluginCommandDispatch,
+  isActiveRunSafePluginCommand,
   matchPluginCommandInvocation,
   type PluginCommandDispatch,
   type PluginCommandNativeCandidate,
   type PluginCommandRuntime,
 } from "./plugin-command-runtime.js";
+import type { OpenClawPluginCommandDefinition } from "./plugin-command.types.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { markPluginRegistryRetired } from "./registry-lifecycle.js";
@@ -46,6 +48,7 @@ function registerCommand(
     channels?: string[];
     nativeNames?: Record<string, string>;
     acceptsArgs?: boolean;
+    activeRunSafe?: OpenClawPluginCommandDefinition["activeRunSafe"];
     handler?: (args?: string) => Promise<{ text: string }>;
   },
 ) {
@@ -56,6 +59,7 @@ function registerCommand(
     channels: params.channels,
     nativeNames: params.nativeNames,
     acceptsArgs: params.acceptsArgs,
+    activeRunSafe: params.activeRunSafe,
     handler: async (ctx) => (params.handler ? await params.handler(ctx.args) : { text: "ok" }),
   });
   expect(result).toEqual({ ok: true });
@@ -100,6 +104,29 @@ afterEach(() => {
 });
 
 describe("plugin command runtime", () => {
+  it("keeps unrelated subcommands ordered when an active-run policy selects one control", () => {
+    const registry = createEmptyPluginRegistry();
+    registerCommand(registry, {
+      acceptsArgs: true,
+      activeRunSafe: (args) => /^permissions(?:\s|$)/iu.test(args.trim()),
+    });
+    setActivePluginRegistry(registry);
+    for (const [body, expected] of [
+      ["/demo permissions default", true],
+      ["/demo PERMISSIONS status", true],
+      ["/demo model other-model", false],
+      ["/demo fast on", false],
+      ["/demo", false],
+      ["/missing permissions default", false],
+    ] as const) {
+      expect(isActiveRunSafePluginCommand(body, { channel: "telegram" })).toBe(expected);
+    }
+    markPluginRegistryRetired(registry);
+    expect(isActiveRunSafePluginCommand("/demo permissions default", { channel: "telegram" })).toBe(
+      false,
+    );
+  });
+
   it("reports handler failures without logging private command content", async () => {
     const registry = createEmptyPluginRegistry();
     const failure = new Error("private-plugin-command-payload");

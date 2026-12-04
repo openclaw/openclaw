@@ -40,6 +40,7 @@ import {
 } from "./crabbox-worker-project.js";
 import { createCrabboxWorkerBinaryResolver } from "./crabbox-worker-provider-binary.js";
 import {
+  confirmedWarmupLifetime,
   createCrabboxProvisionAuthority,
   failProvisionAfterCleanup,
   inspectWithContext,
@@ -298,7 +299,10 @@ export function createCrabboxWorkerProvider(
       }
       // Completed setup can survive a crash before its capture requirement returns.
       // Sample before allocate creates the first-call record; enrolled replay stays closed.
-      const priorAllocation = project?.preparation && (await warmImages.lookupLease(leaseId));
+      const priorAllocation =
+        project?.preparation || (!project && parsed.warmImage)
+          ? await warmImages.lookupLease(leaseId)
+          : undefined;
       const preparedReplay = priorAllocation && priorAllocation.phase !== "enrolled";
       const allocationChoice = await warmImages.allocate({
         ...context,
@@ -367,6 +371,7 @@ export function createCrabboxWorkerProvider(
         // The provider owns idle protection as soon as allocation is known,
         // including readiness, transfer, enrollment, and admitted capture.
         if (!retention) {
+          assertCurrent();
           heartbeats.start({
             binary,
             id: leaseId,
@@ -374,7 +379,11 @@ export function createCrabboxWorkerProvider(
             heartbeatIntervalMs: parsed.heartbeatIntervalMs,
             heartbeatTimeoutMs: parsed.heartbeatTimeoutMs,
             idleTimeout: parsed.idleTimeout,
-            lifetime: inspected.lifetime,
+            lifetime: confirmedWarmupLifetime(
+              inspected.lifetime,
+              parsed,
+              allocationChoice.warmupPolicyNotice,
+            ),
           });
         }
         const inspectedParams = {
@@ -437,9 +446,10 @@ export function createCrabboxWorkerProvider(
         }
         let runtimePrepared = false;
         let runtimeSetupFailed = false;
-        const prepareRuntime = async () => {
+        const prepareRuntime = async (retainedRuntimeDigests?: readonly string[]) => {
           const plan = await prepareCrabboxWorkerRuntime({
             context: inspectedParams,
+            retainedRuntimeDigests,
             prepareNodeRuntime: options?.prepareNodeRuntime,
             leaseId,
             preparationSignal,
@@ -536,20 +546,23 @@ export function createCrabboxWorkerProvider(
         try {
           // A fork of an image captured for this exact runtime already holds it. Enrollment still
           // verifies the runtime, and the node fetches a missing worker bundle from the Gateway.
-          const forkHasRuntime =
-            allocationChoice.kind === "checkpoint" &&
-            isDeepStrictEqual(
-              await warmImages.checkpointRuntimeIdentity(allocationChoice.checkpointId),
-              nodeRuntimeIdentity,
-            );
+          const fork =
+            allocationChoice.kind === "checkpoint"
+              ? await warmImages.checkpointRuntimes(allocationChoice.checkpointId)
+              : undefined;
+          const forkHasRuntime = fork && isDeepStrictEqual(fork.identity, nodeRuntimeIdentity);
           if (
             options?.prepareNodeRuntime &&
             !runtimePrepared &&
-            priorAllocation?.phase !== "enrolled" &&
+            !(project?.preparation && priorAllocation?.phase === "enrolled") &&
             !forkHasRuntime &&
             (!project || allocationChoice.kind === "checkpoint")
           ) {
-            await (await prepareRuntime()).run();
+            await (
+              await prepareRuntime(
+                !options.project && !priorAllocation ? fork?.retained : undefined,
+              )
+            ).run();
           }
           enrollment = await beginNodeEnrollment();
           signal?.throwIfAborted();
@@ -650,6 +663,8 @@ export function createCrabboxWorkerProvider(
     id: CRABBOX_WORKER_PROVIDER_ID,
     supportsResourceReceipts: true,
     resolveDisplayId: (profile) => parseCrabboxProfile(profile).provider,
+    resolveExecMemoryBoundary: (profile) =>
+      parseCrabboxProfile(profile).provider === "azure-sandbox" ? "sandbox" : undefined,
     // Disposable worker desktops may resize only when the RFB server negotiates support.
     allowsDesktopResize: true,
     async dispose() {

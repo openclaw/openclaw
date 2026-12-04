@@ -249,7 +249,6 @@ export async function setupWorkerTurnLauncherTest(): Promise<void> {
     fallbackEntry: entry,
     skipMaintenance: true,
   });
-  await SessionManager.openAsync(sessionTarget);
   sessionFile = SESSION_KEY;
 }
 
@@ -559,11 +558,16 @@ export function unusedEnvironments(): WorkerTurnEnvironmentService {
   };
 }
 
-export function turn(runId = "run-worker-turn", executionIdentity = false) {
+export function turn(
+  runId = "run-worker-turn",
+  options: { executionIdentity?: boolean; extraPlugins?: readonly string[] } = {},
+) {
   const config = {
-    ...(executionIdentity
+    ...(options.executionIdentity
       ? { logging: { audit: { enabled: true, executionIdentity: true } } }
       : {}),
+    // Launch the real model runtime without cold-loading unrelated bundled plugins.
+    plugins: { allow: ["openai", ...(options.extraPlugins ?? [])], slots: { memory: "none" } },
     models: {
       providers: {
         openai: {

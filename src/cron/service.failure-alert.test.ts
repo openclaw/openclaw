@@ -237,6 +237,38 @@ describe("CronService failure alerts", () => {
       { useFallback: true },
     ));
 
+  it("keeps the fallback after a rejected implicit alert in its isolated job's owner session", () =>
+    withAlerts(async ({ cron, enqueueSessionEvent, sendCronFailureAlert, addJob }) => {
+      const sessionKey = "agent:work:conversation:creator";
+      const job = await addJob("watcher", {
+        sessionTarget: "isolated",
+        agentId: "work",
+        owner: { agentId: "work", sessionKey },
+        delivery: { mode: "none" },
+        failureAlert: { channel: "last" },
+      });
+      await cron.run(job.id, "force");
+      await alertCallArg(sendCronFailureAlert).onDeliverySettled({
+        delivered: false,
+        status: "not-delivered",
+        error: "recipient unavailable",
+      });
+      expect(cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+        "not-delivered",
+      );
+      expect(enqueueSessionEvent).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          agentId: "work",
+          sessionKey,
+          deliver: false,
+          requireExactSessionKey: true,
+          deliveryContext: { channel: "webchat" },
+          contextKey: `cron:${job.id}:failure-alert`,
+        }),
+      );
+    }));
+
   it("groups an incident, alerts on a changed cause, and recovers silently", () =>
     withAlerts(
       async ({ cron, sendCronFailureAlert, runIsolatedAgentJob, addJob, runJob }) => {
@@ -396,10 +428,9 @@ describe("CronService failure alerts", () => {
 
           const alert = alertCallArg(sendCronFailureAlert);
           expect(alert.text).toContain("Cause: auth_permanent");
-          expect(alert.text).toContain("Send `/login openai`");
+          expect(alert.text).toContain("Send /login openai");
           if (oneShot) {
             expect(cron.getJob(job.id)?.enabled).toBe(false);
-            expect(alert.text).toContain("was auto-disabled");
           }
           const signIn = {
             label: "Sign in",

@@ -48,6 +48,7 @@ import {
   parseWorkerConnectionEndpoint,
   type WorkerConnectionEndpoint,
 } from "./worker-connection-endpoint.js";
+import { WorkerProcessRequesterSchema } from "./worker-process-observation.js";
 
 const LAUNCH_VERSION = 4;
 
@@ -93,6 +94,7 @@ const WorkspacePath = AbsoluteHostPath.refine(
   (value) => value.trim() === value && value.length <= 4_096 && !value.includes("\0"),
 );
 const ExecAuthorityFields = {
+  memoryBoundary: z.literal("sandbox").optional(),
   mode: z.enum(["deny", "allowlist", "ask", "auto", "full"]).optional(),
   strictInlineEval: z.boolean().optional(),
   security: z.enum(["deny", "allowlist", "full"]),
@@ -217,6 +219,7 @@ export function parseWorkerGitHubLaunchBinding(
 }
 
 const AssignmentSchema = workerProtocolObject({
+  requester: WorkerProcessRequesterSchema.optional(),
   // Relay published 2026.9.8 assignments unchanged until the next supervisor dialect.
   skillAuthoring: workerProtocolObject({ multipleProfiles: z.boolean() }).optional(),
   skillResources: z
