@@ -22,7 +22,7 @@ import {
   resolveCodexNativeHookRelayEvents,
   resolveCodexNativeHookRelayTtlMs,
 } from "./native-hook-relay.js";
-import { buildCodexNativeToolNames } from "./native-model-input-tools.js";
+import type { CodexNativeToolNames } from "./native-model-input-tools.js";
 import type { ParentRegistrationHandle } from "./native-subagent-monitor-types.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
@@ -72,6 +72,7 @@ type SideQuestionRelayPreparation = NativeHookRelayCommandPlan & {
 
 export async function prepareCodexSideQuestionRelay(params: {
   relay: SideQuestionRelayPreparation | undefined;
+  nativeToolNames: CodexNativeToolNames;
   events: readonly NativeHookRelayEvent[];
   options: CodexRunAttemptOptions["nativeHookRelay"];
   assertCurrent: () => void;
@@ -81,7 +82,7 @@ export async function prepareCodexSideQuestionRelay(params: {
   return params.relay
     ? buildCodexNativeHookRelayConfig({
         relay: params.relay,
-        nativeToolNames: buildCodexNativeToolNames(),
+        nativeToolNames: params.nativeToolNames,
         events: params.events,
         hookTimeoutSec: params.options?.hookTimeoutSec,
         clearOmittedEvents: true,
@@ -131,7 +132,6 @@ export function registerCodexSideQuestionRelay(
     ...(sideParams.sessionKey ? { sessionKey: sideParams.sessionKey } : {}),
     ...(sideParams.cfg ? { config: sideParams.cfg } : {}),
     ...(channelId ? { channelId } : {}),
-    nativeToolNames: buildCodexNativeToolNames(),
     requirePreToolUse: params.denyToolCalls,
     ttlMs: resolveCodexNativeHookRelayTtlMs({
       explicitTtlMs: params.options.ttlMs,

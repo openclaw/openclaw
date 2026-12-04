@@ -98,8 +98,7 @@ the configured multi-agent V2 namespace (`collaborationspawn_agent` by default,
 or `<tool_namespace>spawn_agent`) is `spawn_agent`. Every relayed event uses
 this table, and the installed Codex hook matchers are built from it. A Codex tool
 name outside the table reaches plugin hooks under its own lowercased name, so
-hooks without a matcher still see it. Side-question and new-fork threads use the
-default `collaboration` namespace for this table.
+hooks without a matcher still see it.
 
 Before starting or resuming a thread, OpenClaw prepares the native relay's
 stored MCP approval snapshot and direct publication attempt, then rechecks the
