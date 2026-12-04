@@ -324,7 +324,6 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
       if (!acknowledged) {
         showToast({
           severity: "error",
-          durationMs: 7_000,
           message: t(
             value === undefined
               ? "configView.discardUnconfirmed"

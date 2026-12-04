@@ -530,7 +530,8 @@ it("toasts once on a rejected literal save without exposing the draft or adding 
   editInput(input, draft);
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   await vi.waitFor(() => expect(toastHost.toasts).toHaveLength(1));
-  expect(toastHost.toasts[0]?.options).toMatchObject({ severity: "error", durationMs: 7000 });
+  expect(toastHost.toasts[0]?.options.severity).toBe("error");
+  expect(toastHost.toasts[0]?.options.durationMs).toBeUndefined();
   expect(toastHost.toasts[0]?.options.message).toBe(
     "OpenClaw couldn’t confirm the save. Your draft is still here.",
   );
