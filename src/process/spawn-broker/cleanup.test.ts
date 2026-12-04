@@ -1,6 +1,9 @@
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
+import { isBrokerChildGroupAlive } from "./cleanup.js";
 import { createSpawnBrokerHost } from "./host.js";
 import { supportsSpawnBrokerCommandTransport } from "./pipe.js";
 
@@ -47,4 +50,29 @@ describe.skipIf(skipBrokerTests)("spawn broker joined shutdown", () => {
       await host.close();
     }
   }, 15_000);
+});
+
+describe.runIf(process.platform === "linux")("retained broker group custody", () => {
+  it("releases a group once only zombies remain in it", async () => {
+    // The group leader exits but `sleep 30` (its parent after exec) never reaps it, as under a
+    // non-reaping PID 1. Its backgrounded member keeps the group alive until killed.
+    const parent = spawn(
+      "/bin/sh",
+      ["-c", 'setsid /bin/sh -c "sleep 30 & echo \\$!; exit 0" & exec sleep 30'],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const state = (pid: number) => readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]?.[0];
+    try {
+      const member = Number(String((await once(parent.stdout!, "data"))[0]).trim());
+      const leader = Number(readFileSync(`/proc/${member}/stat`, "utf8").split(" ")[4]);
+      await vi.waitFor(() => expect(state(leader)).toBe("Z"));
+      const identity = { pid: leader, startedAt: null, isLeaderAlive: () => false };
+      expect(isBrokerChildGroupAlive(identity)).toBe(true);
+      process.kill(member, "SIGKILL");
+      await vi.waitFor(() => expect(isPidDefinitelyDead(member)).toBe(true));
+      expect(isBrokerChildGroupAlive(identity)).toBe(false);
+    } finally {
+      parent.kill("SIGKILL");
+    }
+  });
 });

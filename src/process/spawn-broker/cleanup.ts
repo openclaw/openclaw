@@ -17,6 +17,7 @@ import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../supervisor/cancellation-policy.js
 import {
   isOwnProcfs,
   isOwnProcfsAsync,
+  isProcessGroupGoneByCensus,
   readProcessGroupMembers,
   readLinuxProcessGroupMembersAsync,
   readLinuxProcessGroupMemberAsync,
@@ -43,6 +44,11 @@ export function isBrokerChildGroupAlive(identity: BrokerChildGroupIdentity): boo
     }
     // After the native exit, a live positive PID can only be a replacement.
     if (!isPidDefinitelyDead(identity.pid)) {
+      return false;
+    }
+    // Zombies keep a group alive for kill(-pgid, 0); under a PID 1 that never reaps
+    // orphans they would hold this custody until the broker restarts.
+    if (isProcessGroupGoneByCensus(identity.pid)) {
       return false;
     }
     return identity.startedAt === null || current === null || current === identity.startedAt;

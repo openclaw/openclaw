@@ -96,7 +96,8 @@ function forget(id: number, entry: Owned): void {
       // still own descendants. Keep its original identity until group extinction.
       const identity = entry.groupIdentity;
       entry.groupObservation ??= (async () => {
-        for (;;) {
+        // Each check of a group with a live member can scan procfs; long-lived groups back off.
+        for (let wait = 50; ; wait = Math.min(wait * 2, 1_000)) {
           // Shutdown keeps the entry for stopChild to settle the retained group.
           if (stopping) {
             return;
@@ -107,7 +108,7 @@ function forget(id: number, entry: Owned): void {
             childAdmissions.delete(id);
             return;
           }
-          await delay(50, undefined, { ref: false });
+          await delay(wait, undefined, { ref: false });
         }
       })();
       void entry.groupObservation.catch(() => {});
