@@ -269,7 +269,7 @@ it.each([
         await expect(coordinated.move(retry)).resolves.toMatchObject({ state: "local" });
         expect(placements.get(active.sessionId)).toMatchObject({
           state: "local",
-          workspaceBaseManifestRef: MANIFEST_REF,
+          workspaceBaseManifestRef: null,
         });
         expect(await placements.getPlacementMoveAsync(active.sessionId)).toBeUndefined();
         expect(destroy).toHaveBeenCalledOnce();
