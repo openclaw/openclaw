@@ -135,13 +135,13 @@ export function SidebarAutomations(props: {
         agentId === null || normalizeAgentId(job.agentId ?? defaultAgentId ?? agentId) === agentId,
     );
   });
-  // With no automation in its agent's scope the section shows only the rail and the page's empty
-  // state. An agent picked in the filter keeps the sidebar, so the filter stays in reach.
+  // Keep the filter reachable when the current agent is empty but other agents have jobs.
+  // An explicit agent choice also needs a way back to the default scope.
   const listed = createMemo(
-    () =>
-      Boolean(inventory().error) ||
-      typeof automationsFilter().agentId === "string" ||
-      scoped().length > 0,
+    () => {
+      const { error, jobs } = inventory();
+      return Boolean(error) || jobs.length > 0 || typeof automationsFilter().agentId === "string";
+    },
     { loadingValue: undefined },
   );
   createSectionItemsSource("automations", () => latest(listed));
