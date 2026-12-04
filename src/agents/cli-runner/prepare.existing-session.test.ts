@@ -388,7 +388,8 @@ async function assertStoredConversationSurvivesUpgrade(toolSearch: boolean | und
     expect(turn.args).not.toContain("--no-session-persistence");
     expect(turn.toolAvailability).toEqual({
       native: [],
-      openClaw: ["read"],
+      // A `read` grant also permits `skills_read` over the turn's skills.
+      openClaw: ["skills_read", "read"],
       ...(toolSearch === false && index < 2 ? {} : { discovery: ["ToolSearch"] }),
     });
     expect(turn.systemPrompt).toContain("OPENCLAW_CONTEXT_SURVIVES_UPGRADE");

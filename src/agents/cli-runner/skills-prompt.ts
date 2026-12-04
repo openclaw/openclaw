@@ -1,4 +1,5 @@
 import { resolveSessionSkillExecutionWorkspace } from "../../skills/loading/workspace-skill-roots.js";
+import { hydratePersistedSkillsSnapshot } from "../../skills/runtime/persisted-snapshot.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/session-snapshot.js";
 import type { SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
 import { resolveAgentWorkspaceDir } from "../agent-scope-config.js";
@@ -7,6 +8,8 @@ import {
   recordSkillUsed,
 } from "../agent-tools.before-tool-call.diagnostics.js";
 import { resolveRuntimeSkillsPrompt } from "../embedded-agent-runner/skills-prompt.js";
+import type { InstalledSkill } from "../installed-skill-catalog.js";
+import { prepareInstalledSkillCatalog } from "../installed-skill-runtime.js";
 import { ensureSandboxWorkspaceForSession } from "../sandbox/context.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
@@ -31,14 +34,19 @@ export function recordCliMcpSkillRead(
   }
 }
 
-export async function resolveCliSkillsPrompt(params: {
+type CliSkillsParams = {
   agentId: string;
   config: RunCliAgentParams["config"];
   sessionKey: string;
   run: Pick<RunCliAgentParams, "skillsSnapshot" | "sessionEntry">;
   workspaceDir: string;
   executionWorkspaceDir: string;
-}): Promise<{ prompt: string; usagePaths?: SkillUsagePath[]; skillsSnapshot?: SkillSnapshot }> {
+};
+
+/** The turn's skill snapshot and placement, resolved once for its prompt and skill tools. */
+export type CliSkillsSource = Awaited<ReturnType<typeof resolveCliSkillsSource>>;
+
+export async function resolveCliSkillsSource(params: CliSkillsParams) {
   const agentWorkspaceDir = resolveAgentWorkspaceDir(params.config ?? {}, params.agentId);
   const executionWorkspace = resolveSessionSkillExecutionWorkspace(
     params.run.sessionEntry,
@@ -62,6 +70,15 @@ export async function resolveCliSkillsPrompt(params: {
     sessionKey: params.sessionKey,
     workspaceDir: params.workspaceDir,
   });
+  return { agentWorkspaceDir, executionWorkspace, skillsSnapshot, sandboxWorkspace };
+}
+
+export async function resolveCliSkillsPrompt(
+  params: CliSkillsParams,
+  source?: CliSkillsSource,
+): Promise<{ prompt: string; usagePaths?: SkillUsagePath[]; skillsSnapshot?: SkillSnapshot }> {
+  const { agentWorkspaceDir, executionWorkspace, skillsSnapshot, sandboxWorkspace } =
+    source ?? (await resolveCliSkillsSource(params));
   return resolveRuntimeSkillsPrompt({
     sandbox: sandboxWorkspace ? { ...sandboxWorkspace, enabled: true } : undefined,
     skillsAnchorWorkspace: sandboxWorkspace?.workspaceDir ?? agentWorkspaceDir,
@@ -70,4 +87,27 @@ export async function resolveCliSkillsPrompt(params: {
     config: params.config,
     agentId: params.agentId,
   });
+}
+
+/**
+ * The installed-skill catalog behind `skills_read` and `skills_search`, prepared from the
+ * turn's prompt snapshot as the embedded runtime prepares it. Sandboxed sessions keep
+ * path-based loading of their materialized skill copies.
+ */
+export async function resolveCliInstalledSkills(
+  params: Pick<CliSkillsParams, "agentId" | "config">,
+  source: CliSkillsSource,
+): Promise<InstalledSkill[]> {
+  if (source.sandboxWorkspace) {
+    return [];
+  }
+  // A turn that carries a stored session snapshot gets the same catalog as one with a fresh
+  // snapshot, so every turn of a chat offers the same tools next to the same Skills section.
+  const snapshot = await hydratePersistedSkillsSnapshot({
+    snapshot: source.skillsSnapshot,
+    workspaceDir: source.agentWorkspaceDir,
+    config: params.config ?? {},
+    agentId: params.agentId,
+  });
+  return prepareInstalledSkillCatalog({ snapshot, workspaceDir: source.agentWorkspaceDir });
 }

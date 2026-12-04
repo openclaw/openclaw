@@ -162,6 +162,7 @@ import {
   loadCliSessionPromptContext,
   resolveAutoCliSessionReseedHistoryChars,
 } from "./session-history.js";
+import { resolveCliInstalledSkills, resolveCliSkillsSource } from "./skills-prompt.js";
 import { captureCliRunToolAuthority } from "./tool-authority.js";
 import {
   captureCliRunStartTime,
@@ -724,6 +725,33 @@ async function prepareCliRunContextWithinReadFence(
           runtimeToolsAllow: runtimeToolsAllowPolicy,
         })
       : undefined;
+  const materializeToolAvailability =
+    (promptBuildRestrictsTools &&
+      params.cliToolAvailability === undefined &&
+      backendResolved.nativeToolMode === "selectable") ||
+    shouldMaterializeRuntimePolicy;
+  // Exact tool availability (supplied, or materialized below) lists skills in OpenClaw's
+  // prompt instead of Claude's native skill plugin. Claude then loads them with
+  // `skills_read` and `skills_search`, as embedded turns do, and the prompt reuses this source.
+  const cliSkillsSource =
+    bundleMcpEnabled &&
+    isClaudeCli &&
+    (params.cliToolAvailability !== undefined || materializeToolAvailability)
+      ? await resolveCliSkillsSource({
+          run: params,
+          workspaceDir,
+          executionWorkspaceDir: cwd,
+          config: params.config,
+          agentId: sessionAgentId,
+          sessionKey: params.sessionKey?.trim() || params.sessionId,
+        })
+      : undefined;
+  const installedSkills = cliSkillsSource
+    ? await resolveCliInstalledSkills(
+        { config: params.config, agentId: sessionAgentId },
+        cliSkillsSource,
+      )
+    : [];
   params.assertCurrent?.();
   const mcpProjection = mcpContextBase
     ? await mcp.prepareCliMcpToolProjection(params, {
@@ -734,6 +762,7 @@ async function prepareCliRunContextWithinReadFence(
         scope: {
           cfg: runConfig,
           ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
+          ...(installedSkills.length > 0 ? { installedSkills } : {}),
           ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
           ...(mcpToolAuth ? { authProfileStore: mcpToolAuth.store } : {}),
           ...(mcpToolAuth?.agentDir ? { authProfileStoreAgentDir: mcpToolAuth.agentDir } : {}),
@@ -763,12 +792,7 @@ async function prepareCliRunContextWithinReadFence(
       `CLI backend "${backendResolved.id}" cannot enforce before_prompt_build tool restrictions. Use a backend with exact tool availability or remove the hook restriction. OpenClaw did not start the run.`,
     );
   }
-  if (
-    (promptBuildRestrictsTools &&
-      params.cliToolAvailability === undefined &&
-      backendResolved.nativeToolMode === "selectable") ||
-    shouldMaterializeRuntimePolicy
-  ) {
+  if (materializeToolAvailability) {
     params = {
       ...params,
       cliToolAvailability: {
@@ -881,6 +905,7 @@ async function prepareCliRunContextWithinReadFence(
             bindQuestionAnswerAuthority: (assertActive) =>
               bindQuestionAnswerAuthorityForSession(mcpGrant.context.sessionKey, assertActive),
             ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
+            ...(installedSkills.length > 0 ? { installedSkills } : {}),
             ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
             ...(mcpToolAuth ? { toolAuth: mcpToolAuth } : {}),
             turnAudience: mcpProjection.grantAudience,
@@ -1311,6 +1336,7 @@ async function prepareCliRunContextWithinReadFence(
       agentId: sessionAgentId,
       skipTurnPreparation: skipsTurnPrefix,
       skipSkills: nodeClaudePlacement || claudeSkillsPlugin.args.length > 0,
+      ...(cliSkillsSource ? { skillsSource: cliSkillsSource } : {}),
       moduleUrl: import.meta.url,
     });
     const promptRoute = resolveSessionPromptRoute(params.sessionEntry?.delivery, {
