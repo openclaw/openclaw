@@ -6,6 +6,7 @@ import { normalizePluginId } from "./config-state.js";
 import { loadOpenClawPlugins, loadOpenClawPluginsAsync } from "./loader.js";
 import type { PluginLoadOptions } from "./loader.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
+import { hasCompletedPluginRuntimeRegistration } from "./plugin-runtime-artifact-binding.js";
 import { hasExplicitPluginIdScope, normalizePluginIdScope } from "./plugin-scope.js";
 import { withPreparedPluginSetupRead } from "./plugin-setup-module.js";
 import type { PluginRegistry } from "./registry.js";
@@ -183,18 +184,33 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     params.sandboxed === true
       ? candidatePluginIds
       : undefined;
-  // Gateway turns and requests use the registry planned from the committed config: a turn's
-  // generation, else the Gateway request scope (HTTP tool invoke, MCP, plugin runtime clients)
-  // when it holds every declared candidate. Secrets preparation can see a newer config first.
-  const generationRegistry = getPluginRuntimeGenerationRegistry();
+  // The turn's generation owns lookup. A Gateway request can also use its live registry
+  // when it covers the requested inventory; secrets preparation can see newer config first.
+  let ownerRegistry = getPluginRuntimeGenerationRegistry();
   const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
-  const ownerRegistry =
-    generationRegistry ??
-    (requestRegistry &&
-    candidatePluginIds &&
-    registryContainsRuntimePluginIds(requestRegistry, candidatePluginIds)
-      ? requestRegistry
-      : undefined);
+  if (!ownerRegistry && requestRegistry) {
+    if (candidatePluginIds !== undefined) {
+      if (registryContainsRuntimePluginIds(requestRegistry, candidatePluginIds)) {
+        ownerRegistry = requestRegistry;
+      }
+    } else if (manifestRecords) {
+      // Legacy providers may not declare a contract. Only a complete inspected inventory
+      // can answer their lookup without cold-loading (and registering) workspace plugins again.
+      const inspectedPluginIds = new Set(
+        requestRegistry.plugins
+          .filter(
+            (plugin) =>
+              hasCompletedPluginRuntimeRegistration(plugin) ||
+              plugin.status === "error" ||
+              plugin.status === "disabled",
+          )
+          .map((plugin) => plugin.id),
+      );
+      if (manifestRecords.every((plugin) => inspectedPluginIds.has(plugin.id))) {
+        ownerRegistry = requestRegistry;
+      }
+    }
+  }
   const current = getCurrentPluginToolInspection(params.config, env, params.workspaceDir);
   if (ownerRegistry && !current) {
     return deps.mapRegistryProviders({ registry: ownerRegistry, onlyPluginIds });
