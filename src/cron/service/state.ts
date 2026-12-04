@@ -244,6 +244,7 @@ export type CronServiceDeps = {
     sessionKey?: string;
   };
   runIsolatedAgentJob: (params: {
+    manualRun?: boolean;
     occurrence: ScheduledOccurrence;
     waitForIdle?: CronIdleAdmissionWait;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;

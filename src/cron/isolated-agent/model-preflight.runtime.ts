@@ -177,6 +177,7 @@ export async function preflightCronModelProvider(params: {
   provider: string;
   model: string;
   nowMs?: number;
+  manualRun?: boolean;
 }): Promise<CronModelProviderPreflightResult> {
   const providerConfig = resolveProviderConfig(params.cfg, params.provider);
   if (!providerConfig) {
@@ -198,39 +199,33 @@ export async function preflightCronModelProvider(params: {
   const nowMs = params.nowMs ?? Date.now();
   const cacheKey = `${api}\0${baseUrl}`;
   const cached = preflightCache.get(cacheKey);
-  if (cached && nowMs - cached.checkedAtMs < PREFLIGHT_CACHE_TTL_MS) {
-    // Cache by endpoint, not model: this probe only verifies local server
-    // reachability, while model availability is handled by the runner.
-    if (cached.result.status === "available") {
-      return { status: "available" };
-    }
-    return buildUnavailableResult({
-      provider: params.provider,
-      model: params.model,
-      baseUrl,
-      error: cached.result.error,
-    });
-  }
-
   let result: EndpointPreflightResult;
-  try {
-    await probeLocalProviderEndpoint(baseUrl);
-    result = { status: "available" };
-  } catch (error) {
-    result = { status: "unavailable", error };
+  if (
+    cached &&
+    nowMs - cached.checkedAtMs < PREFLIGHT_CACHE_TTL_MS &&
+    (cached.result.status === "available" || !params.manualRun)
+  ) {
+    result = cached.result;
+  } else {
+    preflightCache.delete(cacheKey);
+    try {
+      await probeLocalProviderEndpoint(baseUrl);
+      result = { status: "available" };
+    } catch (error) {
+      result = { status: "unavailable", error };
+    }
+    if (result.status === "available" || !isPreflightTimeout(result.error)) {
+      preflightCache.set(cacheKey, { checkedAtMs: nowMs, result });
+    }
   }
-  if (result.status === "available" || !isPreflightTimeout(result.error)) {
-    preflightCache.set(cacheKey, { checkedAtMs: nowMs, result });
-  }
-  if (result.status === "available") {
-    return { status: "available" };
-  }
-  return buildUnavailableResult({
-    provider: params.provider,
-    model: params.model,
-    baseUrl,
-    error: result.error,
-  });
+  return result.status === "available"
+    ? result
+    : buildUnavailableResult({
+        provider: params.provider,
+        model: params.model,
+        baseUrl,
+        error: result.error,
+      });
 }
 
 /** Clears the local-provider preflight cache for deterministic tests. */

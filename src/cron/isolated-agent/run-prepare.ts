@@ -286,6 +286,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           : undefined;
 
       const preflight = await resolveCronPreflight({
+        manualRun: input.manualRun,
         cfg: cfgWithAgentDefaults,
         job: input.job,
         agentId: modelOwner.agentId,
