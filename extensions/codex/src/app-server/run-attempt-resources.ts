@@ -685,7 +685,13 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     });
     await state.nativeHookRelay?.prepareInvocation();
     connection.assertCurrent();
-    if (!isCodexNativeDelegationDisabledForRun(params)) {
+    if (
+      !isCodexNativeDelegationDisabledForRun(
+        params,
+        undefined,
+        runtime.nativeExecutionPolicy.policy,
+      )
+    ) {
       params.hostCapabilities.assertNativeSubagentSpawnAllowed?.();
     }
     return {
