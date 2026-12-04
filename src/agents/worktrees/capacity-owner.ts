@@ -145,7 +145,7 @@ export function createWorktreeCapacityOwner({
         pending ??
         (await readPendingWorktrees(env ?? process.env)).find(({ state }) => state === "pending");
       if (contended) {
-        throw new WorktreePendingContentionError(contended.record.id);
+        throw new WorktreePendingContentionError(contended.record.id, configuredMaxCount);
       }
       const { records: remainingRecords, leases } = await readWorktreeCleanupState(
         env ?? process.env,
