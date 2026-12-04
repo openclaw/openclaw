@@ -64,10 +64,23 @@ describe("runCronIsolatedAgentTurn watchdog cause", () => {
       });
       const signal = new AbortController().signal;
       const result = await runCron({ ...makeIsolatedAgentParamsFixture(), abortSignal: signal });
+      const expectedDiagnostic =
+        'Command lane "cron-nested" task timed out: owner deadline reached after 1000ms';
       expect(signal.aborted).toBe(false);
       expect(result).toMatchObject({
         status: "error",
+        error: "cron: job execution timed out",
         errorClassification: userStop ? { kind: "aborted" } : { kind: "reason", reason: "timeout" },
+        diagnostics: {
+          summary: expectedDiagnostic,
+          entries: [
+            expect.objectContaining({
+              source: "cron-setup",
+              severity: "error",
+              message: expectedDiagnostic,
+            }),
+          ],
+        },
       });
       expect(
         resolveTransientCronRetryDecision({ ...result, error: result.error, consecutiveErrors: 1 })
@@ -75,6 +88,89 @@ describe("runCronIsolatedAgentTurn watchdog cause", () => {
       ).toBe(!userStop);
     },
   );
+
+  it("preserves abort-grace nested-lane timeout diagnostics when caller abort also fired", async () => {
+    const abortGraceController = new AbortController();
+    harness.runWithModelFallbackMock.mockImplementationOnce(async () => {
+      abortGraceController.abort("cron: job execution timed out");
+      throw new CommandLaneTaskTimeoutError(CommandLane.CronNested, {
+        cause: "abort-grace",
+        elapsedMs: 31_000,
+        graceMs: 30_000,
+        taskBudgetMs: 31_000,
+      });
+    });
+    const abortGraceResult = await runCron({
+      ...makeIsolatedAgentParamsFixture(),
+      abortSignal: abortGraceController.signal,
+    });
+    const expectedAbortGrace =
+      'Command lane "cron-nested" task timed out: abort grace 30000ms elapsed (task budget 31000ms, elapsed 31000ms)';
+    expect(abortGraceResult).toMatchObject({
+      status: "error",
+      error: "cron: job execution timed out",
+      diagnostics: {
+        summary: expectedAbortGrace,
+        entries: [
+          expect.objectContaining({
+            source: "cron-setup",
+            severity: "error",
+            message: expectedAbortGrace,
+          }),
+        ],
+      },
+    });
+  });
+
+  it("redacts sensitive detail in nested-lane timeout diagnostics", async () => {
+    harness.runWithModelFallbackMock.mockRejectedValueOnce(
+      Object.assign(
+        new Error('Command lane "cron-nested" task timed out: token sk-1234567890abcdef'),
+        { name: "CommandLaneTaskTimeoutError" },
+      ),
+    );
+    const redactedResult = await runCron(makeIsolatedAgentParamsFixture());
+    expect(redactedResult).toMatchObject({
+      status: "error",
+      error: "cron: job execution timed out",
+      diagnostics: {
+        summary: expect.stringContaining('Command lane "cron-nested" task timed out:'),
+        entries: [
+          expect.objectContaining({
+            source: "cron-setup",
+            severity: "error",
+          }),
+        ],
+      },
+    });
+    expect(redactedResult.diagnostics?.summary).not.toContain("sk-1234567890abcdef");
+  });
+
+  it("keeps canonical abortReason in diagnostics for plain caller aborts without a lane timeout", async () => {
+    const plainAbortController = new AbortController();
+    harness.runWithModelFallbackMock.mockImplementationOnce(async () => {
+      plainAbortController.abort("cron: job execution timed out");
+      throw new Error("raw internal abort");
+    });
+    const plainAbortResult = await runCron({
+      ...makeIsolatedAgentParamsFixture(),
+      abortSignal: plainAbortController.signal,
+    });
+    expect(plainAbortResult).toMatchObject({
+      status: "error",
+      error: "cron: job execution timed out",
+      diagnostics: {
+        summary: "cron: job execution timed out",
+        entries: [
+          expect.objectContaining({
+            source: "cron-setup",
+            severity: "error",
+            message: "cron: job execution timed out",
+          }),
+        ],
+      },
+    });
+  });
 
   it.each(["initialize", "recordScheduledMemoryParent"] as const)(
     "retries a continuation claim conflict during %s before model execution",

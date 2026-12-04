@@ -564,8 +564,11 @@ async function runCronIsolatedAgentTurnInTrace(
               if (admissionDeferredReason && !executionStarted) {
                 return deferredResult(admissionDeferredReason);
               }
-              const isCronLaneTimeout =
-                isAborted() || isCommandLaneTaskTimeoutError(err, CommandLane.CronNested);
+              const isCronLaneTaskTimeout = isCommandLaneTaskTimeoutError(
+                err,
+                CommandLane.CronNested,
+              );
+              const isCronLaneTimeout = isAborted() || isCronLaneTaskTimeout;
               // A watchdog-cancelled run throws a generic abort. Surface the precise
               // recovery cause (e.g. blocked_tool_call) on the persisted error so the run
               // history (result.error -> job.state.lastError) and the chat/webhook alert
@@ -652,7 +655,7 @@ async function runCronIsolatedAgentTurnInTrace(
                   prepared.context.preflightDiagnostics,
                   createCronRunDiagnosticsFromError(
                     isCronLaneTimeout ? "cron-setup" : "agent-run",
-                    isCronLaneTimeout ? error : err,
+                    isCronLaneTimeout && !isCronLaneTaskTimeout ? error : err,
                   ),
                 ),
               });
