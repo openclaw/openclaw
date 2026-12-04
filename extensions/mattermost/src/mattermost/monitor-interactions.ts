@@ -173,8 +173,8 @@ export function registerMattermostInteractions(params: {
           channelIngress,
           messageId,
           sender: { name: button.userName },
-          message: { rawBody: bodyText },
-          commandAuthorized: false,
+          message: { rawBody: bodyText, commandBody: "" },
+          commandAuthorized: channelIngress.commandAccess.authorized,
         });
         await dispatchMattermostInteractionReply(monitor, eventPlan, {
           ctxPayload,
