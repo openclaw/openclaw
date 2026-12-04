@@ -398,6 +398,9 @@ describe("openclaw launcher", () => {
         import { syncBuiltinESMExports } from "node:module";
         if (process.env.OPENCLAW_NODE_UPDATE_RESPAWNED !== "1") {
           Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(params.version ?? "20.0.0")} });
+          if (process.versions.node.startsWith("18.")) {
+            Reflect.deleteProperty(Array.prototype, "toSorted");
+          }
           if (process.versions.node.startsWith("20.")) {
             const getBuiltinModule = process.getBuiltinModule;
             process.getBuiltinModule = (id) => id === "node:sqlite" ? undefined : getBuiltinModule(id);
@@ -463,6 +466,34 @@ describe("openclaw launcher", () => {
         );
       return { root, home, nodePath, installLog, run };
     }
+
+    it.each(["cached", "node", "lts/*"])(
+      "recovers or prints upgrade guidance without newer array methods (%s)",
+      async (source) => {
+        const cached = source === "cached";
+        const fixture = await prepareRecovery({
+          version: "18.20.8",
+          tty: false,
+          cached,
+        });
+        if (!cached) {
+          const aliases = path.join(fixture.home, ".nvm", "alias");
+          await fs.mkdir(path.join(aliases, "lts"), { recursive: true });
+          await fs.writeFile(path.join(aliases, "default"), `${source}\n`);
+        }
+        await writePackage("1.2.3-test");
+        const result = fixture.run("", ["--version"], { GIT_COMMIT: "", OPENCLAW_CONTAINER: "" });
+        if (cached) {
+          expectOutput(result, "OpenClaw 1.2.3-test\n");
+          expect(result.stderr).toContain("cached OpenClaw runtime");
+        } else {
+          expectOutput(result, "", 1);
+          expect(result.stderr).toContain("Node 18.20.8: openclaw requires Node");
+          expect(result.stderr).toContain("nvm install 26");
+        }
+        await expectAbsent(fixture.installLog);
+      },
+    );
 
     it.each([
       { compileCache: false, args: ["status", "--json"] },
