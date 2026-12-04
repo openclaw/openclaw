@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import {
@@ -15,6 +16,19 @@ import {
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+
+async function expectPairingToast(toasts: Locator, title: string, nextStep: string) {
+  const toast = toasts.filter({ hasText: title });
+  await toast.waitFor();
+  expect(await toasts.count()).toBe(1);
+  expect(await toast.getByText(title, { exact: true }).isVisible()).toBe(true);
+  expect(await toast.getByText(nextStep, { exact: true }).isVisible()).toBe(true);
+  // No diagnostic text, visible or hidden behind a disclosure.
+  expect(await toast.locator(".app-toast__body").textContent()).toBe(`${title} ${nextStep}`);
+  expect(await toast.locator("details").count()).toBe(0);
+  return toast;
+}
+
 const suite = createControlUiE2eSuite({
   name: "Pairing inventory readiness",
   startServerBeforeBrowser: true,
@@ -99,15 +113,10 @@ suite.define(() => {
           }
           const failure = `${action} request rejected by Gateway`;
           await gateway.rejectDeferred(method, { code: "FORBIDDEN", message: failure });
-          const toast = errorToasts.filter({ hasText: title });
-          await toast.waitFor();
-          expect(await errorToasts.count()).toBe(1);
-          expect(await toast.locator(".app-toast__description").textContent()).toBe(
-            "Ask an admin to check your permissions for this action.",
-          );
+          const nextStep = "Ask an admin to check your permissions for this action.";
+          const toast = await expectPairingToast(errorToasts, title, nextStep);
           expect(await dialogBody.getByRole("alert").count()).toBe(0);
           expect(await queueError.count()).toBe(0);
-          expect(await toast.locator("details").getAttribute("open")).toBeNull();
           await capture(`${action.toLowerCase()}-modal`, dialog);
           expect(await confirm.isEnabled()).toBe(true);
           if (action === "Approve") {
@@ -115,7 +124,7 @@ suite.define(() => {
           }
           await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
           await dialog.waitFor({ state: "hidden" });
-          await toast.waitFor();
+          await expectPairingToast(errorToasts, title, nextStep);
           expect(await queueError.count()).toBe(0);
           expect(
             await row.getByRole("button", { name: new RegExp(`^${action}`) }).isEnabled(),
@@ -141,10 +150,9 @@ suite.define(() => {
         const beforeReconnect = (await gateway.getRequests("channels.pairing.list")).length;
         await gateway.closeLatest(1011, "Synthetic connection loss");
         await gateway.waitForRequest("channels.pairing.list", { after: beforeReconnect });
-        const unconfirmed = errorToasts.filter({ hasText: "Couldn’t confirm DM access approval" });
-        await unconfirmed.waitFor();
-        expect(await errorToasts.count()).toBe(1);
-        expect(await unconfirmed.locator(".app-toast__description").textContent()).toBe(
+        const unconfirmed = await expectPairingToast(
+          errorToasts,
+          "Couldn’t confirm DM access approval",
           "Refresh the request list before trying again.",
         );
         expect(await dialogBody.getByRole("alert").count()).toBe(0);
@@ -168,9 +176,11 @@ suite.define(() => {
         await dialog.getByRole("button", { name: "Approve", exact: true }).click();
         await dialog.waitFor({ state: "hidden" });
         await queue.getByText("DM access approved.", { exact: true }).waitFor();
-        await errorToasts.filter({ hasText: "Couldn’t refresh DM access requests" }).waitFor();
-        expect(await errorToasts.count()).toBe(1);
-        expect(await errorToasts.textContent()).toContain("Your change was saved.");
+        await expectPairingToast(
+          errorToasts,
+          "Couldn’t refresh DM access requests",
+          "Your change was saved. Use Refresh to get the latest requests.",
+        );
         expect(await queueError.count()).toBe(0);
         expect(await row.count()).toBe(0);
         await capture("approved-refresh-failure", queue);
@@ -215,9 +225,11 @@ suite.define(() => {
         const queue = page.locator("#channels-pairing-requests");
         const errorToasts = page.locator("openclaw-toast-host .app-toast--error[data-active=true]");
         const queueError = queue.locator(".channels-pairing-feedback[role=alert]");
-        const loadError = errorToasts.filter({ hasText: "Couldn’t load DM access requests" });
-        await loadError.waitFor();
-        expect(await errorToasts.count()).toBe(1);
+        const loadError = await expectPairingToast(
+          errorToasts,
+          "Couldn’t load DM access requests",
+          "Use Refresh to check for requests again.",
+        );
         expect(await queueError.count()).toBe(0);
         const artifacts =
           process.env.OPENCLAW_CAPTURE_UI_PROOF === "1"
@@ -270,9 +282,11 @@ suite.define(() => {
           __mockError: { code: "UNAVAILABLE", message: "Later DM access read failed" },
         });
         await refresh.click();
-        const refreshError = errorToasts.filter({ hasText: "Couldn’t refresh DM access requests" });
-        await refreshError.waitFor();
-        expect(await errorToasts.count()).toBe(1);
+        const refreshError = await expectPairingToast(
+          errorToasts,
+          "Couldn’t refresh DM access requests",
+          "Use Refresh to check for requests again.",
+        );
         expect(await queueError.count()).toBe(0);
         if (artifacts) {
           const frame = await takeControlUiScreenshotFrame(page, queue, [queue, refreshError], {

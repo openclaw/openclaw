@@ -223,7 +223,7 @@ export function createChannelCapability(gateway: {
       }
       state.pairingSnapshot = snapshot;
       state.pairingLastSuccess = Date.now();
-    } catch (error) {
+    } catch {
       if (isCurrent() && !options.background) {
         showToast({
           severity: "error",
@@ -237,7 +237,6 @@ export function createChannelCapability(gateway: {
               ? "channels.pairing.refreshAfterChangeFailed"
               : "channels.pairing.refreshNextStep",
           ),
-          detail: error,
         });
       }
     } finally {

@@ -651,7 +651,6 @@ export function ChannelsPage() {
             ? "channels.pairing.permissionDeniedNextStep"
             : "channels.pairing.checkRequestBeforeRetry",
         ),
-        detail: error,
       });
     }
   }
