@@ -15,6 +15,10 @@ import {
   captureOwnedTranscriptWriteAssertion,
   getOwnedSessionTranscriptReader,
 } from "../../../config/sessions/transcript-write-context.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { loadPluginManifest } from "../../../plugins/manifest.js";
+import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
+import { withPluginRuntimeGenerationScope } from "../../../plugins/runtime/generation-scope.js";
 import * as processExec from "../../../process/exec.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
@@ -32,7 +36,16 @@ import {
   refreshNativeGitHubConfiguration,
 } from "../../github-read-identity.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { modelCatalogRowToEntry } from "../../model-catalog-entry.js";
+import { loadManifestModelProviderConfigs } from "../../model-catalog-manifest.js";
+import { capturePreparedModelRuntimeCatalog } from "../../prepared-model-runtime.capture.js";
+import { prepareModelCatalogPublication } from "../../prepared-model-runtime.catalog-publication.js";
+import { createCatalogInventoryPublisher } from "../../prepared-model-runtime.catalog-source.js";
+import type { PreparedModelRuntimeOwner } from "../../prepared-model-runtime.types.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
+import { AuthStorage } from "../../sessions/auth-storage.core.js";
+import type { ToolDefinition } from "../../sessions/extensions/types.js";
+import { ModelRegistry } from "../../sessions/model-registry.core.js";
 import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import {
   sessionManagerReadToolResultProjectionEntries,
@@ -46,8 +59,14 @@ import {
   resolveToolSearchConfig,
 } from "../../tool-search.js";
 import { createGitHubPublishTool } from "../../tools/github-publish-tool.js";
+import { createEmptyPreparedModelRuntimeFixture } from "../model.fixture.test-support.js";
+import { buildInlineProviderModels } from "../model.inline-provider.js";
+import { resolveModelAsync } from "../model.js";
+import { resolveBundledStaticCatalogModel } from "../model.static-catalog.js";
+import type * as SessionPromptState from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
+import { buildAttemptSystemPrompt } from "./attempt-system-prompt.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
 
 const mocks = vi.hoisted(() => ({
@@ -328,6 +347,254 @@ afterEach(async () => {
 });
 
 describe("prepareEmbeddedAttemptSessionRuntime", () => {
+  it("keeps a preferred model's first-turn Code Mode prefix through catalog publication", async () => {
+    const fixture = createHistoryFixture();
+    const promptOwner = await vi.importActual<typeof SessionPromptState>(
+      "../session-prompt-state.js",
+    );
+    mocks.retainSessionPromptState.mockImplementation(promptOwner.retainEmbeddedSessionPromptState);
+    const workspaceDir = trajectoryRoots.make("openclaw-cold-code-mode-");
+    const googleRoot = path.resolve(import.meta.dirname, "../../../../extensions/google");
+    const loaded = loadPluginManifest(googleRoot);
+    if (!loaded.ok) {
+      throw new Error(loaded.error);
+    }
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [{ ...loaded.manifest, rootDir: googleRoot }],
+    });
+    const provider = "google";
+    const modelId = "gemini-4-neon";
+    const config: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      plugins: { allow: ["google"], entries: { google: { enabled: true } } },
+      tools: { allow: ["read", "write", "edit", "exec", "process"] },
+      models: {
+        providers: {
+          google: {
+            api: "google-generative-ai",
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+            models: [
+              {
+                id: modelId,
+                name: "Inline Neon",
+                reasoning: true,
+                input: ["text"],
+                contextWindow: 1_048_576,
+                maxTokens: 8192,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              },
+            ],
+          },
+        },
+      },
+    };
+    const descriptor = expectDefined(
+      resolveBundledStaticCatalogModel({
+        provider,
+        modelId,
+        cfg: config,
+        metadataSnapshot,
+        includeRuntimeDiscovery: true,
+      }),
+      "manifest Neon descriptor",
+    );
+    const template = ModelRegistry.create(
+      AuthStorage.inMemory(),
+      path.join(workspaceDir, "models.json"),
+      {
+        config,
+        modelsJsonContents: null,
+        pluginCatalogs: [],
+        pluginMetadataSnapshot: metadataSnapshot,
+        staticProviderConfigs: loadManifestModelProviderConfigs({
+          config,
+          metadataSnapshot,
+          providerIds: [provider],
+        }),
+      },
+    );
+    const inventoryOwner: Pick<PreparedModelRuntimeOwner, "catalogInventory"> = {};
+    const publish = createCatalogInventoryPublisher(inventoryOwner);
+    const source = {
+      ...createEmptyPreparedModelRuntimeFixture({
+        agentDir: workspaceDir,
+        config,
+        metadataSnapshot,
+        createStores: (publishedModels, selectedModel) => {
+          const authStorage = AuthStorage.inMemory();
+          return {
+            authStorage,
+            modelRegistry: template.fork(authStorage, publishedModels, selectedModel),
+          };
+        },
+      }),
+      inlineProviderModels: buildInlineProviderModels(config.models?.providers ?? {}),
+      readPublishedModels: () => inventoryOwner.catalogInventory?.runtimeModels,
+      readFullModelCatalog: () => inventoryOwner.catalogInventory?.catalog,
+    };
+    let emittedTools: ToolDefinition[] = [];
+    const createSession = expectDefined(
+      mocks.prepareAgentSession.getMockImplementation(),
+      "session fixture",
+    );
+    mocks.prepareAgentSession.mockImplementation(async (input) => {
+      emittedTools = prepareEmbeddedAttemptClientTools({
+        attempt: input.attempt,
+        ...input.clientToolPreparation,
+      }).allCustomTools;
+      return createSession(input);
+    });
+    onTestFinished(() => {
+      clearRuntimeConfigSnapshot();
+      fixture.resources.promptStateLease?.[Symbol.dispose]();
+      promptOwner.clearEmbeddedSessionPromptStates([fixture.input.attempt.sessionId]);
+    });
+    setRuntimeConfigSnapshot(config);
+    const renderTurn = async (runId: string) => {
+      fixture.resources.promptStateLease?.[Symbol.dispose]();
+      const admitted = capturePreparedModelRuntimeCatalog(source, source);
+      return withPluginRuntimeGenerationScope(admitted, async () => {
+        const resolution = await resolveModelAsync(provider, modelId, workspaceDir, config, {
+          preparedModelRuntime: admitted,
+          skipAgentDiscovery: true,
+          skipProviderRuntimeHooks: true,
+        });
+        const model = expectDefined(resolution.model, resolution.error ?? "resolved Neon");
+        Object.assign(fixture.input.attempt, {
+          config,
+          model,
+          modelId,
+          provider,
+          runId,
+          workspaceDir,
+          preparedModelRuntime: admitted,
+        });
+        fixture.input.setup = createAttemptSetupFixture({
+          effectiveWorkspace: workspaceDir,
+          effectiveCwd: workspaceDir,
+        });
+        const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+          config,
+          model,
+          modelProvider: provider,
+          modelId,
+          agentId: "main",
+          sessionKey: fixture.input.attempt.sessionKey,
+          modelToolsEnabled: true,
+        });
+        onTestFinished(runtime.cleanup);
+        fixture.input.bundleTools.uncompactedEffectiveTools = createOpenClawCodingToolsInternal({
+          config,
+          modelProvider: provider,
+          modelId,
+          workspaceDir,
+          sessionKey: fixture.input.attempt.sessionKey,
+          wrapBeforeToolCallHook: false,
+        });
+        Object.assign(fixture.input.toolBase, {
+          toolSurfaceRuntime: runtime,
+          toolsEnabled: true,
+          codeModeControlsEnabledForRun: runtime.plan.codeModeControlsEnabled,
+          toolSearchControlsEnabledForRun: runtime.plan.toolSearchControlsEnabled,
+          toolSearchConfig: runtime.plan.toolSearchConfig,
+          toolSearchRuntimeConfig: runtime.plan.toolSearchRuntimeConfig,
+          toolSearchCatalogRef: runtime.toolSearchCatalogRef,
+          localModelLeanPreserveToolNames: [],
+          runtimeCapabilityProfile: resolveConversationCapabilityProfile({
+            config,
+            agentId: "main",
+          }),
+        });
+        fixture.input.toolCatalog = await prepareEmbeddedAttemptToolCatalog({
+          attempt: fixture.input.attempt,
+          setup: fixture.input.setup,
+          preparedToolBase: fixture.input.toolBase,
+          bundleTools: fixture.input.bundleTools,
+          abortSignal: fixture.input.runAbortSignal,
+          executeCodeModeTool: async () => {
+            throw new Error("No tool execution in prefix proof");
+          },
+        });
+        const prompt = await buildAttemptSystemPrompt({
+          isRawModelRun: false,
+          embeddedSystemPrompt: {
+            workspaceDir,
+            config,
+            agentId: "main",
+            tools: fixture.input.toolCatalog.effectiveTools,
+            codeModeActive: runtime.plan.codeModeControlsEnabled,
+          },
+          transformSystemPrompt: (text) => text,
+        });
+        fixture.input.prepareSystemPrompt = async () => ({
+          runtimeChannel: undefined,
+          runtimeInfo: { model: `${provider}/${modelId}` },
+          systemPromptReport: undefined,
+          systemPromptText: prompt.systemPrompt,
+        });
+        const session = await fixture.prepare();
+        const preparedPrompt = await expectDefined(
+          session.prepareSystemPromptUpdate,
+          "prompt owner",
+        )(prompt.systemPrompt);
+        preparedPrompt.commit?.();
+        await fixture.persist(session);
+        const exec = expectDefined(
+          emittedTools.find((tool) => tool.name === "exec"),
+          "session exec",
+        );
+        return {
+          tools: JSON.stringify(
+            emittedTools.map(({ name, description, parameters }) => ({
+              name,
+              description,
+              parameters,
+            })),
+          ),
+          systemText: preparedPrompt.systemPrompt,
+          execParameters: exec.parameters,
+        };
+      });
+    };
+    const first = await renderTurn("cold-neon-1");
+    expect
+      .soft(first.execParameters, "turn 1 must use Code Mode from manifest facts")
+      .toMatchObject({
+        required: ["code"],
+      });
+    const catalogEntry = modelCatalogRowToEntry(descriptor);
+    const publication = prepareModelCatalogPublication(
+      {
+        entries: [catalogEntry],
+        routeVariants: [catalogEntry],
+        providerOutcomes: [{ provider, status: "ready", listedModelIds: [modelId] }],
+      },
+      new Map([[provider, [descriptor]]]),
+      inventoryOwner.catalogInventory,
+      {
+        providerAuthLabels: new Map(),
+        authStore: { version: 1, profiles: {} },
+        authModes: { google: "api_key" },
+        credentials: { google: { type: "api_key", key: "synthetic-catalog-key" } },
+      },
+      (id) => id,
+    );
+    publish({
+      ...publication,
+      key: "neon-catalog",
+      pluginFingerprint: "google-manifest",
+      nativeSource: "none",
+      providers: new Map([[provider, { source: "fixture", credentials: "fixture" }]]),
+    });
+    const second = await renderTurn("cold-neon-2");
+    expect
+      .soft(second.tools, "catalog publication must not replace the session tools")
+      .toBe(first.tools);
+    expect(second.systemText, "catalog publication must not replace the full system text").toBe(
+      first.systemText,
+    );
+  });
+
   it.each([false, true])(
     "keeps established GitHub listing through async discovery and refreshes on config change (codeMode=%s)",
     async (codeMode) => {

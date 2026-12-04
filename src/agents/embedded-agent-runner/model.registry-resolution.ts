@@ -1,6 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Model } from "../../llm/types.js";
+import { mergeProfileDefaultOrigin } from "../../plugins/provider-manifest-defaults.js";
 import { createProviderModelNormalizationHooks } from "../../plugins/provider-model-normalization.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { externalCliDiscoveryForProviderAuth } from "../auth-profiles/external-cli-discovery.js";
@@ -104,11 +105,26 @@ export function resolveExplicitModelWithRegistry(params: {
   const inlineModel = inlineMatch?.api ? inlineMatch : undefined;
   const registryModel = params.preparedCatalogModel ?? modelRegistry.find(provider, modelId);
   const staticCatalogModel = inlineModel ? params.getStaticCatalogModel?.() : undefined;
-  // Live facts belong to their route; authored fields still override the catalog donor.
-  const catalogModel =
+  // Live route facts win; a sparse registry row must not erase the manifest's description.
+  let catalogModel =
     inlineModel && registryModel && modelTransportRoutesMatch(registryModel, inlineModel)
       ? registryModel
       : staticCatalogModel;
+  if (
+    staticCatalogModel?.compat &&
+    catalogModel &&
+    catalogModel !== staticCatalogModel &&
+    modelTransportRoutesMatch(staticCatalogModel, catalogModel)
+  ) {
+    catalogModel = {
+      ...catalogModel,
+      compat: mergeProfileDefaultOrigin(
+        { ...staticCatalogModel.compat, ...catalogModel.compat },
+        staticCatalogModel.compat,
+        catalogModel.compat,
+      ),
+    };
+  }
   const discoveredModel = inlineModel
     ? {
         ...mergeCatalogInlineModel(catalogModel, inlineModel as Model),

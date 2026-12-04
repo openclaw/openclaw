@@ -397,4 +397,26 @@ describe("model route compatibility", () => {
       }
     });
   });
+
+  it("keeps live route limits and tool facts while filling missing manifest compat", async () => {
+    const fixture = createCatalogFixture();
+    const { catalogModel, metadataSnapshot } = fixture;
+    const config = providerConfig(catalogRoute, [configuredModel]);
+    const options = createResolutionOptions(config, fixture);
+    const liveCompat: ModelCompatConfig = { supportsTools: false };
+    options.modelRegistry.registerProvider(provider, {
+      ...catalogRoute,
+      models: [{ ...catalogModel, contextTokens: 24_000, compat: liveCompat }],
+    });
+    await withPluginRuntimeGenerationScope({ metadataSnapshot }, async () => {
+      const resolved = await resolveModelAsync(provider, catalogModel.id, undefined, config, {
+        ...options,
+        skipProviderRuntimeHooks: true,
+      });
+      expect(resolved.model).toMatchObject({
+        contextTokens: 24_000,
+        compat: { ...catalogCompat, supportsTools: false },
+      });
+    });
+  });
 });
