@@ -1,3 +1,4 @@
+import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import type { InputProvenance } from "./input-provenance.js";
@@ -6,7 +7,7 @@ type Target = { agentId: string; sessionKey: string; sessionId: string };
 type Input = { idempotencyKey?: string; provenance?: InputProvenance };
 const pending = resolveGlobalMap<
   string,
-  { target: Target; input: (input?: Input) => void; close: () => void }
+  { target: Target; queueKey: string; input: (input?: Input) => void; close: () => void }
 >(Symbol.for("openclaw.sessionSendExecReplies"), (observers) => {
   for (const observer of observers.values()) {
     observer.close();
@@ -34,6 +35,7 @@ export function observeSessionSendExecReply(
   };
   const observer = {
     target,
+    queueKey: resolveSystemEventQueueKey(target.sessionKey, target.agentId),
     close,
     input(input?: Input) {
       const provenance = input?.provenance;
@@ -83,13 +85,15 @@ export type SessionSendExecReply = NonNullable<ReturnType<typeof observeSessionS
 
 /** Input owners report acceptance, including queued and injected input, not just model execution. */
 export function noteSessionSendExecInput(
-  target: { agentId?: string; sessionKey: string },
+  target: { agentId?: string; sessionKey: string } | { queueKey: string },
   input?: Input,
 ) {
   for (const observer of pending.values()) {
     if (
-      observer.target.sessionKey === target.sessionKey &&
-      (!target.agentId || observer.target.agentId === target.agentId)
+      "queueKey" in target
+        ? observer.queueKey === target.queueKey
+        : observer.target.sessionKey === target.sessionKey &&
+          (!target.agentId || observer.target.agentId === target.agentId)
     ) {
       observer.input(input);
     }

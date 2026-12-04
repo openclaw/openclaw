@@ -186,6 +186,32 @@ it("withholds the private command result as soon as unrelated input is queued, b
   await expect(waiting).resolves.toBeUndefined();
 });
 
+it("keeps the peer return through promotion of older input, but not through a fresh peer message", async () => {
+  const target = { ...scope(), sessionEntry: undefined, config: {} };
+  const older = createUserTurnTranscriptRecorder({ target, message: message("older") });
+  onTestFinished(() => older.releasePendingInput?.());
+  expect(await older.stageApproved!({ runId: "older", assertCurrent() {} })).toBe(true);
+  const peer = (id: string) =>
+    createUserTurnTranscriptRecorder({
+      target,
+      message: {
+        ...message(id),
+        provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+      },
+    });
+  const reply = observeSessionSendExecReply(target, "peer", "peer:user")!;
+  onTestFinished(reply.close);
+  expect(await peer("peer").persistApproved()).toMatchObject({ appended: true });
+  const finish = reply.attach("command");
+  expect(finish).toBeDefined();
+  const pending = reply.take();
+  expect(await older.persistApproved()).toMatchObject({ appended: true });
+  expect(reply.take()).toBe(pending);
+  expect(await peer("another-peer").persistApproved()).toMatchObject({ appended: true });
+  finish!("do not forward");
+  await expect(pending).resolves.toBeUndefined();
+});
+
 it("keeps accepted input outside the active transcript and applies its hook once across replay and promotion", async () => {
   await append(message("active", "First task"));
   expect(await submitted("active:user")).toEqual(message("active", "First task"));

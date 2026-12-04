@@ -355,9 +355,8 @@ function enqueueOwnedSystemEventEntry(
     wakeEvents.add(event);
   }
   entry.queue.push(event);
-  const parsed = parseAgentSessionKey(key);
   noteSessionSendExecInput(
-    { agentId: parsed?.agentId, sessionKey: parsed?.rest === "global" ? "global" : key },
+    { queueKey: key },
     receiptOptions?.execSourceRunId
       ? {
           idempotencyKey: normalizedContextKey ?? undefined,

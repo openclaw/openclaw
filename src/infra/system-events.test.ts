@@ -65,12 +65,12 @@ function expectRetired(owner: ReturnType<typeof claim>, cancelled: ReturnType<ty
 }
 
 it.each([
-  { kind: "webhook", enqueueInput: enqueueRequiredSystemEventEntry },
-  { kind: "notify", enqueueInput: enqueueSystemEventEntry },
+  { kind: "webhook", sessionKey: "global", enqueueInput: enqueueRequiredSystemEventEntry },
+  { kind: "notify", sessionKey: "agent:main:global", enqueueInput: enqueueSystemEventEntry },
 ])(
   "a fresh $kind input withholds the peer answer in its own global chat",
-  async ({ enqueueInput }) => {
-    const target = { agentId: "main", sessionKey: "global", sessionId: "source" };
+  async ({ enqueueInput, sessionKey }) => {
+    const target = { agentId: "main", sessionKey, sessionId: "source" };
     const reply = expectDefined(
       observeSessionSendExecReply(target, "peer", "peer:user"),
       "peer return",
@@ -82,6 +82,13 @@ it.each([
       });
       const complete = expectDefined(reply.attach("handle"), "command result");
       const pending = reply.take();
+      // Only system occurrences share these two store keys, and only for this agent.
+      noteSessionSendExecInput({
+        agentId: "main",
+        sessionKey: sessionKey === "global" ? "agent:main:global" : "global",
+      });
+      enqueueInput("other agent's notice", withSystemEventOwner({ sessionKey: "global" }, "other"));
+      expect(reply.take()).toBe(pending);
       const event = enqueueInput(
         "unrelated input",
         withSystemEventOwner({ sessionKey: "global" }, "main"),

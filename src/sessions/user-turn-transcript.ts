@@ -232,16 +232,20 @@ export function createUserTurnTranscriptRecorder(
   const notifyOriginalInputCommitted = (commit: UserTurnOriginalInputCommit) => {
     const sourceMessage = commit.message;
     const metadata = sourceMessage["__openclaw"];
-    if (!originalInputCommitted && !blocked) {
-      noteSessionSendExecInput(commit.anchor, sourceMessage);
-    }
-    if (originalInputCommitted || blocked || !isOriginalVisibleUserInput(sourceMessage)) {
+    if (originalInputCommitted || blocked) {
       return;
     }
     originalInputCommitted = true;
-    // Promotion/replay of custody already accepted at staging isn't a new user input.
+    const visibleUserInput = isOriginalVisibleUserInput(sourceMessage);
+    // Promotion of already accepted input is a transcript write, not a new arrival.
     if (!inputAlreadyAccepted && !acceptedPendingInputId && !params.pendingInputSources?.length) {
-      cancelSelfSnooze(commit.anchor);
+      noteSessionSendExecInput(commit.anchor, sourceMessage);
+      if (visibleUserInput) {
+        cancelSelfSnooze(commit.anchor);
+      }
+    }
+    if (!visibleUserInput) {
+      return;
     }
     // Collection commits one framed message, but each source owns its sender and
     // selections. A rewritten aggregate no longer attests those original bytes.
