@@ -11,6 +11,7 @@ import { createInitialChatRealtimeState } from "../chat-realtime.ts";
 import * as chatThreadBuild from "../chat-thread-build.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { setExpansionState } from "../chat-thread.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import { createChatViewFrame } from "../chat-view-frame.ts";
 import {
   createChatProps,
@@ -533,7 +534,7 @@ describe("transcript projection", () => {
     expect(session.layout.rowMinimum(0)).toBe(700);
     const search = getTranscriptState(props.paneId).search;
     search.toggle();
-    search.setQuery("needle");
+    search.setQuery(compileTranscriptSearch("needle"));
     read.mockClear();
     project();
     expect(session.layout.rows[0]).toMatchObject({ key: row?.key, revision: row?.revision });
@@ -558,7 +559,7 @@ describe("transcript projection", () => {
     };
     const state = getTranscriptState(props.paneId);
     state.search.toggle();
-    state.search.setQuery("needle");
+    state.search.setQuery(compileTranscriptSearch("needle"));
     const transcript = createTestTranscript(props.paneId);
     const build = vi.spyOn(chatThreadBuild, "buildChatItems");
     const project = () => {
@@ -611,7 +612,7 @@ describe("transcript projection", () => {
     props.messages = [forwarded("earlier", "Hidden original", 1), later, answer];
     view.draw();
     state.search.toggle();
-    state.search.setQuery("needle");
+    state.search.setQuery(compileTranscriptSearch("needle"));
     view.draw();
     expect(view.container.textContent).not.toContain("Hidden original");
 
@@ -696,7 +697,7 @@ describe("voice reconciliation", () => {
     ];
     const state = getTranscriptState(props.paneId);
     state.search.toggle();
-    state.search.setQuery("unmatched search");
+    state.search.setQuery(compileTranscriptSearch("unmatched search"));
     const project = voiceProjection(props);
     const pendingCaptions = ["Live caption", "Pending input caption", "Pending send caption"];
 

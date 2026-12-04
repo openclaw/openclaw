@@ -124,7 +124,7 @@ describe("reply run registry cancellation", () => {
 
   it.each([
     [new Error("caller cancelled"), "aborted_by_user", "user_abort", false, false],
-    [createAgentRunDirectAbortError(), "aborted_by_user", "user_abort", true, false],
+    [createAgentRunDirectAbortError("rpc"), "aborted_by_user", "user_abort", true, false],
     [createAgentRunRestartAbortError(), "aborted_for_restart", "restart", false, false],
     [createAgentRunSupersededAbortError(), "aborted_for_supersession", "superseded", false, false],
     [createAgentRunRestartAbortError(), "aborted_by_user", "user_abort", true, true],

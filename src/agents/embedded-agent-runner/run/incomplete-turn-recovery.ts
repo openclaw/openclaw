@@ -3,19 +3,25 @@ import {
   hasOnlyAssistantReasoningContent,
   isReasoningOnlyLengthAssistantTurn,
 } from "@openclaw/ai/internal/shared";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import { MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
+import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
 import {
+  observeReplyDelivery,
   resolveReplyCompletion,
   resolveReplyExpectation,
+  type ReplyDeliveryObserver,
   type ReplyDeliveryState,
   type ReplyExpectation,
 } from "../../reply-completion.js";
 import { readToolEffectReceipt } from "../../tool-effect-receipt.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import { resolveSourceReplyDelivery } from "../delivery-evidence.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
+import { log } from "../logger.js";
 import { assessLastAssistantMessage } from "../thinking.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
 import {
@@ -27,6 +33,7 @@ import {
 import {
   classifyAssistantTurn,
   countSettledTurnDeliveryPayloads,
+  hasComposedVisibleAnswerAfterSettledTools,
   hasPositiveOutputTokenUsage,
   isOllamaIncompleteTurnProvider,
   joinAssistantTexts,
@@ -58,13 +65,13 @@ const TOOL_USE_WITHOUT_CALL_RETRY_INSTRUCTION =
 const REJECTED_TOOL_CALL_RETRY_INSTRUCTION =
   "The previous assistant turn's tool call was rejected before it ran because the provider returned incomplete or malformed tool-call arguments, so nothing ran for that call. Any visible text from that turn has already been shown; do not repeat it. Continue from the current state: re-issue the call you need through the tool interface with complete, valid JSON arguments, or produce the visible answer now. Do not repeat completed tool calls or restart from scratch.";
 const SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
-  "Your turn ended without a final reply. If the user still needs a reply, write it now. If your completed actions already answered the request, answer exactly NO_REPLY. Continue from the current transcript. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
 const REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
   "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
 const READ_ONLY_TOOL_CONTINUATION_INSTRUCTION =
   "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.";
-const OUTPUT_LIMIT_FINALIZATION_INSTRUCTION =
-  "Your previous turn was cut off at the output token limit before it finished, so the task may be incomplete. Report only what the tool results show was done, and say plainly what was not finished. Do not describe unfinished steps as done.";
+const LENGTH_LIMIT_FINALIZATION_INSTRUCTION =
+  "Your previous turn reached a length limit, so the task may be incomplete. Report only what the tool results show was done, and say plainly what was not finished. Do not describe unfinished steps as done.";
 
 type IncompleteTurnRecoveryParams = {
   provider?: string;
@@ -76,6 +83,32 @@ type IncompleteTurnRecoveryParams = {
   timedOut: boolean;
   attempt: IncompleteTurnAttempt;
 };
+
+/** A failed model step can continue only if it still owes the source a reply. */
+export async function needsReplyAfterFailedModelStep(
+  attempt: EmbeddedRunAttemptResult & {
+    answerSegments?: readonly { messageEnd: number }[];
+    keptAnswer?: CompletedAssistantAnswer;
+  },
+  observer: ReplyDeliveryObserver | undefined,
+): Promise<boolean> {
+  if (
+    hasAttemptTerminalState(attempt) ||
+    attempt.keptAnswer !== undefined ||
+    hasComposedVisibleAnswerAfterSettledTools(attempt)
+  ) {
+    return false;
+  }
+  const delivery = await observeReplyDelivery(
+    observer,
+    (attempt.answerSegments?.at(-1)?.messageEnd ?? -1) + 1,
+    (error) =>
+      log.warn(
+        `reply delivery observation failed; retaining custody: ${formatErrorMessage(error)}`,
+      ),
+  );
+  return resolveSourceReplyDelivery(attempt, delivery) === "missing";
+}
 
 export function shouldRetrySilentErrorAssistantTurn(params: {
   attempt: Pick<
@@ -339,8 +372,8 @@ export function resolveSettledToolBatchEvidence(
   };
 }
 
-/** True when the settled turn ended at the output token limit rather than by choice. */
-export function isSettledTurnCutOffByOutputLimit(
+/** A length stop does not distinguish a full context window from an output cap. */
+export function isSettledTurnCutOffByLengthLimit(
   attempt: Pick<
     EmbeddedRunAttemptResult,
     "currentAttemptAssistant" | "currentAttemptCompletedAssistant"
@@ -431,7 +464,7 @@ export function resolveSettledToolTerminalContinuation(
     ? `${READ_ONLY_TOOL_CONTINUATION_INSTRUCTION}${resultRequired ? " NO_REPLY is not allowed." : ""}`
     : `${resultRequired ? REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION : SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION}${
         // A tool-free summary of a cut-off turn cannot finish the work, so it must not certify it.
-        isSettledTurnCutOffByOutputLimit(attempt) ? ` ${OUTPUT_LIMIT_FINALIZATION_INSTRUCTION}` : ""
+        isSettledTurnCutOffByLengthLimit(attempt) ? ` ${LENGTH_LIMIT_FINALIZATION_INSTRUCTION}` : ""
       }`;
   return {
     // An earlier failure the turn never recovered from may not block the summary,

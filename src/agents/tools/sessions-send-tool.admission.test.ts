@@ -25,8 +25,10 @@ import {
 import { createDiagnosticToolExecutionLiveness } from "../../infra/diagnostic-tool-execution-liveness.js";
 import {
   drainSystemEvents,
-  peekSystemEvents,
+  enqueueSystemEventEntry,
   peekSystemEventEntries,
+  peekSystemEvents,
+  SystemEventQueueFullError,
 } from "../../infra/system-events.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -377,6 +379,25 @@ describe("sessions_send dispatch admission", () => {
     expect(consumed).toHaveLength(1);
     expect(consumed[0]).toContain("accepted notice");
     expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
+  });
+
+  it("tells the notifying caller when the passive queue is full", async () => {
+    const tool = createTool({
+      callGateway: vi.fn().mockResolvedValue({ key: targetSessionKey, agentId: "main" }),
+    });
+    for (let index = 0; index < 20; index += 1) {
+      enqueueSystemEventEntry(`pending notice ${index}`, { sessionKey: targetSessionKey });
+    }
+    const { details } = await tool.execute("notify-full", {
+      sessionKey: targetSessionKey,
+      message: "late notice",
+      mode: "notify",
+    });
+    expect(details).toMatchObject({
+      status: "error",
+      error: new SystemEventQueueFullError().message,
+    });
+    expect(peekSystemEvents(targetSessionKey)).toHaveLength(20);
   });
 
   it.each([

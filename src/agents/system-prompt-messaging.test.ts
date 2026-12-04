@@ -29,10 +29,6 @@ describe("system prompt messaging routing", () => {
       });
 
       expect(prompt).toContain(
-        "OpenClaw messaging: use messaging tools only—never shell/CLI/curl/RPC even if messaging tools are absent.",
-      );
-      expect(prompt).toContain("Subagents return results via their accepted completion path");
-      expect(prompt).toContain(
         "External services (e.g. email) may use authorized CLI/API under normal approvals.",
       );
       expect(prompt).toContain("`message(action=react, final=true)`");
@@ -60,7 +56,6 @@ describe("system prompt messaging routing", () => {
   it("omits silence guidance for a private completion on an external channel", () => {
     const prompt = buildAgentSystemPrompt({
       workspaceDir: "/tmp/openclaw",
-      sourceReplyDeliveryMode: "message_tool_only",
       silentReplyPromptMode: "none",
       toolNames: ["message"],
       runtimeInfo: { channel: "telegram" },

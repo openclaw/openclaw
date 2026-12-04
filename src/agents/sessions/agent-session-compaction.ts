@@ -57,6 +57,8 @@ type CompactionReason = "manual" | "threshold" | "overflow";
 type AutomaticCompactionOptions = CompactionRequestConstraints & {
   onSummaryReady?: () => void;
   itemId?: string;
+  /** Keep only the newest turn, as `/compact` does when nothing else can be summarized. */
+  minimumTail?: true;
 };
 type CompactionWorkOutcome =
   | { status: "completed"; result: CompactionResult; tokensAfter: number }
@@ -195,11 +197,16 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     await this.abort();
     const abortController = new AbortController();
     this.compactionAbortController = abortController;
-    const { itemId = generateSessionEntryId(), ...requestConstraints } = constraints ?? {};
+    const {
+      itemId = generateSessionEntryId(),
+      minimumTail,
+      ...requestConstraints
+    } = constraints ?? {};
     this.emit({ type: "compaction_start", reason: "manual", itemId });
 
     try {
-      const settings = this.settingsManager.getCompactionSettings();
+      const configured = this.settingsManager.getCompactionSettings();
+      const settings = minimumTail ? { ...configured, keepRecentTokens: 0 } : configured;
       let outcome: CompactionWorkOutcome;
       try {
         outcome = await this.runCompactionWork({

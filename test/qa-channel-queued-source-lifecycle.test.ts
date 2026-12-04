@@ -249,7 +249,7 @@ it.for([
     } finally {
       // Cleanup must not be what settles the source used by the assertions above.
       releasePoll.resolve();
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
       controller.abort();
       await outcome;
       await bus.stop();

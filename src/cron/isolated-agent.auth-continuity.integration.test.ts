@@ -355,11 +355,11 @@ it.each([
   ["configured key", undefined],
   [
     "unadopted stored account",
-    "Automation has no recorded inference account. Runtime openclaw would run openai/gpt-4.1 with stored account openai:platform. Record the account with openclaw automations edit <jobId> --model openai/gpt-4.1@openai:platform. For eligible host-managed accounts, openclaw doctor --fix can record it without pinning the model.",
+    "Automation has no recorded inference account. Runtime openclaw would run openai/gpt-4.1 with stored account openai:platform. Record the account with openclaw automations edit legacy-account --model openai/gpt-4.1@openai:platform. For eligible host-managed accounts, openclaw doctor --fix can record it without pinning the model.",
   ],
   ["replacement", undefined],
   ["revocation", undefined],
-] as const)("enforces %s before provider HTTP through the real runner", async (kind, error) => {
+] as const)("handles %s before provider HTTP through the real runner", async (kind, error) => {
   await withAuthState("cron-legacy-account", async (state) => {
     const openaiUrl = "https://api.openai.com/v1";
     const requests: Array<{ url: string; authorization: string | null }> = [];
@@ -416,9 +416,15 @@ it.each([
     expect(reloaded.inferenceBinding).toEqual(job.inferenceBinding);
     try {
       const result = await runStoredTurn(cfg, reloaded);
-      if (kind === "replacement" || kind === "revocation") {
-        // The changed account is never adopted: no openai request is sent with any key.
-        // Only its provider is refused; the configured local fallback still serves the run.
+      if (kind === "replacement") {
+        // Signed in again: the provider selects its account live, as a chat turn does.
+        expect(result.status, result.error).toBe("ok");
+        expect(requests[0]).toEqual({
+          url: `${openaiUrl}/responses`,
+          authorization: "Bearer synthetic-replacement-key",
+        });
+      } else if (kind === "revocation") {
+        // No account left on this provider: the configured local fallback serves the run.
         expect(result.status, result.error).toBe("ok");
         expect(requests.some(({ url }) => url.startsWith(openaiUrl))).toBe(false);
         expect(requests.length).toBeGreaterThan(0);
@@ -475,6 +481,7 @@ it.each([
       await writeConfig(state, cfg);
       const { CronService } = await import("./service.js");
       const { createNoopLogger } = await import("./service.test-harness.js");
+      const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
       const { createTestGatewayScheduler } =
         await import("../test-utils/gateway-scheduler-clock.js");
       const { createDirectChatContext } =
@@ -493,6 +500,8 @@ it.each([
           defaultAgentId: "main",
           log: createNoopLogger(),
           enqueueSystemEvent() {},
+          admitScheduledOccurrence: ({ job }) =>
+            admitScheduledOccurrence({ cfg, job, agentId: "main", trigger: "cron" }),
           onEvent(event) {
             if (event.action === "finished") {
               finished.push(event);

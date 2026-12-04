@@ -412,7 +412,7 @@ export async function maybeSpawnVisibleSession(
             requesterSenderIsOwner: params.options?.senderIsOwner === true,
             gitContributorProfileId: params.options?.gitContributorProfileId,
             ...(independent
-              ? {}
+              ? { createdIndependently: true }
               : { completionOwnerSessionKey: ownership.completionRequesterSessionKey }),
             ...(params.options?.sessionPermissionPolicy
               ? { inheritedPermissionMode: params.options.sessionPermissionPolicy.mode }
@@ -420,6 +420,7 @@ export async function maybeSpawnVisibleSession(
             ...(spawnModelAutoSelection ? { spawnModelAutoSelection } : {}),
             inheritedToolPolicy: {
               version: 1,
+              telegramPostingRestrictions: params.options?.telegramPostingRestrictions,
               allow: [...(params.options?.inheritedToolAllowlist ?? [])],
               deny: [...(params.options?.inheritedToolDenylist ?? [])],
               ...(delegation.policy ? { delegatedToolPolicy: delegation.policy } : {}),
@@ -594,7 +595,14 @@ export async function maybeSpawnVisibleSession(
       // Unsupervised: no run registration or completion route, and a failed
       // opening run leaves the created session available for inspection.
       const runStarted = response.runStarted === true;
-      return { status: "created", childSessionKey, sessionId, runStarted, runId, runError };
+      return {
+        status: "created",
+        childSessionKey,
+        sessionId,
+        runStarted,
+        runId,
+        ...(!runStarted && (response.runError || taskMessage) ? { runError } : {}),
+      };
     }
     const cleanupCreatedSession = () =>
       cleanupVisibleSpawnSession({

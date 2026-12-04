@@ -69,20 +69,18 @@ final class ShareExtensionUITests: XCTestCase {
         XCTAssertTrue(send.waitForExistence(timeout: 10), "Send button missing")
         XCTAssertTrue(cancel.exists, "Cancel button missing")
 
-        // Send is also disabled while preparing; wait for the preparing footer to
-        // clear so the empty-draft assertions target the ready state.
+        // A photo can be sent without a comment once preparation finishes.
         let preparing = photos.staticTexts["Preparing share…"]
         XCTAssertTrue(
             waitForNonExistence(of: preparing, timeout: 30),
             "Draft preparation did not finish"
         )
 
-        // Image-only share prepares an empty draft: placeholder guidance, send locked.
         XCTAssertTrue(
-            waitFor(send, enabled: false, timeout: 10),
-            "Send must stay disabled for an empty draft"
+            waitFor(send, enabled: true, timeout: 10),
+            "A prepared photo must enable Send without a comment"
         )
-        attachScreenshot(of: photos, named: "compose-empty-draft")
+        attachScreenshot(of: photos, named: "compose-photo-without-comment")
 
         draft.tap()
         let originalDraft = mode == "real_oversized" ? String(repeating: "x", count: 20001) : "Describe this image"
@@ -102,7 +100,7 @@ final class ShareExtensionUITests: XCTestCase {
         }
         XCTAssertTrue(
             waitFor(send, enabled: true, timeout: 10),
-            "Send must enable once the draft has text"
+            "Send must remain enabled after adding a comment"
         )
         attachScreenshot(of: photos, named: "compose-ready")
 

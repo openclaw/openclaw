@@ -15,6 +15,7 @@ import { createApplicationGatewaySnapshot } from "../../test-helpers/application
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createSessionCapabilityFixture } from "../chat/chat-session-capability.test-support.ts";
 import { createCronPage } from "./cron-page-state.ts";
 import { CronPageContent } from "./cron-page.tsx";
 
@@ -135,6 +136,11 @@ export function createContext(
     }),
     gateway,
     agentIdentity: createAgentIdentityCapability(gateway),
+    sessions: createSessionCapabilityFixture({
+      canonicalListReady: false,
+      list: async () => null,
+      describe: async () => ({ session: null }),
+    }),
     agents: {
       state: {
         agentsList: { defaultId: "main", agents: [{ id: "main" }] },
@@ -147,6 +153,7 @@ export function createContext(
     acquireChannels: () => channels,
     runtimeConfig: {
       state: { configSnapshot: null },
+      ensureLoaded: vi.fn(async () => undefined),
       subscribe,
     },
     agentSelection: {

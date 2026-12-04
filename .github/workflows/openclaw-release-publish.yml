@@ -429,6 +429,8 @@ jobs:
           sparse-checkout: |
             package.json
             apps/android/version.json
+            /CHANGELOG.md
+            /CHANGELOG/
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -534,6 +536,14 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
+      - name: Recheck stable picks at publication
+        if: ${{ !contains(inputs.tag, '-beta.') }}
+        env:
+          SOURCE_SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          git fetch --no-tags --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
+          node .release-validation-tooling/scripts/release-backport-companions.mjs --candidate "$SOURCE_SHA" --scan-end refs/remotes/origin/main --check
+
       - name: Setup qualification verifier dependencies
         uses: ./.release-validation-tooling/.github/actions/setup-pnpm-store-cache
         with:
@@ -547,6 +557,13 @@ jobs:
         env:
           CI: "true"
         run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+
+      - name: Check release notes against the final code
+        if: ${{ inputs.publish_openclaw_npm }}
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_SHA: ${{ steps.ref.outputs.sha }}
+        run: node .release-validation-tooling/scripts/check-release-notes-range.mts "$RELEASE_TAG" "$RELEASE_SHA" "$GITHUB_REPOSITORY" .release-validation-tooling
 
       - name: Acquire authenticated publication manifest
         if: ${{ inputs.release_evidence_mode == 'full-release-validation' && (inputs.publish_openclaw_npm || inputs.plugin_publish_scope == 'all-publishable' || inputs.preflight_run_id != '' || inputs.full_release_validation_run_id != '') }}
@@ -856,6 +873,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_NPM_DIST_TAG: ${{ inputs.npm_dist_tag }}
           EXPECTED_SHA: ${{ steps.ref.outputs.sha }}
+          PUBLISH_OPENCLAW_NPM: ${{ inputs.publish_openclaw_npm }}
           PLUGIN_SDK_API_ACKNOWLEDGEMENT: ${{ fromJSON(steps.full_manifest.outcome == 'success' && toJSON(steps.full_manifest.outputs.plugin_sdk_api_acknowledgement) || toJSON(inputs.plugin_sdk_api_acknowledgement)) }}
           PLUGIN_SDK_API_VALIDATOR: ${{ github.workspace }}/.release-validation-tooling/scripts/plugin-sdk-api-release-evidence.mjs
           PREFLIGHT_WORKFLOW_SHA: ${{ steps.preflight_artifact.outputs.head_sha }}
@@ -915,6 +933,8 @@ jobs:
               echo "Preflight manifest Plugin SDK API evidence does not match its immutable artifact." >&2
               exit 1
             fi
+          fi
+          if [[ "$(jq -r '.version' "$manifest")" != "4" || ( "$PUBLISH_OPENCLAW_NPM" == true && "$RELEASE_NPM_DIST_TAG" == latest ) ]]; then
             current_selector_version="$(npm view "openclaw@${RELEASE_NPM_DIST_TAG}" version)"
             current_selector_ref="v${current_selector_version}"
             if ! git rev-parse --verify "${current_selector_ref}^{commit}" >/dev/null 2>&1; then
@@ -922,6 +942,10 @@ jobs:
                 "refs/tags/${current_selector_ref}:refs/tags/${current_selector_ref}"
             fi
             current_selector_sha="$(git rev-parse "${current_selector_ref}^{commit}")"
+          fi
+          if [[ "$PUBLISH_OPENCLAW_NPM" == true && "$RELEASE_NPM_DIST_TAG" == latest ]]; then
+            node .release-validation-tooling/scripts/check-release-stable-carry.mts \
+              "$RUNNER_TEMP/full-release-validation-manifest/full-release-validation-manifest.json" "$RELEASE_TAG" "$EXPECTED_SHA" "$current_selector_ref" "$GITHUB_WORKSPACE" .release-validation-tooling
           fi
           extended_stable_preflight=false
           expected_extended_stable_branch=""
@@ -1407,7 +1431,8 @@ jobs:
       contents: write
       id-token: write
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # Child waits plus up to one hour each of core visibility and final npm readback.
+    timeout-minutes: 270
     environment: npm-release
     steps:
       - name: Checkout release SHA
@@ -2231,15 +2256,16 @@ jobs:
             exit 0
           fi
           # Verify every original qualified package after the child settles. Only
-          # the exact operator-approved deferrals may remain unpublished.
+          # authenticated ENEEDAUTH checkpoints or operator-approved deferrals may remain unpublished.
           if [[ -n "${PREPARED_NPM_ARTIFACT:-}" ]]; then
-            node --input-type=module <<'NODE'
+            node --import tsx --input-type=module <<'NODE'
           import { main } from './.release-harness/scripts/plugin-npm-prepared-release.mjs';
           const env = process.env;
           await main(['load', '--report-capacity', 'true', '--source-sha', env.TARGET_SHA, '--selection-mode', 'all-publishable',
             '--npm-dist-tag', env.RELEASE_NPM_DIST_TAG === 'extended-stable' ? 'extended-stable' : 'default',
             '--require-published', 'true',
             '--core-deferral-parent', 'true',
+            '--plugin-npm-child-run', env.CHILD_PLUGIN_NPM_RUN_ID,
             '--cache-dir', env.RUNNER_TEMP + '/core-roster-downloads',
             '--output-dir', env.RUNNER_TEMP + '/core-roster-packages',
             '--output', env.RUNNER_TEMP + '/core-roster.json',

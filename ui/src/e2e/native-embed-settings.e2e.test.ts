@@ -143,7 +143,9 @@ suite.define(() => {
           await waitForControlUiRoute(page, { routeId: destination.from });
           if (destination.from === "memory") {
             await page.getByRole("tab", { name: destination.tab, exact: true }).click();
-            await page.locator('a[href="/memory-import"]').click();
+            const importLink = page.getByRole("link", { name: /^Import memory/u });
+            expect(await importLink.getAttribute("href")).toBe("/memory-import?agent=main");
+            await importLink.click();
           } else {
             await page.getByRole("tab", { name: destination.tab, exact: true }).click();
           }

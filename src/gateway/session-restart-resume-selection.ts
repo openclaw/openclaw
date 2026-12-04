@@ -14,16 +14,17 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   getAgentRunContext,
   hasAgentRunContextExecutionOwner,
+  isCronOwnedRestartRun,
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { getRpcSourceForSignal } from "../sessions/session-controller.rpc-sources.js";
 import {
   activeSessionOperations,
-  getOperationBackendRunIds,
   hasCommittedReplyOperationOutcome,
 } from "../sessions/session-controller.state.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
@@ -62,6 +63,7 @@ export type SessionIdentity = {
   storePath: string;
   sessionId?: string;
   needsResume: boolean;
+  sourceRunId?: string;
   scheduledAutomation?: boolean;
   parked?: boolean;
   directChat?: boolean;
@@ -161,15 +163,9 @@ export async function selectLiveRestartResumeSessions(
           provenance?.kind === "internal_system" &&
           provenance.sourceTool === "restart"));
     // Cron owns interrupted occurrences, including those targeting an ordinary conversation.
-    let scheduledAutomation = claim?.sources.some((item) => item.run.scheduledAutomation);
-    if (scheduledAutomation) {
-      for (const runId of getOperationBackendRunIds(operation) ?? []) {
-        if (getAgentRunContext(runId)?.acceptedUserReply) {
-          scheduledAutomation = false;
-          break;
-        }
-      }
-    }
+    const scheduledAutomation =
+      claim?.sources.some((item) => item.run.scheduledAutomation) &&
+      !readReplyOperationAcceptedUserReply(operation);
     add({
       sessionKey: operation.key,
       agentId: operation.agentId,
@@ -185,16 +181,23 @@ export async function selectLiveRestartResumeSessions(
         !hasCommittedReplyOperationOutcome(operation),
     });
   }
+  const liveSources = new Map<string, string | null>();
+  const sourceKey = (agentId: string, sessionKey: string, sessionId: string) =>
+    JSON.stringify([agentId, sessionKey, sessionId]);
   for (const runId of listLiveAgentRunIds()) {
     if (!hasAgentRunContextExecutionOwner(runId)) {
       continue;
     }
-    const operation = findSessionControllerOperationByRunId(runId);
-    if (operation) {
+    const run = getAgentRunContext(runId);
+    if (run?.agentId && run.sessionKey && run.sessionId) {
+      // Several executions can share one incarnation. A shutdown snapshot cannot choose among them.
+      const key = sourceKey(run.agentId, run.sessionKey, run.sessionId);
+      liveSources.set(key, liveSources.has(key) ? null : runId);
+    }
+    if (findSessionControllerOperationByRunId(runId)) {
       continue;
     }
-    const run = getAgentRunContext(runId);
-    if (run?.sessionKey && (!run.cronRunsByJobId?.size || run.acceptedUserReply)) {
+    if (run?.sessionKey && !isCronOwnedRestartRun(run)) {
       add({ sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
     }
   }
@@ -209,6 +212,14 @@ export async function selectLiveRestartResumeSessions(
         error,
       });
     });
+  }
+  for (const session of sessions.values()) {
+    // A promoted child has no requester incarnation of its own and cannot donate its tool receipts.
+    if (session.sessionId) {
+      session.sourceRunId =
+        liveSources.get(sourceKey(session.agentId, session.sessionKey, session.sessionId)) ??
+        undefined;
+    }
   }
   return sessions;
 }
