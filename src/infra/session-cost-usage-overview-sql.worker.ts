@@ -52,7 +52,7 @@ export type UsageOverviewSqlCreator = {
 };
 
 /** The unfiltered overview of one agent database, decided and summed in SQL. */
-export type UsageOverviewSqlReport = {
+type UsageOverviewSqlReport = {
   /** Sessions in the report: transcripts written since the range start, owned by a session. */
   population: number;
   /** Sessions without usage rows for their current transcript (refresh or backfill pending). */
@@ -99,7 +99,7 @@ export type UsageOverviewSqlReport = {
 };
 
 /** Why a store keeps the per-session overview path. */
-export type UsageOverviewSqlRefusal =
+type UsageOverviewSqlRefusal =
   | "no-fact-columns"
   | "orphan-windows"
   | "foreign-keys"
@@ -119,15 +119,17 @@ type ReportRow = {
   k3: string | null;
   /** Missing-price label of the `*-missing` groups, whose count is `sessions`. */
   k4: string | null;
-  num: number | null;
+  /** A report day index, or the comma-joined active day indexes of `creator-activity`. */
+  num: number | string | null;
   sessions: number;
-  cached: number;
-  counted: number;
-  pending: number;
-  stale: number;
+  /** Sums are NULL over an empty population. */
+  cached: number | null;
+  counted: number | null;
+  pending: number | null;
+  stale: number | null;
   latest: number | null;
-  messages: number;
-  errors: number;
+  messages: number | null;
+  errors: number | null;
   longest: number | null;
   duration: number;
   duration_count: number;
@@ -170,7 +172,7 @@ function readUsageOverviewSqlInDatabase(
         .selectAll(),
       // SAFETY: `query` is this module's statement, typed with the row shape it selects.
     ).rows as T[];
-  const one = (query: RawBuilder<{ count: number }>) => Number(run(query)[0]?.count ?? 0);
+  const one = (query: RawBuilder<{ count: number }>) => run(query)[0]?.count ?? 0;
   const internal = internalKey();
   const windows = sql`session_windows w WHERE w.transcript_updated_at >= ${params.startMs} AND NOT ${internal}`;
   const agentPrefix = `agent:${params.agentId}:`;
@@ -261,7 +263,7 @@ function readUsageOverviewSqlInDatabase(
     ] as const) {
       if (value) {
         // SQLite substr counts code points.
-        filters.push(`${kind}${[...row.session_id].length}:${row.session_id}${value}`);
+        filters.push(`${kind}${Array.from(row.session_id).length}:${row.session_id}${value}`);
       }
     }
   }
@@ -459,7 +461,7 @@ UNION ALL SELECT ${columns({ kind: "tool", k1: sql`value` })} FROM (
     // SAFETY: every TOTAL_COLUMNS key is assigned below before the record is read.
     const values = {} as Record<(typeof TOTAL_COLUMNS)[number], number>;
     for (const column of TOTAL_COLUMNS) {
-      values[column] = Number(row[column]);
+      values[column] = row[column];
     }
     return values;
   };
@@ -471,7 +473,7 @@ UNION ALL SELECT ${columns({ kind: "tool", k1: sql`value` })} FROM (
     if (row.kind.endsWith("-missing")) {
       const key = JSON.stringify([row.kind, row.k1, row.k2, row.k3, row.num]);
       const counts = missing.get(key) ?? {};
-      counts[row.k4!] = (counts[row.k4!] ?? 0) + Number(row.sessions);
+      counts[row.k4!] = (counts[row.k4!] ?? 0) + row.sessions;
       missing.set(key, counts);
     }
   }
@@ -480,36 +482,36 @@ UNION ALL SELECT ${columns({ kind: "tool", k1: sql`value` })} FROM (
   const summary = rows.find((row) => row.kind === "summary");
   const of = (kind: string) => rows.filter((row) => row.kind === kind);
   const filter = (kind: string) =>
-    of(kind).map((row) => ({ value: row.k1!, sessions: Number(row.sessions) }));
+    of(kind).map((row) => ({ value: row.k1!, sessions: row.sessions }));
   return {
-    population: Number(summary?.sessions ?? 0),
-    pending: Number(summary?.pending ?? 0),
-    stale: Number(summary?.stale ?? 0),
-    refreshedAt: Number(summary?.latest ?? 0),
-    counted: Number(summary?.counted ?? 0),
-    longestDurationMs: Math.max(0, Number(summary?.longest ?? 0)),
-    durationMs: Number(summary?.duration ?? 0),
-    durationCount: Number(summary?.duration_count ?? 0),
+    population: summary?.sessions ?? 0,
+    pending: summary?.pending ?? 0,
+    stale: summary?.stale ?? 0,
+    refreshedAt: summary?.latest ?? 0,
+    counted: summary?.counted ?? 0,
+    longestDurationMs: Math.max(0, summary?.longest ?? 0),
+    durationMs: summary?.duration ?? 0,
+    durationCount: summary?.duration_count ?? 0,
     tableTotals: {
-      tokens: Number(summary?.total_tokens ?? 0),
-      cost: Number(summary?.total_cost ?? 0),
-      errors: Number(summary?.errors ?? 0),
+      tokens: summary?.total_tokens ?? 0,
+      cost: summary?.total_cost ?? 0,
+      errors: summary?.errors ?? 0,
     },
     channels: of("channel").map((row) => ({
       channel: channelNames[Number(row.k1)]!,
-      sessions: Number(row.sessions),
-      latest: Number(row.latest),
-      totals: Number(row.cached) > 0 ? totalsOf(row) : null,
+      sessions: row.sessions,
+      latest: row.latest ?? 0,
+      totals: (row.cached ?? 0) > 0 ? totalsOf(row) : null,
       missing: missingOf("channel", row),
     })),
     creators: of("creator")
-      .toSorted((left, right) => Number(right.latest) - Number(left.latest))
+      .toSorted((left, right) => (right.latest ?? 0) - (left.latest ?? 0))
       .map((row) =>
         Object.assign({}, creatorOf(row), {
-          sessions: Number(row.sessions),
-          counted: Number(row.counted),
-          latest: Number(row.latest),
-          totals: Number(row.cached) > 0 ? totalsOf(row) : null,
+          sessions: row.sessions,
+          counted: row.counted ?? 0,
+          latest: row.latest ?? 0,
+          totals: (row.cached ?? 0) > 0 ? totalsOf(row) : null,
           missing: missingOf("creator", row),
         }),
       ),
@@ -523,7 +525,7 @@ UNION ALL SELECT ${columns({ kind: "tool", k1: sql`value` })} FROM (
     creatorActivity: of("creator-activity").map((row) =>
       Object.assign({}, creatorOf(row), {
         days: String(row.num ?? ""),
-        sessions: Number(row.sessions),
+        sessions: row.sessions,
       }),
     ),
     filters: { provider: filter("provider"), model: filter("model"), tool: filter("tool") },
@@ -535,7 +537,7 @@ function internalKey() {
   return sql`(w.session_key LIKE 'agent:%' AND substr(w.session_key, 7 + instr(substr(w.session_key, 7), ':'), ${INTERNAL_SESSION_EFFECTS_SEGMENT.length + 1}) = ${`${INTERNAL_SESSION_EFFECTS_SEGMENT}:`})`;
 }
 
-export type UsageOverviewSqlPageRow = {
+type UsageOverviewSqlPageRow = {
   sessionId: string;
   sessionKey: string;
   updatedAt: number;

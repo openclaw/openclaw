@@ -59,7 +59,8 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
       const models = [
         ["openai", "gpt-a"],
         ["anthropic", "claude-b"],
-        ["fixture", "unpriced"],
+        // An unpriced model whose name is also an Object.prototype property.
+        ["fixture", "constructor"],
       ] as const;
       const creators: Array<Partial<SessionEntry>> = [
         { createdActor: { type: "human", source: "profile", id: ada.id } },

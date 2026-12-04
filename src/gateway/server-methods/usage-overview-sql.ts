@@ -109,13 +109,16 @@ export function summarizeUsageOverviewSql(params: {
   config: OpenClawConfig;
 }): UsageOverviewSqlSummary {
   const profiles: Parameters<typeof projectSessionActor>[1] = new Map();
-  const counts: UsageFilterOptionCounts = {
-    agent: {},
-    channel: {},
-    provider: {},
-    model: {},
-    tool: {},
+  // Maps, so option names such as `constructor` never meet inherited properties.
+  const counts = {
+    agent: new Map<string, number>(),
+    channel: new Map<string, number>(),
+    provider: new Map<string, number>(),
+    model: new Map<string, number>(),
+    tool: new Map<string, number>(),
   };
+  const count = (map: Map<string, number>, key: string, sessions: number) =>
+    map.set(key, (map.get(key) ?? 0) + sessions);
   const summary: UsageOverviewSqlSummary = {
     usage: [],
     attribution: {
@@ -133,7 +136,7 @@ export function summarizeUsageOverviewSql(params: {
     tableTotals: { tokens: 0, cost: 0, errors: 0 },
     durationMs: 0,
     durationCount: 0,
-    filterOptionCounts: counts,
+    filterOptionCounts: { agent: {}, channel: {}, provider: {}, model: {}, tool: {} },
     creatorOptions: [],
     cachedFiles: 0,
     refreshedAt: 0,
@@ -166,17 +169,17 @@ export function summarizeUsageOverviewSql(params: {
     attribution.sessionCount! += report.counted;
     longest = Math.max(longest, report.longestDurationMs);
     if (report.population > 0) {
-      counts.agent[agent.agentId] = (counts.agent[agent.agentId] ?? 0) + report.population;
+      count(counts.agent, agent.agentId, report.population);
     }
     for (const { channel, sessions, totals, latest, missing } of report.channels) {
-      counts.channel[channel] = (counts.channel[channel] ?? 0) + sessions;
+      count(counts.channel, channel, sessions);
       if (totals) {
         channels.push({ latest, channel, totals: totalsOf(totals, missing) });
       }
     }
     for (const key of ["provider", "model", "tool"] as const) {
       for (const { value, sessions } of report.filters[key]) {
-        counts[key][value] = (counts[key][value] ?? 0) + sessions;
+        count(counts[key], value, sessions);
       }
     }
     // One projection per stored creator group; groups can share a projected key.
@@ -277,5 +280,12 @@ export function summarizeUsageOverviewSql(params: {
     attribution.longestSessionDurationMs = longest;
   }
   summary.creatorOptions = [...creatorOptions.values()];
+  summary.filterOptionCounts = {
+    agent: Object.fromEntries(counts.agent),
+    channel: Object.fromEntries(counts.channel),
+    provider: Object.fromEntries(counts.provider),
+    model: Object.fromEntries(counts.model),
+    tool: Object.fromEntries(counts.tool),
+  };
   return summary;
 }
