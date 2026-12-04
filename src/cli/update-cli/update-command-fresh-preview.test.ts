@@ -26,7 +26,6 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { VERSION } from "../../version.js";
 import * as oneShotExit from "../one-shot-exit.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
@@ -43,6 +42,7 @@ import {
   expectFreshStatePreserved,
   expectNoFreshCalls,
   denyFreshLeaseRelease,
+  freshUpdateFixtureVersion,
   installFreshUpdateFixture,
   targetMetadata,
   writeFreshJson,
@@ -136,15 +136,18 @@ function prepareCurrentUpdate() {
   writeConfig({ plugins: { enabled: false }, gateway: { mode: "local" } });
   openOpenClawStateDatabase();
   allowPackageRuntime();
-  writeFreshJson(path.join(fixture.root, "package.json"), { name: "openclaw", version: VERSION });
-  vi.mocked(shared.resolveTargetVersion).mockResolvedValue({ version: VERSION });
+  writeFreshJson(path.join(fixture.root, "package.json"), {
+    name: "openclaw",
+    version: freshUpdateFixtureVersion,
+  });
+  vi.mocked(shared.resolveTargetVersion).mockResolvedValue({ version: freshUpdateFixtureVersion });
   vi.mocked(updateCheck.resolveNpmChannelTag).mockResolvedValue({
     tag: "latest",
-    version: VERSION,
+    version: freshUpdateFixtureVersion,
   });
   vi.mocked(packageMetadata.fetchNpmPackageTargetStatus).mockResolvedValue({
     ...targetMetadata,
-    version: VERSION,
+    version: freshUpdateFixtureVersion,
     schemaVersions: { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
   });
 }

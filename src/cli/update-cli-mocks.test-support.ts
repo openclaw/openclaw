@@ -168,6 +168,12 @@ export const fixtureEnvSnapshot = captureEnv([
   "npm_config_globalconfig",
 ]);
 
+// These companion fixtures model a stable installation, not the release being tested.
+vi.mock("../version.js", async (original) => ({
+  ...(await original<typeof import("../version.js")>()),
+  VERSION: "2026.11.13",
+}));
+
 vi.mock("@clack/prompts", () => ({
   confirm,
   select: (params: Parameters<typeof import("@clack/prompts").select>[0]) =>

@@ -20,6 +20,14 @@ import * as packageUpdate from "./update-command-package.js";
 import * as commandRun from "./update-command-run.js";
 import * as servicePlan from "./update-command-service-plan.js";
 
+// Pin the simulated updater independently of the checkout's release stream.
+const simulatedVersion = vi.hoisted(() => "2026.9.3");
+export const freshUpdateFixtureVersion = simulatedVersion;
+vi.mock("../../version.js", async (original) => ({
+  ...(await original<typeof import("../../version.js")>()),
+  VERSION: simulatedVersion,
+}));
+
 export const targetMetadata = {
   version: "2026.9.2",
   nodeEngine: null,

@@ -50,6 +50,11 @@ import {
 } from "./update-package-publication.test-support.js";
 
 const mocks = vi.hoisted(() => ({ root: vi.fn() }));
+// Activation previews select explicit package targets from a stable installation.
+vi.mock("../../version.js", async (original) => ({
+  ...(await original<typeof import("../../version.js")>()),
+  VERSION: "2026.11.13",
+}));
 vi.mock("./shared.js", async (original) => ({
   ...(await original<typeof import("./shared.js")>()),
   resolveUpdateRoot: mocks.root,
