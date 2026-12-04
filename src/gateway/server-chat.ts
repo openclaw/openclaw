@@ -528,10 +528,12 @@ export function createAgentEventHandler({
               return;
             }
             void failureNotice.then((notice) => {
-              if (notice === null) return;
+              if (notice === null) {
+                return;
+              }
               if (notice !== undefined) {
                 payload.errorMessage = notice;
-                if (payload.errorDetail) delete payload.errorDetail.providerErrorMessagePreview;
+                delete payload.errorDetail?.providerErrorMessagePreview;
               }
               sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
             });

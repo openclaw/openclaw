@@ -14,8 +14,7 @@ import { projectSessionActivitySummary } from "../session-activity-summary-state
 import { sessionModelRevision } from "../session-model-revision.js";
 import { isSessionPermissionChangePending } from "../session-permission-change.js";
 import type { SessionRowPlacementFactsReader } from "../session-row-placement-projection.types.js";
-import { getSessionRowProjection } from "../session-row-projection-access.js";
-import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
+import { captureRuntimeSessionTarget, type SessionRuntimeScope } from "../session-runtime-scope.js";
 import type { GatewaySessionRow } from "../session-utils.types.js";
 import {
   projectWorkerPlacementMove,
@@ -36,9 +35,9 @@ export function readSessionRowFacts(params: {
   target: Pick<GatewayStoredSessionTarget, "agentId" | "storeTarget"> & { key: string };
   entry: SessionEntry;
   preparedRuntimeOwnership?: AgentHarnessSessionRuntimeOwnership | null;
+  physicalPaths?: SessionRuntimeScope["physicalPaths"];
   context?: {
     resolveGatewayContext?: GatewayContextResolver;
-    sessionRowProjectionOwner?: object;
     workerPlacementDiskSpaceReader?: WorkerPlacementDiskSpaceReader;
     workerPlacementRunnerAvailabilityReader?: WorkerPlacementRunnerAvailabilityReader;
     workerPlacementRuntimeInstallReader?: WorkerPlacementRuntimeInstallReader;
@@ -64,12 +63,11 @@ export function readSessionRowFacts(params: {
   const context = sourceContext ?? {};
   // Source cleanup can outlive execution. The receipt names its exact RPC run; no liveness scan.
   const pendingFailure = (runId = entry.lastRunId) => {
-    if (!runId || !hasRpcSource(runId)) return;
+    if (!runId || !hasRpcSource(runId)) {
+      return undefined;
+    }
     const target = captureRuntimeSessionTarget(
-      {
-        storePath: storeTarget.storePath,
-        physicalPaths: getSessionRowProjection(context)?.physicalPaths,
-      },
+      { storePath: storeTarget.storePath, physicalPaths: params.physicalPaths },
       { sessionKey: key, agentId },
     );
     const source = getRpcSourceForGateway(runId, context.resolveGatewayContext, target);
@@ -163,6 +161,7 @@ export function readSessionRowFacts(params: {
         key === next.target.key &&
         agentId === next.target.agentId &&
         storeTarget.storePath === next.target.storeTarget.storePath &&
+        params.physicalPaths === next.physicalPaths &&
         sourceContext === next.context &&
         placementFactsReader === next.placementFactsReader &&
         activitySummaryEnabled === next.activitySummaryEnabled &&

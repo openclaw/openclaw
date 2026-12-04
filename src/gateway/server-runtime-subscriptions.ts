@@ -274,7 +274,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             delegateChatError: (runId, event, linked) => {
               const entry = getScopedRpcSource(runId);
               const presentation = entry?.adapter.chatFailurePresentation;
-              if (presentation?.event === event) return presentation.promise;
+              if (presentation?.event === event) {
+                return presentation.promise;
+              }
               if (linked || !entry || entry.adapter.kind === "agent") {
                 return false;
               }

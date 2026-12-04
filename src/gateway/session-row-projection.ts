@@ -416,6 +416,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       context: metadata.current,
       subagentInputs: metadata.subagentInputs,
       gatewayContext: params.context,
+      physicalPaths: scope.physicalPaths,
       placementFactsReader: placementFacts,
       links,
       readSourceEntry: (key) => readSourceEntry(row, key, databaseFacts !== undefined),

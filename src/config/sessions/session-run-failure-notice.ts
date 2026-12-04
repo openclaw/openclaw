@@ -16,14 +16,17 @@ export async function amendSessionFailureNotice(
   readSource?: CapturedSessionEntryReadSource,
 ): Promise<string | undefined> {
   const { runId, notice } = rewrite;
-  if (runId !== terminal.runId || (terminal.sessionId && terminal.sessionId !== input.sessionId))
-    return;
+  if (runId !== terminal.runId || (terminal.sessionId && terminal.sessionId !== input.sessionId)) {
+    return undefined;
+  }
   return withSessionTranscriptWriteAssertion(input, assertCurrent, async () => {
     const id = await withPreparedTranscriptCorrection(
       input,
       async (transcript) => {
         const events = await transcript.readEvents();
-        if (!isRecord(events[0]) || events[0].id !== input.entryId) return;
+        if (!isRecord(events[0]) || events[0].id !== input.entryId) {
+          return undefined;
+        }
         const index = events.findIndex(
           (event) => readSessionTranscriptFailureRunId(event) === runId,
         );
@@ -33,8 +36,9 @@ export async function amendSessionFailureNotice(
           !isRecord(saved.details) ||
           typeof saved.id !== "string" ||
           saved.display !== true
-        )
-          return;
+        ) {
+          return undefined;
+        }
         const { desktopNotice: _old, ...details } = saved.details;
         await transcript.replaceEvents(
           events.with(index, {
@@ -47,7 +51,9 @@ export async function amendSessionFailureNotice(
       },
       input.rawSeq - 1,
     );
-    if (!id) return;
+    if (!id) {
+      return undefined;
+    }
     await patchSessionEntryTarget(
       {
         ...input,

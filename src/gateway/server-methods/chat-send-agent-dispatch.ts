@@ -225,6 +225,47 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     dispatchStartedAtMs,
   } = createOperatorChatSendServerTiming(params);
   emitServerTiming("dispatch-started");
+  async function settleFailurePresentation() {
+    const presentation = activeRunAbort.entry.adapter.chatFailurePresentation;
+    if (!presentation?.event) {
+      return;
+    }
+    let notice: string | undefined;
+    try {
+      // Join the native write, never the other way around. If dispatch dies before
+      // the hook settles, the original receipt and its diagnostic are already durable.
+      await waitForChatAbortTerminalPersistence(activeRunAbort.entry);
+      delete activeRunAbort.entry.adapter.chatErrorDispatchOwned;
+      const input = userTurnRecorder.getAdmissionReceipt();
+      if (input && isRunCurrent()) {
+        for (const { kind, input: delivered } of replyDispatch.deliveredReplies) {
+          const payload = readChatSendReplyPayload(delivered);
+          const rewrite = getReplyPayloadMetadata(payload)?.rewrittenFailure;
+          if (
+            kind !== "final" ||
+            !rewrite ||
+            !payload.text?.trim() ||
+            payload.text === rewrite.originalText
+          ) {
+            continue;
+          }
+          notice = await amendSessionFailureNotice(
+            input,
+            presentation.event,
+            { runId: rewrite.runId, notice: payload.text.trim() },
+            admission.assertWorkAdmissionCurrent,
+            session.readSource,
+          );
+          break;
+        }
+      }
+    } catch (error) {
+      context.logGateway.warn(`webchat failure correction failed: ${formatForLog(error)}`);
+    } finally {
+      delete activeRunAbort.entry.adapter.chatFailurePresentation;
+      presentation.resolve(isRunCurrent() ? notice : null);
+    }
+  }
   const dispatchAdmission = {
     run: async <T>(operation: () => Promise<T>) => {
       using admissionWait = diagnostics.scope("detail.dispatch.admission_wait");
@@ -246,9 +287,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         acceptedMessageInjection = await settleChatSendMessageInjection(messageInjectionAttempt);
         messageInjectionAttempt = await injectionDisposition.observe(messageInjectionAttempt);
         injectionPhase?.finish();
-        return await (acceptedMessageInjection
-          ? operation()
-          : withCurrentUserTurnInput(userTurnRecorder, operation));
+        try {
+          return await (acceptedMessageInjection
+            ? operation()
+            : withCurrentUserTurnInput(userTurnRecorder, operation));
+        } finally {
+          await settleFailurePresentation();
+        }
       });
     },
   };
@@ -533,46 +578,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         },
       ).catch(dispatchErrorLifecycle.captureUnstartedFailure),
     )
-    .finally(async () => {
-      const presentation = activeRunAbort.entry.adapter.chatFailurePresentation;
-      if (!presentation?.event) {
-        return;
-      }
-      let notice: string | undefined;
-      try {
-        // Join the native write, never the other way around. If dispatch dies before
-        // the hook settles, the original receipt and its diagnostic are already durable.
-        await waitForChatAbortTerminalPersistence(activeRunAbort.entry);
-        delete activeRunAbort.entry.adapter.chatErrorDispatchOwned;
-        const input = userTurnRecorder.getAdmissionReceipt();
-        if (input && isRunCurrent()) {
-          for (const { kind, input: delivered } of replyDispatch.deliveredReplies) {
-            const payload = readChatSendReplyPayload(delivered);
-            const rewrite = getReplyPayloadMetadata(payload)?.rewrittenFailure;
-            if (
-              kind !== "final" ||
-              !rewrite ||
-              !payload.text?.trim() ||
-              payload.text === rewrite.originalText
-            )
-              continue;
-            notice = await amendSessionFailureNotice(
-              input,
-              presentation.event,
-              { runId: rewrite.runId, notice: payload.text.trim() },
-              admission.assertWorkAdmissionCurrent,
-              session.readSource,
-            );
-            break;
-          }
-        }
-      } catch (error) {
-        context.logGateway.warn(`webchat failure correction failed: ${formatForLog(error)}`);
-      } finally {
-        delete activeRunAbort.entry.adapter.chatFailurePresentation;
-        presentation.resolve(isRunCurrent() ? notice : null);
-      }
-    })
     .then(async (dispatchResult) => {
       diagnostics.finish(dispatchDisposition);
       if (dispatchResult.deferredToActiveRun === "followup" && queuedFollowup.isEnqueued()) {
