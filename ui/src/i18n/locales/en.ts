@@ -515,7 +515,7 @@ const startupEnglish = {
     runtime: {},
     composerTitle: "Task progress",
 
-    clearFailed: "Could not clear saved progress card.",
+    clearFailed: "Couldn’t confirm that saved progress was cleared.",
     refresh: {},
 
     activity: {},
