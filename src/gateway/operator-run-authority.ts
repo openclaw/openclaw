@@ -40,8 +40,10 @@ import {
   readGatewayDeviceReconnectSourceIdentity,
   retainGatewayDeviceRevocation,
 } from "./device-revocation.js";
-import { usesSharedSecretGatewayMethod } from "./http-auth-user-profile.js";
-import type { AuthorizedGatewayHttpRequest } from "./http-auth-utils.js";
+import {
+  usesSharedSecretGatewayMethod,
+  type AuthenticatedHttpUserProfile,
+} from "./http-auth-user-profile.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   openclawIdSubjectRolePolicy,
@@ -277,8 +279,17 @@ export function captureChannelOperatorRunAuthority(input: {
   });
 }
 
+/**
+ * HTTP credential facts read here; AuthorizedGatewayHttpRequest satisfies it. Kept structural so
+ * this module does not import http-auth-utils, which would close an import cycle on this branch.
+ */
+type GatewayHttpRequestAuthFacts = AuthenticatedHttpUserProfile & {
+  authMethod?: Parameters<typeof usesSharedSecretGatewayMethod>[0];
+  hasCurrentClientAuthority?: () => boolean;
+};
+
 /** A shared HTTP credential must have been attributed to the canonical owner by HTTP auth. */
-export function isGatewayHttpSharedSecretOwner(request: AuthorizedGatewayHttpRequest): boolean {
+export function isGatewayHttpSharedSecretOwner(request: GatewayHttpRequestAuthFacts): boolean {
   return (
     usesSharedSecretGatewayMethod(request.authMethod) &&
     request.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID &&
@@ -291,7 +302,7 @@ export function isGatewayHttpSharedSecretOwner(request: AuthorizedGatewayHttpReq
 export async function captureGatewayOperatorRunAuthority(input: {
   client: GatewayClient | null;
   /** Only HTTP ingress supplies the request returned by its credential authorizer. */
-  httpRequestAuth?: AuthorizedGatewayHttpRequest;
+  httpRequestAuth?: GatewayHttpRequestAuthFacts;
   context: Pick<
     GatewayRequestContext,
     "getRuntimeConfig" | "getCommittedRuntimeConfig" | "resolveGatewayContext"

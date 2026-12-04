@@ -8,7 +8,7 @@ import type { ResolvedGatewayAuth } from "./auth.js";
 import { handleControlUiAvatarRequest } from "./control-ui.js";
 import { makeMockHttpResponse } from "./test-http-response.js";
 
-export function setupTrustedProxyAuth(): ResolvedGatewayAuth {
+function setupTrustedProxyAuth(): ResolvedGatewayAuth {
   vi.spyOn(os, "networkInterfaces").mockReturnValue(
     makeNetworkInterfacesSnapshot({
       lo: [{ address: "127.0.0.1", family: "IPv4", internal: true }],
@@ -24,7 +24,7 @@ export function setupTrustedProxyAuth(): ResolvedGatewayAuth {
   };
 }
 
-export function createTrustedProxyHeaders(
+function createTrustedProxyHeaders(
   extraHeaders: IncomingMessage["headers"] = {},
 ): IncomingMessage["headers"] {
   return {
