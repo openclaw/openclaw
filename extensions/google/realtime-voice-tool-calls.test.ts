@@ -1,10 +1,11 @@
-import { type LiveConnectParameters, LiveServerMessage } from "@google/genai";
+import { type LiveConnectParameters, LiveServerMessage, VoiceActivityType } from "@google/genai";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
   type RealtimeVoiceTool,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildGoogleRealtimeVoiceProvider } from "./realtime-voice-provider.js";
+import { GoogleLivePendingCalls } from "./realtime-voice-tool-calls.js";
 
 const CONSULT = "openclaw_agent_consult";
 const ANSWER = "It starts at 3.";
@@ -70,6 +71,7 @@ async function connectBridge(model = "gemini-3.8-live") {
     working: (callId: string) =>
       void bridge.submitToolResult(callId, { status: "working" }, { willContinue: true }),
     final: (callId: string, text = ANSWER) => void bridge.submitToolResult(callId, { text }),
+    sendUserTurn: (text: string) => bridge.sendUserMessage?.(text),
   };
 }
 type Results = Awaited<ReturnType<typeof connectBridge>>;
@@ -162,14 +164,6 @@ describe("Google Live repeated consult call", () => {
       (results: Results): void => {
         results.working("first");
         vi.advanceTimersByTime(10_001);
-      },
-      ASKED,
-    ],
-    [
-      "the same question after its answer",
-      (results: Results): void => {
-        results.working("first");
-        results.final("first");
       },
       ASKED,
     ],
@@ -393,5 +387,235 @@ describe("Google Live repeated consult call", () => {
     callConsult("after-reconnect", ASKED);
 
     expect(results.started()).toEqual(["first", "after-reconnect"]);
+  });
+});
+
+describe("Google Live consult call repeated after its answer", () => {
+  const ASKED = "How many legs does a spider have?";
+  const FIRST_ANSWER = ["first", "WHEN_IDLE", ANSWER];
+
+  /** The model calls, the host works and answers: the answer is out before any repeat. */
+  async function connectAnswered() {
+    vi.useFakeTimers();
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    results.working("first");
+    vi.advanceTimersByTime(1_800);
+    results.final("first");
+    return results;
+  }
+
+  it.each([
+    ["right away", 0],
+    ["three seconds later", 3_000],
+  ] as const)(
+    "gives a repeat %s the same answer silently instead of a second consult",
+    async (_case, delayMs) => {
+      const results = await connectAnswered();
+      vi.advanceTimersByTime(delayMs);
+      callConsult("repeated", ASKED);
+
+      expect(results.started()).toEqual(["first"]);
+      expect(sent()).toEqual([
+        ["first", "WHEN_IDLE", true],
+        ["first", "WHEN_IDLE", undefined],
+        ["repeated", "SILENT", undefined],
+      ]);
+      expect(answers()).toEqual([FIRST_ANSWER, ["repeated", "SILENT", ANSWER]]);
+      // The host never knew the repeat, so its cancellation is none of the host's business.
+      receive({ toolCallCancellation: { ids: ["repeated"] } });
+      expect(results.cancelled()).toEqual([]);
+      // The provider discarded that copy of the answer, so the next call starts normally.
+      callConsult("after-cancel", ASKED);
+      expect(results.started()).toEqual(["first", "after-cancel"]);
+    },
+  );
+
+  it("answers every repeat until three seconds after the answer went out", async () => {
+    const results = await connectAnswered();
+    vi.advanceTimersByTime(2_000);
+    callConsult("repeated", ASKED);
+    vi.advanceTimersByTime(1_000);
+    callConsult("repeated-again", ASKED);
+    vi.advanceTimersByTime(1);
+    callConsult("late", ASKED);
+
+    expect(results.started()).toEqual(["first", "late"]);
+    expect(answers().slice(1)).toEqual([
+      ["repeated", "SILENT", ANSWER],
+      ["repeated-again", "SILENT", ANSWER],
+    ]);
+  });
+
+  it("answers a repeat of a consult that an earlier repeat had joined", async () => {
+    vi.useFakeTimers();
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    results.working("first");
+    callConsult("joined", ASKED);
+    results.final("first");
+    callConsult("repeated", ASKED);
+
+    expect(results.started()).toEqual(["first"]);
+    expect(answers()).toEqual([
+      FIRST_ANSWER,
+      ["joined", "SILENT", ANSWER],
+      ["repeated", "SILENT", ANSWER],
+    ]);
+  });
+
+  it("gives each repeat the latest answer to its own question", async () => {
+    const results = await connectAnswered();
+    callConsult("other", "What is planned?");
+    results.working("other");
+    results.final("other", "A release.");
+    // The repeat cannot be reached once, so the host answers the question a second time.
+    failNextSend();
+    callConsult("second", ASKED);
+    results.working("second");
+    results.final("second", "Eight.");
+    callConsult("repeated", ASKED);
+    callConsult("other-repeated", "What is planned?");
+
+    expect(results.started()).toEqual(["first", "other", "second"]);
+    expect(answers().slice(-2)).toEqual([
+      ["repeated", "SILENT", "Eight."],
+      ["other-repeated", "SILENT", "A release."],
+    ]);
+  });
+
+  it.each([
+    ["later than three seconds after the answer", () => vi.advanceTimersByTime(3_001)],
+    [
+      "after the person spoke again",
+      () => receive({ serverContent: { inputTranscription: { text: ASKED } } }),
+    ],
+    ["after the person interrupted", () => receive({ serverContent: { interrupted: true } })],
+    [
+      // The transcript of a new request may only arrive after the model's call.
+      "after the person began to speak",
+      () => receive({ voiceActivity: { voiceActivityType: VoiceActivityType.ACTIVITY_START } }),
+    ],
+    ["after a user turn was sent", (results: Results) => results.sendUserTurn("Check again.")],
+    [
+      "after the provider cancelled the answered call",
+      () => receive({ toolCallCancellation: { ids: ["first"] } }),
+    ],
+    [
+      "after the connection dropped and resumed",
+      async () => {
+        await dropTransport();
+        receive({ setupComplete: {} });
+      },
+    ],
+  ] as const)("runs a consult of its own for the same question %s", async (_case, between) => {
+    const results = await connectAnswered();
+    await between(results);
+    callConsult("second", ASKED);
+    results.working("second");
+    results.final("second", "Eight.");
+
+    expect(results.started()).toEqual(["first", "second"]);
+    expect(answers()).toEqual([FIRST_ANSWER, ["second", "WHEN_IDLE", "Eight."]]);
+  });
+
+  it.each([
+    [
+      "the person spoke while the consult was working",
+      (results: Results): void => {
+        results.working("first");
+        receive({ serverContent: { inputTranscription: { text: ASKED } } });
+        results.final("first");
+      },
+    ],
+    ["the consult never reported working", (results: Results): void => results.final("first")],
+    [
+      "the answer had to wait for a reconnect",
+      async (results: Results): Promise<void> => {
+        results.working("first");
+        await dropTransport();
+        results.final("first");
+        receive({ setupComplete: {} });
+      },
+    ],
+  ] as const)("runs a consult of its own for a repeat when %s", async (_case, answer) => {
+    vi.useFakeTimers();
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    await answer(results);
+    callConsult("second", ASKED);
+
+    expect(results.started()).toEqual(["first", "second"]);
+    expect(answers()).toEqual([FIRST_ANSWER]);
+  });
+
+  it("runs a consult of its own for another question or another tool", async () => {
+    const results = await connectAnswered();
+    callConsult("other-question", "How many legs does an ant have?");
+    receive({
+      toolCall: {
+        functionCalls: [{ id: "other-tool", name: "lookup", args: { question: ASKED } }],
+      },
+    });
+
+    expect(results.started()).toEqual(["first", "other-question", "other-tool"]);
+  });
+
+  it("runs a consult of its own when the repeat cannot be given the answer", async () => {
+    const results = await connectAnswered();
+    failNextSend();
+    callConsult("second", ASKED);
+    // The host now answers the second call, so the first answer is not given out any more.
+    callConsult("third", ASKED);
+
+    expect(results.started()).toEqual(["first", "second", "third"]);
+  });
+
+  it.each([
+    ["the tool calls of the session were reset", {}, { text: ANSWER }, true],
+    ["no connection is known for the calls", null, { text: ANSWER }, false],
+    ["the consult failed", {}, { error: "The agent run failed." }, false],
+  ] as const)("does not answer a repeat when %s", (_case, connection, response, reset) => {
+    const calls = new GoogleLivePendingCalls(() => true);
+    calls.receive("first", CONSULT, { question: ASKED }, connection);
+    calls.submit("first", { name: CONSULT, response: { status: "working" } }, false);
+    calls.submit("first", { name: CONSULT, response }, true);
+    if (reset) {
+      calls.clear();
+    }
+
+    expect(calls.receive("second", CONSULT, { question: ASKED }, connection)).toBe(false);
+  });
+
+  it.each([
+    ["the answer of the consult that finished last", { text: "Eight." }, true],
+    ["no answer when the consult that finished last failed", { error: "The run failed." }, false],
+  ] as const)("gives a repeat of two consults for one question %s", (_case, last, answered) => {
+    const connection = {};
+    const send = vi.fn((_response: { response?: unknown }) => true);
+    const calls = new GoogleLivePendingCalls(send);
+    // Both calls reach the host: neither had reported working when the other came in.
+    calls.receive("first", CONSULT, { question: ASKED }, connection);
+    calls.receive("second", CONSULT, { question: ASKED }, connection);
+    calls.submit("first", { name: CONSULT, response: { status: "working" } }, false);
+    calls.submit("second", { name: CONSULT, response: { status: "working" } }, false);
+    calls.submit("first", { name: CONSULT, response: { text: ANSWER } }, true);
+    calls.submit("second", { name: CONSULT, response: last }, true);
+
+    expect(calls.receive("repeated", CONSULT, { question: ASKED }, connection)).toBe(answered);
+    expect(send.mock.lastCall?.[0].response).toEqual(last);
+  });
+
+  it("does not answer a repeat when the answer went out after a reconnect", () => {
+    const connection = {};
+    const send = vi.fn(() => false);
+    const calls = new GoogleLivePendingCalls(send);
+    calls.receive("first", CONSULT, { question: ASKED }, connection);
+    calls.submit("first", { name: CONSULT, response: { status: "working" } }, false);
+    calls.submit("first", { name: CONSULT, response: { text: ANSWER } }, true);
+    send.mockReturnValue(true);
+    calls.sendQueuedAnswer("first", { name: CONSULT, response: { text: ANSWER } });
+
+    expect(calls.receive("second", CONSULT, { question: ASKED }, connection)).toBe(false);
   });
 });

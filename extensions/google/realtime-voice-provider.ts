@@ -603,6 +603,8 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     if (!normalized || !this.session || !this.connected || !this.sessionConfigured) {
       return;
     }
+    // The model may answer this turn with a call of its own, even an identical one.
+    this.pendingCalls.closeToRepeats();
     if (isGemini31LiveModel(this.model)) {
       this.session.sendRealtimeInput({ text: normalized });
       return;
@@ -752,6 +754,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     if (message.setupComplete) {
       this.handleSetupComplete();
     }
+    this.pendingCalls.observe(message);
     if (message.serverContent) {
       this.handleServerContent(message.serverContent);
     }
@@ -815,12 +818,9 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       this.responseInterrupted = true;
       this.outputAudio.reset();
       this.config.onClearAudio("barge-in");
-      // The transcript of what the person said may only arrive after the model's next call.
-      this.pendingCalls.closeToRepeats();
     }
 
     if (content.inputTranscription) {
-      this.pendingCalls.closeToRepeats();
       if (!this.appendTranscript("user", content.inputTranscription)) {
         return;
       }
@@ -973,8 +973,8 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       }
       this.seenFunctionCallIds.add(callId);
       const hostCall = { itemId: callId, callId, name, args: call.args ?? {} };
-      // An identical consult call while the first one is still working rides along with it.
-      if (!this.pendingCalls.receive(callId, name, hostCall.args)) {
+      // An identical consult call rides along with a working first one or gets its fresh answer.
+      if (!this.pendingCalls.receive(callId, name, hostCall.args, this.session)) {
         this.config.onToolCall?.(hostCall);
       }
     }
