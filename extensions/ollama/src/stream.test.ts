@@ -1,6 +1,6 @@
 /// <reference lib="esnext.array" />
 
-import type { IncomingHttpHeaders } from "node:http";
+import type { IncomingHttpHeaders, ServerResponse } from "node:http";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { AssistantMessageEvent } from "openclaw/plugin-sdk/llm";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
@@ -466,6 +466,47 @@ describe("createOllamaStreamFn thinking events", () => {
     );
   });
 
+  it.each(["caller abort", "dropped socket"] as const)(
+    "preserves streamed text after a real native %s",
+    async (ending) => {
+      const caller = new AbortController();
+      let serverResponse: ServerResponse | undefined;
+      await withNativeServer(
+        (_request, response) => {
+          serverResponse = response;
+          response.writeHead(200, { "content-type": "application/x-ndjson" });
+          response.write(
+            makeNdjsonBody([chunk({ content: "Hello " }), chunk({ content: "world." })]),
+          );
+        },
+        async (streamFn) => {
+          const stream = await streamFn(STREAM_MODEL, realContext, { signal: caller.signal });
+          const events: AssistantMessageEvent[] = [];
+          for await (const event of stream) {
+            events.push(event);
+            if (event.type === "text_delta" && event.delta === "world.") {
+              if (ending === "caller abort") {
+                caller.abort();
+              } else {
+                expectDefined(serverResponse, "Ollama response").destroy();
+              }
+            }
+          }
+
+          expect(await stream.result()).toMatchObject({
+            stopReason: ending === "caller abort" ? "aborted" : "error",
+            content: [{ type: "text", text: "Hello world." }],
+          });
+          expectEventTypes(events, "start text_start text_delta text_delta text_end error");
+          expect(events.at(-2)).toMatchObject({
+            contentIndex: 0,
+            content: "Hello world.",
+          });
+        },
+      );
+    },
+  );
+
   // Real HTTP idle-deadline integration: fake timers cannot advance native socket delivery.
   it.each([true, false])(
     "enforces the real native idle deadline with progress=%s",
@@ -490,8 +531,17 @@ describe("createOllamaStreamFn thinking events", () => {
           const events = await requestEvents(streamFn, {
             requestTimeoutMs: progress ? 5_000 : 120,
           } as never);
-          expect(events.some((event) => event.type === "error")).toBe(!progress);
-          expect(events.some((event) => event.type === "done")).toBe(progress);
+          if (progress) {
+            expect(events.at(-1)?.type).toBe("done");
+          } else {
+            expectEventTypes(events, "start text_start text_delta text_end error");
+            expect(events.at(-1)).toMatchObject({
+              error: {
+                stopReason: "error",
+                content: [{ type: "text", text: "partial" }],
+              },
+            });
+          }
         },
       );
     },
