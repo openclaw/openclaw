@@ -393,7 +393,12 @@ export function sanitizeOpenAIReasoningSignature(
   });
 }
 
-/** Canonical form of a serialized `reasoning.encrypted` detail, or undefined when invalid. */
+const REASONING_DETAIL_REPLAY_FIELDS = new Set(["type", "data", "id", "format", "index"]);
+
+/**
+ * Validated form of a serialized `reasoning.encrypted` detail: the stored string when it holds only
+ * replay fields, otherwise a copy without the other fields. Undefined when invalid.
+ */
 export function sanitizeOpenAICompletionsToolSignature(value: string): string | undefined {
   const parsed = safeParseJsonRecord(value);
   if (
@@ -412,6 +417,10 @@ export function sanitizeOpenAICompletionsToolSignature(value: string): string | 
       (typeof parsed.index !== "number" || !Number.isSafeInteger(parsed.index) || parsed.index < 0))
   ) {
     return undefined;
+  }
+  // A record with only replay fields keeps its bytes, so history replays the request that sent it.
+  if (Object.keys(parsed).every((key) => REASONING_DETAIL_REPLAY_FIELDS.has(key))) {
+    return value;
   }
   return JSON.stringify({
     type: "reasoning.encrypted",
