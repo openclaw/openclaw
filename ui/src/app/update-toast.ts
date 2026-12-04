@@ -59,7 +59,7 @@ export function bindUpdateToast(
       description,
       severity,
       placement: "top-right",
-      durationMs: null,
+      durationMs: severity === "error" ? undefined : null,
       dismissible: !running,
       dedupeKey: run.runId,
       signal: receipt.controller.signal,
