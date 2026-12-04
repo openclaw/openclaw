@@ -165,7 +165,15 @@ export function createGetReplyContinueDirectivesResult(params: {
       provider: params.provider ?? "openai",
       model: params.model ?? "gpt-4o-mini",
       modelState: {
+        allowedModelCatalog: [],
         resolveDefaultThinkingLevel: async () => "off",
+        resolvePreparedThinkingDefault: async (
+          _selection: unknown,
+          preparedModelProfile: unknown,
+        ) => ({
+          level: "off",
+          preparedModelProfile,
+        }),
         resolveDefaultReasoningLevel: async () => "off",
         resolveThinkingCatalog: async () => [],
       },

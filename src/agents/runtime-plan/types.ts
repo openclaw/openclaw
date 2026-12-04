@@ -9,7 +9,10 @@ import type {
 import type { ReplyPayload as AgentRuntimeReplyPayload } from "../../shared/reply-payload.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { ModelFallbackResultClassification } from "../model-fallback.types.js";
-import type { PreparedModelProfile } from "../model-profile.js";
+import type {
+  PreparedCandidateModelProfile,
+  PreparedModelProfile,
+} from "../model-profile.types.js";
 import type { EmbeddedRunTrigger } from "../run-trigger.js";
 import type { AgentTool } from "../runtime/index.js";
 import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
@@ -26,6 +29,8 @@ type AgentRuntimeModel = {
   api?: string;
   provider?: string;
   baseUrl?: string;
+  /** Runtime model metadata supplied by the selected catalog row. */
+  params?: Readonly<Record<string, unknown>>;
   reasoning?: boolean;
   input?: readonly string[];
   cost?: {
@@ -256,6 +261,8 @@ export type BuildAgentRuntimeDeliveryPlanParams = {
 };
 
 export type BuildAgentRuntimePlanParams = BuildAgentRuntimeDeliveryPlanParams & {
+  /** Selected transport profile, including when native prompt selection remains deferred. */
+  preparedModelProfile?: PreparedCandidateModelProfile;
   /** An existing selection, or explicit undefined when the native owner has not selected yet. */
   modelProfile?: PreparedModelProfile;
   /** Current transport/auth config; prompt and tool policy retain the admitted config. */

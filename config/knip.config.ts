@@ -133,12 +133,16 @@ const repositoryScriptEntries = [
   // Package scripts execute these maintained generators, whose inputs are production contracts.
   "scripts/generate-runtime-script-assets.mjs!",
   "scripts/generate-static-validators.mts!",
+  // The resident launcher embeds this resolver through generate-runtime-script-assets.mjs.
+  "src/update/launcher-config.ts!",
   // ToolOperationCatalog.swift consumes this CLI's generated wording catalog.
   "scripts/tool-operations.ts!",
   // src/daemon/systemd-directives.ts documents this node regeneration command.
   "scripts/generate-systemd-directives.mjs!",
   // ui:validators:gen/check compile canonical payload schemas into browser runtime guards.
   "scripts/generate-control-ui-validators.mts!",
+  // providers:names:gen/check project manifest provider names for server and clients.
+  "scripts/generate-provider-display-names.mts!",
   // Immutable activation and release deployment launch this packaged entry by path.
   "gateway-prewarm.mjs!",
   "apps/linux/scripts/test-runtime-boundary.mjs!",

@@ -14,6 +14,11 @@ import {
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
 import {
+  writeSessionUsageRowsInDatabase,
+  readSessionUsageSourceUpdatesInDatabase,
+  type SessionUsageRowsWrite,
+} from "./session-cost-usage-partitions.worker.js";
+import {
   encodeUsageCostQuarters,
   USAGE_COST_QUARTER_SCOPE,
 } from "./session-cost-usage-quarters.js";
@@ -48,11 +53,38 @@ export type UsageCostQuarterSnapshotEntry = {
   /** Expected in-range months, each with its stored quarter row once paired with its partition. */
   months: Array<{ date: string; valueJson: string | null; blob: Uint8Array | null }>;
   missingMonths: number;
+  /** Report table rows belong to this rollup update; months and body were not read. */
+  currentRows?: true;
 };
+
+/** Rollup bodies of the given keys, while each row keeps the observed `updated_at`. */
+export function readUsageCostRollupBodiesInDatabase(
+  db: EngineConnection,
+  rows: ReadonlyArray<{ key: string; updatedAt: number }>,
+): Map<string, Uint8Array | null> {
+  const kysely = getNodeSqliteKysely<CacheDatabase>(db);
+  const observed = new Map(rows.map((row) => [row.key, row.updatedAt]));
+  const bodies = new Map<string, Uint8Array | null>();
+  for (const keys of chunkItems([...observed.keys()], KEY_BATCH_SIZE)) {
+    const query = kysely
+      .selectFrom("cache_entries")
+      .select(["key", "blob", "updated_at"])
+      .where("scope", "=", USAGE_COST_ROLLUP_SCOPE)
+      .where("key", "in", keys);
+    for (const row of iterateSqliteQuerySync(db, query)) {
+      if (observed.get(row.key) === row.updated_at) {
+        bodies.set(row.key, row.blob);
+      }
+    }
+  }
+  return bodies;
+}
 
 /**
  * Read rollup envelopes and their in-range quarter rows inside one read snapshot.
  * A quarter row counts only while its partition has the same `updated_at`.
+ * With `usageRows`, a rollup whose report table rows belong to its current update is
+ * marked `currentRows` instead; its quarter rows and body stay unread.
  */
 export function readUsageCostQuarterSnapshotInDatabase(
   db: EngineConnection,
@@ -62,6 +94,7 @@ export function readUsageCostQuarterSnapshotInDatabase(
     endMs: number;
     pricingFingerprint: string;
     includeBodies: boolean;
+    usageRows?: boolean;
     throwIfCancelled: () => void;
   },
 ): Map<string, UsageCostQuarterSnapshotEntry> {
@@ -82,6 +115,11 @@ export function readUsageCostQuarterSnapshotInDatabase(
   const keyBatches = <T>(keys: readonly T[]) =>
     scan ? [undefined] : chunkItems(keys, KEY_BATCH_SIZE);
   const entries = new Map<string, UsageCostQuarterSnapshotEntry>();
+  const rowUpdates = params.usageRows
+    ? readSessionUsageSourceUpdatesInDatabase(db, scan ? undefined : [...requested])
+    : undefined;
+  // Bodies of rollups read from report rows stay unread; the others follow below.
+  const readBodies = params.includeBodies && !rowUpdates;
   const wanted = new Map<string, { entry: UsageCostQuarterSnapshotEntry; index: number }>();
   for (const keys of keyBatches([...requested])) {
     params.throwIfCancelled();
@@ -90,7 +128,7 @@ export function readUsageCostQuarterSnapshotInDatabase(
       .select(["key", "value_json", "updated_at"])
       .select((eb) => [
         eb.fn<number>("coalesce", [eb.fn<number>("length", ["blob"]), eb.val(0)]).as("body_bytes"),
-        (params.includeBodies ? eb.ref("blob") : eb.val(null)).as("blob"),
+        (readBodies ? eb.ref("blob") : eb.val(null)).as("blob"),
       ])
       .where("scope", "=", USAGE_COST_ROLLUP_SCOPE)
       .$if(keys !== undefined, (current) => current.where("key", "in", keys!));
@@ -107,10 +145,15 @@ export function readUsageCostQuarterSnapshotInDatabase(
           bodyBytes: row.body_bytes,
         },
         envelope,
-        ...(params.includeBodies ? { body: row.blob } : {}),
+        ...(readBodies ? { body: row.blob } : {}),
         months: [],
         missingMonths: 0,
       };
+      entries.set(row.key, entry);
+      if (rowUpdates?.get(row.key) === row.updated_at) {
+        entry.currentRows = true;
+        continue;
+      }
       // Same bytes as usageCostPartitionKey, quoting the session key once.
       const prefix = `${JSON.stringify(row.key)}:`;
       for (const date of envelope?.projection?.dates ?? []) {
@@ -120,10 +163,19 @@ export function readUsageCostQuarterSnapshotInDatabase(
         }
       }
       entry.missingMonths = entry.months.length;
-      entries.set(row.key, entry);
     }
   }
-  for (const keys of keyBatches([...wanted.keys()])) {
+  if (params.includeBodies && rowUpdates) {
+    const blobRows = [...entries.values()].filter((entry) => !entry.currentRows);
+    const bodies = readUsageCostRollupBodiesInDatabase(
+      db,
+      blobRows.map((entry) => entry.row),
+    );
+    for (const entry of blobRows) {
+      entry.body = bodies.get(entry.row.key) ?? null;
+    }
+  }
+  for (const keys of wanted.size > 0 ? keyBatches([...wanted.keys()]) : []) {
     params.throwIfCancelled();
     const query = kysely
       .selectFrom("cache_entries as q")
@@ -259,15 +311,32 @@ export function deriveUsageCostQuarterBackfill(
  * Add quarter rows derived from existing partitions. Each insert copies the
  * partition's `updated_at` and applies only while the partition header is the
  * one the worker decoded, so a concurrent rewrite is never paired with stale data.
+ * Report table rows apply only while their rollup row keeps the observed `updated_at`.
  */
 export function writeSessionCostUsageQuartersInDatabase(
   db: EngineConnection,
-  rows: readonly UsageCostQuarterBackfillRow[],
+  input: {
+    quarters: readonly UsageCostQuarterBackfillRow[];
+    usage: readonly SessionUsageRowsWrite[];
+  },
 ): boolean {
   assertUsageQuarterWorker();
   return withSqliteDatabaseWriteScope(db, [USAGE_COST_ROLLUP_SCOPE], () => {
     const kysely = getNodeSqliteKysely<CacheDatabase>(db);
-    for (const row of rows) {
+    const current = input.usage.filter(
+      (write) =>
+        executeSqliteQuerySync(
+          db,
+          kysely
+            .selectFrom("cache_entries")
+            .select("key")
+            .where("scope", "=", USAGE_COST_ROLLUP_SCOPE)
+            .where("key", "=", write.rollupId)
+            .where("updated_at", "=", write.updatedAt),
+        ).rows.length > 0,
+    );
+    writeSessionUsageRowsInDatabase(db, current);
+    for (const row of input.quarters) {
       executeSqliteQuerySync(
         db,
         kysely
