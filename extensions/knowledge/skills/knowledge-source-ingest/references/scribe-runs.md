@@ -288,7 +288,8 @@ connection and the pages, and a run that cannot list them stops and says why.
 
 The prompt names the Notion connection in the settings line
 `Notion connection: the MCP server named <name> (…)`: the MCP server whose
-tools this run uses. A message without that line reads `notion`. For the
+tools this run uses. `<name>` ends at the first space, or before the full
+stop that ends the line. A message without that line reads `notion`. For the
 Notion plugin's account the server is `notion`, and its tool names start
 `notion__notion-`; for a server with another name they start
 `<name>__notion-`. Read only with four tools of that server:
