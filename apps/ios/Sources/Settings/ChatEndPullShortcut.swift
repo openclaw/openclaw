@@ -2,11 +2,12 @@ import Foundation
 
 /// Where pulling up past the end of a chat goes, chosen in Settings > Chat.
 /// Sessions is the default and the fallback whenever the saved choice has nothing to open.
+/// The cases are in the order Settings lists them: Sessions, New chat, then the rest.
 enum ChatEndPullShortcut: String, CaseIterable, Identifiable {
     case sessions
+    case newChat
     case mainChat
     case chatInfo
-    case newChat
 
     static let storageKey = "openclaw.chat.endPullShortcut"
     /// Set once the preview in Settings > Chat is closed, or once the swipe has opened something:
@@ -25,15 +26,6 @@ enum ChatEndPullShortcut: String, CaseIterable, Identifiable {
         case .mainChat: String(localized: "Main chat")
         case .chatInfo: String(localized: "Chat info")
         case .newChat: String(localized: "New chat")
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .sessions: RootTabs.SidebarDestination.sessions.systemImage
-        case .mainChat: "house"
-        case .chatInfo: "info"
-        case .newChat: "plus.bubble"
         }
     }
 

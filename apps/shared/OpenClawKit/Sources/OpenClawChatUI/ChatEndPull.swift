@@ -1,23 +1,21 @@
 import Observation
 import SwiftUI
 
-/// Destination opened by pulling the transcript past its end. The app provides the title, symbol
-/// and action; the chat draws the ring and runs the action on a release past the threshold.
+/// Destination opened by pulling the transcript past its end. The app provides the title and the
+/// action; the chat draws the ring and runs the action on a release past the threshold.
 public struct OpenClawChatEndPull: Equatable {
     public let title: String
-    public let systemImage: String
     public let action: @MainActor () -> Void
 
-    public init(title: String, systemImage: String, action: @escaping @MainActor () -> Void) {
+    public init(title: String, action: @escaping @MainActor () -> Void) {
         self.title = title
-        self.systemImage = systemImage
         self.action = action
     }
 
     /// The host builds a fresh closure on every update. Only what the ring shows counts, so
     /// rebuilding the host does not invalidate the transcript.
     public static func == (lhs: OpenClawChatEndPull, rhs: OpenClawChatEndPull) -> Bool {
-        lhs.title == rhs.title && lhs.systemImage == rhs.systemImage
+        lhs.title == rhs.title
     }
 }
 
@@ -155,8 +153,8 @@ struct ChatEndPullTracking: ViewModifier {
     }
 }
 
-/// Small progress ring above the composer, with the destination's symbol inside and its title below,
-/// all in one muted gray. The ring never darkens: a full ring, a slight grow and one light haptic tap
+/// Small progress ring above the composer with the destination's title below, both in muted gray. The ring never
+/// darkens: a full ring, a slight grow and one light haptic tap
 /// mark the threshold. With Reduce Motion the ring keeps a fixed size; the fill and the haptic stay.
 struct ChatEndPullIndicator: View {
     let tracker: ChatEndPullTracker
@@ -167,7 +165,6 @@ struct ChatEndPullIndicator: View {
 
     private static let diameter: CGFloat = 20
     private static let lineWidth: CGFloat = 1.5
-    private static let glyph = Font.system(size: 9, weight: .medium)
     /// Muted gray in light and dark, quieter than the composer's own ink. The label is a step darker
     /// so small text stays readable; Increase Contrast raises all of it.
     private var ink: Color {
@@ -200,9 +197,6 @@ struct ChatEndPullIndicator: View {
                             .trim(from: 0, to: progress)
                             .stroke(self.ink, style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
                             .rotationEffect(.degrees(-90))
-                        Image(systemName: endPull.systemImage)
-                            .font(Self.glyph)
-                            .foregroundStyle(self.ink)
                     }
                     .frame(width: Self.diameter, height: Self.diameter)
                     .scaleEffect(self.reduceMotion ? 1 : (reached ? 1.04 : 0.92 + 0.08 * progress))

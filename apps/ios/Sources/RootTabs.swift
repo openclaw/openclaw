@@ -370,10 +370,7 @@ struct RootTabs: View {
                     // Once turned on in Settings > Chat, pulling past the end opens Sessions or the chosen page.
                     .environment(
                         \.openClawChatEndPull,
-                        OpenClawChatEndPull(
-                            title: SidebarDestination.sessions.title,
-                            systemImage: SidebarDestination.sessions.systemImage)
-                        {
+                        OpenClawChatEndPull(title: SidebarDestination.sessions.title) {
                             self.endPullHandoff.open(reduceMotion: self.reduceMotion) {
                                 self.selectSidebarDestination(.sessions)
                             }

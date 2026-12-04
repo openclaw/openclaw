@@ -264,18 +264,18 @@ struct ChatProTab: View {
         case .sessions:
             return sessions
         case .mainChat:
-            return OpenClawChatEndPull(title: shortcut.title, systemImage: shortcut.systemImage) {
+            return OpenClawChatEndPull(title: shortcut.title) {
                 self.handOff { self.appModel.openChat(sessionKey: nil) }
             }
         case .chatInfo:
             // The main chat's page is the agent's profile.
             let title = self.isMainChat ? String(localized: "Agent info") : shortcut.title
-            return OpenClawChatEndPull(title: title, systemImage: shortcut.systemImage) {
+            return OpenClawChatEndPull(title: title) {
                 self.handOff(waitsForArrival: true) { self.openInfo() }
             }
         case .newChat:
             // The same request as New Chat in the chat menu.
-            return OpenClawChatEndPull(title: shortcut.title, systemImage: shortcut.systemImage) {
+            return OpenClawChatEndPull(title: shortcut.title) {
                 guard !self.areSessionActionsDisabled else { return }
                 self.handOff { self.appModel.requestNewChat() }
             }

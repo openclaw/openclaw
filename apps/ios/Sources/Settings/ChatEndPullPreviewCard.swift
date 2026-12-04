@@ -228,7 +228,7 @@ private struct ChatEndPullPreviewScreen: View {
     @ViewBuilder
     private var ring: some View {
         if self.phase.showsRing {
-            // The chat's ring at this scale: one muted gray for the track's fill, the symbol and the title.
+            // The chat's ring at this scale: one muted gray for the track's fill and the title.
             let reached = self.phase.reachedThreshold
             let ink = Color.primary.opacity(0.45)
             VStack(spacing: 3) {
@@ -238,9 +238,6 @@ private struct ChatEndPullPreviewScreen: View {
                         .trim(from: 0, to: self.phase.pull)
                         .stroke(ink, style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                    Image(systemName: self.destination.systemImage)
-                        .font(.system(size: 7, weight: .medium))
-                        .foregroundStyle(ink)
                 }
                 .frame(width: Self.ringDiameter, height: Self.ringDiameter)
                 .scaleEffect(reached

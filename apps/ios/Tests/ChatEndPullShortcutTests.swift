@@ -3,8 +3,24 @@ import Testing
 @testable import OpenClaw
 
 struct ChatEndPullShortcutTests {
-    @Test func `Settings offers Sessions, Main chat, Chat info and New chat, in that order`() {
-        #expect(ChatEndPullShortcut.allCases == [.sessions, .mainChat, .chatInfo, .newChat])
+    @Test func `Settings offers Sessions, New chat, Main chat and Chat info, in that order`() {
+        #expect(ChatEndPullShortcut.allCases == [.sessions, .newChat, .mainChat, .chatInfo])
+    }
+
+    @Test func `with nothing chosen the swipe opens Sessions, and an explicit choice is kept`() throws {
+        let defaults = try #require(UserDefaults(suiteName: "ChatEndPullShortcutTests.default"))
+        defaults.removePersistentDomain(forName: "ChatEndPullShortcutTests.default")
+        let stored = defaults.string(forKey: ChatEndPullShortcut.storageKey) ?? ""
+        #expect(ChatEndPullShortcut.destination(
+            stored: stored, isMainChat: true, hasInfoPage: true, canStartNewChat: true) == .sessions)
+        #expect(ChatEndPullShortcut.destination(
+            stored: stored, isMainChat: false, hasInfoPage: true, canStartNewChat: true) == .sessions)
+        for choice in ChatEndPullShortcut.allCases {
+            defaults.set(choice.rawValue, forKey: ChatEndPullShortcut.storageKey)
+            let saved = defaults.string(forKey: ChatEndPullShortcut.storageKey) ?? ""
+            #expect(ChatEndPullShortcut.resolved(stored: saved) == choice)
+        }
+        defaults.removePersistentDomain(forName: "ChatEndPullShortcutTests.default")
     }
 
     @Test func `nothing saved, an unknown value, or a retired switch option reads as Sessions`() {
