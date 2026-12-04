@@ -60,14 +60,25 @@ export async function runEndCallTool(
   call.closeStream();
 }
 
+const UNSUPPRESSED_SILENCE_REQUEST = "Say nothing and keep listening.";
+
 /** The model heard speech that was not meant for it: answer with silence and keep listening. */
 export async function passOverBackgroundSpeech(
   call: BuiltInToolCall & { callId: string },
 ): Promise<void> {
-  console.log(`[voice-call] Realtime background passed over callId=${call.callId}`);
-  const result = { ok: true };
-  // Silence is the whole point: this result must not start a reply.
-  await call.bridge.submitToolResult(call.bridgeCallId, result, { suppressResponse: true });
+  // Silence is the whole point: this result must not start a reply. Whether a bridge can take
+  // a result without replying is only known per session (one provider can have both kinds), so
+  // a bridge that cannot gets a plain result asking for silence rather than no answer at all.
+  const silent = call.bridge.bridge.supportsToolResultSuppression !== false;
+  const result = silent ? { ok: true } : { ok: true, instruction: UNSUPPRESSED_SILENCE_REQUEST };
+  await call.bridge.submitToolResult(
+    call.bridgeCallId,
+    result,
+    silent ? { suppressResponse: true } : undefined,
+  );
+  console.log(
+    `[voice-call] Realtime background passed over callId=${call.callId}${silent ? "" : " (provider cannot suppress the reply)"}`,
+  );
   call.harness.emit({
     type: "tool.result",
     turnId: call.turnId,

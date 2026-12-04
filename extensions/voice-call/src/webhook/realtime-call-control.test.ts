@@ -155,6 +155,25 @@ it("passes over background speech without replying or ending the call", async ()
   expect(triggerGreeting).not.toHaveBeenCalled();
   expect(endCall).not.toHaveBeenCalled();
 });
+it("answers the silence tool with a plain result when the bridge cannot suppress replies", async () => {
+  const submitToolResult = vi.fn();
+  const { endCall, request } = await connectCall("CA-background-plain", {
+    bridge: { submitToolResult, supportsToolResultSuppression: false },
+  });
+  request.onToolCall?.({
+    itemId: "silent-1",
+    callId: "silent-1",
+    name: "openclaw_stay_silent",
+    args: {},
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(submitToolResult).toHaveBeenCalledExactlyOnceWith(
+    "silent-1",
+    { ok: true, instruction: "Say nothing and keep listening." },
+    undefined,
+  );
+  expect(endCall).not.toHaveBeenCalled();
+});
 it("pauses speech-idle hang-up while an agent consult is in flight", async () => {
   const { handler, endCall, request } = await connectCall("CA-idle", { idleHangupMs: 1_000 });
   const consulted = createDeferred<{ text: string }>();

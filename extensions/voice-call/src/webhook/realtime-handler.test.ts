@@ -1110,6 +1110,89 @@ describe("RealtimeCallHandler path routing", () => {
     );
   });
 
+  it.each(["pending", "in flight", "transcribed late"] as const)(
+    "keeps a forced consult silent for speech the model passed over (%s)",
+    async (stage) => {
+      const sendUserMessage = vi.fn();
+      const { handler, start } = makeCallHarness(
+        { sendUserMessage },
+        { config: { consultPolicy: "always" } },
+      );
+      const answer = createDeferred<unknown>();
+      const consult = vi.fn<Parameters<RealtimeCallHandler["registerToolHandler"]>[1]>(
+        () => answer.promise,
+      );
+      handler.registerToolHandler("openclaw_agent_consult", consult);
+      const { callbacks } = await start();
+      vi.useFakeTimers();
+      const speechStarts = () =>
+        callbacks.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
+      const staySilent = () => callTool(callbacks, "silent-1", "openclaw_stay_silent", {});
+
+      speechStarts();
+      if (stage === "transcribed late") {
+        staySilent();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      callbacks.onTranscript?.("user", "Tonight on the evening news.", true);
+      if (stage === "in flight") {
+        await vi.advanceTimersByTimeAsync(200);
+        expect(consult).toHaveBeenCalledOnce();
+      }
+      if (stage !== "transcribed late") {
+        staySilent();
+      }
+      await vi.advanceTimersByTimeAsync(200);
+      expect(consult).toHaveBeenCalledTimes(stage === "in flight" ? 1 : 0);
+      expect(consult.mock.calls[0]?.[2]?.abortSignal?.aborted ?? true).toBe(true);
+      answer.resolve({ text: "A reply to the television." });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sendUserMessage).not.toHaveBeenCalled();
+
+      // The caller's own question afterwards still gets its consult.
+      consult.mockResolvedValue({ text: "We open at nine." });
+      speechStarts();
+      callbacks.onTranscript?.("user", "What time do you open tomorrow?", true);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("We open at nine."),
+      );
+    },
+  );
+
+  it("keeps the forced consult for an earlier question when later speech is passed over", async () => {
+    const sendUserMessage = vi.fn();
+    const { handler, start } = makeCallHarness(
+      { sendUserMessage },
+      { config: { consultPolicy: "always" } },
+    );
+    const answer = createDeferred<unknown>();
+    const consult = vi.fn<Parameters<RealtimeCallHandler["registerToolHandler"]>[1]>(
+      () => answer.promise,
+    );
+    handler.registerToolHandler("openclaw_agent_consult", consult);
+    const { callbacks } = await start();
+    vi.useFakeTimers();
+    const speechStarts = () =>
+      callbacks.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
+
+    speechStarts();
+    callbacks.onTranscript?.("user", "What time do you open tomorrow?", true);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(consult).toHaveBeenCalledOnce();
+
+    // A television starts talking while the agent is still working on the answer.
+    speechStarts();
+    callTool(callbacks, "silent-1", "openclaw_stay_silent", {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(consult.mock.calls[0]?.[2]?.abortSignal?.aborted).toBe(false);
+    answer.resolve({ text: "We open at nine." });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("We open at nine."),
+    );
+  });
+
   it("clears cancelled consult dedupe for a fresh provider session", async () => {
     let sessionHarness: RealtimeVoiceSessionHarness | undefined;
     realtimeVoiceHarnessTestHooks.onCreate = (harness) => {

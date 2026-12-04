@@ -143,6 +143,8 @@ type ForcedConsultState = {
   cancelled: boolean;
   cancel: () => void;
   completedAt?: number;
+  /** When the caller speech this consult answers began. */
+  heardAt: number;
 };
 
 type UserTranscript = { text: string; raw?: string; updatedAt?: number };
@@ -153,7 +155,17 @@ type UserTranscriptState = {
   partial?: UserTranscript;
   recentFinal?: UserTranscript;
   recentFinalTimer?: ReturnType<typeof setTimeout>;
+  /** When the most recently heard caller speech began. */
+  lastSpeechAt?: number;
+  /** Caller speech the model answered with silence, by when it began. */
+  passedOver?: { from: number; until: number };
 };
+
+/** Whether the model already chose silence for caller speech that began at `heardAt`. */
+function wasPassedOver(state: UserTranscriptState, heardAt: number): boolean {
+  const passedOver = state.passedOver;
+  return passedOver !== undefined && heardAt >= passedOver.from && heardAt <= passedOver.until;
+}
 
 type NativeConsultState = {
   owner: ActiveRealtimeVoiceBridge;
@@ -816,6 +828,7 @@ export class RealtimeCallHandler {
     const scheduleForcedAgentConsult = (
       transcript: string,
       consultTranscript: TranscriptSnapshot | undefined,
+      heardAt: number,
     ): void => {
       if (
         this.config.consultPolicy !== "always" ||
@@ -854,6 +867,7 @@ export class RealtimeCallHandler {
         const state: ForcedConsultState = {
           owner: session,
           handle,
+          heardAt,
           sendSpeechPrompt: true,
           cancelled: false,
           // Forced consult delivery and generation share one owner. Teardown must abort
@@ -922,6 +936,11 @@ export class RealtimeCallHandler {
         }
       };
       coordinator.schedule(pending, FORCED_CONSULT_FALLBACK_DELAY_MS, (handle) => {
+        // The model may pass over this speech before or after its transcript arrives.
+        if (wasPassedOver(userTranscriptOwner, heardAt)) {
+          coordinator.remove(handle);
+          return;
+        }
         const activeForcedConsult = this.forcedConsultsByCallId.get(callId);
         if (activeForcedConsult && !activeForcedConsult.completedAt) {
           return;
@@ -1015,6 +1034,9 @@ export class RealtimeCallHandler {
           activity.noteSpeech();
         }
         const timestamp = (transcriptStartedAt[role] ??= Date.now());
+        if (role === "user") {
+          userTranscriptOwner.lastSpeechAt = timestamp;
+        }
         const turnId = harness.ensureTurn();
         const eventType =
           role === "assistant"
@@ -1091,7 +1113,7 @@ export class RealtimeCallHandler {
           ) {
             return;
           }
-          scheduleForcedAgentConsult(transcript, consultTranscript);
+          scheduleForcedAgentConsult(transcript, consultTranscript, timestamp);
         });
         void transcriptPersistence.catch(reportTranscriptFailure);
       },
@@ -1160,6 +1182,7 @@ export class RealtimeCallHandler {
         }
         if (event.type === "input_audio_buffer.speech_started" && !outboundGreeting.isBlocked()) {
           transcriptStartedAt.user = Date.now();
+          userTranscriptOwner.lastSpeechAt = transcriptStartedAt.user;
           outboundGreeting.claim();
           activity.noteSpeech();
           harness.ensureTurn();
@@ -1419,6 +1442,31 @@ export class RealtimeCallHandler {
     return telephonyBinding;
   }
 
+  /**
+   * The model answered the latest caller speech with silence, so the forced consult for that
+   * same speech must not speak either. A consult for earlier speech keeps running.
+   */
+  private dropConsultForPassedOverSpeech(
+    callId: string,
+    owner: ActiveRealtimeVoiceBridge,
+    heard: UserTranscriptState,
+  ): void {
+    const now = Date.now();
+    heard.passedOver = { from: heard.lastSpeechAt ?? now, until: now };
+    const forced = this.forcedConsultsByCallId.get(callId);
+    if (
+      forced?.owner !== owner ||
+      forced.completedAt !== undefined ||
+      !wasPassedOver(heard, forced.heardAt)
+    ) {
+      return;
+    }
+    forced.cancelled = true;
+    forced.sendSpeechPrompt = false;
+    forced.cancel();
+    this.forcedConsultsByCallId.delete(callId);
+  }
+
   private cancelConsultSession(
     callId: string,
     owner: ActiveRealtimeVoiceBridge,
@@ -1525,6 +1573,7 @@ export class RealtimeCallHandler {
     }
     if (name === REALTIME_VOICE_STAY_SILENT_TOOL_NAME) {
       if (this.isActiveBridgeOwner(callId, bridge)) {
+        this.dropConsultForPassedOverSpeech(callId, bridge, userTranscriptOwner);
         await passOverBackgroundSpeech({ bridge, callId, bridgeCallId, turnId, harness });
       }
       return undefined;
