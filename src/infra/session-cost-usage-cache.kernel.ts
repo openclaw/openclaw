@@ -16,6 +16,7 @@ import {
 import {
   deleteSessionCostUsagePartitionsInDatabase,
   pruneSessionCostUsagePartitionsInDatabase,
+  writeSessionUsageRowsInDatabase,
 } from "./session-cost-usage-partitions.worker.js";
 import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
@@ -24,6 +25,7 @@ import {
   USAGE_COST_ROLLUP_SCOPE as ROLLUP_SCOPE,
   type UsageCostFreshnessCheckpoint,
 } from "./session-cost-usage-rollup-codec.js";
+import type { SessionUsageRows } from "./session-cost-usage-rows.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { withSqliteDatabaseWriteScope } from "./sqlite-database-admission.js";
 
@@ -157,6 +159,8 @@ export function writeSessionCostUsageRollupsInDatabase(
     partitions?: UsageCostPartition[];
     removedDates?: string[];
     replacePartitions?: boolean;
+    /** Report rows for the written partitions; without them the source reads as unsummarized. */
+    usage?: { pricingFingerprint: string; untimestamped: SessionUsageRows };
   }[],
 ): boolean {
   return withSqliteDatabaseWriteScope(db, [ROLLUP_SCOPE], () => {
@@ -164,6 +168,26 @@ export function writeSessionCostUsageRollupsInDatabase(
     if (params.some((row) => row.partitions || row.removedDates || row.replacePartitions)) {
       deleteSessionCostUsagePartitionsInDatabase(db, params);
     }
+    writeSessionUsageRowsInDatabase(
+      db,
+      params.flatMap((row) =>
+        row.usage
+          ? [
+              {
+                rollupId: row.rollupId,
+                pricingFingerprint: row.usage.pricingFingerprint,
+                updatedAt: row.updatedAt,
+                months: (row.partitions ?? []).flatMap((partition) =>
+                  partition.rows ? [{ date: partition.date, rows: partition.rows }] : [],
+                ),
+                removedDates: row.removedDates,
+                replace: row.replacePartitions === true,
+                untimestamped: row.usage.untimestamped,
+              },
+            ]
+          : [],
+      ),
+    );
     const rows = params.flatMap((row) => [
       {
         scope: ROLLUP_SCOPE,

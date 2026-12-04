@@ -241,10 +241,12 @@ final class ChatComposerNSTextView: NSTextView {
             y: origin.y,
             width: max(0, self.bounds.width - origin.x * 2 - padding * 2),
             height: self.bounds.height - origin.y)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
         (self.placeholder as NSString).draw(
             with: rect,
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font, .foregroundColor: NSColor.placeholderTextColor],
+            options: [.usesFontLeading],
+            attributes: [.font: font, .foregroundColor: NSColor.placeholderTextColor, .paragraphStyle: style],
             context: nil)
     }
 
