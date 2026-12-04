@@ -536,8 +536,8 @@ export function markExited(
   wakeSessionPolls(session);
   if (session.backgrounded) {
     queueProcessChange(session);
-    exitWakeRecorder?.exited(session);
   }
+  exitWakeRecorder?.exited(session);
   if (!session.finalizing) {
     settleExecSessionFinalization(session);
   }

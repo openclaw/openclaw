@@ -22,11 +22,10 @@ DMs, original posts, likes, and follows are not supported.
 
 ## Setup
 
-The plugin is bundled with builds that include `extensions/x`. To add it to an
-OpenClaw 2026.9.8 installation from a local checkout:
+From the root of an OpenClaw checkout that includes `extensions/x`, install the bundled X plugin by ID:
 
 ```bash
-openclaw plugins install --link ./extensions/x
+pnpm openclaw plugins install x
 ```
 
 Use an X confidential OAuth2 application and authorize the bot account with
