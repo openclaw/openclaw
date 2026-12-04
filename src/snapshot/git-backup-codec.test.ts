@@ -3,6 +3,7 @@ import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { ensureTranscriptCjkIndex } from "../config/sessions/session-transcript-cjk-index.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { ensureOpenClawAgentSchema } from "../state/openclaw-agent-db-schema.js";
 import { dumpGitBackupDatabase, restoreGitBackupDirectory } from "./git-backup-codec.js";
@@ -57,6 +58,29 @@ it("restores historical agent data without migration and rejects incompatible ve
     await expect(restore(identity, refusedTarget)).rejects.toThrow();
     await expect(fs.stat(refusedTarget)).rejects.toMatchObject({ code: "ENOENT" });
   }
+});
+
+it("restores an agent Git dump written before the writer knew to omit the CJK index", async () => {
+  const identity = { role: "agent", agentId: "main" } as const;
+  const projection = withDatabase(sourcePath, (source) => {
+    ensureOpenClawAgentSchema(source, "main", sourcePath, OPENCLAW_AGENT_SCHEMA_VERSION);
+    ensureTranscriptCjkIndex(source);
+    return source
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE name GLOB 'session_transcript_cjk*' AND sql IS NOT NULL",
+      )
+      .all()
+      .map(({ sql }) => String(sql) + ";")
+      .join("\n");
+  });
+  await dump(identity);
+  const schemaPath = path.join(outputPath, "schema.sql");
+  const schema = await fs.readFile(schemaPath, "utf8");
+  expect(schema).not.toContain("session_transcript_cjk");
+  // A downgraded dumper included these definitions but omitted FTS data.
+  await fs.writeFile(schemaPath, projection + "\n" + schema);
+  await restore(identity);
+  expectDatabaseRows(targetPath, { "PRAGMA integrity_check": [{ integrity_check: "ok" }] });
 });
 
 it("preserves TEXT, storage classes, key order, quoted DDL, and CASE triggers", async () => {

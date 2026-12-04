@@ -14,6 +14,11 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
+import {
+  ensureTranscriptCjkIndex,
+  indexTranscriptCjkRows,
+  transcriptCjkIndexCaughtUp,
+} from "./session-transcript-cjk-index.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
 
 type TranscriptFtsDatabase = Pick<DB, "session_transcript_fts_rows"> & {
@@ -263,8 +268,16 @@ export function createSessionTranscriptFtsInserter(
       },
     );
     return (entries: readonly TranscriptFtsEntry[]) => {
-      if (insertIdentities(entries).numAffectedRows !== 0n) {
+      const { insertId } = insertIdentities(entries);
+      if (insertId !== undefined) {
         insertContent(entries);
+        ensureTranscriptCjkIndex(db);
+        const first = insertId - BigInt(entries.length - 1);
+        indexTranscriptCjkRows(
+          db,
+          entries.map(({ text }, i) => ({ id: first + BigInt(i), text })),
+          transcriptCjkIndexCaughtUp(db, first),
+        );
       }
     };
   };

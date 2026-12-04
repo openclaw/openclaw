@@ -45,8 +45,11 @@ export function sessionTranscriptSearchFtsQuery(
   } satisfies TextQuery;
 }
 
+export const TRANSCRIPT_CJK_RUN =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+
 export function isTranscriptSearchSubstringTerm(term: string): boolean {
-  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(term);
+  return term.search(TRANSCRIPT_CJK_RUN) >= 0;
 }
 
 export function sessionTranscriptSearchLimit(limit?: number): number {

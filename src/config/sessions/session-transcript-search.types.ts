@@ -12,6 +12,7 @@ export type SessionTranscriptSearchResult = {
 
 export type SessionTranscriptSearchReadResult = Omit<SessionTranscriptSearchResult, "indexing"> & {
   found: boolean;
+  cjkPending?: true;
 };
 
 export type SessionTranscriptSearchParams = {

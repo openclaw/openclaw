@@ -230,6 +230,21 @@ describe("searchSessionTranscripts", () => {
     ]);
   });
 
+  it("keeps an interior match when the search also covers an exact word", async () => {
+    await appendUserMessage("word", "agent:main:word", "東京");
+    await appendUserMessage("sentence", "agent:main:sentence", "明日は東京で会議を開きます");
+    const request = { agentId: "main", env: env(), query: "東京" };
+    const result = await searchSessionTranscriptsAsync(request);
+    expect(result.hits.map((hit) => hit.sessionId)).toEqual(["word", "sentence"]);
+    expect(result.truncated).toBe(false);
+    expect(
+      await searchSessionTranscriptsAsync({ ...request, order: "recent", limit: 1 }),
+    ).toMatchObject({
+      hits: [{ sessionId: "sentence" }],
+      truncated: true,
+    });
+  });
+
   it("keeps word matching and session filters when retrying CJK searches", async () => {
     await appendUserMessage("false-positive", "agent:main:main", "明天开会议 scattered");
     await appendUserMessage("match", "agent:main:other", "明天开会议 cat");

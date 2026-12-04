@@ -55,6 +55,20 @@ const GIT_BACKUP_PROJECTION_TABLES = [
   "session_transcript_index_state",
 ] as const;
 
+// Older writers can dump this additive projection after a binary rollback. Its
+// rows are already omitted alongside FTS shadows; neither its contentless FTS
+// nor its ownership trigger can be rebuilt before the transcript row map.
+const CJK_PROJECTION_OBJECTS = new Set([
+  "session_transcript_cjk",
+  "session_transcript_cjk_config",
+  "session_transcript_cjk_data",
+  "session_transcript_cjk_docsize",
+  "session_transcript_cjk_idx",
+  "session_transcript_cjk_rows",
+  "session_transcript_cjk_checkpoints",
+  "session_transcript_cjk_rows_delete",
+]);
+
 export type GitBackupIdentity = import("./snapshot-provider.js").SnapshotDatabaseIdentity;
 
 export type GitBackupManifest = {
@@ -267,6 +281,11 @@ export async function dumpGitBackupDatabase(params: {
       params.excludeSecrets === true,
     );
     const excluded = new Set<string>([...excludedTables, ...GIT_BACKUP_PROJECTION_TABLES]);
+    if (identity.role === "agent") {
+      for (const name of CJK_PROJECTION_OBJECTS) {
+        excluded.add(name);
+      }
+    }
     const includedSchema = entries.filter(
       (entry) => !excluded.has(entry.name) && !excluded.has(entry.tableName),
     );
@@ -422,8 +441,16 @@ function unquoteSqlIdentifier(value: string): string {
   return value;
 }
 
-function schemaObjectName(statement: string, kind: "table" | "virtual"): string | undefined {
-  const prefix = kind === "virtual" ? "CREATE\\s+VIRTUAL\\s+TABLE" : "CREATE\\s+TABLE";
+function schemaObjectName(
+  statement: string,
+  kind: "table" | "virtual" | "any",
+): string | undefined {
+  const prefix =
+    kind === "any"
+      ? "CREATE\\s+(?:(?:VIRTUAL\\s+)?TABLE|(?:UNIQUE\\s+)?INDEX|TRIGGER)"
+      : kind === "virtual"
+        ? "CREATE\\s+VIRTUAL\\s+TABLE"
+        : "CREATE\\s+TABLE";
   const match = new RegExp(
     `^${prefix}\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?('(?:[^']|'')*'|"(?:[^"]|"")*"|\\[[^\\]]+\\]|\`(?:[^\`]|\`\`)*\`|[^\\s(]+)`,
     "iu",
@@ -596,7 +623,11 @@ export async function restoreGitBackupDirectory(params: {
     };
   }
   const schema = await fs.readFile(path.join(params.sourcePath, GIT_BACKUP_SCHEMA), "utf8");
-  const statements = splitSchemaStatements(schema);
+  const statements = splitSchemaStatements(schema).filter(
+    (statement) =>
+      restoreIdentity.role !== "agent" ||
+      !CJK_PROJECTION_OBJECTS.has(schemaObjectName(statement, "any") ?? ""),
+  );
   const virtual = statements.filter((statement) => /^CREATE\s+VIRTUAL\s+TABLE\b/iu.test(statement));
   const triggers = statements.filter((statement) => /^CREATE\s+TRIGGER\b/iu.test(statement));
   const virtualNames = virtual

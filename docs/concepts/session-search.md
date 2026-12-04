@@ -112,12 +112,25 @@ and result order can differ from SQLite. See
 [PostgreSQL search](/reference/database-engines#search-on-postgresql) for extension
 requirements and supported modes.
 
-If a durable transcript search returns no word matches, Chinese, Japanese, and
-Korean terms are retried as literal substrings. Other terms keep their word or
-prefix matching. This retry scans text in the selected scope, so narrow the session
-selection for large histories. Agent recall streams this retry once, retaining only the
-bounded best matches. It finishes the pass even after finding matches because a later
-message may have a newer timestamp. It does not expand word searches that already found hits.
+SQLite also finds Chinese, Japanese, and Korean text inside words. For example, a
+search for `東京` can return both `東京` and `明日は東京で会議を開きます`. Relevance
+searches prefer word matches; recent searches combine both kinds by message time.
+Other terms keep their word or prefix matching. Existing stores build the additional
+index in bounded batches while the Gateway runs. Until it catches up, results may
+be incomplete and search reports `indexing: true`. No configuration change is needed.
+
+The additional SQLite index stores positions, not a second copy of the messages.
+Its checkpoints commit with each batch and resume after restart. Deleting or
+replacing a message removes its index entry with the original search row. This
+does not change the agent schema version or reader floor: a compatible older
+writer can use the same store, and its new rows are indexed on re-upgrade.
+If you make a Git-format backup with an older writer after rolling back, restore
+it with a version that supports the additional index. The older Git restorer
+does not know to skip this derived data. Physical database backups are unchanged.
+
+PostgreSQL retries these terms as literal substrings only when the word search
+returns no matches. This retry scans text in the selected scope, so narrow the
+session selection for large histories.
 
 Agent namespace prefixes are literal, including underscores in agent IDs.
 The default-agent PostgreSQL RPC search uses a planner-selective prefix predicate
