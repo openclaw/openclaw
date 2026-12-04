@@ -78,7 +78,7 @@ export async function runCommand(
       const runId = randomUUID();
       const output = createCapturedOutputBuffers();
       signal?.throwIfAborted();
-      using _abort = signal ? addAbortListener(signal, () => supervisor.cancel(runId)) : undefined;
+      using _ = signal ? addAbortListener(signal, () => supervisor.cancel(runId)) : undefined;
       const run = await supervisor.spawn({
         mode: "pty",
         argv: launch.argv,
