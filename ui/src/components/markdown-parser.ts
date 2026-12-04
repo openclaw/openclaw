@@ -683,7 +683,8 @@ export function createMarkdownParser(): MarkdownItParser {
   };
   // Link owners run first; preserve reference metadata before text tokens are joined.
   markdownParser.core.ruler.before("text_join", "hex-colors", (state) => {
-    const env = state.env as MarkdownRenderEnv;
+    // SAFETY: Chat supplies normalized render options; token-only callers pass an empty object.
+    const env = state.env as Partial<MarkdownRenderEnv>;
     if (
       env.mode !== "message" ||
       ((!env.streamingPrefix || env.colorContext?.hasColor) && !state.src.includes("#"))
