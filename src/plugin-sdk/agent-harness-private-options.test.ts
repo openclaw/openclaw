@@ -50,7 +50,8 @@ it("keeps host-owned controls out of public attempt and tool inputs", () => {
   type HostTest = Parameters<typeof createAgentHarnessHostCapabilitiesForTest>[0]["attempt"];
   type Inputs = [...Attempts, SurfaceParams, Tools, HostTools, HostTest];
   expectTypeOf<KeysIn<Inputs, PrivateControls>>().toEqualTypeOf<never>();
-  expectTypeOf<KeysIn<[SurfaceParams], "preparedToolOverrideAllowlist">>().toEqualTypeOf<never>();
+  type SurfaceControls = "preparedToolOverrideAllowlist" | "listPinnedRequesterMcpServers";
+  expectTypeOf<KeysIn<[SurfaceParams], SurfaceControls>>().toEqualTypeOf<never>();
   expectTypeOf<Surface>().not.toHaveProperty("plan");
   type Selectors = NonNullable<NonNullable<Surface["toolSearchConfig"]>["include"]>;
   expectTypeOf<Selectors>().not.toHaveProperty("push");
