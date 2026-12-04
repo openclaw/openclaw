@@ -11,6 +11,7 @@ import type {
   Usage,
 } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream, transformMessages } from "openclaw/plugin-sdk/llm";
+import type { ImageDescriptionRequest } from "openclaw/plugin-sdk/media-understanding";
 import { asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
@@ -383,6 +384,7 @@ function resolveOllamaRequestTimeoutMs(
 }
 
 type OllamaStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
+  requestEndpoint?: ImageDescriptionRequest["requestEndpoint"];
   topP?: number;
   frequencyPenalty?: number;
   presencePenalty?: number;
@@ -390,14 +392,17 @@ type OllamaStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
 };
 
 function createRawOllamaStreamFn(
-  baseUrl: string,
+  providerBaseUrl: string,
   defaultHeaders?: ModelRequestHeaders,
-  localService?: OllamaLocalService,
+  providerService?: OllamaLocalService,
 ): StreamFn {
-  const chatUrl = resolveOllamaChatUrl(baseUrl);
-  const ssrfPolicy = buildOllamaBaseUrlSsrFPolicy(chatUrl);
-
+  const providerChatUrl = resolveOllamaChatUrl(providerBaseUrl);
   return (model, context, options?: OllamaStreamOptions) => {
+    const endpoint = options?.requestEndpoint;
+    const baseUrl = endpoint?.baseUrl ?? providerBaseUrl;
+    const chatUrl = endpoint ? resolveOllamaChatUrl(baseUrl) : providerChatUrl;
+    const providerOwnsEndpoint = chatUrl === providerChatUrl;
+    const localService = providerOwnsEndpoint ? providerService : undefined;
     const stream = createAssistantMessageEventStream();
     const localModel =
       model.provider !== OLLAMA_CLOUD_PROVIDER_ID &&
@@ -474,11 +479,13 @@ function createRawOllamaStreamFn(
           omitNullRequestHeaders(
             mergeTransportHeaders(
               { "Content-Type": "application/json" },
-              defaultHeaders,
-              options?.headers,
+              providerOwnsEndpoint ? defaultHeaders : undefined,
+              providerOwnsEndpoint ? options?.headers : undefined,
+              endpoint?.headers,
             ),
           ) ?? {};
         if (
+          providerOwnsEndpoint &&
           options?.apiKey &&
           (!headers.Authorization || !isNonSecretApiKeyMarker(options.apiKey))
         ) {
@@ -511,7 +518,7 @@ function createRawOllamaStreamFn(
           request: {
             url: chatUrl,
             init: { method: "POST", headers },
-            policy: ssrfPolicy,
+            policy: buildOllamaBaseUrlSsrFPolicy(chatUrl),
             ...(options?.signal ? { signal: options.signal } : {}),
             timeoutMs: requestTimeoutMs,
             auditContext: "ollama-stream.chat",
