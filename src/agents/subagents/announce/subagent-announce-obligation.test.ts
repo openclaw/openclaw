@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { buildEmbeddedRunBlockedResult } from "../../embedded-agent-runner/run/blocked-run-result.js";
 import { FailoverError } from "../../failover-error.js";
-import { resolveFailedAnnounceResponse } from "./subagent-announce-obligation.js";
+import {
+  resolveFailedAnnounceResponse,
+  resolvePrivateCompletionDeliveryResult,
+} from "./subagent-announce-obligation.js";
 
 // A completion that owes the user a visible final from its parent turn.
 const owedFinal = {
@@ -58,5 +62,59 @@ describe("resolveFailedAnnounceResponse", () => {
     expect(resolveFailedAnnounceResponse(owedFinal, error)).toEqual(
       sendsText ? { action: "send-text", unavailable: failure } : failure,
     );
+  });
+});
+
+describe("resolvePrivateCompletionDeliveryResult after a blocked run that already sent", () => {
+  const origin = { channel: "discord", to: "channel:123" };
+  const attempt = {
+    systemPromptReport: undefined,
+    agentTerminal: undefined,
+    terminal: { kind: "ok" as const },
+    didSendViaMessagingTool: true,
+    messagingToolSentTargets: [{ tool: "message", provider: "discord", to: "channel:123" }],
+  };
+  const progressAttempt = {
+    ...attempt,
+    messagingToolSentTargets: [{ ...attempt.messagingToolSentTargets[0], sourceReplyFinal: false }],
+  };
+  const blockedResponse = (extra: Record<string, unknown> = {}, from = attempt) => ({
+    status: "ok",
+    inputProcessingCompleted: true,
+    result: {
+      ...buildEmbeddedRunBlockedResult({
+        text: "context overflow",
+        errorKind: "context_overflow",
+        errorMessage: "context overflow",
+        durationMs: 1,
+        agentMeta: { sessionId: "s", provider: "p", model: "m" },
+        attempt: from,
+        replayInvalid: false,
+      }),
+      ...extra,
+    },
+  });
+
+  it("keeps the final reply owed when the blocked run only sent progress to the source", () => {
+    expect(
+      resolvePrivateCompletionDeliveryResult(blockedResponse({}, progressAttempt), origin)
+        .requesterVisibleFinalDelivered,
+    ).toBeUndefined();
+  });
+
+  it("settles the final reply for an unmarked source send, as for a run that was not blocked", () => {
+    expect(
+      resolvePrivateCompletionDeliveryResult(blockedResponse(), origin)
+        .requesterVisibleFinalDelivered,
+    ).toBe(true);
+  });
+
+  it("settles the final reply when the blocked run committed an explicit source final", () => {
+    expect(
+      resolvePrivateCompletionDeliveryResult(
+        blockedResponse({ didDeliverSourceReplyViaMessageTool: true }),
+        origin,
+      ).requesterVisibleFinalDelivered,
+    ).toBe(true);
   });
 });
