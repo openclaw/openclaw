@@ -108,14 +108,84 @@ describe("release preparation", () => {
     ).toMatchObject({ sha: upstreamSha });
   });
 
-  it("prepares the first dev switch with the serving package as its rollback target", async () => {
-    const { checkout, sha } = await repository(false, ">=1", true);
+  it("distinguishes same-version dev releases across stable and main history", async () => {
+    const { checkout, sha } = await repository();
+    const git = (...args: string[]) =>
+      exec("git", [
+        "-C",
+        checkout,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        ...args,
+      ]);
+    const commit = async (parent: string, message: string) =>
+      (await git("commit-tree", `${sha}^{tree}`, "-p", parent, "-m", message)).stdout.trim();
+    const stable = await commit(sha, "stable");
+    const main = await commit(sha, "main");
+    const serving = { version: "2026.12.2", sha: stable, schemas: { state: 41, agent: 43 } };
+    const forward = (revision: string, state: number, agent: number) =>
+      targets.isForwardDevSwitch(
+        {
+          kind: "git",
+          checkout,
+          sha: revision,
+          version: serving.version,
+          engines: {},
+          schemaVersions: { state, agent },
+        },
+        serving,
+        5000,
+      );
+    expect(await forward(main, 42, 45)).toBe(true);
+    expect(await forward(main, 41, 43)).toBe(false);
+    expect(await forward(main, 40, 45)).toBe(false);
+    expect(await forward(sha, 42, 45)).toBe(false);
+    expect(await forward(await commit(stable, "successor"), 41, 43)).toBe(true);
+  });
+
+  it("leaves a lower-version first dev switch to the in-place installer even with newer schemas", async () => {
+    const { checkout, sha } = await repository(false, ">=1", true, {
+      state: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+      agent: OPENCLAW_AGENT_SCHEMA_VERSION + 1,
+    });
     const pkg = path.join(root, "package");
     await fs.mkdir(pkg);
     await fs.writeFile(
       path.join(pkg, "package.json"),
       JSON.stringify({ name: "openclaw", version: VERSION }),
     );
+    vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+    vi.spyOn(updateShared, "resolveUpdateRoot").mockResolvedValue(pkg);
+    const opts = { channel: "dev", yes: true, restart: false };
+    const prepared = await prepareUpdateCommand(opts);
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      expect(await tryRunReleaseUpdateCommand(opts, prepared)).toBe(false);
+      expect(prepared.devTarget).toEqual({ mode: "detached", ref: sha });
+      expect(await readTrial()).toBeNull();
+      expect((await readUpdateChannelConfig(false)).storedChannel).not.toBe("dev");
+    } finally {
+      process.exitCode = undefined;
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
+
+  it("prepares the first dev switch with the serving package as its rollback target", async () => {
+    const schemas = { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION };
+    const { checkout, sha } = await repository(false, ">=1", true, schemas, undefined, VERSION);
+    const pkg = path.join(root, "package");
+    await fs.mkdir(pkg);
+    await fs.writeFile(
+      path.join(pkg, "package.json"),
+      JSON.stringify({ name: "openclaw", version: VERSION, openclaw: { schemaVersions: schemas } }),
+    );
+    await fs.mkdir(path.join(pkg, "dist"));
+    await fs.writeFile(path.join(pkg, "dist/build-info.json"), JSON.stringify({ commit: sha }));
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));

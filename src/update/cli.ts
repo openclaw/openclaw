@@ -109,8 +109,8 @@ export type ReleaseUpdateOptions = {
   restart: boolean;
   /** The installation the update command admitted. */
   runningRoot: string;
-  /** Checkout to acquire for a first package-to-dev switch. */
-  gitInstallDir?: string;
+  /** An admitted package-to-dev switch must prepare this exact revision. */
+  firstDevSwitch?: Parameters<typeof prepareUpdate>[0]["firstDevSwitch"];
   /** Requested with --channel; persisted before the update. */
   channel?: UpdateChannel;
   /** The saved `update.channel`, used when nothing was requested. */
@@ -294,7 +294,7 @@ export async function tryRunSystemServicePackageUpdate(
 
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
   const startedAt = Date.now();
-  if (await delegateInstalledPackageUpdate(opts)) {
+  if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
     return;
   }
   const deadline: ReleaseUpdateDeadline = {
@@ -302,7 +302,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     expired: new Error(UPDATE_TIMEOUT_MESSAGE),
   };
   // update.run cannot carry an explicit package target or the CLI's checkout destination.
-  const prepareLocally = Boolean(opts.tag || opts.gitInstallDir);
+  const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch);
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
@@ -316,7 +316,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     // A local update.run can identify its own argv; preparation rechecks under its lock.
   }
   const { channel } = opts;
-  if (!opts.yes && !opts.gitInstallDir) {
+  if (!opts.yes && !opts.firstDevSwitch) {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
     if (status.installKind === "package") {
       const selected = await resolveTarget({
@@ -646,7 +646,7 @@ async function updateWithoutGateway(
   const outcome = await prepareUpdate({
     runId: run.runId,
     runningRoot: opts.runningRoot,
-    gitInstallDir: opts.gitInstallDir,
+    firstDevSwitch: opts.firstDevSwitch,
     runningVersion: VERSION,
     channel,
     sha: opts.sha,

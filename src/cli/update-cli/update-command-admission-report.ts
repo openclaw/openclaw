@@ -3,6 +3,7 @@ import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.j
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readPackageVersion } from "../../infra/package-json.js";
 import { resolveManagedServiceUpdateFailureExitCode } from "../../infra/update-control-plane-sentinel.js";
+import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import {
   isMainPackageTarget,
   resolveGlobalInstallSpec,
@@ -27,7 +28,6 @@ import {
   assertMacosGitForUnownedCheckout,
   parseUpdateTimeoutMs,
   normalizeTag,
-  resolveGitInstallDir,
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "./shared.js";
@@ -77,16 +77,6 @@ async function assertReleaseUpdateAdmission(
       ),
     );
   }
-  if (params.opts.reapplyLocalOverrides) {
-    throw new Error(
-      "--reapply-local-overrides is not supported by prepared-release updates. Save your local dist edits, update without this flag, then reapply the overrides by hand. See https://docs.openclaw.ai/install/updating#local-packaged-code-overrides",
-    );
-  }
-  if (params.opts.fullIntegrityCheck) {
-    throw new Error(
-      "--full-integrity-check is not supported by prepared-release updates. Run openclaw doctor --fix --full-integrity-check separately for full checks during migrations, then update without this flag. Doctor does not scan an already-current database as a separate verification job.",
-    );
-  }
 }
 
 /** Keep installer selection ahead of the retained in-place executor. */
@@ -106,34 +96,36 @@ export async function tryRunReleaseUpdateCommand(
         normalizeTag(opts.tag) === null);
     const staysGit = prepared.requestedChannel === null || prepared.requestedChannel === "dev";
     const owned = await hasReleaseUpdateOwner(env);
-    let gitInstallDir: string | undefined;
-    if (!opts.dryRun && prepared.installKind === "package" && switchesToGit) {
-      // The original package remains launcher-owned after a failed first switch. The
-      // release preparer verifies that it is still the selected rollback installation.
-      const trial = owned ? await readTrial() : null;
-      if (
-        !owned ||
+    const switching = !opts.dryRun && prepared.installKind === "package" && switchesToGit;
+    // Only the original, selected package can retry a rolled-back first switch.
+    const trial = switching && owned ? await readTrial() : null;
+    const maySwitch =
+      switching &&
+      (!owned ||
         (trial?.phase === "rolled-back" &&
-          getUpdateRun(trial.runId, { env })?.target.kind === "git")
-      ) {
-        gitInstallDir = resolveGitInstallDir();
-      }
-    }
+          getUpdateRun(trial.runId, { env })?.target.kind === "git"));
     const releaseRoute =
       !opts.dryRun &&
-      (gitInstallDir !== undefined ||
+      (maySwitch ||
         (prepared.installKind === "package" &&
           !switchesToGit &&
           !isMainPackageTarget(normalizeTag(opts.tag))) ||
         (prepared.installKind === "git" && staysGit));
-    if (!releaseRoute) {
-      if (owned && !opts.dryRun) {
-        const route = opts.channel ? `--channel ${opts.channel}` : "--tag main";
+    const legacyRoute = (resident: boolean) => {
+      if (resident && !opts.dryRun) {
+        const route = switchesToGit
+          ? "--channel dev"
+          : opts.channel
+            ? `--channel ${opts.channel}`
+            : "--tag main";
         throw new Error(
           `The resident launcher owns this installation. ${route} requires the in-place installer, which cannot replace it. To update the current installation instead, run: ${formatCliCommand("openclaw update", env)}`,
         );
       }
       return false;
+    };
+    if (!releaseRoute) {
+      return legacyRoute(owned);
     }
     if (prepared.installKind === "package" && !owned && (await isNodeOnlyUpdateInstallation(env))) {
       return false;
@@ -147,9 +139,46 @@ export async function tryRunReleaseUpdateCommand(
       controlPlaneUpdateSentinelMeta: prepared.controlPlaneUpdateSentinelMeta,
     });
     await assertUpdateRecoveryAdmission();
+    let firstDevSwitch;
+    if (maySwitch) {
+      const started = Date.now();
+      const { resolveFirstDevSwitch } = await import("../../update/first-dev-switch.js");
+      const devTarget = prepared.devTarget ?? readDevUpdateTarget();
+      firstDevSwitch = await resolveFirstDevSwitch({
+        runningRoot: prepared.discoveredRoot,
+        devTarget,
+        trial,
+        timeoutMs: prepared.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS,
+      });
+      if (prepared.timeoutMs !== undefined) {
+        prepared.timeoutMs -= Date.now() - started;
+        if (prepared.timeoutMs <= 0) {
+          throw new Error(
+            "The update timed out while selecting the Git target. The installation was not switched.",
+          );
+        }
+      }
+      if (!firstDevSwitch.forward) {
+        prepared.devTarget =
+          devTarget?.mode === "tracked"
+            ? { ...devTarget, upstreamSha: firstDevSwitch.target.sha }
+            : { mode: "detached", ref: firstDevSwitch.target.sha };
+        return legacyRoute(owned || (await hasReleaseUpdateOwner(env)));
+      }
+    }
+    if (opts.reapplyLocalOverrides) {
+      throw new Error(
+        "--reapply-local-overrides is not supported by prepared-release updates. Save your local dist edits, update without this flag, then reapply the overrides by hand. See https://docs.openclaw.ai/install/updating#local-packaged-code-overrides",
+      );
+    }
+    if (opts.fullIntegrityCheck) {
+      throw new Error(
+        "--full-integrity-check is not supported by prepared-release updates. Run openclaw doctor --fix --full-integrity-check separately for full checks during migrations, then update without this flag. Doctor does not scan an already-current database as a separate verification job.",
+      );
+    }
     const { runReleaseUpdateCli } = await import("../../update/cli.js");
     let tag: string | undefined;
-    if (prepared.installKind === "package" && !gitInstallDir) {
+    if (prepared.installKind === "package" && !firstDevSwitch) {
       tag = normalizeTag(opts.tag) ?? undefined;
       const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: tag ?? "" });
       if (spec !== `openclaw@${tag ?? ""}`) {
@@ -160,7 +189,7 @@ export async function tryRunReleaseUpdateCommand(
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
-      gitInstallDir,
+      firstDevSwitch,
       channel: prepared.requestedChannel ?? undefined,
       storedChannel: channelConfig?.storedChannel ?? undefined,
       sha: opts.sha,

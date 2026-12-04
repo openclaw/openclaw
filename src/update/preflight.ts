@@ -21,10 +21,6 @@ import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
-import {
-  parsePackageOpenClawSchemaVersions,
-  type OpenClawSchemaVersions,
-} from "../state/openclaw-schema-versions.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -132,17 +128,12 @@ export async function preflight(params: {
         );
       }
     }
-    let engine: string | undefined;
-    let schemaVersions: OpenClawSchemaVersions | undefined =
-      params.target.kind === "package" ? params.target.schemaVersions : undefined;
-    if (params.target.kind === "package" && params.target.engines) {
-      engine = params.target.engines.node;
-    } else {
+    const { schemaVersions } = params.target;
+    let engine = params.target.engines?.node;
+    if (params.target.kind === "package" && !params.target.engines) {
       reason = "target-metadata-unavailable";
       const metadata = await runCommandWithTimeout(
-        params.target.kind === "git"
-          ? ["git", "-C", params.target.checkout, "show", `${params.target.sha}:package.json`]
-          : resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
+        resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
         { env, timeoutMs: 30_000, killProcessTree: true },
       );
       if (metadata.code !== 0) {
@@ -151,13 +142,8 @@ export async function preflight(params: {
           metadata.stderr.slice(-8192) || "Could not read the target's Node requirements.",
         );
       }
-      const parsed: { engines?: { node?: string }; node?: string } = JSON.parse(
-        metadata.stdout || "{}",
-      );
-      engine = params.target.kind === "git" ? parsed.engines?.node : parsed.node;
-      if (params.target.kind === "git") {
-        schemaVersions = parsePackageOpenClawSchemaVersions(parsed);
-      }
+      const parsed: { node?: string } = JSON.parse(metadata.stdout || "{}");
+      engine = parsed.node;
     }
     const node = params.node ?? process.execPath;
     if (isBunRuntime(node) || (node === process.execPath && process.versions.bun)) {

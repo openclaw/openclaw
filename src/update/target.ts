@@ -3,6 +3,7 @@ import { readArchiveEntry } from "../infra/archive.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
+import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import {
@@ -35,8 +36,18 @@ import {
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
 
+export type GitUpdateTarget = {
+  kind: "git";
+  checkout: string;
+  sha: string;
+  version: string;
+  replayedRoot?: string;
+  schemaVersions?: OpenClawSchemaVersions;
+  engines: { node?: string };
+};
+
 export type UpdateTarget =
-  | { kind: "git"; checkout: string; sha: string; version: string; replayedRoot?: string }
+  | GitUpdateTarget
   | {
       kind: "package";
       spec: string;
@@ -48,7 +59,7 @@ export type UpdateTarget =
 
 /** A replay may have the same contents as the serving build but a new commit timestamp. */
 export async function gitTargetIsCurrent(
-  target: Extract<UpdateTarget, { kind: "git" }>,
+  target: GitUpdateTarget,
   loaded: string | null,
   timeoutMs: number,
 ): Promise<boolean> {
@@ -74,6 +85,47 @@ export async function gitTargetIsCurrent(
     Boolean(builtTree) &&
     builtTree === targetTree
   );
+}
+
+export async function isForwardDevSwitch(
+  target: GitUpdateTarget,
+  serving: { version: string; sha: string | null; schemas?: OpenClawSchemaVersions },
+  timeoutMs: number,
+): Promise<boolean> {
+  const order = compareSemverStrings(
+    typeof target.version === "string" ? target.version : null,
+    serving.version,
+  );
+  const next = target.schemaVersions;
+  const before = serving.schemas;
+  if (
+    order === null ||
+    order < 0 ||
+    !next ||
+    !before ||
+    next.state < before.state ||
+    next.agent < before.agent
+  ) {
+    return false;
+  }
+  let descendant = false;
+  if (serving.sha && /^[0-9a-f]{7,64}$/iu.test(serving.sha)) {
+    const args = ["merge-base", serving.sha, target.sha];
+    const base = await runCommandWithTimeout(gitCommandArgv(target.checkout, args), {
+      env: gitReadOnlyEnvironment(args),
+      timeoutMs,
+      killProcessTree: true,
+    });
+    if (base.code === 0) {
+      const sha = base.stdout.trim();
+      descendant = gitCommitPrefixesMatch(sha, serving.sha);
+      if (sha === target.sha && !descendant) {
+        return false;
+      }
+    }
+  }
+  // Stable and main can share a version without sharing a release commit.
+  return order > 0 || next.state > before.state || next.agent > before.agent || descendant;
 }
 
 export async function addGitCandidateWorktree(
@@ -354,8 +406,15 @@ export async function resolveTarget(params: {
   };
   const revision =
     !explicit && params.channel === "dev" ? await resolveLocalDevRevision() : { sha: upstream };
-  const manifest: { version: string } = JSON.parse(
+  const manifest: { version: string; engines?: { node?: string } } = JSON.parse(
     await git(["show", `${revision.sha}:package.json`]),
   );
-  return { kind: "git", checkout, ...revision, version: manifest.version };
+  return {
+    kind: "git",
+    checkout,
+    ...revision,
+    version: manifest.version,
+    engines: manifest.engines ?? {},
+    schemaVersions: parsePackageOpenClawSchemaVersions(manifest),
+  };
 }

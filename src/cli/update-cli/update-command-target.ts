@@ -293,7 +293,7 @@ export async function resolveUpdateCommandTarget(
       }
       if (channel === "dev" && requestedChannel !== "dev" && !opts.sourceUpdate) {
         try {
-          devTarget = readDevUpdateTarget();
+          devTarget ??= readDevUpdateTarget();
         } catch (error) {
           await refuseUpdate("invalid-dev-target", formatErrorMessage(error));
           return undefined;
