@@ -24,6 +24,7 @@ import { updateCommand } from "./update-command.js";
 const facts = vi.hoisted(() => ({
   root: "",
   serviceRoot: "",
+  serviceStateDir: "",
   liveRoot: "",
   opaque: false,
   pid: 123,
@@ -56,6 +57,9 @@ vi.mock("../../daemon/service.js", async (original) => ({
               path.join(facts.serviceRoot || facts.root, "dist/index.js"),
               kind === "node" ? "node" : "gateway",
             ],
+            ...(facts.serviceStateDir
+              ? { environment: { OPENCLAW_STATE_DIR: facts.serviceStateDir } }
+              : {}),
           }
         : null;
     },
@@ -142,7 +146,7 @@ async function packageAt(root: string) {
 beforeEach(async () => {
   home = await createTempHomeEnv("update-release-owner-");
   facts.root = path.join(home.home, "package");
-  facts.serviceRoot = facts.liveRoot = "";
+  facts.serviceRoot = facts.serviceStateDir = facts.liveRoot = "";
   facts.opaque = false;
   facts.pid = 123;
   facts.gateway = true;
@@ -237,6 +241,28 @@ it.each(["service", "foreground"])(
     await expect(fs.stat(resolvePrefix())).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
+
+it("ignores a service unit that serves another state directory", async () => {
+  const other = path.join(home.home, "owner");
+  await packageAt(other);
+  facts.serviceRoot = other;
+  facts.serviceStateDir = path.join(home.home, "owner-state");
+  facts.liveRoot = facts.root;
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(home.home, "custom-state") };
+  await expect(checkUpdateInstallationSlot(facts.root, env)).resolves.toBeUndefined();
+});
+
+it("still refuses a foreign root when the unit serves the same state directory", async () => {
+  const other = path.join(home.home, "owner");
+  await packageAt(other);
+  const stateDir = path.join(home.home, "custom-state");
+  facts.serviceRoot = other;
+  facts.serviceStateDir = stateDir;
+  const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+  await expect(checkUpdateInstallationSlot(facts.root, env)).rejects.toThrow(
+    "not the invoking installation",
+  );
+});
 
 it("does not turn unreadable service inspection into a new installation refusal", async () => {
   facts.unreadable = true;
