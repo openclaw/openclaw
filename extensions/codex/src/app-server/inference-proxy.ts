@@ -44,6 +44,7 @@ import { CODEX_INFERENCE_TRANSPORT_FAILURE as FAILURE } from "./inference-transp
 import {
   createUploadAdmission,
   MAX_BODY_BYTES,
+  MAX_INBOUND_BODY_BYTES,
   MAX_PENDING_REQUESTS,
   MAX_UPLOADS,
 } from "./inference-upload.js";
@@ -165,7 +166,9 @@ export async function createCodexInferenceProxy(
   };
   const wss = new WebSocketServer({
     noServer: true,
-    maxPayload: MAX_BODY_BYTES,
+    // Full-history frames may exceed the relay limit before the image budget reduces
+    // them; prepare() refuses any frame that still does not fit MAX_BODY_BYTES.
+    maxPayload: MAX_INBOUND_BODY_BYTES,
     perMessageDeflate: false,
   });
   const handshakeHeaders = new WeakMap<IncomingMessage, Record<string, string>>();

@@ -208,6 +208,18 @@ transport limit first. Remote compaction also sends history to the model and can
 fail for the same reason. A completed compaction does not guarantee that the next
 request's retained images fit the relay limit.
 
+To keep such conversations working, the relay applies a request-local image budget
+to full-history `/responses` and `/responses/compact` requests, over HTTP or as a
+complete WebSocket frame. When the decoded request is larger than 28 MiB, the relay
+replaces the oldest inline images in the outgoing request with a short note such as
+`[image omitted to fit request size: 3145728 bytes; view_image path /work/a.png; view it again if needed]`.
+It never removes images from the current turn or the four most recent earlier
+images, and it never changes the saved conversation. Trims move in 8 MiB steps, so
+the same older images stay omitted between steps and the prompt-cache prefix stays
+stable. Incremental WebSocket deltas are unchanged. The relay reads bodies of up to
+64 MiB for this reduction; a request that still does not fit 32 MiB, such as one
+whose current turn alone is larger, fails with `request_too_large`.
+
 Retrying unchanged history, restarting the Gateway, or deleting downloaded image
 files does not shrink inline image data already in the native conversation. The
 OpenClaw `maxActiveTranscriptBytes` setting limits the size of the stored native
@@ -217,7 +229,8 @@ budget for a single inference request body. See
 
 Before more image-heavy work, keep originals as files and use smaller previews or
 focused crops when the task permits. Save text findings and job checkpoints as you
-go. These practices reduce growth but do not enforce a native request-byte budget.
+go. These practices reduce growth, which matters most for images the budget cannot
+omit: those in the current turn and the most recent ones.
 
 If the conversation is already blocked, preserve the saved work and prepare a
 text handoff from existing checkpoints. Try native `/compact` only if it is
