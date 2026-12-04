@@ -20,10 +20,7 @@ import {
   resolveStatusUsageSummary,
 } from "./status-runtime-shared.ts";
 import { buildStatusUpdateRows } from "./status-update-restart.ts";
-import {
-  logGatewayConnectionDetails,
-  resolveDifferentGatewayFolders,
-} from "./status.gateway-connection.ts";
+import { logGatewayConnectionDetails } from "./status.gateway-connection.ts";
 import { createStatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";
 
 function withStatusProgress<Input, Output>(
@@ -223,7 +220,6 @@ export async function statusCommand(
   const usageLines = usage ? formatUsageReportLines(usage) : undefined;
   const overviewSurface = {
     ...scan,
-    differentGatewayFolders: await resolveDifferentGatewayFolders(scan, probeBudget),
     gatewayService: daemon,
     nodeService: nodeDaemon,
     nodeOnlyGateway,

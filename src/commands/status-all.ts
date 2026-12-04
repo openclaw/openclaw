@@ -73,10 +73,7 @@ import {
   formatUpdateRestartStatusValue,
 } from "./status-update-restart.ts";
 import { formatStatusConfigDiagnosticEntries } from "./status.format.js";
-import {
-  resolveDifferentGatewayFolders,
-  resolveStatusAllConnectionDetails,
-} from "./status.gateway-connection.ts";
+import { resolveStatusAllConnectionDetails } from "./status.gateway-connection.ts";
 import {
   resolveStatusGatewayProbeTimeoutMs,
   type StatusGatewayProbeBudget,
@@ -294,7 +291,7 @@ export async function statusAllCommand(
       runtime,
       // status --all can afford gateway overrides so channel summaries reflect live runtime state.
       useGatewayCallOverridesForChannelsStatus: true,
-      includeAdvertisedControlUiLinks: true,
+      textOverview: true,
       progress,
       labels: {
         loadingConfig: "Loading config…",
@@ -355,10 +352,6 @@ export async function statusAllCommand(
       ...overview,
       agentStatus,
       ...gatewaySnapshot,
-      differentGatewayFolders: await resolveDifferentGatewayFolders(
-        { ...gatewaySnapshot, env: overview.env },
-        opts,
-      ),
       gatewayService: daemon,
       nodeService,
       nodeOnlyGateway,
