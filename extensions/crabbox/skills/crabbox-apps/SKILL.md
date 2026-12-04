@@ -11,9 +11,12 @@ view in the requesting user's chat side panel. Finish both operations.
 
 Use the enabled `crabbox` tool to inspect the current attachment before creating
 one. Reuse that environment for follow-ups. `profiles` discovers configured
-profiles; choose one compatible with the application. Native desktop viewing
-and CUA require a desktop-enabled profile. Never silently substitute another OS
-for an application that requires a particular platform.
+profiles; choose one compatible with the app and the requested provider and OS.
+Native desktop viewing and CUA require a desktop-enabled profile. Carry placement
+requirements into handoffs and replacements. If a region is required, verify it
+on the exact lease (for example, its row in `crabbox list --json`) before setup or sign-in.
+If placement is wrong or unverified, don't use the box; release only a box newly
+allocated for this test, not an existing signed-in one.
 
 `create` attaches the machine to this conversation without moving the agent or
 its primary workspace. For an open-and-show request with the `screen` capability
@@ -100,6 +103,8 @@ Observe again before CUA input. When the user takes desktop control, stop sendin
 input until they release control; screenshot reads may continue. Never work
 around a control-ownership refusal with shell-injected clicks.
 
-The machine is disposable and follows its configured lifetime. Preserve requested
-outputs before stopping it; the conversation transcript alone is not a backup
-of remote files.
+Before asking someone to sign in, check that the lease has enough time for the
+test. A responsive desktop doesn't prove idle renewal is working; check the last
+heartbeat if expiry is close. Heartbeats do not extend the total lifetime. If the
+test won't fit, verify a permitted extension or flag the limit before sign-in.
+Save requested outputs before expiry or stop; the transcript is not a backup.
