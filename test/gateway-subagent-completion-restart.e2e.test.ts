@@ -82,6 +82,8 @@ it
     let childRunId: string | undefined;
     let capturedRunId: string | undefined;
     let crashedRequesterRunId: string | undefined;
+    let refusedRequesterRunId: string | undefined;
+    let refusalNoticeCount = 0;
     let finishCaptured: (() => void) | undefined;
     let finishChild: (() => void) | undefined;
     let heldResponse: ServerResponse | undefined;
@@ -680,6 +682,21 @@ it
         }
         await client.stopAndWait();
         client = undefined;
+        if (refusesInterruptedAnnounce) {
+          refusedRequesterRunId = crashedRequesterRunId;
+        } else if (kind === "nested" || preparingAnnounce) {
+          const stoppedRequester = readRestartSession(instance.state.agentDir("main"), rootKey);
+          if (stoppedRequester?.resumeAfterRestart?.operatorSource?.kind === "unavailable") {
+            // The child owns its completion, not the yielded root's generic restart.
+            // A completion that has not acquired the root lifecycle cannot donate its source.
+            expect(stoppedRequester.lifecycleRunId).toBe(root.runId);
+            expect(stoppedRequester.resumeAfterRestart.operatorSource).toEqual({
+              kind: "unavailable",
+              reason: "no-source",
+            });
+            refusedRequesterRunId = root.runId;
+          }
+        }
         expect(readRun(capturedRunId)).toMatchObject({
           completion: { resultText: "CAPTURED_CUSTODY_RESULT" },
           // Ready child partitions can settle during graceful shutdown. A committed
@@ -772,22 +789,36 @@ it
             const history = await client!.request<{ messages: unknown[] }>("chat.history", {
               sessionKey: rootKey,
             });
-            if (refusesInterruptedAnnounce) {
+            if (refusedRequesterRunId) {
               const notices = history.messages.filter(
                 (message) => isRecord(message) && message.customType === "run-failed-before-reply",
               );
-              expect(notices).toHaveLength(1);
-              expect(notices[0]).toMatchObject({
-                content: expect.stringContaining(MISSING_REQUESTER_NOTICE),
-                openclawRunError: { runId: `restart-resume:${crashedRequesterRunId}` },
-              });
-            } else if (!retryingRequester && !queuedPrivateAnnounce) {
+              // A still-yielded root can park until its separately authorized child
+              // completion supersedes the generic restart marker. Otherwise that
+              // marker must produce only the exact missing-requester refusal.
+              expect(notices.length).toBeLessThanOrEqual(1);
+              if (refusesInterruptedAnnounce) {
+                expect(notices).toHaveLength(1);
+              } else {
+                expect(rootReceivedRecovery).toBe(false);
+              }
+              for (const notice of notices) {
+                expect(notice).toMatchObject({
+                  content: expect.stringContaining(MISSING_REQUESTER_NOTICE),
+                  openclawRunError: { runId: `restart-resume:${refusedRequesterRunId}` },
+                });
+              }
+              refusalNoticeCount = notices.length;
+            }
+            if (!refusesInterruptedAnnounce && !retryingRequester && !queuedPrivateAnnounce) {
               expect(JSON.stringify(history.messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
-              expect(history.messages).not.toEqual(
-                expect.arrayContaining([
-                  expect.objectContaining({ customType: "run-failed-before-reply" }),
-                ]),
-              );
+              if (!refusedRequesterRunId) {
+                expect(history.messages).not.toEqual(
+                  expect.arrayContaining([
+                    expect.objectContaining({ customType: "run-failed-before-reply" }),
+                  ]),
+                );
+              }
             }
             if (busyRequester || retryingRequester) {
               expect(readRun(childRunId!)).toMatchObject({ delivery: { status: "delivered" } });
@@ -854,12 +885,15 @@ it
           expect(JSON.stringify(after.messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
         }
         expect(readRun(capturedRunId)).toMatchObject({ delivery: { status: "delivered" } });
-        if (refusesInterruptedAnnounce) {
+        if (refusedRequesterRunId) {
           expect(
             after.messages.filter(
               (message) => isRecord(message) && message.customType === "run-failed-before-reply",
             ),
-          ).toHaveLength(1);
+          ).toHaveLength(refusalNoticeCount);
+          if (!refusesInterruptedAnnounce) {
+            expect(rootReceivedRecovery).toBe(false);
+          }
         }
         expect(instance.logs()).not.toContain("idempotency key conflicts");
         if (kind === "stale-settle-requester") {

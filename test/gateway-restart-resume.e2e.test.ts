@@ -15,7 +15,10 @@ import type { GatewayClient } from "../src/gateway/client.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import { readActiveGatewayLockIdentity } from "../src/infra/gateway-lock.js";
 import { writeGatewayRestartIntentSync } from "../src/infra/restart-intent.js";
-import { readSqliteCleanCloseSeal } from "../src/infra/sqlite-clean-close-seal.js";
+import {
+  readSqliteCleanCloseSeal,
+  type SqliteCleanCloseSealRefusal,
+} from "../src/infra/sqlite-clean-close-seal.js";
 import { closeOpenClawAgentDatabasesAsync } from "../src/state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../src/state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseAsync } from "../src/state/openclaw-state-db.js";
@@ -1863,9 +1866,17 @@ it.skipIf(process.platform === "win32").for([true, false])(
           expect(closingDatabases, shutdownLogs).toBeGreaterThan(markerSummary);
           expect(allDatabasesClosed, shutdownLogs).toBeGreaterThan(closingDatabases);
           // Identical close receipts can be silent. Only the seal certifies this store's final bytes.
+          let sealRefusal: SqliteCleanCloseSealRefusal | undefined;
+          const cleanCloseSeal = readSqliteCleanCloseSeal(
+            sessionStore,
+            await stat(sessionStore, { bigint: true }),
+            (reason) => {
+              sealRefusal = reason;
+            },
+          );
           expect(
-            readSqliteCleanCloseSeal(sessionStore, await stat(sessionStore, { bigint: true })),
-            `Expected a valid clean-close seal for ${sessionStore}`,
+            cleanCloseSeal,
+            `Expected a valid clean-close seal for ${sessionStore}; mode=${mode}; cycle=${cycle}; refusal=${sealRefusal ?? "none"}\n${shutdownLogs}`,
           ).toBeDefined();
           expect(shutdownLogs).not.toMatch(
             /shutdown failed in|agent-databases resources remain after grace/,
