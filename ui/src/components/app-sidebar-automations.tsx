@@ -4,6 +4,7 @@ import type { CronCompactJob } from "../api/types.ts";
 import { pathForRoute } from "../app-route-paths.ts";
 import { readGatewayOperatorAccess } from "../app/operator-access.ts";
 import { registerCronEnglish } from "../i18n/locales/en-cron.ts";
+import { hasMissedCronDelivery } from "../lib/cron-status.ts";
 import { automationGroups } from "../lib/cron/automation-groups.ts";
 import { automationsFilter } from "../lib/cron/automations-filter.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
@@ -37,15 +38,6 @@ const formatLaterDay = createMsFormatter({ month: "short", day: "numeric" });
 const sidebarGroups = ["attention", "results", ...automationGroups] as const;
 type SidebarGroup = (typeof sidebarGroups)[number];
 
-function hasMissedDelivery(job: CronCompactJob): boolean {
-  return (
-    job.lastRunStatus === "ok" &&
-    job.lastDeliveryStatus === "not-delivered" &&
-    job.deliverySuppressionReason === undefined &&
-    Boolean(job.lastDeliveryError?.trim())
-  );
-}
-
 /** When it runs next, then how often: "Today 5:05 PM · Every 20 minutes", "Nov 21 · Weekly",
     or the last run for an ended one-shot. */
 function automationByline(job: CronCompactJob, group: SidebarGroup): string {
@@ -53,7 +45,9 @@ function automationByline(job: CronCompactJob, group: SidebarGroup): string {
     return job.lastMeaningfulResult?.summary ?? "";
   }
   const delivery =
-    (job.enabled || group === "history") && job.runningAtMs === undefined && hasMissedDelivery(job)
+    (job.enabled || group === "history") &&
+    job.runningAtMs === undefined &&
+    hasMissedCronDelivery(job)
       ? t("cron.runs.deliveryNotDelivered")
       : undefined;
   if (group === "history") {
@@ -194,7 +188,7 @@ export function SidebarAutomations(props: {
   const failedOrStopped = (job: CronCompactJob) =>
     job.autoDisabled || job.lastRunStatus === "error";
   const failing = (job: CronCompactJob) =>
-    failedOrStopped(job) || (job.enabled && hasMissedDelivery(job));
+    failedOrStopped(job) || (job.enabled && hasMissedCronDelivery(job));
   // Read marks come from the attention owner; the rows are this sidebar's own, whatever agent
   // its filter shows.
   const attention = projectOwner(app.sidebarAttention, (owner) => owner);

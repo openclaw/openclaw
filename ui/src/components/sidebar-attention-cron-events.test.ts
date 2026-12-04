@@ -41,9 +41,9 @@ async function setup(selection?: ApplicationContext["agentSelection"]) {
     calls(method = "cron.list") {
       return request.mock.calls.filter(([called]) => called === method).length;
     },
-    publish(action: string, overrides: Partial<CronJob> = {}) {
+    publish(action: string, overrides: Partial<CronJob> = {}, run: object = {}) {
       const job = eventJob(overrides);
-      harness.emitEvent("cron", { action, jobId: job.id, job });
+      harness.emitEvent("cron", { action, jobId: job.id, job, ...run });
     },
     changed() {
       harness.emitEvent("cron.inventory.changed", {});
@@ -134,5 +134,13 @@ it("lists a new automation result until it is read, and again when a newer one a
   h.publish("finished", result(2));
   expect(store?.newAutomationResults).toEqual(new Set(["incident"]));
   h.publish("finished", { state: { ...result(2).state, lastRunStatus: "error" } });
+  expect(store?.newAutomationResults).toEqual(new Set());
+  const undelivered = { state: { ...result(3).state, lastRunAtMs: 3 } };
+  h.publish("finished", undelivered, {
+    runAtMs: 3,
+    deliveryStatus: "not-delivered",
+    deliveryError: "Destination unavailable",
+  });
+  h.publish("scheduled", undelivered);
   expect(store?.newAutomationResults).toEqual(new Set());
 });
