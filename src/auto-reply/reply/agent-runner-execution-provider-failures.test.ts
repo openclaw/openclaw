@@ -181,7 +181,10 @@ describe("executeAgentTurn: provider failures", () => {
         seen.map(
           ({ preparedModelProfile }) => preparedModelProfile?.modelProfile.resolved.profileId,
         ),
-      ).toEqual([agentProfile === "auto" ? "openclaw/gpt-5" : "openclaw/base", "openclaw/base"]);
+      ).toEqual([
+        agentProfile === "auto" ? "openclaw/openai-gpt-5" : "openclaw/base",
+        "openclaw/base",
+      ]);
       expect(original.modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
     },
   );
