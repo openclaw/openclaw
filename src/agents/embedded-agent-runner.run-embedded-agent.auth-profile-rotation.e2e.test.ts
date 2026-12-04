@@ -113,8 +113,7 @@ async function runTurn(
         provider: "openai",
         model: "mock-1",
         authProfileIdSource: "auto",
-        // Vitest bounds the test; profile rotation must not race the host clock.
-        timeoutMs: 0,
+        timeoutMs: 5_000,
         ...params,
         enqueue: async (task) => await task(),
       }),
@@ -368,6 +367,9 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     await runTurn({
       authProfileId: "openai:p1",
       authProfileStateMode: "read-only",
+      sessionPersistence: "detached",
+      disableTools: true,
+      modelRun: true,
       runId: "run:read-only-auth-profile-state",
     });
 
