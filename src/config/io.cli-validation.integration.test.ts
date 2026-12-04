@@ -61,6 +61,18 @@ it.each(["get", "validate"] as const)("core %s redacts without metadata", async 
   );
 });
 
+it("warns without rejecting an image model the local catalog cannot confirm", async () => {
+  const output = await runCli({
+    agents: { defaults: { imageModel: { primary: "openrouter/typo" } } },
+  });
+  expect(output).toMatchObject({
+    valid: true,
+    warnings: expect.arrayContaining([
+      expect.objectContaining({ path: "agents.defaults.imageModel.primary" }),
+    ]),
+  });
+});
+
 async function validateThroughCli(
   config: OpenClawConfig,
   schema: Record<string, unknown>,
