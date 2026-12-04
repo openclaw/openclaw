@@ -239,7 +239,8 @@ it.skipIf(process.platform === "win32").each([
           .userMessageCount,
       ).toBe(1);
     }
-    const second = await send("repeated request queued reply gateway qa check");
+    const freshPrompt = "repeated request queued reply gateway qa check";
+    const second = await send(freshPrompt);
     const reply = await transport.waitForOutbound({
       conversation,
       sinceIndex,
@@ -252,6 +253,11 @@ it.skipIf(process.platform === "win32").each([
       return entry?.status === "done" ? entry : undefined;
     }, 30_000);
     expect(settled.sessionId).toBe(pending.entry.sessionId);
+    if (!recoverable) {
+      expect((await requestsAfterCrash()).map((request) => request.prompt)).toEqual([
+        expect.stringContaining(freshPrompt),
+      ]);
+    }
   },
   240_000,
 );

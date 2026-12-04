@@ -306,6 +306,18 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
             }
           }
           await withinTest(Promise.all([resuming, pendingPreparation]), signal);
+          const expectMissingRequester = (sessionKey: string) => {
+            const refusal = operatorRefusalText(
+              "requester-source-unavailable",
+              "run your saved work",
+            );
+            expect(warn).toHaveBeenCalledWith(
+              expect.stringContaining(
+                `Skipped restart resume for ${sessionKey}: OperatorRefusalError: ${refusal}`,
+              ),
+            );
+          };
+          expectMissingRequester(readyScope.sessionKey);
           if (outcome === "refused") {
             expect(readAgentDatabaseAdmissionRefusal("main", { env })).toMatchObject({
               code: "agent-database-inspection-failed",
@@ -325,21 +337,12 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
               (await readSessionEntryReadOnlyInWorker(scope))?.resumeAfterRestart,
             ).toBeUndefined();
             expect(warn).toHaveBeenCalledTimes(legacyScope ? 4 : 3);
+            expectMissingRequester(scope.sessionKey);
             if (legacyScope) {
               expect(
                 (await readSessionEntryReadOnlyInWorker(legacyScope))?.mainRestartRecovery,
               ).toBeUndefined();
-            }
-            const refusal = operatorRefusalText(
-              "requester-source-unavailable",
-              "run your saved work",
-            );
-            for (const { sessionKey } of legacyScope ? [...targets, legacyScope] : targets) {
-              expect(warn).toHaveBeenCalledWith(
-                expect.stringContaining(
-                  `Skipped restart resume for ${sessionKey}: OperatorRefusalError: ${refusal}`,
-                ),
-              );
+              expectMissingRequester(legacyScope.sessionKey);
             }
           }
           await withinTest(resumeMarkedSessions({ context, signal, log: { warn } }), signal);
