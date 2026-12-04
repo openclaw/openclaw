@@ -93,10 +93,9 @@ type ReplayPage = {
 function replayPageContents(page: ReplayPage) {
   const messages = page.messages?.map((message) => {
     const kind = message["__openclaw"]?.kind;
-    // The Gateway timestamps undated archive markers at read time. Their position and content are stable.
-    return message.role === "system" && (kind === "compaction" || kind === "reset")
-      ? { ...message, timestamp: undefined }
-      : message;
+    const marker = message.role === "system" && (kind === "compaction" || kind === "reset");
+    // Undated markers and oversized previews can receive a new display timestamp on every read.
+    return marker || needsFullText(message) ? { ...message, timestamp: undefined } : message;
   });
   return [
     messages,

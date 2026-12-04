@@ -31,19 +31,23 @@ it.each([false, true])(
       olderCursor,
     });
     let oldest = "Oldest";
-    let markerTime = 0;
-    const request = vi.fn().mockImplementation((_method, { offset = 0, cursor }) => {
+    let readTime = 0;
+    const request = vi.fn().mockImplementation((method, { offset = 0, cursor }) => {
+      if (method === "chat.message.get") {
+        return { ok: true, message: { role: "user", content: "Newest" } };
+      }
       if (cursor) {
         return { messages: [] };
       }
       if (offset === 0) {
-        const newest = page("Newest", 1);
-        const marker = {
-          role: "system",
-          __openclaw: { kind: "compaction" },
-          timestamp: ++markerTime,
+        const timestamp = ++readTime;
+        const marker = { role: "system", __openclaw: { kind: "compaction" }, timestamp };
+        const reference = {
+          role: "user",
+          __openclaw: { id: "newest", truncated: true },
+          timestamp,
         };
-        return { ...newest, messages: [...newest.messages, marker] };
+        return { messages: [reference, marker], hasMore: true, nextOffset: 1 };
       }
       if (offset === 1) {
         return page("Middle", 2, "older");
