@@ -278,6 +278,45 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
     expect(details.error).toContain("NUL bytes. Remove them and retry.");
   });
 
+  it("identifies rejected inputs in the warning without logging supplied content", async () => {
+    const file = path.join(tempDirs.make("code-mode-input-"), "gateway.log");
+    setLoggerOverride({ level: "trace", consoleLevel: "silent", file });
+    try {
+      const shell = createExecTool({ host: "gateway", security: "full", ask: "off" });
+      const { run } = createCatalogCodeModeHarness([shell], { codeMode: { executor } });
+      await run('try { await exec({ env: { PRIVATE_KEY_NAME: "private value" } }); } catch {}');
+      await run(
+        'try { await exec({ command: "", env: { PRIVATE_KEY_NAME: { private: "private value" } } }); } catch {}',
+      );
+      await run('try { await exec({ command: "private value\\0command" }); } catch {}');
+      await flushLogger();
+      const warnings = (await fs.readFile(file, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter((record) => record["1"]?.failurePhase === "bridge");
+      expect(JSON.stringify(warnings)).not.toMatch(/PRIVATE_KEY_NAME|private value/);
+      expect(
+        warnings.map((record) => {
+          const { failureCode, callableName, validationReason, schemaField } = record["1"];
+          return [
+            record._meta.logLevelName,
+            failureCode,
+            callableName,
+            validationReason,
+            schemaField,
+          ];
+        }),
+      ).toEqual([
+        ["WARN", "input_contract", "exec", "missing_field", "command"],
+        ["WARN", "input_contract", "exec", "invalid_value", "env"],
+        ["WARN", "invalid_input", "exec", undefined, undefined],
+      ]);
+    } finally {
+      setLoggerOverride(null);
+    }
+  });
+
   it.each([false, true])("logs the original bridge cause once (caught: %s)", async (caught) => {
     const log = vi.spyOn(diagnostics, "logCodeModeFailure").mockImplementation(() => {});
     const failure = new TypeError("synthetic failure ".repeat(200));

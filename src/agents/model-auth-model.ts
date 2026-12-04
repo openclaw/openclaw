@@ -456,11 +456,11 @@ export function applyAuthHeaderOverride<T extends Pick<Model, "provider" | "head
   cfg: OpenClawConfig | undefined,
 ): T {
   const sentinelModel = applySecretRefHeaderSentinels(model, cfg);
-  if (!auth?.apiKey || isNonSecretApiKeyMarker(auth.apiKey)) {
+  if (!auth?.apiKey) {
     return sentinelModel;
   }
   const providerConfig = resolveMergedModelProviderConfig(cfg, sentinelModel.provider);
-  if (!providerConfig?.authHeader) {
+  if (!providerConfig?.authHeader || isNonSecretApiKeyMarker(auth.apiKey)) {
     return sentinelModel;
   }
   // Explicit request auth already owns the credential-bearing headers. The

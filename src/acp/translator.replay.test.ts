@@ -1,25 +1,68 @@
 /** Tests transcript replay conversion into ACP session update chunks. */
-import { describe, expect, it } from "vitest";
-import { extractReplayChunks } from "./translator.replay.js";
+import { expect, it, vi } from "vitest";
+import { readSessionReplayChunks } from "./translator.replay.js";
+import { createAcpGateway } from "./translator.test-helpers.js";
 
-describe("ACP translator replay helpers", () => {
-  it("maps plain user and assistant text into replay chunks", () => {
-    expect(extractReplayChunks({ role: "user", content: "Question" })).toEqual([
-      { sessionUpdate: "user_message_chunk", text: "Question" },
-    ]);
-    expect(extractReplayChunks({ role: "assistant", content: "Answer" })).toEqual([
-      { sessionUpdate: "agent_message_chunk", text: "Answer" },
-    ]);
-  });
-
-  it("drops unsupported roles, empty text, and non-text content", () => {
-    expect(extractReplayChunks({ role: "system", content: "ignore" })).toEqual([]);
-    expect(extractReplayChunks({ role: "assistant", content: "" })).toEqual([]);
-    expect(
-      extractReplayChunks({
-        role: "assistant",
-        content: [{ type: "image", image: "skip" }, null, []],
-      }),
-    ).toEqual([]);
-  });
+it("replays user and assistant text without unsupported roles, empty text, or non-text content", async () => {
+  const gateway = createAcpGateway(
+    vi.fn().mockResolvedValue({
+      messages: [
+        { role: "user", content: "Question" },
+        { role: "system", content: "ignore" },
+        { role: "assistant", content: "" },
+        { role: "assistant", content: [{ type: "image", image: "skip" }, null, []] },
+        { role: "assistant", content: "Answer" },
+      ],
+    }),
+  );
+  expect(await readSessionReplayChunks(gateway, "session")).toEqual([
+    { sessionUpdate: "user_message_chunk", text: "Question" },
+    { sessionUpdate: "agent_message_chunk", text: "Answer" },
+  ]);
 });
+
+it.each([false, true])(
+  "replays every offset page unless an older message changes: %s",
+  async (changed) => {
+    const page = (content: string, nextOffset?: number, olderCursor?: string) => ({
+      messages: [{ role: "user", content }],
+      hasMore: nextOffset !== undefined,
+      nextOffset,
+      olderCursor,
+    });
+    let oldest = "Oldest";
+    let readTime = 0;
+    const request = vi.fn().mockImplementation((method, { offset = 0, cursor }) => {
+      if (method === "chat.message.get") {
+        return { ok: true, message: { role: "user", content: "Newest" } };
+      }
+      if (cursor) {
+        return { messages: [] };
+      }
+      if (offset === 0) {
+        const timestamp = ++readTime;
+        const marker = { role: "system", __openclaw: { kind: "compaction" }, timestamp };
+        const reference = {
+          role: "user",
+          __openclaw: { id: "newest", truncated: true },
+          timestamp,
+        };
+        return { messages: [reference, marker], hasMore: true, nextOffset: 1 };
+      }
+      if (offset === 1) {
+        return page("Middle", 2, "older");
+      }
+      const result = page(oldest);
+      if (changed) {
+        oldest = "Replacement";
+      }
+      return result;
+    });
+    const replay = readSessionReplayChunks(createAcpGateway(request), "session");
+    if (changed) {
+      await expect(replay).rejects.toThrow(/confirm the replay window/);
+    } else {
+      expect((await replay).map((chunk) => chunk.text)).toEqual(["Oldest", "Middle", "Newest"]);
+    }
+  },
+);

@@ -11,7 +11,12 @@ import {
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
 import { catalogPage } from "../test-helpers/app-sidebar.ts";
 import "../test-helpers/load-styles.ts";
+import {
+  projectSidebarSessionReference,
+  type SidebarReferenceMemo,
+} from "./app-sidebar-agent-session-rows.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
+import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 setupSidebarTest();
 
@@ -341,6 +346,47 @@ it("loads and opens a child named by a saved parent outside the sidebar list", a
 function pinRow(key: string, fields: Partial<GatewaySessionRow> = {}): GatewaySessionRow {
   return { key, sessionId: key, agentId: "main", kind: "direct", ...fields };
 }
+
+it("indexes the roster once for pins while preserving each pinned root's own links", async () => {
+  const { sidebar, result } = await mountRoster();
+  const host = getAppSidebarOwner(sidebar.hostElement)!;
+  const first = pinRow("agent:main:first", { childSessions: ["agent:main:second"] });
+  const second = pinRow("agent:main:second", { childSessions: [first.key] });
+  const links = vi.fn(() => ["agent:main:off-page"]);
+  const unrelated = {
+    ...pinRow("agent:main:other"),
+    get childSessions() {
+      return links();
+    },
+  };
+  const roster = { ...result, sessions: [first, second, unrelated] };
+  const referenceMemo: SidebarReferenceMemo = new SidebarProjectionMemo();
+  const project = (row: GatewaySessionRow) =>
+    projectSidebarSessionReference({
+      host,
+      row,
+      agentId: "main",
+      result: roster,
+      navigationState: host.getSessionNavigationState(),
+      resolveAttention: host.resolveSessionAttention,
+      referenceMemo,
+    }).session;
+
+  for (const [root, child] of [
+    [first, second],
+    [second, first],
+  ] as const) {
+    const session = project(root);
+    expect(session.childSessionKeys).toEqual([child.key]);
+    expect(session.children[0]?.childSessionKeys).toEqual([]);
+  }
+  expect(project(pinRow("agent:main:another")).childSessionKeys).toEqual([]);
+  expect(links).toHaveBeenCalledTimes(1);
+
+  const replacement = project({ ...first, childSessions: ["agent:main:new"] });
+  expect(replacement.childSessionKeys).toEqual(["agent:main:new"]);
+  expect(project(second).childSessionKeys).toEqual([first.key]);
+});
 
 it("reuses unchanged off-page pin trees but refreshes their descendants when the roster changes", async () => {
   const roots = Array.from({ length: 10 }, (_, i) => pinRow(`agent:main:saved-${i}`));

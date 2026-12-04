@@ -11,6 +11,7 @@ import type { AnyAgentTool } from "../agent-tools.types.js";
 import { boundToolResult } from "../embedded-agent-runner/tool-result-bound.js";
 import type { PrivateTempFileOptions } from "../sessions/tools/private-temp-file.js";
 import { consumeToolExecutionNotStarted as consumeTrustedToolNoStartError } from "../tool-effect-receipt.js";
+import { formatToolExecutionErrorMessage } from "../tool-execution-error.js";
 import { resolveToolResultFailureKind } from "../tool-result-error.js";
 import { createAgentHarnessToolExecutionBoundaryRegistry } from "./tool-execution.js";
 import { resolveAgentHarnessToolResultPresentation } from "./tool-result-facts.js";
@@ -145,8 +146,19 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
   } catch (error) {
     // Presentation can fail after dispatch; execution evidence remains monotonic.
     boundary.capture({ noStart: consumeTrustedToolNoStartError(error) });
+    // The error text reaches the model like a result does, so it gets the same one bound.
+    const failureText = await boundToolResult(
+      {
+        content: [
+          { type: "text", text: formatToolExecutionErrorMessage(error, "Tool execution failed.") },
+        ],
+      },
+      params.resultBound?.contextWindowTokens,
+      params.resultBound?.spill,
+    );
     const response = params.onError({
       error,
+      message: failureText.content.map((block) => block.text).join("\n"),
       boundary,
       startedAt,
       executedArguments: boundary.executedArguments,
@@ -186,6 +198,8 @@ type AgentHarnessToolPresentation = AgentHarnessToolExecution & {
 
 type AgentHarnessToolInvocationFailure = {
   error: unknown;
+  /** The error text the model sees, already bounded. */
+  message: string;
   boundary: AgentHarnessToolExecution["boundary"];
   startedAt: number;
   executedArguments: Readonly<Record<string, unknown>>;

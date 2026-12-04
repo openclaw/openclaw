@@ -624,7 +624,7 @@ extension OnboardingAISetupModel {
             return Failure(summary: detail, detail: nil, claudeCodeSignIn: recovery == "claude-code-sign-in")
         }
         return Failure(
-            summary: self.friendlyFailure(label: label, status: status, error: detail),
+            summary: self.friendlyFailure(label: label, status: status, error: detail, kind: kind),
             detail: detail?.isEmpty == false ? detail : nil)
     }
 
@@ -642,9 +642,11 @@ extension OnboardingAISetupModel {
     }
 
     /// One friendly sentence per failure bucket.
-    static func friendlyFailure(label: String, status: String?, error: String?) -> String {
+    static func friendlyFailure(label: String, status: String?, error: String?, kind: String?) -> String {
         let detail = error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         switch status {
+        case "auth" where kind == "api-key":
+            return "The provider rejected this API key. Check that you pasted the full key, then try again."
         case "auth":
             return "\(label) is installed, but the login didn’t work. Sign in again, then retry."
         case "billing":

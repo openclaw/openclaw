@@ -4,6 +4,7 @@ import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../../packages/gat
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
+import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { admitEmbeddedContextEngine } from "../../agents/embedded-agent-runner/run/context-engine-admission.js";
@@ -52,6 +53,7 @@ import {
   emitProviderReplayRejected,
   fitLaunchDescriptorWithRuntimeIdentity,
   prepareWorkerAgentRuntimeIdentity,
+  prepareWorkerExecutionAssignment,
   windowInitialMessages,
 } from "./worker-turn-payload.js";
 import { prepareWorkerTurnPrompt, WORKER_CONTEXT_ENGINE_HOST } from "./worker-turn-prompt.js";
@@ -211,6 +213,10 @@ export async function executeWorkerTurn(
         placement.environmentId,
         placement.activeOwnerEpoch,
       )) === true;
+    // The receipt identifies the installed bundle, while the reconnect-scoped
+    // declaration identifies the process supervisor actually parsing this plan.
+    const supervisorSupportsRequesterProcessStop =
+      !tunnel.supportsRequesterProcessStop || (await tunnel.supportsRequesterProcessStop());
     const launchToolNames = await tunnel.readLaunchToolNames();
     const localMcpNodeId = await resolveLocalMcpNodeId(environment, bootstrapReceipt, tunnel);
     const desktop = await prepareWorkerDesktopLaunchPlan({
@@ -309,6 +315,8 @@ export async function executeWorkerTurn(
         defaultTarget: "personal" as const,
       };
       const skillLibrary = skillLibraryAuthoring && createSkillLibraryTool(skillLibraryAuthoring);
+      // Launch authority covers the tools this turn may call, not every listed definition.
+      let callableToolNames: ReadonlySet<string> = new Set();
       toolRuntime = createWorkerGatewayToolRuntime({
         assertCurrent: assertToolSurfaceCurrent,
         signal,
@@ -381,6 +389,18 @@ export async function executeWorkerTurn(
             throw new Error("Gateway tool surface is unavailable");
           }
           assertToolSurfaceCurrent();
+          const retained = retainWorkerTurnTools(tools, {
+            localMcpNodeId:
+              capabilityProfile.policy.requesterPolicySource === "completion-handoff"
+                ? undefined
+                : localMcpNodeId,
+            config: turn.config,
+            agentId: placement.agentId,
+            runPrepared,
+          });
+          callableToolNames = new Set(
+            retained.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
+          );
           return {
             policy: toolPolicy,
             presentation,
@@ -388,15 +408,7 @@ export async function executeWorkerTurn(
               additionalInheritedToolNamesRef.map((name) => ({ name })),
               turn.toolsAllow,
             ).map((tool) => tool.name),
-            tools: retainWorkerTurnTools(tools, {
-              localMcpNodeId:
-                capabilityProfile.policy.requesterPolicySource === "completion-handoff"
-                  ? undefined
-                  : localMcpNodeId,
-              config: turn.config,
-              agentId: placement.agentId,
-              runPrepared,
-            }),
+            tools: retained,
           };
         },
       });
@@ -459,6 +471,7 @@ export async function executeWorkerTurn(
       const { allowedToolNames, issueAuthority, bindAuthority } = await prepareWorkerLaunchTools({
         ...turnOwner,
         surface,
+        callableToolNames,
         localMcpNodeId,
         exec,
         memoryBoundary: params.environments.resolveExecMemoryBoundary?.(placement.environmentId),
@@ -573,6 +586,14 @@ export async function executeWorkerTurn(
               handshake: { bundleHash, openclawVersion, protocolFeatures },
             },
             assignment: {
+              ...prepareWorkerExecutionAssignment({
+                operator: readAdmittedRunOperatorAuthority(admittedRunContext),
+                protocolFeatures,
+                supervisorSupportsRequesterProcessStop,
+                permissionMode: turn.permissionMode,
+                workspaceDir: placement.remoteWorkspaceDir,
+                session: placement,
+              }),
               agentId: placement.agentId,
               operationalRunInstance,
               agentRuntimeIdentityToken,
@@ -580,15 +601,8 @@ export async function executeWorkerTurn(
               turnId: randomUUID(),
               prompt: media.prompt,
               suppressPromptTranscript: true,
-              workspaceDir: placement.remoteWorkspaceDir,
               ...(githubGrant ? { github: githubGrant.binding } : {}),
               ...(skillResources ? { skillResources } : {}),
-              ...(turn.permissionMode
-                ? {
-                    permissionMode: turn.permissionMode,
-                    workerContainmentRoot: placement.remoteWorkspaceDir,
-                  }
-                : {}),
               modelRef,
               ...(inferencePlacement === "worker" ? { inference: "runtime-local" } : {}),
               inferenceOptions: reasoning ? { reasoning } : {},

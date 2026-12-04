@@ -440,10 +440,10 @@ export function createSidebarPinnedSessions(
     const children = [...branch.values()].flatMap((read) =>
       read.observation ? (sessions?.listSnapshot(read.query).result?.sessions ?? []) : [],
     );
-    const { session, rowsByKey } = project(children);
+    const { session, getRow } = project(children);
     const visible = new Set<string>();
     for (const row of visibleTree(session)) {
-      const parent = rowsByKey.get(row.key);
+      const parent = getRow(row.key);
       if (parent && !parent.archived) {
         visible.add(row.key);
         observeChildren(branch, parent, result);

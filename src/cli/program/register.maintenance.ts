@@ -389,7 +389,8 @@ export function registerMaintenanceCommands(
     .description("Reset local config/state (keeps the CLI installed)")
     .addHelpText("after", () => formatDocsHelp("/cli/reset"))
     .option("--scope <scope>", "config|config+creds+sessions|full (default: interactive prompt)")
-    .option("--yes", "Skip confirmation prompts", false)
+    .option("--yes", "Skip the ordinary reset confirmation", false)
+    .option("--allow-partial", "Accept a combined reset that skips newer databases", false)
     .option("--non-interactive", "Disable prompts (requires --scope + --yes)", false)
     .option("--dry-run", "Print actions without removing files", false)
     .action(async (opts) => {

@@ -234,7 +234,11 @@ export function listSessionForkTools(
         );
       }
       return sameToolParameters(definition.parameters, tool.parameters)
-        ? copyAgentToolMetadata(tool, { ...tool, description: definition.description })
+        ? copyAgentToolMetadata(tool, {
+            ...tool,
+            description: definition.description,
+            parameters: definition.parameters,
+          })
         : tool;
     }),
     ...tools.filter((tool) => !pin.tools.some((definition) => definition.name === tool.name)),

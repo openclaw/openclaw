@@ -14,7 +14,7 @@ const SELF_CHAT_HANDLE = "+15551234567";
 const SELF_CHAT_SCOPE = `default:imessage:${SELF_CHAT_HANDLE}`;
 const DEFAULT_FAKE_TIME = "2026-03-24T12:00:00Z";
 
-// Regression #47830: recent agent output must not suppress real self-chat messages.
+// Recent agent output must not suppress real self-chat messages.
 type InboundDecisionParams = Parameters<typeof resolveIMessageInboundDecision>[0];
 
 let echoCache: ReturnType<typeof createSentMessageCache>;

@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../config/config.js";
 import { loadExactSessionEntryReadOnly } from "../../../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import { callGateway } from "../../../gateway/call.js";
 import * as gatewayLifecycle from "../../../gateway/server-lifecycle-runtime-context.js";
 import { registerPluginSubagentRunFromGateway } from "../../../gateway/server-methods/agent-subagent-registration.js";
@@ -19,6 +20,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import type { AgentWaitResult } from "../../run-wait.js";
+import { abortControlledSubagents } from "../cancel-descendants.js";
 import { isSwarmRunActive } from "../swarm/swarm-scheduler.js";
 import * as killScopeOwner from "./subagent-control-kill-scope.js";
 import * as killSession from "./subagent-control-session.js";
@@ -52,6 +54,7 @@ import {
   writeSubagentSessionEntry,
 } from "./subagent-registry.persistence.test-support.js";
 import type { SubagentAdmissionRejection } from "./subagent-registry.types.js";
+import { resolveSubagentSessionStatus } from "./subagent-session-metrics.js";
 
 const fixture = useSubagentControlFixture();
 const runs = createControlRunFixture(() => fixture.stateDir);
@@ -132,7 +135,6 @@ it.each(["live", "replaced child", "replaced Gateway"] as const)(
         },
         () =>
           registerPluginSubagentRunFromGateway({
-            cfg: getRuntimeConfig(),
             runId,
             childSessionKey,
             childAgentId: "main",
@@ -736,4 +738,72 @@ describe("metadata publication", () => {
       dispose();
     }
   });
+});
+
+// A woken session that later spawns its own child; the reported Stop ran after the wake ended.
+it("keeps a requester-less plugin wake out of main's Stop while its own Stop cascades", async () => {
+  const main = "agent:main:main";
+  const woken = "agent:main:dashboard:plugin-woken";
+  const childKey = "agent:main:subagent:woken-child";
+  const entries = new Map<string, SessionEntry>();
+  for (const [sessionKey, sessionId] of [
+    [main, "main-session"],
+    [woken, "woken-session"],
+    [childKey, "child-session"],
+  ] as const) {
+    const storePath = await writeSubagentSessionEntry({
+      stateDir: fixture.stateDir,
+      agentId: "main",
+      sessionKey,
+      defaultSessionId: sessionId,
+    });
+    entries.set(sessionKey, expectDefined(readSession(storePath, sessionKey), sessionKey).entry);
+  }
+  await registerPluginSubagentRunFromGateway({
+    runId: "plugin-wake",
+    childSessionKey: woken,
+    childAgentId: "main",
+    agentDir: path.join(fixture.stateDir, "agents", "main", "agent"),
+    workspaceDir: fixture.stateDir,
+    task: "wake",
+    pluginId: "wake-proof",
+    assertCurrent: () => entries.get(woken),
+  });
+  expect(subagentRuns.get("plugin-wake")).toMatchObject({
+    controllerSessionKey: woken,
+    requesterSessionKey: woken,
+  });
+  emitAgentEvent({
+    runId: "plugin-wake",
+    sessionKey: woken,
+    sessionId: "woken-session",
+    stream: "lifecycle",
+    data: { phase: "end" },
+  });
+  await fixture.settle();
+  expect(subagentRuns.get("plugin-wake")?.execution.status).toBe("terminal");
+  // The woken session's own later spawn.
+  await registerSubagentRun({
+    runId: "woken-child",
+    childSessionKey: childKey,
+    childAgentId: "main",
+    sessionEntry: entries.get(childKey),
+    requesterSessionKey: woken,
+    requesterAgentId: "main",
+    requesterDisplayKey: woken,
+    task: "long work",
+    cleanup: "keep",
+    expectsCompletionMessage: false,
+  });
+  const stop = (sessionKey: string) =>
+    abortControlledSubagents({ cfg: getRuntimeConfig(), sessionKey, agentId: "main" });
+
+  await stop(main);
+  await fixture.settle();
+  expect(resolveSubagentSessionStatus(subagentRuns.get("woken-child"))).toBe("running");
+
+  // The self-rooted row is selected once; descent through its own controller terminates.
+  await stop(woken);
+  await fixture.settle();
+  expect(resolveSubagentSessionStatus(subagentRuns.get("woken-child"))).toBe("killed");
 });

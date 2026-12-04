@@ -1,3 +1,4 @@
+import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import {
   beginMcpLoopbackToolCallCapture,
   clearMcpLoopbackToolCallCapture,
@@ -423,7 +424,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         const terminalOutcome: Deadline.CliToolTerminalOutcome =
           call.outcome === "blocked"
             ? { outcome: call.outcome, deniedReason: call.deniedReason }
-            : { outcome: call.outcome };
+            : {
+                outcome: call.outcome,
+                resultContentSource: getInternalToolResultContentSource(call.result),
+              };
+        if (terminalOutcome.resultContentSource) {
+          context.params.onToolResultTaint?.();
+        }
         const correlated = call.correlationId
           ? cliLoopbackCalls.find((candidate) => candidate.boundToolCallId === call.correlationId)
           : undefined;
@@ -570,10 +577,12 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     }
     return activeTool?.loopbackAmbiguous ? undefined : activeTool?.loopbackCall?.current.args;
   };
-  const resolveCliLoopbackTerminalOutcome = (toolCallId: string) => {
+  const resolveCliLoopbackTerminalOutcome = (
+    toolCallId: string,
+  ): Deadline.CliToolTerminalOutcome | undefined => {
     const activeTool = activeCliTools.get(toolCallId);
     if (activeTool?.loopbackAmbiguous) {
-      return { outcome: "unknown" } as const;
+      return { outcome: "unknown" };
     }
     return activeTool?.loopbackCall?.outcome;
   };

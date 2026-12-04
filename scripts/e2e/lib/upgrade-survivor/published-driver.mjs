@@ -38,6 +38,7 @@ import {
   seedPublishedDriverSessionSources,
 } from "./published-driver-sqlite.mjs";
 import {
+  assertPublishedDriverResidentVerification,
   publishedDriverFixtureVersion,
   readPublishedDriverConfigBackup,
   withPublishedDriverUpdate,
@@ -448,14 +449,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
           : {}),
       });
     }
-    const servicePid = () => {
-      const supervisorPid = fs.readFileSync(
-        env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE,
-        "utf8",
-      );
-      return reportsRun ? gatewayListenerPid(Number(supervisorPid.trim()), port) : supervisorPid;
-    };
-    const beforePid = servicePid();
     const gateway = async (name, method, params) => {
       await run(name, "openclaw", [
         "gateway",
@@ -473,6 +466,18 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       ]);
       return output(name);
     };
+    const servicePid = async (name, previousPid) => {
+      const supervisorPid = fs.readFileSync(
+        env.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE,
+        "utf8",
+      );
+      if (!reportsRun) {
+        return supervisorPid;
+      }
+      const { pid } = await gateway(name, "status", {});
+      return gatewayListenerPid(Number(supervisorPid.trim()), port, pid, previousPid);
+    };
+    const beforePid = await servicePid("gateway-before");
     const sessions = [];
     for (const incognito of [false, true]) {
       const kind = incognito ? "incognito" : "durable";
@@ -638,6 +643,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     servingPackageRoot = reportsRun ? output("recorded-run").update.root : packageRoot;
     assert.deepEqual(readJson(path.join(servingPackageRoot, "dist/build-info.json")), build);
     if (reportsRun) {
+      assertPublishedDriverResidentVerification(recorded.verification, build);
       assert.equal(selectedPackageRelease?.leased, true, "Selected release is not serving");
       assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), driverBuild);
     }
@@ -648,7 +654,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "Update status selected a different serving package root",
       );
     }
-    // d3942b513282: candidate compatibility for 2026.9.3-9.8 updaters, not this driver's cap.
+    // Candidate compatibility for 2026.9.3-9.8 updaters, not this driver's cap.
     const installedTree = await measureInstalledPackageTree(fs.realpathSync(servingPackageRoot));
     writeJson("installed-tree", {
       entries: installedTree.entries,
@@ -661,9 +667,13 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
     );
     assert.equal(fs.readFileSync(orphanSidecar, "utf8"), orphanSidecarBytes);
-    assert.notEqual(servicePid(), beforePid, "Update did not replace the managed service");
     await ready("after-ready", port);
     const target = await probe("running-version", build.version);
+    assert.notEqual(
+      await servicePid("gateway-after", beforePid),
+      beforePid,
+      "Update did not replace the managed service",
+    );
     if (legacySqlite || reportsRun) {
       assert.equal(typeof build.buildId, "string", "Candidate build identity is missing");
       assert.equal(target.server.buildId, build.buildId);

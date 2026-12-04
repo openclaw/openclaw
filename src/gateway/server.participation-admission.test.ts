@@ -373,16 +373,12 @@ it("readmits pending native child and scheduled work under current invitation bo
         expect(childCalls).toBe(0);
         const afterParent = providerRequests.length;
         const repair = createDeferred<SessionEventOutcome>();
-        const fallback = createDeferred<SessionEventOutcome>();
         const enqueue = sessionEvents.enqueueSessionEventForHost;
         using _ = vi
           .spyOn(sessionEvents, "enqueueSessionEventForHost")
           .mockImplementation((...args) => {
             const receipt = enqueue(...args);
-            // The failure alert's turn is a hidden repair turn too (#207226): match it first.
-            if (args[1].contextKey === `cron:${job.id}:failure-alert`) {
-              fallback.resolve(receipt.settled);
-            } else if (args[1].source === "cron_failure_repair") {
+            if (args[1].source === "cron_failure_repair") {
               repair.resolve(receipt.settled);
             }
             return receipt;
@@ -413,15 +409,38 @@ it("readmits pending native child and scheduled work under current invitation bo
           status: "error",
           error: expect.stringContaining("authority"),
         });
-        // The rejected repair and the failure alert's turn are separate turns. Keep the invitation
-        // revoked until both have been refused, before sharing the provider with manual runs.
-        for (const notice of [repair, fallback]) {
-          expect(await withinTest(notice.promise, signal)).toMatchObject({
-            status: "failed",
-            executionStarted: false,
-            error: `Error: Session "${parent.key}" was not found.`,
-          });
-        }
+        // The rejected repair turn is refused before the invitation returns to the provider.
+        let repairOutcome: SessionEventOutcome | undefined;
+        void repair.promise.then((outcome) => {
+          repairOutcome = outcome;
+        });
+        await vi.waitFor(
+          () =>
+            expect(repairOutcome).toMatchObject({
+              status: "failed",
+              executionStarted: false,
+              error: `Error: Session "${parent.key}" was not found.`,
+            }),
+          { timeout: 10_000 },
+        );
+        // The failure alert is committed once to the conversation that owns the automation.
+        await vi.waitFor(
+          async () => {
+            const { messages } = await sender.request<{ messages: unknown[] }>(
+              "chat.history",
+              { ...target, limit: 50 },
+              { signal },
+            );
+            const alerts = messages.filter((message) =>
+              JSON.stringify(message).includes(`"cron-failure-alert:${job.id}:`),
+            );
+            expect(alerts).toHaveLength(1);
+            expect(JSON.stringify(alerts[0])).toContain(
+              'Automation \\"Native pending invitation\\" failed',
+            );
+          },
+          { timeout: 10_000 },
+        );
         expect(providerRequests.length).toBe(afterParent);
         await expect(fs.access(outside)).rejects.toThrow();
         await sender.request(
