@@ -46,7 +46,7 @@ async function expectRejected(request: Partial<VideoGenerationRequest>, message:
 
 function runtimeWithProvider(provider: ReturnType<typeof buildFalVideoGenerationProvider>) {
   return {
-    getProvider: (id: string) => (id === provider.id ? provider : undefined),
+    getProvider: (id: string | undefined) => (id === provider.id ? provider : undefined),
     listProviders: () => [provider],
     getProviderEnvVars: () => [],
     log: { debug: vi.fn(), warn: vi.fn() },
