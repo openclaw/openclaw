@@ -665,9 +665,13 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   // Gateway delivered for this process (`via: "gateway"` without Gateway-owned
   // delivery) was committed by the Gateway's send handler before it answered;
   // committing it again here reopens the agent database from this process for
-  // a route that already exists (#187355).
+  // a route that already exists (#187355). A directory-resolved display name
+  // never reaches the Gateway (the send RPC carries only the canonical target),
+  // so a labelled route is still committed here to keep the conversation label.
   const relayedThroughGateway =
-    send.sendResult?.via === "gateway" && input.gatewayOwnedDelivery !== true;
+    send.sendResult?.via === "gateway" &&
+    input.gatewayOwnedDelivery !== true &&
+    !outboundRoute?.displayName;
   if (send.handledBy === "core" && !relayedThroughGateway) {
     const coreDeliveryStatus = send.sendResult?.deliveryStatus;
     const deliveryFact = projectPluginMessageDeliveryFact(send.payload);

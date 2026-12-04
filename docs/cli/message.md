@@ -31,8 +31,11 @@ Gateway. Local actions, broadcasts, dry-runs, and commands that need local chann
 discovery retain local config and plugin preparation.
 
 When the Gateway delivers a `send` for the CLI, it also records the conversation's
-delivery route; the CLI returns once the Gateway answers and does not open the
-agent database again for that route.
+delivery route, and the CLI does not save that route a second time (no extra agent
+database open after delivery). On channels the Gateway delivers itself
+(`deliveryMode: "gateway"`), a target resolved through the channel's directory to
+a display name is the exception: the Gateway receives only the target's ID, so the
+CLI still saves that route to keep the name.
 
 ## Agent ownership
 

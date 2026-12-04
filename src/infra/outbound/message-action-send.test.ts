@@ -62,8 +62,9 @@ function registerGatewayDeliver() {
     "gatewaydeliver",
   );
 }
-function mockDirectRoute(channel: string) {
+function mockDirectRoute(channel: string, displayName?: string) {
   vi.mocked(resolveOutboundSessionRoute).mockResolvedValueOnce({
+    ...(displayName ? { displayName } : {}),
     sessionKey: `agent:main:${channel}:direct:user-123`,
     baseSessionKey: `agent:main:${channel}:direct:user-123`,
     peer: { kind: "direct", id: "user-123" },
@@ -197,10 +198,11 @@ describe("runMessageAction plugin dispatch", () => {
     it.each([
       ["relayed through the Gateway", undefined, 0],
       ["delivered by the Gateway itself", true, 1],
+      ["relayed with a directory label the Gateway never sees", undefined, 1, "Alice's agent"],
     ])(
       "commits the route for a core send %s once",
-      async (_name, gatewayOwnedDelivery, commits) => {
-        mockDirectRoute("gatewaydeliver");
+      async (_name, gatewayOwnedDelivery, commits, displayName?: string) => {
+        mockDirectRoute("gatewaydeliver", displayName);
         registerGatewayDeliver();
         mocks.executeSendAction.mockResolvedValueOnce({
           handledBy: "core",
