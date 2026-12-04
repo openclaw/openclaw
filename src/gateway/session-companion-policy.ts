@@ -59,17 +59,17 @@ export function resolveSessionCompanionRoute(
       ? resolveSessionUtilityPrimary(cfg, agentId, entry, "agent")
       : undefined;
   const route = resolveUtilityModelSelectionForAgent({ cfg, agentId, ...primary });
+  if ("disabled" in route) {
+    // Only a requested question may use the primary alone when Auto offers no route.
+    return {
+      modelRef: route.disabled === "not-offered" ? primary?.primaryModelRef : undefined,
+      fallbacks: [],
+    };
+  }
   return {
-    // Unlike background narration and recaps, an explicit Side chat question may use
-    // the primary when Auto offers no utility model. Keep config and role refusals.
-    modelRef:
-      "modelRef" in route
-        ? route.modelRef
-        : route.disabled === "not-offered"
-          ? primary?.primaryModelRef
-          : undefined,
+    modelRef: route.modelRef,
     cliPrimary:
-      primary && "source" in route && route.source === "provider-default"
+      primary && route.source === "provider-default"
         ? { provider: primary.primaryProvider, model: primary.primaryModelId }
         : undefined,
     fallbacks: utility.kind === "disabled" ? [] : utility.fallbacks,

@@ -6,7 +6,9 @@ import type { RunCliAgentParams } from "../agents/cli-runner/types.js";
 import { resolveBundledStaticCatalogModel } from "../agents/embedded-agent-runner/model.static-catalog.js";
 import type { RunEmbeddedAgentInternalParams } from "../agents/embedded-agent-runner/run/internal-params.js";
 import { ProviderAuthError } from "../agents/model-auth-runtime-shared.js";
+import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
+import * as preparedCatalog from "../agents/prepared-model-catalog.js";
 import "../agents/model-fallback-runner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as attachmentProcessor from "../media/attachment-processor.js";
@@ -293,6 +295,27 @@ describe("session companion embedded invocation", () => {
       }
     },
   );
+
+  it("does not retry a utility model Auto ruled out when the session primary fails", async () => {
+    const cfg = config({ model: "test/local", utilityModel: { fallbacks: ["test/unlisted"] } });
+    using published = vi.spyOn(preparedCatalog, "getPublishedPreparedModelCatalogOwnerSnapshot");
+    published.mockReturnValue(
+      createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+        modelCatalog: {
+          entries: [{ provider: "test", id: "local", name: "Local" }],
+          routeVariants: [],
+        },
+      }),
+    );
+    resolveConfiguredModel();
+    runEmbeddedAgent.mockRejectedValueOnce(
+      Object.assign(new Error("Service unavailable"), { status: 503 }),
+    );
+    await expect(createCompanion(cfg).ask(question)).rejects.toMatchObject({
+      reason: "unavailable",
+    });
+    expect(runEmbeddedAgent.mock.calls.map(([params]) => params.model)).toEqual(["local"]);
+  });
 
   it.each(["denied-primary", "embedded-cleanup", "cli-cleanup"] as const)(
     "preserves or recovers the utility answer across %s failure",
