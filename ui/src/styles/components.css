@@ -965,6 +965,7 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
     right: auto;
     width: auto;
     max-width: none;
+    margin-left: 0;
     translate: none;
   }
 }
