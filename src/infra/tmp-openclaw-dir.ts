@@ -79,7 +79,7 @@ function assertSafeTempAncestors(
         ancestor = fs.realpathSync.native(ancestor);
         break;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") {
           throw error;
         }
         ancestor = path.dirname(ancestor);
