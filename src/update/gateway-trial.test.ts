@@ -481,6 +481,24 @@ it.each([
   },
 );
 
+it("keeps the launcher's restart window when an earlier trial settles hours later", async () => {
+  await useState("openclaw-trial-");
+  const options = { env: process.env };
+  openOpenClawStateDatabase(options);
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
+  const at = Date.now() - 2 * 60 * 60 * 1000;
+  // A later `openclaw update` settles a committed trial nobody reported at readiness.
+  const settled = await settleTrialHistory({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", downtimeMs: 26_000, at },
+  });
+  expect(settled?.steps.find((step) => step.step === "restarting")).toMatchObject({
+    status: "completed",
+    startedAtMs: at - 26_000,
+    endedAtMs: at,
+  });
+});
+
 it.each(["acknowledgement", "disconnect"] as const)(
   "sends core readiness before startup finish, then settles after delayed launcher %s",
   async (event) => {

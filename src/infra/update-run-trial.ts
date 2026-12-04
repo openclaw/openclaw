@@ -37,12 +37,19 @@ export async function settleTrialHistory(
       ? outcome.downtimeMs
       : undefined;
   // The launcher restarted the Gateway for this trial, whatever its outcome. Its marks place
-  // the restart from the old Gateway's exit to the new one's ready, when it measured them.
+  // the restart from the old Gateway's exit to the new one's ready; settlement can come later.
   const restartedAtMs = downtimeMs === undefined ? undefined : outcome.at - downtimeMs;
   await recordUpdateRunPhaseAsync(
     trial.runId,
     "restarting",
-    { step: { step: "restarting", status: "in_progress", startedAtMs: restartedAtMs } },
+    {
+      step: {
+        step: "restarting",
+        status: "completed",
+        startedAtMs: restartedAtMs,
+        endedAtMs: outcome.at,
+      },
+    },
     { env },
   );
   if (restartedAtMs !== undefined) {
