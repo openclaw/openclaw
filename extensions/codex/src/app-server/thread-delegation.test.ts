@@ -6,27 +6,37 @@ import {
 import { buildDeveloperInstructions } from "./thread-prompt.js";
 import { buildThreadStartParams } from "./thread-requests.js";
 
-it("uses sessions_spawn as the only delegation surface for unrestricted threads", async () => {
-  const start = await buildThreadStartParams(createAttemptParams({ provider: "openai" }), {
-    appServer: createAppServerOptions() as never,
-    cwd: "/repo",
-    config: { "features.multi_agent": true },
-    dynamicTools: [
-      {
-        type: "function",
-        name: "sessions_spawn",
-        description: "Create an OpenClaw child session.",
-        inputSchema: { type: "object", properties: {} },
-      },
-    ],
-  });
+const DELEGATION_KEYS = ["agents.enabled", "features.multi_agent", "features.multi_agent_v2"];
 
-  expect(start.config).toMatchObject({
-    "agents.enabled": false,
+async function startConfig(overrides: object = {}, config?: Record<string, boolean>) {
+  const start = await buildThreadStartParams(
+    Object.assign(createAttemptParams({ provider: "openai" }), overrides),
+    { appServer: createAppServerOptions() as never, cwd: "/repo", config, dynamicTools: [] },
+  );
+  return start.config ?? {};
+}
+
+it("leaves Codex native delegation to Codex and user config on default threads", async () => {
+  const config = await startConfig();
+  for (const key of DELEGATION_KEYS) {
+    expect(config).not.toHaveProperty([key]);
+  }
+  expect(await startConfig({}, { "features.multi_agent": false })).toMatchObject({
     "features.multi_agent": false,
-    "features.multi_agent_v2": false,
   });
-  expect(start.developerInstructions).not.toContain("spawn_agent");
+});
+
+it.each([
+  { delegationCapability: "report_only" as const },
+  { delegationCapability: "host_only" as const },
+  { requireWorkspaceOnly: true },
+  { pluginHarnessToolPolicyRestricted: true },
+  { pluginHarnessToolPolicySafeDeniedTools: ["sessions_spawn"] },
+])("turns native delegation off for a restricted run (%j)", async (overrides) => {
+  const config = await startConfig(overrides);
+  for (const key of DELEGATION_KEYS) {
+    expect(config[key]).toBe(false);
+  }
 });
 
 it("never advertises unavailable delegation tools", () => {
