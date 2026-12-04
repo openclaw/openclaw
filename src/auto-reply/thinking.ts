@@ -8,6 +8,7 @@ import {
 import type { PreparedCandidateModelProfile } from "../agents/model-profile.types.js";
 import type { Model } from "../llm/types.js";
 import { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
+import { hasProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import { resolveEffectiveThinkingProfile } from "../plugins/provider-thinking.js";
 import type {
   ProviderThinkingPolicySource,
@@ -332,11 +333,20 @@ function resolveModelThinkingProfile(params: ThinkingProfileParams): ResolvedThi
   }
   profile.defaultLevel = rowDefaultLevel;
   // A stated ladder is the whole offer: mapped wire aliases stay usable but hidden.
-  return normalizeThinkingProfile(
+  const normalized = normalizeThinkingProfile(
     profile,
     context.thinkingLevelMap,
     rowLevels?.length ? [] : mappedLevels,
   );
+  // Only the selected row's admitted source lets a prepared profile replace its default intent.
+  // Keep the row's offered levels and let selection perform the existing execution clamp.
+  const requestedDefaultLevel =
+    rowOwned && hasProfileDefaultOrigin(compat)
+      ? normalizeThinkLevel(modelProfileDefaultThinkingLevel)
+      : undefined;
+  return requestedDefaultLevel === undefined || requestedDefaultLevel === "ultra"
+    ? normalized
+    : { ...normalized, requestedDefaultLevel };
 }
 
 /** Ultra is a harness mode, independent of a model's native reasoning controls. */

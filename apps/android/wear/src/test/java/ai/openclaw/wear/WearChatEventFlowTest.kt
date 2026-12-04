@@ -2087,6 +2087,21 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun completedRetryWithoutAnAssistantMessageAllowsFollowUp() =
+    withFlow { flow ->
+      flow.sendFails = true
+      flow.send()
+      flow.sendFails = false
+      flow.sendAck =
+        buildJsonObject {
+          put("runId", flow.runId)
+          put("status", "ok")
+        }
+      flow.send()
+      assertTrue(flow.vm.sendReply("Follow-up"))
+    }
+
+  @Test
   fun disconnectRevokesCallbacksButKeepsTheUnresolvedIdempotentRetry() =
     withFlow { flow ->
       val oldGate = CompletableDeferred<Unit>()

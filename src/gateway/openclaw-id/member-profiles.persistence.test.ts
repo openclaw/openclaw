@@ -13,10 +13,12 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
+import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { createCorePluginStateKeyedStore } from "../../plugin-state/plugin-state-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import * as stateWriter from "../../state/openclaw-state-worker-store.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import {
   readOpenClawIdLinkedProfile,
@@ -37,7 +39,7 @@ import { createOpenClawIdAuthority } from "./authority.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
 import { createDiscoveryClient } from "./discovery-client.js";
-import { canonicalMemberProfiles } from "./member-profiles.js";
+import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
 import { publishClaw } from "./publisher.js";
 
@@ -495,19 +497,27 @@ it("does not overwrite an intervening assignment during legacy migration", async
     accountId: "migration-race",
   });
   const profileWrites = await import("../../state/user-profile-writes.js");
-  const writeRole = profileWrites.setCanonicalUserProfileRole;
+  const record = fullClaw();
+  record.authority!.members = {
+    "migration-race": { ...Object.values(record.authority!.members)[0]!, role: "administrator" },
+  };
+  record.authority!.invites = {};
+  record.invite_reports = {};
+  record.member_approved_at = { "migration-race": 1 };
+  delete record.member_profile_roles;
+  await writeStoredClaw(record);
+  const commit = profileWrites.setCanonicalUserProfileRolesWithCoreState;
   using write = vi
-    .spyOn(profileWrites, "setCanonicalUserProfileRole")
+    .spyOn(profileWrites, "setCanonicalUserProfileRolesWithCoreState")
     .mockImplementationOnce(async (...args) => {
-      await writeRole(profile.id, "viewer");
-      return writeRole(...args);
+      await profileWrites.setCanonicalUserProfileRole(profile.id, "viewer");
+      return commit(...args);
     });
-  await expect(
-    canonicalMemberProfiles.setRole("migration-race", "administrator", true),
-  ).rejects.toThrow("Member profile changed");
+  const owner = createOpenClawIdAuthority();
+  await expect(owner.load()).rejects.toThrow("Member profile changed");
   expect(write).toHaveBeenCalledTimes(1);
   expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe("viewer");
-  await canonicalMemberProfiles.setRole("migration-race", "administrator", true);
+  await owner.load();
   expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe("viewer");
 });
 
@@ -613,6 +623,112 @@ it("settles named-person work after a signed member role reduction", async ({ st
     expect(stopped).toEqual([selected]);
     expect((await authority.memberProfiles(["unrelated"])).unrelated?.effectiveRole).toBe("writer");
   } finally {
+    setRuntimeConfigSnapshot(previous ?? {});
+  }
+});
+
+it("commits signed roles and membership together across rejection, restart, and lost acknowledgement", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const previous = getRuntimeConfigSnapshot();
+  setRuntimeConfigSnapshot({ gateway: { roles: { definitions: MEMBER_ROLE_PRESETS } } });
+  const store = { read: readStoredClaw, write: writeStoredClaw };
+  const stopped: string[] = [];
+  const claw = await linkedClaw(store);
+  let authority = createOpenClawIdAuthority(
+    store,
+    () => true,
+    async (id) => {
+      stopped.push(id);
+    },
+  );
+  let service = serviceFor(authority, { enabled: true }, claw.stateDir).service;
+  const peer = formatIrohEndpointKey(new Uint8Array(32).fill(42));
+  const sign = async (target: MembershipTarget) =>
+    signStatement(
+      "MembershipChange",
+      {
+        claw_id: claw.clawId,
+        seq: (await authority.load())!.authority!.seq + 1,
+        target,
+        issued_at: Math.floor(Date.now() / 1000),
+      },
+      claw.device,
+    );
+  const roles = async () => {
+    const linked = await readOpenClawIdLinkedProfile("member");
+    return {
+      profile: (await prepareUserProfileRoleAuthority(linked!.profileId))?.role,
+      stored: (await readStoredClaw())?.authority?.members.member?.role,
+      resident: authority.current()?.authority?.members.member?.role,
+    };
+  };
+  try {
+    expect(
+      await service.submitStatement(
+        "tunnel",
+        await sign({
+          op: "add",
+          account_id: "member",
+          role: "operator",
+          peer_keys: [peer],
+          invite_id: null,
+        }),
+      ),
+    ).toMatchObject({ ok: true });
+    stopped.length = 0;
+    for (const [before, after] of [
+      ["operator", "viewer"],
+      ["viewer", "operator"],
+    ] as const) {
+      const statement = await sign({ op: "set_role", account_id: "member", role: after });
+      const { db } = openOpenClawStateDatabase();
+      withEngineStoreAdmission(() =>
+        db.exec(`CREATE TRIGGER refuse_claw_members BEFORE INSERT ON plugin_state_entries
+        WHEN NEW.plugin_id = 'core:openclaw-id' AND NEW.entry_key = 'members'
+        BEGIN SELECT RAISE(ABORT, 'claw partition write refused'); END;`),
+      );
+      try {
+        await expect(service.submitStatement("tunnel", statement)).rejects.toThrow();
+      } finally {
+        withEngineStoreAdmission(() => db.exec("DROP TRIGGER refuse_claw_members"));
+      }
+      expect(await roles()).toEqual({ profile: before, stored: before, resident: before });
+      expect(stopped).toHaveLength(before === "operator" ? 0 : 1);
+      await service.stop();
+      await closeOpenClawStateDatabaseAsync();
+      authority = createOpenClawIdAuthority(
+        store,
+        () => true,
+        async (id) => {
+          stopped.push(id);
+        },
+      );
+      await authority.load();
+      await authority.initializeMemberProfileRoles();
+      expect(await roles()).toEqual({ profile: before, stored: before, resident: before });
+      service = serviceFor(authority, { enabled: true }, claw.stateDir).service;
+      const dispatch = sqliteWorkerOwnerProbe.command(stateWriter, async (command, args, scope) => {
+        const result = await scope.execute(command, args);
+        if (command.type === "userProfiles.setOpenClawIdRolesAndReplaceCoreState") {
+          throw new Error("acknowledgement lost after durable commit");
+        }
+        return result;
+      });
+      try {
+        expect(await service.submitStatement("tunnel", statement)).toMatchObject({
+          ok: true,
+          status: "applied",
+        });
+      } finally {
+        dispatch.mockRestore();
+      }
+      expect(await roles()).toEqual({ profile: after, stored: after, resident: after });
+      expect(stopped).toEqual([(await readOpenClawIdLinkedProfile("member"))!.profileId]);
+    }
+  } finally {
+    await service.stop();
     setRuntimeConfigSnapshot(previous ?? {});
   }
 });

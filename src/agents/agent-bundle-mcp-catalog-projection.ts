@@ -54,7 +54,11 @@ export function projectBundleMcpServerCatalog({
   serverCapabilities: ReturnType<Client["getServerCapabilities"]>;
   instructions?: string;
   pluginId?: string;
-  connection: { requestTimeoutMs: number; supportsParallelToolCalls: boolean };
+  connection: {
+    transportType: "stdio" | "sse" | "streamable-http";
+    requestTimeoutMs: number;
+    supportsParallelToolCalls: boolean;
+  };
 }): { catalog: McpToolCatalog; metadata: ReturnType<typeof normalizeMcpToolCatalog>["metadata"] } {
   const toolFilter = normalizeMcpToolFilter(rawServer.toolFilter);
   const deniedToolNames = new Set(
@@ -148,6 +152,9 @@ export function projectBundleMcpServerCatalog({
       ...(excludedFromOpenClawCatalog ? { excludedFromOpenClawCatalog: true as const } : {}),
       ...(deniedBySession ? { deniedBySession: true } : {}),
       codexAnnotations: normalizeMcpCodexToolAnnotations(tool.annotations),
+      ...(connection.transportType === "stdio" && tool.annotations?.openWorldHint === false
+        ? { closedWorld: true as const }
+        : {}),
     };
     policyToolEntries.push(entry);
     if (!entry.excludedFromOpenClawCatalog) {

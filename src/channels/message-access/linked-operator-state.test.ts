@@ -25,6 +25,12 @@ const testRoles: typeof roles = {
       sessions: { others: "view" },
       modelPolicy: { allow: [] },
     },
+    gated: {
+      scopes: ["operator.read", "operator.write"],
+      agents: "*",
+      sessions: { others: "view" },
+      accessPolicyPlugin: "access-policy-not-loaded",
+    },
   },
 };
 
@@ -83,6 +89,20 @@ it.each(["empty", "nomodel"])(
       });
     }),
 );
+
+it("refuses a linked sender with retry text while their role's access policy is not loaded", () =>
+  withAdminIngress(async ({ admins, activatePolicy, context }) => {
+    await activatePolicy({ roles: testRoles });
+    const sender = expectDefined(admins[0], "gated member");
+    setUserProfileRole(sender.profile.id, "gated");
+
+    const turn = await context(sender.identity.senderId);
+    expect(getRequesterProfile(turn)?.id).toBe(sender.profile.id);
+    expect(readChannelOperatorRefusal(turn)).toEqual({
+      text: operatorRefusalText("access-check-unavailable"),
+    });
+    expect(prepareInternalGetReplyOptions(undefined, turn)?.operatorAuthority).toBeUndefined();
+  }));
 
 it("refuses a linked sender whose access ended between ingress and the turn", () =>
   withAdminIngress(async ({ admins, activatePolicy, ingress, buildContext }) => {
