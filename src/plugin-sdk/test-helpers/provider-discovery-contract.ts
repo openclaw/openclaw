@@ -134,8 +134,10 @@ async function expectSelfHostedCatalog(
     apiKey: provider.id === "vllm" ? "env-vllm-key" : "env-sglang-key",
     baseUrl,
     configuredProvider: config.models?.providers?.[provider.id]
-      ? { config, id: provider.id }
+      ? { config, id: provider.id, catalogDeclaration: config.models.providers[provider.id] }
       : undefined,
+    env: { [`${provider.id.toUpperCase()}_API_KEY`]: `env-${provider.id}-key` },
+    signal: undefined,
     label: provider.id === "vllm" ? "vLLM" : "SGLang",
     discoverRuntimeContext: false,
   });

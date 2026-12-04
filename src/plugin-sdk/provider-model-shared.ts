@@ -139,9 +139,15 @@ export function defineSelfHostedOpenAICompatibleProvider(
                 const models = await discovery.discoverOpenAICompatibleLocalModels({
                   baseUrl,
                   apiKey: params?.apiKey,
-                  configuredProvider: ctx.config.models?.providers?.[options.id]
-                    ? { config: ctx.config, id: options.id }
+                  configuredProvider: params.configuredEntry
+                    ? {
+                        config: ctx.config,
+                        id: params.configuredEntry.providerKey,
+                        catalogDeclaration: params.configuredEntry.providerConfig,
+                      }
                     : undefined,
+                  env: ctx.env,
+                  signal: ctx.signal,
                   label: options.label,
                   discoverRuntimeContext: false,
                 });

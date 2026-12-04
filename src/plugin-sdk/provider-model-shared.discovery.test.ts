@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerSingleProviderPlugin } from "../test-utils/plugin-registration.js";
 import { buildCatalogModel } from "./provider-catalog.test-support.js";
@@ -11,16 +11,10 @@ vi.mock("../infra/net/fetch-guard.js", async (importOriginal) => ({
   fetchWithSsrFGuard,
 }));
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  // Exercise real discovery instead of its test-environment network short circuit.
-  vi.stubEnv("VITEST", undefined);
-  vi.stubEnv("NODE_ENV", "production");
-});
+beforeEach(() => vi.clearAllMocks());
 
-afterEach(() => vi.unstubAllEnvs());
-
-const baseUrl = "http://127.0.0.1:8000/v1";
+const defaultBaseUrl = "http://127.0.0.1:8000/v1";
+const baseUrl = "https://127.0.0.1:8443/v1";
 const modelIds = ["declared-model", "extra-model"];
 
 async function discover(id: string, config: OpenClawConfig) {
@@ -30,14 +24,14 @@ async function discover(id: string, config: OpenClawConfig) {
       label: id,
       hint: "Local server",
       groupHint: "Local server",
-      defaultBaseUrl: baseUrl,
+      defaultBaseUrl,
       apiKeyEnvVar: `${id.toUpperCase()}_API_KEY`,
       modelPlaceholder: "declared-model",
     }),
   );
   return await provider.catalog?.run({
     config,
-    env: {},
+    env: { CATALOG_FIXTURE: "yes" },
     resolveProviderApiKey: () => ({
       apiKey: "fixture-key",
       discoveryApiKey: "fixture-key",
@@ -63,11 +57,12 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
       agents: { defaults: { models: { [`${id}/*`]: {} } } },
       models: {
         providers: {
-          [id]: {
+          [id === "sglang" ? "SGLang" : id]: {
             baseUrl,
             apiKey: "fixture-key",
-            headers: { "X-Proof": "yes" },
+            headers: { "X-Proof": { source: "env", provider: "default", id: "CATALOG_FIXTURE" } },
             request: {
+              allowPrivateNetwork: false,
               headers: { "X-Request": "discovery" },
               proxy: {
                 mode: "explicit-proxy",
@@ -90,12 +85,15 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
       expect.objectContaining({
         url: `${baseUrl}/models`,
         init: {
+          mode: "same-origin",
           headers: {
             Authorization: "Bearer fixture-key",
             "X-Proof": "yes",
             "X-Request": "discovery",
           },
         },
+        capture: { sensitiveRequestHeaderNames: expect.arrayContaining(["X-Proof", "X-Request"]) },
+        policy: undefined,
         dispatcherPolicy: {
           mode: "explicit-proxy",
           proxyUrl: "https://proxy.example:8443",
@@ -124,7 +122,7 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
       });
       expect(fetchWithSsrFGuard).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
-          url: `${baseUrl}/models`,
+          url: `${mode === "configured" ? baseUrl : defaultBaseUrl}/models`,
           init: { headers: { Authorization: "Bearer fixture-key" } },
           dispatcherPolicy: undefined,
           timeoutMs: 5_000,
