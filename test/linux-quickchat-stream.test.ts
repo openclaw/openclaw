@@ -871,26 +871,30 @@ test("a reconnected reply accepts only its own complete final, once", async () =
   });
 });
 
-test("a final missed while offline is recovered without sending the next draft", async () => {
-  const harness = readyHarness("First question", {
-    savedReply: { runId: "reply", text: "The complete answer" },
-  });
-  await acknowledge(harness, "reply");
-  harness.event("reply", "delta", { message: { content: "The" } });
-  harness.emitGatewayState({ state: "down" });
-  await harness.advanceTime(450);
-  harness.setMessage("Next question");
-  harness.setGatewayUp();
-  await harness.drain();
-  expectState(harness, {
-    replyText: "The complete answer",
-    replyState: "",
-    replyError: "",
-    draft: "Next question",
-    sendDisabled: false,
-  });
-  expect(harness.sendCount()).toBe(1);
-});
+test.each([false, true])(
+  "saved replies survive a gap (early message-less final: %s)",
+  async (earlyFinal) => {
+    const harness = readyHarness("First question", {
+      savedReply: { runId: "reply", text: "The complete answer" },
+    });
+    await acknowledge(harness, "reply");
+    harness.event("reply", "delta", { message: { content: "The" } });
+    harness.emitGatewayState({ state: "down" });
+    await harness.advanceTime(450);
+    harness.setMessage("Next question");
+    if (earlyFinal) harness.event("reply", "final");
+    harness.setGatewayUp();
+    await harness.drain();
+    expectState(harness, {
+      replyText: "The complete answer",
+      replyState: "",
+      replyError: "",
+      draft: "Next question",
+      sendDisabled: false,
+    });
+    expect(harness.sendCount()).toBe(1);
+  },
+);
 
 for (const outcome of ["rejected", "accepted"] as const) {
   test(`a reconnected reply finishes during a follow-up send (${outcome})`, async () => {

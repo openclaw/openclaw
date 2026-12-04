@@ -358,9 +358,8 @@ function setGatewayState(payload) {
       const final = activeReply.pendingSilentFinal;
       activeReply.pendingSilentFinal = null;
       void applyChatEvent(final);
-    } else {
-      recoverDisconnectedReply();
     }
+    recoverDisconnectedReply();
     void refreshAgents();
   }
 }

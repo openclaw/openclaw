@@ -351,7 +351,7 @@ impl QuickChatState {
                 return Err("Gateway history exceeded the Quick Chat recovery limit.".to_string());
             }
             let bounds = recovery_page_bounds(&page, offset)?;
-            let current_snapshot = (page.session_id, bounds.source.clone(), bounds.total);
+            let current_snapshot = (page.session_id, bounds.source, bounds.total);
             if snapshot
                 .as_ref()
                 .is_some_and(|previous| previous != &current_snapshot)
@@ -699,6 +699,8 @@ fn is_completed_history_reply(message: &Value) -> bool {
         );
     matches!(message["stopReason"].as_str(), Some("stop" | "length"))
         && !transcript_only
+        && (message["__openclaw"].get("mirrorOrigin").is_none()
+            || message["__openclaw"]["runTerminal"] == true)
         && message.get("openclawStreamFallback").is_none()
         && message.get("openclawAbort").is_none()
         && !message["content"].as_array().is_some_and(|blocks| {
@@ -865,7 +867,17 @@ fn reply_recovery_candidate(
         if !is_assistant_history_output(message) {
             continue;
         }
-        if !recovery_identity_matches(&history_reply_keys(message), key)? {
+        let keys = history_reply_keys(message);
+        if message["__openclaw"].get("mirrorOrigin").is_some() {
+            // Mirrored rows have their own write key; only the run ID identifies the turn.
+            let [run, metadata_key, write_key] = keys;
+            if run.and_then(Value::as_str) != Some(key) {
+                continue;
+            }
+            if metadata_key.zip(write_key).is_some_and(|(a, b)| a != b) {
+                return Err("Gateway history returned conflicting reply identities.".into());
+            }
+        } else if !recovery_identity_matches(&keys, key)? {
             continue;
         }
         reject_incomplete_history_message(message)?;
@@ -2359,6 +2371,21 @@ mod tests {
             ),
         ];
         assert!(reply_recovery_candidate(&messages, key).unwrap().is_none());
+    }
+
+    #[test]
+    fn mirrored_progress_requires_the_runs_terminal_row() {
+        let row = |seq, text, item| history_record(json!({
+            "role": "assistant", "content": text, "stopReason": "stop", "idempotencyKey": item,
+            "__openclaw": { "mirrorOrigin": "codex-app-server", "runId": "run", "idempotencyKey": item },
+        }), seq);
+        let mut rows = vec![history_anchor("run", 1), row(2, "Working", "thread:turn:progress")];
+        assert!(reply_recovery_candidate(&rows, "run").unwrap().is_none());
+        let mut answer = row(3, "Answer", "thread:turn:answer");
+        answer["__openclaw"]["runTerminal"] = json!(true);
+        rows.push(answer);
+        assert!(matches!(reply_recovery_candidate(&rows, "run").unwrap(),
+            Some(HistoryRecovery::Complete(output)) if output == rows[1..]));
     }
 
     #[test]
