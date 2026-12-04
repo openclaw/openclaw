@@ -592,8 +592,8 @@ that is cut short.
    `Edited through`; then the oldest settled lines. A removed line costs one
    more fetch later, never a duplicate. If a write to the page is refused for
    its size, remove page lines and write again; never split the page. If a
-   line edited after `Edited through` minus one day had to be removed, the
-   run ends with
+   scheduled run had to remove a line edited after `Edited through` minus one
+   day, it ends with
    `Scribe status: needs attention — more than 250 pages changed within a day; remove this scribe's automation, run it once with the same pages, then set it up again`.
 9. **Snapshot.** When the run ingested a page: find or create the canonical
    source page for `notion:<workspace id>` (steps 1 and 3 of the procedure),
@@ -626,8 +626,10 @@ that is cut short.
     - this run added a date to `Capped days`;
     - this run wrote a `failed` line whose count became 3 in this run (a
       count that goes on to 4 or more on a later edit is not a new reason);
-    - step 8 had to remove a line edited after `Edited through` minus one
-      day; the reason is the text of step 8's status line.
+    - in a scheduled run, step 8 had to remove a line edited after
+      `Edited through` minus one day; the reason is the text of step 8's
+      status line. A one-time run works through every candidate, the way
+      the status line's catch-up asks, so this reason never applies to it.
 
     A run that stops with `failed` after it added a date to `Capped days` or
     wrote a line whose count became 3 adds those reasons after its failed
