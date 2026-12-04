@@ -231,7 +231,7 @@ describe("session deletion and native owner state", () => {
   it("keeps spill files when another row still references the transcript", async () => {
     await seed(sessionKey, null);
     await seed(baseKey, null);
-    replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+    replaceTranscriptEventsSync({ sessionKey: baseKey, sessionId, storePath }, [
       { type: "session", id: sessionId },
     ]);
     const file = await writeSpill(sessionId);
