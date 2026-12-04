@@ -115,6 +115,8 @@ export function startWebSocketKeepalive(
               attempt.pingWriteState = error ? "failed" : "completed";
               clearWriteTimeout();
               if (!error) {
+                // Give regular Control UI operators a fixed 50 seconds from flush.
+                // The one-shot avoids cadence rounding; app traffic cannot extend it.
                 if (options?.controlUiOperator) {
                   controlUiPongTimer = setTimeout(() => {
                     if (awaitingPong === attempt && socket.readyState === 1 /* OPEN */) {
