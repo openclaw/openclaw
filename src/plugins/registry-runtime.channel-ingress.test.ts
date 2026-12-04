@@ -77,8 +77,8 @@ const ingressBinding = {
 function route(overrides: Partial<ContextParams["route"]> = {}) {
   return { agentId: "main", routeSessionKey: sessionKey, ...overrides };
 }
-function group(overrides: Partial<ContextParams["conversation"]> = {}) {
-  return { kind: "group" as const, id: "room-1", parentId: "parent-1", ...overrides };
+function dm(overrides: Partial<ContextParams["conversation"]> = {}) {
+  return { kind: "direct" as const, id: "dm-1", ...overrides };
 }
 function expectProvenance(context: object, audit?: ChannelAdmissionAudit) {
   expect(inspect(context)).toMatchObject({ ingressState: audit ? "present" : "unknown" });
@@ -614,15 +614,15 @@ describe("bundled channel ingress runtime ownership", () => {
     ],
     [
       "thread",
-      { conversation: group({ threadId: "thread-2" }) },
+      { conversation: dm({ threadId: "thread-2" }) },
       { MessageThreadId: "thread-1" },
-      { conversation: group({ threadId: "thread-1" }) },
+      { conversation: dm({ threadId: "thread-1" }) },
     ],
     [
       "parent",
-      { conversation: group({ parentId: "parent-2" }) },
+      { conversation: dm({ parentId: "parent-2" }) },
       { ThreadParentId: "parent-1" },
-      { conversation: group() },
+      { conversation: dm({ parentId: "parent-1" }) },
     ],
     [
       "native channel",
