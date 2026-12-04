@@ -8,6 +8,7 @@ import {
   createOwnerBackedContractTool,
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
+  resolveTurnToolSurface,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -19,6 +20,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleDynamicToolCallWithTimeout } from "./dynamic-tool-execution.js";
 import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
@@ -75,6 +77,51 @@ afterEach(() => {
 });
 
 describe("Codex Gateway tool policy", () => {
+  it.each(["list", "get", "runs"])(
+    "keeps the host-system %s read lifecycle through Codex and blocks management",
+    async (action) => {
+      const beforeToolCall = vi.fn();
+      const afterToolCall = vi.fn();
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          { hookName: "before_tool_call", handler: beforeToolCall },
+          { hookName: "after_tool_call", handler: afterToolCall },
+        ]),
+      );
+      const source = createOwnerBackedContractTool({
+        pluginId: "fixture",
+        name: "automations",
+        result: textToolResult("scoped read"),
+      });
+      source.parameters = Type.Object({ action: Type.String() });
+      const execute = vi.spyOn(source, "execute");
+      const { tools } = resolveTurnToolSurface({
+        turnTools: [source],
+        ownerOnlyDenied: new Set([source.name]),
+        hostSystemTurn: true,
+      });
+      const bridge = makeBridge({ tools });
+
+      expect(await call(bridge, source.name, { action })).toMatchObject({
+        success: true,
+        executionStarted: true,
+        diagnosticTerminalType: "completed",
+      });
+      expect(beforeToolCall).toHaveBeenCalledOnce();
+      expect(afterToolCall).toHaveBeenCalledOnce();
+      const denied = await call(bridge, source.name, { action: "add" });
+      expect(denied).toMatchObject({
+        success: false,
+        executionStarted: false,
+        diagnosticTerminalType: "blocked",
+      });
+      expect(denied.sideEffectEvidence).toBeUndefined();
+      expect(beforeToolCall).toHaveBeenCalledTimes(2);
+      expect(afterToolCall).toHaveBeenCalledTimes(2);
+      expect(execute).toHaveBeenCalledOnce();
+    },
+  );
+
   it("reports a turn-refused tool as blocked without hooks or side-effect evidence", async () => {
     const beforeToolCall = vi.fn();
     const afterToolCall = vi.fn();

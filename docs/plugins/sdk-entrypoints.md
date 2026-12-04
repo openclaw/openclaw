@@ -338,10 +338,12 @@ ClawHub lifecycle operations; those remain tracked in
 ## Agent tool execution availability
 
 Use `isAgentToolExecutionAvailable(tool)` from `openclaw/plugin-sdk/agent-harness-runtime`
-to check whether an assembled tool can execute on this turn. A listed tool can
-retain its definition while its executor returns a refusal. Don't infer execution
-permission from tool presence or remove refused definitions from the model's tool list.
-These bridges skip tool-call hooks for refused calls and carry no execution or side-effect evidence.
+to check the turn's full-tool allowance. A listed tool can retain its definition
+while its executor returns a refusal. Some owner-restricted executors still serve
+scoped reads, so an unavailable marker alone doesn't prove that every call is refused.
+Don't infer permission from tool presence or remove refused definitions from the model's tool list.
+Only unconditional gates skip tool-call hooks. Partially executable tools keep
+their normal lifecycle, and trusted result receipts determine each call's outcome.
 The MCP HTTP bridge returns refusal guidance with `isError: true` and reports
 `blocked` to observers. The Codex bridge returns `success: false`.
 Standalone `tools.invoke` calls return `ok: false` with a forbidden error.

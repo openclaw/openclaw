@@ -2,6 +2,10 @@ import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
 import {
+  onTrustedToolExecutionEvent,
+  type TrustedToolExecutionEvent,
+} from "../../infra/diagnostic-events.js";
+import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../../plugins/hook-runner-global.js";
@@ -10,10 +14,19 @@ import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import {
   gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
 } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
+import {
+  rewrapToolWithBeforeToolCallHook,
+  wrapToolWithBeforeToolCallHook,
+} from "../agent-tools.before-tool-call.wrapper.js";
+import { resolveTurnToolSurface } from "../agent-tools.turn-authority.js";
+import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
 import { resolveToolResultBudget, toolResultFitsBudget } from "../tool-result-limits.js";
+import { wrapToolWithGatewayCallerIdentity } from "../tools/gateway-caller-context.js";
 import { runAgentHarnessAfterToolCallHook } from "./hook-helpers.js";
 import { createAgentHarnessToolExecutionBoundaryRegistry } from "./tool-execution.js";
 import { runAgentHarnessToolInvocation } from "./tool-invocation.js";
@@ -67,6 +80,100 @@ it("records a turn refusal without argument preparation, validation, or dispatch
   expect(beforeExecute).not.toHaveBeenCalled();
   expect(validateArguments).not.toHaveBeenCalled();
   expect(source.execute).not.toHaveBeenCalled();
+});
+
+it("runs host-system scoped reads through hooks while preserving trusted management refusal accounting", async () => {
+  const beforeHook = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "before_tool_call", handler: beforeHook }]),
+  );
+  const execute = vi.fn(async () => textToolResult("caller-visible jobs", { jobs: [] }));
+  const source = {
+    name: "automations",
+    label: "automations",
+    description: "Read and manage automations.",
+    parameters: Type.Object({ action: Type.String() }),
+    execute,
+  };
+  // The session copy has hook metadata; the turn's split must retain its own executor.
+  const sessionTool = wrapToolWithBeforeToolCallHook(source, { runId: "session-hooks" });
+  const split = resolveTurnToolSurface({
+    turnTools: [source],
+    sessionTools: [sessionTool],
+    ownerOnlyDenied: new Set(["automations"]),
+    hostSystemTurn: true,
+  }).tools[0]!;
+  expect(isAgentToolExecutionAvailable(split)).toBe(false);
+  expect(readToolExecutionRefusal(split.execute)).toBeUndefined();
+  const rebound = rewrapToolWithBeforeToolCallHook(split, { runId: "system-turn" });
+  const guarded = wrapToolWithAbortSignal(
+    wrapToolWithGatewayCallerIdentity(rebound, {
+      agentId: "main",
+      sessionKey: "agent:main:system-turn",
+    }),
+    new AbortController().signal,
+  );
+  const tool = rewrapToolWithBeforeToolCallHook(copyAgentToolMetadata(guarded, { ...guarded }), {
+    runId: "system-turn",
+  });
+  expect(isAgentToolExecutionAvailable(tool)).toBe(false);
+  expect(readToolExecutionRefusal(tool.execute)).toBeUndefined();
+  const events: TrustedToolExecutionEvent[] = [];
+  const stop = onTrustedToolExecutionEvent((event) => events.push(event));
+  const beforeExecute = vi.fn();
+  const validateArguments = vi.fn();
+  const invoke = (action: string) =>
+    runAgentHarnessToolInvocation({
+      tool,
+      runId: "system-turn",
+      call: {
+        ...call,
+        toolName: "automations",
+        toolCallId: `system-${action}`,
+        arguments: { action },
+      },
+      beforeExecute,
+      validateArguments,
+      signal: new AbortController().signal,
+      boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
+      applyMiddleware: async (event) => event.result,
+      onResult: (result) => result,
+      onError: ({ error }) => {
+        throw error;
+      },
+    });
+  try {
+    const read = await invoke("list");
+    expect(read).toMatchObject({
+      rawIsError: false,
+      isError: false,
+      rawResult: { details: { jobs: [] } },
+      boundary: { executionStarted: true, executionPrevented: false },
+    });
+    expect(readToolExecutionRefusal(read.rawResult)).toBeUndefined();
+    const denied = await invoke("add");
+    expect(denied).toMatchObject({
+      rawIsError: true,
+      isError: true,
+      failureKind: "blocked",
+      boundary: { executionStarted: false, executionPrevented: true },
+    });
+    expect(readToolExecutionRefusal(denied.rawResult)).toMatchObject({ kind: "gated" });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(beforeHook).toHaveBeenCalledTimes(2);
+    expect(beforeExecute).toHaveBeenCalledTimes(2);
+    expect(validateArguments).toHaveBeenCalledTimes(2);
+    expect(
+      events
+        .filter((event) => event.runId === "system-turn" && event.type !== "tool.execution.started")
+        .map((event) => ({ type: event.type, toolCallId: event.toolCallId })),
+    ).toEqual([
+      { type: "tool.execution.completed", toolCallId: "system-list" },
+      { type: "tool.execution.blocked", toolCallId: "system-add" },
+    ]);
+  } finally {
+    stop();
+  }
 });
 
 it.each([

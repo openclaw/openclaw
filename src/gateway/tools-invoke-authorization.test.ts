@@ -6,6 +6,7 @@ import {
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
+import { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -88,6 +89,52 @@ const postToolsInvoke = async (body: Record<string, unknown>, scopes = "operator
     headers: { "content-type": "application/json", "x-openclaw-scopes": scopes },
     body: JSON.stringify(body),
   });
+
+it.each(["list", "get", "runs"])(
+  "keeps the host-system %s read lifecycle through tools.invoke and blocks management",
+  async (action) => {
+    await withToolsInvokeTestState({ label: "scoped-system-tool" }, async () => {
+      runtime.cfg.gateway = { tools: { allow: ["automations"] } };
+      const source: AnyAgentTool = {
+        name: "automations",
+        label: "Automations",
+        description: "Read and manage automations",
+        parameters: Type.Object({ action: Type.String() }),
+        execute: vi.fn(async () => ({
+          content: [{ type: "text" as const, text: "scoped read" }],
+          details: {},
+        })),
+      };
+      const { tools } = resolveTurnToolSurface({
+        turnTools: [source],
+        ownerOnlyDenied: new Set([source.name]),
+        hostSystemTurn: true,
+      });
+      runtime.createTools.mockResolvedValueOnce(tools).mockResolvedValueOnce(tools);
+      const call = (requestedAction: string) =>
+        invokeGatewayTool({
+          cfg: runtime.cfg,
+          input: { name: source.name, args: { action: requestedAction } },
+          senderIsOwner: true,
+          toolCallIdPrefix: "rpc",
+        });
+
+      expect(await call(action)).toMatchObject({
+        ok: true,
+        status: 200,
+        result: { content: [{ type: "text", text: "scoped read" }] },
+      });
+      expect(runtime.beforeHook).toHaveBeenCalledOnce();
+      expect(await call("add")).toMatchObject({
+        ok: false,
+        status: 403,
+        error: { type: "tool_call_blocked" },
+      });
+      expect(runtime.beforeHook).toHaveBeenCalledTimes(2);
+      expect(source.execute).toHaveBeenCalledOnce();
+    });
+  },
+);
 
 it.each(["HTTP", "WebSocket"] as const)(
   "reports a gated tool as blocked before hooks over %s",

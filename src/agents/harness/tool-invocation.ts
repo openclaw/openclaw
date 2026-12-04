@@ -3,7 +3,6 @@ import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
 import type { AgentToolResultMiddlewareEvent } from "../../plugins/agent-tool-result-middleware-types.js";
 import { classifyAgentToolSource } from "../../plugins/tool-metadata.js";
-import { isAgentToolExecutionAvailable } from "../agent-tool-availability.js";
 import {
   coerceToolExecutionArguments,
   runWithToolExecutionValidation,
@@ -71,7 +70,7 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
         params.unavailableToolMessage ?? `OpenClaw tool is unavailable: ${params.call.toolName}`,
       );
     }
-    if (!isAgentToolExecutionAvailable(tool)) {
+    if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
       rawResult = await tool.execute(params.call.toolCallId, params.call.arguments, params.signal);
     } else {
       const prepare = tool.prepareArguments;

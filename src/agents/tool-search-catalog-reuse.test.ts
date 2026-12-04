@@ -38,7 +38,7 @@ import {
 describe("catalog reuse across run lifetimes", () => {
   afterEach(resetCodeModeTestState);
 
-  it("keeps a gated executor refused when the headless catalog rebinds its hook context", async () => {
+  it("the catalog keeps the gated executor when rebinding its hook context", async () => {
     const source = fakeTool("gated_catalog", "Read a synthetic record.");
     const execute = vi.spyOn(source, "execute");
     const wrapped = wrapToolWithBeforeToolCallHook(source);

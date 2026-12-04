@@ -14,7 +14,6 @@ import {
   isDeliveredMessageToolOnlySourceReplyResult,
   isDeliveredMessagingToolResult,
   isDeliveredMessagingToolSendToCurrentSource,
-  isAgentToolExecutionAvailable,
   isReplaySafeToolCall,
   isToolResultError,
   isMessagingTool,
@@ -37,6 +36,7 @@ import {
   getCoreTtsToolResultMediaUrls,
   normalizeAcceptedSessionSpawnResult,
   recordAgentHarnessToolResultTelemetry,
+  readToolExecutionRefusal,
   runAgentHarnessToolInvocation,
   type AgentHarnessToolResultTelemetry,
   type AcceptedSessionSpawn,
@@ -541,7 +541,7 @@ export function createCodexDynamicToolBridge(params: {
             observerResult,
             resultIsError,
           );
-          if (isAgentToolExecutionAvailable(tool)) {
+          if (readToolExecutionRefusal(tool.execute)?.pureGate !== true) {
             void runAgentHarnessAfterToolCallHook({
               toolName,
               toolCallId: call.callId,
@@ -659,7 +659,7 @@ export function createCodexDynamicToolBridge(params: {
           const failedResult = failedToolResult(errorMessage, executionDisposition);
           presentTerminal(toolName, failedResult, true);
           notifyAgentToolResult(options?.onAgentToolResult, toolName, failedResult, true);
-          if (isAgentToolExecutionAvailable(tool)) {
+          if (readToolExecutionRefusal(tool.execute)?.pureGate !== true) {
             void runAgentHarnessAfterToolCallHook({
               toolName,
               toolCallId: call.callId,

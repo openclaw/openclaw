@@ -5,11 +5,11 @@ import { ContentBlockSchema } from "@modelcontextprotocol/core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
-import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
+import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import {
   formatToolExecutionErrorMessage,
   protectNetworkToolExecutionError,
@@ -141,7 +141,7 @@ export async function handleMcpJsonRpc(params: {
         result: unknown,
         error?: string,
       ) => {
-        if (isAgentToolExecutionAvailable(tool)) {
+        if (readToolExecutionRefusal(tool.execute)?.pureGate !== true) {
           void runAgentHarnessAfterToolCallHook({
             toolName,
             toolCallId,
@@ -167,7 +167,7 @@ export async function handleMcpJsonRpc(params: {
         }
       };
       try {
-        if (!isAgentToolExecutionAvailable(tool)) {
+        if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
           const result = await tool.execute(toolCallId, toolArgs, params.signal);
           reportToolCallResult({ outcome: "blocked", deniedReason: "tool_result_blocked" }, result);
           return copyInternalToolResultState(
@@ -249,13 +249,17 @@ export async function handleMcpJsonRpc(params: {
             ? protectNetworkToolExecutionError(error, "tool execution failed", params.signal)
             : error;
         }
-        const failureKind = resolveToolResultFailureKind(result);
+        const refusal = readToolExecutionRefusal(result);
+        const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);
         reportToolCallResult(
           failureKind === "blocked"
             ? { outcome: "blocked", deniedReason: "tool_result_blocked" }
             : { outcome: failureKind ?? "completed", result },
           result,
-          failureKind ? (extractToolErrorMessage(result) ?? "Tool execution failed") : undefined,
+          refusal?.reason ??
+            (failureKind
+              ? (extractToolErrorMessage(result) ?? "Tool execution failed")
+              : undefined),
         );
         return copyInternalToolResultState(
           result,

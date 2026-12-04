@@ -5,6 +5,7 @@ export {
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
 export { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
+export { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 export { setHostToolFactoryForTest } from "./test-helpers/agents/host-tool-factory.js";
 export {
   AUTH_PROFILE_RUNTIME_CONTRACT,
