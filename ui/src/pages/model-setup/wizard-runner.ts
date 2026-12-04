@@ -22,18 +22,11 @@ import {
   MODEL_SETUP_AUTH_START_TIMEOUT_MS,
   MODEL_SETUP_WIZARD_NEXT_TIMEOUT_MS,
   type ModelSetupWizardResult,
+  type ModelSetupWizardStartMethod,
   type ModelSetupWizardRecovery,
   type ModelSetupWizardState,
   wizardStateFromResult,
 } from "./state.ts";
-
-export type ModelSetupWizardStartMethod =
-  | "mcp.authLogin"
-  | "models.authLogin"
-  | "openclaw.setup.auth.start"
-  | "openclaw.setup.prepare.start"
-  | "openclaw.setup.activate.start"
-  | "openclaw.setup.runtime.start";
 
 export type ModelSetupWizardCompletion = {
   startMethod: ModelSetupWizardStartMethod;
@@ -564,10 +557,13 @@ export class ModelSetupWizardRunner {
         ? this.options.cancelledMessage()
         : this.options.requestFailedMessage(),
     );
-    // A device-code sign-in falls back to this browser step when its provider has no device code.
+    // A device-code sign-in falls back to this browser step when its provider has no device code;
+    // a native runtime's own sign-in asks for its code the same way during runtime setup.
     if (
       next.phase === "step" &&
-      (session.authKind === "oauth" || session.authKind === "device-code") &&
+      (session.authKind === "oauth" ||
+        session.authKind === "device-code" ||
+        session.startMethod === "openclaw.setup.runtime.start") &&
       next.step.type === "text" &&
       next.step.externalUrl
     ) {

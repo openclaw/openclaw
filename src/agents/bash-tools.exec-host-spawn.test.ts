@@ -33,7 +33,12 @@ it.skipIf(Boolean(process.versions.bun))(
         env: {},
         usePty: false,
       });
-      expect(prepared.argv).toEqual(["/bin/bash", "-c", "printf synthetic"]);
+      expect(prepared.argv).toEqual([
+        "/bin/bash",
+        "-c",
+        'eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"',
+      ]);
+      expect(prepared.env.OPENCLAW_EXEC_SCRIPT).toBe("printf synthetic");
       expect(getMainThreadTaskName()).toBeUndefined();
       expect(monitor.drain().stalls).toContainEqual(
         expect.objectContaining({ task: "exec:spawn-prepare", elapsedMs: 1_200 }),

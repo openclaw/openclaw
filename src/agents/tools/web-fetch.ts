@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { extensionForMime, getFileExtension } from "@openclaw/media-core/mime";
 import {
   asPositiveFiniteNumber,
   resolveIntegerOption,
@@ -49,6 +50,7 @@ import {
   htmlToMarkdown,
   markdownToText,
   truncateWebFetchText,
+  sanitizeWebFetchUrl,
   type ExtractMode,
 } from "./web-fetch-utils.js";
 import {
@@ -65,6 +67,7 @@ import type { CacheEntry } from "./web-shared.js";
 import { resolveWebToolRuntimeContext } from "./web-tool-runtime-context.js";
 
 const EXTRACT_MODES = ["markdown", "text"] as const;
+const DOCUMENT_EXTENSIONS = new Set([".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"]);
 
 const DEFAULT_FETCH_MAX_CHARS = 20_000;
 const DEFAULT_FETCH_MAX_RESPONSE_BYTES = 750_000;
@@ -164,6 +167,7 @@ const WebFetchOutputSchema = Type.Object(
 );
 
 type WebFetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["fetch"];
+const loadMediaFetch = createLazyPromise(() => import("../../media/fetch.js"));
 const loadWebFetchRuntime = createLazyPromise(() => import("../../web-fetch/runtime.js"));
 const loadWebGuardedFetch = createLazyPromise(() => import("./web-guarded-fetch.js"));
 
@@ -313,18 +317,6 @@ function throwIfFetchAborted(signal: AbortSignal | undefined): void {
   // Async fetch, provider, and payload work can finish after an abort. Recheck
   // before wrapping, caching, or returning content from a canceled tool call.
   throw signal.reason instanceof Error ? signal.reason : new Error("aborted");
-}
-
-// Repair model-injected scheme/authority whitespace; preserve path/query whitespace
-// for the URL parser to percent-encode.
-function sanitizeWebFetchUrl(raw: string): string {
-  let end = raw.length;
-  while (end > 0 && raw.charCodeAt(end - 1) <= 0x20) {
-    end -= 1;
-  }
-  const trimmed = raw.slice(0, end).replace(/^\s+/, "");
-  const repaired = trimmed.replace(/^(https?:\/\/)\s+/i, "$1");
-  return repaired.replace(/^(https?:\/\/[^/?#\s]+)\s+$/i, "$1");
 }
 
 async function buildWebFetchPayload(params: {
@@ -493,6 +485,7 @@ export function createWebFetchTool(options?: {
   sandboxRoot?: string;
   sandboxFsBridge?: SandboxFsBridge;
   agentSessionKey?: string;
+  spillOwner?: PrivateTempFileOptions["owner"];
   runtimeWebFetch?: RuntimeWebFetchMetadata;
   lateBindRuntimeConfig?: boolean;
   lookupFn?: LookupFn;
@@ -506,7 +499,9 @@ export function createWebFetchTool(options?: {
   // another caller fetches the same URL with identical network settings.
   const cacheScope = options?.sandboxed
     ? sha256Hex(JSON.stringify([options.agentSessionKey ?? randomUUID(), options.sandboxRoot]))
-    : undefined;
+    : options?.spillOwner
+      ? sha256Hex(JSON.stringify([options.spillOwner.agentId, options.spillOwner.sessionId]))
+      : undefined;
   const tool: AnyAgentTool = {
     label: "Web Fetch",
     name: "web_fetch",
@@ -517,7 +512,6 @@ export function createWebFetchTool(options?: {
     execute: async (_toolCallId, args, signal, onUpdate) => {
       const {
         config,
-        preferRuntimeProviders,
         providerSelectionId,
         runtimeMetadata: runtimeWebFetch,
       } = resolveWebToolRuntimeContext({
@@ -555,7 +549,6 @@ export function createWebFetchTool(options?: {
           config,
           sandboxed: options?.sandboxed,
           runtimeWebFetch,
-          preferRuntimeProviders,
         });
       });
       const params = args as Record<string, unknown>;
@@ -604,10 +597,10 @@ export function createWebFetchTool(options?: {
           ? { ...executionFetch?.ssrfPolicy, hostnameAllowlist }
           : executionFetch?.ssrfPolicy;
         const lookupFn = options?.lookupFn;
-        const fetchOutput = {
+        const fetchOutput: PrivateTempFileOptions = {
           ...(options?.sandboxed
             ? { sandbox: { root: options.sandboxRoot, bridge: options.sandboxFsBridge } }
-            : {}),
+            : { owner: options?.spillOwner }),
           signal,
         };
         const fetchWebPayload = async (): Promise<Record<string, unknown>> => {
@@ -711,12 +704,31 @@ export function createWebFetchTool(options?: {
               throw new Error(`Web fetch failed (${res.status}): ${wrappedDetail.text}`);
             }
 
+            const contentType = normalizeContentType(res.headers.get("content-type"));
+            let extension = extensionForMime(contentType);
+            if (!contentType || contentType === "application/octet-stream") {
+              const disposition = res.headers.get("content-disposition");
+              const fileName = disposition
+                ? (await loadMediaFetch()).parseContentDispositionFileName(disposition)
+                : undefined;
+              extension = getFileExtension(fileName) ?? getFileExtension(finalUrl);
+            }
+            if (extension && DOCUMENT_EXTENSIONS.has(extension)) {
+              const payload = await fetchProviderPayload(url);
+              if (payload) {
+                return payload;
+              }
+              throw new Error(
+                "Web fetch can't read this document without a service that extracts its text. " +
+                  "Learn more: https://docs.openclaw.ai/tools/web-fetch#firecrawl-fallback",
+              );
+            }
+
             const bodyResult = await readResponseText(res, { maxBytes: maxResponseBytes });
             throwIfFetchAborted(signal);
             const body = bodyResult.text;
             const normalizedContentType =
-              normalizeContentType(res.headers.get("content-type")) ??
-              (looksLikeHtml(body) ? "text/html" : "application/octet-stream");
+              contentType ?? (looksLikeHtml(body) ? "text/html" : "application/octet-stream");
             const responseTruncatedWarning = bodyResult.truncated
               ? `Response body incomplete after ${bodyResult.bytesRead} bytes.`
               : undefined;
@@ -889,4 +901,3 @@ export function createWebFetchTool(options?: {
     formatWebFetchTerminalPresentation(result),
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -276,7 +276,11 @@ function createSharedStateWorkerBackend(
       }
       return undefined;
     },
-    [SQLITE_WORKER_PREPARE_COMMAND](commandType) {
+    [SQLITE_WORKER_PREPARE_COMMAND](commandType, command) {
+      if (command?.type === "stateLease.acquire" && command.input.prepareCommand) {
+        // A writer must be able to finish after an in-place update replaces its files.
+        return stateWorkerRegistry.prepare(command.input.prepareCommand);
+      }
       if (commandType.startsWith("cron.")) {
         if (cron) {
           return cron.prepareCronStateWorkerCommand(commandType);

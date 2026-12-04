@@ -213,6 +213,48 @@ describe("Chat Completions historical tools", () => {
       { role: "tool", tool_call_id: "call_1", content: "results" },
     ]);
   });
+
+  it.each([{ tools: [] }, { tools: undefined }])(
+    "keeps history native when the request offers no tools (%j)",
+    ({ tools }) => {
+      const params = buildOpenAICompletionsParams(
+        openAIModel,
+        {
+          tools,
+          messages: [
+            { role: "user", content: "Run it", timestamp: 1 },
+            {
+              role: "assistant",
+              api: openAIModel.api,
+              provider: openAIModel.provider,
+              model: openAIModel.id,
+              content: [{ type: "toolCall", id: "call_1", name: "exec", arguments: { cmd: "ls" } }],
+              usage: createZeroUsage(),
+              stopReason: "toolUse",
+              timestamp: 2,
+            },
+            makeTextToolResult("call_1", "exec", "done", false, 3),
+          ],
+        },
+        undefined,
+      );
+      expect(params).not.toHaveProperty("tools");
+      expect(params.messages.slice(-2)).toEqual([
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "exec", arguments: '{"cmd":"ls"}' },
+            },
+          ],
+        },
+        { role: "tool", tool_call_id: "call_1", content: "done" },
+      ]);
+    },
+  );
 });
 
 describe("buildOpenAICompletionsParams sanitizes reasoning replay fields", () => {
@@ -392,7 +434,7 @@ describe("buildOpenAICompletionsParams sanitizes reasoning replay fields", () =>
     }
   });
 
-  // Regression for #87575: OpenCode Zen exposes DeepSeek V4 with a `-free`
+  // OpenCode Zen exposes DeepSeek V4 with a `-free`
   // tier suffix that does not change the upstream replay contract. Without
   // matching the base id we stripped reasoning_content from the follow-up
   // request and DeepSeek rejected the assistant turn with HTTP 400.

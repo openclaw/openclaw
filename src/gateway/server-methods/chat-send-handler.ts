@@ -86,6 +86,7 @@ export async function handleTrustedInternalChatSend(
     ChatSendInternalOptions,
     | "transcript"
     | "toolsAllow"
+    | "readCompletionError"
     | "deferWorkspaceBootstrap"
     | "templateSetup"
     | "prepareAssistantTranscriptMessage"
@@ -108,7 +109,6 @@ export async function handleTrustedInternalChatSend(
                 admitted.managementEntitlement,
                 admitted.isCurrent,
                 undefined,
-                admitted.requesterOwner,
                 admitted.callerScopedCreation,
               )
             : undefined;

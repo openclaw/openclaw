@@ -31,7 +31,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   testing.resetSessionControllerForTest();
-  clearSessionQueues([key]);
+  clearSessionQueues([key], "reset");
   resetDiagnosticRecoveryState();
   vi.useRealTimers();
 });

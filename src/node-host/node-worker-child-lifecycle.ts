@@ -13,6 +13,7 @@ import {
 } from "../worker/worker-process-protocol.js";
 import { nodeWorkerLaunchSecrets } from "./node-worker-child-secrets.js";
 import type { NodeWorkerContainerLifecycle } from "./node-worker-container-lifecycle.js";
+import { openNodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
 import {
   observeNodeWorkerChild,
   type NodeWorkerTerminalOutcome,
@@ -151,6 +152,7 @@ export class NodeWorkerChildLifecycle {
         state: "failed",
         errorText,
       });
+    const binding = nodeWorkerEnvironmentBinding(params.input);
     let adapter: NodeWorkerChildAdapter;
     let container: NodeWorkerContainerIdentity | undefined;
     let cleanupMode: NodeWorkerCleanupMode | null;
@@ -164,6 +166,7 @@ export class NodeWorkerChildLifecycle {
         nativeInferenceSnapshot: this.options.nativeInferenceSnapshot,
         input: params.input,
         descriptor: params.descriptor,
+        placement: binding,
         planHash: params.turn.claim.planHash,
         supervisor: params.supervisor,
         connectionFailure,
@@ -172,6 +175,7 @@ export class NodeWorkerChildLifecycle {
         containerEngine: this.options.containerEngine,
         containerLifecycle: this.options.containerLifecycle,
         containerImage: this.options.containerImage,
+        filesystemIsolation: this.options.filesystemIsolation,
       });
       if (prepared.kind === "terminal") {
         return prepared.receipt;
@@ -213,7 +217,7 @@ export class NodeWorkerChildLifecycle {
     const { promise: journalReady, resolve: releaseJournal } = createDeferredCore();
     const active = {
       state: "running",
-      binding: nodeWorkerEnvironmentBinding(params.input),
+      binding,
       turn: params.turn,
       retiring: false,
       idleRetention: params.idleRetention,
@@ -288,6 +292,12 @@ export class NodeWorkerChildLifecycle {
       if (!container) {
         await adapter.openStartGate?.();
       }
+      const descriptor = await this.routeTurn(
+        active,
+        params.turn,
+        params.descriptor,
+        sensitiveValues,
+      );
       if (!isCurrent()) {
         throw new Error("node worker admission closed before descriptor dispatch");
       }
@@ -295,8 +305,8 @@ export class NodeWorkerChildLifecycle {
       await sendNodeWorkerInput(
         adapter,
         buildWorkerProcessTurn(
-          params.descriptor,
-          params.idleRetention === true,
+          descriptor,
+          active.idleRetention,
           Boolean(params.assertWorkspaceCurrent),
           true,
         ),
@@ -383,11 +393,13 @@ export class NodeWorkerChildLifecycle {
     };
     signal.addEventListener("abort", onAbort, { once: true });
     try {
+      const routedDescriptor = await this.routeTurn(active, turn, descriptor, secrets);
+      signal.throwIfAborted();
       assertWorkspaceCurrent?.();
       await sendNodeWorkerInput(
         active.adapter,
         buildWorkerProcessTurn(
-          descriptor,
+          routedDescriptor,
           active.idleRetention,
           Boolean(assertWorkspaceCurrent),
           true,
@@ -407,6 +419,26 @@ export class NodeWorkerChildLifecycle {
       signal.removeEventListener("abort", onAbort);
     }
     return (await this.options.turns.get(claim.launchId)) ?? admitted.receipt;
+  }
+
+  private async routeTurn(
+    active: NodeWorkerRunningChild,
+    turn: NodeWorkerActiveTurn,
+    descriptor: WorkerLaunchDescriptor,
+    secrets: string[],
+  ): Promise<WorkerLaunchDescriptor> {
+    const env = this.options.gatewayProxyEnv;
+    const proxy = env && (await openNodeWorkerGatewayProxy(descriptor.connectionEndpoint, env));
+    if (!proxy) {
+      return descriptor;
+    }
+    turn.gatewayProxy = proxy;
+    void turn.done.then(proxy.close);
+    Object.assign(
+      active.scrubber,
+      createNodeWorkerCredentialScrubber([...secrets, proxy.endpoint.socketPath]),
+    );
+    return { ...descriptor, connectionEndpoint: proxy.endpoint };
   }
 
   async statusOwner(launchId: string): Promise<NodeWorkerLaunchReceipt | undefined> {
@@ -525,7 +557,13 @@ export class NodeWorkerChildLifecycle {
       return;
     }
     active.adapter.dispose();
-    await this.observeTerminalOutcome(active, observation.outcome);
+    const pinError = active.turn?.gatewayProxy?.pinError;
+    await this.observeTerminalOutcome(
+      active,
+      pinError && observation.outcome.state === "failed"
+        ? { ...observation.outcome, errorText: pinError.message }
+        : observation.outcome,
+    );
   }
 
   private async settleTurn(

@@ -21,6 +21,7 @@ import * as transcriptBudget from "../../packages/gateway-protocol/src/worker-tr
 import { createDeferred } from "../../test/helpers/promise.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
+import { createWorkerLiveRuntime } from "./embedded-agent-live.runtime.js";
 import { WorkerConnectionStoppedError, WorkerFencedError } from "./worker-connection-contract.js";
 import type { WorkerConnectionFrameDispatcher } from "./worker-connection-frames.js";
 import { WorkerConnection, type WorkerConnectionState } from "./worker-connection.js";
@@ -390,6 +391,50 @@ it("does not send retired previews after connection readiness returns", async ()
     [1_025, 8, TERMINAL_EVENT],
     [1, 0, TERMINAL_EVENT],
   ]);
+});
+
+it("keeps chat previews deliverable when tool-attempt observations drop", async () => {
+  const { client, waitForReady, send } = liveHarness();
+  const ready = createDeferred<WorkerHelloOk>();
+  waitForReady.mockReturnValue(ready.promise);
+  send.mockImplementation(async (_kind, request) => successResponse({ ackedSeq: request.seq }));
+  onTestFinished(() => ready.resolve(HELLO));
+  const runtime = createWorkerLiveRuntime({
+    enqueuePreview: (event) => client.enqueuePreview("run-1", event),
+    emitTerminal: (event) => client.emitTerminal("run-1", event),
+  });
+
+  const attempt = {
+    phase: "attempt_started" as const,
+    name: "read",
+    toolCallId: "c",
+    attemptId: "a",
+  };
+  runtime.reportToolAttempt({ ...attempt, toolCallId: " invalid " });
+  const forged = { ...attempt, attemptId: "forged", sessionId: "worker-supplied" };
+  runtime.reportToolAttempt(forged);
+  for (let i = 0; i < 2_048; i++) {
+    runtime.reportToolAttempt(attempt);
+  }
+  runtime.handleSessionEvent({
+    type: "message_end",
+    message: makeAgentAssistantMessage({ content: [{ type: "text", text: "chat preview" }] }),
+  });
+  for (let i = 1; i < 1_024; i++) {
+    client.enqueuePreview("run-1", LIVE_EVENT);
+  }
+  const terminal = client.emitTerminal("run-1", TERMINAL_EVENT);
+  ready.resolve(HELLO);
+
+  await expect(terminal).resolves.toBeUndefined();
+  expect(send.mock.calls.map(([, { seq, event }]) => [seq, event])).toMatchObject(
+    [
+      ...Array.from({ length: 8 }, () => ({ kind: "exec_audit", payload: attempt })),
+      { kind: "assistant", payload: { text: "chat preview" } },
+      ...Array.from({ length: 1_023 }, () => LIVE_EVENT),
+      TERMINAL_EVENT,
+    ].map((event, i) => [i + 1, event]),
+  );
 });
 
 it("accepts out-of-order cumulative ACKs while a no-progress response has peers in flight", async () => {

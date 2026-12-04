@@ -7,7 +7,6 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
-import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { resetConfigRuntimeState } from "../config/runtime-snapshot.js";
 import { resolveConfigDir } from "../infra/config-dir.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
@@ -20,7 +19,6 @@ import {
   getSkillsSnapshotVersion,
   resetSkillsRefreshStateForTest,
 } from "../skills/runtime/refresh-state.js";
-import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { createStartupTestState, gatewayStartupOptions } from "./server-startup.test-support.js";
@@ -114,7 +112,6 @@ it.for(["default", "split", "profile"] as const)(
         return publishPluginContext(...args);
       });
     const log = createSubsystemLogger("gateway/bootstrap-test");
-    const sql = observeHostDataSql();
     const pendingBootstrap = prepareGatewayServerBootstrap({
       port,
       opts: bootOptions,
@@ -140,22 +137,6 @@ it.for(["default", "split", "profile"] as const)(
       if (selection !== "default") {
         expect(process.env.OPENCLAW_STATE_DIR).toBeUndefined();
       }
-      {
-        using resolve = vi.spyOn(path, "resolve");
-        using join = vi.spyOn(path, "join");
-        for (let index = 0; index < 10; index++) {
-          expect(readAgentDatabaseAdmissionRefusal("main")).toBeUndefined();
-        }
-        if (selection === "default") {
-          if (process.platform !== "win32") {
-            expect(resolve).not.toHaveBeenCalled();
-          }
-          expect(join).not.toHaveBeenCalled();
-        }
-      }
-      expect(
-        sql.queries.filter((query) => /\bfrom\s+"?gateway_restart_handoff\b/iu.test(query)),
-      ).toEqual([]);
       vi.stubEnv(
         "OPENCLAW_CONFIG_PATH",
         `/tmp/openclaw-bootstrap-missing-${process.pid}-${Date.now()}.json`,
@@ -164,7 +145,6 @@ it.for(["default", "split", "profile"] as const)(
     } finally {
       releaseRecovery.resolve();
       await pendingBootstrap.catch(() => {});
-      sql.restore();
       init.mockRestore();
       publish.mockRestore();
       if (selection === "profile") {

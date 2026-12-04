@@ -1,45 +1,45 @@
 {
-  "tag": "openclaw-v1.4.4-20261026-191755ec11-webkit-b82bc917e9",
-  "commit": "191755ec115ece3dd642eba3cb0143cecb5e5d7a",
-  "revision": "1.4.4-canary.1+191755ec1",
+  "tag": "openclaw-v1.4.5-20261204-d55c6cad7d-webkit-3357f9d63e",
+  "commit": "d55c6cad7db88362d72d904b45f0208a876788dc",
+  "revision": "1.4.5-canary.1+d55c6cad7",
   "artifacts": {
     "darwin-arm64": {
       "asset": "bun-darwin-aarch64.zip",
-      "sha256": "d2fe652e031b44f9971c8184ae688f24f06b885a7f22bf082b15cb6ab524de51",
+      "sha256": "de65510cc4c6dd694d8da382846a6f9c96c985c014d068bdcb90f23f2aa98d82",
       "executable": "bun-darwin-aarch64/bun",
-      "executableSha256": "c6326ed34d59a7f648b9871a077923f5d9a5cc1c54d25629d1ff70648c51953c"
+      "executableSha256": "1e3a09e3101f98520c93698a15806f687f258697092690a86cf647a390e1727c"
     },
     "darwin-x64": {
       "asset": "bun-darwin-x64.zip",
-      "sha256": "77999e8c02a6a0cbbbe498314a3dbf78b25becdc42557a385cb20b1e24d5e72e",
+      "sha256": "3da0a383879183c4c3a41f86ae6e265eaae134d221ec59ce33f4867e76fc71b0",
       "executable": "bun-darwin-x64/bun",
-      "executableSha256": "334959adb012c96ba132e959a073de8fa7684b90685f2acf2c1eed6bc109cb0b"
+      "executableSha256": "fabe6698eed9cc316cc2a7aea5f806db16ec131be7dbee789ea1b34a467a181a"
     },
     "linux-x64": {
       "asset": "bun-linux-x64.zip",
-      "sha256": "a59df8273c232782c16a6c0e680511becd9a49ba08fa6a1adc7baea1a632de0b",
+      "sha256": "34be8c70b2446d59c24e25fdb58f3a4e5d7751e6c2789a212a8e480ce71e2ec6",
       "executable": "bun-linux-x64/bun",
-      "executableSha256": "0cef667e2f3fd465b6429904ed074381a679be379ec44fa42b5f460ed118b2b8"
+      "executableSha256": "780a80089eb87de9fe4cc6f22d814ac136eda6306b4b6e115b95c9d390db9776"
     },
     "linux-arm64": {
       "asset": "bun-linux-aarch64.zip",
-      "sha256": "bf4328eea120602c104508803262b7cb0dc6710a0490bc76c75c95bb6de6962a",
+      "sha256": "493500c51e400117f992698636ffcf720795ad82d426579e2d9ed10f510c9dbc",
       "executable": "bun-linux-aarch64/bun",
-      "executableSha256": "05deed47299ce1a8f9d2a1f868cc5a9ab03079fffdfa788b6f2951a215a0296b"
+      "executableSha256": "dcad74beec8108f818fedf403265a90056aeea301f1d398f9ba26501405189b3"
     },
     "windows-x64": {
       "asset": "bun-windows-x64.zip",
-      "sha256": "2c5fe99d8da7317fa335e17189cf6cf50b8f58c4e16b8df0d78a4d098187dbf2",
+      "sha256": "4ee40b99d0bc658c34e5e7ee58c3d5a348bee3b62c6dfd914e9fb9f9c03bf24b",
       "executable": "bun-windows-x64/bun.exe",
-      "executableSha256": "c0cb2b99096d56c2883ad63268f78df42a1f962331f3a62505028d5a06be34f6",
+      "executableSha256": "520b6a8d4d52283e61ed47567786d2ea5aecb6aba9923de288214c85bcd487c1",
       "authenticodeSigned": true,
       "testOnly": false
     },
     "windows-arm64": {
       "asset": "bun-windows-aarch64.zip",
-      "sha256": "aafd53fa4944b94890f40d00f8d29c93accd0d3cf0861cc85c057b810a69233c",
+      "sha256": "d593cede71e35c9476daa2ae907d6c404768421e9040eca21cff277b168d217d",
       "executable": "bun-windows-aarch64/bun.exe",
-      "executableSha256": "50e515bcd43069e65f8cb86f5fae77a514426c27f06d7efdb1d0080c6d7c9061",
+      "executableSha256": "ce4db67ac5c94d7506ace6ea4ced954c0dd22e029c70c678fe5df61aee772d07",
       "authenticodeSigned": true,
       "testOnly": false
     }

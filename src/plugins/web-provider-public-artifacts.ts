@@ -1,12 +1,10 @@
 import { readBundledDiscoveryModeMemoized } from "./bundled-discovery-state.js";
-import { resolveEnabledBundledManifestContractPlugins } from "./bundled-manifest-contract-plugins.js";
 import { normalizePluginId } from "./config-state.js";
 import type { PluginLoadOptions } from "./loader.js";
 import { loadManifestMetadataSnapshot } from "./manifest-contract-eligibility.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginWebFetchProviderEntry, PluginWebSearchProviderEntry } from "./types.js";
 import {
-  resolveBundledExplicitRuntimeWebFetchProvidersFromPublicArtifacts,
   resolveBundledExplicitWebFetchProvidersFromPublicArtifacts,
   resolveBundledExplicitWebSearchProvidersFromPublicArtifacts,
   type BundledExplicitWebProviderParams,
@@ -45,10 +43,9 @@ function filterAllowlistedBundledPluginIds(
 function resolveBundledCandidatePluginIds(
   params: BundledWebProviderPublicArtifactParams & {
     contract: "webSearchProviders" | "webFetchProviders";
-    mode: "setup" | "runtime";
   },
 ) {
-  if (params.mode === "setup" && params.onlyPluginIds !== undefined) {
+  if (params.onlyPluginIds !== undefined) {
     return {
       pluginIds: filterAllowlistedBundledPluginIds(
         params.config,
@@ -66,7 +63,7 @@ function resolveBundledCandidatePluginIds(
     workspaceDir: params.workspaceDir,
     env: params.env,
     onlyPluginIds: params.onlyPluginIds,
-    origin: params.mode === "setup" ? "bundled" : undefined,
+    origin: "bundled",
     manifestRecords: params.manifestRecords ?? (params.config && resolution.manifestRecords),
   });
   return {
@@ -79,40 +76,6 @@ function resolveBundledCandidatePluginIds(
   };
 }
 
-function resolveBundledRuntimeCandidates(
-  params: BundledWebProviderPublicArtifactParams & {
-    contract: "webSearchProviders" | "webFetchProviders";
-    onlyPluginIds: readonly string[];
-  },
-): BundledExplicitWebProviderParams | null {
-  const candidates = resolveBundledCandidatePluginIds({
-    ...params,
-    mode: "runtime",
-  });
-  const { pluginIds } = candidates;
-  const recordsByPluginId = new Map(
-    (candidates.manifestRecords ?? []).map((record) => [record.id, record] as const),
-  );
-  if (pluginIds.some((pluginId) => recordsByPluginId.get(pluginId)?.origin !== "bundled")) {
-    return null;
-  }
-  const enabledPluginIds = new Set(
-    resolveEnabledBundledManifestContractPlugins({
-      config: params.config,
-      workspaceDir: params.workspaceDir,
-      env: params.env,
-      onlyPluginIds: pluginIds,
-      contract: params.contract,
-      manifestRecords: candidates.manifestRecords,
-    }).map((plugin) => plugin.id),
-  );
-  return {
-    onlyPluginIds: pluginIds.filter((pluginId) => enabledPluginIds.has(pluginId)),
-    env: params.env,
-    manifestRecords: candidates.manifestRecords,
-  };
-}
-
 function resolveBundledWebProvidersFromPublicArtifacts<TProvider>(params: {
   loadExplicit: (params: BundledExplicitWebProviderParams) => TProvider[] | null;
   contract: "webSearchProviders" | "webFetchProviders";
@@ -121,7 +84,6 @@ function resolveBundledWebProvidersFromPublicArtifacts<TProvider>(params: {
   const candidates = resolveBundledCandidatePluginIds({
     ...params.resolution,
     contract: params.contract,
-    mode: "setup",
   });
   if (candidates.pluginIds.length === 0) {
     return [];
@@ -165,30 +127,4 @@ export function resolveBundledWebFetchProvidersFromPublicArtifacts(
     resolution: params,
     loadExplicit: resolveBundledExplicitWebFetchProvidersFromPublicArtifacts,
   });
-}
-
-export function resolveEnabledBundledWebSearchProvidersFromPublicArtifacts(
-  params: BundledWebProviderPublicArtifactParams & { onlyPluginIds: readonly string[] },
-): PluginWebSearchProviderEntry[] | null {
-  const candidates = resolveBundledRuntimeCandidates({
-    ...params,
-    contract: "webSearchProviders",
-  });
-  return candidates
-    ? resolveBundledExplicitWebSearchProvidersFromPublicArtifacts(candidates)
-    : null;
-}
-
-export function resolveBundledRuntimeWebFetchProvidersFromPublicArtifacts(
-  params: BundledWebProviderPublicArtifactParams & {
-    onlyPluginIds: readonly string[];
-  },
-): PluginWebFetchProviderEntry[] | null {
-  const candidates = resolveBundledRuntimeCandidates({
-    ...params,
-    contract: "webFetchProviders",
-  });
-  return candidates
-    ? resolveBundledExplicitRuntimeWebFetchProvidersFromPublicArtifacts(candidates)
-    : null;
 }

@@ -38,6 +38,9 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
     ),
   matchesMentionPatterns: () => false,
 }));
+const { buildChannelInboundEventContext } = await vi.importActual<
+  typeof import("openclaw/plugin-sdk/channel-inbound")
+>("openclaw/plugin-sdk/channel-inbound");
 vi.mock("openclaw/plugin-sdk/channel-pairing", () => ({
   createChannelPairingChallengeIssuer:
     ({ upsertPairingRequest }: { upsertPairingRequest: (args: unknown) => Promise<unknown> }) =>
@@ -323,6 +326,7 @@ function createHarness(
     ...(params.groupAllowFrom ? { groupAllowFrom: params.groupAllowFrom } : {}),
   };
   const context: LineWebhookContext = {
+    buildContext: buildChannelInboundEventContext,
     cfg: { channels: { line: lineConfig } },
     account: {
       accountId: "default",

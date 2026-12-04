@@ -1,6 +1,7 @@
 // A channel source turn whose first transcript append failed, redelivered with fresh downloads.
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import { stagedInputDirectory, stagedInputFileName } from "../../media/staged-inputs.js";
@@ -132,7 +133,9 @@ it.each([
     expect((await listSessionPendingInputs(scope())).items).toEqual([]);
     const media = accepted?.map((fact) => ({ path: fact.path }));
     expect(
-      (await loadTranscriptEvents(scope())).filter((event) => event.type === "message"),
+      (await loadTranscriptEvents(scope())).filter(
+        (event) => isRecord(event) && event.type === "message",
+      ),
     ).toMatchObject([
       { message: { content: "what is in this photo?", ...(media && { __openclaw: { media } }) } },
     ]);

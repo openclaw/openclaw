@@ -448,7 +448,6 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 .card {
   border: 1px solid var(--border);
   background: var(--card);
-  border-radius: var(--radius-lg);
   padding: 18px;
   animation: rise 0.25s var(--ease-out) backwards;
   transition:
@@ -779,6 +778,21 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
   width: min(360px, calc(100vw - 24px));
 }
 
+/* Keep arrivals at the right edge unless the open Details panel occupies it. */
+@supports (position-try-fallbacks: --before-chat-details) {
+  .app-toast-lane--top-right {
+    position-anchor: --openclaw-chat-details;
+    left: calc(anchor(right, 0px) + 8px);
+    margin-left: auto;
+    position-try-fallbacks: --before-chat-details;
+  }
+
+  @position-try --before-chat-details {
+    left: auto;
+    right: calc(anchor(left) + 8px);
+  }
+}
+
 /* An action stays beside the text only while the title and description fit one line
  * next to it. The body's flex basis is its single-line width, so anything longer
  * wraps the action onto its own row, right aligned. */
@@ -951,6 +965,7 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
     right: auto;
     width: auto;
     max-width: none;
+    margin-left: 0;
     translate: none;
   }
 }
@@ -1202,8 +1217,7 @@ select.settings-select:not([multiple]) {
         margin: 0;
         padding: 0;
         background: var(--text-tertiary);
-        mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>")
-          center / contain no-repeat;
+        mask: var(--select-chevron-mask);
         transition: none;
       }
 
@@ -1279,20 +1293,18 @@ select.settings-select:not([multiple]) {
       & option:disabled {
         opacity: 0.5;
       }
-    }
 
-    @starting-style {
-      .field select:not([multiple], [size]):open::picker(select),
-      select.settings-select:not([multiple], [size]):open::picker(select) {
-        opacity: 0;
-        scale: 0.95;
+      @starting-style {
+        &:open::picker(select) {
+          opacity: 0;
+          scale: 0.95;
+        }
       }
-    }
 
-    @media (prefers-reduced-motion: reduce) {
-      .field select:not([multiple], [size])::picker(select),
-      select.settings-select:not([multiple], [size])::picker(select) {
-        transition: none;
+      @media (prefers-reduced-motion: reduce) {
+        &::picker(select) {
+          transition: none;
+        }
       }
     }
   }
@@ -1911,7 +1923,6 @@ openclaw-tooltip:last-child > .refresh-button,
   margin-block: 1em;
   overflow: hidden;
   border: 1px solid var(--inline-code-border, var(--border-strong));
-  border-radius: var(--radius-md);
   background: var(--inline-code-bg, var(--bg-muted));
 }
 
@@ -2219,10 +2230,6 @@ openclaw-tooltip:last-child > .refresh-button,
   container-type: inline-size;
 }
 
-.list-title {
-  font-weight: 500;
-}
-
 .chip-row {
   display: flex;
   flex-wrap: wrap;
@@ -2367,6 +2374,7 @@ openclaw-tooltip:last-child > .refresh-button,
   /* Forced colors suppresses shadows; outrank the lazy page outline resets. */
   button.channels-item__detail:focus-visible,
   button.plugins-item__detail-button:focus-visible,
+  a.plugins-item__detail-button:focus-visible,
   button.session-bar-selection:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
@@ -2530,16 +2538,6 @@ select.data-table-pagination__size {
   width: auto;
 }
 
-.shell--chat .chat {
-  flex: 1;
-}
-
-/* Reading indicator bubble sizing; dot styles live in chat/tool-cards.css. */
-.chat-bubble.chat-reading-indicator {
-  width: fit-content;
-  padding: 10px 16px;
-}
-
 .exec-approval-card {
   --exec-approval-accent: var(--border);
 
@@ -2549,7 +2547,6 @@ select.data-table-pagination__size {
   flex-direction: column;
   background: color-mix(in srgb, var(--exec-approval-accent) 5%, var(--card));
   border: 1px solid color-mix(in srgb, var(--exec-approval-accent) 45%, var(--border));
-  border-radius: var(--radius-lg);
   padding: var(--overlay-modal-padding);
   animation: scale-in 0.2s var(--ease-out);
 }
@@ -3115,6 +3112,9 @@ select.data-table-pagination__size {
 }
 
 .cmd-palette__input-scroll {
+  --cmd-palette-input-size: var(--chat-composer-editor-size, var(--control-ui-text-md));
+  --cmd-palette-input-line: calc(var(--cmd-palette-input-size) * 1.5);
+  --cmd-palette-input-end-inset: 10px;
   position: relative;
   min-width: 0;
   overflow: hidden;
@@ -3127,14 +3127,12 @@ select.data-table-pagination__size {
   display: block;
   width: 100%;
   min-width: 0;
-  --cmd-palette-input-size: var(--chat-composer-editor-size, var(--control-ui-text-md));
-  --cmd-palette-input-line: calc(var(--cmd-palette-input-size) * 1.5);
   --control-ui-touch-input-size: var(--cmd-palette-input-size);
   height: var(--cmd-palette-input-line);
   min-height: var(--cmd-palette-input-line);
   max-height: calc(var(--cmd-palette-input-line) * 3);
   margin: 0;
-  padding: 0 10px 0 0;
+  padding: 0 var(--cmd-palette-input-end-inset) 0 0;
   resize: none;
   overflow-y: hidden;
   scrollbar-gutter: stable;
@@ -3160,7 +3158,38 @@ select.data-table-pagination__size {
 }
 
 .cmd-palette__input::placeholder {
-  color: var(--muted);
+  color: var(--chat-composer-placeholder);
+  opacity: 1;
+}
+
+/* A focused native placeholder clips instead of painting an ellipsis in Chromium.
+   Keep it for semantics, but prevent it from making the empty Compose field grow. */
+.cmd-palette__input--compose::placeholder {
+  opacity: 0;
+  white-space: nowrap;
+}
+
+.cmd-palette__placeholder {
+  display: none;
+  position: absolute;
+  inset: 0 var(--cmd-palette-input-end-inset) auto 0;
+  color: var(--chat-composer-placeholder, var(--muted));
+  font-size: var(--cmd-palette-input-size);
+  line-height: var(--cmd-palette-input-line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+@media (pointer: coarse) {
+  .cmd-palette__placeholder {
+    font-size: max(16px, var(--cmd-palette-input-size));
+  }
+}
+
+.cmd-palette__input:placeholder-shown + .cmd-palette__placeholder {
+  display: block;
 }
 
 /* Fades cover only text, never the native far-right scrollbar. */
@@ -3557,16 +3586,6 @@ select.data-table-pagination__size {
    Restart when the row returns instead of retaining those compositor layers. */
 .session-run-indicator--offscreen {
   animation: none;
-}
-
-.session-glyph__ring--background,
-.session-glyph__trace--background {
-  opacity: 0.6;
-}
-
-.session-glyph__ring--background,
-.session-glyph__trace--background .session-glyph__trace-run {
-  animation-duration: 3.2s;
 }
 
 /* Forced colors would repaint the background these masks show through. */
@@ -4147,7 +4166,7 @@ select.data-table-pagination__size {
    (openclaw/openclaw#196820), and hidden popovers still pay for those searches during
    page restyles. Closing surfaces may fade on their primary side; hidden surfaces
    need no fallback. !important overrides surface-specific lists until opening.
-   Document styles keep this out of overlay.css's shadow-inlined boot JS copies. */
+   Shadow roots get the same rule from components/solid/overlay-shadow-reset.css. */
 [data-phase="closing"],
 [data-phase="hidden"] {
   position-try-fallbacks: none !important;

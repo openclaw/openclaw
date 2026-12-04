@@ -153,7 +153,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
     import("./tool-resolution-completion.js"),
   ]);
   const ownerToken = crypto.randomBytes(32).toString("hex");
-  const nonOwnerToken = crypto.randomBytes(32).toString("hex");
   const toolCache = new McpLoopbackToolCache();
   // GET notification streams are intentionally long-lived; shutdown must end
   // them itself before waiting for httpServer.close() to drain active responses.
@@ -187,7 +186,6 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
       req,
       res,
       ownerToken,
-      nonOwnerToken,
       onSseResponse: trackSseResponse,
     });
     if (!auth) {
@@ -315,6 +313,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   turnSourceThreadId: requestContext.currentThreadTs,
                 })
               : undefined;
+            if (callerIdentity && boundClientGrant?.userTurnEntryId) {
+              callerIdentity.userTurnEntryId = boundClientGrant.userTurnEntryId;
+            }
             if (callerIdentity && boundClientGrant?.personalToolParticipants) {
               callerIdentity.personalToolParticipants = boundClientGrant.personalToolParticipants;
             }
@@ -323,7 +324,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           // Tools capture their creator at construction, not the later HTTP execution scope.
           let scopedTools: Awaited<ReturnType<typeof toolCache.resolve>>;
           try {
+            const restoreExecRequest = boundClientGrant?.withExecRequestTurn;
             const resolveTools = () =>
+              restoreExecRequest ? restoreExecRequest(resolveToolsInScope) : resolveToolsInScope();
+            const resolveToolsInScope = () =>
               withAgentQuestionAnswerAuthority(boundClientGrant?.questionAnswerAuthority, () =>
                 toolCache.resolve({
                   context: requestContext,
@@ -495,13 +499,21 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   runWithTrackedCancellation(
                     // Runtime shutdown must reach a cooperating tool while it still holds the
                     // response open; the request signal alone waits for the socket to close.
-                    AbortSignal.any([requestAbort.signal, work.signal]),
+                    AbortSignal.any([
+                      requestAbort.signal,
+                      work.signal,
+                      ...(boundClientGrant?.abortSignal ? [boundClientGrant.abortSignal] : []),
+                    ]),
                     handleRequest,
                   ),
                 );
-              response = await (runRequestScope
-                ? runInMcpGrantRequestScope(runRequestScope, handleAsCaller)
-                : handleAsCaller());
+              const handleInRequestScope = () =>
+                runRequestScope
+                  ? runInMcpGrantRequestScope(runRequestScope, handleAsCaller)
+                  : handleAsCaller();
+              response = await (boundClientGrant?.withExecRequestTurn
+                ? boundClientGrant.withExecRequestTurn(handleInRequestScope)
+                : handleInRequestScope());
             } finally {
               markMcpLoopbackToolCallFinished(cliCaptureHandle);
             }
@@ -606,7 +618,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
   });
   // Register tokens only after the TCP listener is live so clients never learn
   // a bearer token for a server that failed to bind.
-  setActiveMcpLoopbackRuntime({ port: address.port, ownerToken, nonOwnerToken });
+  setActiveMcpLoopbackRuntime({ port: address.port, ownerToken });
   logDebug(`mcp loopback listening on 127.0.0.1:${address.port}`);
 
   let cleanupDone = false;

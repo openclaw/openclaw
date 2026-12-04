@@ -107,7 +107,7 @@ describe("security audit exec surface findings", () => {
     }
   });
 
-  // #183541: the audit must judge host exec the way the runtime runs it. An
+  // The audit must judge host exec the way the runtime runs it. An
   // unsandboxed agent with unset security runs security=full, ask=off.
   const defaultFullAgents = (
     researcher?: { tools: { exec: { ask: "off" } } },

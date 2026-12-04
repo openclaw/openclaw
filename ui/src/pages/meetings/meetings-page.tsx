@@ -145,10 +145,10 @@ export function MeetingsPage(props: { routeSearch?: string }) {
 
   const listTask = createArchiveRead(async (signal, search = routeSearch()) => {
     const client = requestClient();
-    if (!client) {
+    const params = transcriptListParams(search);
+    if (!client || !params) {
       return;
     }
-    const params = transcriptListParams(search);
     const selector = selection(search).selector;
     await readArchive({
       client,
@@ -444,8 +444,11 @@ export function MeetingsPage(props: { routeSearch?: string }) {
 
   function refresh() {
     cancelExport();
-    setSummary(null);
-    resetReader();
+    // Refresh the selected speech page in place, as live updates do. A denied
+    // reader has no accepted pages and must recover from its first page.
+    if (!readerPages.length) {
+      resetReader();
+    }
     // A refresh starts a new cursor snapshot, rather than reusing an old list page.
     if (new URLSearchParams(routeSearch()).has("cursor")) {
       navigate({ cursor: null });

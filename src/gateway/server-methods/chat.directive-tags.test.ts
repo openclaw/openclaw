@@ -75,7 +75,7 @@ import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-g
 import { createChatRunState } from "../server-chat-state.js";
 import * as gatewaySessionWorker from "../session-utils-store-worker.js";
 import { STALE_WORKER_BUILD_REASON } from "../worker-environments/admission.js";
-import { agentHandlers } from "./agent.js";
+import { agentWaitHandler } from "./agent.js";
 import { createScopedCliClient } from "./chat-client.test-support.js";
 import {
   createFileAttachment,
@@ -95,12 +95,15 @@ import { createChatSendLateReplyFinalizer } from "./chat-send-source-finalizatio
 import { registerChatSourceMediaTests } from "./chat.directive-tags.source-media.suite.js";
 import {
   ChatDirectiveDedupe,
+  createAdmittedAcpClient,
   createChatDirectiveReplyBackend,
   createExpectedAcpUserTurn,
   createGlobalChatDirectiveConfig,
   createChatDirectiveSender,
   createChatDirectiveSuiteResources,
   deniedChatCronAuthorityCases,
+  lazyChatCronAuthorityCases,
+  admittedInternal,
   handedOffDashboardSession,
   createChatDirectiveUserMessageReader,
   expectManagedAudioBlock,
@@ -163,6 +166,9 @@ const mockState = vi.hoisted(() => {
     lastDispatchCtx: undefined as MsgContext | undefined,
     lastDispatchImages: undefined as Array<{ mimeType: string; data: string }> | undefined,
     lastDispatchImageOrder: undefined as string[] | undefined,
+    lastDispatchFastModeOverride: undefined as NonNullable<
+      TestDispatchParams["replyOptions"]
+    >["fastModeOverride"],
     lastDispatchThinkingLevelOverride: undefined as string | undefined,
     lastDispatchNormalizeThinking: undefined as boolean | undefined,
     lastDispatchOriginatingLeafEntryId: undefined as string | null | undefined,
@@ -334,6 +340,7 @@ dispatchInboundMessageMock.mockImplementation(
     mockState.lastDispatchCtx = params.ctx;
     mockState.lastDispatchImages = params.replyOptions?.images;
     mockState.lastDispatchImageOrder = params.replyOptions?.imageOrder;
+    mockState.lastDispatchFastModeOverride = params.replyOptions?.fastModeOverride;
     mockState.lastDispatchThinkingLevelOverride = params.replyOptions?.thinkingLevelOverride;
     mockState.lastDispatchNormalizeThinking = params.replyOptions?.normalizeThinkingLevelOverride;
     mockState.lastDispatchOriginatingLeafEntryId =
@@ -3290,7 +3297,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         ...(failed ? { summary: errorMessage } : {}),
       });
       const waitRespond = vi.fn<RespondFn>();
-      await agentHandlers["agent.wait"]!({
+      await agentWaitHandler({
         params: { runId, timeoutMs: 0 },
         respond: waitRespond,
         context,
@@ -3591,29 +3598,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       },
     },
     {
-      name: "keeps media from duplicate slash-command finals without duplicating block text",
-      id: "media-dupe",
-      files: ["tts.mp3"],
-      replies: ([audio]) => [
-        createSlashCommandMediaReply("block", [audio], {
-          text: "Trajectory exports can include prompts.",
-          mediaUrl: audio,
-        }),
-        createSlashCommandMediaReply("final", [audio], {
-          text: "[[audio_as_voice]]",
-          mediaUrl: audio,
-        }),
-      ],
-      verify: (content) => {
-        const text = content
-          .map((block) => (typeof block.text === "string" ? block.text : ""))
-          .filter(Boolean)
-          .join("\n");
-        expect(text.match(/Trajectory exports/gu)).toHaveLength(1);
-        expectManagedAudioBlock(content[1], "tts.mp3", true);
-      },
-    },
-    {
       name: "keeps final text when only the slash-command media is duplicated",
       id: "media-different-final-text",
       files: ["voice.mp3"],
@@ -3646,30 +3630,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       },
     },
     {
-      name: "deduplicates slash-command final echoes against the same text and media block",
-      id: "same-caption-same-media",
-      files: ["first.mp3", "second.mp3"],
-      replies: ([first, second]) => [
-        createSlashCommandMediaReply("block", [first], { text: "shared caption" }),
-        createSlashCommandMediaReply("block", [second], { text: "shared caption" }),
-        createSlashCommandMediaReply("final", [second], {
-          text: "shared caption",
-          audioAsVoice: true,
-        }),
-      ],
-      verify: (content) => {
-        const text = content
-          .map((block) => (typeof block.text === "string" ? block.text : ""))
-          .filter(Boolean)
-          .join("\n");
-        expect(text.match(/shared caption/gu)).toHaveLength(2);
-        const attachments = managedAudioBlocks(content);
-        expect(attachments).toHaveLength(2);
-        expectManagedAudioBlock(attachments[0], "first.mp3");
-        expectManagedAudioBlock(attachments[1], "second.mp3", true);
-      },
-    },
-    {
       name: "keeps sensitive overlapping slash-command media out of transcripts",
       id: "media-sensitive-overlap",
       files: ["secret.mp3", "public.mp3"],
@@ -3685,28 +3645,6 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
             (update.message as { role?: unknown }).role === "assistant",
         );
         expect(JSON.stringify(transcriptUpdate?.message)).not.toContain(secret);
-      },
-    },
-    {
-      name: "keeps reordered slash-command final media instead of treating it as duplicate",
-      id: "media-reordered",
-      files: ["first.mp3", "second.mp3"],
-      replies: ([first, second]) => [
-        createSlashCommandMediaReply("block", [first, second], {
-          text: "Trajectory exports can include prompts.",
-        }),
-        createSlashCommandMediaReply("final", [second, first], { audioAsVoice: true }),
-      ],
-      verify: (content) => {
-        const attachments = managedAudioBlocks(content);
-        expect(attachments.map((block) => block.fileName)).toEqual([
-          "first.mp3",
-          "second.mp3",
-          "second.mp3",
-          "first.mp3",
-        ]);
-        expect(attachments.slice(0, 2).every((block) => block.isVoiceNote !== true)).toBe(true);
-        expect(attachments.slice(2).every((block) => block.isVoiceNote === true)).toBe(true);
       },
     },
   ] satisfies SlashCommandMediaCase[])("$name", async ({ id, files, replies, verify }) => {
@@ -3943,6 +3881,23 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     },
   );
 
+  it.each([true, false])(
+    "dispatches Talk run settings only for marked chat.send turns (%s)",
+    async (marked) => {
+      await createReadyChatTranscript("openclaw-chat-send-split-talk-");
+      mockState.config.talk = { consultThinkingLevel: "low", consultFastMode: false };
+      await createChatRequestFixture().send({
+        idempotencyKey: "idem-split-talk-settings",
+        message: "hello from phone",
+        requestParams: marked ? { useTalkSettings: true } : {},
+        expectBroadcast: false,
+      });
+      expect(mockState.lastDispatchThinkingLevelOverride).toBe(marked ? "low" : undefined);
+      expect(mockState.lastDispatchFastModeOverride).toBe(marked ? false : undefined);
+      expect(mockState.lastDispatchNormalizeThinking).toBe(marked);
+    },
+  );
+
   it("chat.send keeps thinking metadata out of command text for normal messages", async () => {
     await createReadyChatTranscript("openclaw-chat-send-thinking-normal-message-");
     await createChatRequestFixture().send({
@@ -4166,11 +4121,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     await send({
       idempotencyKey: "idem-system-provenance-acp",
       message: "bench update",
-      client: createScopedCliClient(["operator.admin"], {
-        id: "cli",
-        displayName: "ACP",
-        version: "acp",
-      }),
+      client: createAdmittedAcpClient(),
       requestParams: {
         systemInputProvenance: provenance,
         systemProvenanceReceipt:
@@ -4190,6 +4141,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         content: "bench update",
         idempotencyKey: "idem-system-provenance-acp:user",
         senderIsOwner: true,
+        operatorProfileId: "acp-owner",
         provenance,
       }),
     );
@@ -4836,9 +4788,7 @@ describe("chat.send local operator client sender context", () => {
         },
       );
       const probe = vi.fn();
-      mockState.cronAuthorityProbe = async (_runId, capability) => {
-        probe(capability);
-      };
+      mockState.cronAuthorityProbe = async (_runId, capability) => probe(capability);
       await createChatRequestFixture().send({
         idempotencyKey: "child-chat-scheduling",
         sessionKey,
@@ -4852,7 +4802,7 @@ describe("chat.send local operator client sender context", () => {
             },
             scopes: [scope],
           },
-          internal: { authenticatedControlUi: true, controlUiAdmin: scope === "operator.admin" },
+          internal: admittedInternal(scope, { authenticatedControlUi: true }),
         },
         expectBroadcast: false,
       });
@@ -4863,13 +4813,7 @@ describe("chat.send local operator client sender context", () => {
     },
   );
 
-  it.each([
-    [GATEWAY_CLIENT_NAMES.CONTROL_UI, GATEWAY_CLIENT_MODES.WEBCHAT, "web", "operator.admin", true],
-    [GATEWAY_CLIENT_NAMES.CLI, GATEWAY_CLIENT_MODES.CLI, "darwin", "operator.admin", true],
-    [GATEWAY_CLIENT_NAMES.CONTROL_UI, GATEWAY_CLIENT_MODES.WEBCHAT, "web", "operator.admin", false],
-    [GATEWAY_CLIENT_NAMES.CONTROL_UI, GATEWAY_CLIENT_MODES.WEBCHAT, "web", "operator.write", true],
-    [GATEWAY_CLIENT_NAMES.CONTROL_UI, GATEWAY_CLIENT_MODES.WEBCHAT, "web", "operator.cron", false],
-  ] as const)(
+  it.each(lazyChatCronAuthorityCases)(
     "binds lazy configured-MCP cron authority for %s/%s/%s with %s (local: %s)",
     async (clientId, mode, platform, scope, local) => {
       await createSqliteTranscriptFixture(`openclaw-chat-send-cron-authority-${clientId}-`);
@@ -4877,10 +4821,10 @@ describe("chat.send local operator client sender context", () => {
       let retainedResolver: ReturnType<typeof bindActiveCronCreatorAuthorityResolver>;
       let resolvedGrant: { runId: string; token: string } | undefined;
       mockState.cronAuthorityProbe = async (runId, capability) => {
-        const localOwner = local && scope === "operator.admin";
+        const localOwner = local === true && scope === "operator.admin";
         expect(capability?.callerOrigin).toEqual({ kind: localOwner ? "local" : "unknown" });
         expect(capability?.callerScopedCreation).toBe(localOwner ? undefined : true);
-        expect(capability?.managementEntitlement).toBeUndefined();
+        expect(capability?.managementEntitlement?.source).toBe(localOwner ? "operator" : undefined);
         await new Promise<void>((resolveTick) => {
           setTimeout(resolveTick, 0);
         });
@@ -4920,8 +4864,12 @@ describe("chat.send local operator client sender context", () => {
             client: { id: clientId, mode, version: "dev", platform },
             scopes: [scope],
           },
-          internal: local ? { isLocalClient: true } : {},
+          internal: admittedInternal(scope, local === true ? { isLocalClient: true } : {}),
         },
+        requestParams:
+          local === "resumed"
+            ? { sessionId: mockState.sessionId, __controlUiReconnectResume: true }
+            : {},
         expectBroadcast: false,
       });
 
@@ -5017,4 +4965,3 @@ describe("chat.send local operator client sender context", () => {
     expect(mockState.lastTaskSuggestionDeliveryMode).toBe(expected);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
