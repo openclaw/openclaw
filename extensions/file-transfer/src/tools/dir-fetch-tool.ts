@@ -153,10 +153,10 @@ export function createDirFetchTool(): AnyAgentTool {
           const manifest = `${header},"displayedCount":${visible.length},"files":[${visible.join(",")}]}`;
           const omitted = files.length - visible.length;
           // A stable footer lets each complete record consume more bytes, including the last one.
-          const note = `${omitted} saved files omitted from this text (byte limit or reserved path markers). All remain under rootDir; inspect them with available local file or directory capabilities.`;
-          return { manifest, text: `Fetched ${files.length} files.\n${manifest}\n${note}` };
+          const note = `${omitted} saved files omitted from this text (byte limit). All remain under rootDir; inspect them with available local file or directory capabilities.`;
+          return `Fetched ${files.length} files.\n${manifest}\n${note}`;
         },
-        fallback: `Fetched ${files.length} files. Saved paths omitted: rootDir cannot be represented safely within the 8192-byte text limit. No usable local path is shown.`,
+        fallback: `Fetched ${files.length} files. Saved paths omitted: rootDir does not fit within the 8192-byte text limit. No usable local path is shown.`,
       });
       return textResult(text, {
         path: canonicalPath,

@@ -1,4 +1,4 @@
-import { mkdir, open, unlink } from "node:fs/promises";
+import { open, unlink } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { resolveStateDir } from "../config/paths.js";
@@ -43,6 +43,7 @@ import {
   hasExitWake,
 } from "./bash-tools.exec-output.js";
 import { settleExecProcessExit } from "./bash-tools.exec-settlement.js";
+import { ensureDurableLogDir, type SpillOwner } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 
 let store: ReturnType<typeof createDurableProcessStore> | undefined;
@@ -315,6 +316,7 @@ export async function startDurableExecProcess(
   session: ProcessSession,
   input: SpawnInput,
   notification: { notifyOnExit?: boolean; notifyOnExitEmptySuccess?: boolean } = {},
+  spillOwner?: SpillOwner,
 ): Promise<ManagedRun> {
   if (!store || !session.agentId || !session.sessionKey || input.mode !== "child") {
     throw new Error(
@@ -324,8 +326,7 @@ export async function startDurableExecProcess(
   const persistence = store;
   await supervisor().requireHost(input.env);
   const unitName = supervisor().unitName(session.id);
-  const logPath = path.join(resolveStateDir(), "processes", `${unitName}.log`);
-  await mkdir(path.dirname(logPath), { recursive: true, mode: 0o700 });
+  const logPath = path.join(ensureDurableLogDir(spillOwner), `${unitName}.log`);
   const log = await open(logPath, "wx", 0o600);
   await log.close();
   const record: DurableProcessRecord = {
@@ -415,6 +416,7 @@ function bind(
         throw error;
       }
     });
+    session.logPath = file ? record.logPath : undefined;
     if (file) {
       try {
         const size = (await file.stat()).size,
@@ -533,6 +535,7 @@ function bind(
       void cancel("manual-cancel", assertSource).catch(warn);
     },
     remove: () => {
+      delete session.logPath;
       void enqueue(async () => {
         await release();
         await persistence.remove(record.id);

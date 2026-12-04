@@ -60,8 +60,10 @@ import { FailoverError } from "../failover-error.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../media-generation-activity.test-support.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
+import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 import {
   createSubagentAnnounceConfig,
   createCompletionHandoff,
@@ -650,6 +652,18 @@ describe("CLI attempt execution", () => {
             thinkingCatalog: [],
             immutableThinkLevel: "off",
             effectiveTurnThinkLevel: "off",
+            preparedModelProfile: prepareCandidateModelProfile({
+              provider: "claude-cli",
+              modelId: "sonnet",
+              runtime: resolveEffectiveAgentRuntime({
+                cfg,
+                provider: "claude-cli",
+                modelId: "sonnet",
+                agentId: prepared.sessionAgentId,
+                sessionKey: params.sessionKey,
+                sessionEntry: params.sessionEntry,
+              }),
+            }),
             sessionFile: path.join(tmpDir, "session.jsonl"),
           };
     const selectedPrepared = {

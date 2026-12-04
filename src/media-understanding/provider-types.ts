@@ -40,6 +40,7 @@ export type ImageDescriptionRequest = ImagesDescriptionInput &
   Omit<ImagesDescriptionRequest, "images">;
 
 export type ImagesDescriptionRequest = {
+  requestEndpoint?: { baseUrl: string; headers?: Record<string, string> };
   images: ImagesDescriptionInput[];
   model: string;
   provider: string;

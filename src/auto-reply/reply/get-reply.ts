@@ -6,10 +6,13 @@ import {
   resolveAgentWorkspaceDir,
   resolveAgentSkillsFilter,
 } from "../../agents/agent-scope.js";
+import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveModelRefFromString } from "../../agents/model-selection.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
+import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../../agents/workspace.js";
 import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
@@ -23,6 +26,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import { hasStagedMediaFacts } from "../../media/media-facts.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
 import {
   isModelSelectionLocked,
@@ -35,6 +39,7 @@ import {
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
 import type { ReplyPayload } from "../reply-payload.js";
+import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import { normalizeThinkLevel } from "../thinking.js";
 import { finishCommandTurn } from "./command-turn-completion.js";
@@ -75,6 +80,7 @@ import { assertReplyPreprocessingActive } from "./reply-preprocessing-abort.js";
 import { prepareReplySourceInput, retireUnadoptedReplySource } from "./reply-source-binding.js";
 import { createReplyTimingTracker, isReplyProfilerEnabled } from "./reply-timing-tracker.js";
 import { prepareReplyWorkspace, replyForUnavailableWorkspace } from "./reply-workspace.js";
+import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import { withReplySessionDiffBaseline, type ReplyDiffBaseline } from "./session-diff-baseline.js";
 import { resolveScheduledSessionModelSelection } from "./session-event-model-selection.js";
 import { resolveReplySessionInitializationOptions } from "./session-initialization-admission.js";
@@ -104,6 +110,12 @@ async function resolveReplyFromConfig(
   configOverride: OpenClawConfig | undefined,
   baseline: ReplyDiffBaseline,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
+  const operatorRefusal = readChannelOperatorRefusal(ctx);
+  if (operatorRefusal) {
+    return operatorRefusal.text === undefined
+      ? undefined
+      : { text: operatorRefusal.text, isError: true };
+  }
   let opts = prepareInternalGetReplyOptions(options, ctx);
   const isFastTestEnv = isFastTestRuntimeEnv();
   const preparedReplyDispatchRuntime = configOverride
@@ -656,6 +668,18 @@ async function resolveReplyFromConfig(
       provider = resolvedChannelModelOverride.ref.provider;
       model = resolvedChannelModelOverride.ref.model;
     }
+    // An event turn continues on its producing run's model where only the agent default applied.
+    const producingRunModel = opts?.internalEventExecution?.producingRunModel;
+    if (
+      producingRunModel &&
+      !sessionModelSelectionLocked &&
+      !hasResolvedTurnModelOverride &&
+      !hasEffectiveStoredModelOverride &&
+      !resolvedChannelModelOverride
+    ) {
+      provider = producingRunModel.provider;
+      model = producingRunModel.model;
+    }
 
     const conversation =
       resolvedOpts?.replyConversation ??
@@ -840,6 +864,31 @@ async function resolveReplyFromConfig(
         runProvider = runModelState.provider;
         runModel = runModelState.model;
       }
+    }
+    // Commands keep their projection-only path. Only the final inference selection
+    // prepares a profile, before probe resolution can request thinking defaults.
+    const runRuntime = resolveEffectiveAgentRuntime({
+      cfg,
+      provider: runProvider,
+      modelId: runModel,
+      agentId,
+      sessionKey: resolveRuntimePolicySessionKey({ agentId, cfg, ctx: finalized, sessionKey }),
+      sessionEntry,
+    });
+    const thinkingModel = findModelInCatalog(
+      runModelState.allowedModelCatalog,
+      runProvider,
+      runModel,
+    );
+    const preparedModelProfile = prepareCandidateModelProfile({
+      provider: runProvider,
+      modelId: runModel,
+      wireModelId: thinkingModel?.id,
+      modelParams: thinkingModel?.params,
+      runtime: runRuntime,
+      policy: resolveProviderModelProfilePolicy({ provider: runProvider }),
+    });
+    if (runAutoFallbackPrimaryProbe) {
       resolveRunModelLevels = await createReplyProbeModelLevelResolver({
         modelState: runModelState,
         abortSignal: resolvedOpts?.abortSignal,
@@ -852,7 +901,7 @@ async function resolveReplyFromConfig(
           agentEntry?.reasoningDefault != null || agentCfg?.reasoningDefault != null,
       });
     }
-    const modelLevels = await resolveRunModelLevels();
+    const modelLevels = await resolveRunModelLevels(preparedModelProfile);
 
     let stagedAttachmentPaths: ReadonlyMap<number, string> = hasStagedMediaFacts(finalized.media)
       ? new Map(
@@ -929,6 +978,7 @@ async function resolveReplyFromConfig(
         ...modelLevels,
         modelState: runModelState,
         provider: runProvider,
+        preparedModelProfile: modelLevels.preparedModelProfile ?? preparedModelProfile,
         model: runModel,
         ...(hasResolvedTurnModelOverride &&
         turnAuthProfile?.provider === runProvider &&

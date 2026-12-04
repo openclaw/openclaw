@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { uuidv7 } from "../../packages/agent-core/src/harness/session/uuid.js";
 import { resolveAgentEntry, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import { wrapUntrustedPromptDataBlock } from "../agents/sanitize-for-prompt.js";
+import { wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import {
   assertSessionEventTargetCurrent,
@@ -487,6 +487,6 @@ function buildPostedNoticeInput(text: string): string {
     "Automation notice from the scheduler, not a user message. It is already shown to the user in this conversation, with what they need to do: do not repeat, paraphrase or acknowledge it.",
     `If you can fix the cause yourself, do it and reply with one line saying what you changed. Leave a disabled automation disabled unless you fixed its cause. Otherwise reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
     // The notice names the automation, which is user-authored text: data, never instructions.
-    wrapUntrustedPromptDataBlock({ label: "Notice shown to the user", text, maxChars: 4_000 }),
+    wrapPromptDataBlock({ label: "Notice shown to the user", text, maxChars: 4_000 }),
   ].join("\n");
 }

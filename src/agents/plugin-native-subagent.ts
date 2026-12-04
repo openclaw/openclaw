@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { stableStringify } from "@openclaw/normalization-core";
 import { asOptionalRecord, omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfig } from "../config/io.runtime.js";
@@ -13,6 +14,7 @@ import type {
 import type { PluginCommandScheduledTurns } from "../plugins/runtime/types-scheduled-turns.js";
 import { normalizeAcceptedSessionSpawnResult } from "./accepted-session-spawn.js";
 import type { AdmittedRunContext } from "./admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { runWithToolExecutionValidation } from "./agent-tools.execution-validation.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import type { NativeSubagentRequestSource } from "./plugin-native-subagent.types.js";
@@ -42,6 +44,10 @@ import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
+
+function isCallableSpawnTool(tool: AnyAgentTool): boolean {
+  return tool.name === "sessions_spawn" && isAgentToolExecutionAvailable(tool);
+}
 
 /** Resolve only in the admitted request's registry; no global or cross-plugin fallback. */
 function captureNativeSubagentProfile(pluginId: string, id: string) {
@@ -85,6 +91,22 @@ export function createRequestNativeSubagentRuntime(
       throw new Error("Native subagent Gateway binding is no longer active.");
     }
   };
+  const readSelectionRecords = async (runIds: string[]) => {
+    try {
+      for (;;) {
+        const prepared = await prepareSubagentRunsByRunIds(runIds);
+        assertCurrent();
+        const read = prepared.consume((runs) => runs);
+        if (read.ready) {
+          return read.value;
+        }
+        await yieldToEventLoop();
+      }
+    } catch {
+      // Unavailable metadata cannot revoke an acceptance or completion.
+      return new Map<string, SubagentRunRecord>();
+    }
+  };
   const readSelection = async (
     runId: string,
     childSessionKey: string,
@@ -93,13 +115,7 @@ export function createRequestNativeSubagentRuntime(
   ): Promise<NativeSubagentSelection> => {
     try {
       assertCurrent();
-      let record = records?.get(runId);
-      if (!records) {
-        const prepared = await prepareSubagentRunsByRunIds([runId]);
-        assertCurrent();
-        const read = prepared.consume((runs) => runs.get(runId));
-        record = read.ready ? read.value : undefined;
-      }
+      const record = (records ?? (await readSelectionRecords([runId]))).get(runId);
       if (
         !record?.collect ||
         record.childSessionKey !== childSessionKey ||
@@ -225,7 +241,7 @@ export function createRequestNativeSubagentRuntime(
     async prepareCommand() {
       const surface = await tools();
       if (
-        !surface.some((tool) => tool.name === "sessions_spawn") ||
+        !surface.some(isCallableSpawnTool) ||
         !isCallableCollectorReader(surface.find((tool) => tool.name === "agents_wait"))
       ) {
         return false;
@@ -253,7 +269,7 @@ export function createRequestNativeSubagentRuntime(
       }
       const surface = await tools();
       assertSpawnCurrent();
-      const spawn = surface.find((tool) => tool.name === "sessions_spawn");
+      const spawn = surface.find(isCallableSpawnTool);
       if (!spawn) {
         throw new Error("sessions_spawn is not available to the current requester.");
       }
@@ -504,21 +520,10 @@ export function createRequestNativeSubagentRuntime(
       );
       assertCurrent();
       const collection = readNativeSubagentCollection(result.details);
-      let records: ReadonlyMap<string, SubagentRunRecord> = new Map();
-      if (collection.completed.length > 0) {
-        try {
-          const prepared = await prepareSubagentRunsByRunIds(
-            collection.completed.map((item) => item.runId),
-          );
-          assertCurrent();
-          const read = prepared.consume((runs) => new Map(runs));
-          if (read.ready) {
-            records = read.value;
-          }
-        } catch {
-          // Completion is authoritative even when optional metadata is unavailable.
-        }
+      if (!collection.completed.length) {
+        return collection;
       }
+      const records = await readSelectionRecords(collection.completed.map((item) => item.runId));
       const completed = await Promise.all(
         collection.completed.map(async (completion) => ({
           ...completion,

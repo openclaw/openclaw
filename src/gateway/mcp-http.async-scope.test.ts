@@ -493,6 +493,32 @@ it("keeps requester grant minting at execution when management needs a construct
   });
 });
 
+it("carries the CLI run's selected model to its tools, so a spawn's completion wake runs on it", async () => {
+  await ensureMcpLoopbackServer();
+  const runId = "mcp-run-model";
+  const admission = mcp.prepareAdmission(runId, "mcp-run-model-proof");
+  admissions.push(admission);
+  const admittedRunContext = await admission.admit("gateway", runId);
+  const requesterModel = { provider: "test-cli", model: "model-b" };
+  // subagent-registry-run-launch records exactly this value as the child's producing run model.
+  const seen: unknown[] = [];
+  execute.mockImplementation(() => {
+    seen.push(getToolCaller()?.sessionEventModel);
+    return completed;
+  });
+  const grant = mcp.captureGrant(
+    {
+      context: { sessionKey: "agent:main:scope-proof", runId, senderIsOwner: true, requesterModel },
+      runtimeOwnerToken: mcp.runtime().ownerToken,
+      admittedRunContext,
+      toolPolicyConfig: {},
+    },
+    "run-model-capture",
+  );
+  expect(await callTool(grant)).toMatchObject({ result: { ...completed, isError: false } });
+  expect(seen).toEqual([requesterModel]);
+});
+
 it("cancels only the originating CLI grant's already-started tool", async () => {
   await ensureMcpLoopbackServer();
   const gates = new Map<string, ReturnType<typeof createDeferred<void>>>();
