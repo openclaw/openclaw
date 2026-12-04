@@ -64,7 +64,7 @@ it("names the shared connection and both choices, and follows them in the prompt
   expect([...select.options].map((option) => option.textContent)).toEqual([
     "The last 7 days",
     "The last 30 days",
-    "Today (from now on)",
+    "Today (from the start of today)",
   ]);
   const prompt = dialog.querySelector("textarea")!;
   expect(prompt.value).toBe(

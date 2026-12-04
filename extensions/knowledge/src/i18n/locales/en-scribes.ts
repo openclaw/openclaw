@@ -274,7 +274,7 @@ export default {
       since: {
         "7d": "The last 7 days",
         "30d": "The last 30 days",
-        today: "Today (from now on)",
+        today: "Today (from the start of today)",
       },
       sinceHint:
         "Counts from when a page was edited (Pages you edited) or created (Pages you created). Pages already in Knowledge are read again only when they change.",
