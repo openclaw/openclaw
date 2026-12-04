@@ -96,18 +96,22 @@ it.each([
   );
 });
 
-it("canonicalizes OpenAI-compatible tool reasoning without changing arguments", () => {
-  const signature = { type: "reasoning.encrypted", data: ciphertext, format: null };
-  const call = {
-    ...toolCall(),
-    thoughtSignature: JSON.stringify({ ...signature, extra: "discarded" }),
-  };
-  const result = sanitizeAssistant([call], { api: "openai-completions" });
-  expect(result).toHaveProperty("content.0", {
-    ...toolCall(),
-    thoughtSignature: JSON.stringify(signature),
-  });
-});
+// Gemini through OpenRouter joins a base64 ciphertext and a base64url segment with a dot.
+it.each([ciphertext, "c3ludGhldGlj+Y2lwaGVy/dGV4dA.eyJmaXh0dXJlIjp0cnVlfQ"])(
+  "canonicalizes OpenAI-compatible tool reasoning without changing arguments: %s",
+  (data) => {
+    const signature = { type: "reasoning.encrypted", data, format: null };
+    const call = {
+      ...toolCall(),
+      thoughtSignature: JSON.stringify({ ...signature, extra: "discarded" }),
+    };
+    const result = sanitizeAssistant([call], { api: "openai-completions" });
+    expect(result).toHaveProperty("content.0", {
+      ...toolCall(),
+      thoughtSignature: JSON.stringify(signature),
+    });
+  },
+);
 
 it.each([
   { type: "openai-responses-retained-compaction" },
