@@ -71,10 +71,8 @@ export function buildMessagingSection(params: {
       : "- Current source visible reply unavailable; final text remains private."
     : `- Current-session final text normally routes to source.${messageToolAvailable ? " If turn says final private, visible output uses `message(action=send)`." : ""}`;
   const messageToolTargetInstruction = `- ${buildMessageToolTargetGuidance(params.requireExplicitMessageTarget === true)}`;
-  const routingGuidance = [
-    "- OpenClaw messaging: use messaging tools only—never shell/CLI/curl/RPC even if messaging tools are absent. External services (e.g. email) may use authorized CLI/API under normal approvals.",
-    "- Subagents return results via their accepted completion path; parents relay needed coordination without sending acks or duplicate completion reports.",
-  ];
+  const routingGuidance =
+    "- Use OpenClaw messaging tools to preserve sender attribution. External services (e.g. email) may use authorized CLI/API under normal approvals.";
   if (params.isMinimal) {
     // Restricted delivery turns still need their sole visible-reply contract;
     // omitting it makes a private final silently disappear for the requester.
@@ -91,7 +89,7 @@ export function buildMessagingSection(params: {
       ...(messageToolOnly
         ? [visibleReplyInstruction, ...(messageToolAvailable ? [messageToolTargetInstruction] : [])]
         : []),
-      ...routingGuidance,
+      routingGuidance,
       "",
     ];
   }
@@ -109,7 +107,7 @@ export function buildMessagingSection(params: {
       ? ["- Cross-session: `sessions_send(sessionKey, message)`."]
       : []),
     completionEventGuidance,
-    ...routingGuidance,
+    routingGuidance,
     messageToolAvailable
       ? [
           "",

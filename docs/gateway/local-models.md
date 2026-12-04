@@ -407,8 +407,9 @@ windows), because a context window is not an output limit. Set
 `params: { num_predict: -1 }` to restore Ollama's unlimited default; an
 explicit request output cap still wins.
 
-Embedded agent runs also watch long text and reasoning from every model. There is
-no separate setting.
+OpenClaw's built-in agent loop checks long text and reasoning blocks it receives
+for repetition. Model size does not turn this check on or off. There is no
+separate setting.
 
 The first check starts around 16,000 characters, with increasing intervals and a
 bounded recent tail. A single repeated line, repeated windows, or a repeated period

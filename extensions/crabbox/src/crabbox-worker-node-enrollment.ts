@@ -596,13 +596,19 @@ setPhase("preparation");
             if (bytes > 32 * 1024 * 1024) { failure = new Error("Cloud worker runtime archive listing exceeds its limit"); kill(); }
             else output.push(chunk);
           });
-          child.stderr.resume();
+          const stderr = Buffer.alloc(8192); let captured = 0;
+          child.stderr.on("data", (chunk) => { captured += chunk.copy(stderr, captured); });
           child.once("error", (error) => { failure = error; });
-          child.once("close", (status) => {
+          child.once("close", (status, signal) => {
             clearTimeout(timeout); process.removeListener("SIGTERM", cancel); process.removeListener("SIGINT", cancel);
             downloadAbort.signal.removeEventListener("abort", stop);
-            if (failure || status !== 0) reject(failure || new Error("Cloud worker runtime archive extraction failed; verify tar is available in the image"));
-            else resolve(Buffer.concat(output).toString("utf8"));
+            if (failure) return reject(failure);
+            if (status !== 0) {
+              // Drop the partial line rather than send a cut credential to the redactor.
+              const end = captured < stderr.length ? captured : Math.max(0, stderr.lastIndexOf("\\n"));
+              return reject(subprocessError("Cloud worker runtime archive extraction failed", { status, signal, stderr: stderr.toString("utf8", 0, end) }));
+            }
+            resolve(Buffer.concat(output).toString("utf8"));
           });
           if (downloadAbort.signal.aborted) stop();
         });
