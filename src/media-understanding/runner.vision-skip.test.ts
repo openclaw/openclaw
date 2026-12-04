@@ -427,14 +427,14 @@ it("uses explicit image models even when the active model supports vision", asyn
 
 it("does not pass the image server's authorization to a different model endpoint", async () => {
   const baseUrl = "https://fallback.example";
-  const describe = describeSentinel();
+  const describeImage = describeSentinel();
   const result = await runImage({
     cfg: imageConfig([{ provider: "ollama", model: "vision", capabilities: ["image"], baseUrl }]),
     config: { baseUrl: "https://vision.example", headers: { Authorization: "Bearer vision-only" } },
-    providerRegistry: imageRegistry(imageProvider("ollama", describe)),
+    providerRegistry: imageRegistry(imageProvider("ollama", describeImage)),
   });
   expectImageOutput(result, "ollama", "vision");
-  const [request] = describe.mock.calls[0]!;
+  const [request] = describeImage.mock.calls[0]!;
   expect(request).toHaveProperty("requestEndpoint.baseUrl", baseUrl);
   expect(request).not.toHaveProperty("requestEndpoint.headers.Authorization");
 });
