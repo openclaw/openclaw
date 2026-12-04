@@ -1,11 +1,11 @@
 import type { App } from "@slack/bolt";
-import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { createSlackTestChannelRuntime } from "./channel-runtime.test-support.js";
 import { createSlackMonitorContext, type CreateSlackMonitorContextParams } from "./context.js";
 
 export function createMonitorTestContext(overrides: Partial<CreateSlackMonitorContextParams> = {}) {
   return createSlackMonitorContext({
-    channelRuntime: createPluginRuntimeMock().channel,
+    channelRuntime: createSlackTestChannelRuntime(),
     cfg: { channels: { slack: { enabled: true } }, session: { dmScope: "main" } },
     accountId: "default",
     botToken: "xoxb-test",

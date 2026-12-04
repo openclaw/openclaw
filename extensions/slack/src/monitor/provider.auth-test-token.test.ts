@@ -51,6 +51,7 @@ import {
 } from "../monitor.test-helpers.js";
 import { getSlackRuntime, setSlackRuntime } from "../runtime.js";
 import type { SlackMessageEvent } from "../types.js";
+import { createSlackTestChannelRuntime } from "./channel-runtime.test-support.js";
 import { startStalledSlackApiServer } from "./provider.stalled-api.test-helpers.js";
 
 const { monitorSlackProvider } = await import("./provider.js");
@@ -400,7 +401,7 @@ describe("user identity provider transport", () => {
     const controller = new AbortController();
     const run = monitorSlackProvider({
       scheduler: createTestPluginServiceScheduler(),
-      channelRuntime: createPluginRuntimeMock().channel,
+      channelRuntime: createSlackTestChannelRuntime(),
       config,
       abortSignal: controller.signal,
     });

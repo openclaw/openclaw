@@ -6,7 +6,6 @@ import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
-import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -20,6 +19,7 @@ import {
   installSlackHttpTestRegistry,
 } from "../http/route.test-helpers.js";
 import { setSlackRuntime } from "../runtime.js";
+import { createSlackTestChannelRuntime } from "./channel-runtime.test-support.js";
 import { monitorSlackProvider } from "./provider.js";
 
 const inactiveSecret = { source: "env", provider: "default", id: "SLACK_UNUSED_SECRET" } as const;
@@ -30,7 +30,7 @@ async function withMonitor(config: OpenClawConfig, use: () => Promise<void>, acc
   const controller = new AbortController();
   const run = monitorSlackProvider({
     scheduler: createTestPluginServiceScheduler(),
-    channelRuntime: createPluginRuntimeMock().channel,
+    channelRuntime: createSlackTestChannelRuntime(),
     config,
     accountId,
     abortSignal: controller.signal,

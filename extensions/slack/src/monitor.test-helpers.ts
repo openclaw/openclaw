@@ -19,6 +19,7 @@ import {
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { vi } from "vitest";
 import type { Mock } from "vitest";
+import { createSlackTestChannelRuntime } from "./monitor/channel-runtime.test-support.js";
 import { setSlackRuntime } from "./runtime.js";
 import type { sendMessageSlack } from "./send.js";
 
@@ -294,7 +295,7 @@ export function startSlackMonitor(
     appToken: opts?.appToken ?? "app-token",
     abortSignal: controller.signal,
     config: slackTestState.config,
-    channelRuntime: opts?.channelRuntime ?? createPluginRuntimeMock().channel,
+    channelRuntime: opts?.channelRuntime ?? createSlackTestChannelRuntime(),
     runtime: opts?.runtime,
     setStatus: opts?.setStatus,
   });
