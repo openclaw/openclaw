@@ -32,6 +32,7 @@ import {
 } from "../../sessions/session-controller.identity.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { isInternalRouteContext } from "../../utils/delivery-context.shared.js";
@@ -64,6 +65,11 @@ export async function handoffSessionTool(
     /** Accepting this handoff must stop the initiating invocation, including a Code Mode guest. */
     terminal?: true;
     retainRequester?: true;
+    /**
+     * The work moved the conversation into another workspace. Resume against the moved
+     * conversation under the requester's re-admitted source, which follows the move.
+     */
+    resumeInMovedWorkspace?: true;
     /** Keep dependent work reachable until this handoff settles or is cancelled. */
     retainWork?: (scope: HandoffScope) => () => void;
     sessionId?: string;
@@ -72,8 +78,6 @@ export async function handoffSessionTool(
     requestOwners?: readonly ExecRequestOwner[];
     onYield?: SessionsYieldCallback;
     signal?: AbortSignal;
-    /** The yielding turn was admitted as an owner; its resume keeps that decision. */
-    senderIsOwner?: boolean;
     formatResult: (payload: Record<string, unknown>) => string;
     completedToolCall?: (payload: Record<string, unknown>) => InputProvenance["completedToolCall"];
   },
@@ -90,6 +94,12 @@ export async function handoffSessionTool(
   }
   const caller = getGatewayToolCallerIdentity();
   const operation = params.operation;
+  // A one-shot automation run ends with this turn: no later turn could receive the result.
+  if (isCronRunSessionKey(caller?.sessionKey)) {
+    throw new ToolInputError(
+      `${params.name} did not start. This automation run ends when this turn ends, so nothing could continue it with the result. Ask for it in a chat session instead.`,
+    );
+  }
   if (
     !caller ||
     !params.onYield ||
@@ -141,9 +151,32 @@ export async function handoffSessionTool(
       runDeferred = captured ? (scope) => captured.runWithRequester(() => run(scope)) : undefined;
       enqueueDeferred = captured
         ? (text, options) =>
-            captured.runWithRequester(async () =>
-              runOutsidePluginRuntimeRegistryScope(() => enqueueSessionEventForHost(text, options)),
-            )
+            captured.runWithRequester(async () => {
+              if (!params.resumeInMovedWorkspace) {
+                return runOutsidePluginRuntimeRegistryScope(() =>
+                  enqueueSessionEventForHost(text, options),
+                );
+              }
+              const original = options.expectedTarget;
+              if (!original) {
+                throw new Error("The moved conversation has no resume target.");
+              }
+              // Only the requester's source follows the move; the initiating turn's tool,
+              // settings and delivery ceilings stay those captured before the handoff.
+              const expectedTarget = await captureSessionEventTargetForHost(
+                caller.agentId,
+                caller.sessionKey,
+                {
+                  operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
+                  producerPolicy: { toolsAllow: original.toolsAllow, settings: original.settings },
+                },
+              );
+              expectedTarget.deliver = original.deliver;
+              expectedTarget.deliveryContext = original.deliveryContext;
+              return runOutsidePluginRuntimeRegistryScope(() =>
+                enqueueSessionEventForHost(text, { ...options, expectedTarget }),
+              );
+            })
         : undefined;
     }
     if (!continuation || !runDeferred || !enqueueDeferred) {
@@ -151,7 +184,6 @@ export async function handoffSessionTool(
     }
     const target = await captureSessionEventTargetForHost(caller.agentId, caller.sessionKey, {
       operatorAuthority: continuation.operatorAuthority,
-      ...(params.senderIsOwner === true ? { ownerContinuation: true as const } : {}),
     });
     const storePath = target.storePath;
     if (target.sessionId !== params.sessionId || !storePath) {
@@ -224,6 +256,7 @@ export async function handoffSessionTool(
                 sessionId: params.sessionId,
                 sessionKey: caller.sessionKey,
                 agentId: caller.agentId,
+                storePath,
               },
               owners: params.requestOwners,
             },

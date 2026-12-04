@@ -425,6 +425,20 @@ it("uses explicit image models even when the active model supports vision", asyn
   expect(ctx.Body).not.toContain("attachment limit reached");
 });
 
+it("does not pass the image server's authorization to a different model endpoint", async () => {
+  const baseUrl = "https://fallback.example";
+  const describeImage = describeSentinel();
+  const result = await runImage({
+    cfg: imageConfig([{ provider: "ollama", model: "vision", capabilities: ["image"], baseUrl }]),
+    config: { baseUrl: "https://vision.example", headers: { Authorization: "Bearer vision-only" } },
+    providerRegistry: imageRegistry(imageProvider("ollama", describeImage)),
+  });
+  expectImageOutput(result, "ollama", "vision");
+  const [request] = describeImage.mock.calls[0]!;
+  expect(request).toHaveProperty("requestEndpoint.baseUrl", baseUrl);
+  expect(request).not.toHaveProperty("requestEndpoint.headers.Authorization");
+});
+
 it("lets per-request image prompts override entry prompts", async () => {
   let seenPrompt: string | undefined;
   const result = await runImage({
@@ -624,7 +638,7 @@ describe("image resizing", () => {
         await expect(run()).rejects.toMatchObject({
           name: "MediaUnderstandingSkipError",
           reason: "maxBytes",
-          message: `Attachment 1 exceeds maxBytes ${maxBytes}`,
+          message: `Attachment 1 exceeds the size limit of ${maxBytes} bytes.`,
         });
         expect(describeImage).not.toHaveBeenCalled();
       },

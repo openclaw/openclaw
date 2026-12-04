@@ -553,9 +553,13 @@ describe("provider local service", () => {
   });
 
   it.each([
-    ["signal SIGTERM", "process.kill(process.pid, 'SIGTERM')", true],
     [
-      "code 17; stderr: startup-😀-failure",
+      "The local exit server stopped (SIGTERM).\nTry starting it manually to see the error.",
+      "process.kill(process.pid, 'SIGTERM')",
+      true,
+    ],
+    [
+      "The local exit server stopped during startup (exit code 17).\nServer output: startup-😀-failure",
       [
         `const bytes=Buffer.from("startup-😀-failure","utf8");`,
         `const split=Buffer.byteLength("startup-","utf8")+2;`,
@@ -574,7 +578,7 @@ describe("provider local service", () => {
         modelRoute
           ? ensureModelProviderLocalService(serviceModel(port, "local-exit", service))
           : ensureProviderLocalService(serviceTarget(port, "local-exit", service)),
-      ).rejects.toThrow(`local-exit local service exited before readiness with ${exit}`);
+      ).rejects.toThrow(exit);
       expect(Date.now() - startedAt).toBeLessThan(5_000);
     },
   );
@@ -697,7 +701,7 @@ describe("provider local service", () => {
     }
 
     expect(startupError?.message).toContain(
-      "local-diagnostics local service exited before readiness with code 17",
+      "The local diagnostics server stopped during startup (exit code 17).",
     );
     expect(startupError?.message).toContain("[redacted]");
     expect(startupError?.message).not.toContain(diagnosticSecret);

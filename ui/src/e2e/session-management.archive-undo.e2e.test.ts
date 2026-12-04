@@ -163,7 +163,7 @@ suite.define(() => {
         }
 
         await ui.visible(rowFor(researchRows[1].key));
-        await ui.button(sidebar, "Load more sessions").click();
+        await ui.button(sidebar, "Show more").click();
         await gateway.waitForRequest("sessions.list", {
           match: { agentId: "research", offset: 2 },
         });

@@ -161,10 +161,10 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     return null;
   }
   const terminalError = params.result.meta.error;
-  if (
-    (terminalError?.kind === "context_overflow" || terminalError?.kind === "compaction_failure") &&
-    !isProviderRequestSizeCeilingError(terminalError.message)
-  ) {
+  if (terminalError?.kind === "context_overflow" || terminalError?.kind === "compaction_failure") {
+    if (isProviderRequestSizeCeilingError(terminalError.message)) {
+      return null;
+    }
     // The embedded recovery owner has already compacted/truncated, or found input it cannot shrink.
     return {
       message: terminalError.message,

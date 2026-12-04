@@ -12,19 +12,33 @@ import {
 import { createUsageOverviewBatchBuilder } from "./session-cost-usage-overview-batch.js";
 import { expandUsageOverviewFamilies } from "./session-cost-usage-overview-load.js";
 import {
+  readSessionUsageMissingCostInDatabase,
+  readSessionUsageQuarterTotalsInDatabase,
+  readSessionUsageSourceMissingCostInDatabase,
+  readSessionUsageSourceQuartersInDatabase,
+  readSessionUsageSourceUpdatesInDatabase,
+} from "./session-cost-usage-partitions.worker.js";
+import {
   createUsageDayKeyFormatter,
   finishUsageCostSummary,
 } from "./session-cost-usage-projection.js";
-import { addUsageQuartersToDailyTotals } from "./session-cost-usage-quarters-columns.js";
+import {
+  addMissing,
+  addUsageQuartersToDailyTotals,
+} from "./session-cost-usage-quarters-columns.js";
 import { createUsageOverviewFold } from "./session-cost-usage-quarters-fold.js";
 import {
   createUsageQuarterRange,
   decodeUsageCostQuarters,
+  SPLIT_QUARTER,
+  TOTAL_FIELDS,
   usageQuartersNeedTranscript,
   type UsageCostQuarterBlock,
+  type UsageQuarterRange,
 } from "./session-cost-usage-quarters.js";
 import {
   readUsageCostQuarterSnapshotInDatabase,
+  readUsageCostRollupBodiesInDatabase,
   type UsageCostQuarterSnapshotEntry,
 } from "./session-cost-usage-quarters.worker.js";
 import {
@@ -33,6 +47,7 @@ import {
   isUsageCostRollupFresh,
 } from "./session-cost-usage-rollup-codec.js";
 import { addRollupToCostUsageSummary } from "./session-cost-usage-rollup.js";
+import { TOTAL_COLUMNS, type UsageTotalsColumns } from "./session-cost-usage-rows.js";
 import { createEmptyCostUsageTotals } from "./session-cost-usage-totals.js";
 import { readUsageCostReportEntry } from "./session-cost-usage-worker-report.js";
 import type {
@@ -101,6 +116,7 @@ export async function projectUsageCostQuartersInWorker(params: {
             endMs: params.operation.endMs,
             pricingFingerprint: params.operation.pricingFingerprint,
             includeBodies,
+            usageRows: params.operation.kind === "summary",
             throwIfCancelled: params.throwIfCancelled,
           }),
         ),
@@ -156,6 +172,9 @@ export async function projectUsageCostQuartersInWorker(params: {
         return { state: "pending" };
       }
       fresh = isUsageCostRollupFresh({ checkpoint, file });
+    }
+    if (operation.kind === "overview" && !envelope.includesTimedUsage) {
+      fresh = false;
     }
     if (entry.missingMonths > 0) {
       return { state: "pending" };
@@ -299,6 +318,47 @@ export async function projectUsageCostQuartersInWorker(params: {
     const daily = new Map<string, CostUsageTotals>();
     const totals = createEmptyCostUsageTotals();
     const staleSessionFiles = new Set<string>();
+    const addExact = async (
+      source: UsageCostWorkerSession,
+      entry: UsageCostQuarterSnapshotEntry | undefined,
+      file: InstanceSource | undefined,
+      fresh: boolean | undefined,
+    ) => {
+      const replayed = entry && file ? await replay(entry, file) : null;
+      if (replayed) {
+        counts.cached += 1;
+        if (fresh === false) {
+          counts.stale += 1;
+          staleSessionFiles.add(source.sessionFile);
+        }
+        addRollupToCostUsageSummary({
+          rollup: replayed.rollup,
+          civilDays: operation.dayBucket.civilDays,
+          startMs: operation.startMs,
+          endMs: operation.endMs,
+          formatDay,
+          daily,
+          totals,
+        });
+      } else if (replayed === null) {
+        // The bounded replay allowance is spent; the summary stays partial.
+        counts.deferred += 1;
+      } else {
+        // A failed replay omits the file and asks the refresh owner to rebuild it.
+        counts.stale += 1;
+        staleSessionFiles.add(source.sessionFile);
+        if (entry) {
+          invalidRows.set(entry.row.key, entry.row);
+        }
+      }
+    };
+    // Sources whose report rows match their rollup are summed in SQL below.
+    const rowSources: Array<{
+      source: UsageCostWorkerSession;
+      entry: UsageCostQuarterSnapshotEntry;
+      file: InstanceSource | undefined;
+      fresh: boolean;
+    }> = [];
     // Keep file order and per-quarter additions so repeated reports add identically.
     for (const [index, source] of instances.entries()) {
       params.throwIfCancelled();
@@ -311,33 +371,11 @@ export async function projectUsageCostQuartersInWorker(params: {
         continue;
       }
       if (instance.state === "exact") {
-        const replayed = entry && file ? await replay(entry, file) : null;
-        if (replayed) {
-          counts.cached += 1;
-          if (instance.fresh === false) {
-            counts.stale += 1;
-            staleSessionFiles.add(source.sessionFile);
-          }
-          addRollupToCostUsageSummary({
-            rollup: replayed.rollup,
-            civilDays: operation.dayBucket.civilDays,
-            startMs: operation.startMs,
-            endMs: operation.endMs,
-            formatDay,
-            daily,
-            totals,
-          });
-        } else if (replayed === null) {
-          // The bounded replay allowance is spent; the summary stays partial.
-          counts.deferred += 1;
-        } else {
-          // A failed replay omits the file and asks the refresh owner to rebuild it.
-          counts.stale += 1;
-          staleSessionFiles.add(source.sessionFile);
-          if (entry) {
-            invalidRows.set(entry.row.key, entry.row);
-          }
-        }
+        await addExact(source, entry, file, instance.fresh);
+        continue;
+      }
+      if (entry?.currentRows) {
+        rowSources.push({ source, entry, file, fresh: instance.fresh });
         continue;
       }
       counts.cached += 1;
@@ -347,6 +385,56 @@ export async function projectUsageCostQuartersInWorker(params: {
       }
       for (const block of instance.blocks) {
         addUsageQuartersToDailyTotals({ block, range, daily, totals });
+      }
+    }
+    if (rowSources.length > 0) {
+      const read = await params.readCache(
+        (db) =>
+          runSqliteReadSnapshotSync(db, () =>
+            readUsageRowTotalsInDatabase(db, {
+              sources: rowSources.map(({ entry }) => entry.row),
+              range,
+            }),
+          ),
+        () => undefined,
+      );
+      for (const { source, entry, file, fresh } of rowSources) {
+        if (!read?.current.has(entry.row.key)) {
+          // The rollup changed after the snapshot; the refresh owner brings its rows current.
+          counts.stale += 1;
+          staleSessionFiles.add(source.sessionFile);
+        } else if (read.exact.has(entry.row.key)) {
+          entry.body = read.exact.get(entry.row.key) ?? null;
+          await addExact(source, entry, file, fresh);
+        } else {
+          counts.cached += 1;
+          if (!fresh) {
+            counts.stale += 1;
+            staleSessionFiles.add(source.sessionFile);
+          }
+        }
+      }
+      const dayTotals = (slot: number) => {
+        const date = range.dates[slot >> 8]!;
+        let target = daily.get(date);
+        if (!target) {
+          target = createEmptyCostUsageTotals();
+          daily.set(date, target);
+        }
+        return target;
+      };
+      for (const { slot, values } of read?.quarters ?? []) {
+        for (const target of [dayTotals(slot), totals]) {
+          for (const [index, column] of TOTAL_COLUMNS.entries()) {
+            target[TOTAL_FIELDS[index]!] += values[column];
+          }
+        }
+      }
+      for (const { slot, provider, model, missing } of read?.missing ?? []) {
+        const entries = [[`${provider || "unknown"}/${model || "unknown"}`, missing] as const];
+        for (const target of [dayTotals(slot), totals]) {
+          addMissing((target.missingCostByModel ??= {}), entries);
+        }
       }
     }
     return {
@@ -426,4 +514,120 @@ export async function projectUsageCostQuartersInWorker(params: {
     staleSessionFiles: [...staleSessionFiles],
     invalidRows: [...invalidRows.values()],
   };
+}
+
+/**
+ * Report table totals of sources whose rows belong to the observed rollup update, per
+ * report-calendar quarter. Sources with activity in a quarter the calendar splits return
+ * in `exact` with their rollup body for a transcript replay.
+ */
+function readUsageRowTotalsInDatabase(
+  db: EngineConnection,
+  params: {
+    sources: ReadonlyArray<{ key: string; updatedAt: number }>;
+    range: UsageQuarterRange;
+  },
+) {
+  const { range } = params;
+  const observed = new Map(params.sources.map((source) => [source.key, source.updatedAt]));
+  // Key probes cost more than one scan once the report covers many sources.
+  const updates = readSessionUsageSourceUpdatesInDatabase(
+    db,
+    observed.size > 2_000 ? undefined : [...observed.keys()],
+  );
+  const current = new Set(
+    [...observed].filter(([key, updatedAt]) => updates?.get(key) === updatedAt).map(([key]) => key),
+  );
+  const bounds = { startMs: range.startMs, endMs: range.endMs };
+  let rollupIds = [...current];
+  let grouped = readSessionUsageQuarterTotalsInDatabase(db, { rollupIds, ...bounds });
+  const unresolved = new Set(
+    grouped
+      .filter((row) => {
+        const slot = range.slotAt(row.quarter_time);
+        return slot === undefined || slot === SPLIT_QUARTER;
+      })
+      .map((row) => row.quarter_time),
+  );
+  const exact = new Map<string, Uint8Array | null>();
+  const quarters: Array<{ slot: number; values: UsageTotalsColumns }> = [];
+  // Usage without provider and model has no model row; its missing count stays in the quarter.
+  const unattributed = new Map<string, { slot: number; count: number }>();
+  const attribute = (key: string, slot: number, count: number) => {
+    unattributed.set(key, { slot, count: (unattributed.get(key)?.count ?? 0) + count });
+  };
+  // A clock change can put one quarter on different local days per source.
+  const sourceSlots = new Map<string, number>();
+  const sourceQuarter = (key: string, quarterTime: number) => `${quarterTime}\u0000${key}`;
+  if (unresolved.size > 0) {
+    const rows = readSessionUsageSourceQuartersInDatabase(db, {
+      rollupIds,
+      quarterTimes: [...unresolved],
+    }).map((row) => ({
+      row,
+      slot: range.slotAt(row.quarter_time, [row.first_offset_ms, row.last_offset_ms])!,
+    }));
+    for (const { row, slot } of rows) {
+      if (slot === SPLIT_QUARTER) {
+        exact.set(row.rollup_key, null);
+      }
+    }
+    for (const { row, slot } of rows) {
+      if (slot >= 0 && !exact.has(row.rollup_key)) {
+        const key = sourceQuarter(row.rollup_key, row.quarter_time);
+        sourceSlots.set(key, slot);
+        quarters.push({ slot, values: row });
+        attribute(key, slot, row.missing_cost_entries);
+      }
+    }
+    if (exact.size > 0) {
+      rollupIds = rollupIds.filter((key) => !exact.has(key));
+      grouped = readSessionUsageQuarterTotalsInDatabase(db, { rollupIds, ...bounds });
+      const bodies = readUsageCostRollupBodiesInDatabase(
+        db,
+        [...exact.keys()].map((key) => ({ key, updatedAt: observed.get(key)! })),
+      );
+      for (const [key, body] of bodies) {
+        exact.set(key, body);
+      }
+    }
+  }
+  for (const row of grouped) {
+    const slot = unresolved.has(row.quarter_time) ? -1 : range.slotAt(row.quarter_time)!;
+    if (slot >= 0) {
+      quarters.push({ slot, values: row });
+      attribute(String(row.quarter_time), slot, row.missing_cost_entries);
+    }
+  }
+  const missing: Array<{ slot: number; provider: string; model: string; missing: number }> = [];
+  const addMissingRow = (
+    key: string,
+    slot: number | undefined,
+    row: { provider: string; model: string; missing: number },
+  ) => {
+    if (slot !== undefined && slot >= 0) {
+      missing.push({ slot, ...row });
+      attribute(key, slot, -row.missing);
+    }
+  };
+  for (const row of readSessionUsageMissingCostInDatabase(db, { rollupIds, ...bounds })) {
+    if (!unresolved.has(row.quarter_time)) {
+      addMissingRow(String(row.quarter_time), range.slotAt(row.quarter_time), row);
+    }
+  }
+  if (sourceSlots.size > 0) {
+    for (const row of readSessionUsageSourceMissingCostInDatabase(db, {
+      rollupIds,
+      quarterTimes: [...unresolved],
+    })) {
+      const key = sourceQuarter(row.rollup_key, row.quarter_time);
+      addMissingRow(key, sourceSlots.get(key), row);
+    }
+  }
+  for (const { slot, count } of unattributed.values()) {
+    if (count > 0) {
+      missing.push({ slot, provider: "", model: "", missing: count });
+    }
+  }
+  return { current, exact, quarters, missing };
 }

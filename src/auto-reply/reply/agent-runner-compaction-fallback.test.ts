@@ -264,7 +264,7 @@ it.each([false, true])(
 
         const turnOneResult = await turn("First question after the long history.", "turn-1");
         if (midTurn) {
-          // #204111: the warm summary request is the previous request plus one instruction.
+          // The warm summary request is the previous request plus one instruction.
           const summaryIndex = requests.findIndex((request) =>
             isCompactionSummaryRequest(request.body),
           );

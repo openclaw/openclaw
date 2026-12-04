@@ -190,8 +190,14 @@ suite.define(() => {
             );
             await gateway.waitForRequest("connect");
             await gateway.resolveDeferred("connect");
+            // Pagination can mount after the snapshot is saved. Wait before scrolling so
+            // Chromium doesn't adjust the exact input offset to keep the visible group in place.
             await page
               .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
+              .locator(
+                ".sidebar-session-pagination:not(.sidebar-session-pagination--catalog) button",
+              )
+              .first()
               .waitFor();
             const inputOffset = 1400;
             // A changed scroll position can legitimately dedupe the same top-window receipt.

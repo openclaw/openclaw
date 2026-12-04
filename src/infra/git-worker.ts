@@ -52,6 +52,7 @@ const POOL_OWNERS = [
   "workspace",
   "worktrees",
   "worktreeMaintenance",
+  "worktreeAdmissionEviction",
 ] as const;
 type GitWorkerRuntime = Partial<Record<(typeof POOL_OWNERS)[number], GitPool>> & {
   pending: Set<Promise<unknown>>;
@@ -146,25 +147,29 @@ function poolFor(
   command: GitWorkerCommand,
   contentRead: boolean,
   interactive: boolean,
+  foregroundWorktreeEviction: boolean,
 ): GitPool {
   const owner = interactive
     ? "summary"
-    : command.type === "worktree.snapshot" ||
-        command.type === "worktree.cleanup-inspection" ||
-        command.type === "worktree.cleanup-fingerprint" ||
-        command.type === "worktree.eviction-classify" ||
-        command.type === "worktree.eviction-repositories" ||
-        command.type === "worktree.eviction-purge"
-      ? "worktreeMaintenance"
-      : command.type.startsWith("worktree.") ||
-          command.type === "github.profile-stage" ||
-          command.type === "github.profile-refresh"
-        ? "worktrees"
-        : command.type.startsWith("workspace.")
-          ? "workspace"
-          : contentRead
-            ? "content"
-            : "reads";
+    : foregroundWorktreeEviction ||
+        (command.type === "worktree.eviction-repositories" && command.input.includeHeads === false)
+      ? "worktreeAdmissionEviction"
+      : command.type === "worktree.snapshot" ||
+          command.type === "worktree.eviction-purge" ||
+          command.type === "worktree.cleanup-inspection" ||
+          command.type === "worktree.cleanup-fingerprint" ||
+          command.type === "worktree.eviction-classify" ||
+          command.type === "worktree.eviction-repositories"
+        ? "worktreeMaintenance"
+        : command.type.startsWith("worktree.") ||
+            command.type === "github.profile-stage" ||
+            command.type === "github.profile-refresh"
+          ? "worktrees"
+          : command.type.startsWith("workspace.")
+            ? "workspace"
+            : contentRead
+              ? "content"
+              : "reads";
   // Preparation can hold the allocation lease; unrelated maintenance must not block it.
   // Each worktree lane stays serial; host allocation and shared-ref guards still own writes.
   // Metadata likewise stays responsive while diffs or snapshots await slow Git work.
@@ -196,6 +201,8 @@ function poolFor(
 
 export type GitWorkerOperationOptions = {
   idleIoPriority?: boolean;
+  /** Snapshot and purge for slot admission must not wait behind maintenance ranking. */
+  foregroundWorktreeEviction?: boolean;
   diffTiming?: DiffReadTiming;
   inputBytes?: number;
   /** Move task-owned inputs at admission and again when the worker receives them. */
@@ -522,7 +529,13 @@ async function executeOperation(
           return command;
         }
       : command;
-    const reply = await poolFor(state, command, contentRead, interactive).run(input, {
+    const reply = await poolFor(
+      state,
+      command,
+      contentRead,
+      interactive,
+      options.foregroundWorktreeEviction === true,
+    ).run(input, {
       inputBytes: options.inputBytes,
       transferList: options.transferList,
       signal: options.signal,

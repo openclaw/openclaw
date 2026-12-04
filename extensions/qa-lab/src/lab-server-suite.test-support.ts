@@ -1,5 +1,24 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { vi } from "vitest";
+import * as suiteSummary from "./suite-summary.js";
+
+export function observeQaLabSuiteSummary() {
+  const settled = Promise.withResolvers<PromiseSettledResult<number>>();
+  const readSummary = suiteSummary.readQaSuiteFailedOrSkippedScenarioCountFromFile;
+  const spy = vi
+    .spyOn(suiteSummary, "readQaSuiteFailedOrSkippedScenarioCountFromFile")
+    .mockImplementation((...args) => {
+      const validation = readSummary(...args);
+      void validation.then(
+        (value) => settled.resolve({ status: "fulfilled", value }),
+        (reason: unknown) => settled.resolve({ status: "rejected", reason }),
+      );
+      // The server awaits the same promise and publishes the verdict before the observer resumes.
+      return validation;
+    });
+  return { spy, settled: settled.promise };
+}
 
 type QaLabSuiteScenarioFixture = {
   name: string;

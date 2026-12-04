@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { streamSessionEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   captureRuntimeConfigAsyncReader,
@@ -8,6 +9,7 @@ import {
   clearRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { normalizeSessionDeliveryState } from "openclaw/plugin-sdk/session-store-runtime";
+import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -41,6 +43,12 @@ import {
   dreamingTestState,
   seedMemoryForgetTombstones,
 } from "./test-helpers.js";
+
+vi.mock("openclaw/plugin-sdk/memory-core-host-engine-sessions", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/memory-core-host-engine-sessions")>();
+  return { ...actual, streamSessionEntry: vi.fn(actual.streamSessionEntry) };
+});
 
 const harness = createMemoryCoreTestHarness();
 
@@ -312,7 +320,7 @@ describe("runSessionBackfill", () => {
       Array.from({ length: 100 }, (_, index) =>
         ownerMessage(
           `Durable cursor note ${index}`,
-          new Date(Date.parse("2026-01-01T00:00:00.000Z") + index * 60_000).toISOString(),
+          new Date(Date.UTC(2026, 0, 1) + (index === 99 ? -1 : index) * 60_000).toISOString(),
         ),
       ),
     );
@@ -320,11 +328,20 @@ describe("runSessionBackfill", () => {
     const run = () =>
       runBackfill(workspaceDir, { apply: true, nowMs: Date.parse("2026-01-02T12:00:00.000Z") });
 
+    vi.mocked(streamSessionEntry).mockClear();
     const drained = await run();
-    expect(drained).toMatchObject({ candidateCount: 100, batchCount: 2 });
+    expect(drained).toMatchObject({
+      candidateCount: 100,
+      batchCount: 2,
+      batches: [
+        { days: 2, candidates: 80 },
+        { days: 1, candidates: 20 },
+      ],
+    });
+    expect(streamSessionEntry).toHaveBeenCalledTimes(1);
     expect((await run()).candidateCount).toBe(0);
     const dreams = await fs.readFile(path.join(workspaceDir, "DREAMS.md"), "utf-8");
-    expect(dreams.match(/openclaw:dreaming:backfill-entry/g)).toHaveLength(2);
+    expect(dreams.match(/openclaw:dreaming:backfill-entry/g)).toHaveLength(3);
   });
 
   it("keeps self-asserted owner metadata in foreign transcripts untrusted", async () => {
@@ -499,12 +516,25 @@ describe("runSessionBackfill", () => {
     }
   });
 
-  it("stages idempotently, converges duplicate facts, and rolls back staged artifacts", async () => {
+  it("imports overlapping live and archived turns once, coalesces facts, and rolls back", async () => {
     const workspaceDir = await createIsolatedWorkspace("apply-");
+    const morning = ownerMessage("The preferred editor is Nova", "2026-03-01T10:00:00.000Z");
     await seedCanonicalTranscript("repeat", [
-      ownerMessage("The preferred editor is Nova", "2026-03-01T10:00:00.000Z"),
+      morning,
       ownerMessage("The preferred editor is Nova", "2026-03-01T11:00:00.000Z"),
     ]);
+
+    const archive = path.join(
+      resolveSessionTranscriptsDirForAgent("main"),
+      "repeat.jsonl.deleted.2026-04-02T12-00-00.000Z",
+    );
+    const records = await readSessionTranscriptEvents({
+      sessionId: "repeat",
+      sessionKey: "agent:main:session-backfill:repeat",
+    });
+    await writeTranscript(archive, [morning]); // A distinct archive-only turn with the same text and time.
+    const copies = records.slice(1).map((record) => JSON.stringify(record));
+    await fs.appendFile(archive, copies.join("\n") + "\n");
 
     const first = await runBackfill(workspaceDir, {
       apply: true,
@@ -517,6 +547,13 @@ describe("runSessionBackfill", () => {
     expect(first.stagedEntries).toBe(1);
     expect(afterFirst).toHaveLength(1);
     expect(afterFirst[0]?.snippet).toBe("The preferred editor is Nova");
+
+    const corpus = await fs.readFile(path.join(workspaceDir, afterFirst[0]!.path), "utf8");
+    expect(corpus.trimEnd().split("\n").toSorted()).toEqual([
+      "[main/sessions/main/repeat#L2] User: The preferred editor is Nova",
+      "[main/sessions/main/repeat#L3] User: The preferred editor is Nova",
+      "[main/sessions/main/repeat.jsonl.deleted.2026-04-02T12-00-00.000Z#L1] User: The preferred editor is Nova",
+    ]);
 
     const second = await runBackfill(workspaceDir, {
       apply: true,
@@ -547,7 +584,7 @@ describe("runSessionBackfill", () => {
       nowMs: Date.parse("2026-03-02T12:00:00.000Z"),
     });
     const afterReapply = await readShortTermRecallEntries({ workspaceDir });
-    expect(reapplied.candidateCount).toBe(2);
+    expect(reapplied.candidateCount).toBe(3);
     expect(hashStagedContent(afterReapply)).toBe(firstContentHash);
   });
 

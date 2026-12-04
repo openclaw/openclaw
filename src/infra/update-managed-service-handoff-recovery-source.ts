@@ -150,8 +150,12 @@ export const MANAGED_HANDOFF_RECOVERY_SOURCE = String.raw`async function restore
       const { waitForGatewayUpdateRecovery } = await import(pathToFileURL(params.recoveryModulePath).href);
       if (!ownsRecovery()) throw new Error("managed update recovery ownership was lost");
       const health = await waitForGatewayUpdateRecovery(expectedVersion, expectedBuildId, params.recoveryTimeoutMs, requireHealthRpc);
+      // Candidates predating the marker can still prove an authenticated health call:
+      // only the RPC hello supplies a boot ID, and any refusal after hello is reported.
+      const legacyAuthenticatedHealth = health.healthRpcVerified === undefined && Boolean(health.gatewayBootId) &&
+        !health.probeError && !health.authenticationError && !health.protocolMismatch && !health.operatorScopeWarning;
       restored = ownsRecovery() && health.healthy === true &&
-        (!requireHealthRpc || health.healthRpcVerified === true) &&
+        (!requireHealthRpc || health.healthRpcVerified === true || legacyAuthenticatedHealth) &&
         health.runtime?.status === "running" && health.gatewayVersion === expectedVersion &&
         (!expectedBuildId || health.gatewayBuildId === expectedBuildId);
       if (restored && serviceStoppedAtMs !== undefined) serviceDowntimeMs = Math.max(0, Date.now() - serviceStoppedAtMs);

@@ -1,4 +1,7 @@
-import { createStartAccountContext } from "openclaw/plugin-sdk/channel-test-helpers";
+import {
+  createPluginRuntimeMock,
+  createStartAccountContext,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import {
   createPluginSetupWizardConfigure,
   createTestWizardPrompter,
@@ -98,7 +101,10 @@ it("status.probeAccount reports bot identity without initializing the message ru
   ).resolves.toMatchObject({ ok: true, bot: identity, quota: { kind: "unlimited" } });
 });
 function startLineAccount(account = createAccount(), abortSignal?: AbortSignal) {
-  const context = createStartAccountContext({ account, abortSignal });
+  const context = {
+    ...createStartAccountContext({ account, abortSignal }),
+    channelRuntime: createPluginRuntimeMock().channel,
+  };
   return { context, task: lineGatewayAdapter.startAccount!(context) };
 }
 function createAccount(token = "token", secret = "secret"): ResolvedLineAccount {

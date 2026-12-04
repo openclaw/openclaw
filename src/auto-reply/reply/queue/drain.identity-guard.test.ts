@@ -36,7 +36,7 @@ it("retains a stopped drain until its raw return and then executes the surviving
     await firstEntered.promise;
     const mailbox = first.controllerInput!.mailbox;
     const oldClaim = first.controllerInput!.claim!;
-    clearSessionQueues([key]);
+    clearSessionQueues([key], "reset");
     expect(getExistingFollowupQueue(key)).toBe(mailbox);
     enqueueFollowupRun(key, second, settings, "message-id", runFollowup);
     expect(second.controllerInput!.mailbox).toBe(mailbox);
@@ -52,7 +52,7 @@ it("retains a stopped drain until its raw return and then executes the surviving
     expect(getExistingFollowupQueue(key)).toBeUndefined();
   } finally {
     gate.resolve();
-    clearSessionQueues([key]);
+    clearSessionQueues([key], "reset");
     await Promise.allSettled(
       [first, second].flatMap((source) =>
         source.controllerInput

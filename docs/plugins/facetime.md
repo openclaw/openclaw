@@ -318,11 +318,15 @@ update-time Doctor pass does the same. Doctor moves `ownerHandles` (or the
 older `whitelistHandles`) to `allowedCallers` and removes the retired
 `helperHost`, `helperPort`, and `realtime.brain` settings.
 
-The old keys made every listed caller the owner. When Doctor moves them, it
-also adds each handle to `commands.ownerAllowFrom` as `facetime:<handle>`, so
-existing callers keep their owner tools. This happens once, because the old key
-is gone afterwards. Then edit owner status in `commands.ownerAllowFrom`; Doctor
-never makes an `allowedCallers` entry an owner.
+The old keys made every listed caller the owner. If `commands.ownerAllowFrom`
+is absent, Doctor preserves that behavior by adding the migrated callers as
+`facetime:<handle>`. An explicit owner list, including an empty list, remains
+authoritative. Doctor never makes an `allowedCallers` entry an owner.
+
+Doctor also copies an existing bare-handle `id:` or `channel:voice:` tool policy
+to `channel:voice:facetime:<handle>` for each configured caller. Existing
+canonical FaceTime policies win, and the old keys remain available to other
+transports. This preserves sender restrictions when upgrading the caller identity.
 
 ## Remove the integration
 
