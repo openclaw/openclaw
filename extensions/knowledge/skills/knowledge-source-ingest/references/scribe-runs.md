@@ -362,10 +362,11 @@ that is cut short.
    one line per page:
    `<page id> · edited <time> · <outcome>`. Times are as the script prints
    them (`YYYY-MM-DDTHH:MMZ`). An outcome is `ingested`, `ingested (recheck)`,
-   `unchanged`, `skipped (<reason>)`, `gone` or
+   `unchanged`, `unchanged (recheck)`, `skipped (<reason>)`, `gone` or
    `failed (<reason>) · tries <n>`. A line is **settled** when its outcome is
    `ingested`, `unchanged`, `skipped`, `gone`, or `failed` with three tries or
-   more. `ingested (recheck)` is not settled: the next run fetches it again. Lines record outcomes only: never write resume notes, plans or
+   more. `ingested (recheck)` and `unchanged (recheck)` are not settled: the
+   next run fetches the page again. Lines record outcomes only: never write resume notes, plans or
    instructions for a later run on the page. Create the page with
    `knowledge_save_page` (type `note`) on the first run, writing the prompt's
    start date, the connection, the workspace and the coverage.
@@ -512,12 +513,13 @@ that is cut short.
      record from the receipt comes back `not-current`, read it
      (`knowledge_record`, `knowledge_history`): if it was withdrawn or
      superseded, that is a later decision, so leave it and never publish it
-     again. When nothing else is wrong, write the line `unchanged`; it does
+     again. When nothing else is wrong, write the line `unchanged`, or
+     `unchanged (recheck)` when the script printed `recheck: true`; it does
      not count toward the pages the run ingests. Otherwise repair with the
      list under **Once a batch of this page has been bound** in step 7,
      reusing the evidence already on the records (`knowledge_record` with
      `includeEvidence: true`); do not retain or extract the page again. When
-     the repair verifies, write `unchanged` too.
+     the repair verifies, write that line too.
    - `changed` or `missing`: `knowledge_grep` the key and the page's URL
      before writing anything. `missing` does not prove the page was never
      ingested: a source page and records that an interrupted run published
