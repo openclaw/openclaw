@@ -147,7 +147,7 @@ it.each(["succeeded", "failed"] as const)(
         ...pending,
         phase: status === "succeeded" ? "committed" : "rolled-back",
         outcome: {
-          status,
+          status: status === "succeeded" ? "succeeded" : "rolled-back",
           at: Date.now(),
           ...(status === "failed" ? { reason: "startup failed" } : {}),
         },

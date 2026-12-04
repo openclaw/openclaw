@@ -43,7 +43,7 @@ export async function publishAppRelease(
   if (!root || !buildId || (owner !== "macos-app" && owner !== "desktop-app")) {
     throw new Error("Only a release seeded by its desktop app can replace its Gateway's release.");
   }
-  let runId: string = randomUUID();
+  const runId = randomUUID();
   const lock = await acquireUpdateLock({ runId, deadlineMs: PREPARE_DEADLINE_MS }, prefix);
   if (!lock.acquired) {
     throw new Error(`Update ${lock.lock.runId} is already running.`);
@@ -65,13 +65,15 @@ export async function publishAppRelease(
         throw new Error(`Update ${inFlight.runId} is already running.`);
       }
       // An interrupted handoff resumes its own trial, including an older app's missing row.
-      runId = inFlight.runId;
-    } else {
-      await settleTrialHistory(inFlight, undefined, env);
+      await createUpdateRunAsync(
+        { runId: inFlight.runId, trigger: "cli", target: { kind: "package", version: VERSION } },
+        { env },
+      );
+      return inFlight;
     }
+    await settleTrialHistory(inFlight, undefined, env);
     if (
       lock.reclaimedRunId &&
-      lock.reclaimedRunId !== runId &&
       (await getUpdateRunAsync(lock.reclaimedRunId, { env }))?.status === "running"
     ) {
       await finishUpdateRunAsync(
@@ -84,9 +86,6 @@ export async function publishAppRelease(
       { runId, trigger: "cli", target: { kind: "package", version: VERSION } },
       { env },
     );
-    if (inFlight?.runId === runId) {
-      return inFlight;
-    }
     try {
       await recordUpdateRunPhaseAsync(runId, "staging", {}, { env });
       // A retry reuses the identical build it already published.
