@@ -41,7 +41,12 @@ type WorkspaceSkillCommandParams = {
   sessionEntry?: ExecSessionDefaults &
     Pick<
       SessionEntry,
-      "skillLibrarySelections" | "skillsSnapshot" | "spawnedCwd" | "worktree" | "projectId"
+      | "skillLibrarySelections"
+      | "skillsSnapshot"
+      | "spawnedCwd"
+      | "worktree"
+      | "projectId"
+      | "toolOverrides"
     >;
   sessionKey?: string;
   execOverrides?: ExecPolicyOverrides;
@@ -74,6 +79,7 @@ function resolveWorkspaceSkillCommandOptions(
     config: params.cfg,
     agentId: params.agentId,
     skillFilter: params.skillFilter,
+    skillOverrides: params.sessionEntry?.toolOverrides?.skills,
     includeAllowlistHidden: params.includeAllowlistHidden,
     eligibility,
     pluginMetadataSnapshot: params.pluginMetadataSnapshot,
@@ -170,11 +176,7 @@ function finalizeSkillCommands(commands: SkillCommandSpec[]): SkillCommandSpec[]
 type AgentSkillCommandParams = {
   cfg: OpenClawConfig;
   agentIds?: string[];
-  sessionEntry?: ExecSessionDefaults &
-    Pick<
-      SessionEntry,
-      "skillLibrarySelections" | "skillsSnapshot" | "spawnedCwd" | "worktree" | "projectId"
-    >;
+  sessionEntry?: WorkspaceSkillCommandParams["sessionEntry"];
   sessionKey?: string;
   execOverrides?: ExecPolicyOverrides;
   /** Admitted project root for a single-agent catalog; callers own its authorization. */
