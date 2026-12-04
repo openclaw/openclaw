@@ -20,7 +20,10 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseByPathAsync,
 } from "../../state/openclaw-state-db-cache.js";
-import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import {
+  openOpenClawStateDatabase,
+  runOpenClawStateWriteTransaction,
+} from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import * as stateWriter from "../../state/openclaw-state-worker-store.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
@@ -920,8 +923,7 @@ it("commits signed roles and membership together across rejection, restart, and 
       ["viewer", "operator"],
     ] as const) {
       const statement = await sign({ op: "set_role", account_id: "member", role: after });
-      const { db } = openOpenClawStateDatabase();
-      withEngineStoreAdmission(() =>
+      runOpenClawStateWriteTransaction(({ db }) =>
         db.exec(`CREATE TRIGGER refuse_claw_members BEFORE INSERT ON plugin_state_entries
         WHEN NEW.plugin_id = 'core:openclaw-id' AND NEW.entry_key = 'members'
         BEGIN SELECT RAISE(ABORT, 'claw partition write refused'); END;`),
@@ -929,7 +931,7 @@ it("commits signed roles and membership together across rejection, restart, and 
       try {
         await expect(service.submitStatement("tunnel", statement)).rejects.toThrow();
       } finally {
-        withEngineStoreAdmission(() => db.exec("DROP TRIGGER refuse_claw_members"));
+        runOpenClawStateWriteTransaction(({ db }) => db.exec("DROP TRIGGER refuse_claw_members"));
       }
       expect(await roles()).toEqual({ profile: before, stored: before, resident: before });
       expect(stopped).toHaveLength(before === "operator" ? 0 : 1);
