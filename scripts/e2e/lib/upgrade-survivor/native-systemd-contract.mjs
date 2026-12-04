@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, realpathSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-version.mjs";
 
 export function prepareNativeRuntimePath(runtime) {
   // A runner's selected Node may live below private toolchain directories.
-  // Keep the fixture's executable accessible for its whole owned service lifetime.
+  // Keep both Node and its npm accessible to the fixture's service user.
   const node = path.join(runtime, "node");
   copyFileSync(process.execPath, node);
   chmodSync(node, 0o755);
+  const npmCli = realpathSync(path.join(path.dirname(process.execPath), "npm"));
+  assert(npmCli.endsWith("/bin/npm-cli.js"), `Unexpected npm entry point: ${npmCli}`);
+  cpSync(path.resolve(npmCli, "../.."), path.join(runtime, "node_modules/npm"), {
+    recursive: true,
+    verbatimSymlinks: true,
+  });
+  symlinkSync("node_modules/npm/bin/npm-cli.js", path.join(runtime, "npm"));
   return `${runtime}:${path.dirname(process.execPath)}:${process.env.PATH}`;
 }
 
