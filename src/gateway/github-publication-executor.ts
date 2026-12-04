@@ -615,9 +615,8 @@ export async function executeGitHubPublication<Row extends PublicationRow>(param
       };
       remoteHead = await step(observeRemoteHead);
       if (remoteHead !== headCommit) {
-        const login = identity.account.login;
         throw gitHubPublicationPushFailure(pushed, remoteHead === expectedRemoteHead, {
-          login,
+          login: identity.account.login,
           pushRepository,
         });
       }
