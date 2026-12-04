@@ -42,6 +42,7 @@ const run = {
   id: 10,
   run_number: 20,
   run_attempt: 1,
+  check_suite_id: 100,
   event: "pull_request",
   path: ".github/workflows/ci.yml",
   head_sha: head,
@@ -49,14 +50,37 @@ const run = {
   repository: { id: 1 },
   status: "completed",
 };
-const jobs = {
-  total_count: 1,
-  jobs: [{ name: "openclaw/ci-gate", status: "completed", conclusion: "success" }],
+const gate = {
+  id: 51,
+  name: "openclaw/ci-gate",
+  head_sha: head,
+  run_id: run.id,
+  run_attempt: 1,
+  check_run_url: "https://api.github.com/repos/openclaw/openclaw/check-runs/51",
+  status: "completed",
+  conclusion: "success",
 };
+const check = {
+  id: gate.id,
+  name: gate.name,
+  head_sha: head,
+  check_suite: { id: 100 },
+  status: "completed",
+  conclusion: "success",
+};
+const secondCheck = { ...check, id: 52 };
+const secondGate = {
+  ...gate,
+  id: 52,
+  check_run_url: "https://api.github.com/repos/openclaw/openclaw/check-runs/52",
+};
+const checks = { total_count: 1, check_runs: [check] };
+const checksPath = (suite: number) =>
+  `GET /repos/openclaw/openclaw/check-suites/${suite}/check-runs?check_name=openclaw%2Fci-gate&filter=all&per_page=100`;
 const rolePath = "GET /repos/openclaw/openclaw/collaborators/maintainer/permission";
 const statusPath = `POST /repos/openclaw/openclaw/statuses/${head}`;
 const runsPath = `GET ${actions}/workflows/ci.yml/runs`;
-const jobsPath = `GET ${actions}/runs/10/attempts/1/jobs`;
+const gatePath = `GET ${actions}/jobs/51`;
 const files = [
   { filename: "src/gateway/auth.ts", status: "modified" },
   { filename: "pnpm-workspace.yaml", status: "modified" },
@@ -124,7 +148,8 @@ function evaluate(
         [rolePath]: { role_name: "admin" },
         "GET /orgs/openclaw/teams/openclaw-secops/memberships/maintainer": { httpError: 404 },
         [runsPath]: { total_count: 1, workflow_runs: [run] },
-        [jobsPath]: jobs,
+        [checksPath(100)]: checks,
+        [gatePath]: gate,
         [`GET ${actions}/runs/10`]: run,
         ...routes,
       },
@@ -195,17 +220,17 @@ type ReviewResult = ReturnType<typeof evaluate>;
 
 function expectReview(
   result: ReviewResult,
-  gate: string | string[] | false,
+  expectedGate: string | string[] | false,
   status = 0,
   waits?: number[],
 ) {
   expect(result.status, result.stderr).toBe(status);
-  if (gate === false) {
+  if (expectedGate === false) {
     expect(result.combined).not.toContain("success");
-  } else if (Array.isArray(gate)) {
-    expect(result.combined).toEqual(gate);
+  } else if (Array.isArray(expectedGate)) {
+    expect(result.combined).toEqual(expectedGate);
   } else {
-    expect(result.combined.at(-1)).toBe(gate);
+    expect(result.combined.at(-1)).toBe(expectedGate);
   }
   if (waits) {
     expect(result.waits).toEqual(waits);
@@ -332,7 +357,7 @@ describe("combined security review entry point", () => {
 
   it("rereads author authority after a read deadline instead of retaining approval", () => {
     const result = evaluate({
-      [jobsPath]: { responses: [{ requestTimeout: "fetch" }, jobs] },
+      [gatePath]: { responses: [{ requestTimeout: "fetch" }, gate] },
       [rolePath]: settles({ role_name: "admin" }, { role_name: "read" }),
     });
     expectReview(result, "failure", 0, [1_000]);
@@ -705,12 +730,10 @@ describe("combined security review entry point", () => {
   it("rereads CI after a failed combined-success publication", () => {
     const result = evaluate({
       [statusPath]: { responses: [{}, {}, {}, {}, {}, { httpError: 500 }, {}] },
-      [jobsPath]: {
-        responses: [jobs, { ...jobs, jobs: [{ ...jobs.jobs[0], conclusion: "failure" }] }],
-      },
+      [gatePath]: { responses: [gate, { ...gate, conclusion: "failure" }] },
     });
     expectReview(result, "failure", 0, [1_000]);
-    expect(result.requests.filter((entry) => `GET ${entry.path}` === jobsPath)).toHaveLength(2);
+    expect(result.requests.filter((entry) => `GET ${entry.path}` === gatePath)).toHaveLength(2);
   });
 
   it("shares three evaluation restarts between status failures and rate limits", () => {
@@ -1117,11 +1140,10 @@ describe("combined security review entry point", () => {
     expect(result.requests.some((entry) => entry.method !== "GET")).toBe(false);
   });
 
-  const skippedRun = { ...run, id: 12, run_number: 22, conclusion: "skipped" };
-  const skippedJobs = { ...jobs, jobs: [{ ...jobs.jobs[0], conclusion: "skipped" }] };
+  const skippedRun = { ...run, id: 12, run_number: 22, check_suite_id: 102, conclusion: "skipped" };
   const skippedRunRoutes = {
     [`GET ${actions}/runs/12`]: skippedRun,
-    [`GET ${actions}/runs/12/attempts/1/jobs`]: skippedJobs,
+    [checksPath(102)]: { total_count: 0, check_runs: [] },
   };
   const fallback = { ...run, event: "workflow_dispatch", display_title: `CI release gate ${head}` };
   const skippedFallback = {
@@ -1149,7 +1171,6 @@ describe("combined security review entry point", () => {
         routes: {
           [runsPath]: { responses: [listed([older]), listed([run])] },
           [`GET ${actions}/runs/11`]: older,
-          [`GET ${actions}/runs/11/attempts/1/jobs`]: jobs,
         },
       },
       {
@@ -1174,12 +1195,18 @@ describe("combined security review entry point", () => {
       { runNumber: 19, state: "success" },
       { runNumber: 21, state: "failure" },
     ])("publishes $state when the cancelled run is #$runNumber", ({ runNumber, state }) => {
-      const cancelled = { ...run, id: 11, run_number: runNumber, conclusion: "cancelled" };
+      const cancelled = {
+        ...run,
+        id: 11,
+        run_number: runNumber,
+        check_suite_id: 101,
+        conclusion: "cancelled",
+      };
       const result = evaluate(
         {
           ...listedRuns([cancelled, run]),
           [`GET ${actions}/runs/11`]: cancelled,
-          [`GET ${actions}/runs/11/attempts/1/jobs`]: { total_count: 0, jobs: [] },
+          [checksPath(101)]: { total_count: 0, check_runs: [] },
         },
         "enforce",
         undefined,
@@ -1218,13 +1245,12 @@ describe("combined security review entry point", () => {
     const result = evaluate({
       ...listedRuns([{ ...run, status: "in_progress" }]),
       [`GET ${actions}/runs/10`]: current,
-      [`GET ${actions}/runs/10/attempts/2/jobs`]: jobs,
+      [checksPath(100)]: { total_count: 2, check_runs: [check, secondCheck] },
+      [`GET ${actions}/jobs/52`]: { ...secondGate, run_attempt: 2 },
+      [gatePath]: { ...gate, conclusion: "failure" },
     });
     expect(result.status, result.stderr).toBe(0);
     expect(result.combined).toEqual(["pending", "success"]);
-    expect(result.requests.filter((entry) => entry.path.endsWith("/jobs"))).toEqual([
-      expect.objectContaining({ path: `${actions}/runs/10/attempts/2/jobs` }),
-    ]);
   });
 
   it.each([
@@ -1232,6 +1258,7 @@ describe("combined security review entry point", () => {
     { field: "run_number", value: 21 },
     { field: "head_sha", value: "d".repeat(40) },
     { field: "head_branch", value: "other-branch" },
+    { field: "check_suite_id", value: 101 },
     { field: "path", value: ".github/workflows/other.yml" },
     { field: "repository", value: { id: 2 } },
     { field: "event", value: "push" },
@@ -1242,17 +1269,7 @@ describe("combined security review entry point", () => {
     });
     expect(result.status).toBe(1);
     expect(result.combined).toEqual(["pending", "failure"]);
-    expect(result.requests.some((entry) => entry.path.endsWith("/jobs"))).toBe(false);
-  });
-
-  // The last job is the gate, so only complete enumeration of every range succeeds.
-  const jobPage = (from: number, count: number, total: number) => ({
-    total_count: total,
-    jobs: Array.from({ length: count }, (_, index) => ({
-      name: from + index === total - 1 ? "openclaw/ci-gate" : `job ${from + index}`,
-      status: "completed",
-      conclusion: "success",
-    })),
+    expect(result.requests.some((entry) => entry.path.endsWith("/check-runs"))).toBe(false);
   });
 
   function ciCase(
@@ -1261,9 +1278,8 @@ describe("combined security review entry point", () => {
     outcome = "pending",
     status = 0,
     error = "",
-    jobReads = 0,
   ) {
-    return { name, routes, outcome, status, error, jobReads };
+    return { name, routes, outcome, status, error };
   }
   it.each([
     ciCase(
@@ -1276,16 +1292,6 @@ describe("combined security review entry point", () => {
       listedRuns([{ ...run, event: "workflow_dispatch", display_title: "CI" }]),
     ),
     ciCase(
-      "paginated gate",
-      {
-        [jobsPath]: { responses: [jobPage(0, 100, 101), jobPage(100, 1, 101)] },
-      },
-      "success",
-      0,
-      "",
-      2,
-    ),
-    ciCase(
       "delayed skipped workflow",
       { ...skippedRunRoutes, ...listedRuns([skippedRun, run]) },
       "success",
@@ -1296,7 +1302,6 @@ describe("combined security review entry point", () => {
     ].flatMap(({ status, conclusion, outcome }) => {
       const rerun = { ...skippedRun, run_attempt: 2, status, conclusion };
       const newer = { ...run, id: 11, run_number: 21, status, conclusion };
-      const currentJobs = { ...jobs, jobs: [{ ...jobs.jobs[0], status, conclusion }] };
       return [
         ciCase(
           `skipped workflow rerun ${status}`,
@@ -1304,7 +1309,11 @@ describe("combined security review entry point", () => {
             ...skippedRunRoutes,
             ...listedRuns([skippedRun, run]),
             [`GET ${actions}/runs/12`]: rerun,
-            [`GET ${actions}/runs/12/attempts/2/jobs`]: currentJobs,
+            [checksPath(102)]: {
+              total_count: 1,
+              check_runs: [{ ...check, check_suite: { id: 102 } }],
+            },
+            [gatePath]: { ...gate, run_id: rerun.id, run_attempt: 2, status, conclusion },
           },
           outcome,
         ),
@@ -1314,7 +1323,7 @@ describe("combined security review entry point", () => {
             ...skippedRunRoutes,
             ...listedRuns([run, skippedRun, newer]),
             [`GET ${actions}/runs/11`]: newer,
-            [`GET ${actions}/runs/11/attempts/1/jobs`]: currentJobs,
+            [gatePath]: { ...gate, run_id: newer.id, status, conclusion },
           },
           outcome,
         ),
@@ -1354,10 +1363,24 @@ describe("combined security review entry point", () => {
       ciCase(
         `${conclusion} gate`,
         {
-          [jobsPath]: { ...jobs, jobs: [{ ...jobs.jobs[0], conclusion }] },
+          [gatePath]: { ...gate, conclusion },
         },
         "failure",
       ),
+    ),
+    ciCase(
+      "only an earlier attempt passed",
+      {
+        ...listedRuns([{ ...run, run_attempt: 2 }]),
+        [`GET ${actions}/runs/10`]: { ...run, run_attempt: 2 },
+      },
+      "failure",
+    ),
+    ciCase(
+      "stale exact-run refresh",
+      { ...listedRuns([{ ...run, run_attempt: 2, status: "in_progress" }]) },
+      "failure",
+      1,
     ),
     ciCase("new attempt running", {
       [`GET ${actions}/runs/10`]: { ...run, run_attempt: 2, status: "in_progress" },
@@ -1374,9 +1397,15 @@ describe("combined security review entry point", () => {
     ...[
       { name: "CI API failure", routes: { [runsPath]: { httpError: 403 } } },
       { name: "invalid CI list", routes: { [runsPath]: { workflow_runs: null } } },
-      { name: "invalid job list", routes: { [jobsPath]: { jobs: null } } },
+      {
+        name: "incomplete CI list",
+        routes: { [runsPath]: { total_count: 2, workflow_runs: [run] } },
+      },
+      { name: "duplicate CI run", routes: listedRuns([run, run]) },
+      { name: "absent suite", routes: listedRuns([{ ...run, check_suite_id: undefined }]) },
+      { name: "invalid check list", routes: { [checksPath(100)]: { check_runs: null } } },
     ].map(({ name, routes }) => ciCase(name, routes, "failure", 1)),
-  ])("uses current CI evidence for $name", ({ routes, status, outcome, error, jobReads }) => {
+  ])("uses current CI evidence for $name", ({ routes, status, outcome, error }) => {
     const result = evaluate(routes);
     expectReview(result, ["pending", outcome], status);
     if (status === 1) {
@@ -1385,52 +1414,53 @@ describe("combined security review entry point", () => {
     if (error) {
       expect(result.stderr).toContain(error);
     }
-    if (jobReads) {
-      expect(result.requests.filter((entry) => `GET ${entry.path}` === jobsPath)).toHaveLength(
-        jobReads,
-      );
-    }
   });
 
-  it.each([
-    {
-      name: "the first page",
-      pages: {
-        "per_page=100&page=1": { httpError: 502 },
-        "per_page=50&page=1": jobPage(0, 50, 60),
-        "per_page=50&page=2": jobPage(50, 10, 60),
-      },
-    },
-    {
-      name: "a later page at two sizes",
-      pages: {
-        "per_page=100&page=1": jobPage(0, 100, 130),
-        "per_page=100&page=2": { httpError: 502 },
-        "per_page=50&page=3": { httpError: 502 },
-        "per_page=25&page=5": jobPage(100, 25, 130),
-        "per_page=25&page=6": jobPage(125, 5, 130),
-      },
-    },
-  ])("lists the same CI job range at a smaller page size after 5xx on $name", ({ pages }) => {
-    const result = evaluate({
-      // Any request outside the expected page ranges fails the review.
-      [jobsPath]: { httpError: 404 },
-      ...Object.fromEntries(
-        Object.entries(pages).map(([query, response]) => [`${jobsPath}?${query}`, response]),
-      ),
-    });
-    expectReview(result, ["pending", "success"], 0, []);
-    expect(result.requests.filter((entry) => `GET ${entry.path}` === jobsPath)).toHaveLength(
-      Object.keys(pages).length,
+  it("verifies the gate when every attempt-jobs page returns 502", () => {
+    expectReview(
+      evaluate({ [`GET ${actions}/runs/10/attempts/1/jobs`]: { httpError: 502 } }),
+      "success",
+      0,
+      [],
     );
   });
 
-  it("keeps normal read retries and fails closed when the smallest job page fails", () => {
-    const result = evaluate({ [jobsPath]: { httpError: 502 } });
-    expectReview(result, ["pending", "failure"], 1, [1_000, 2_000, 4_000]);
-    expect(result.stderr).toContain("per_page=25&page=1 failed: 502");
-    expect(result.requests.filter((entry) => `GET ${entry.path}` === jobsPath)).toHaveLength(6);
+  it.each([
+    { name: "missing gate", list: { total_count: 0, check_runs: [] } },
+    { name: "duplicate current gate", list: { total_count: 2, check_runs: [check, secondCheck] } },
+  ])("does not accept a $name", ({ list }) => {
+    expectReview(
+      evaluate({ [checksPath(100)]: list, [`GET ${actions}/jobs/52`]: secondGate }),
+      "failure",
+    );
   });
+
+  it.each([
+    { name: "truncated list", list: { ...checks, total_count: 2 } },
+    { name: "repeated check identity", list: { total_count: 2, check_runs: [check, check] } },
+    {
+      name: "foreign suite",
+      list: { ...checks, check_runs: [{ ...check, check_suite: { id: 500 } }] },
+    },
+    { name: "foreign run", job: { ...gate, run_id: 11 } },
+    { name: "foreign head", job: { ...gate, head_sha: "b".repeat(40) } },
+    { name: "different native job", job: { ...gate, name: "other job" } },
+    { name: "unbound check", job: { ...gate, check_run_url: secondGate.check_run_url } },
+    { name: "missing attempt", job: { ...gate, run_attempt: undefined } },
+  ])("fails closed on $name", ({ list, job }) => {
+    expectReview(
+      evaluate({ [checksPath(100)]: list ?? checks, [gatePath]: job ?? gate }),
+      "failure",
+      1,
+    );
+  });
+
+  it.each([checksPath(100), gatePath])(
+    "keeps read retries and fails closed on persistent 502 at %s",
+    (route) => {
+      expectReview(evaluate({ [route]: { httpError: 502 } }), "failure", 1, [1_000, 2_000, 4_000]);
+    },
+  );
 
   it.each([
     ...[

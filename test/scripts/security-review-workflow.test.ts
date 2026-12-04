@@ -51,6 +51,7 @@ const reviewPermissions = {
   contents: "read",
   "pull-requests": "write",
   actions: "read",
+  checks: "read",
   issues: "write",
   statuses: "write",
 };

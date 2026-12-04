@@ -144,6 +144,7 @@ jobs:
       contents: read
       pull-requests: write
       actions: read
+      checks: read
       issues: write
       statuses: write
     runs-on: ubuntu-24.04

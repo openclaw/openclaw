@@ -808,11 +808,12 @@ These retries exclude writes, caller cancellation, certificate errors, invalid
 JSON, oversized responses, and unrecognized errors. HTTP, connection, and
 response-body errors identify the request method and endpoint.
 
-GitHub can persistently fail a 100-job page of a CI attempt while smaller pages
-succeed. The review reads CI jobs at page sizes of 100, then 50, then 25. A size
-above 25 skips the server-error retries and immediately requests the same job
-range at half size. Pages at 25 jobs use the normal read retries, timeout, and
-recovery. Enumeration must still reach the reported job count.
+Security Review does not list every job in a CI attempt. It looks up checks named
+`openclaw/ci-gate` in the selected CI run's check suite, including earlier attempts,
+and reads their native Actions jobs. Exactly one job must belong to the selected
+attempt and have completed successfully. An incomplete list, an unrelated job,
+or a same-named commit status cannot authorize success. The review rereads the
+CI run before publishing its result.
 
 If a read-only request reaches its 30-second deadline, including while reading
 its response body, the script restarts the complete evaluation with fresh PR,
