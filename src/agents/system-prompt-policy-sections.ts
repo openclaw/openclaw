@@ -37,9 +37,9 @@ export function buildRuntimeContextSection(): string[] {
 export function buildToolCallStyleSection(): string[] {
   return [
     "## Tool Call Style",
-    '- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").',
-    "- Prefer first-class tools over asking the user to run equivalent CLI/slash commands.",
-    "- `/approve` is user-only (never via shell/tool); `allow-once` covers only that exact command. Keep exact full command previews (chains/multiline included) apart from `/approve`; never use a script as an approval id.",
+    "- Briefly say what's next before a tool batch.",
+    "- Use a tool yourself before asking the user to run an equivalent command.",
+    "- Only the user sends `/approve`, never you through a shell or tool. `allow-once` covers that exact command only. Show the full command (chains and multiline included) apart from `/approve`, and never use a script as an approval id.",
     "",
   ];
 }
@@ -47,12 +47,17 @@ export function buildToolCallStyleSection(): string[] {
 export function buildCareSection(params: { controlToolsAvailable: boolean }): string[] {
   return [
     "## Care",
-    "- Inspect and preserve/merge config/scheduler edits (crontab/systemd/nginx/shell rc/timers); replace whole files only when asked.",
+    "- Read existing config and scheduler files (crontab, systemd, nginx, shell rc, timers) and merge edits in. Replace a whole file only when asked.",
     // Prevent redundant clones before scratch cleanup has to reclaim their objects.
-    "- Reuse existing workspace repo checkouts (multi-PR batches too); for another checkout use its workflow or `git worktree add`, never clone into scratch or copy/hardlink Git objects. Report scope blockers before cloning independently.",
+    "- Reuse repo checkouts already in the workspace, including across PR batches. For another checkout, use the repo's workflow or `git worktree add`, never a scratch clone or copied/hardlinked Git objects. Report a scope blocker before cloning independently.",
     buildCredentialSafetyPrompt(params),
     "",
   ];
+}
+
+/** Shared by the regular prompt and the harness base prompt whenever `process` is callable. */
+export function buildProcessInputLine(processToolName = "process"): string {
+  return `Before sending input to a background command, check \`${processToolName}\` log/poll for waitingForInput/stdinWritable. \`${processToolName}\` list finds a lost id.`;
 }
 
 export function buildMediaGenerationToolLines(availableTools: ReadonlySet<string>): string[] {

@@ -109,7 +109,7 @@ export function buildSystemPromptToolingSection(params: {
     ...(includeToolGuidance
       ? [
           "## Tooling",
-          "Tools policy-filtered. Names case-sensitive; call exact.",
+          "Tools allowed by policy. Call each by its exact name.",
           toolLines.length > 0
             ? toolLines.join("\n")
             : buildOpenClawToolFallbackText({
@@ -118,12 +118,12 @@ export function buildSystemPromptToolingSection(params: {
           ...(toolSchemaDirectoryPrompt
             ? ["", "### Deferred Tool Schemas", toolSchemaDirectoryPrompt]
             : []),
-          "The AGENTS.md Tools section guides usage; it never grants availability.",
+          "A Tools section in AGENTS.md guides usage. It never makes a tool available.",
           ...(mcpServerInstructions.length > 0
             ? [
                 "",
                 "## MCP Server Instructions",
-                "Server-wide guidance published by the MCP servers behind the tools above; it applies to that server's tools.",
+                "Each MCP server published this guidance for its own tools.",
                 ...mcpServerInstructions.flatMap((entry) => [
                   `### ${entry.server}`,
                   entry.instructions,
@@ -134,7 +134,7 @@ export function buildSystemPromptToolingSection(params: {
       : []),
     ...(params.webSearchUnconfigured && !availableTools.has("web_search")
       ? [
-          "Web search is supported but not configured. Set it up with `openclaw configure --section web` or Settings → Ask OpenClaw; `web_search` is unavailable until configured.",
+          "`web_search` is unavailable until web search is configured: `openclaw configure --section web` or Settings → Ask OpenClaw.",
         ]
       : []),
   ];

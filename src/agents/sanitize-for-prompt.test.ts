@@ -32,9 +32,9 @@ it("sanitizes sandbox workspace and mount strings", () => {
       agentWorkspaceMount: "/mnt\u2028mount",
     },
   });
-  expect(prompt).toContain("Sandbox container workdir: /workspace");
+  expect(prompt).toContain("Container workdir: /workspace");
   expect(prompt).toContain(
-    "Sandbox host mount source (file tools bridge only; not valid inside sandbox exec): /hostspace",
+    "Host mount source (file tools only, not valid inside sandbox exec): /hostspace",
   );
   expect(prompt).toContain("(mounted at /mntmount)");
   expect(prompt).not.toContain("Sandbox browser observer (noVNC):");

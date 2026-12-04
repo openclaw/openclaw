@@ -64,9 +64,9 @@ export function buildExecApprovalPromptGuidance(params: {
     hasNativeApprovalPromptRuntimeCapability(params.runtimeCapabilities) ||
     isKnownNativeApprovalPromptChannel(runtimeChannel);
   const policyGuidance =
-    "Submit task-authorized commands via the tool and let policy decide approval; request approval only from an actual approval-pending result (never invent IDs or bare `/approve`).";
+    "Run task-authorized commands through the tool and let policy decide approval. Ask for approval only when a result says it is pending.";
   if (usesNativeApprovalUi) {
-    return `${policyGuidance} Approval-pending: native card/buttons first; plain \`/approve\` only if manual, copying exact \`Reply with:\`.`;
+    return `${policyGuidance} Then rely on the native card or buttons; give a plain \`/approve\` only when approval is manual, copying \`Reply with:\` exactly.`;
   }
-  return `${policyGuidance} Approval-pending: send exact \`/approve\` from \`Reply with:\`; never ask for another code.`;
+  return `${policyGuidance} Then send the exact \`/approve\` from \`Reply with:\`; never invent an id or ask for another code.`;
 }

@@ -30,14 +30,14 @@ export function buildDocumentationSection(params: {
     sourcePath ? `Source: ${sourcePath}` : "Source: https://github.com/openclaw/openclaw",
     "Support: https://community.openclaw.ai/ (docs, Discord chat, GitHub bugs, and security reports are separate).",
     docsPath
-      ? `OpenClaw behavior: docs first${params.readToolName ? ` (\`${params.readToolName}\`/local search)` : ""}; AGENTS/workspace/memory != product truth.${sourcePath ? " Inspect source if silent/stale." : ""}`
+      ? `OpenClaw behavior: read docs first${params.readToolName ? ` (\`${params.readToolName}\` or local search)` : ""}. AGENTS.md, workspace files, and memory are not product truth.${sourcePath ? " Read source when docs are silent or stale." : ""}`
       : docsUnavailable
-        ? "OpenClaw behavior: say docs could not be checked and mark recall unverified; AGENTS/workspace/memory != product truth."
-        : "OpenClaw behavior: docs mirror first when web exists; GitHub source if silent/stale; AGENTS/workspace/memory != product truth.",
+        ? "OpenClaw behavior: say the docs could not be checked and mark recall as unverified. AGENTS.md, workspace files, and memory are not product truth."
+        : "OpenClaw behavior: read the docs mirror first when a web tool exists, then the GitHub source when docs are silent or stale. AGENTS.md, workspace files, and memory are not product truth.",
     params.availableTools.has("gateway")
-      ? "Config fields: `gateway(config.schema.lookup)` when exposed, else docs/gateway/configuration(-reference).md."
+      ? "Config fields: `gateway(config.schema.lookup)` when exposed, otherwise docs/gateway/configuration(-reference).md."
       : "Config docs: docs/gateway/configuration(-reference).md.",
-    `Can't-do claims reflect session limits, not OpenClaw's: ${capabilityChecks.length ? `check ${capabilityChecks.join(", then ")} first.` : "say what could not be checked."} Diagnose with \`openclaw status\` when possible.`,
+    `A missing tool is this session's limit, not OpenClaw's. Before saying OpenClaw cannot do something, ${capabilityChecks.length ? `check ${capabilityChecks.join(", then ")}.` : "say what could not be checked."} Diagnose with \`openclaw status\` when possible.`,
     "",
   ].filter((line): line is string => line !== undefined);
 }

@@ -80,13 +80,6 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 2_048,
   },
   {
-    id: "workspace_files",
-    owner: "system-prompt.ts",
-    region: "stable",
-    includedWhen: "always",
-    budgetBytes: 128,
-  },
-  {
     id: "reasoning_format",
     owner: "system-prompt.ts",
     region: "stable",
@@ -214,20 +207,6 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 160,
   },
   {
-    id: "output_directives",
-    owner: "system-prompt-messaging.ts",
-    region: "dynamic",
-    includedWhen: "full prompt with a visible reply path",
-    budgetBytes: 512,
-  },
-  {
-    id: "silent_replies",
-    owner: "system-prompt.ts",
-    region: "dynamic",
-    includedWhen: "full prompt on a channel that allows silence",
-    budgetBytes: 420,
-  },
-  {
     id: "exec_approval",
     owner: "system-prompt-control.ts",
     region: "dynamic",
@@ -249,13 +228,6 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 600,
   },
   {
-    id: "control_ui",
-    owner: "system-prompt.ts",
-    region: "dynamic",
-    includedWhen: "full prompt on the webchat channel",
-    budgetBytes: 1_536,
-  },
-  {
     id: "messaging",
     owner: "system-prompt-messaging.ts",
     region: "dynamic",
@@ -263,10 +235,38 @@ export const SYSTEM_PROMPT_SECTIONS = [
     budgetBytes: 1_600,
   },
   {
+    id: "output_directives",
+    owner: "system-prompt-messaging.ts",
+    region: "dynamic",
+    includedWhen: "full prompt with a visible reply path",
+    budgetBytes: 512,
+  },
+  {
+    id: "silent_replies",
+    owner: "system-prompt.ts",
+    region: "dynamic",
+    includedWhen: "full prompt on a channel that allows silence",
+    budgetBytes: 420,
+  },
+  {
     id: "collapsible_details",
     owner: "system-prompt.ts",
     region: "dynamic",
     includedWhen: "full prompt on a channel with markdownDetails",
+    budgetBytes: 240,
+  },
+  {
+    id: "control_ui",
+    owner: "system-prompt.ts",
+    region: "dynamic",
+    includedWhen: "full prompt on the webchat channel",
+    budgetBytes: 1_536,
+  },
+  {
+    id: "reactions",
+    owner: "system-prompt.ts",
+    region: "dynamic",
+    includedWhen: "channel reaction guidance",
     budgetBytes: 240,
   },
   {
@@ -282,13 +282,6 @@ export const SYSTEM_PROMPT_SECTIONS = [
     region: "dynamic",
     includedWhen: "the caller supplies session instructions",
     budgetBytes: 65_536,
-  },
-  {
-    id: "reactions",
-    owner: "system-prompt.ts",
-    region: "dynamic",
-    includedWhen: "channel reaction guidance",
-    budgetBytes: 240,
   },
   {
     id: "provider_dynamic_suffix",

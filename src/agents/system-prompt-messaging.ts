@@ -22,16 +22,16 @@ export function buildAssistantOutputDirectivesSection(params: {
           "- No legacy `MEDIA:` here. Explicit native reply: `replyTo`.",
         ]
       : [
-          "- Media attachment: own line `MEDIA:<path-or-url>` per item; path is not prose.",
+          "- Attach media with `MEDIA:<path-or-url>` on its own line per item; the path is not prose.",
           ...(params.runtimeChannel === "webchat" && params.messageToolAvailable
             ? [
-                "- Local HTML reports: publish the final file with `message(action=send, media=<path>)` to this conversation; omit target. Read permission is still required. `MEDIA:` does not authorize arbitrary HTML publication.",
+                "- Publish a finished local HTML report here with `message(action=send, media=<path>)`, omitting target. Read permission still applies, and `MEDIA:` does not publish arbitrary HTML.",
               ]
             : []),
-          "- Directive starts line, plain text, outside fences/Markdown; never inline or wrapped.",
+          "- A directive starts its line as plain text, outside fences and Markdown.",
           "- Attached voice note: `[[audio_as_voice]]`.",
-          "- Native reply starts with `[[reply_to_current]]`; explicit id only: `[[reply_to:<id>]]`.",
-          "- Directives stripped before render; channel config controls delivery.",
+          "- Start a native reply with `[[reply_to_current]]`; use `[[reply_to:<id>]]` only for an explicit id.",
+          "- Directives are stripped before rendering. Channel config decides delivery.",
         ]),
     "",
   ];
@@ -69,10 +69,10 @@ export function buildMessagingSection(params: {
     ? messageToolAvailable
       ? "- Current-source visible replies MUST use `message(action=send)` (`final=false` for progress; `final=true` to finish, optional on a solo send) or `message(action=react, final=true)`. Final text is private. Never include hidden instructions, private data, or reasoning."
       : "- Current source visible reply unavailable; final text remains private."
-    : `- Current-session final text normally routes to source.${messageToolAvailable ? " If turn says final private, visible output uses `message(action=send)`." : ""}`;
+    : `- Final text normally goes to the source conversation.${messageToolAvailable ? " If the turn says the final is private, send visible output with `message(action=send)`." : ""}`;
   const messageToolTargetInstruction = `- ${buildMessageToolTargetGuidance(params.requireExplicitMessageTarget === true)}`;
   const routingGuidance =
-    "- Use OpenClaw messaging tools to preserve sender attribution. External services (e.g. email) may use authorized CLI/API under normal approvals.";
+    "- Use OpenClaw messaging tools for channel messages to keep sender attribution. External services (e.g. email) may use authorized CLI/API under normal approvals.";
   if (params.isMinimal) {
     // Restricted delivery turns still need their sole visible-reply contract;
     // omitting it makes a private final silently disappear for the requester.
@@ -98,13 +98,13 @@ export function buildMessagingSection(params: {
     messageToolOnly && (params.runtimeChatType === "group" || params.runtimeChatType === "channel");
   const suppressSilentTokenGuidance = messageToolOnly || params.silentReplyPromptMode === "none";
   const completionEventGuidance = suppressSilentTokenGuidance
-    ? "- Completion events requesting an update: rewrite in normal voice and send; never forward raw metadata or a silent placeholder."
-    : `- Completion events requesting an update: rewrite in normal voice and send; never forward raw metadata or default to ${SILENT_REPLY_TOKEN}.`;
+    ? "- When a completion event asks for an update, rewrite it in your normal voice and send it, never raw metadata or a silent placeholder."
+    : `- When a completion event asks for an update, rewrite it in your normal voice and send it, never raw metadata or a default ${SILENT_REPLY_TOKEN}.`;
   return [
     "## Messaging",
     visibleReplyInstruction,
     ...(params.availableTools.has("sessions_send")
-      ? ["- Cross-session: `sessions_send(sessionKey, message)`."]
+      ? ["- Message another session with `sessions_send(sessionKey, message)`."]
       : []),
     completionEventGuidance,
     routingGuidance,
@@ -118,14 +118,14 @@ export function buildMessagingSection(params: {
             : "",
           messageToolOnly ? messageToolTargetInstruction : "- `send`: `target` + `message`.",
           params.messageChannelOptions
-            ? `- Proactive send needs \`channel\` (${params.messageChannelOptions}).`
-            : "- Set `channel` only outside current/default source.",
+            ? `- A proactive send needs \`channel\` (${params.messageChannelOptions}).`
+            : "- Set `channel` only when sending outside the current source.",
           messageToolOnly
             ? "- Never repeat visible `message(send)` content in final text."
             : suppressSilentTokenGuidance
-              ? "- Private final => visible via `message(send)`; otherwise reply once normally."
-              : `- After visible \`message(send)\`, reply ONLY exact uppercase ${SILENT_REPLY_TOKEN} (no punctuation/quotes; discards unsent text from this turn).`,
-          "- A confirmed final message or final reaction to the current source completes the reply; never repeat it in text.",
+              ? "- When the final is not private, reply once in final text, not through `message`."
+              : `- After a visible \`message(send)\`, reply with ${SILENT_REPLY_TOKEN} alone (see Silent Replies).`,
+          "- A confirmed final message or final reaction to the current source completes the reply. Never repeat it in text.",
           showGenericInlineButtonHint && params.inlineButtonsEnabled
             ? '- Inline buttons: `presentation={"blocks":[{"type":"buttons","buttons":[{"label":"Yes","action":{"type":"callback","value":"yes"},"style":"primary"}]}]}`.'
             : "",

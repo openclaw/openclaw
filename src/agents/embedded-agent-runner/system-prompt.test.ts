@@ -246,7 +246,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     const prompt = await buildConfiguredAgentSystemPrompt(params);
 
     expect(prompt).not.toContain("Active exec sessions");
-    expect(prompt).toContain("Before input: process log");
+    expect(prompt).toContain("Before sending input to a background command");
     expect(prompt).toContain("waitingForInput/stdinWritable");
     expect(prompt).toContain("process list");
 

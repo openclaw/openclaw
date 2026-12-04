@@ -11,7 +11,7 @@ describe("system prompt messaging routing", () => {
         runtimeInfo: { channel },
       });
     expect(prompt("webchat", ["message"])).toContain(
-      "Local HTML reports: publish the final file with `message(action=send, media=<path>)`",
+      "Publish a finished local HTML report here with `message(action=send, media=<path>)`",
     );
     expect(prompt("webchat", ["read"])).not.toContain("Local HTML reports:");
     expect(prompt("telegram", ["message"])).not.toContain("Local HTML reports:");
@@ -50,7 +50,9 @@ describe("system prompt messaging routing", () => {
       runtimeInfo: { channel: testCase.channel, chatType: testCase.chatType },
     });
     expect(prompt.includes("## Silent Replies")).toBe(testCase.silent);
-    expect(prompt.includes("Only that whole reply is silent.")).toBe(testCase.silent);
+    expect(prompt.includes("Only a reply that is entirely NO_REPLY is silent")).toBe(
+      testCase.silent,
+    );
   });
 
   it.each(["webchat", "discord", "telegram"])(

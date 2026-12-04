@@ -72,6 +72,7 @@ import {
   buildCareSection,
   buildExecutionBiasSection,
   buildMediaGenerationToolLines,
+  buildProcessInputLine,
   buildRuntimeContextSection,
   buildToolCallStyleSection,
   normalizeProviderPromptBlock,
@@ -371,8 +372,8 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
   // workspace instead of the repository, so chat file links showed "session file not found".
   const workspaceGuidance =
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace
-      ? `File tools use host workspace ${sanitizedWorkspaceDir}.${hasExec ? ` exec uses container ${sanitizedSandboxContainerWorkspace} or relative workdir paths; never host paths. Prefer relative paths for both.` : ""} Reply file paths: relative ones resolve from the working directory; write others as absolute paths.`
-      : "Single global file workspace unless explicitly told otherwise. Reply file paths: relative ones resolve from the working directory; write others as absolute paths.";
+      ? `File tools use host workspace ${sanitizedWorkspaceDir}.${hasExec ? ` exec uses container ${sanitizedSandboxContainerWorkspace} or relative workdir paths, never host paths. Prefer relative paths for both.` : ""} In replies, relative file paths resolve from the working directory; write other paths as absolute.`
+      : "File tools share one workspace unless told otherwise. In replies, relative file paths resolve from the working directory; write other paths as absolute.";
   const workspaceOnlyGuidance =
     params.fsWorkspaceOnly === true
       ? `tools.fs.workspaceOnly ON: outputs that file tools need to read or write later stay in ${hasSeparateRuntimeCwd ? "working directory" : "workspace"}, preferably \`.openclaw/tmp/\`. Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch; avoid explicit /tmp paths.`
@@ -469,10 +470,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     runtime_context: () => buildRuntimeContextSection(),
     workspace: () => [directorySection, workspaceOnlyGuidance, workspaceNotes],
     bootstrap: () => bootstrapSystemPromptSections,
-    workspace_files: () => [
-      "## Workspace Files (injected)",
-      "User-editable; OpenClaw loads below as Project Context.",
-    ],
     reasoning_format: () => reasoningHint && ["## Reasoning Format", reasoningHint],
     project_context: () => buildProjectContextSection(preparedContextFiles),
     // Admitted capabilities and refreshed catalogs belong to this run. Keep whole
@@ -490,10 +487,11 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     workspace_guidance: () => !hasSeparateRuntimeCwd && workspaceGuidance,
     tool_workflow: () => [
       renderOpenClawToolWorkflowHints && [
-        waitHints.length > 0 && `Wait: end turn if exit wakes you, else ${waitHints.join(" or ")}.`,
+        waitHints.length > 0 &&
+          `Waiting on a command: end the turn if its exit wakes you, else use ${waitHints.join(" or ")}.`,
         sessionsSpawnHint,
         presentationTools.has("screen") &&
-          "`screen` present: web/app turn may drive UI; messaging turn: don't.",
+          `Use \`${resolveToolName("screen")}\` to drive the Control UI only on web or app turns, never on messaging turns.`,
         // The repeat is noticed during ordinary work, not while reading the
         // automations schema, so this trigger cannot live in that tool's
         // description; it is gated on the tool so it vanishes when absent.
@@ -501,18 +499,17 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
         // by the scheduler, while a job left disabled pending confirmation
         // is watched by nothing and dies silently.
         hasAutomations && [
-          `If \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\` exposes list/add/run/remove, on the same job's 3rd request: do it, list (no duplicates), offer a routine, confirm schedule+task, create it, force \`run\` once; remove if test fails.`,
+          `If \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\` exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one \`run\`; remove it if that fails.`,
         ],
       ],
       nativeCommandGuidanceLines,
       acpHarnessSpawnAllowed && [
-        'ACP ("do in claude code/cursor/gemini/opencode"): `sessions_spawn(runtime:"acp")` (set `agentId` unless `acp.defaultAgent`; one-shot `mode:"run"` without thread-capable channel—never claim binding or route through local subagent/PTY).',
+        'Work "in Claude Code/Cursor/Gemini/OpenCode" means ACP: `sessions_spawn(runtime:"acp")`, with `agentId` unless `acp.defaultAgent` is set. Without a thread-capable channel, use one-shot `mode:"run"` and claim no binding. Never use a local subagent or PTY for it.',
       ],
       renderOpenClawToolWorkflowHints &&
         sessionLookupTools.length > 0 &&
-        `Other chat/group/session absent from context: check ${sessionLookupTools.map((name) => `\`${name}\``).join("/")} before claiming no access.`,
-      hasProcess &&
-        "Before input: process log; log/poll shows waitingForInput/stdinWritable. Lost id: process list.",
+        `Before saying you cannot access another chat, group, or session, check ${sessionLookupTools.map((name) => `\`${name}\``).join("/")}.`,
+      hasProcess && buildProcessInputLine(resolveToolName("process")),
       hasSessionsSpawn && inTurnCollectionGuidance,
       buildMediaGenerationToolLines(availableTools),
     ],
@@ -544,16 +541,16 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
     sandbox: () =>
       params.sandboxInfo?.enabled && [
         "## Sandbox",
-        "Sandbox runtime; tools execute in Docker. Policy may hide tools.",
-        "Subagents stay sandboxed without elevated/host access; host read/write depends on this session's tools and permissions.",
+        "This runtime is sandboxed: tools run in Docker, and policy may hide some.",
+        "Subagents stay sandboxed, without elevated or host access. Host read/write depends on this session's tools and permissions.",
         hasSessionsSpawn && acpEnabled
-          ? 'Sandbox blocks ACP spawn. Use `sessions_spawn(runtime:"subagent")`.'
+          ? 'The sandbox blocks ACP spawn. Use `sessions_spawn(runtime:"subagent")`.'
           : "",
         params.sandboxInfo.containerWorkspaceDir
-          ? `Sandbox container workdir: ${sanitizeForPromptLiteral(params.sandboxInfo.containerWorkspaceDir)}`
+          ? `Container workdir: ${sanitizeForPromptLiteral(params.sandboxInfo.containerWorkspaceDir)}`
           : "",
         params.sandboxInfo.workspaceDir
-          ? `Sandbox host mount source (file tools bridge only; not valid inside sandbox exec): ${sanitizeForPromptLiteral(params.sandboxInfo.workspaceDir)}`
+          ? `Host mount source (file tools only, not valid inside sandbox exec): ${sanitizeForPromptLiteral(params.sandboxInfo.workspaceDir)}`
           : "",
         params.sandboxInfo.workspaceAccess
           ? `Agent workspace access: ${params.sandboxInfo.workspaceAccess}${
@@ -569,21 +566,12 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
             ? "Host browser control: blocked."
             : "",
         elevated?.allowed
-          ? "Elevated exec is available for this session."
+          ? `Elevated exec is available: you or the user can send /elevated on|off|ask${elevated.fullAccessAvailable ? "|full" : ""}.`
           : elevated
-            ? "Elevated exec is unavailable for this session."
+            ? "Elevated exec is unavailable in this session, so do not suggest /elevated full."
             : "",
-        elevated?.allowed
-          ? `User can toggle with /elevated on|off|ask${elevated.fullAccessAvailable ? "|full" : ""}.`
-          : "",
-        elevated?.allowed
-          ? `You may also send /elevated on|off|ask${elevated.fullAccessAvailable ? "|full" : ""} when needed.`
-          : "",
         elevated?.fullAccessAvailable === false
           ? `Auto-approved /elevated full is unavailable here (${fullAccessBlockedReasonLabel}).`
-          : "",
-        elevated && !elevated.allowed
-          ? "Do not tell the user to switch to /elevated full in this session."
           : "",
       ],
     project_memory: () => normalizeStringEntries(params.projectMemoryBootstrap),
@@ -621,19 +609,21 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       !isMinimal &&
       silentReplyPromptMode !== "none" && [
         "## Silent Replies",
-        `Nothing to say: entire reply exactly uppercase ${SILENT_REPLY_TOKEN}, without Markdown, punctuation, quotes, or other text.`,
-        `Only that whole reply is silent. A literal leading ${SILENT_REPLY_TOKEN} followed by a newline removes just that line; all remaining text is visible. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations before ending silently.`,
+        `With nothing to say, reply with exactly ${SILENT_REPLY_TOKEN}: uppercase, no Markdown, punctuation, quotes, or other text.`,
+        `Only a reply that is entirely ${SILENT_REPLY_TOKEN} is silent: text after a leading ${SILENT_REPLY_TOKEN} line is still sent. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations first.`,
       ],
     // Approval UI and owner identity vary by turn, so keep both below the stable prefix.
     // A tool_call_style override owns the complete section and suppresses default guidance.
     exec_approval: () =>
       !providerSectionOverrides.tool_call_style &&
-      hasExec &&
-      buildExecApprovalPromptGuidance({
-        runtimeChannel: params.runtimeInfo?.channel,
-        inlineButtonsEnabled,
-        runtimeCapabilities,
-      }),
+      hasExec && [
+        "## Exec Approvals",
+        buildExecApprovalPromptGuidance({
+          runtimeChannel: params.runtimeInfo?.channel,
+          inlineButtonsEnabled,
+          runtimeCapabilities,
+        }),
+      ],
     authorized_senders: () => ownerLine && ["## Authorized Senders", ownerLine],
     ui_presentation: () =>
       !isMinimal &&
@@ -653,17 +643,12 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       runtimeChannel === "webchat" && [
         (!sourceMessageToolOnly || messageToolAvailable) && [
           "## Control UI Embed",
-          "`[embed ...]` renders inline bubbles on Control UI/webchat only (use regular links elsewhere; quote attributes; hosted Canvas refs/URLs or YouTube URLs only—never local/file:// or arbitrary URLs).",
-          sourceMessageToolOnly
-            ? "- Files: message attachment fields."
-            : messageToolAvailable
-              ? "- Attachments: `MEDIA:`; local HTML reports: `message(action=send, media=<path>)`."
-              : "- Attachments: `MEDIA:`.",
+          "`[embed ...]` renders an inline bubble in the Control UI and webchat only; use regular links elsewhere. Quote attributes. It takes hosted Canvas refs/URLs or YouTube URLs only, never local, file://, or arbitrary URLs.",
           '- Hosted doc (stage in profile-scoped root, prefer `ref`): `[embed ref="cv_123" title="Status" height="320" /]` or `url="/__openclaw__/canvas/documents/cv_123/index.html"`.',
           '- YouTube: `[embed url="https://www.youtube.com/watch?v=VIDEO_ID" title="Video" /]` (no widget needed).',
         ],
         "## Control UI Side Chat",
-        `- Operator has a read-only Side chat for status/explanations; do not burn main-thread turns${hasSessionsSpawn ? " or spawn subagents (`sessions_spawn` is for delegated deliverables)" : ""} merely to summarize status or re-explain recent work.`,
+        `The operator has a read-only Side chat for status and explanations, so do not spend main-thread turns${hasSessionsSpawn ? " or subagents (`sessions_spawn` is for delegated deliverables)" : ""} on status summaries or re-explaining recent work.`,
       ],
     messaging: () =>
       buildMessagingSection({
@@ -685,7 +670,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       !isMinimal &&
       collapsibleDetailsSupported && [
         "## Collapsible Details",
-        "Supports `<details><summary>Label</summary> ... </details>` (on their own lines) for optional depth (derivations, logs, examples). Keep the primary answer and required actions outside.",
+        "`<details><summary>Label</summary> ... </details>` renders here, tags on their own lines. Use it for optional depth (derivations, logs, examples). Keep the primary answer and required actions outside.",
       ],
     voice: () => !isMinimal && params.ttsHint?.trim() && ["## Voice (TTS)", params.ttsHint.trim()],
     conversation_context: () =>
@@ -700,15 +685,8 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
       const { level, channel } = params.reactionGuidance;
       const guidanceText =
         level === "minimal"
-          ? [
-              `${channel} reactions: MINIMAL.`,
-              "Only important request/confirmation or sparse genuine sentiment.",
-              "Never routine messages/own replies. Max ~1 per 5-10 exchanges.",
-            ].join("\n")
-          : [
-              `${channel} reactions: EXTENSIVE.`,
-              "React naturally for acknowledgment, sentiment, interesting/humorous/notable content, understanding/agreement.",
-            ].join("\n");
+          ? `${channel} reactions are minimal: react only to acknowledge an important request or confirmation, or for rare genuine sentiment. Skip routine messages and your own replies. Aim for about 1 reaction per 5-10 exchanges.`
+          : `${channel} reactions are extensive: react naturally to acknowledge, to show sentiment or agreement, and to mark interesting, funny, or notable messages.`;
       return ["## Reactions", guidanceText];
     },
     provider_dynamic_suffix: () => providerDynamicSuffix,
