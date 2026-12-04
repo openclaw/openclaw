@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { webhook } from "@line/bot-sdk";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   getSessionBindingService,
@@ -72,6 +73,7 @@ describe("buildLineMessageContext", () => {
     overrides: Partial<Omit<Parameters<typeof buildLineMessageContext>[0], "event">> = {},
   ) =>
     buildLineMessageContext({
+      buildContext: buildChannelInboundEventContext,
       event,
       allMedia: [],
       cfg,
@@ -85,6 +87,7 @@ describe("buildLineMessageContext", () => {
     overrides: Partial<Omit<Parameters<typeof buildLinePostbackContext>[0], "event">> = {},
   ) =>
     buildLinePostbackContext({
+      buildContext: buildChannelInboundEventContext,
       event,
       cfg,
       account,
