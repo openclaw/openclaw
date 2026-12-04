@@ -69,6 +69,11 @@ const CODEX_HOOK_MATCHER_NAMES_BY_TOOL_ID: Readonly<Record<string, readonly stri
   spawn_agent: CODEX_NATIVE_SPAWN_HOOK_NAMES,
 };
 
+// Codex reports a V2 tool as `<namespace><name>`; the namespace is configurable.
+const CODEX_NAMESPACED_HOOK_MATCHERS_BY_TOOL_ID: Readonly<Record<string, string>> = {
+  spawn_agent: "[a-z0-9_-]+spawn_agent",
+};
+
 type CodexHookEventName = "PreToolUse" | "PostToolUse" | "PermissionRequest" | "Stop";
 
 export type CodexNativePreToolUseFailure = {
@@ -711,6 +716,7 @@ function buildCodexNativeToolMatcher(toolNames: readonly string[] | undefined): 
     throw new TypeError("Codex native hook matcher requires at least one tool name");
   }
   const nativeNames = new Set<string>();
+  const namespacedPatterns = new Set<string>();
   let hasCustomToolName = false;
   for (const toolName of toolNames) {
     const canonicalToolName = toolName.trim();
@@ -724,10 +730,19 @@ function buildCodexNativeToolMatcher(toolNames: readonly string[] | undefined): 
     for (const nativeName of nativeAliases ?? [canonicalToolName]) {
       nativeNames.add(nativeName);
     }
+    const namespacedPattern = CODEX_NAMESPACED_HOOK_MATCHERS_BY_TOOL_ID[canonicalToolName];
+    if (namespacedPattern) {
+      namespacedPatterns.add(namespacedPattern);
+    }
   }
   const sortedNames = Array.from(nativeNames).toSorted();
-  if (!hasCustomToolName && sortedNames.every((toolName) => /^[A-Za-z0-9_]+$/.test(toolName))) {
+  if (
+    !hasCustomToolName &&
+    namespacedPatterns.size === 0 &&
+    sortedNames.every((toolName) => /^[A-Za-z0-9_]+$/.test(toolName))
+  ) {
     return sortedNames.join("|");
   }
-  return `(?i)^(?:${sortedNames.map(escapeRegExp).join("|")})$`;
+  const patterns = [...sortedNames.map(escapeRegExp), ...namespacedPatterns];
+  return `(?i)^(?:${patterns.join("|")})$`;
 }
