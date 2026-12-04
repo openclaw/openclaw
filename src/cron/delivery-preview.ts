@@ -3,12 +3,14 @@ import type { Result } from "@openclaw/normalization-core/result";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { getRuntimeVisibleChannelPlugin } from "../infra/outbound/runtime-visible-channels.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { SessionMetadataUnavailableError } from "../state/session-metadata-unavailable-error.js";
 import {
   CRON_AGENT_SELECTION_REQUIRED_MESSAGE,
   tryResolveCronJobEffectiveAgentId,
 } from "./agent-id.js";
+import { resolveCronDeliveryDefaultsScope } from "./delivery-defaults.js";
 import { resolveCronDeliveryPlan } from "./delivery-plan.js";
 import { hasExplicitCronDeliveryTarget } from "./delivery-target-validation.js";
 import type { CronDeliveryTargetContext } from "./isolated-agent/delivery-target-context.js";
@@ -28,14 +30,21 @@ import {
 import type { CronDeliveryPreview, CronStoredJob } from "./types.js";
 
 type CronDeliveryPreviewJob = Pick<CronStoredJob, "delivery" | "payload" | "sessionTarget"> &
-  Partial<Pick<CronStoredJob, "agentId" | "sessionKey" | "sourceConversation">>;
+  Partial<Pick<CronStoredJob, "agentId" | "sessionKey" | "sourceConversation" | "createdActor">>;
 
-function formatTarget(channel?: string, to?: string | null): string {
+function formatTarget(channel?: string, to?: string | null, threadId?: string | number): string {
   if (!channel) {
     return "last";
   }
   if (to) {
-    return `${channel}:${to}`;
+    const display =
+      threadId === undefined
+        ? undefined
+        : getRuntimeVisibleChannelPlugin(channel)?.messaging?.formatTargetDisplay?.({
+            target: to,
+            threadId,
+          });
+    return `${channel}:${display ?? to}`;
   }
   return channel;
 }
@@ -72,7 +81,10 @@ function prepareCronDeliveryPreview(params: CronDeliveryPreviewParams) {
       },
     };
   }
-  const plan = resolveCronDeliveryPlan(params.job);
+  const plan = resolveCronDeliveryPlan(
+    params.job,
+    resolveCronDeliveryDefaultsScope(params.cfg.cron, params.job, agentId),
+  );
   if (plan.mode === "none" && !hasExplicitCronDeliveryTarget(plan)) {
     return { preview: { label: "not requested", detail: "not requested" } };
   }
@@ -173,7 +185,7 @@ async function resolvePreparedCronDeliveryPreview(
     };
   }
   return {
-    label: `${plan.mode} -> ${formatTarget(resolved.channel, resolved.to)}`,
+    label: `${plan.mode} -> ${formatTarget(resolved.channel, resolved.to, resolved.threadId)}`,
     detail:
       plan.mode === "announce"
         ? "commits to the destination conversation; sends one external notification"

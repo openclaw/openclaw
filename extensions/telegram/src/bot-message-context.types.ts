@@ -1,5 +1,6 @@
 import type { Bot } from "grammy";
 import type { Message } from "grammy/types";
+import type { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type {
   ChannelIngressContextBinding,
   ResolvedChannelMessageIngress,
@@ -7,6 +8,7 @@ import type {
 import type { OpenClawConfig, DmPolicy } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginCommandDispatch } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import type { telegramSessionStoreRuntime } from "./bot-message-context.session.runtime.js";
 import type { TelegramMediaKind } from "./bot/body-helpers.js";
 import type { TelegramThreadSpec } from "./bot/helpers.js";
 import type { StickerMetadata, TelegramContext } from "./bot/types.js";
@@ -19,6 +21,8 @@ export type TelegramMediaRef = {
   path?: string;
   contentType?: string;
   fileName?: string;
+  /** Telegram source identity, stable across file-id changes and local restaging. */
+  fileUniqueId?: string;
   stickerMetadata?: StickerMetadata;
   sourceMessageId?: string;
   unavailable?: { reason: "oversize"; limit: string } | { reason: "download-failed" };
@@ -30,6 +34,8 @@ export type TelegramChannelIngressResolver = (
 
 export type TelegramMessageContextOptions = {
   threadSpec?: TelegramThreadSpec;
+  /** Telegram delivered this request as one original message from an identified human. */
+  directUserMessage?: boolean;
   commandSource?: "text" | "native";
   forceWasMentioned?: boolean;
   messageIdOverride?: string;
@@ -45,6 +51,8 @@ export type TelegramMessageContextOptions = {
   channelIngressResolvers?: readonly TelegramChannelIngressResolver[];
   /** A native plugin command that already ran and continued; the reply pipeline applies its result. */
   pluginCommandDispatch?: PluginCommandDispatch;
+  /** Batched messages an authorized Stop dropped from this sender's buffer before dispatch. */
+  cancelledQueuedCount?: number;
 };
 
 export type TelegramPromptContextEntry = NonNullable<
@@ -64,8 +72,9 @@ type TelegramMessageContextRuntimeOverrides = Partial<
   typeof import("./bot-message-context.runtime.js")
 >;
 
-export type TelegramMessageContextSessionRuntime =
-  typeof import("./bot-message-context.session.runtime.js");
+export type TelegramMessageContextSessionRuntime = typeof telegramSessionStoreRuntime & {
+  buildChannelInboundEventContext: typeof buildChannelInboundEventContext;
+};
 
 export type BuildTelegramMessageContextParams = {
   nativeCommandNames?: ReadonlyMap<string, string>;
@@ -100,8 +109,8 @@ export type BuildTelegramMessageContextParams = {
   resolveGroupRequireMention: (chatId: string | number, cfg: OpenClawConfig) => boolean;
   resolveTelegramGroupConfig: TelegramGroupConfigResolver;
   runtime?: TelegramMessageContextRuntimeOverrides;
-  sessionRuntime?: TelegramMessageContextSessionRuntime;
+  sessionRuntime: TelegramMessageContextSessionRuntime;
   upsertPairingRequest?: typeof import("openclaw/plugin-sdk/conversation-runtime").upsertChannelPairingRequest;
-  /** Global (per-account) handler for sendChatAction 401 backoff (#27092). */
+  /** Global (per-account) handler for sendChatAction 401 backoff. */
   sendChatActionHandler: TelegramSendChatActionHandler;
 };

@@ -61,7 +61,7 @@ case "$1" in
     printf 'cli:%s\\n' "$*" >> "$FIXTURE_ROOT/effects"
     case "$1" in
       --version) echo "OpenClaw \${CLI_VERSION:-${version}}" ;;
-      daemon) printf '{"service":{"loaded":%s}}\\n' "\${SERVICE_LOADED:-false}" ;;
+      daemon) printf '{"service":{"loaded":%s,"runtime":{"state":"active"}},"gateway":{"port":28789,"portSource":"service args"}}\\n' "\${SERVICE_LOADED:-false}" ;;
       gateway) printf '%s' "\${TMPDIR-unset}" > "$FIXTURE_ROOT/service-tmpdir" ;;
     esac
     ;;
@@ -80,12 +80,25 @@ esac
   const pin = {
     tag,
     revision,
-    artifacts: Object.fromEntries(
-      ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"].map((platform) => [
-        platform,
-        artifact,
-      ]),
-    ),
+    artifacts: {
+      ...Object.fromEntries(
+        ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"].map((platform) => [
+          platform,
+          artifact,
+        ]),
+      ),
+      ...Object.fromEntries(
+        ["windows-x64", "windows-arm64"].map((platform) => [
+          platform,
+          {
+            ...artifact,
+            executable: `bun-${platform}/bun.exe`,
+            authenticodeSigned: true,
+            testOnly: false,
+          },
+        ]),
+      ),
+    },
   };
   writeFileSync(join(root, "pin.json"), JSON.stringify(pin));
   writeFileSync(join(root, "registry.json"), JSON.stringify({ latest: version, beta: version }));
@@ -298,7 +311,7 @@ describe("install.sh Bun runtime", () => {
       expect(sha(readFileSync(target))).toBe(f.artifact.executableSha256);
       expect(readFileSync(join(f.root, "service-tmpdir"), "utf8")).toBe(f.tmp);
       expect(readFileSync(join(f.root, "effects"), "utf8")).toBe(
-        `add:add -g --trust openclaw@${version} launcher:${target}\ncli:--version\ncli:daemon status --json\ncli:gateway install --runtime bun --runtime-path ${target} --force\n`,
+        `add:add -g --trust openclaw@${version} launcher:${target}\ncli:--version\ncli:daemon status --json\ncli:gateway install --runtime bun --runtime-path ${target} --force --port 28789\n`,
       );
       expect(readFileSync(join(f.home, ".bashrc"), "utf8").trim().split("\n").at(-1)).toBe(
         `export PATH="${f.home}/.bun/bin:$PATH"`,
@@ -309,7 +322,7 @@ describe("install.sh Bun runtime", () => {
       expect(updated.status, output(updated)).toBe(0);
       const updatedTarget = join(f.home, ".openclaw/tools/bun-openclaw-new-pin/bun");
       expect(readFileSync(join(f.root, "effects"), "utf8")).toContain(
-        `cli:gateway install --runtime bun --runtime-path ${updatedTarget} --force`,
+        `cli:gateway install --runtime bun --runtime-path ${updatedTarget} --force --port 28789`,
       );
       expect(readdirSync(f.tmp)).toEqual([]);
     },
@@ -400,7 +413,14 @@ describe("install.sh Bun runtime", () => {
     expect(readFileSync(join(f.root, "effects"), "utf8")).not.toContain("cli:gateway");
   });
 
-  it.each(["duplicate key", "escaped value", "path key"])("rejects ambiguous pin: %s", (fault) => {
+  it.each([
+    "duplicate key",
+    "escaped value",
+    "path key",
+    "boolean tag",
+    "trailing boolean text",
+    "duplicate boolean key",
+  ])("rejects ambiguous pin: %s", (fault) => {
     const f = fixture();
     let pin = JSON.stringify(f.pin);
     if (fault === "duplicate key") {
@@ -411,6 +431,18 @@ describe("install.sh Bun runtime", () => {
     }
     if (fault === "path key") {
       pin = pin.replace('"artifacts":', '"artifacts/linux-x64":');
+    }
+    if (fault === "boolean tag") {
+      pin = pin.replace(`"tag":"${tag}"`, '"tag":true');
+    }
+    if (fault === "trailing boolean text") {
+      pin = pin.replace('"authenticodeSigned":true', '"authenticodeSigned":truex');
+    }
+    if (fault === "duplicate boolean key") {
+      pin = pin.replace(
+        '"authenticodeSigned":true',
+        '"authenticodeSigned":true,"authenticodeSigned":false',
+      );
     }
     writeFileSync(join(f.root, "pin.json"), pin);
     const result = f.run(["--runtime", "bun", "--dry-run"]);

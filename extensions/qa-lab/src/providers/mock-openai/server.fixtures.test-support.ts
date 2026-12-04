@@ -1,4 +1,3 @@
-import { buildHarnessVisibleReplyGuidance } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { expect } from "vitest";
 import type { startQaMockOpenAiServer } from "./server.js";
 import {
@@ -12,12 +11,6 @@ import {
 } from "./server.test-harness.js";
 
 type Options = Record<string, unknown>;
-
-export const currentReplyPolicy = buildHarnessVisibleReplyGuidance({
-  sourceReplyDeliveryMode: "message_tool_only",
-  messageToolAvailable: true,
-  currentConversation: { currentChannelProvider: "telegram", currentChannelId: "123" },
-});
 
 export function settleParent(
   server: Pick<Awaited<ReturnType<typeof startQaMockOpenAiServer>>, "terminalRequesters">,
@@ -60,7 +53,6 @@ export const respondOpenAi = requestWith(expectOpenAiNonStreamingResponsesJson);
 export const readResponse = requestWith(expectResponses, { stream: false });
 export const responseOpenAi = requestWith(expectResponses, { stream: false, ...openAi });
 export const streamResponse = requestWith(expectResponses, { stream: true });
-export const streamOpenAi = requestWith(expectResponses, { stream: true, ...openAi });
 export const postPlain = requestWith(postResponses, { stream: false });
 export const postStream = requestWith(postResponses, { stream: true });
 

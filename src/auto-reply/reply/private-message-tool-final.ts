@@ -40,7 +40,7 @@ export function warnPrivateMessageToolFinal(params: {
   finalTextLength: number;
 }): void {
   privateFinalReplyLogger.warn(
-    "agent produced a private final reply without calling the configured delivery tool (message_tool_only); response kept private and not delivered to the source channel",
+    "agent produced a private final reply without confirmed final delivery to the source channel (message_tool_only)",
     {
       sessionKey: params.sessionKey,
       channel: params.channel,

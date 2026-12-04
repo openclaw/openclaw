@@ -6,6 +6,7 @@ export * from "./schema/human-mentions.js";
 export * from "./schema/presence.js";
 export * from "./schema/templates.js";
 export * from "./schema/template-drafts.js";
+export { ModelsAuthProfileRenameParamsSchema } from "./schema/model-auth-profile.js";
 export * from "./public-schema-push.js";
 export * from "./public-schema-users.js";
 export * from "./public-schema-plugins.js";
@@ -226,7 +227,10 @@ export {
   SystemAgentSetupRuntimeStartResultSchema,
   WizardStartParamsSchema,
   McpAuthLoginParamsSchema,
+  McpAuthLoginResultSchema,
   McpAuthLogoutParamsSchema,
+  McpAuthStatusParamsSchema,
+  McpAuthStatusResultSchema,
   WizardNextParamsSchema,
   WizardCancelParamsSchema,
   WizardStatusParamsSchema,
@@ -329,6 +333,9 @@ export {
   ModelsProbeTargetResultSchema,
   SkillsStatusParamsSchema,
   ToolsCatalogParamsSchema,
+  ToolUsageStatusParamsSchema,
+  ToolUsageImportParamsSchema,
+  ToolUsageResetParamsSchema,
   GitHubIdentitySourceSchema,
   GitHubAuthorSchema,
   GitHubIdentityFactsSchema,
@@ -356,6 +363,8 @@ export {
   ToolsEffectiveParamsSchema,
   ToolsInvokeParamsSchema,
   SkillsInstallParamsSchema,
+  SkillsCategoriesParamsSchema,
+  SkillsCategoriesResultSchema,
   SkillsSearchParamsSchema,
   SkillsSearchResultSchema,
   SkillsDetailParamsSchema,
@@ -388,6 +397,7 @@ export {
   CronJobSchema,
   CronListParamsSchema,
   CronStatusParamsSchema,
+  CronAcknowledgeFailureParamsSchema,
   CronGetParamsSchema,
   CronAddParamsSchema,
   CronAddJobResultSchema,
@@ -481,8 +491,11 @@ export {
   ChatToolTitlesResultSchema,
   ChatPredictParamsSchema,
   ChatPredictResultSchema,
+  ChatPendingInputsOwnParamsSchema,
   ChatPendingInputsDismissParamsSchema,
   ChatPendingInputsDismissResultSchema,
+  ChatSteerNowParamsSchema,
+  ChatSteerNowResultSchema,
   UpdateRunParamsSchema,
   UpdateRunRecordSchema,
   UpdateRunResultSchema,
@@ -508,9 +521,13 @@ export {
   ProjectsSearchRemoteResultSchema,
   ProjectsRemoveParamsSchema,
   ProjectsRemoveResultSchema,
+  ProjectsRenameParamsSchema,
+  ProjectsRenameResultSchema,
   WorktreeRecordSchema,
   WorktreesListParamsSchema,
   WorktreesListResultSchema,
+  WorktreesSessionOwnersParamsSchema,
+  WorktreesSessionOwnersResultSchema,
   WorktreesCreateParamsSchema,
   WorktreesRemoveParamsSchema,
   WorktreesRemoveResultSchema,

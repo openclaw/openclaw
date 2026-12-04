@@ -550,7 +550,7 @@ describe("buildAttemptSystemPrompt", () => {
         );
         expect(capabilityToolNames.has("write")).toBe(true);
         expect(capabilityToolNames.has("read")).toBe(false);
-        expect(system).not.toContain("read exact <location>");
+        expect(system).not.toContain("read exact `<location>`");
       } else {
         expect(/"name":"(?:read|skills_read)"/.test(JSON.stringify(payload.tools))).toBe(expected);
       }
@@ -576,7 +576,7 @@ describe("buildAttemptSystemPrompt", () => {
       expect(prepared.systemPromptText).toContain(skillsCatalog);
       const hidden = await refreshSystemPrompt(prepared.systemPromptText, [write]);
       expect(hidden).not.toContain(skillsCatalog);
-      expect(hidden).not.toContain("read exact <location>");
+      expect(hidden).not.toContain("read exact `<location>`");
       expect(prepared.systemPromptReport?.skills.promptChars).toBe(0);
       expect(fixture.effectiveTools.some(({ name }) => name === "exec")).toBe(codeModeActive);
 
@@ -622,6 +622,25 @@ describe("buildAttemptSystemPrompt", () => {
     }
   });
 
+  it("keeps the session prompt when a completion wake inherits its producer's tool ceiling", async () => {
+    const ceiling = { skills: { prompt: "", toolsAllow: ["read", "write", "exec"] } };
+    const userTurn = await preparePermissionPrompt({ attemptOverrides: { trigger: "user" } });
+    const wake = await preparePermissionPrompt({
+      ...ceiling,
+      attemptOverrides: {
+        trigger: "event",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      },
+    });
+    expect(wake.prepared.systemPromptText).toBe(userTurn.prepared.systemPromptText);
+    // A narrowly scoped run that is not a host wake keeps the minimal prompt.
+    const scoped = await preparePermissionPrompt({
+      ...ceiling,
+      attemptOverrides: { trigger: "user" },
+    });
+    expect(scoped.prepared.systemPromptText).not.toBe(userTurn.prepared.systemPromptText);
+  });
+
   it("keeps model instructions identical when only reasoning effort changes", async () => {
     const prompts = [];
     for (const effort of ["low", "high", "medium"] as const) {
@@ -656,7 +675,7 @@ describe("buildAttemptSystemPrompt", () => {
     const fixture = await preparePermissionPrompt();
     const { attempt, capabilityToolNames, prepared, read, refreshSystemPrompt, write } = fixture;
     const initialPrompt = prepared.systemPromptText;
-    expectText(initialPrompt, ["- exec:", "exec approval-pending:"]);
+    expectText(initialPrompt, ["- exec:", "Approval-pending:"]);
 
     attempt.permissionMode = "workspace";
     capabilityToolNames.delete("exec");
@@ -686,7 +705,7 @@ describe("buildAttemptSystemPrompt", () => {
         "Current runtime addition",
         "permissions to read-only",
       ],
-      ["- write:", "- exec:", "exec approval-pending:", "permissions to workspace"],
+      ["- write:", "- exec:", "Approval-pending:", "permissions to workspace"],
     );
     expect(refreshed.match(/## Permission change/g)).toHaveLength(1);
     expect(await refreshSystemPrompt(refreshed, [read])).toBe(refreshed);
@@ -839,11 +858,24 @@ describe("embedded session prompt delivery", () => {
         synthetic.prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n"),
       ).toMatch(
         turn.requireExplicitMessageTarget
-          ? /MUST use `message\(action=send\)`[\s\S]*target required this turn/u
-          : /MUST use `message\(action=send\)`/u,
+          ? /final text is private[\s\S]*target required this turn/u
+          : /final text is private/u,
       );
     },
   );
+
+  it("lets a tool-less turn return a result without asking for a send or reaction", async () => {
+    const { prepared } = await preparePermissionPrompt({
+      attemptOverrides: {
+        sourceReplyDeliveryMode: "message_tool_only",
+        requireExplicitMessageTarget: true,
+        messageToolFinalByDefault: false,
+      },
+    });
+    const guidance = prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
+    expect(guidance).toMatch(/final response/);
+    expect(guidance).not.toMatch(/message\(action=|target required|final=true|user gets nothing/);
+  });
 
   it("overrides a saved group's message-tool policy for an automatic CLI reply", async () => {
     const shared = {
@@ -867,14 +899,10 @@ describe("embedded session prompt delivery", () => {
       attemptOverrides: { ...shared, sourceReplyDeliveryMode: undefined },
     });
     expect(cli.prepared.systemPromptText).toBe(user.prepared.systemPromptText);
-    expect(cli.prepared.systemPromptText).toContain(
-      "You MUST use `message(action=send)` for visible text replies",
-    );
+    expect(cli.prepared.systemPromptText).toContain("MUST use `message(action=send)`");
     expect(
       cli.prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n"),
-    ).toContain(
-      "For this turn, reply normally in your final assistant message; OpenClaw delivers it here automatically. You MUST NOT send the same reply both with the message tool and in your final response.",
-    );
+    ).toContain("This turn's final text goes to the current source automatically.");
     expect(user.prepared.runtimeContextFragments).toEqual([]);
   });
 });

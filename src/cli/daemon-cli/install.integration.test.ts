@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -199,7 +200,7 @@ describe("runDaemonInstall integration", () => {
     await writeConfig({}, 2);
   });
 
-  it("migrates legacy runtime intent before planning and preserves a malformed pin", async () => {
+  it("copies legacy runtime intent before planning and preserves a malformed pin", async () => {
     await writeConfig({ gateway: { mode: "local" } });
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     const identity = ["gateway", "linux", resolveSystemdServiceName(process.env), configPath];
@@ -208,7 +209,8 @@ describe("runDaemonInstall integration", () => {
     const command = { programArguments: [process.execPath, "/fixture/openclaw.mjs", "gateway"] };
     serviceMock.readCommand.mockResolvedValue(command);
     await expect(runDaemonInstall({ json: true, force: true })).rejects.toThrow("__exit__:1");
-    expect(readConfigMachineState(key)).toBeUndefined();
+    // The copy needs no shared-state custody; Doctor retires the source row.
+    expect(readConfigMachineState(key)).toEqual({ version: 99 });
     expect(() =>
       runtimePinState.readDaemonRuntimePin({ kind: "gateway", env: process.env }, command),
     ).toThrow();
@@ -351,10 +353,11 @@ describe("runDaemonInstall integration", () => {
         "SERVICE_DEFINITION_UNKNOWN",
         "unsafe-permissions",
         "service directory",
+        ancestor,
         "group/world-writable",
         "chmod go-w",
       ],
-      ["private-path-canary", "MISSING_GATEWAY_TOKEN"],
+      ["MISSING_GATEWAY_TOKEN"],
     );
 
     await fs.chmod(ancestor, 0o700);
@@ -438,11 +441,7 @@ describe("runDaemonInstall integration", () => {
     );
     const before = await preparedSnapshotConfig();
     await expectPreservedConfig(before, "SERVICE_DEFINITION_SEALED");
-    expect((await fs.readdir(plannedState)).toSorted()).toEqual([
-      "control",
-      "gateway.systemd.env",
-      "tmp",
-    ]);
+    expect((await fs.readdir(plannedState)).toSorted()).toEqual(["control", "gateway.systemd.env"]);
     expect(await fs.readdir(path.join(plannedState, "control"))).toEqual(["services.sqlite"]);
     expect(await fs.readdir(effectiveState)).toEqual(["gateway.systemd.env"]);
   });
@@ -496,13 +495,60 @@ describe("runDaemonInstall integration", () => {
     const secret = "direct-install-capability-secret-canary";
     serviceMock.readDefinitionMutationCapability.mockRejectedValueOnce(new Error(secret));
     await expect(runDaemonInstall({ json: true, force: false })).rejects.toThrow("__exit__:1");
-    expect((await fs.readdir(tempHome)).toSorted()).toEqual(["control", "tmp"]);
+    expect((await fs.readdir(tempHome)).toSorted()).toEqual(["control"]);
     expect(await fs.readdir(path.join(tempHome, "control"))).toEqual(["services.sqlite"]);
     await expect(fs.access(configPath)).rejects.toMatchObject({ code: "ENOENT" });
     expect(serviceMock.readCommand).toHaveBeenCalledOnce();
     expect(serviceMock.install).not.toHaveBeenCalled();
     expectText(runtimeLogs.join("\n"), ["SERVICE_DEFINITION_UNKNOWN"], [secret]);
   });
+
+  it.skipIf(process.platform === "win32").each(["default", "work"])(
+    "publishes a usable terminal command after verified %s service installation",
+    async (profile) => {
+      const node = process.execPath;
+      await fs.rm(configPath);
+      tempHome = path.join(
+        accountHome,
+        profile === "default" ? ".openclaw" : ".openclaw-" + profile,
+      );
+      configPath = path.join(tempHome, "openclaw.json");
+      await fs.mkdir(tempHome, { recursive: true });
+      await writeConfig({
+        gateway: { mode: "local", auth: { mode: "token", token: "fixture-token" } },
+      });
+      const entrypoint = path.join(accountHome, "package/dist/index.mjs");
+      await fs.mkdir(path.dirname(entrypoint), { recursive: true });
+      await fs.writeFile(path.join(accountHome, "package/package.json"), '{"name":"openclaw"}');
+      await fs.writeFile(
+        entrypoint,
+        "console.log(JSON.stringify({profile:process.env.OPENCLAW_PROFILE,args:process.argv.slice(2)}))",
+      );
+      process.argv = [node, entrypoint];
+      serviceMock.isLoaded.mockResolvedValueOnce(false).mockResolvedValue(true);
+      await withEnvAsync(
+        {
+          OPENCLAW_HOME: undefined,
+          OPENCLAW_PROFILE: profile,
+          OPENCLAW_STATE_DIR: tempHome,
+          OPENCLAW_CONFIG_PATH: configPath,
+          SHELL: "/bin/bash",
+          PATH: "/usr/bin:/bin",
+          ZDOTDIR: undefined,
+          XDG_CONFIG_HOME: undefined,
+        },
+        async () => {
+          await runDaemonInstall({ json: true, force: true, runtimePath: node });
+        },
+      );
+      const output = execFileSync(path.join(accountHome, ".openclaw/bin/openclaw"), ["qr"], {
+        env: { HOME: accountHome, PATH: "/usr/bin:/bin" },
+        encoding: "utf8",
+      });
+      expect(JSON.parse(output)).toEqual({ profile, args: ["qr"] });
+      expect(serviceMock.install).toHaveBeenCalledOnce();
+    },
+  );
 
   it("auto-mints token when no source exists without embedding it into service env", async () => {
     await writeConfig(tokenConfig(), 2);

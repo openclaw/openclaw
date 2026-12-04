@@ -1,10 +1,14 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { GPT5_BEHAVIOR_CONTRACT as CODEX_GPT5_BEHAVIOR_CONTRACT } from "openclaw/plugin-sdk/provider-model-shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createAppServerOptions,
+  createThreadRequestAttemptParams as createAttemptParams,
+  DEFAULT_CODEX_RUNTIME_THREAD_CONFIG,
   createCodexRuntimePlanFixture,
   createParams,
   resetThreadLifecycleTestFixtures,
 } from "./thread-lifecycle.test-fixtures.js";
+import { buildThreadResumeParams } from "./thread-requests.js";
 import { buildTurnStartParams } from "./turn-params.js";
 
 type TurnParams = Parameters<typeof buildTurnStartParams>[0];
@@ -29,16 +33,6 @@ const deliveryValue = (turn: Awaited<ReturnType<typeof buildTurnStartParams>>) =
   turn.additionalContext?.openclaw_source_delivery?.value;
 const temporalValue = (turn: Awaited<ReturnType<typeof buildTurnStartParams>>) =>
   turn.additionalContext?.openclaw_temporal_context?.value;
-function permissionChange(notice: string) {
-  return {
-    owner: {},
-    baseExecOverrides: {},
-    notice,
-    request: vi.fn(),
-    applied: () => true,
-    recordApplied: vi.fn(),
-  };
-}
 
 afterEach(() => {
   resetThreadLifecycleTestFixtures();
@@ -145,7 +139,6 @@ it("carries explicit current policy without changing native turn input", async (
     prompt: "unchanged current request",
     messageChannel: "telegram",
     currentChannelId: "123",
-    permissionChange: permissionChange("Permission changed."),
   });
   const options = turnOptions({
     messageToolAvailable: true,
@@ -161,25 +154,20 @@ it("carries explicit current policy without changing native turn input", async (
   );
   const values = turns.map(deliveryValue);
   expect(values[0]).toContain("OpenClaw delivers your final response automatically");
-  expect(values[1]).toContain("You MUST use `message(action=send)`");
-  expect(values[1]).toContain(
-    "Use `message(action=send, final=false)` for chat updates and mid-task answers",
-  );
+  expect(values[1]).toContain("Use `message(action=send)`");
+  expect(values[1]).toContain("For progress, set `final=false`");
   expect(values[1]).toContain("Set `final=true`, or omit it,");
-  expect(values[1]).toContain("this conversation is the default target");
+  expect(values[1]).toContain("current source is default target");
   expect(values[1]).toContain("`message(action=send, final=false)`");
   expect(values[2]).toBe(values[0]);
   const deliveryOnly = await build({ messageToolFinalByDefault: false });
   const deliveryOnlyValue = deliveryValue(deliveryOnly);
-  expect(deliveryOnlyValue).toContain("Set `final=true` for a completed reply");
-  expect(deliveryOnlyValue).toContain("For sends this turn, omitting `final` means `final=false`.");
+  expect(deliveryOnlyValue).toContain("(`final=true`) or an added reaction");
+  expect(deliveryOnlyValue).toContain("omitting `final` means `final=false`");
   expect(values[0]).not.toContain("omitting `final` means `final=false`");
   for (const turn of turns) {
     expect(turn.input).toEqual(textInput(params.prompt));
     expect(turn.additionalContext?.openclaw_temporal_context).toBeDefined();
-    expect(turn.additionalContext?.openclaw_permission_change).toEqual(
-      application("Permission changed."),
-    );
     expect(turn.additionalContext?.openclaw_source_delivery?.kind).toBe("application");
     expect(
       Buffer.byteLength(turn.additionalContext!.openclaw_source_delivery!.value, "utf8"),
@@ -195,7 +183,7 @@ it("carries explicit current policy without changing native turn input", async (
     { sourceReplyDeliveryMode: "message_tool_only" },
     { messageToolAvailable: false, requireExplicitMessageTarget: true },
   );
-  expect(deliveryValue(unavailable)).toContain("it is not sent to this conversation");
+  expect(deliveryValue(unavailable)).toContain("remains private");
   for (const text of ["Use `message`", "target required", "final=false"]) {
     expect(deliveryValue(unavailable)).not.toContain(text);
   }
@@ -203,7 +191,9 @@ it("carries explicit current policy without changing native turn input", async (
     { sourceReplyDeliveryMode: "automatic" },
     { messageToolAvailable: false },
   );
-  expect(deliveryValue(finalOnly)).toContain("Include all pending answers in your final response");
+  expect(deliveryValue(finalOnly)).toContain(
+    "including questions received during ongoing work, in your final response",
+  );
   expect(deliveryValue(finalOnly)).not.toContain("message(action=send");
 });
 it("replaces channel delivery guidance on a routeless operator turn", async () => {
@@ -218,42 +208,12 @@ it("replaces channel delivery guidance on a routeless operator turn", async () =
   );
   const operatorTurn = await buildTurnStartParams(paramsForTurn(), options);
 
-  expect(deliveryValue(channelTurn)).toContain("this conversation is the default target");
-  expect(deliveryValue(operatorTurn)).toContain(
-    "OpenClaw delivers your final response automatically to the caller",
-  );
-  expect(deliveryValue(operatorTurn)).toContain("target required this turn");
+  expect(deliveryValue(channelTurn)).toContain("current source is default target");
+  expect(deliveryValue(operatorTurn)).toContain("the invoking workflow controls delivery");
+  expect(deliveryValue(operatorTurn)).toContain("specify its `target`");
   expect(deliveryValue(operatorTurn)).not.toContain("current source");
   expect(deliveryValue(operatorTurn)).not.toContain("final=false");
   expect(operatorTurn.input).toEqual(textInput(paramsForTurn().prompt));
-  const nonfinalOperatorTurn = await buildTurnStartParams(
-    paramsForTurn(undefined, { messageToolFinalByDefault: false }),
-    options,
-  );
-  expect(deliveryValue(nonfinalOperatorTurn)).toContain("omitting `final` means `final=false`");
-  expect(nonfinalOperatorTurn.input).toEqual(operatorTurn.input);
-});
-it("adds a permission notice without overwriting native supervised settings", async () => {
-  const notice = "Permission change. Continue with updated permissions.";
-  const params = paramsForTurn(undefined, {
-    permissionChange: permissionChange(notice),
-  });
-  const request = await buildTurnStartParams(params, {
-    ...turnOptions(),
-    model: "native-model",
-    modelProvider: "native-provider",
-    preserveNativeTurnSettings: true,
-  });
-
-  for (const key of ["model", "effort", "collaborationMode", "personality"]) {
-    expect(request).not.toHaveProperty(key);
-  }
-  expect(request.additionalContext).toEqual({
-    openclaw_active_computer: activeComputer,
-    openclaw_source_delivery: sourceDelivery,
-    openclaw_temporal_context: application(expect.stringContaining("## Temporal Context")),
-    openclaw_permission_change: application(notice),
-  });
 });
 
 it.each([
@@ -292,3 +252,94 @@ it.each([
     expect(turn.cyberAccessProgram).toBe(expected);
   },
 );
+
+describe("Codex app-server turn params", () => {
+  it.each(["user", "cron"] as const)(
+    "builds resume and %s turn params from the selected OpenClaw model",
+    async (trigger) => {
+      const params = createAttemptParams({ provider: "codex" });
+      params.modelId = "gpt-5.4-codex";
+      params.thinkLevel = "medium";
+      params.trigger = trigger;
+      const appServer = {
+        start: {
+          transport: "stdio" as const,
+          command: "codex",
+          args: ["app-server", "--listen", "stdio://"],
+          headers: {},
+        },
+        codeModeOnly: false,
+        requestTimeoutMs: 60_000,
+        approvalPolicy: "on-request" as const,
+        approvalsReviewer: "guardian_subagent" as const,
+        sandbox: "danger-full-access" as const,
+        connectionClass: "local-loopback" as const,
+        serviceTier: "flex" as const,
+      };
+
+      const resumeParams = await buildThreadResumeParams(params, {
+        threadId: "thread-1",
+        appServer,
+      });
+      expect(resumeParams).toEqual({
+        threadId: "thread-1",
+        excludeTurns: true,
+        initialTurnsPage: {
+          limit: 1,
+          sortDirection: "desc",
+          itemsView: "notLoaded",
+        },
+        model: "gpt-5.4-codex",
+        approvalPolicy: "on-request",
+        approvalsReviewer: "guardian_subagent",
+        config: {
+          ...DEFAULT_CODEX_RUNTIME_THREAD_CONFIG,
+          ...(trigger === "user" ? { include_collaboration_mode_instructions: false } : {}),
+        },
+        sandbox: "danger-full-access",
+        serviceTier: "flex",
+        personality: "none",
+        baseInstructions: expect.stringContaining(
+          "You are a personal assistant running inside OpenClaw.",
+        ),
+        developerInstructions: resumeParams.developerInstructions,
+      });
+      expect(resumeParams.developerInstructions).not.toContain(CODEX_GPT5_BEHAVIOR_CONTRACT);
+      const turnParams = await buildTurnStartParams(params, {
+        threadId: "thread-1",
+        cwd: "/tmp/workspace",
+        appServer,
+      });
+      expect(turnParams.turnTrigger).toBe(trigger);
+      expect(turnParams.threadId).toBe("thread-1");
+      expect(turnParams.cwd).toBe("/tmp/workspace");
+      expect(turnParams.model).toBe("gpt-5.4-codex");
+      expect(turnParams.approvalPolicy).toBe("on-request");
+      expect(turnParams.approvalsReviewer).toBe("guardian_subagent");
+      expect(turnParams.sandboxPolicy).toEqual({ type: "dangerFullAccess" });
+      expect(turnParams.serviceTier).toBe("flex");
+      const collaboration = turnParams.collaborationMode;
+      if (trigger === "user") {
+        expect(collaboration).toEqual({
+          mode: "default",
+          settings: {
+            model: "gpt-5.4-codex",
+            reasoning_effort: "medium",
+            developer_instructions: null,
+          },
+        });
+      } else {
+        expect(collaboration?.mode).toBe("default");
+        expect(collaboration?.settings.model).toBe("gpt-5.4-codex");
+        expect(collaboration?.settings.reasoning_effort).toBe("medium");
+        for (const instruction of [
+          "This is an OpenClaw cron automation turn",
+          "If it asks you to run an exact command, run that command before doing any investigation",
+          "Use context already provided by the runtime",
+        ]) {
+          expect(collaboration?.settings.developer_instructions).toContain(instruction);
+        }
+      }
+    },
+  );
+});

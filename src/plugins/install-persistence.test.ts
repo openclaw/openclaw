@@ -337,6 +337,32 @@ it("removes a replaced managed install directory before refreshing the registry"
   );
 });
 
+it.runIf(process.platform !== "win32")(
+  "keeps a reinstall recorded under another spelling of the same directory",
+  async () => {
+    mockEnabledPlugin("foo");
+    using directory = temporaryInstall("openclaw-plugin-alias-");
+    const realInstall = path.join(directory.root, "state", "extensions", "foo");
+    fs.mkdirSync(realInstall, { recursive: true });
+    const alias = path.join(directory.root, "state-alias");
+    fs.symlinkSync(path.join(directory.root, "state"), alias);
+    // Service wrote the real spelling; the shell reinstall records the alias spelling.
+    mockReplacedInstall("foo", {
+      source: "clawhub",
+      spec: "clawhub:foo",
+      installPath: realInstall,
+    });
+    await persistNpm("foo", {
+      install: {
+        source: "clawhub",
+        spec: "clawhub:foo",
+        installPath: path.join(alias, "extensions", "foo"),
+      },
+    });
+    expect(removeDirectory).not.toHaveBeenCalled();
+  },
+);
+
 it("preserves replaced npm install directories across generation updates", async () => {
   mockEnabledPlugin("codex");
   using directory = temporaryInstall("openclaw-plugin-persist-");
@@ -476,6 +502,31 @@ it.each(["schema", "disabled config"] as const)("rejects invalid %s", async (kin
   expect(enablePlugin).not.toHaveBeenCalled();
   expect(writeIndex).not.toHaveBeenCalled();
   expect(writeConfig).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: "install-only", enable: false, replaceUninstallMarker: true },
+  { name: "dependency install", replaceUninstallMarker: false },
+  { name: "already installed", installed: true, replaceUninstallMarker: true },
+  { name: "configured entry", configured: true, replaceUninstallMarker: true },
+  { name: "denied entry", denied: true, replaceUninstallMarker: true },
+])("preserves disablement for $name", async (options) => {
+  setManifests({ id: "alpha" });
+  if ("installed" in options) {
+    setInstalledPluginIndexInstallRecords({ alpha: npmInstall("alpha@0.9.0") });
+  }
+  const next = await persistNpm("alpha", {
+    config: {
+      plugins: {
+        entries: { alpha: { enabled: false, ...("configured" in options ? { config: {} } : {}) } },
+        ...("denied" in options ? { deny: ["alpha"] } : {}),
+      },
+    },
+    enable: "enable" in options ? options.enable : undefined,
+    replaceUninstallMarker: options.replaceUninstallMarker,
+  });
+  expect(next.plugins?.entries?.alpha?.enabled).toBe(false);
+  expect(enablePlugin).not.toHaveBeenCalled();
 });
 
 it("does not add disabled installs to restrictive allowlists", async () => {

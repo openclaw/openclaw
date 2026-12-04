@@ -53,7 +53,7 @@ type SlackTraceState = {
   tsCounter: number;
   /** Scripted benign rejection for the next chat.startStream call (scenario-owned). */
   rejectStartStreamCode: string | undefined;
-  rejectAppendStreamCode?: string;
+  rejectStreamCode?: string;
 };
 
 const traceRuntimeError = vi.fn();
@@ -130,7 +130,7 @@ afterEach(async () => {
   traceState.turnOutcome = null;
   traceState.dispatchDone = null;
   traceState.rejectStartStreamCode = undefined;
-  traceState.rejectAppendStreamCode = undefined;
+  traceState.rejectStreamCode = undefined;
 });
 
 const CHANNEL_ID = "C0TRACE";
@@ -263,9 +263,9 @@ function createRecordingSlackClient(): Record<string, unknown> {
   const acknowledge =
     (method: string, includeChannel = false) =>
     async (args: Record<string, unknown>) => {
-      if (method === "chat.appendStream" && traceState.rejectAppendStreamCode) {
-        const error = traceState.rejectAppendStreamCode;
-        traceState.rejectAppendStreamCode = undefined;
+      // An expired stream keeps rejecting appends and stop requests.
+      const error = method === "chat.update" ? undefined : traceState.rejectStreamCode;
+      if (error) {
         record(method, args, args.ts, { ok: false, error });
         throw Object.assign(new Error(`An API error occurred: ${error}`), {
           data: { ok: false, error },
@@ -563,7 +563,7 @@ function runSlackTrace(
     steps?: readonly DeliveryTraceStep[];
     configure?: Parameters<typeof setupSlackTrace>[2];
     record?: (call: RecordedWireCall) => void;
-    beforeStep?: (step: DeliveryTraceInStep) => void;
+    beforeStep?: (step: DeliveryTraceInStep) => void | Promise<void>;
     normalize?: boolean;
   } = {},
 ) {
@@ -592,7 +592,7 @@ function runSlackTrace(
         return dispatch;
       }
       return async (step) => {
-        beforeStep(step);
+        await beforeStep(step);
         await dispatch(step);
       };
     },
@@ -818,11 +818,8 @@ describe("slack delivery trace goldens", () => {
     });
   }
 
-  it.each([
-    ["start", "message_not_in_streaming_state"],
-    ["append", "message_not_in_streaming_state"],
-    ["append", "stream_timeout"],
-  ] as const)("keeps progress editable after native %s rejects with %s", async (method, code) => {
+  it("keeps progress editable after native start rejects with message_not_in_streaming_state", async () => {
+    const code = "message_not_in_streaming_state";
     const events = await runSlackTrace("progress-native-unified", {
       steps: turnSteps(
         { kind: "partial", text: "Checking the first file." },
@@ -836,26 +833,15 @@ describe("slack delivery trace goldens", () => {
         { kind: "advance", ms: 2000 },
         { kind: "final", text: "All files checked." },
       ),
-      beforeStep: (step) => {
-        if (
-          step.kind === "partial" &&
-          step.text === "Checking the first file." &&
-          method === "start"
-        ) {
+      beforeStep: async (step) => {
+        if (step.kind === "partial" && step.text === "Checking the first file.") {
           traceState.rejectStartStreamCode = code;
-        }
-        if (
-          step.kind === "partial" &&
-          step.text === "Checking the second file." &&
-          method === "append"
-        ) {
-          traceState.rejectAppendStreamCode = code;
         }
       },
     });
     expect(events).toContainEqual(
       expect.objectContaining({
-        kind: method === "start" ? "chat.startStream" : "chat.appendStream",
+        kind: "chat.startStream",
         data: expect.objectContaining({ result: { ok: false, error: code } }),
       }),
     );
@@ -867,14 +853,81 @@ describe("slack delivery trace goldens", () => {
     expect(edits).toContainEqual(
       expect.objectContaining({ text: expect.stringContaining("Checking the last file.") }),
     );
-    expect(
-      posts.filter((payload) => (payload as { text?: string }).text === "All files checked."),
-    ).toHaveLength(1);
+    expect(posts.at(-1)).toMatchObject({ text: "All files checked." });
     expect(
       collectSlackWireTexts(events).filter((text) => text.includes("All files checked.")),
     ).toHaveLength(1);
     expect(wirePayloads(events, "chat.delete")).toHaveLength(1);
   });
+
+  it.each(["message_not_in_streaming_state", "stream_timeout"] as const)(
+    "continues the native card on a new stream after an append rejects with %s",
+    async (code) => {
+      const events = await runSlackTrace("progress-native-unified", {
+        steps: turnSteps(
+          { kind: "partial", text: "Checking the first file." },
+          { kind: "tool-progress", name: "read", phase: "start" },
+          { kind: "advance", ms: 2000 },
+          { kind: "partial", text: "Checking the second file." },
+          { kind: "advance", ms: 2000 },
+          { kind: "partial", text: "Checking the third file." },
+          { kind: "advance", ms: 2000 },
+          { kind: "final", text: "All files checked." },
+        ),
+        beforeStep: async (step) => {
+          if (step.kind !== "partial") {
+            return;
+          }
+          if (step.text === "Checking the second file.") {
+            await traceState.turn?.replyOptions?.onReasoningStream?.({
+              text: "Waiting for checks.",
+            });
+            // Slack ends this stream: its appends and stop fail from now on.
+            traceState.rejectStreamCode = code;
+          }
+          if (step.text === "Checking the third file.") {
+            // Only the ended stream rejects; the continuation is a new stream.
+            traceState.rejectStreamCode = undefined;
+          }
+        },
+      });
+      const methods = events.map((event) => event.kind);
+      const rejected = events.findIndex(
+        (event) =>
+          event.kind === "chat.appendStream" &&
+          JSON.stringify(event.data).includes(`"error":"${code}"`),
+      );
+      expect(rejected).toBeGreaterThan(-1);
+      // The card continues on a new stream in the thread, carrying the row the
+      // ended stream never showed; no stop is sent to the ended stream.
+      const reopened = methods.indexOf("chat.startStream", rejected);
+      expect(reopened).toBeGreaterThan(rejected);
+      expect(methods.slice(rejected, reopened)).not.toContain("chat.stopStream");
+      expect(events[reopened]).toMatchObject({
+        data: expect.objectContaining({
+          payload: expect.objectContaining({
+            chunks: expect.arrayContaining([
+              expect.objectContaining({ title: "🧠 Waiting for checks." }),
+            ]),
+          }),
+        }),
+      });
+      // No draft card stands in for the native one.
+      expect(wirePayloads(events, "chat.update")).toEqual([]);
+      expect(
+        collectSlackWireTexts(events).filter((text) => text.includes("All files checked.")),
+      ).toHaveLength(1);
+      // The finished card lands on the new stream, which is then stopped.
+      expect(wirePayloads(events.slice(reopened), "chat.appendStream")).toContainEqual(
+        expect.objectContaining({
+          chunks: expect.arrayContaining([
+            expect.objectContaining({ title: "🧠 Waiting for checks.", status: "complete" }),
+          ]),
+        }),
+      );
+      expect(methods.slice(reopened)).toContain("chat.stopStream");
+    },
+  );
 
   it("discards a Slack-stopped native stream without a duplicate final or stop request", async () => {
     let streamTs: string | undefined;
@@ -911,14 +964,24 @@ describe("slack delivery trace goldens", () => {
     expect(traceRuntimeError).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    "keeps top-level native output below later ingress (Slack Stop: %s)",
-    async (stoppedBySlack) =>
+  it.each([
+    { stoppedBySlack: false, clarificationThreadTs: undefined },
+    { stoppedBySlack: true, clarificationThreadTs: undefined },
+    { stoppedBySlack: false, clarificationThreadTs: INBOUND_TS },
+  ])(
+    "keeps top-level native output below later ingress (thread: $clarificationThreadTs, Slack Stop: $stoppedBySlack)",
+    async ({ stoppedBySlack, clarificationThreadTs }) =>
       assertSlackSteeringTransportTrace({
         stoppedBySlack,
+        clarificationThreadTs,
+        nextMessageTs: nextSlackTs,
         channelId: CHANNEL_ID,
         inboundTs: INBOUND_TS,
-        setup: (recorder) => setupSlackTrace(recorder, "streaming-happy-native"),
+        setup: (recorder) =>
+          setupSlackTrace(
+            recorder,
+            clarificationThreadTs ? "progress-native-unified" : "streaming-happy-native",
+          ),
         getClient: () => traceState.client as unknown as WebClient,
         assertNoRuntimeError: () => expect(traceRuntimeError).not.toHaveBeenCalled(),
       }),

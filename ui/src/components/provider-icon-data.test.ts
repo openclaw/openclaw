@@ -1,22 +1,31 @@
 import { describe, expect, it } from "vitest";
+import { compareCloudProfiles } from "./cloud-profile-icon-data.ts";
 import {
-  compareCloudProfiles,
   hasProviderBrandIcon,
   providerDisplayLabel,
+  resolveProviderIconName,
 } from "./provider-icon-data.ts";
 
 describe("model provider labels", () => {
   it.each([
-    ["constructor", "Constructor"],
-    ["__proto__", "Proto"],
+    ["constructor", "constructor"],
+    ["__proto__", "__proto__"],
     ["openai", "OpenAI"],
     ["xai", "xAI"],
+    ["llama-app", "Llama"],
     ["acp-opencode", "OpenCode (ACP)"],
     ["acp-qwen", "Qwen Code (ACP)"],
     ["acp-pi", "Pi (ACP)"],
     ["acp-copilot", "GitHub Copilot CLI"],
+    ["tencent-tokenhub", "Tencent TokenHub"],
+    ["vllm", "vLLM"],
   ])("renders provider %s as display text", (provider, label) => {
     expect(providerDisplayLabel(provider)).toBe(label);
+  });
+
+  it("keeps Llama.app distinct from llama.cpp artwork", () => {
+    expect(resolveProviderIconName("llama-app")).toBe("llama");
+    expect(resolveProviderIconName("llama-cpp")).toBe("llamacpp");
   });
 
   it("gives ACP harness groups their agent's brand mark", () => {
@@ -54,5 +63,15 @@ describe("cloud provider presentation", () => {
       ]);
       expect(profiles.map((p) => p.id)).toEqual(["b", "z", "a", "y"]);
     },
+  );
+});
+
+it("uses configured names without reinterpreting provider identity", () => {
+  expect(providerDisplayLabel("rtx-pro-workstation", { providerName: "Workstation" })).toBe(
+    "Workstation",
+  );
+  expect(providerDisplayLabel("rtx-pro-workstation")).toBe("rtx-pro-workstation");
+  expect(providerDisplayLabel("openai", { providerName: "My inference server" })).toBe(
+    "My inference server",
   );
 });

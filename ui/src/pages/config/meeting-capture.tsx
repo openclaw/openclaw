@@ -6,8 +6,8 @@ import type { JSX } from "@solidjs/web";
 import { Errored, For, Loading, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { TRANSCRIPT_SOURCE_LOCATOR_FIELDS } from "../../../../src/plugins/manifest-contract-keys.js";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
+import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
   SettingsEmpty,
@@ -18,6 +18,7 @@ import {
   SettingsStatus,
   SettingsToggleRow,
   SettingsValue,
+  SettingsUnavailable,
 } from "../../components/solid/settings-ui.tsx";
 import { registerTranscriptsEnglish } from "../../i18n/locales/en-transcripts.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -249,7 +250,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
       return available;
     });
     const selectedProvider = () =>
-      captureStatus()?.providers.find((item) => item.providerId === editedProviderId());
+      knownCaptureStatus()?.providers.find((item) => item.providerId === editedProviderId());
     const fields = () =>
       [
         "title",
@@ -267,6 +268,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
         >
           <>
             <SettingsRow
+              setting="communications.meetingSourceProvider"
               title={t("meetingCapture.fields.providerId")}
               control={
                 <SettingsSelect
@@ -283,12 +285,15 @@ export function MeetingCaptureSettings(props: SettingsProps) {
                 />
               }
             />
-            {editedProviderId() && !supportsAutoStartSetup(selectedProvider()) ? (
-              <SettingsEmpty message={t("meetingCapture.autoStartUnavailable")} />
+            {editedProviderId() &&
+            knownCaptureStatus() &&
+            !supportsAutoStartSetup(selectedProvider()) ? (
+              <SettingsUnavailable message={t("meetingCapture.autoStartUnavailable")} />
             ) : undefined}
             <For each={fields()}>
               {(key) => (
                 <SettingsRow
+                  setting={`communications.meetingSourceField.${key}`}
                   title={t(`meetingCapture.fields.${key}`)}
                   description={
                     key === "sessionId"
@@ -324,6 +329,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
               )}
             </For>
             <SettingsRow
+              info
               title={t("meetingCapture.locatorsHint")}
               control={
                 <>
@@ -362,6 +368,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
     return (
       <>
         <SettingsRow
+          info
           title={t("meetingCapture.observedState")}
           description={t("meetingCapture.stateHint")}
           control={
@@ -378,6 +385,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
           }
         />
         <SettingsRow
+          info
           title={t("meetingCapture.latestTranscript")}
           description={
             saved()
@@ -398,6 +406,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
         />
         {saved() ? (
           <SettingsRow
+            info
             title={t("meetingCapture.lastUtterance")}
             control={<SettingsValue value={lastUtteranceLabel()} />}
           />
@@ -420,6 +429,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
           };
           return (
             <SettingsRow
+              setting={`communications.meetingSources.${index}`}
               title={title()}
               description={[
                 provider()?.name,
@@ -476,6 +486,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
           >
             <>
               <SettingsToggleRow
+                setting="transcripts.enabled"
                 title={t("meetingCapture.enabled")}
                 description={t("meetingCapture.enabledHint")}
                 checked={transcriptConfig()?.enabled !== false}
@@ -487,12 +498,14 @@ export function MeetingCaptureSettings(props: SettingsProps) {
                 }}
               />
               <SettingsNavRow
+                setting="communications.transcriptLibrary"
                 title={t("transcripts.library")}
                 description={t("meetingCapture.libraryHint")}
                 onClick={() => context.navigate("meetings")}
               />
               <CaptureSummary status={knownCaptureStatus()} />
               <SettingsRow
+                info
                 title={t("meetingCapture.health")}
                 control={
                   <button
@@ -530,7 +543,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
                 </Loading>
               </Errored>
               {!hasOperatorAdminAccess(context.gateway.snapshot.hello?.auth ?? null) ? (
-                <SettingsEmpty message={t("configView.adminRequired")} />
+                <SettingsUnavailable message={t("configView.adminRequired")} />
               ) : undefined}
               {rawDraftPending() ? (
                 <SettingsEmpty message={t("meetingCapture.rawDraftPending")} />
@@ -573,6 +586,7 @@ export function MeetingCaptureSettings(props: SettingsProps) {
                   <For each={knownCaptureStatus()?.configuredSources ?? []} keyed={false}>
                     {(item) => (
                       <SettingsRow
+                        info
                         title={item().title ?? item().source.providerId}
                         description={[
                           ...TRANSCRIPT_SOURCE_LOCATOR_FIELDS.map((key) => item().source[key]),
@@ -612,14 +626,16 @@ export function MeetingCaptureSettings(props: SettingsProps) {
           <p class="settings-page__intro">{t("meetingCapture.sttHint")}</p>
         </div>
       </SettingsPage>
-      <ShellLayoutBoundary traits={{ settingsPage: true }}>
-        <details class="settings-page" open={props.advancedExpanded}>
-          <summary class="settings-section__heading">
-            {t("meetingCapture.advancedSettings")}
-          </summary>
+      <div class="settings-page">
+        <SettingsDisclosure
+          setting="communications.meetingCaptureAdvanced"
+          sections
+          title={t("meetingCapture.advancedSettings")}
+          open={props.advancedExpanded}
+        >
           {props.buildEditor?.()}
-        </details>
-      </ShellLayoutBoundary>
+        </SettingsDisclosure>
+      </div>
     </openclaw-meeting-capture-settings>
   );
 }

@@ -27,6 +27,7 @@ import {
 } from "./embedded-agent-runner/run/attempt-terminal-evidence.js";
 import { resolveFinalAssistantVisibleText } from "./embedded-agent-runner/run/helpers.js";
 import { isIncompleteTerminalAssistantTurn } from "./embedded-agent-runner/run/incomplete-turn-classification.js";
+import { isMidTurnMaintenanceAssistantSignal } from "./embedded-agent-runner/run/midturn-precheck.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
   hasAssistantVisibleReply,
@@ -366,7 +367,7 @@ export function handleAgentEnd(
   // Tool-use terminal guard: when the last assistant message ended with a
   // tool-call stop reason, the turn is incomplete even when pre-tool text
   // exists — mark as abandoned so lifecycle consumers do not see a working
-  // end state for an interrupted tool chain. (#76477)
+  // end state for an interrupted tool chain.
   const derivedWorkingTerminalState = isError
     ? "blocked"
     : replayInvalid &&
@@ -377,7 +378,8 @@ export function handleAgentEnd(
   const livenessState =
     ctx.state.livenessState === "working" ? derivedWorkingTerminalState : ctx.state.livenessState;
 
-  if (isError && lastAssistant) {
+  // Scheduled maintenance ends the attempt locally; it is not a model failure.
+  if (isError && lastAssistant && !isMidTurnMaintenanceAssistantSignal(lastAssistant)) {
     const rawError = lastAssistant.errorMessage?.trim();
     const failoverReason = classifyAssistantFailoverReason(lastAssistant, {
       providerOwner: ctx.params.providerOwner ?? null,

@@ -21,9 +21,9 @@ How Slack conversations map to OpenClaw sessions, and where replies land.
 - OpenClaw seeds an eligible top-level channel root into `agent:<agentId>:slack:channel:<channelId>:thread:<rootTs>` when that root is expected to start a visible Slack thread, so the root and later thread replies share one OpenClaw session. This applies to `app_mention` events, explicit bot or configured mention-pattern matches, and `requireMention: false` channels with non-`off` `replyToMode`.
 - `channels.slack.thread.historyScope` default is `thread`; `thread.inheritParent` default is `false`.
 - `channels.slack.thread.initialHistoryLimit` controls how many existing thread messages are fetched when a new thread session starts (default `20`; set `0` to disable). Room thread seeding is also bounded by `historyLimit`.
-- Channel and group thread follow-ups retain permitted root text as thread context, so the original subject remains available after transcript eviction or compaction.
+- Channel and group thread follow-ups retain permitted root text as thread context, so the original subject remains available after transcript eviction or compaction. When OpenClaw receives a root edit, the next follow-up reads the updated root even if `historyLimit` is `0`.
 - `channels.slack.implicitMentions.replyToBot` controls whether a reply to the bot's own message bypasses mention gating (default `true`).
-- `channels.slack.implicitMentions.threadParticipation` controls whether follow-ups in a thread where the bot has replied bypass mention gating (default `true`). Set it to `false` to require a new explicit mention in those follow-ups. `openclaw doctor --fix` migrates the former `channels.slack.thread.requireExplicitMention` key to this positive flag.
+- `channels.slack.implicitMentions.threadParticipation` controls whether follow-ups in a thread where the bot has replied, or was explicitly mentioned, bypass mention gating (default `true`). A mention counts as soon as its turn starts, so a plain reply while that turn is still running (or after it failed) reaches the agent. Set it to `false` to require a new explicit mention in those follow-ups. `openclaw doctor --fix` migrates the former `channels.slack.thread.requireExplicitMention` key to this positive flag.
 - Account overrides live at `channels.slack.accounts.<id>.implicitMentions`; shared defaults live at `channels.defaults.implicitMentions`.
 - `requireMentionInBotThreads` overrides mention gating in threads started by this bot: `false` allows unmentioned replies; `true` requires a mention regardless of implicit reply or participation signals. Configure it at the Slack root, account, or channel scope. Omit it to retain the implicit-mention behavior above. Threads started by other people keep their normal policy. See [bot-created thread setup](/channels/slack/access-control#bot-created-threads).
 
@@ -42,6 +42,8 @@ Manual reply tags are supported:
 When reply threading is enabled, streaming replies honor the final answer's explicit target. If that target differs from the preview's thread, OpenClaw sends the final answer separately rather than editing or appending it in the old thread.
 
 For explicit Slack thread replies from the `message` tool, set `replyBroadcast: true` with `action: "send"` and `threadId` or `replyTo` to ask Slack to also broadcast the thread reply to the parent channel. This maps to Slack's `chat.postMessage` `reply_broadcast` flag and is only supported for text or Block Kit sends, not media uploads.
+The flag also applies when the tool explicitly targets a channel such as
+`channel:C123`; ordinary thread replies without it remain thread-only.
 
 When a `message` tool call runs inside a Slack thread and targets the same channel, OpenClaw normally inherits the current Slack thread according to the effective account, chat-type, or per-channel `replyToMode`. Automatic replies and same-channel `send` or `upload-file` calls use the same per-channel override. Set `topLevel: true` on `action: "send"` or `action: "upload-file"` to force a new parent-channel message instead. `threadId: null` is accepted as the same top-level opt-out.
 
@@ -107,5 +109,8 @@ failed attempts. Current-message and explicit-reply media keep their separate li
 
 Set `historyLimit: 0` to disable automatic room history, including initial room
 thread history. Explicit reply and thread-starter context remain separate.
+On the first reply in a room thread the bot started, the assistant receives its
+full opening message as its own words, even if `historyLimit` or
+`thread.initialHistoryLimit` is `0`.
 The existing `message(action="read")` tool can page through older Slack messages
 after restarts or session resets, subject to Slack access and retention.

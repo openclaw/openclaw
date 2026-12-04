@@ -68,20 +68,74 @@ export function createBundleInstallFixtureFactory(makeTempDir: () => string) {
   };
 }
 
-export function createDualFormatInstallFixtureFactory(makeTempDir: () => string) {
-  const setupBundle = createBundleInstallFixtureFactory(makeTempDir);
-  return ({ bundleFormat }: { bundleFormat: "codex" | "claude" }) => {
-    const fixture = setupBundle({ bundleFormat, name: "Bundle Fallback" });
-    writeFixtureFiles(fixture.pluginDir, {
-      "package.json": {
-        name: "@openclaw/native-dual",
-        version: "0.0.1",
-        openclaw: { extensions: ["./dist/index.js"] },
-        dependencies: { "left-pad": "1.3.0" },
-      },
-      "openclaw.plugin.json": { id: "native-dual", configSchema: { type: "object" } },
-      "dist/index.js": "export {};",
+export function createInstalledPackageDirFactory(makeTempDir: () => string) {
+  return (
+    name: string | undefined,
+    version: string,
+    params: {
+      peerDependencies?: Record<string, string>;
+      runnable?: boolean;
+      installPath?: string;
+    } = {},
+  ): string => {
+    const dir = params.installPath ?? makeTempDir();
+    if (params.installPath) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify(
+        {
+          name: name ?? "test-plugin",
+          version,
+          ...(params.peerDependencies ? { peerDependencies: params.peerDependencies } : {}),
+          ...(params.runnable ? { openclaw: { extensions: ["./index.js"] } } : {}),
+        },
+        null,
+        2,
+      ),
+    );
+    if (params.runnable) {
+      fs.writeFileSync(path.join(dir, "index.js"), "export default function register() {}\n");
+    }
+    return dir;
+  };
+}
+
+export function createCapabilityConsentPackageFactory(
+  createInstalledPackageDir: ReturnType<typeof createInstalledPackageDirFactory>,
+) {
+  return (params: {
+    pluginId: string;
+    version: string;
+    childProviders: string[];
+    installPath?: string;
+  }): string => {
+    const packageName = `@acme/${params.pluginId}`;
+    const rootDir = createInstalledPackageDir(packageName, params.version, {
+      installPath: params.installPath,
     });
-    return fixture;
+    writeFixtureFiles(rootDir, {
+      "package.json": {
+        name: packageName,
+        version: params.version,
+        openclaw: { extensions: ["./index.js", "./children/addon/addon.js"] },
+      },
+      "index.js": "export default () => {};\n",
+      "children/addon/addon.js": "export default () => {};\n",
+      "openclaw.plugin.json": {
+        id: params.pluginId,
+        name: "Consent fixture",
+        version: params.version,
+        providers: ["root-provider"],
+        configSchema: { type: "object" },
+      },
+      "children/addon/openclaw.plugin.json": {
+        id: `${params.pluginId}-addon`,
+        providers: params.childProviders,
+        configSchema: { type: "object" },
+      },
+    });
+    return rootDir;
   };
 }

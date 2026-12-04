@@ -12,6 +12,7 @@ import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { PreparedReplyConversation } from "./prompt-session-context.js";
 
 const groupsRuntimeLoader = createLazyImportLoader(() => import("./groups.runtime.js"));
+const silentReplyGuidance = `If no text reply is needed, including after a reaction or other action, reply with exactly "${SILENT_REPLY_TOKEN}" as the entire final answer, without commentary, punctuation, or formatting. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations before ending silently.`;
 
 async function resolveRuntimeChannelId(raw?: string | null): Promise<string | null> {
   const normalized = normalizeOptionalLowercaseString(raw);
@@ -89,13 +90,12 @@ function resolveProviderLabel(rawProvider: string | undefined): string {
   return `${providerKey.at(0)?.toUpperCase() ?? ""}${providerKey.slice(1)}`;
 }
 
-const SOURCE_DELIVERY_DEFAULTS_GUIDANCE = "Current-turn delivery rules override these defaults.";
-
 /**
  * Builds trusted group/channel delivery guidance.
  *
  * Room names, members, and history are rendered separately as untrusted inbound
- * context. Keep delivery defaults for harnesses that supply only turn overrides.
+ * context. Legacy automatic delivery posts text final replies directly, but
+ * files/images/attachments still need message(action=send).
  */
 function buildGroupChatContext(params: {
   sessionCtx: TemplateContext;
@@ -108,19 +108,19 @@ function buildGroupChatContext(params: {
     normalizeOptionalLowercaseString(params.sessionCtx.ChatType) === "channel"
       ? "channel"
       : "group chat";
+  const destinationLabel = `this ${sharedChatNoun}`;
 
   const lines = [`You are in a ${providerLabel} ${sharedChatNoun}.`];
   if (messageToolOnly) {
     lines.push(
-      "By default, your final response is not automatically sent here. Visible replies require the message tool.",
+      `Normal final replies are private and are not automatically sent to ${destinationLabel}. To post visible output here, use the message tool with action=send. Follow current-turn delivery and targeting instructions.`,
     );
   } else {
     lines.push(
-      "By default, your final response is sent here automatically. Use the message tool for attachments when available.",
+      `Your text replies are automatically sent to ${destinationLabel} unless the current-turn context says final replies stay private. Use the message tool for chat updates or attachments when available.`,
     );
   }
   lines.push(
-    SOURCE_DELIVERY_DEFAULTS_GUIDANCE,
     "Be a good group participant: mostly lurk and follow the conversation; reply only when directly addressed or you can add clear value. Emoji reactions are welcome when available.",
   );
   const channelId = normalizeChatChannelId(provider) ?? provider ?? "";
@@ -142,9 +142,7 @@ function buildGroupChatContext(params: {
       `If no visible ${sharedChatNoun === "channel" ? "channel" : "group"} response is needed, do not call message(action=send).`,
     );
   }
-  lines.push(
-    `If no text reply is needed, including after a reaction or other action, reply with exactly "${SILENT_REPLY_TOKEN}" as the entire final answer, without commentary, punctuation, or formatting. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations before ending silently.`,
-  );
+  lines.push(silentReplyGuidance);
   return lines.join(" ");
 }
 
@@ -156,13 +154,21 @@ function buildDirectChatContext(params: {
   const providerLabel = resolveProviderLabel(params.sessionCtx.Provider);
   return [
     `You are in a ${providerLabel} direct conversation.`,
+    ...(isInternalMessageChannel(params.sessionCtx.Provider)
+      ? [
+          "Other people may participate here. A mention of another person is not a request for you to reply. If addressed to someone else, stay silent unless invited or correcting key facts. Reply only when you are asked to help or can add clear value; do not acknowledge routine exchanges just because you received the message.",
+        ]
+      : []),
     ...(params.sourceReplyDeliveryMode === "message_tool_only"
       ? [
-          "By default, your final response is not automatically sent here. Visible replies require the message tool.",
-          "If no reply is needed, do not send one.",
+          "Normal final replies are private and are not automatically sent to this conversation. To post visible output here, use the message tool with action=send. Follow current-turn delivery and targeting instructions.",
+          "If no visible direct response is needed, do not call message(action=send). Your normal final answer stays private and will not be posted to the conversation.",
         ]
-      : ["By default, your final response is sent here automatically."]),
-    SOURCE_DELIVERY_DEFAULTS_GUIDANCE,
+      : [
+          "Your replies are automatically sent to this conversation unless the current-turn context says final replies stay private.",
+        ]),
+    silentReplyGuidance,
+    "Do not use silence to abandon an outstanding request or hide a failure.",
   ].join(" ");
 }
 
@@ -171,11 +177,13 @@ export function buildSourceConversationContext(
   params: Parameters<typeof buildGroupChatContext>[0],
 ): string {
   const chatType = normalizeOptionalLowercaseString(params.sessionCtx.ChatType);
-  return chatType === "direct" || chatType === "dm"
-    ? buildDirectChatContext(params)
-    : chatType === "group" || chatType === "channel"
-      ? buildGroupChatContext(params)
-      : "";
+  const context =
+    chatType === "direct" || chatType === "dm"
+      ? buildDirectChatContext(params)
+      : chatType === "group" || chatType === "channel"
+        ? buildGroupChatContext(params)
+        : "";
+  return context ? `### Conversation Behavior\n${context}` : "";
 }
 
 /** Builds the channel-specific group intro injected into the system prompt. */

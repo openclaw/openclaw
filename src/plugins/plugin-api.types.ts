@@ -23,7 +23,10 @@ import type {
 } from "./capability-provider.types.js";
 import type { CliBackendPlugin } from "./cli-backend.types.js";
 import type { PluginConversationBindingResolvedEvent } from "./conversation-binding.types.js";
-import type { PluginGatewayAccessPolicy } from "./gateway-access-policy.types.js";
+import type {
+  PluginGatewayAccessPolicy,
+  PluginGatewayAccessPolicyV2,
+} from "./gateway-access-policy.types.js";
 import type {
   PluginHookHandlerMap,
   PluginHookName,
@@ -71,6 +74,7 @@ import type {
   OpenClawPluginSecurityAuditCollector,
   OpenClawPluginService,
   OpenClawPluginServiceV2,
+  OpenClawPluginServiceV3,
   PluginInteractiveHandlerRegistration,
   PluginRegistrationMode,
   WidgetPresenter,
@@ -219,6 +223,11 @@ export type OpenClawPluginApi = {
   runtime: PluginRuntime;
   logger: PluginLogger;
   /**
+   * Plugin-owned metric families for diagnostics exporters (diagnostics-prometheus serves them).
+   * Requires plugins.entries.<id>.allowMetrics. Samples are dropped while no exporter listens.
+   */
+  metrics?: import("./plugin-metrics.js").PluginMetricsApi;
+  /**
    * Grouped facade over the existing flat session-related plugin API.
    * Flat methods remain supported for compatibility.
    */
@@ -293,7 +302,9 @@ export type OpenClawPluginApi = {
     integration: import("./repository-integration.types.js").RepositoryIntegration,
   ) => void;
   /** Add a plugin-owned lifetime requirement to authenticated person admission. */
-  registerGatewayAccessPolicy: (policy: PluginGatewayAccessPolicy) => void;
+  registerGatewayAccessPolicy: (
+    policy: PluginGatewayAccessPolicy | PluginGatewayAccessPolicyV2,
+  ) => void;
   /** Register a sandboxed board widget source kind owned by this plugin. */
   /** Register a read-only external-session catalog with optional native adoption actions. */
   registerSessionCatalog: (provider: SessionCatalogProvider) => void;
@@ -318,7 +329,8 @@ export type OpenClawPluginApi = {
   registerService: {
     (service: OpenClawPluginService): void;
     (service: OpenClawPluginServiceV2): void;
-    (service: OpenClawPluginService | OpenClawPluginServiceV2): void;
+    (service: OpenClawPluginServiceV3): void;
+    (service: OpenClawPluginService | OpenClawPluginServiceV2 | OpenClawPluginServiceV3): void;
   };
   /** Register a local gateway discovery advertiser such as mDNS/Bonjour. */
   registerGatewayDiscoveryService: (service: OpenClawGatewayDiscoveryService) => void;

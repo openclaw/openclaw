@@ -4,7 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { operatorStandingGrantPublication } from "../../gateway/operator-approval-store.publication.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
-import { jsonSetPath } from "../../infra/database-engine/json-values.js";
+import { jsonSetPath, jsonValue } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -29,7 +29,7 @@ import {
   decodeCronJobConfig as decodeDeliveryConfig,
 } from "./delivery-codec.js";
 import {
-  decodeStoredCronJobConfig,
+  decodeRuntimeCronJobConfig,
   resolveCronJobGrantDefinitionRevision,
   stripJobRuntimeFields,
 } from "./job-config-codec.js";
@@ -150,7 +150,7 @@ export function rowToCronJob(
     toolsAllowExecTarget: _rawToolsAllowExecTarget,
     toolsAllowExecTargetRequirement: _rawToolsAllowExecTargetRequirement,
     ...runtimeConfig
-  } = decodeStoredCronJobConfig(jobJson);
+  } = decodeRuntimeCronJobConfig(jobJson);
   const payload = isRecord(runtimeConfig.payload) ? runtimeConfig.payload : undefined;
   const toolsAllow = Array.isArray(payload?.toolsAllow)
     ? payload.toolsAllow.filter((tool): tool is string => typeof tool === "string")
@@ -661,7 +661,7 @@ export function updateCronRuntimeRow(
                 db,
                 eb.ref("job_json"),
                 eb.val("$.enabled"),
-                eb.fn<string>("json", [eb.val(enabled ? "true" : "false")]),
+                jsonValue(db, eb.val(enabled ? "true" : "false")),
                 true,
               ),
             }

@@ -147,13 +147,10 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
   }
 
   async handleNotification(notification: CodexPreparedServerNotification): Promise<void> {
-    if (this.projectionClosed) {
+    if (this.projectionClosed || !isJsonObject(notification.params)) {
       return;
     }
-    const params = isJsonObject(notification.params) ? notification.params : undefined;
-    if (!params) {
-      return;
-    }
+    const params = notification.params;
     if (notification.method === "hook/started" || notification.method === "hook/completed") {
       if (!this.isHookNotificationForCurrentThread(params)) {
         return;
@@ -181,6 +178,7 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     ) {
       this.eventProjection.flushPendingGuardianWarning();
     }
+    this.diagnostics.recordNotification(notification, params);
     this.nativeToolLifecycleProjector.handleNotification(notification);
     this.assistantProjection.handleNotification(notification.method, params);
 
@@ -364,13 +362,13 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
   }
 
   recordDynamicToolResult(
-    params: Parameters<CodexToolProgressProjection["recordDynamicToolResult"]>[0] & {
-      details?: unknown;
-    },
+    params: Parameters<CodexToolProgressProjection["recordDynamicToolResult"]>[0],
   ): void {
     this.toolSearchEvidenceProjection?.recordDynamicToolResult(params);
     this.toolProgressProjection.recordDynamicToolResult(params);
-    const source = this.options.resolveDynamicToolResultContentSource?.(params.tool);
+    const source =
+      this.options.resolveDynamicToolResultContentSource?.(params.tool) ??
+      params.resultContentSource;
     this.toolTranscriptProjection.recordDynamicToolResult(params, source);
   }
 

@@ -40,7 +40,7 @@ export function resolveSessionPromptDelivery(facts: TurnDeliveryFacts): {
 
 /** States this turn's delivery rules where they differ from the session's cached prompt. */
 export function buildTurnDeliveryContextFragments(
-  facts: TurnDeliveryFacts,
+  facts: TurnDeliveryFacts & { messageToolAvailable: boolean },
 ): RuntimeContextFragment[] {
   const session = resolveSessionPromptDelivery(facts);
   const turnMode = facts.sourceReplyDeliveryMode ?? "automatic";
@@ -48,18 +48,22 @@ export function buildTurnDeliveryContextFragments(
   if (turnMode !== session.sourceReplyDeliveryMode) {
     lines.push(
       turnMode === "message_tool_only"
-        ? "This turn's final response is not automatically sent here. You MUST use `message(action=send)` for visible text replies here. If reactions are permitted, `message(action=react, final=true)` can complete the reply by adding a reaction to the current message. Without the message tool, no reply can be sent here."
-        : "For this turn, reply normally in your final assistant message; OpenClaw delivers it here automatically. You MUST NOT send the same reply both with the message tool and in your final response.",
+        ? facts.messageToolAvailable
+          ? "This turn's final text is private. Visible text replies here MUST use `message(action=send)`. If reactions are available, adding one to the current message with `final=true` can also complete the reply."
+          : "Return the result of this turn in your final response. This does not send a separate message to the source conversation."
+        : "This turn's final text goes to the current source automatically. Do not repeat a reply already delivered here.",
     );
   }
-  const requireExplicitTarget =
-    facts.requireExplicitMessageTarget ?? session.requireExplicitMessageTarget;
-  if (requireExplicitTarget !== session.requireExplicitMessageTarget) {
-    lines.push(`Message tool: ${buildMessageToolTargetGuidance(requireExplicitTarget)}`);
-  }
-  const finality = buildMessageToolFinalityGuidance(facts.messageToolFinalByDefault);
-  if (finality) {
-    lines.push(finality);
+  if (facts.messageToolAvailable) {
+    const requireExplicitTarget =
+      facts.requireExplicitMessageTarget ?? session.requireExplicitMessageTarget;
+    if (requireExplicitTarget !== session.requireExplicitMessageTarget) {
+      lines.push(`Message tool: ${buildMessageToolTargetGuidance(requireExplicitTarget)}`);
+    }
+    const finality = buildMessageToolFinalityGuidance(facts.messageToolFinalByDefault);
+    if (finality) {
+      lines.push(finality);
+    }
   }
   return lines.length > 0 ? [{ kind: "runtime-instruction", text: lines.join("\n") }] : [];
 }

@@ -40,7 +40,6 @@ export async function prepareLocalWorkspaceReconciliation(params: {
 
   return async (snapshot: {
     stagingRoot: string;
-    base: WorkerWorkspaceManifest;
     current: WorkerWorkspaceManifest;
     baseRaw: string;
     currentRaw: string;
@@ -56,26 +55,28 @@ export async function prepareLocalWorkspaceReconciliation(params: {
     const additionalPaths = snapshot.current.baseCommit
       ? await selectLocalWorkspaceCanonicalPaths({
           root: request.localPath,
-          admittedPaths: "[]",
           assertCurrent: () => request.assertCurrent?.(),
         })
       : undefined;
+    // Both transports authenticate the documents before handing them to this owner.
     const inspected =
       snapshot.currentManifestRef === request.baseManifestRef
         ? await runLocal(() =>
             inspectAcceptedWorkerWorkspace({
               root: request.localPath,
               expectedManifestRef: request.baseManifestRef,
-              reconciliation: prepareWorkspaceReconciliation(snapshot.base, snapshot.current),
+              reconciliation: prepareWorkspaceReconciliation(snapshot.current, snapshot.current),
               current: snapshot.current,
               additionalPaths,
             }),
           )
         : undefined;
-    const hasWorkerCommits =
-      snapshot.gitHistory && snapshot.gitHistory.headCommit !== snapshot.gitHistory.baseCommit;
+    const needsHistorySettlement =
+      snapshot.gitHistory &&
+      (snapshot.gitHistory.unavailableReason ||
+        snapshot.gitHistory.headCommit !== snapshot.gitHistory.baseCommit);
     const unchanged =
-      !hasWorkerCommits && inspected?.conflictPaths.length === 0 ? inspected : undefined;
+      !needsHistorySettlement && inspected?.conflictPaths.length === 0 ? inspected : undefined;
     if (!unchanged) {
       await snapshot.verifyStable();
     }

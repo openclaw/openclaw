@@ -26,6 +26,10 @@ import {
   type EmbeddedAgentQueueMessageOptions,
 } from "../agents/embedded-agent-runner/runs.js";
 import { queueDetachedEmbeddedAgentMessage } from "../agents/embedded-agent-runner/runs.message-injection.js";
+import {
+  buildDeprecatedSkillWorkshopPromptSection,
+  DEPRECATED_SKILL_WORKSHOP_TOOL_NAME,
+} from "../agents/harness/deprecated-skill-workshop-prompt.js";
 import { runStructuredInput } from "../agents/harness/structured-input-execution.js";
 import {
   compileStructuredInputForm,
@@ -35,10 +39,6 @@ import {
   snapshotStructuredInput,
 } from "../agents/harness/structured-input.js";
 import type { SandboxFsBridge } from "../agents/sandbox/fs-bridge.js";
-import {
-  buildSkillWorkshopPromptSection as buildCoreSkillWorkshopPromptSection,
-  SKILL_WORKSHOP_TOOL_NAME as CORE_SKILL_WORKSHOP_TOOL_NAME,
-} from "../agents/skill-workshop-prompt.js";
 import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
 import { expandToolGroups } from "../agents/tool-policy-shared.js";
 import {
@@ -70,7 +70,10 @@ export type {
 } from "../plugins/agent-executor-controller.types.js";
 export { resolveAgentExecutorController } from "../plugins/agent-executor-controller.js";
 
-export { projectAgentActivityItem } from "../agents/agent-activity-presentation.js";
+export {
+  formatSubagentProgressReference,
+  projectAgentActivityItem,
+} from "../agents/agent-activity-presentation.js";
 export { projectAgentToolActivity } from "../infra/agent-activity-events.js";
 export { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
 export { createStreamingDirectiveAccumulator } from "../auto-reply/reply/streaming-directives.js";
@@ -88,7 +91,7 @@ export const execPolicy = Object.freeze({ resolveExecModePolicy, minSecurity, ma
  * Renders the Watched Sessions prompt block for plugin-owned harness prompts.
  * Harness runtimes that assemble their own instruction layers (e.g. Codex)
  * must surface the same watched-session facts as the embedded prompt, or the
- * model keeps refusing cross-session questions on those runtimes (openclaw#114797).
+ * model keeps refusing cross-session questions on those runtimes.
  * @deprecated Await prepareWatchedSessionsHarnessContext with current host authority. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
  */
 export function buildWatchedSessionsHarnessContext(params: {
@@ -163,7 +166,9 @@ export type {
   AgentHarnessSupportContext,
 } from "../agents/harness/types.js";
 export {
+  AgentHarnessModelRequestPolicyError,
   AgentHarnessPreflightError,
+  AgentHarnessRuntimeUpdateRequiredError,
   AgentHarnessSessionCleanupError,
   AgentHarnessSessionSupersededError,
 } from "../agents/harness/errors.js";
@@ -352,18 +357,21 @@ export { listToolPromptGuidance } from "../agents/tool-prompt-guidance.js";
  * @deprecated Pass the run's callable tool names to listToolPromptGuidance; it includes
  * this section while `skill_workshop` is callable.
  */
-export const SKILL_WORKSHOP_TOOL_NAME = CORE_SKILL_WORKSHOP_TOOL_NAME;
+export const SKILL_WORKSHOP_TOOL_NAME = DEPRECATED_SKILL_WORKSHOP_TOOL_NAME;
 /**
  * @deprecated Pass the run's callable tool names to listToolPromptGuidance; it includes
  * this section while `skill_workshop` is callable.
  */
-export const buildSkillWorkshopPromptSection = buildCoreSkillWorkshopPromptSection;
+export const buildSkillWorkshopPromptSection = buildDeprecatedSkillWorkshopPromptSection;
 export {
   buildDelegationGuidanceSection,
   resolveMainSessionDelegationMode,
 } from "../agents/delegation-guidance.js";
+export { resolveSubagentCapabilities } from "../agents/subagents/spawn/subagent-capabilities.js";
 export { buildHarnessVisibleReplyGuidance } from "../auto-reply/source-reply-delivery-mode.js";
 export { buildCredentialSafetyPrompt } from "../agents/credential-safety-prompt.js";
+export { buildAgentHarnessBasePrompt } from "../agents/system-prompt-harness-base.js";
+export { compactCatalogForSkillRead } from "../agents/system-prompt-skills.js";
 export { buildUiPresentationPrompt } from "../agents/ui-presentation-prompt.js";
 export { normalizeQuestionTimeoutSeconds } from "../agents/tools/ask-user-tool-normalization.js";
 export { resolveAttemptFsWorkspaceOnly } from "../agents/embedded-agent-runner/run/attempt-prompt-helpers.js";
@@ -476,7 +484,10 @@ export type {
 } from "../agents/codex-mcp-config.types.js";
 export { normalizeProviderToolSchemas } from "../agents/embedded-agent-runner/tool-schema-runtime.js";
 
-/** Detect prompt image references and load them through the same limits used by embedded runs. */
+/**
+ * Detect prompt image references and load them through the same limits used by embedded runs.
+ * With `agentId` and no `localRoots`, a host read uses the session's own media roots.
+ */
 export async function detectAndLoadAgentHarnessPromptImages(params: {
   prompt: string;
   userTurnTranscriptRecorder?: EmbeddedAgentQueueMessageOptions["userTurnTranscriptRecorder"];
@@ -487,6 +498,7 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
   imageOrder?: PromptImageOrderEntry[];
   media?: import("../media/media-facts.js").MediaFact[];
   config?: import("../config/types.openclaw.js").OpenClawConfig;
+  agentId?: string;
   workspaceOnly?: boolean;
   localRoots?: readonly string[];
   sandbox?: { root: string; bridge: SandboxFsBridge };
@@ -498,12 +510,17 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
   skippedCount: number;
   failedMediaCount: number;
 }> {
-  const [{ resolveImageSanitizationLimits }, { detectAndLoadPromptImages }, { MAX_IMAGE_BYTES }] =
-    await Promise.all([
-      import("../agents/image-sanitization.js"),
-      import("../agents/embedded-agent-runner/run/images.js"),
-      import("@openclaw/media-core/constants"),
-    ]);
+  const [
+    { resolveImageSanitizationLimits },
+    { detectAndLoadPromptImages },
+    { MAX_IMAGE_BYTES },
+    { sessionMediaLocalRoots },
+  ] = await Promise.all([
+    import("../agents/image-sanitization.js"),
+    import("../agents/embedded-agent-runner/run/images.js"),
+    import("@openclaw/media-core/constants"),
+    import("../media/session-media-local-roots.js"),
+  ]);
 
   return detectAndLoadPromptImages({
     prompt: params.prompt,
@@ -517,7 +534,16 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
     maxBytes: MAX_IMAGE_BYTES,
     maxDimensionPx: resolveImageSanitizationLimits(params.config).maxDimensionPx,
     workspaceOnly: params.workspaceOnly,
-    localRoots: params.localRoots,
+    localRoots:
+      params.localRoots ??
+      (params.agentId && !params.workspaceOnly
+        ? sessionMediaLocalRoots({
+            cfg: params.config,
+            agentId: params.agentId,
+            sessionWorkspaceDir: params.workspaceDir,
+            sessionOnly: true,
+          })
+        : undefined),
     sandbox: params.sandbox,
   });
 }
@@ -549,7 +575,8 @@ export const mcpStdioRuntime = Object.freeze({
   },
 });
 
-export type { McpToolCatalog, SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
+export type { McpToolCatalog } from "../agents/agent-bundle-mcp-catalog.types.js";
+export type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
 export { assignSafeServerNames as assignMcpCatalogSafeServerNames } from "../agents/agent-bundle-mcp-names.js";
 
 /**

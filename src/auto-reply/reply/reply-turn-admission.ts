@@ -7,7 +7,9 @@ import { loadSessionEntryForAdmission } from "../../config/sessions/session-acce
 import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
 import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -26,7 +28,6 @@ import {
   ReplyRunSuccessorAdmissionBlockedError,
   runAfterReplyOperationClear,
   type ReplyOperation,
-  waitForReplyRunFollowupAdmission,
   waitForSessionRunIdle,
 } from "../../sessions/session-controller.js";
 import {
@@ -309,6 +310,21 @@ export async function admitReplyTurn(
                     `Session "${params.sessionKey}" was deleted while starting work. Retry.`,
                   );
                 }
+                admitOperatorSessionTarget(params.operatorAuthority, {
+                  agentId:
+                    params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId ?? "main",
+                  sessionKey: params.sessionKey,
+                  entry: currentEntry,
+                  // A fresh visible turn's session initialization persists this frozen
+                  // requirement. Existing rows must already satisfy it.
+                  sandbox:
+                    currentEntry?.sandbox ??
+                    (!currentEntry &&
+                    params.kind === "visible" &&
+                    params.operatorAuthority?.rolePolicy?.sandboxRequired
+                      ? "required"
+                      : undefined),
+                });
                 rotationObservation?.recordCompletions();
                 const activeOperationRotatedExpectedSession = rotations.hasExpectedSessionRotation({
                   expectedSessionId,
@@ -357,6 +373,10 @@ export async function admitReplyTurn(
             throw new ReplyOperationChangedDuringAdmissionError();
           }
           if (!storePath) {
+            admitOperatorSessionTarget(params.operatorAuthority, {
+              agentId: params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId ?? "main",
+              sessionKey: params.sessionKey,
+            });
             params.captureRunSelection?.();
           }
           if (params.adoptOperation) {
@@ -455,11 +475,11 @@ export async function admitReplyTurn(
           continue;
         }
         if (error instanceof ReplyRunFollowupAdmissionBlockedError) {
-          const followupAdmission = await waitForReplyRunFollowupAdmission(
-            controllerKey,
-            waitTimeoutMs ?? REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
-            { signal: params.upstreamAbortSignal },
-          );
+          const followupAdmission = await waits.barrier({
+            phase: "followup-barrier",
+            timeoutMs: waitTimeoutMs ?? REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
+            sessionId,
+          });
           if (!followupAdmission.settled) {
             return {
               status: "skipped",
@@ -485,6 +505,7 @@ export async function admitReplyTurn(
         const activeDatabaseIdentity = activeOperation
           ? lifecycleAdmissionByOperation.get(activeOperation)?.databaseIdentity
           : undefined;
+        using _ = observeDiagnosticsTimelinePhases("reply.admission.active_run_wait");
         const ended = await waitForSessionRunIdle(controllerKey, activeWaitTimeoutMs, {
           signal: params.upstreamAbortSignal,
         });

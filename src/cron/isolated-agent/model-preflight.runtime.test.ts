@@ -1,5 +1,6 @@
 import net from "node:net";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describePendingFakeTimers } from "../../../test/helpers/fake-timer-diagnostics.js";
 import * as ssrf from "../../infra/net/ssrf.js";
 import {
   preflightCronModelProvider,
@@ -164,7 +165,16 @@ describe("preflightCronModelProvider", () => {
           );
         });
       });
+    const sites = new Map<number, Error>();
+    const schedule = globalThis.setTimeout;
     try {
+      globalThis.setTimeout = new Proxy(schedule, {
+        apply(target, receiver, args) {
+          const timer = Reflect.apply(target, receiver, args);
+          sites.set(Number(timer), new Error("Timeout scheduled here"));
+          return timer;
+        },
+      });
       const pending = preflightCronModelProvider(makeLocalPreflightParams("ollama"));
       await vi.advanceTimersByTimeAsync(2500);
       expect(await pending).toMatchObject({
@@ -172,8 +182,12 @@ describe("preflightCronModelProvider", () => {
         reason: expect.stringContaining("preflight exceeded its configured 2500ms deadline"),
       });
       expect(connectMock).not.toHaveBeenCalled();
+      if (vi.getTimerCount()) {
+        console.error(describePendingFakeTimers(sites));
+      }
       expect(vi.getTimerCount()).toBe(0);
     } finally {
+      globalThis.setTimeout = schedule;
       lookup.mockRestore();
     }
   });

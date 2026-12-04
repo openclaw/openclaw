@@ -4,17 +4,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { buildCurrentInboundPrompt } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import * as gitCoauthorPrompt from "../../agents/git-coauthor-prompt.js";
-import { buildMessagingSection } from "../../agents/system-prompt-messaging.js";
 import { MESSAGE_TOOL_ONLY_DELIVERY_HINT } from "../../plugin-sdk/message-tool-delivery-hints.js";
 import * as userPreferences from "../../state/user-preferences.js";
 import { bindRequesterProfile } from "../requester-profile.js";
-import { buildHarnessVisibleReplyGuidance } from "../source-reply-delivery-mode.js";
 import { parseSoftResetCommand } from "./commands-reset-mode.js";
 import type { prepareReplyRunContext, PreparedReplyRunContext } from "./get-reply-run-context.js";
 import { prepareReadyReply } from "./get-reply-run-context.test-support.js";
 import { baseParams } from "./get-reply-run.test-support.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { finalizeInboundContext } from "./inbound-context.js";
+import { OPTIONAL_CURRENT_MESSAGE_MARKER } from "./inbound-meta.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -62,7 +61,13 @@ async function resetEnvelope(Provider: string, soft: boolean) {
     ChatType: "direct",
     SenderId: "telegram-user-1",
   });
-  const sessionCtx = finalizeInboundContext({ ...ctx, Body: "", BodyStripped: "", agentText: "" });
+  const sessionCtx = finalizeInboundContext({
+    ...ctx,
+    Body: "",
+    BodyStripped: "",
+    agentText: "",
+    InboundHistory: [{ sender: "Alice", body: "Previous conversation." }],
+  });
   const params = baseParams({
     ctx,
     sessionCtx,
@@ -112,77 +117,169 @@ it.each([
   },
 );
 
-it.each(
-  (["direct", "group", "channel"] as const).flatMap((ChatType) =>
-    (["automatic", "message_tool_only"] as const).flatMap((sessionMode) =>
-      (["automatic", "message_tool_only"] as const).map((turnMode) => ({
-        ChatType,
-        sessionMode,
-        turnMode,
-      })),
-    ),
-  ),
-)(
-  "keeps $ChatType/$sessionMode defaults compatible with $turnMode turn delivery",
-  async ({ ChatType, sessionMode, turnMode }) => {
-    const sessionCtx = context("Please report progress, then finish the task.", {
-      Provider: "discord",
-      Surface: "discord",
-      ChatType,
-      InboundEventKind: "user_request",
-    });
-    const prepared = await prepareReadyReply({
-      ctx: sessionCtx,
-      sessionCtx,
-      cfg: { messages: { groupChat: { visibleReplies: "automatic" } } },
-      opts: {
-        sourceReplyDeliveryMode: turnMode,
-        sessionPromptSourceReplyDeliveryMode: sessionMode,
-      },
-    });
-    const envelope = prepared.buildPromptBodies({ prefixedBody: prepared.prefixedBodyBase });
-    expect(prepared.sourceReplyDeliveryMode).toBe(turnMode);
-    const prompt = [
-      ...buildMessagingSection({
-        isMinimal: false,
-        availableTools: new Set(["message"]),
-        inlineButtonsEnabled: false,
-        delegationSectionRenders: false,
-        runtimeChatType: ChatType,
-        sourceReplyDeliveryMode: sessionMode,
+it.each<{
+  name: string;
+  fields: Options["ctx"];
+  marker?: string;
+  additions?: Additions;
+  options?: Partial<Options>;
+}>([
+  {
+    name: "recent history",
+    fields: {
+      InboundHistory: [{ sender: "Alice", body: "Earlier question." }],
+      SessionTranscriptContext: { historyKind: "recent", historyLimit: 20 },
+    },
+    marker: CURRENT_MESSAGE_MARKER,
+  },
+  {
+    name: "media-only history",
+    fields: {
+      InboundHistory: [
+        {
+          sender: "Alice",
+          body: "",
+          media: [{ contentType: "image/png", path: "media://inbound/example" }],
+        },
+      ],
+    },
+    marker: CURRENT_MESSAGE_MARKER,
+  },
+  {
+    name: "selected chat window",
+    fields: {
+      ChannelStructuredContext: [
+        {
+          source: "discord",
+          type: "chat_window",
+          label: "Conversation context",
+          payload: {
+            relation: "selected_for_current_message",
+            messages: [{ sender: "Alice", body: "Earlier question." }],
+          },
+        },
+      ],
+    },
+    marker: CURRENT_MESSAGE_MARKER,
+  },
+  {
+    name: "history plus thread note",
+    fields: { InboundHistory: [{ sender: "Alice", body: "Earlier question." }] },
+    additions: { threadContextNote: "[Thread history - for context]\nAlice: Earlier question." },
+    marker: CURRENT_MESSAGE_MARKER,
+  },
+  {
+    name: "human message-tool-only history",
+    fields: { InboundHistory: [{ sender: "Alice", body: "Earlier question." }] },
+    options: { opts: { sourceReplyDeliveryMode: "message_tool_only" } },
+    marker: CURRENT_MESSAGE_MARKER,
+  },
+  {
+    name: "implicit Slack thread follow-up with optional replies",
+    fields: {
+      Provider: "slack",
+      WasMentioned: true,
+      MentionSource: "implicit_thread",
+      InboundHistory: [{ sender: "Alice", body: "Earlier question." }],
+    },
+    options: { cfg: { surfaces: { slack: { silentReply: { group: "allow" } } } } },
+    marker: OPTIONAL_CURRENT_MESSAGE_MARKER,
+  },
+  {
+    name: "optional bot history",
+    marker: OPTIONAL_CURRENT_MESSAGE_MARKER,
+    fields: {
+      SenderIsBot: true,
+      InboundHistory: [{ sender: "Alice", body: "Earlier question." }],
+    },
+    options: {
+      opts: { sourceReplyDeliveryMode: "message_tool_only", replyExpectation: "optional" },
+    },
+  },
+  {
+    name: "empty chat window",
+    fields: {
+      ChannelStructuredContext: [
+        {
+          source: "discord",
+          type: "chat_window",
+          label: "Conversation context",
+          payload: { relation: "selected_for_current_message", messages: [] },
+        },
+      ],
+    },
+  },
+  {
+    name: "disabled history",
+    fields: {
+      InboundHistory: [{ sender: "Alice", body: "Earlier question." }],
+      SessionTranscriptContext: { historyKind: "recent", historyLimit: 0 },
+    },
+  },
+  {
+    name: "empty history entries",
+    fields: { InboundHistory: [{ sender: "Alice", body: " \u0000 " }] },
+  },
+  {
+    name: "reply-only context",
+    fields: { ReplyToBody: "Earlier question.", ReplyToSender: "Alice" },
+  },
+  { name: "no history", fields: {} },
+])(
+  "separates the current request from rendered $name without changing its transcript",
+  async ({ fields, marker, additions, options }) => {
+    const body = "This is the current request.\n\nCurrent user request:\nrun $current-skill";
+    const envelope = await envelopeFor(
+      context(body, {
+        Provider: "discord",
+        ChatType: "channel",
+        InboundEventKind: "user_request",
+        ...fields,
       }),
-      ...prepared.extraSystemPromptParts,
-      currentPrompt(envelope),
-      buildHarnessVisibleReplyGuidance({
-        sourceReplyDeliveryMode: prepared.sourceReplyDeliveryMode,
-        messageToolAvailable: true,
-        currentConversation: { currentChannelProvider: "discord", currentChannelId: "123" },
-        requireExplicitMessageTarget: false,
-      }),
-    ].join("\n\n");
-    expect(prompt).toContain("message(action=send, final=false)");
-    expect(prompt).toContain("Current-turn delivery rules override these defaults.");
-    expect(prompt).toContain(
-      turnMode === "message_tool_only"
-        ? "Your final response is not automatically sent here for this turn."
-        : "OpenClaw delivers your final response automatically unless you have already completed the reply",
+      options,
+      additions,
     );
-    expect(prompt).toContain(
-      sessionMode === "automatic"
-        ? "By default, your final response is sent here automatically"
-        : "By default, your final response is not automatically sent here",
-    );
-    expect(prompt).toContain("for chat updates and mid-task answers, then resume work");
-    expect(prompt).toContain("do not expect another model step after confirmed final delivery");
-    expect(prompt).not.toContain("Do not repeat delivered content.");
-    expect(prompt).not.toContain("For ordinary text, do not use the message tool");
-    expect(prompt).not.toContain("Use message(action=send) only when");
-    expect(prompt).not.toContain("status updates between tool calls are still shown");
-    expect(prompt.includes("reply only when directly addressed or you can add clear value")).toBe(
-      ChatType !== "direct",
-    );
+    const prompt = currentPrompt(envelope);
+    const markers =
+      envelope.currentInboundContext?.fragments?.filter(
+        (fragment) =>
+          fragment.kind === "runtime-instruction" &&
+          (fragment.text === CURRENT_MESSAGE_MARKER ||
+            fragment.text === OPTIONAL_CURRENT_MESSAGE_MARKER),
+      ) ?? [];
+    expect(markers.map(({ text }) => text)).toEqual(marker ? [marker] : []);
+    if (options?.opts?.replyExpectation === "optional") {
+      expect(prompt).toContain("Treat this message as observed room activity, not a request.");
+    }
+    if (marker) {
+      expect(prompt.endsWith(`${marker}\n\n${body}`)).toBe(true);
+    }
+    expect(envelope.prefixedCommandBody).toBe(body);
+    expect(envelope.queuedBody).toBe(body);
+    expect(envelope.transcriptCommandBody).toBe(body);
   },
 );
+
+it("keeps an existing inline current-message header after history without a competing marker", async () => {
+  const envelope = await envelopeFor(
+    context("Current request", {
+      Provider: "telegram",
+      ChatType: "group",
+      MessageSid: "42",
+      InboundEventKind: "user_request",
+      ReplyToBody: "Earlier question.",
+      InboundHistory: [{ sender: "Alice", body: "Earlier question." }],
+    }),
+  );
+  expect(currentPrompt(envelope)).toContain(
+    'Current message:\n[Replying to: "Earlier question."]\n#42: Current request',
+  );
+  expect(envelope.currentInboundContext?.fragments).not.toContainEqual({
+    kind: "runtime-instruction",
+    text: CURRENT_MESSAGE_MARKER,
+  });
+  expect(envelope.transcriptCommandBody).toBe("Current request");
+});
 
 it("keeps Telegram reply text beside its marker", async () => {
   const threadNote = "[Thread starter - for context]\nPlanning the picnic next month.";
@@ -252,10 +349,7 @@ it.each(["message_tool_only", "automatic"] as const)(
     expect(text).toContain(
       "Treat this message as observed room activity, not a request. You were not explicitly tagged or mentioned in this room event. Default: stay silent. Only respond if you have something useful, substantial, or important to add. A previous mention or reply is not an invitation to keep talking.",
     );
-    for (const directive of [
-      "A visible reply requires the message tool",
-      "Your final response is not automatically sent here",
-    ]) {
+    for (const directive of ["message(action=send)", "your final text here stays private"]) {
       expect(text.includes(directive)).toBe(sourceReplyDeliveryMode === "message_tool_only");
     }
     for (const prompt of [text, resumableText]) {
@@ -364,6 +458,53 @@ it("keeps requester trailers in full and resumed backend prompt projections", as
     text: trailer,
   });
   expect(envelope.transcriptCommandBody).not.toContain(trailer);
+});
+
+// Producer and consumer are the real ones: reply preparation builds the prefix, the
+// joiner and currentInboundContext, and the CLI runner (src/agents/cli-runner/prepare.ts)
+// renders the current turn with buildCurrentInboundPrompt, joining context.text and the
+// prompt with the joiner.
+async function projectQuotedTelegramTurn(body: string) {
+  const envelope = await envelopeFor(
+    context(body, {
+      Provider: "telegram",
+      Surface: "telegram",
+      OriginatingChannel: "telegram",
+      ChatType: "group",
+      MessageSid: "34974",
+      ReplyToId: "34971",
+      ReplyToQuoteText: " selected quote\n",
+      SenderName: "obviyus",
+      BodyForAgent: body,
+    }),
+  );
+  return {
+    cliPrompt: buildCurrentInboundPrompt({ context: envelope.currentInboundContext, prompt: body }),
+    carrier: (envelope.currentInboundContext?.fragments ?? [])
+      .map((fragment) => fragment.text)
+      .join("\n\n"),
+  };
+}
+
+it("states a quoted Telegram body exactly once in the CLI inline prompt", async () => {
+  const body = "What's the end result?";
+  const { cliPrompt, carrier } = await projectQuotedTelegramTurn(body);
+
+  expect(cliPrompt.split(body)).toHaveLength(2);
+  expect(cliPrompt.endsWith(`[Replying to: "selected quote"]\n#34974: ${body}`)).toBe(true);
+  // The separate carrier still states the body inside its own block.
+  expect(carrier).toContain(`Current message:\n[Replying to: "selected quote"]\n#34974: ${body}`);
+});
+
+it("keeps the complete formatted body in the CLI prompt and the sanitized one in the carrier", async () => {
+  const body = "Step one:\n\n  run `pnpm check`\nthen reply";
+  const sanitized = "Step one: run `pnpm check` then reply";
+  const { cliPrompt, carrier } = await projectQuotedTelegramTurn(body);
+
+  expect(cliPrompt.endsWith(`[Replying to: "selected quote"]\n#34974: ${body}`)).toBe(true);
+  expect(cliPrompt).not.toContain(sanitized);
+  expect(carrier).toContain(`[Replying to: "selected quote"]\n#34974: ${sanitized}`);
+  expect(carrier).not.toContain(body);
 });
 
 it.each([

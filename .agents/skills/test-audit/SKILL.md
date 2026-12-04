@@ -5,26 +5,23 @@ description: "Writing/changing/reviewing/sweeping tests: reject duplicate or imp
 
 # Test Audit
 
-- Authoring gates every new/changed test.
 - Audits: remove low-value proof in coherent owner batches; never chase deletion counts.
 - Whole-subsystem campaign: read [CAMPAIGN.md](CAMPAIGN.md) first.
 
 ## Authoring gate
 
-Before adding test, answer:
+Before adding or changing a test, answer:
 
 1. Protected observable behavior, invariant, or independent contract?
 2. Credible regression that makes it fail?
-3. Why existing proof misses it? Each contract: one primary owner at strongest
-   boundary. Another layer needs distinct transport/lifecycle risk. Extend
-   tables/shared fixtures; consolidate repeated setup.
+3. Can the existing suite catch this defect? If a helper still passes with the
+   caller broken, test through the caller. Extend rather than duplicate.
 4. Export, flag, wrapper, injection hook with no production caller needed?
    Move proof to real boundary instead.
 
 - Use [boundary and cost guide](../../../docs/help/testing/writing-tests.md).
 - Regressions must fail pre-fix for intended reason, pass after repair; report
   unavailable baseline proof.
-- One owner regression covers bug; never replay at every crossed layer.
 - Behavior-preserving refactors should not break test.
 
 ## Junk patterns
@@ -50,7 +47,7 @@ Before adding test, answer:
 
 - Before audit edit: read [candidate evidence and workflow](references/audit.md#candidate-evidence);
   inspect full owners/callers/history; record remaining proof before deletion.
-- Delete obsolete production seams with tests; never optimize for deletion counts.
+- Delete obsolete production seams with their tests.
 - Follow [proof policy](../openclaw-testing/SKILL.md#proof-policy); preserve active
   Vitest checkouts; run owner/sibling proof + changed checks; then autoreview.
 - Report causes, retained contracts, proof/cost, production versus test LOC,

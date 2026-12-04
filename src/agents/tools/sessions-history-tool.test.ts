@@ -13,13 +13,13 @@ import { deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
 import { compactToolOutputHint } from "../tool-schema-hints.js";
 import {
-  type CallGatewayRequest,
+  historyFixture,
+  readHistory,
   readHistoryDetails,
   readMessageId,
   requireGatewayRequest,
 } from "./sessions-history-tool.test-support.js";
 
-let createSessionsHistoryTool: typeof import("./sessions-history-tool.js").createSessionsHistoryTool;
 let previousConfigPath: string | undefined;
 let tempDir: string | undefined;
 const SESSION_LINK_BASE = "http://127.0.0.1:18789/control";
@@ -48,20 +48,16 @@ function writeSessionStore(
   return storePath;
 }
 
-function historyFixture(
-  reply: Record<string, unknown> | ((request: CallGatewayRequest) => unknown),
-  options: Parameters<typeof createSessionsHistoryTool>[0] = {},
-) {
-  const requests: CallGatewayRequest[] = [];
-  const tool = createSessionsHistoryTool({
-    config: {},
-    ...options,
-    callGateway: async <T = Record<string, unknown>>(request: CallGatewayRequest): Promise<T> => {
-      requests.push(request);
-      return (typeof reply === "function" ? reply(request) : reply) as T;
-    },
+async function projectedHistoryFixture(source: unknown) {
+  const { sanitizeChatHistoryMessage } =
+    await import("../../gateway/chat-display-projection.sanitize.js");
+  return historyFixture((request) => {
+    if (request.method !== "chat.history") {
+      return {};
+    }
+    const { maxChars } = request.params as { maxChars?: number };
+    return { messages: [sanitizeChatHistoryMessage(source, maxChars).message] };
   });
-  return { tool, requests };
 }
 
 function createHistoryToolWithMessage(content: unknown, sessionLinkBase?: string) {
@@ -153,11 +149,10 @@ function childHistoryFixture(name: string, replace = false) {
   return { ...fixture, targetSessionKey };
 }
 
-beforeAll(async () => {
+beforeAll(() => {
   previousConfigPath = process.env.OPENCLAW_CONFIG_PATH;
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-sessions-history-redact-"));
   useLoggingConfig("redaction-off.json", { redactSensitive: "off" });
-  ({ createSessionsHistoryTool } = await import("./sessions-history-tool.js"));
 });
 
 afterAll(() => {
@@ -200,16 +195,33 @@ it("declares complete success and closed error contracts", async () => {
         state: "queued",
         queued: true,
       },
+      {
+        id: "pending-stopped",
+        message: { role: "user", content: "Stopped before execution" },
+        acceptedAt: 2,
+        state: "cancelled",
+        endCause: "user-stop",
+      },
     ],
-    total: 1,
+    total: 2,
     queuedCount: 1,
   };
   expect(Value.Check(ChatPendingInputsPageSchema, pendingInputs)).toBe(true);
   expect(Value.Check(tool.outputSchema!, { ...readHistoryDetails(result), pendingInputs })).toBe(
     true,
   );
+  expect(
+    Value.Check(tool.outputSchema!, {
+      ...readHistoryDetails(result),
+      pendingInputs: {
+        ...pendingInputs,
+        items: [{ ...pendingInputs.items[1], endCause: "unrecognized" }],
+      },
+    }),
+  ).toBe(false);
+  // Compact hints cap literal text; validation still enforces the closed end-cause enum.
   expect(compactToolOutputHint(tool.outputSchema)).toBe(
-    '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; nextOffset?: number; offset?: number; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; sessionLinkRule?: string; totalMessages?: number; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
+    '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; newerCursor?: string; nextOffset?: number; offset?: number; olderCursor?: string; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; endCause?: string; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; sessionLinkRule?: string; totalMessages?: number; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
   );
 });
 
@@ -248,7 +260,7 @@ it("returns an empty history for an existing explicit key", async () => {
   expect(result.details).toMatchObject({
     sessionKey,
     messages: [],
-    bytes: 2,
+    bytes: Buffer.byteLength(JSON.stringify(result.details)),
   });
   expect(requests.map((request) => request.method)).toEqual(["sessions.resolve", "chat.history"]);
 });
@@ -283,12 +295,63 @@ it("preserves recalled secret-shaped session text", async () => {
   });
 });
 
+it("returns cancellation metadata without the stopped request on an anchored pending page", async () => {
+  const anchor = { role: "assistant", content: "Current reply", __openclaw: { id: "anchor" } };
+  const cancelled = { id: "stopped", state: "cancelled", acceptedAt: 1, endCause: "user-stop" };
+  const queued = { id: "next", state: "queued", acceptedAt: 2 };
+  const interrupted = { id: "saved", state: "interrupted", acceptedAt: 3 };
+  const media = [{ kind: "image", url: "media://inbound/next-sketch" }];
+  const { tool } = historyFixture({
+    messages: [anchor],
+    pendingInputs: {
+      items: [
+        {
+          ...cancelled,
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "Draw a withdrawn sketch in /fixture/withdrawn.png" }],
+            __openclaw: { media: [{ kind: "image", url: "media://inbound/withdrawn-sketch" }] },
+          },
+        },
+        {
+          ...queued,
+          message: { role: "user", content: "Draw the next sketch", __openclaw: { media } },
+        },
+        { ...interrupted, message: { role: "user", content: "Inspect the saved sketch" } },
+      ],
+      total: 5,
+      nextBefore: 2,
+    },
+  });
+  const result = await tool.execute("stopped-input", {
+    sessionKey: "main",
+    messageId: "anchor",
+    pendingBefore: 5,
+  });
+
+  expect(result.details).toMatchObject({
+    messages: [anchor],
+    truncated: false,
+    pendingInputs: {
+      items: [
+        { ...cancelled, message: null },
+        { ...queued, message: { role: "user", content: "Draw the next sketch", media } },
+        { ...interrupted, message: { role: "user", content: "Inspect the saved sketch" } },
+      ],
+      total: 5,
+      nextBefore: 2,
+    },
+  });
+  expect(JSON.stringify(result)).not.toContain("withdrawn");
+});
+
 it("keeps accepted inputs separate, bounded, and addressable by their own cursor", async () => {
   const items = Array.from({ length: 20 }, (_, index) => ({
     id: `00000000-0000-0000-0000-${String(index).padStart(12, "0")}`,
     runId: "do-not-expose-correlation",
     state: "interrupted",
     acceptedAt: 1_700_000_000_000,
+    steerNow: { status: "available", tools: ["exec"] },
     message: {
       role: "user",
       content: `OPENROUTER_API_KEY=sk-or-v1-abcdef0123456789 ${"queued input ".repeat(1000)}`,
@@ -314,6 +377,7 @@ it("keeps accepted inputs separate, bounded, and addressable by their own cursor
   expect(Buffer.byteLength(JSON.stringify(details.pendingInputs))).toBeLessThanOrEqual(4096);
   expect(JSON.stringify(details.pendingInputs)).not.toContain("sk-or-v1-abcdef0123456789");
   expect(JSON.stringify(details.pendingInputs)).not.toContain("do-not-expose-correlation");
+  expect(JSON.stringify(details.pendingInputs)).not.toContain("steerNow");
   expect(details.contentRedacted).toBe(false);
   expect(details.bytes).toBeLessThanOrEqual(80 * 1024);
   expect(Value.Check(tool.outputSchema!, details)).toBe(true);
@@ -321,6 +385,7 @@ it("keeps accepted inputs separate, bounded, and addressable by their own cursor
 
 it.each([
   { args: { limit: 0 }, error: "limit must be a positive integer" },
+  { args: { cursor: "not-a-page" }, error: "Use a returned history page cursor" },
   { args: { offset: "1abc" }, error: "offset must be a non-negative integer" },
   { args: { sessionId: "session-1" }, error: "sessionId requires messageId" },
 ])("rejects invalid history arguments: $error", async ({ args, error }) => {
@@ -398,7 +463,11 @@ it("keeps the anchored message when the history byte cap trims neighbors", async
     content: `message-${index + 1} ${"x".repeat(4_000)}`,
     __openclaw: { id: `message-${index + 1}`, seq: index + 1 },
   }));
-  const { tool } = historyFixture({ messages, offset: 0, totalMessages: messages.length });
+  const { tool } = historyFixture((request) => {
+    const limit = (request.params as { limit?: number }).limit ?? messages.length;
+    const start = Math.max(0, 9 - Math.floor(limit / 2));
+    return { messages: messages.slice(start, start + limit), totalMessages: messages.length };
+  });
 
   const result = await tool.execute("call-1", {
     sessionKey: "main",
@@ -416,13 +485,11 @@ it("keeps the anchored message when the history byte cap trims neighbors", async
 });
 
 it("paginates history with default filtering and explicit tool inclusion", async () => {
+  const visibleBlock = { type: "text", text: "visible" };
   const visibleMessages = [
     {
       role: "assistant",
-      content: [
-        { type: "text", text: "visible" },
-        { type: "toolCall", id: "outer-call", name: "read", arguments: {} },
-      ],
+      content: [visibleBlock],
       __openclaw: { seq: 7 },
     },
     { role: "custom", customType: "notice", content: "visible notice", __openclaw: { seq: 8 } },
@@ -450,7 +517,15 @@ it("paginates history with default filtering and explicit tool inclusion", async
       ],
       __openclaw: { seq: 6 },
     },
-    ...visibleMessages,
+    {
+      ...visibleMessages[0],
+      content: [
+        visibleBlock,
+        { type: "toolCall", id: "outer-call", name: "read", arguments: {} },
+        { type: "tool_use", id: "imported-call", name: "read", input: {} },
+      ],
+    },
+    ...visibleMessages.slice(1),
   ];
   const { tool } = historyFixture({
     messages,
@@ -460,18 +535,18 @@ it("paginates history with default filtering and explicit tool inclusion", async
     totalMessages: 10,
   });
 
-  for (const includeTools of [undefined, false]) {
+  for (const params of [{}, { includeTools: false }, { conversationOnly: true }]) {
     const details = readHistoryDetails(
       await tool.execute("without-tools", {
         sessionKey: "main",
         offset: 0,
-        ...(includeTools === undefined ? {} : { includeTools }),
+        ...params,
       }),
     );
-    expect(details.messages).toEqual(visibleMessages);
+    expect(details.messages).toEqual(params.conversationOnly ? visibleMessages : messages.slice(3));
     expect(details).toMatchObject({
       offset: 0,
-      nextOffset: 4,
+      nextOffset: 7,
       hasMore: true,
       totalMessages: 10,
     });
@@ -482,6 +557,70 @@ it("paginates history with default filtering and explicit tool inclusion", async
   );
   expect(withTools.messages).toEqual(messages);
   expect(withTools.nextOffset).toBe(7);
+});
+
+it("preserves the anchor and user text while stripping structured tool blocks", async () => {
+  const anchor = {
+    role: "assistant",
+    content: [{ type: "toolCall", id: "call", name: "read", arguments: {} }],
+    __openclaw: { id: "tool-only" },
+  };
+  const text = { type: "text", text: "v".repeat(6000) };
+  const result = { type: "tool_result", tool_use_id: "call", content: "hidden" };
+  const { tool } = historyFixture({
+    messages: [
+      anchor,
+      { role: "tool_result", content: [text] },
+      { role: "function", content: "result" },
+      { role: "user", content: [result, text] },
+    ],
+  });
+
+  const details = readHistoryDetails(
+    await tool.execute("anchored", {
+      sessionKey: "main",
+      messageId: "tool-only",
+      conversationOnly: true,
+      maxChars: 16_000,
+    }),
+  );
+  expect(details.messages).toEqual([
+    { ...anchor, content: [] },
+    { role: "user", content: [text] },
+  ]);
+  expect(details).toMatchObject({ truncated: false, droppedMessages: false });
+});
+
+it("omits Claude CLI tool blocks and signature-only thinking only for conversation-only recall", async () => {
+  const reasoning = { type: "thinking", thinking: "Check the result", signature: "signed" };
+  const answer = { type: "text", text: "The final reply" };
+  const imported = {
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "", signature: "opaque-signature" },
+      { type: "redacted_thinking", data: "opaque-redacted-data" },
+      { type: "toolcall", id: "claude-call", name: "Read", arguments: { file_path: "sample" } },
+      { type: "tool_result", tool_use_id: "claude-call", content: "sample contents" },
+      reasoning,
+      answer,
+    ],
+    __openclaw: { id: "claude-answer", importedFrom: "claude-cli" },
+  };
+  const { tool } = historyFixture({ messages: [imported] });
+
+  for (const params of [
+    {},
+    { includeTools: false },
+    { includeTools: true },
+    { conversationOnly: true },
+  ]) {
+    const { messages } = readHistoryDetails(
+      await tool.execute("claude-import", { sessionKey: "main", ...params }),
+    );
+    expect(messages).toEqual([
+      params.conversationOnly ? { ...imported, content: [reasoning, answer] } : imported,
+    ]);
+  }
 });
 
 it.each([
@@ -533,7 +672,7 @@ it("rejects a durable history grant when the target incarnation changes", async 
   const { tool, requests, targetSessionKey } = childHistoryFixture("old-child-race", true);
 
   await expect(
-    tool.execute("old-child-history-race", { sessionKey: targetSessionKey }),
+    tool.execute("old-child-history-race", { sessionKey: targetSessionKey, maxChars: 64_000 }),
   ).rejects.toThrow(`Session "${targetSessionKey}" changed after access was granted.`);
   expect(requests.some((request) => request.method === "chat.history")).toBe(false);
 });
@@ -599,12 +738,297 @@ it.each([
     );
 
     await tool.execute("owned-history", { sessionKey: requested });
+    // A qualified key implies its owner; repeating the same id would re-gate
+    // the read against the fixed-store owner.
     expect(requests).toContainEqual({
       method: "chat.history",
-      params: expect.objectContaining({ sessionKey: resolved, agentId }),
+      params:
+        requested === "current"
+          ? { sessionKey: resolved }
+          : expect.objectContaining({ sessionKey: resolved, agentId }),
     });
     if (requested === "current") {
       expect(requests.some((request) => request.method === "sessions.resolve")).toBe(false);
     }
   },
 );
+
+it.each([4000, 4001, 16000])(
+  "recovers %i visible characters only when requested",
+  async (length) => {
+    const text = "x".repeat(length);
+    const { tool, requests } = historyFixture({ messages: [{ role: "user", content: text }] });
+    const baseline = await readHistory(tool);
+    expect(baseline.contentTruncated).toBe(length > 4000);
+    const full = await readHistory(tool, { maxChars: 64000 });
+    expect(full.messages).toEqual([{ role: "user", content: text }]);
+    expect(full.contentTruncated).toBe(false);
+    expect(requests.findLast((request) => request.method === "chat.history")?.params).toMatchObject(
+      { maxChars: 64000 },
+    );
+  },
+);
+
+it("replays locally omitted expanded rows without skipping source positions", async () => {
+  const messages = [1, 2, 3].map((seq) => ({
+    role: "user",
+    content: "x".repeat(40000),
+    __openclaw: { id: "expanded-" + seq, seq },
+  }));
+  const { tool } = historyFixture((request) => {
+    if (request.method !== "chat.history") {
+      return {};
+    }
+    const { offset = 0, limit = 3 } = request.params as { offset?: number; limit?: number };
+    const start = Math.max(0, 3 - offset - limit);
+    return {
+      messages: messages.slice(start, 3 - offset),
+      offset,
+      nextOffset: 3 - start,
+      hasMore: start > 0,
+      totalMessages: 3,
+    };
+  });
+  const first = await readHistory(tool, { offset: 0, maxChars: 64000 });
+  expect((first.messages as unknown[]).map(readMessageId)).toEqual(["expanded-2", "expanded-3"]);
+  expect(first).toMatchObject({ droppedMessages: true, nextOffset: 2, hasMore: true });
+  const second = await readHistory(tool, {
+    offset: first.nextOffset,
+    maxChars: 64000,
+  });
+  expect((second.messages as unknown[]).map(readMessageId)).toEqual(["expanded-1"]);
+  expect(second.hasMore).toBe(false);
+});
+
+it("keeps indivisible oversized expanded text explicitly incomplete", async () => {
+  const { tool } = historyFixture({
+    messages: [
+      { role: "user", content: "🦊".repeat(30000), __openclaw: { id: "large-visible", seq: 1 } },
+    ],
+    offset: 0,
+    totalMessages: 1,
+    hasMore: false,
+  });
+  const details = await readHistory(tool, { offset: 0, maxChars: 64000 });
+  expect(details).toMatchObject({ truncated: true, droppedMessages: true });
+  expect((details.messages as unknown[]).map(readMessageId)).toEqual(["large-visible"]);
+  expect(JSON.stringify(details.messages)).toContain("message too large");
+});
+
+it("does not widen private cross-agent reads with expanded text", async () => {
+  const { tool, requests } = historyFixture(
+    { key: "agent:other:private", agentId: "other" },
+    { agentSessionKey: "agent:main:main", config: { tools: { sessions: { visibility: "self" } } } },
+  );
+  const result = await tool.execute("private-expanded", {
+    sessionKey: "agent:other:private",
+    maxChars: 64_000,
+  });
+  expect(result.details).toMatchObject({ status: "forbidden" });
+  expect(requests.some((request) => request.method === "chat.history")).toBe(false);
+});
+
+it("bounds opt-in text expansion in both schema and direct execution", async () => {
+  const { tool, requests } = historyFixture({ messages: [] });
+  expect(Value.Check(tool.parameters, { sessionKey: "main", maxChars: 64_000 })).toBe(true);
+  expect(Value.Check(tool.parameters, { sessionKey: "main", maxChars: 64_001 })).toBe(false);
+  await expect(
+    tool.execute("over-expanded", { sessionKey: "main", maxChars: 64_001 }),
+  ).rejects.toThrow("64000");
+  expect(requests).toEqual([]);
+});
+
+it("does not expand reasoning or tool argument previews", async () => {
+  const blocks = [
+    { type: "thinking", thinking: "r".repeat(6000) },
+    { type: "toolCall", partialJson: "a".repeat(6000), text: "c".repeat(6000) },
+  ];
+  const { tool } = historyFixture({ messages: [{ role: "assistant", content: blocks }] });
+  const normal = await readHistory(tool);
+  const expanded = await readHistory(tool, { maxChars: 64000 });
+  expect(expanded.messages).toEqual(normal.messages);
+});
+
+it.each([false, true])(
+  "reports only retained content clipping when tool details overflow (%s)",
+  async (clipText) => {
+    const { sanitizeChatHistoryMessage } =
+      await import("../../gateway/chat-display-projection.sanitize.js");
+    const source = {
+      role: "toolResult",
+      content: "done",
+      details: { diff: "x".repeat(9_000) },
+      __openclaw: { id: "edit" },
+    };
+    const first = sanitizeChatHistoryMessage(source).message;
+    const projected = sanitizeChatHistoryMessage(first, clipText ? 2 : undefined).message;
+    const { tool } = historyFixture({ messages: [projected] });
+    const result = await readHistory(tool, { includeTools: true });
+    expect(result).toMatchObject({ truncated: clipText, contentTruncated: clipText });
+    expect(result.messages).toEqual([
+      {
+        role: "toolResult",
+        content: clipText ? "do" : "done",
+        __openclaw: { id: "edit", ...(clipText ? { truncated: true, reason: "display-cap" } : {}) },
+      },
+    ]);
+  },
+);
+
+it("counts only retained clipping in conversation-only mixed rows", async () => {
+  const { sanitizeChatHistoryMessage } =
+    await import("../../gateway/chat-display-projection.sanitize.js");
+  for (const clipProse of [false, true]) {
+    const source = {
+      role: "user",
+      content: [
+        { type: "tool_result", tool_use_id: "call", content: "x".repeat(70000) },
+        { type: "text", text: clipProse ? "v".repeat(70000) : "Complete reply" },
+      ],
+      __openclaw: { id: "mixed" },
+    };
+    const { tool } = historyFixture((request) => {
+      if (request.method !== "chat.history") {
+        return {};
+      }
+      const { maxChars } = request.params as { maxChars: number };
+      // History can pass through the display projection more than once.
+      const first = sanitizeChatHistoryMessage(source, maxChars).message;
+      return { messages: [sanitizeChatHistoryMessage(first, maxChars).message] };
+    });
+    for (const maxChars of [16000, 64000]) {
+      const ordinary = await readHistory(tool, { maxChars });
+      expect(ordinary.contentTruncated).toBe(true);
+      const conversation = await readHistory(tool, {
+        maxChars,
+        conversationOnly: true,
+      });
+      expect(conversation).toMatchObject({
+        truncated: clipProse,
+        contentTruncated: clipProse,
+      });
+      const [message] = conversation.messages as { content: { type: string; text: string }[] }[];
+      expect(message?.content).toHaveLength(1);
+      const text = message?.content[0]?.text;
+      if (clipProse) {
+        expect(text?.slice(0, maxChars)).toBe("v".repeat(maxChars));
+        expect(text).toContain("truncated");
+      } else {
+        expect(text).toBe("Complete reply");
+      }
+    }
+  }
+});
+
+it.each(["display-cap", "oversized"])("retains upstream %s incompleteness", async (reason) => {
+  const meta = { id: "upstream-clipped", truncated: true, reason };
+  const { tool } = historyFixture({
+    messages: [{ role: "assistant", content: "x".repeat(64000), __openclaw: meta }],
+  });
+  const details = await readHistory(tool, {
+    maxChars: 64000,
+    conversationOnly: true,
+  });
+  expect(details).toMatchObject({ contentTruncated: true, truncated: true });
+});
+
+it("marks a locally split source-row group incomplete rather than silently skipping siblings", async () => {
+  const messages = [1, 2, 3].map((id) => ({
+    role: "assistant",
+    content: "x".repeat(40000),
+    __openclaw: { id: "sibling-" + id, seq: 1 },
+  }));
+  const { tool } = historyFixture({ messages, offset: 0, totalMessages: 1, hasMore: false });
+  const details = await readHistory(tool, { offset: 0, maxChars: 64000 });
+  expect(details).toMatchObject({ truncated: true, droppedMessages: true });
+  expect((details.messages as unknown[]).map(readMessageId)).toEqual(messages.map(readMessageId));
+  expect(details.contentTruncated).toBe(true);
+  expect(JSON.stringify(details.messages)).toContain("message too large");
+});
+
+it.each(["input_text", "output_text"])(
+  "expands supported visible %s through real display projection",
+  async (type) => {
+    const source = {
+      role: "user",
+      content: [
+        { type: "tool_result", tool_use_id: "call", content: "ok" },
+        { type, text: "v".repeat(6000) },
+      ],
+    };
+    const { tool } = await projectedHistoryFixture(source);
+    const details = await readHistory(tool, { maxChars: 64000 });
+    expect(JSON.stringify(details.messages)).toContain("v".repeat(6000));
+    expect(details.contentTruncated).toBe(false);
+  },
+);
+
+it("keeps reasoning-variant thinking at the existing upstream preview bound", async () => {
+  const source = {
+    role: "assistant",
+    content: [{ type: "reasoning", thinking: "r".repeat(50000) }],
+  };
+  const { tool } = await projectedHistoryFixture(source);
+  const normal = await readHistory(tool);
+  const expanded = await readHistory(tool, { maxChars: 64000 });
+  expect(expanded.messages).toEqual(normal.messages);
+  expect(JSON.stringify(expanded.messages)).not.toContain("r".repeat(8001));
+});
+
+it.each([
+  { role: "tool" },
+  { role: "toolResult" },
+  { role: "tool_result" },
+  { role: "function" },
+  { role: "custom", toolName: "read", toolCallId: "read-1" },
+])("preserves $role result previews when visible text expands", async (envelope) => {
+  const text = "t".repeat(6000);
+  const { tool } = historyFixture({
+    messages: [
+      { ...envelope, content: text },
+      { ...envelope, content: [{ type: "text", text }] },
+      { ...envelope, text },
+    ],
+  });
+  const normal = await readHistory(tool, { includeTools: true });
+  const expanded = await readHistory(tool, {
+    includeTools: true,
+    maxChars: 64000,
+  });
+  expect(expanded.messages).toEqual(normal.messages);
+});
+
+it("does not shrink reasoning and tool previews when visible text is shortened", async () => {
+  const source = {
+    role: "assistant",
+    content: [
+      { type: "text", text: "v".repeat(200) },
+      { type: "reasoning", thinking: "r".repeat(6000) },
+      { type: "thinking", thinking: "s".repeat(6000) },
+      { type: "toolCall", partialJson: "a".repeat(6000), text: "c".repeat(6000) },
+    ],
+  };
+  const { tool } = await projectedHistoryFixture(source);
+  const normal = await readHistory(tool);
+  const shortened = await readHistory(tool, { maxChars: 100 });
+  const normalMessage = (normal.messages as (typeof source)[])[0];
+  const shortenedMessage = (shortened.messages as (typeof source)[])[0];
+  expect(shortenedMessage?.content.slice(1)).toEqual(normalMessage?.content.slice(1));
+  expect(shortenedMessage?.content[0]?.text).toBe("v".repeat(100) + "\n…(truncated)…");
+});
+
+it("preserves nested tool-result content at the upstream preview bound", async () => {
+  const source = {
+    role: "custom",
+    customType: "openclaw.nested-tool.v1",
+    content: [{ type: "toolResult", content: [{ type: "text", text: "n".repeat(20000) }] }],
+  };
+  const { tool } = await projectedHistoryFixture(source);
+  const normal = await readHistory(tool, { includeTools: true });
+  const expanded = await readHistory(tool, {
+    includeTools: true,
+    maxChars: 64000,
+  });
+  expect(expanded.messages).toEqual(normal.messages);
+  expect(expanded.contentTruncated).toBe(true);
+});

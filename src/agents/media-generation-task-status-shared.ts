@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { stableStringify } from "@openclaw/normalization-core";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -15,7 +16,7 @@ export const MEDIA_GENERATION_DELIVERING_COMPLETION_PROGRESS =
   "Generated media; delivering completion";
 
 export function buildMediaGenerationRequestKey(value: Record<string, unknown>): string {
-  return stableStringify(value);
+  return createHash("sha256").update(stableStringify(value)).digest("hex");
 }
 
 function mediaGenerationSourceMatches(
@@ -108,8 +109,13 @@ async function findDuplicateGuardMediaGenerationTaskForSession(params: {
   if (!sessionKey) {
     return undefined;
   }
-  const tasks = listMediaGenerationOperations(sessionKey, params.agentId);
-  const active = selectActiveMediaGenerationTasks(params, tasks)[0];
+  // Explicitly superseded work still settles, but must not block its replacement.
+  const tasks = listMediaGenerationOperations(sessionKey, params.agentId).filter(
+    (task) => !task.superseded,
+  );
+  const active = selectActiveMediaGenerationTasks(params, tasks).find(
+    (task) => !params.requestKey || task.requestKey === params.requestKey,
+  );
   if (active || !params.requestKey) {
     return active;
   }
@@ -232,7 +238,8 @@ export function createMediaGenerationTaskStatusOwner(params: {
       options?: { duplicateGuard?: boolean },
     ) {
       const provider = getMediaGenerationTaskProviderId(task, params.toolName);
-      const active = isTaskStillBlockingDuplicateGuard(task) || task.terminalOutcome === "blocked";
+      const running = isTaskStillBlockingDuplicateGuard(task);
+      const active = running || task.terminalOutcome === "blocked";
       return [
         active
           ? `${params.nounLabel} task ${task.taskId} is already ${task.status}${provider ? ` with ${provider}` : ""}.`
@@ -240,9 +247,10 @@ export function createMediaGenerationTaskStatusOwner(params: {
         task.progressSummary ? `Progress: ${task.progressSummary}.` : null,
         options?.duplicateGuard
           ? active
-            ? `Do not call ${params.toolName} again for this request. Do not wait, poll, or yield for it: end this turn; the completion arrives as a later turn and sends the finished ${params.completionLabel} here.`
+            ? `Do not call ${params.toolName} again for this request.`
             : `Do not call ${params.toolName} again for the same request; this recent ${params.completionLabel} generation already completed.`
-          : `Do not wait, poll, or yield for it: end this turn; the completion arrives as a later turn and sends the finished ${params.completionLabel} here.`,
+          : null,
+        running ? "No need to poll or yield; completion arrives in a later turn." : null,
       ]
         .filter(Boolean)
         .join("\n");
@@ -257,7 +265,7 @@ export function createMediaGenerationTaskStatusOwner(params: {
           const progress = task.progressSummary ? ` Progress: ${task.progressSummary}.` : "";
           return `- Task ${task.taskId}${runId} is ${task.status}${provider ? ` with ${provider}` : ""}.${progress}`;
         }),
-        `Do not wait, poll, or yield for them: end this turn; each completion arrives as a later turn and sends the finished ${params.promptCompletionLabel} here.`,
+        "No need to poll or yield; each completion arrives in a later turn.",
         `Only start a new ${params.toolName} call if the user clearly asks for different/new ${params.promptCompletionLabel}.`,
       ].join("\n");
     },

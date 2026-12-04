@@ -104,9 +104,13 @@ public enum ChatSessionSidebarModel {
             activity: preferred)
     }
 
+    /// Mirrors `src/shared/session-activity-timestamp.ts`: metadata is only a legacy fallback.
     static func activityTimestamp(for session: OpenClawChatSessionEntry) -> Double? {
-        let timestamp = session.lastActivityAt ?? session.lastInteractionAt ?? session.updatedAt
-        return timestamp.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        func positive(_ value: Double?) -> Double? {
+            value.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        }
+        let conversation = max(positive(session.lastActivityAt) ?? 0, positive(session.lastInteractionAt) ?? 0)
+        return conversation > 0 ? conversation : positive(session.updatedAt) ?? positive(session.createdAt)
     }
 
     static func messagePreview(from messages: [OpenClawChatMessage]) -> String? {
@@ -147,6 +151,35 @@ public enum ChatSessionSidebarModel {
         }
     }
 
+    /// A depth-preserving projection for flat native row containers.
+    public struct Row: Identifiable, Equatable, Sendable {
+        public let node: Node
+        public let depth: Int
+        public var id: String {
+            self.node.id
+        }
+    }
+
+    /// Rows with a parent's sub-sessions left out unless `showsChildren` says they are open.
+    public static func rows(
+        _ nodes: [Node], depth: Int = 0, byConversationActivity: Bool = false, showsChildren: (Node) -> Bool) -> [Row]
+    {
+        let siblings = byConversationActivity ? nodes.sorted { lhs, rhs in
+            let left = self.activityTimestamp(for: lhs.session) ?? 0
+            let right = self.activityTimestamp(for: rhs.session) ?? 0
+            return left == right ? lhs.id.utf16.lexicographicallyPrecedes(rhs.id.utf16) : left > right
+        } : nodes
+        return siblings.flatMap { node in
+            [Row(node: node, depth: depth)] + (showsChildren(node)
+                ? self.rows(
+                    node.children,
+                    depth: depth + 1,
+                    byConversationActivity: byConversationActivity,
+                    showsChildren: showsChildren)
+                : [])
+        }
+    }
+
     public struct Section: Identifiable, Equatable, Sendable {
         public let id: String
         public let title: String?
@@ -173,7 +206,9 @@ public enum ChatSessionSidebarModel {
         mainSessionKey: String = "main",
         activeAgentID: String? = nil,
         groups: [OpenClawChatSessionGroup] = [],
+        pinnedOrder: [String: Int]? = nil,
         excludesMainSession: Bool = false,
+        includeEmptyGroups: Bool = false,
         query: String,
         rankedSearch: Bool = false,
         sessionRoutingContract: String? = nil,
@@ -186,6 +221,7 @@ public enum ChatSessionSidebarModel {
         lineageRootKey: String? = nil,
         childMembership: [String: [String]] = [:],
         allowedAgentIDs: Set<String>? = nil,
+        placesFamilies: Bool = false,
         now: Date = .now) -> [Section]
     {
         let identity: (OpenClawChatSessionEntry) -> String = { row in
@@ -266,20 +302,34 @@ public enum ChatSessionSidebarModel {
             return sections
             #endif
         }
-        // Pin state owns first placement. Group sections then preserve the
-        // same tree builder, so grouped parent/child rosters still nest.
-        let pinned = self.tree(
-            from: OpenClawChatSessionListOrganizer.organize(visible.filter { $0.pinned == true }),
-            identity: identity)
+        if placesFamilies {
+            return self.familySections(
+                visible,
+                homeKeys: [mainSessionKey, resolvedMainSessionKey],
+                groups: groups,
+                pinnedOrder: pinnedOrder,
+                includeEmptyGroups: includeEmptyGroups)
+        }
+        // Explicit pin and category placement takes precedence over ancestry.
+        let pinnedRows = visible.filter { $0.pinned == true }
+        // A personal pin is an independent shortcut even when both parent and child are pinned.
+        let pinned = if let pinnedOrder {
+            pinnedRows.sorted { (pinnedOrder[$0.key] ?? .max) < (pinnedOrder[$1.key] ?? .max) }
+                .map { self.node(session: $0, children: []) }
+        } else {
+            self.tree(from: OpenClawChatSessionListOrganizer.organize(pinnedRows), identity: identity)
+        }
         let unpinned = visible.filter { $0.pinned != true }
         let orderedGroups = groups.sorted { lhs, rhs in
             lhs.position == rhs.position ? lhs.name < rhs.name : lhs.position < rhs.position
         }
         let groupNames = Set(orderedGroups.map(\.name))
-        let recent = self.tree(from: unpinned.filter { session in
-            guard let category = session.category else { return true }
-            return !groupNames.contains(category)
-        }, identity: identity)
+        let byCategory: [String?: [OpenClawChatSessionEntry]] = orderedGroups
+            .isEmpty ? [:] : Dictionary(grouping: unpinned) { session in
+                guard let category = session.category, groupNames.contains(category) else { return nil }
+                return category
+            }
+        let recent = orderedGroups.isEmpty ? unpinned : (byCategory[nil] ?? [])
 
         var result: [Section] = []
         if !pinned.isEmpty {
@@ -287,8 +337,8 @@ public enum ChatSessionSidebarModel {
         }
         for group in orderedGroups {
             let nodes = self.tree(
-                from: unpinned.filter { $0.category == group.name }, identity: identity)
-            if !nodes.isEmpty {
+                from: byCategory[group.name] ?? [], identity: identity)
+            if !nodes.isEmpty || includeEmptyGroups {
                 result.append(Section(id: "group:\(group.name)", title: group.name, nodes: nodes))
             }
         }
@@ -296,7 +346,7 @@ public enum ChatSessionSidebarModel {
             result.append(Section(
                 id: "recent",
                 title: result.isEmpty ? nil : "Recent",
-                nodes: recent))
+                nodes: self.tree(from: recent, identity: identity)))
         }
         return result
     }
@@ -372,7 +422,7 @@ public enum ChatSessionSidebarModel {
         }
     }
 
-    private static func node(session: OpenClawChatSessionEntry, children: [Node]) -> Node {
+    static func node(session: OpenClawChatSessionEntry, children: [Node]) -> Node {
         let status = session.status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isQueued = status == "queued"
         let isRunning = !isQueued &&
@@ -605,7 +655,7 @@ public enum ChatSessionSidebarModel {
         }
 
         var updated = sessions
-        updated[index] = session
+        if session != sessions[index] { updated[index] = session }
         return self.clearingForeignGlobalObserverDigest(in: updated, activeAgentId: activeAgentId)
     }
 

@@ -13,6 +13,11 @@ const loadMessageRuntime = createLazyRuntimeModule(() => import("../channels/mes
 /** Default operator-visible transcript echo format for preflight audio transcription. */
 export const DEFAULT_ECHO_TRANSCRIPT_FORMAT = '📝 "{transcript}"';
 
+// Authority comes from the message sender, so the label claims no authorship and no trust level.
+export function formatAudioTranscriptForAgent(transcript: string): string {
+  return `[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: ${JSON.stringify(transcript)}`;
+}
+
 const TELEGRAM_TRANSCRIPT_ECHO_INTENT_PREFIX = "transcript-echo:v1:";
 const TELEGRAM_TRANSCRIPT_ECHO_COMPLETION_RETENTION = {
   idPrefix: TELEGRAM_TRANSCRIPT_ECHO_INTENT_PREFIX,

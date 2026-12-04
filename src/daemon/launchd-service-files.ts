@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { ignoreMissingPath } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { normalizeEnvVarKey } from "../infra/host-env-security.js";
 import { resolveGatewayServiceDescription } from "./constants.js";
 import {
@@ -54,6 +54,29 @@ export function resolveLaunchAgentPlistPathForLabel(
 ): string {
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
   return path.posix.join(home, "Library", "LaunchAgents", `${label}.plist`);
+}
+
+/**
+ * Removes a plist whose service is already booted out, keeping a copy in Trash when allowed.
+ * macOS privacy protection can deny ~/.Trash to an app-launched helper while the user's
+ * LaunchAgents directory stays writable; stopping halfway would leave the Gateway unloaded
+ * with its definition still in place.
+ */
+export async function removeBootedOutLaunchAgentPlist(
+  plistPath: string,
+  trashPath: string,
+): Promise<{ trashed: boolean }> {
+  try {
+    await fs.mkdir(path.dirname(trashPath), { recursive: true });
+    await fs.rename(plistPath, trashPath);
+    return { trashed: true };
+  } catch (error) {
+    if (!hasErrnoCode(error, "EPERM") && !hasErrnoCode(error, "EACCES")) {
+      throw error;
+    }
+  }
+  await fs.unlink(plistPath);
+  return { trashed: false };
 }
 
 function resolveLaunchAgentEnvDir(env: GatewayServiceEnv): string {
@@ -162,6 +185,7 @@ async function warnAboutLaunchAgentWrapperOverwrite(
 
 async function prepareLaunchAgentPlist(
   params: Omit<GatewayServiceInstallArgs, "stdout"> & {
+    program?: string;
     label: string;
     stdoutPath: string;
     stdout?: NodeJS.WritableStream;
@@ -202,7 +226,7 @@ async function prepareLaunchAgentPlist(
     warn,
   });
   const entries = collectLaunchAgentEnvironmentEntries(environment);
-  let { programArguments } = params;
+  let { program, programArguments } = params;
   if (entries.length > 0) {
     // Secret values belong to the private env file, never inline plist XML.
     const envDir = resolveLaunchAgentEnvDir(params.env);
@@ -225,7 +249,7 @@ async function prepareLaunchAgentPlist(
     });
     if (
       !(
-        (programArguments[0] === wrapperPath && programArguments[1] === envFilePath) ||
+        ((program ?? programArguments[0]) === wrapperPath && programArguments[1] === envFilePath) ||
         (programArguments[0] === LAUNCH_AGENT_ENV_WRAPPER_SHELL &&
           programArguments[1] === wrapperPath &&
           programArguments[2] === envFilePath)
@@ -235,11 +259,14 @@ async function prepareLaunchAgentPlist(
         LAUNCH_AGENT_ENV_WRAPPER_SHELL,
         wrapperPath,
         envFilePath,
-        ...programArguments,
+        ...(program ? [program, ...programArguments.slice(1)] : programArguments),
       ];
+      // Only a newly inserted wrapper takes over the native Program selection.
+      program = undefined;
     }
   }
   return buildLaunchAgentPlist({
+    program,
     label: params.label,
     comment: resolveGatewayServiceDescription(params),
     programArguments,
@@ -523,10 +550,10 @@ export async function rewriteLaunchAgentPlistForRestart({
   stdout?: NodeJS.WritableStream;
   warn?: (message: string) => void;
 }): Promise<boolean> {
-  const existing = await readLaunchAgentProgramArgumentsFromFile(
-    plistPath,
-    resolveLaunchAgentEnvironmentReadOptions(env, label),
-  );
+  const existing = await readLaunchAgentProgramArgumentsFromFile(plistPath, {
+    ...resolveLaunchAgentEnvironmentReadOptions(env, label),
+    forRewrite: true,
+  });
   if (!existing?.programArguments.length) {
     return false;
   }
@@ -549,6 +576,7 @@ export async function rewriteLaunchAgentPlistForRestart({
     const plist = await prepareLaunchAgentPlist({
       env,
       label,
+      program: existing.program,
       programArguments: existing.programArguments,
       workingDirectory: existing.workingDirectory,
       description: serviceDescription,

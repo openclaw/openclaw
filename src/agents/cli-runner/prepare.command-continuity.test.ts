@@ -233,7 +233,6 @@ describe("direct CLI command continuity", () => {
     const getActiveMcpLoopbackRuntime = vi.fn(() => ({
       port: 31783,
       ownerToken: "loopback-owner-token",
-      nonOwnerToken: "loopback-non-owner-token",
     }));
     const resolveMcpLoopbackScopedTools = vi.fn(() => ({
       agentId: "main",
@@ -246,6 +245,7 @@ describe("direct CLI command continuity", () => {
       mintMcpLoopbackClientGrant: createTestMcpLoopbackClientGrant,
       bindMcpLoopbackClientGrantAdmission: () => true,
       revokeMcpLoopbackClientGrant: () => true,
+      revokeMintedMcpLoopbackClientGrant: () => true,
       resolveMcpLoopbackScopedTools,
     });
     const cliSessionBindingFacts = {
@@ -268,6 +268,7 @@ describe("direct CLI command continuity", () => {
         requireExplicitMessageTarget: true,
         extraSystemPrompt: `volatile msg-1\n\n${staticPrompt}`,
         sourceReplyDeliveryMode: "message_tool_only",
+        messageToolFinalByDefault: false,
         currentMessageId: "msg-1",
         cliSessionBindingFacts,
       });
@@ -312,24 +313,39 @@ describe("direct CLI command continuity", () => {
       expect(second.messageToolPolicyHash).toBe(first.messageToolPolicyHash);
       expect(second.promptToolNamesHash).toBe(first.promptToolNamesHash);
 
-      expect(first.systemPrompt).toContain("Your final response is normally sent here");
-      expect(first.systemPrompt).toContain("Follow any current-turn delivery override.");
+      expect(first.systemPrompt).toContain("Current-session final text normally routes to source");
+      expect(first.systemPrompt).toContain(
+        "If turn says final private, visible output uses `message(action=send)`",
+      );
       expect(first.params.prompt).toContain(
-        "Your final response is not automatically sent here for this turn.",
+        "Visible source replies are not automatically delivered for this run.",
       );
       expect(first.params.prompt).toContain(
         "`send`: `target` + `message`; target required this turn.",
       );
       expect(first.params.transcriptPrompt).toBe("first ask");
+      expect(first.params.prompt).toContain("omitting `final` means `final=false`");
+      expect(second.params.prompt).not.toContain("omitting `final` means `final=false`");
       expect(second.params.prompt).toContain(
-        "OpenClaw delivers your final response automatically unless",
+        "OpenClaw delivers your final response automatically.",
       );
       expect(second.params.prompt).not.toContain(
-        "Your final response is not automatically sent here for this turn.",
+        "Visible source replies are not automatically delivered for this run.",
       );
       expect(second.params.transcriptPrompt).toBe("second ask");
 
       expect(second.reusableCliSession).toEqual({ mode: "reuse", sessionId: "cli-session" });
+      // Configured cron destinations are not current source conversations.
+      const scheduled = await cli.prepare({
+        config,
+        trigger: "cron",
+        messageChannel: "telegram",
+        messageToolFinalByDefault: false,
+        requireExplicitMessageTarget: true,
+      });
+      prepared.push(scheduled);
+      expect(scheduled.params.prompt).toContain("No external source conversation was resolved.");
+      expect(scheduled.params.prompt).toContain("omitting `final` means `final=false`");
     } finally {
       for (const context of prepared) {
         await context.preparedBackend.cleanup?.();

@@ -9,7 +9,7 @@ import type {
   ProviderNonInteractiveApiKeyCredentialParams,
   ProviderNonInteractiveApiKeyResult,
   ProviderResolveNonInteractiveApiKeyParams,
-} from "../../../plugins/provider-authentication.types.js";
+} from "../../../plugins/provider-auth-types.js";
 import { resolveDeprecatedProviderInstallCatalogEntry } from "../../../plugins/provider-install-catalog.js";
 import { ExitError, type RuntimeEnv } from "../../../runtime.js";
 import { resolveDefaultSecretProviderAlias } from "../../../secrets/ref-contract.js";
@@ -274,6 +274,14 @@ export async function applyNonInteractiveAuthChoice(params: {
             `Replacement credential saved but inactive. Your connection is unchanged. Test and activate it with:\n${formatCliCommand(`openclaw models auth activate ${quoteCliArg(saved.profile.profileId)} --agent ${quoteCliArg(params.target.agentId)}`)}`,
           );
         }
+      }
+      const assumedCount = result.assumedTextInputCount;
+      if (assumedCount > 0) {
+        const models = assumedCount === 1 ? "model" : "models";
+        const reportAssumption = opts.json ? runtime.error : runtime.log;
+        reportAssumption(
+          `Warning: Assumed text-only input for ${assumedCount} custom ${models} with unknown image support. Use --custom-model-id with --custom-image-input for an image-capable model.`,
+        );
       }
       return result.config;
     } catch (err) {

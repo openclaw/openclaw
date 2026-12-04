@@ -1,10 +1,14 @@
 import { expect, it, vi } from "vitest";
 import { attachToolAllowlistIntersection } from "../../agents/tool-policy-shared.js";
+import {
+  markReplyOperationUserReplyAccepted,
+  readReplyOperationAcceptedUserReply,
+} from "../../sessions/reply-operation-accepted-reply.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import { completeFollowupRunLifecycle, markFollowupRunEnqueued } from "./queue/lifecycle.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
-import { createMockFollowupRun } from "./test-helpers.js";
+import { createMockFollowupRun, createMockReplyOperation } from "./test-helpers.js";
 
 function recover(overrides: Partial<Parameters<typeof resolveStrandedReplyRecovery>[0]> = {}) {
   return resolveStrandedReplyRecovery({
@@ -29,7 +33,7 @@ function retry(base: Parameters<typeof resolveStrandedReplyRecovery>[0]["base"])
 }
 
 it("does not share the client turn's turnAdoptionLifecycle with the system retry", () => {
-  const receipts: ReplyOperationRunState[] = [{ agentTurn: "ok" }];
+  const receipts: ReplyOperationRunState[] = [{}];
   const onComplete = vi.fn();
   const onEnqueued = vi.fn(() => true);
   const parent = createMockFollowupRun({
@@ -111,3 +115,18 @@ it.each(["isRoomEvent", "sendPolicyDenied", "successfulSourceReplyDelivery"] as 
     expect(recover({ [key]: true })).toEqual({ kind: "none" });
   },
 );
+
+it("carries a steered person's reply obligation into the retry's own operation", () => {
+  const { replyOperation } = createMockReplyOperation();
+  markReplyOperationUserReplyAccepted(replyOperation, "result-required");
+  const recovery = recover({ replyOperation });
+  if (recovery.kind !== "retry") {
+    throw new Error(`expected retry recovery, received ${recovery.kind}`);
+  }
+  expect(recovery.run.prompt).not.toContain("NO_REPLY");
+  // The retry is admitted as a new operation, which must still owe the person an answer.
+  const { replyOperation: retryOperation } = createMockReplyOperation();
+  recovery.run.run.onOperationAdmitted?.(retryOperation);
+  expect(readReplyOperationAcceptedUserReply(retryOperation)).toBe("result-required");
+  expect(recover({ base: recovery.run, replyOperation: retryOperation }).kind).toBe("diagnostic");
+});

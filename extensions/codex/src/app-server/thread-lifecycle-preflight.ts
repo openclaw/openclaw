@@ -8,9 +8,12 @@ import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { buildCodexUserMcpServersThreadConfigPatchForRun } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { resolveModelServiceTierContextTokens } from "openclaw/plugin-sdk/provider-model-metadata";
+import { collectCodexSafeDenyRequiredDisabledFeatures } from "../../native-tool-policy.js";
 import { normalizeCodexAppServerBindingModelProvider } from "./auth-profile.js";
+import { readCodexThreadToolResultMaxBytes } from "./client-fork-settings.js";
 import {
   CODEX_SESSION_OVERRIDABLE_LAYER_TYPES,
+  readCodexConfigValue,
   readCodexEffectiveConfig,
 } from "./config-layer-policy.js";
 import { assertCodexModelBackedReviewerEffectiveConfig } from "./config-reviewer.js";
@@ -53,6 +56,7 @@ import {
   type CodexAppServerBindingIdentity,
   type CodexAppServerThreadBinding,
 } from "./session-binding.js";
+import type { PreparedCodexThreadPrompt } from "./thread-configuration-options.js";
 import { buildContextEngineBinding } from "./thread-context-engine.js";
 import {
   codexLegacyDynamicToolsFingerprint as legacyFingerprintDynamicTools,
@@ -69,6 +73,7 @@ import type {
 } from "./thread-lifecycle-types.js";
 import { resolveCodexAppServerThreadModelSelection } from "./thread-model-selection.js";
 import { assertAdoptedCodexThreadResumeAllowed } from "./thread-policy.js";
+import { prepareCodexThreadPrompt, resolveCodexOpenClawBaseInstructions } from "./thread-prompt.js";
 import {
   assertCodexManagedRequirementsDoNotOverrideToolPolicy,
   buildCodexRingZeroThreadConfigPatch,
@@ -242,6 +247,78 @@ export async function prepareCodexThreadRequestContext(
     assertCodexThreadInferenceAuthority(params, modelPolicyEnforced);
   };
   params.assertCurrent();
+  // Supervision threads render for the native model they resume on, not the outer route's.
+  const resumeAttempt = (binding: CodexAppServerThreadBinding) =>
+    binding.connectionScope === "supervision" && binding.model
+      ? { ...params.params, modelId: binding.model }
+      : params.params;
+  // Rendering and request construction reuse one preparation per selected native identity.
+  const preparedPrompts = new Map<string, PreparedCodexThreadPrompt>();
+  const carriedPrompt = params.preparedRuntimePrompt;
+  const carriedContext = carriedPrompt?.modelProfile?.resolved.context;
+  if (
+    carriedPrompt &&
+    carriedContext?.runtime === "codex" &&
+    carriedContext.task === "chat" &&
+    carriedContext.providerId &&
+    carriedContext.canonicalModelId
+  ) {
+    preparedPrompts.set(
+      JSON.stringify([carriedContext.providerId, carriedContext.canonicalModelId]),
+      carriedPrompt,
+    );
+  }
+  const preparedPrompt = (binding?: CodexAppServerThreadBinding) => {
+    const attempt = binding ? resumeAttempt(binding) : params.params;
+    const selectedBinding = binding ?? options.selectionBinding;
+    const preservesNativeModel =
+      selectedBinding?.preserveNativeModel || selectedBinding?.connectionScope === "supervision";
+    if (
+      selectedBinding?.pendingSupervisionBranch ||
+      (attempt.provider === "codex" && !preservesNativeModel)
+    ) {
+      // A fresh supervised branch learns its identity from its native probe response.
+      return undefined;
+    }
+    const provider = preservesNativeModel
+      ? selectedBinding.modelProvider
+      : (startModelProvider ?? (typeof nativeProvider === "string" ? nativeProvider : undefined));
+    const modelId = preservesNativeModel ? selectedBinding.model : startModelSelection.model;
+    if (!provider || !modelId) {
+      return attempt.runtimePlan
+        ? Object.freeze({
+            modelProfile: attempt.runtimePlan.modelProfile,
+            prompt: attempt.runtimePlan.prompt,
+          })
+        : undefined;
+    }
+    const key = JSON.stringify([provider, modelId]);
+    let prepared = preparedPrompts.get(key);
+    if (!prepared) {
+      prepared = prepareCodexThreadPrompt(attempt, { provider, modelId });
+      if (!attempt.runtimePlan && selectedBinding?.connectionScope !== "supervision") {
+        // A model profile does not grant prompt ownership to an adopted native thread.
+        prepared = Object.freeze({ modelProfile: prepared.modelProfile });
+      }
+      preparedPrompts.set(key, prepared);
+    }
+    return prepared;
+  };
+  params.preparedRuntimePrompt = preparedPrompt();
+  const resumeOptions = (binding: CodexAppServerThreadBinding) => ({
+    ...params,
+    threadId: binding.threadId,
+    model: startModelSelection.model,
+    modelProvider: startModelProvider,
+    preserveNativeModel: binding.preserveNativeModel === true,
+    preserveNativeCollaboration: binding.connectionScope === "supervision",
+    nativeModelProvider:
+      binding.connectionScope === "supervision" ? binding.modelProvider : undefined,
+    preparedRuntimePrompt: preparedPrompt(binding),
+    hostSystemAgentActive: options.preflight.hostSystemAgentActive,
+    restrictedToolSurfaceInheritedMcpServerNames:
+      options.preflight.restrictedToolSurfaceInheritedMcpServerNames,
+  });
   return {
     ...options.preflight,
     admittedNativeThread,
@@ -273,18 +350,19 @@ export async function prepareCodexThreadRequestContext(
       authProfileId: string | undefined,
       config: JsonObject | undefined,
     ) =>
-      await buildThreadResumeParams(params.params, {
-        ...params,
-        threadId: binding.threadId,
+      await buildThreadResumeParams(resumeAttempt(binding), {
+        ...resumeOptions(binding),
         authProfileId,
-        model: startModelSelection.model,
-        modelProvider: startModelProvider,
-        preserveNativeModel: binding.preserveNativeModel === true,
         config,
-        hostSystemAgentActive: options.preflight.hostSystemAgentActive,
-        restrictedToolSurfaceInheritedMcpServerNames:
-          options.preflight.restrictedToolSurfaceInheritedMcpServerNames,
       }),
+    // Start requests take their prompt options from `params`, as this omitted binding does.
+    resolveOpenClawBaseInstructions: (binding?: CodexAppServerThreadBinding) =>
+      resolveCodexOpenClawBaseInstructions(
+        binding ? resumeAttempt(binding) : params.params,
+        binding
+          ? resumeOptions(binding)
+          : { ...params, hostSystemAgentActive: options.preflight.hostSystemAgentActive },
+      ),
     throwIfAborted: options.throwIfAborted,
   };
 }
@@ -316,7 +394,16 @@ export async function publishCodexThreadInferenceBinding(
         params.inferenceProviderRoutes,
       );
     }
-    return { ...binding, preparedServiceTier: params.appServer.serviceTier };
+    return {
+      ...binding,
+      preparedServiceTier: params.appServer.serviceTier,
+      preparedToolResultMaxBytes: readCodexThreadToolResultMaxBytes(
+        params.client,
+        binding.threadId,
+      ),
+      // Preflight stored its effective config here; reporting reuses it instead of re-reading.
+      ...(params.nativeConfig ? { preparedEffectiveConfig: params.nativeConfig } : {}),
+    };
   };
   return params.authority ? await params.authority.withCurrent(publish) : publish();
 }
@@ -496,8 +583,14 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     !ringZeroActive &&
     !messageOnlySourceReply &&
     params.params.scheduledRuntimeAuthority === undefined;
-  const imageGenerationDenied =
-    params.params.pluginHarnessToolPolicySafeDeniedTools?.includes("image_generate") === true;
+  // A hidden child at its current depth cap cannot delegate through Codex either.
+  const leafSubagent = params.nativeExecutionPolicy?.subagentControlScope === "none";
+  const additionalDeniedFeatures = [
+    ...collectCodexSafeDenyRequiredDisabledFeatures(
+      params.params.pluginHarnessToolPolicySafeDeniedTools,
+    ),
+    ...(leafSubagent ? ["multi_agent", "multi_agent_v2"] : []),
+  ];
   if (restrictedToolSurface && params.nativeCodeModeEnabled !== false) {
     throw new Error("Codex restricted tool surfaces require native code mode to be disabled");
   }
@@ -507,7 +600,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     );
   }
   params.config = mergeCodexNativeProjectDocThreadConfig(params.config, effectiveConfig);
-  params.nativeQuestionConfig = effectiveConfig;
+  params.nativeConfig = effectiveConfig;
   if (params.shellEnvironment || params.shellGitConfigParameters) {
     params.config = mergeCodexNativeShellEnvironment(
       params.config,
@@ -519,14 +612,19 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
         readCodexInheritedMcpServerNames(params.client, params.cwd, params.signal, effectiveConfig),
       )
     : [];
-  if (restrictedToolSurface || imageGenerationDenied || params.nativeCodeModeEnabled !== false) {
+  if (
+    restrictedToolSurface ||
+    additionalDeniedFeatures.length > 0 ||
+    params.nativeCodeModeEnabled !== false
+  ) {
     await lifecycleTiming.measure("tool-policy-config-requirements-read", () =>
       assertCodexManagedRequirementsDoNotOverrideToolPolicy(
         params.client,
         {
           restrictedToolSurface,
           requiredNativeShell: params.nativeCodeModeEnabled !== false,
-          additionalDeniedFeatures: imageGenerationDenied ? ["image_generation"] : undefined,
+          additionalDeniedFeatures:
+            additionalDeniedFeatures.length > 0 ? additionalDeniedFeatures : undefined,
           allowedManagedRequirementsFingerprint:
             params.params.requireWorkspaceOnly === true
               ? undefined
@@ -554,6 +652,16 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
   ) {
     throw new Error(
       "Codex native code mode requires shell_tool, but the effective shell setting cannot be overridden. Ask your administrator to allow the shell, or select a tool policy that disables native code mode; no automation authority was captured.",
+    );
+  }
+  // Legacy managed layers can also pin denied features on outside requirements, as a
+  // boolean, an alias such as collab, or a table such as [features.multi_agent_v2].
+  if (additionalDeniedFeatures.length > 0 && isJsonObject(features)) {
+    assertCodexManagedConfigDoesNotPinDeniedFeatures(
+      features,
+      effectiveConfig?.origins,
+      effectiveConfig?.layers,
+      additionalDeniedFeatures,
     );
   }
   const ringZeroConfigFingerprint = ringZeroActive
@@ -606,5 +714,65 @@ export async function withCodexThreadWriteCurrent(
     await params.authority.withCurrent(write);
   } else {
     write();
+  }
+}
+
+const CODEX_LEGACY_FEATURE_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["multi_agent", ["collab"]],
+  ["image_generation", ["imagegenext"]],
+]);
+
+const isCodexFeatureEnabled = (value: unknown) =>
+  value === true || (isJsonObject(value) && value.enabled === true);
+
+/** Whether an active layer that session flags cannot override itself enables one of these features. */
+function codexManagedLayerEnablesFeature(
+  layers: readonly unknown[] | null | undefined,
+  keys: readonly string[],
+): boolean {
+  return (
+    layers?.some((layer) => {
+      if (
+        !isJsonObject(layer) ||
+        layer.disabledReason ||
+        !isJsonObject(layer.name) ||
+        typeof layer.name.type !== "string" ||
+        CODEX_SESSION_OVERRIDABLE_LAYER_TYPES.has(layer.name.type) ||
+        !isJsonObject(layer.config)
+      ) {
+        return false;
+      }
+      const config = layer.config;
+      return keys.some((key) =>
+        isCodexFeatureEnabled(readCodexConfigValue(config, `features.${key}`)),
+      );
+    }) === true
+  );
+}
+
+/** Rejects a non-overridable effective setting that enables a safe-denied native feature. */
+function assertCodexManagedConfigDoesNotPinDeniedFeatures(
+  features: JsonObject,
+  origins: Record<string, { name: { type: string } } | undefined> | undefined,
+  layers: readonly unknown[] | null | undefined,
+  deniedFeatures: readonly string[],
+): void {
+  for (const feature of deniedFeatures) {
+    const keys = [feature, ...(CODEX_LEGACY_FEATURE_ALIASES.get(feature) ?? [])];
+    for (const key of keys) {
+      if (!isCodexFeatureEnabled(features[key])) {
+        continue;
+      }
+      // Codex reports a table's (and a boolean's) origin on its enabled field.
+      // Built-in defaults have no origin and remain overridable by session flags, so
+      // an origin-less value is managed only when an active managed layer enables it.
+      const origin = origins?.[`features.${key}.enabled`] ?? origins?.[`features.${key}`];
+      const nonOverridable = origin
+        ? !CODEX_SESSION_OVERRIDABLE_LAYER_TYPES.has(origin.name.type)
+        : codexManagedLayerEnablesFeature(layers, keys);
+      if (nonOverridable) {
+        throw new Error(`Codex tool policy cannot override managed feature ${feature}`);
+      }
+    }
   }
 }

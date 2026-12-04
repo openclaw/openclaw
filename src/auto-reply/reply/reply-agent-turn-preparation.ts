@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
+import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -12,6 +13,10 @@ import type { GatewayContextResolver } from "../../gateway/server-methods/types.
 import { logVerbose } from "../../globals.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
+import {
+  getInProcessGatewayRequestContext,
+  getPluginRuntimeGatewayRequestScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { ReplyRunLifecycleAdmissionBlockedError } from "../../sessions/session-controller.contracts.js";
 import type { ReplyOperation, ReplyTurnKind } from "../../sessions/session-controller.js";
@@ -25,12 +30,6 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { readPendingUserTurnTranscriptAdmission } from "../../sessions/user-turn-transcript-admission.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
-import { prepareCommandOwnerAuthority } from "../command-auth.js";
-import {
-  bindCommandOwnerAuthority,
-  captureCommandOwnerAssertion,
-} from "../command-owner-authority.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import { normalizeVerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
@@ -45,19 +44,22 @@ import {
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import {
-  isGoalContinuationCurrent,
+  isAutomaticSuccessorCurrent,
   isGoalContinuationPlacementCurrent,
 } from "./goal-continuation.js";
 import { refreshActiveGoalContext } from "./inbound-meta.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
+import { prepareFollowupRunOperatorAuthority } from "./queue/lifecycle.js";
 import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
-  type FollowupRun,
+  type InternalFollowupRun,
 } from "./queue/types.js";
 import {
+  admitReplyMaintenance,
   prepareReplySourceAdmission,
   prepareReplySystemPrincipalAuthority,
+  prepareReplyCommandOwnerAuthority,
 } from "./reply-source-admission.js";
 import { admitReplyTurn } from "./reply-turn-admission.js";
 import type { createReplyTurnRotationEvidence } from "./reply-turn-rotation.js";
@@ -84,7 +86,7 @@ type FollowupSessionOwner = {
 
 export type AdmittedFollowupTurn = {
   readonly runId: string;
-  queued: FollowupRun;
+  queued: InternalFollowupRun;
   operation: ReplyOperation;
   config: OpenClawConfig;
   session: FollowupSessionOwner;
@@ -97,20 +99,8 @@ export type AdmittedFollowupTurn = {
   releaseSourceAdmission?: () => Promise<void>;
 };
 
-function isSameSessionGeneration(
-  left: SessionEntry | undefined,
-  right: SessionEntry | undefined,
-): boolean {
-  return Boolean(
-    left &&
-    right &&
-    left.sessionId === right.sessionId &&
-    left.lifecycleRevision === right.lifecycleRevision,
-  );
-}
-
 type PrepareReplyAgentTurnParams<TConfigured> = {
-  queued: FollowupRun;
+  queued: InternalFollowupRun;
   defaults: FollowupRunnerParams;
   kind?: ReplyTurnKind;
   resetTriggered?: boolean;
@@ -150,8 +140,8 @@ export async function prepareReplyAgentTurn<TConfigured>(
   params: PrepareReplyAgentTurnParams<TConfigured>,
 ): Promise<PreparedReplyAgentTurn<TConfigured | undefined>> {
   let operatorAuthority = params.queued.operatorAuthority;
-  const assertOperatorCurrent = () => operatorAuthority?.assertCurrent();
-  assertOperatorCurrent();
+  // Queued start: a retired cron delivery refuses before claim.
+  params.queued.run.scheduledAutomation?.deliveryAttemptFence?.assertCurrent();
   const readAdmissionConfig = () =>
     params.queued.readAdmissionConfig?.() ?? selectLiveRuntimeConfig(params.queued.run.config);
   let config = captureRuntimeConfig(params.queued.run.config);
@@ -172,6 +162,22 @@ export async function prepareReplyAgentTurn<TConfigured>(
         reason: resolveFollowupAbortSignal(params.queued)?.aborted ? "aborted" : "active-run",
       } as const;
     }
+    const sources = mailboxClaim?.sources ?? [params.queued];
+    const authoritySource = sources.find(
+      (source) => source.operatorAuthority === operatorAuthority,
+    );
+    for (const source of sources) {
+      const context = getInProcessGatewayRequestContext(params.defaults.resolveGatewayContext) ?? {
+        getRuntimeConfig:
+          source.readAdmissionConfig ?? (() => selectLiveRuntimeConfig(source.run.config)),
+        resolveGatewayContext:
+          params.defaults.resolveGatewayContext ??
+          getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
+      };
+      await prepareFollowupRunOperatorAuthority(source, context);
+    }
+    operatorAuthority = authoritySource?.operatorAuthority ?? params.queued.operatorAuthority;
+    params.queued.operatorAuthority = operatorAuthority;
     const replySessionKey = params.queued.run.sessionKey ?? params.defaults.sessionKey;
     const initialStoredEntry = replySessionKey
       ? params.defaults.sessionStore?.[replySessionKey]
@@ -180,7 +186,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
       initialStoredEntry ??
       (replySessionKey === params.defaults.sessionKey ? params.defaults.sessionEntry : undefined);
     let run = { ...params.queued.run, config };
-    const resolveRunSessionFile = (source: FollowupRun["run"]) =>
+    const resolveRunSessionFile = (source: InternalFollowupRun["run"]) =>
       normalizeOptionalString(replySessionKey) ?? source.sessionFile;
     const kind = params.kind ?? "queued_followup";
     const sourceSignal = resolveFollowupAbortSignal(params.queued);
@@ -191,6 +197,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           sessionEntry: initialEntry,
         }
       : await admitReplyTurn({
+          operatorAuthority,
           mailboxClaim,
           rotationEvidence: params.rotationEvidence,
           runId: params.queued.controllerInput?.protocolRunId,
@@ -215,6 +222,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
               config,
               provider: selected.provider,
               model: selected.model,
+              preparedModelProfile: selected.preparedModelProfile,
               requestedRouteResolution: selected.requestedRouteResolution,
               hasAutoFallbackProvenance: selected.hasAutoFallbackProvenance,
               autoFallbackPrimaryProbe: selected.autoFallbackPrimaryProbe
@@ -263,7 +271,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
     }
     const operation = admission.operation;
     const assertAdmissionCurrent = () => {
-      assertOperatorCurrent();
       operation.abortSignal.throwIfAborted();
       if (operation.result) {
         throw new Error("Reply execution is no longer current");
@@ -278,7 +285,9 @@ export async function prepareReplyAgentTurn<TConfigured>(
     const admittedSelectionEntry = selectionEntry ? { ...selectionEntry } : undefined;
     // An edit before enqueue can miss the queue refresh; admission owns the saved preference.
     if (kind === "queued_followup" && admission.sessionEntry) {
-      run.cyberAccessProgram = admittedSelectionEntry?.cyberAccessProgram;
+      run.cyberAccessProgram =
+        run.scheduledAutomation?.job.cyberAccessProgram ??
+        admittedSelectionEntry?.cyberAccessProgram;
     }
     let queuedFollowupAdmitted = false;
     let admissionFailed = false;
@@ -315,33 +324,14 @@ export async function prepareReplyAgentTurn<TConfigured>(
       });
       operatorAuthority = principalAuthority?.authority ?? operatorAuthority;
       assertAdmissionCurrent();
-      const origin = run.requesterOrigin;
-      if (
-        !principalAuthority &&
-        !params.providedReplyOperation &&
-        origin?.messageProvider &&
-        !origin.operatorProfileId &&
-        origin.messageProvider !== INTERNAL_MESSAGE_CHANNEL &&
-        !run.internalEventExecution &&
-        !run.sessionEventOrigin
-      ) {
-        const owner = await prepareCommandOwnerAuthority(config, {
-          channel: origin.messageProvider,
-          accountId: origin.accountId ?? undefined,
-          senderId: origin.senderId ?? undefined,
-          senderE164: origin.senderE164 ?? undefined,
+      if (!principalAuthority && !params.providedReplyOperation) {
+        await prepareReplyCommandOwnerAuthority({
+          run,
+          config,
+          operation,
+          hasOperatorAuthority: operatorAuthority !== undefined,
+          assertCurrent: assertAdmissionCurrent,
         });
-        assertAdmissionCurrent();
-        run.senderIsOwner = owner.isCurrent(config);
-        run.traceAuthorized = run.senderIsOwner;
-        // Refresh configured policy only on the newly admitted execution's projection.
-        bindCommandOwnerAuthority(run, {
-          recoveryReference: owner.recoveryReference,
-          isCurrent: () => owner.isCurrent(readAdmissionConfig()),
-        });
-        if (run.senderIsOwner) {
-          captureCommandOwnerAssertion(run)?.();
-        }
       }
       const configured = await params.configure?.(config);
       assertAdmissionCurrent();
@@ -354,17 +344,17 @@ export async function prepareReplyAgentTurn<TConfigured>(
         admissionEntry ??
         (initialEntry?.sessionId === operation.sessionId ? initialEntry : undefined);
       const goalContinuation = params.queued.goalContinuation;
-      if (goalContinuation) {
-        const goalEntry =
+      const automaticSuccessor = Boolean(goalContinuation || params.queued.planFollowup);
+      if (automaticSuccessor) {
+        const successorEntry =
           replySessionKey && params.defaults.storePath
             ? await readSessionEntryInWorker({
                 storePath: params.defaults.storePath,
                 sessionKey: replySessionKey,
               })
             : activeEntry;
-        assertOperatorCurrent();
         if (
-          !isGoalContinuationCurrent(goalContinuation, goalEntry) ||
+          !isAutomaticSuccessorCurrent(params.queued, successorEntry) ||
           getFollowupQueueDepth(replySessionKey ?? "") > 0
         ) {
           return { kind: "skipped", reason: "goal-inactive", operation } as const;
@@ -398,7 +388,17 @@ export async function prepareReplyAgentTurn<TConfigured>(
         entry: admittedSelectionEntry,
         sessionKey: replySessionKey,
       });
-      const queued: FollowupRun = { ...params.queued, operatorAuthority, run };
+      const profileContext = run.preparedModelProfile?.modelProfile.resolved.context;
+      if (
+        profileContext &&
+        (profileContext.providerId !== run.provider ||
+          profileContext.canonicalModelId !== run.model)
+      ) {
+        // Detached admission has no selected provider generation. The actual
+        // candidate prepares this new selection before using thinking defaults.
+        delete run.preparedModelProfile;
+      }
+      const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
         sessionKey: replySessionKey,
@@ -416,7 +416,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
         : params.defaults.sessionStore;
       const resolveTurnSendPolicy = (
         entry: SessionEntry | undefined,
-        source: FollowupRun = queued,
+        source: InternalFollowupRun = queued,
       ) =>
         resolveSendPolicy({
           cfg: config,
@@ -462,7 +462,12 @@ export async function prepareReplyAgentTurn<TConfigured>(
         entry: SessionEntry | undefined,
         previousEntry: SessionEntry | undefined,
       ) => {
-        const generationRotated = Boolean(entry && !isSameSessionGeneration(entry, previousEntry));
+        const generationRotated = Boolean(
+          entry &&
+          (!previousEntry ||
+            entry.sessionId !== previousEntry.sessionId ||
+            entry.lifecycleRevision !== previousEntry.lifecycleRevision),
+        );
         if (entry && generationRotated) {
           operation.updateSessionId(entry.sessionId);
           turn.queued = {
@@ -532,6 +537,9 @@ export async function prepareReplyAgentTurn<TConfigured>(
       turn.releaseSourceAdmission = releaseSourceAdmission;
       const preflightEntry = session.current();
       try {
+        // This same once-only preparation also guards runtime admission below.
+        // Check before maintenance can invoke a model for the queued request.
+        await prepareChildSessionPublication(turn.queued.run);
         await params.signalRunStart?.();
         const resolvedVerboseLevel =
           normalizeVerboseLevel(
@@ -569,6 +577,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
               // Compaction decides whether work is needed, then replans from the
               // checkpoint result. A queued source must not bypass this memory write.
               beforeCompaction: async (entry) => {
+                await admitReplyMaintenance(turn, replySessionKey, assertAdmissionCurrent);
                 const flushed = await tracePhase("reply.memory_flush", () =>
                   runMemoryFlushIfNeeded({
                     ...preparation,
@@ -599,7 +608,6 @@ export async function prepareReplyAgentTurn<TConfigured>(
                 expectedSessionId: operation.sessionId,
                 beforeFreshMessageCommit: () => {
                   operation.abortSignal.throwIfAborted();
-                  preparation.followupRun.operatorAuthority?.assertCurrent();
                   if (operation.lifecycleGeneration) {
                     assertAgentRunLifecycleGenerationCurrent(operation.lifecycleGeneration);
                   }
@@ -655,7 +663,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           );
         }
       }
-      if (goalContinuation) {
+      if (automaticSuccessor) {
         const currentEntry =
           replySessionKey && params.defaults.storePath
             ? await readSessionEntryInWorker({
@@ -663,18 +671,19 @@ export async function prepareReplyAgentTurn<TConfigured>(
                 sessionKey: replySessionKey,
               })
             : session.current();
-        const placementCurrent = await isGoalContinuationPlacementCurrent({
-          continuation: goalContinuation,
-          agentId: run.agentId,
-          sessionKey: replySessionKey ?? "",
-          hasOperatorAuthority: Boolean(operatorAuthority),
-          requiresWorker: Boolean(run.config?.cloudWorkers?.requiredProfile),
-        });
-        assertOperatorCurrent();
+        const placementCurrent =
+          !goalContinuation ||
+          (await isGoalContinuationPlacementCurrent({
+            continuation: goalContinuation,
+            agentId: run.agentId,
+            sessionKey: replySessionKey ?? "",
+            hasOperatorAuthority: Boolean(operatorAuthority),
+            requiresWorker: Boolean(run.config?.cloudWorkers?.requiredProfile),
+          }));
         if (
           !placementCurrent ||
           operation.abortSignal.aborted ||
-          !isGoalContinuationCurrent(goalContinuation, currentEntry) ||
+          !isAutomaticSuccessorCurrent(params.queued, currentEntry) ||
           getFollowupQueueDepth(replySessionKey ?? "") > 0
         ) {
           return { kind: "skipped", reason: "goal-inactive", operation } as const;

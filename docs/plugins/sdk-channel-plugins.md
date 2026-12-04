@@ -61,12 +61,42 @@ approval, command, URL, web-app, question, callback, and model-picker actions
 distinguishable until that encoding boundary; never infer picker intent from a
 raw callback string. Actor and source-message checks remain channel-owned.
 
+## Native mention display
+
+A channel can provide `mentions.readDisplayMentions(text)` for native user references.
+Return ordered, non-overlapping UTF-16 `start`/`end` ranges, the channel's canonical `senderId`, and an optional
+`fallbackLabel` already present in the source text. Include the whole native
+ID/name form in the range so it can be displayed as one name. Keep this parser
+pure: the Gateway resolves verified profile links using the captured channel
+and account, and applies the reader's existing session and profile-visibility
+policy. References inside Markdown code remain literal.
+
+This is a read-time display projection, not a recipient selection. It does not
+rewrite stored/model text, change routing or authorization, or create mention
+notifications. Missing source scope stays unchanged; an unlinked or invisible
+profile uses only the source fallback, or keeps the raw ID if none is available.
+
+## Renewing queued ingress access
+
+Use `childSessionPublication: { assertCurrent, prepare }` to renew source
+authorization once when an ingress turn starts, including queued user requests
+and room events.
+Despite the field's name, omitting `audience` permits ordinary run admission
+without granting public child sessions. `prepare` reacquires current channel
+policy and returns `null` when access was removed. The host records the refusal
+for the session owner and drops the request without a model call or a channel
+reply; operational failures instead produce a retryable access-verification
+error. A started ordinary turn may finish after access changes. Its returned
+assertion should retain cancellation, not recheck channel access throughout
+the run.
+
 ## Opted-in public child sessions
 
-The ingress resolver accepts an optional host-invocation intent,
-`childSessionPublication: { audience: "public", assertCurrent }`. Supply it only
+The same ingress intent additionally grants child publication for a
+`user_request` when it supplies `audience: "public"`. Supply that audience only
 after explicit operator opt-in and provider-native proof that the entire
-supplied context is public. Unknown audience metadata must deny publication.
+supplied context is public. Missing or unknown audience metadata never grants
+publication. For public publication,
 `assertCurrent` synchronously rechecks account policy and the live ingress
 owner; never derive this field from message text, stored permalinks, or model
 arguments. The ordinary decision-only resolver does not grant authority.
@@ -79,7 +109,8 @@ must reacquire current authorization and routing with bounded retries and return
 longer valid. This drops the turn without trying another model or publishing a
 generic model-failure reply. Throw operational failures instead; these stop model
 fallback but produce a retryable access-verification error. Preparation cannot
-renew an already admitted run; use-time checks and revocation remain mandatory.
+renew an already admitted run; public child publication retains its existing
+use-time checks.
 
 An exact host resolver-to-context handoff binds the intent to one admitted
 run. Only its fresh immediate isolated visible children can receive public
@@ -340,6 +371,7 @@ when initialization must finish before the child runs.
     ```
 
     For channels that accept both current top-level DM keys and legacy nested keys, use the helpers from `plugin-sdk/channel-config-helpers`: `resolveChannelDmAccess`, `resolveChannelDmPolicy`, `resolveChannelDmAllowFrom`, and `normalizeChannelDmPolicy` keep account-local values ahead of inherited root values. Pair the same resolver with doctor repair through `normalizeLegacyDmAliases` so runtime and migration read the same contract.
+    Native approval and owner-delivery adapters use `resolveCommandOwnerEntries({ cfg, channelId, accountId })` from the same subpath before their channel-specific ID normalization. It filters account-qualified `commands.ownerAllowFrom` selectors and preserves existing global selector syntax; it is a configuration projection, not a turn admission. Channels with server-local IDs can use `collectAccountCommandOwnerWarnings({ cfg, channelId, accountIds })` in Doctor to report ambiguous multi-account global grants without changing them.
 
     The scoped, top-level, and hybrid config adapter builders read allowlists and
     default targets from the account returned by `resolveAccount`. To use a
@@ -476,6 +508,21 @@ when initialization must finish before the child runs.
       source. These messages will not run, so channels should finalize their status
       without waiting for `onAgentRunTerminalOutcome`. Overflow retained for a summary
       remains pending; sources evicted from the summary cap report `queue-cap-old`.
+
+      Durable ingress wrappers must also forward and await
+      `turnAdoptionLifecycle.onDropped(reason)` for terminal queue-policy losses.
+      The ingress owner records `queue-cap-old` or `queue-cap-new` as the failed
+      row's reason, without replay. Keep `onAbandoned` for retryable relinquishment;
+      `queue-cap` when all entries are protected still uses that path. Wrappers
+      must settle their handoff and source cleanup when either callback completes.
+      Spreading the lifecycle while overriding only `onAbandoned` does not intercept
+      drops: also wrap `onDropped`, or use the reply lifecycle's `onSettled` for
+      shared terminal cleanup. Omitting `onDropped` retains legacy abandonment and
+      replay. Policy drops do not send retry-failure notices.
+
+      Use `prepareQueuedOriginReply` to apply channel-specific reply targeting to a queued
+      final sent to its origin. Capture the source message’s targeting facts, not its live
+      dispatcher. The callback runs after reply-mode filtering and must respect explicit targets.
 
       A `queuedDeliveryCorrelations` entry stays bound to its source through collect
       batching. Its optional `shouldSuppressReply(payload)` applies before an
@@ -877,12 +924,7 @@ work and scheduled jobs keep their separate authorization.
 Normal chat, session participation, and tool permissions, along with provider account,
 destination, action, and requester policies, remain in force.
 
-Account-created scheduled reads use the live job's recorded creator account and origin.
-An external creator origin restricts reads to that provider; a missing or unknown origin
-cannot authorize a read. Omitting `accountId` selects the recorded creator account,
-including after the provider's default account changes. Provider destination and action
-policies remain in force. See [Scheduled tool policy](/automation/cron-jobs/payloads#agent-turn-options)
-for reauthorization and execution rules.
+Channel-created jobs read through the recorded creator account, even if the provider default changes. For Discord history, a verified Control UI origin uses the scheduled agent’s normal bot route. An unknown origin alone grants nothing. Provider destination and action policies still apply. See [Scheduled tool policy](/automation/cron-jobs/payloads#agent-turn-options).
 
 An adapter lists actions that support the lifetime fence in `actions.readAuthorityActions`.
 Its `actions.providerOwnedReadGates` declaration separately identifies the actions
@@ -1073,6 +1115,12 @@ upgrade OpenClaw and the plugin, implement the request and retry checks above,
 declare only the covered actions, and load the updated registration. Existing
 direct-operator and interactive actions retain their admission rules. Upgrading
 the plugin does not grant additional authority to an existing job.
+
+`ChannelMessageActionContext.abortSignal` is the host-owned cancellation for the
+originating invocation. Canceling it may drop work that was never issued, such as
+a request still waiting in a rate-limit queue or retry backoff. A provider request
+already dispatched must still settle and keep its outcome, so an accepted write is
+never reported as unsent or replayed.
 
 ## Advanced topics
 

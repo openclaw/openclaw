@@ -53,14 +53,12 @@ export function registerGroupIntroPromptCases(): void {
     const groupSilentNote =
       'If no text reply is needed, including after a reaction or other action, reply with exactly "NO_REPLY" as the entire final answer, without commentary, punctuation, or formatting. NO_REPLY discards anything written this turn that was not sent, so send confirmations before ending silently.';
     const automaticGroupDeliveryGuidance = [
-      "By default, your final response is sent here automatically.",
-      "Use the message tool for attachments when available.",
-      "Current-turn delivery rules override these defaults.",
+      "Your text replies are automatically sent to this group chat unless the current-turn context says final replies stay private.",
+      "Use the message tool for chat updates or attachments when available.",
     ];
     const automaticChannelDeliveryGuidance = [
-      "By default, your final response is sent here automatically.",
-      "Use the message tool for attachments when available.",
-      "Current-turn delivery rules override these defaults.",
+      "Your text replies are automatically sent to this channel unless the current-turn context says final replies stay private.",
+      "Use the message tool for chat updates or attachments when available.",
     ];
     const cases: GroupIntroCase[] = [
       {

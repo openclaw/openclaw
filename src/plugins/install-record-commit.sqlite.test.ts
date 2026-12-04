@@ -277,7 +277,8 @@ it.each([false, true])(
       expect([result.path, result.movedInstallRecords]).toEqual([state.configPath, pending]);
       expect(result.nextConfig).toEqual(resolvedSource);
       expect(result.persistedSourceConfig).toEqual(resolvedSource);
-      expect(result.nextConfig.meta?.lastTouchedVersion).toEqual(expect.any(String));
+      // Saving without a primary model leaves an existing unstamped config unstamped.
+      expect(result.nextConfig.meta?.lastTouchedVersion).toBeUndefined();
       expect(result.nextConfig.plugins?.installs).toBeUndefined();
     });
   },

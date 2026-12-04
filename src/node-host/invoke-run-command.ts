@@ -1,13 +1,22 @@
+import { randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import fs from "node:fs";
-import path from "node:path";
 import { prependShellPath } from "../infra/login-shell-path-carrier.js";
-import { runCommandWithTimeout } from "../process/exec.js";
+import { resolveShellCommandLaunch } from "../infra/node-shell.js";
+import { carryShellScript } from "../infra/shell-script-carrier.js";
+import {
+  appendCapturedOutput,
+  createCapturedOutputBuffers,
+  finalizeCapturedOutput,
+} from "../process/exec-output.js";
+import { resolveCommandEnv, runCommandWithTimeout } from "../process/exec.js";
+import { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunResult } from "./invoke-types.js";
 
 const OUTPUT_CAP = 200_000;
 
 // libuv reports a failed pre-exec `chdir(cwd)` as `spawn <argv0> ENOENT`, which
-// blames the shell/command instead of the missing working directory (#85202).
+// blames the shell/command instead of the missing working directory.
 // When the spawn cwd is set but is not a usable directory, name the real cause.
 // Diagnostic only: the run still fails closed — the cwd is never dropped to fall
 // back to the node's default directory.
@@ -40,33 +49,6 @@ function clarifyNodeExecCwdSpawnError(
   return `node exec working directory ${reason} on the node host: ${cwd} (os reported: ${message})`;
 }
 
-type CommandLaunch = {
-  argv: string[];
-  windowsVerbatimArguments?: true;
-};
-
-// cmd.exe /s strips the outer quotes; verbatim argv avoids Node's MSVCRT escaping.
-function resolveCommandLaunch(argv: string[]): CommandLaunch {
-  if (process.platform !== "win32" || argv.length !== 5) {
-    return { argv };
-  }
-  const [shell, noAutoRun, stripQuotes, runAndExit, command] = argv;
-  if (
-    shell === undefined ||
-    command === undefined ||
-    path.win32.basename(shell).toLowerCase() !== "cmd.exe" ||
-    noAutoRun !== "/d" ||
-    stripQuotes !== "/s" ||
-    runAndExit !== "/c"
-  ) {
-    return { argv };
-  }
-  return {
-    argv: [shell, noAutoRun, stripQuotes, runAndExit, `"${command}"`],
-    windowsVerbatimArguments: true,
-  };
-}
-
 export async function runCommand(
   argv: string[],
   cwd: string | undefined,
@@ -74,16 +56,60 @@ export async function runCommand(
   timeoutMs: number | undefined,
   signal?: AbortSignal,
   assertCurrent?: () => void,
+  pty = false,
 ): Promise<RunResult> {
   assertCurrent?.();
   try {
-    const launch = resolveCommandLaunch(argv);
-    // Only OpenClaw's generated login-shell envelope needs service PATH restoration.
+    const launch = resolveShellCommandLaunch(argv);
     const servicePath = env?.PATH;
-    let childEnv = env;
-    if (servicePath && argv.length === 3 && argv[0] === "/bin/sh" && argv[1] === "-lc") {
-      childEnv = { ...env };
-      launch.argv = [argv[0], argv[1], prependShellPath(argv[2] ?? "", childEnv, servicePath)];
+    let childEnv: NodeJS.ProcessEnv | undefined = env;
+    const [shell, flag, script] = argv;
+    // OpenClaw's generated shell envelope carries its script outside argv; only the
+    // login form needs service PATH restoration.
+    if (argv.length === 3 && shell === "/bin/sh" && (flag === "-lc" || flag === "-c") && script) {
+      const shellEnv: NodeJS.ProcessEnv = { ...(env ?? process.env) };
+      const carried =
+        servicePath && flag === "-lc" ? prependShellPath(script, shellEnv, servicePath) : script;
+      launch.argv = [shell, flag, carryShellScript(shell, carried, shellEnv)];
+      childEnv = shellEnv;
+    }
+    if (pty && process.platform === "linux") {
+      const supervisor = getProcessSupervisor();
+      const runId = randomUUID();
+      const output = createCapturedOutputBuffers();
+      signal?.throwIfAborted();
+      using _ = signal ? addAbortListener(signal, () => supervisor.cancel(runId)) : undefined;
+      const run = await supervisor.spawn({
+        mode: "pty",
+        argv: launch.argv,
+        executionIntent: "agent-tool",
+        runId,
+        cwd,
+        env: resolveCommandEnv({ argv: launch.argv, baseEnv: childEnv }),
+        beforeSpawn: assertCurrent,
+        timeoutMs,
+        captureOutput: false,
+        onStdout: (chunk) => appendCapturedOutput(output, chunk, OUTPUT_CAP, "head"),
+      });
+      // Foreground node exec has no input channel. Send terminal EOF, not typed shell input.
+      try {
+        run.stdin?.end();
+      } catch (error) {
+        run.cancel();
+        await run.wait();
+        throw error;
+      }
+      const exit = await run.wait();
+      return {
+        pty: true,
+        exitCode: exit.reason === "exit" ? (exit.exitCode ?? undefined) : undefined,
+        timedOut: exit.timedOut,
+        success: exit.reason === "exit" && exit.exitCode === 0,
+        stdout: finalizeCapturedOutput(output, "head").toString("utf8"),
+        stderr: "",
+        error: exit.exitSignal ? `Command terminated by signal ${exit.exitSignal}` : null,
+        truncated: output.truncatedBytes > 0,
+      };
     }
     const result = await runCommandWithTimeout(launch.argv, {
       executionIntent: "agent-tool",

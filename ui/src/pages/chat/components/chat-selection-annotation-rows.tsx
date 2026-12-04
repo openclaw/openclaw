@@ -3,8 +3,8 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
+import { dispatchChatCommentAction } from "./chat-comment-action.ts";
 import { CommentPreviewChip, CommentPreviewRow } from "./chat-comment-preview.tsx";
-import { dispatchChatCommentAction } from "./chat-selection-annotations.tsx";
 
 export function ChatSelectionAnnotationRows(props: ChatAttachmentControlsProps) {
   let preview: HTMLElement | undefined;
@@ -46,20 +46,22 @@ export function ChatSelectionAnnotationRows(props: ChatAttachmentControlsProps) 
                   {(annotation) => (
                     <CommentPreviewRow comment={annotation()}>
                       <span class="chat-comment-preview__actions">
-                        <button
-                          type="button"
-                          aria-label={t("chat.messages.editAnnotation", {
-                            number: String(index() + 1),
-                          })}
-                          disabled={disabled()}
-                          onClick={(event) =>
-                            dispatchChatCommentAction(event, attachment().id, "edit", {
-                              anchor: trigger,
-                            })
-                          }
-                        >
-                          <Icon name="pencil" />
-                        </button>
+                        <Show when={props.commentsEditable !== false}>
+                          <button
+                            type="button"
+                            aria-label={t("chat.messages.editAnnotation", {
+                              number: String(index() + 1),
+                            })}
+                            disabled={disabled()}
+                            onClick={(event) =>
+                              dispatchChatCommentAction(event, attachment().id, "edit", {
+                                anchor: trigger,
+                              })
+                            }
+                          >
+                            <Icon name="pencil" />
+                          </button>
+                        </Show>
                         <button
                           ref={[deleteRef(attachment().id)]}
                           type="button"

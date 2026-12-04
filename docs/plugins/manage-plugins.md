@@ -28,6 +28,8 @@ Open **Plugins** in the Control UI, or use `/plugins` relative to the configured
 Control UI base path. For example, a base path of `/openclaw` uses
 `/openclaw/plugins`.
 
+When browsing a plugin category, scroll toward the end of the list to load the next page. If a page fails to load, choose **Try again** to continue from the same place.
+
 Catalog detail links use `/plugins/<owner>/<plugin-name>`, such as
 `/plugins/openclaw/linear`. Existing encoded catalog links redirect to the readable
 URL while preserving query parameters and fragments. Local-only and unscoped
@@ -87,9 +89,9 @@ pauses new plugin calls, and waits up to 60 seconds for in-flight work while the
 previous generation stays active. If the work does not finish, the reload fails
 once, resumes calls, and leaves services and channels running. Otherwise, it stops
 services and channels, drains remaining work, and completes shutdown and disposal
-before registering the replacement. Other plugin instances remain active. If
-registration or pre-publication activation fails, the Gateway attempts
-a fresh registration using the captured previous code and config automatically.
+before registering the replacement. Other plugin instances remain active.
+Once services and channels begin stopping, a failure before publication can trigger
+an automatic attempt to register the captured previous code with its previous config.
 Recovery restores the active runtime; it does not rewrite externally edited config files.
 If cleanup or recovery also fails, the error reports that recovery could not
 complete. Failures after publication remain visible on the accepted generation.
@@ -167,9 +169,9 @@ enabled plugins require fresh consent when the new artifact declares additional
 capabilities; unchanged or narrower
 surfaces can refresh an existing valid acceptance. Updating a disabled
 plugin preserves disablement and defers any required consent until enablement.
-Reinstalling through `plugins install` also preserves an authored `enabled: false`,
-but requires consent before committing the install when no valid acceptance can
-be reused. Run `openclaw plugins enable <plugin-id>` to activate it afterward.
+Installing again after uninstall enables the removed plugin by default. Installing over an
+existing disabled plugin keeps it disabled; use `openclaw plugins enable <plugin-id>` to
+turn it back on. Both installs require consent when no valid acceptance can be reused.
 
 Already-enabled third-party legacy installations remain usable without an initial review;
 disabling and re-enabling them requires consent. Setup rechecks consent when
@@ -204,7 +206,14 @@ Doctor uses the same source checks and review before installing or adopting a re
 noninteractive repair, review and install the plugin with the explicit flag
 above, then rerun doctor.
 
-Chat installs and enablement use the same capability consent. When consent is
+You can also ask your regular agent to install a plugin in Telegram or another
+messaging channel. The `openclaw` setup tool keeps non-ClawHub source review and
+any required capability approval in that chat, then uses the Gateway's plugin
+lifecycle to install and apply the change. This does not require enabling the
+`/plugins` command. Conversation-access grants are separate config changes;
+accepting declared capabilities does not grant conversation access.
+
+The optional `/plugins` chat commands use the same capability consent. When consent is
 required, review the capabilities in the reply, then rerun the same command
 with `--accept-capabilities`:
 
@@ -314,7 +323,9 @@ of a loaded, enabled bundled plugin refreshes registrations and reports
 `restartRequired: true`, even when its files are unchanged. Restart the Gateway to
 load updated bundled code; rebuild compiled output first, and install a new
 executable for embedded code changes. Replacing captured external code returns
-`restartRequired: false`. Explicit actions also work with `gateway.reload.mode: "off"`.
+`restartRequired: false`. For bundled plugin development, see
+[Development: reload edited bundled code](/cli/plugins/uninstall-and-update#development-reload-edited-bundled-code).
+Explicit actions also work with `gateway.reload.mode: "off"`.
 See [Plugin management RPCs](/gateway/protocol).
 
 Cleanup is best effort: disabling removes the plugin's registered capabilities
@@ -339,13 +350,16 @@ Installing new local, npm, Git, or archive sources still uses the CLI workflow
 above.
 
 When the current turn uses the plugin being reloaded, use `reloadAndResume`.
-It checks administrator authority before yielding, finishes turn cleanup, then
-reloads and resumes the same conversation with the result. The resumed turn keeps
+It checks administrator authority before accepting the handoff. Acceptance ends
+the current turn, including any running Code Mode program, without another
+`sessions_yield` call. Already-started work settles or is canceled through normal
+turn cleanup before the reload. The result then resumes the same conversation. The resumed turn keeps
 the requesting turn's owner access for as long as that requester's authority stays
 current; a non-owner or system turn never gains owner tools this way. Permission
 revocation still stops the reload; do not repeat a completed mutation.
 
-In the embedded agent runtime, an applied change refreshes tools before the next
+For mutations without a handoff, an applied change in the embedded agent runtime
+refreshes tools before the next
 model request after running code programs have settled. A parked program may need
 further model steps to wait for completion; completed actions and accepted steering
 remain in the transcript and are not replayed. Finish a running program before
@@ -443,6 +457,11 @@ the preview names the package owner and all siblings that will be removed. The
 managed install directory is removed once unless you pass `--keep-files`. With a
 running Gateway, ordinary uninstall waits for the package's runtime owners to
 stop before removing files and returns after the new inventory is applied.
+
+When a provider plugin serves your selected default model, the Control UI warns
+before uninstalling it. Choose **Choose another model** to keep the plugin installed
+and open **Models**, or confirm **Remove** to uninstall it without changing your
+saved model selection. No replacement provider is chosen automatically.
 
 Template Add installs plugins as shared dependencies. Deleting an agent created by
 Add does not uninstall its plugins. Before uninstalling a plugin, check which

@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { toStringifiedError as toFeishuError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   getReplyPayloadTtsSupplement,
@@ -76,7 +77,7 @@ function mergeStreamingFinalText(
 }
 
 /** Maximum age (ms) for a message to receive a typing indicator reaction.
- * Messages older than this are likely replays after context compaction (#30418). */
+ * Messages older than this are likely replays after context compaction. */
 const TYPING_INDICATOR_MAX_AGE_MS = 2 * 60_000;
 const MS_EPOCH_MIN = 1_000_000_000_000;
 const STREAMING_START_FAILURE_BACKOFF_MS = 60_000;
@@ -88,7 +89,7 @@ function isStreamingStartBackedOff(accountId: string): boolean {
   if (backoffUntil === undefined) {
     return false;
   }
-  if (backoffUntil <= Date.now()) {
+  if (backoffUntil <= performance.now()) {
     streamingStartBackoffUntilByAccount.delete(accountId);
     return false;
   }
@@ -125,7 +126,7 @@ type CreateFeishuReplyDispatcherParams = {
   /** Mentions required on every mention-capable text/card reply, used for bot-authored ingress. */
   requiredMentionTargets?: MentionTarget[];
   /** Epoch ms when the inbound message was created. Used to suppress typing
-   *  indicators on old/replayed messages after context compaction (#30418). */
+   *  indicators on old/replayed messages after context compaction. */
   messageCreateTimeMs?: number;
   sessionKey?: string;
 };
@@ -183,7 +184,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             return;
           }
           // Skip typing indicator for old messages — likely replays after context
-          // compaction that would flood users with stale notifications (#30418).
+          // compaction that would flood users with stale notifications.
           const messageCreateTimeMs = normalizeEpochMs(params.messageCreateTimeMs);
           if (
             messageCreateTimeMs !== undefined &&
@@ -193,7 +194,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           }
           // Feishu reactions persist until explicitly removed, so skip keepalive
           // re-adds when a reaction already exists. Re-adding the same emoji
-          // triggers a new push notification for every call (#28660).
+          // triggers a new push notification for every call.
           if (typingState?.reactionId) {
             return;
           }
@@ -258,6 +259,8 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   let streaming: FeishuStreamingSession | null = null;
   let streamText = "";
   let lastPartial = "";
+  let previewText = "";
+  let previewBlockOffset = 0;
   let reasoningText = "";
   let statusLine = "";
   let modelWaitLine = "";
@@ -327,15 +330,28 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     if (!nextText) {
       return;
     }
-    if (nextText === lastPartial) {
+    if (mode === "snapshot" && nextText === lastPartial) {
       return;
     }
-    lastPartial = nextText;
     if (mode === "delta") {
+      // Consume completed blocks in preview order, never by suffix overlap.
+      let offset = previewBlockOffset;
+      // Sentence chunks can omit the gap retained in the cumulative preview.
+      if (!previewText.startsWith(nextText, offset)) {
+        while (/\s/u.test(previewText.charAt(offset))) {
+          offset++;
+        }
+      }
+      if (previewText.startsWith(nextText, offset)) {
+        previewBlockOffset = offset + nextText.length;
+        return;
+      }
       streamText = `${streamText}${nextText}`;
     } else {
+      previewText = nextText;
       streamText = `${snapshotBaseText}${nextText}`;
     }
+    lastPartial = nextText;
     flushStreamingCardUpdate(buildCombinedStreamText(reasoningText, streamText));
   };
 
@@ -384,7 +400,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       } catch (error) {
         streamingStartBackoffUntilByAccount.set(
           account.accountId,
-          Date.now() + STREAMING_START_FAILURE_BACKOFF_MS,
+          performance.now() + STREAMING_START_FAILURE_BACKOFF_MS,
         );
         params.runtime.error(
           `feishu[${account.accountId}]: streaming start failed; using non-streaming card fallback for ${
@@ -633,13 +649,12 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     });
   };
 
-  const sendPostReply = (text: string, infoKind?: string, firstChunkMentions?: MentionTarget[]) =>
-    sendChunkedTextReply({
-      text,
-      useCard: false,
-      infoKind,
-      firstChunkMentions,
-    });
+  const sendTextReply = (
+    text: string,
+    infoKind?: string,
+    firstChunkMentions?: MentionTarget[],
+    useCard = false,
+  ) => sendChunkedTextReply({ text, useCard, infoKind, firstChunkMentions });
 
   const sendMediaReplies = async (
     payload: ReplyPayload,
@@ -657,6 +672,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           const result = await sendMediaFeishu({
             ...replyTarget,
             mediaUrl,
+            mediaAccess: resolveOutboundMediaAccessForConfig(cfg),
             ...(payload.audioAsVoice === true ? { audioAsVoice: true } : {}),
           });
           results.push(
@@ -685,11 +701,11 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
                   mediaUrl,
                 });
                 sentFallbackText = true;
-                results.push(await sendPostReply(fallbackText, "final"));
+                results.push(await sendTextReply(fallbackText, "final"));
               },
       });
       if (degradedVoiceFallbackText && !sentFallbackText) {
-        results.push(await sendPostReply(degradedVoiceFallbackText, "final"));
+        results.push(await sendTextReply(degradedVoiceFallbackText, "final"));
       }
     } catch (error: unknown) {
       const partial = isChannelPartialDeliveryError(error) ? error.deliveryResult : undefined;
@@ -1203,7 +1219,9 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
               info?.kind === "final" || (info?.kind === "block" && !sentIndependentBlockText)
                 ? mentionTargets
                 : undefined;
-            await collectDelivery(sendPostReply(text, info?.kind, firstChunkMentions));
+            // Explicit card mode renders completed blocks like non-streaming finals.
+            const useCard = !hasPresentationFallback && renderMode === "card" && useStaticCard;
+            await collectDelivery(sendTextReply(text, info?.kind, firstChunkMentions, useCard));
             if (info?.kind === "block") {
               sentIndependentBlockText = true;
             }
@@ -1273,7 +1291,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         } else {
           const firstChunkMentions =
             info?.kind === "final" && mentionTargets?.length ? mentionTargets : undefined;
-          deliveredResults.push(await sendPostReply(text, info?.kind, firstChunkMentions));
+          deliveredResults.push(await sendTextReply(text, info?.kind, firstChunkMentions));
         }
       }
 
@@ -1380,6 +1398,8 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             // source boundary so tool continuations cannot replace it.
             snapshotBaseText = streamText ? `${streamText}\n\n` : "";
             lastPartial = "";
+            previewText = "";
+            previewBlockOffset = 0;
             modelWaitLine = "";
             return updateStreamingStatusLine("", false);
           }
@@ -1392,4 +1412,3 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     ensureNoVisibleReplyFallback,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

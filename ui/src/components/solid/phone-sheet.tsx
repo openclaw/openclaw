@@ -3,19 +3,14 @@ import { onSettled } from "solid-js";
 import { bindSheetDismissGesture, slideSheetOut } from "../../lib/motion/sheet-dismiss.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { createMediaQuery } from "../../lib/reactive/platform.ts";
 import { tabbableElements } from "../focus-navigation.ts";
-import { Icon } from "./icon.tsx";
+import { IconButton } from "./icon-button.tsx";
+import { createPhoneSheetLayout } from "./phone-sheet-layout.ts";
 import { Popover, type PopoverHandle } from "./popover.tsx";
+import "./phone-sheet-surface.css";
 import "./phone-sheet.css";
 
-const PHONE_SHEET_QUERY =
-  "(max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
-
-/** Phone layouts open form-like filters as a sheet; everywhere else they stay popovers. */
-export function createPhoneSheetLayout() {
-  return createMediaQuery(PHONE_SHEET_QUERY, globalThis.matchMedia?.(PHONE_SHEET_QUERY).matches);
-}
+export { createPhoneSheetLayout };
 
 /**
  * A modal bottom sheet with a popover's trigger, handle, and in-place children, so a surface can
@@ -151,16 +146,14 @@ export function PhoneSheet(props: {
         <div ref={(element) => (grabber = element)} class="oc-sheet__grabber" aria-hidden="true" />
         <div class="oc-sheet__header">
           <h2 class="oc-sheet__title">{props.label}</h2>
-          <button
+          <IconButton
             ref={(element) => (closeButton = element)}
-            type="button"
+            icon="x"
+            tooltip={false}
             class="oc-sheet__close"
-            aria-label={t("common.close")}
-            title={t("common.close")}
+            label={t("common.close")}
             onClick={slideOutAndDismiss}
-          >
-            <Icon name="x" />
-          </button>
+          />
         </div>
         <div class="oc-sheet__body">{props.children}</div>
       </div>

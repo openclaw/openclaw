@@ -7,6 +7,8 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import type { PluginHookAfterToolCallEvent } from "../../plugins/hook-types.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
+import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { resolveToolResultBudget, toolResultFitsBudget } from "../tool-result-limits.js";
 import { runAgentHarnessAfterToolCallHook } from "./hook-helpers.js";
 import { createAgentHarnessToolExecutionBoundaryRegistry } from "./tool-execution.js";
 import { runAgentHarnessToolInvocation } from "./tool-invocation.js";
@@ -86,6 +88,40 @@ it("snapshots executed arguments before result middleware can mutate them", asyn
   expect(telemetry.successfulCronAdds).toBe(1);
 });
 
+it.each([
+  [
+    "coerces quoted scalars for a validated OpenClaw tool",
+    undefined,
+    { limit: 3, recursive: true },
+  ],
+  ["forwards MCP arguments unchanged", "bundle-mcp", { limit: "3", recursive: "true" }],
+])("%s", async (_name, pluginId, expected) => {
+  const execute = vi.fn(async () => textToolResult("ok", {}));
+  const tool = {
+    name: "exec",
+    label: "exec",
+    description: "Execute a tool.",
+    parameters: Type.Object({ limit: Type.Integer(), recursive: Type.Boolean() }),
+    execute,
+  };
+  if (pluginId) {
+    setPluginToolMeta(tool, { pluginId, optional: false });
+  }
+  await runAgentHarnessToolInvocation({
+    tool,
+    call: { ...call, arguments: { limit: "3", recursive: "true" } },
+    validateArguments: () => {},
+    signal: new AbortController().signal,
+    boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
+    applyMiddleware: async (event) => event.result,
+    onResult: (execution) => execution,
+    onError: ({ error }) => {
+      throw error;
+    },
+  });
+  expect(execute.mock.calls[0]?.at(1)).toEqual(expected);
+});
+
 it.each([false, true])(
   "retains nested execution arguments through executor, middleware, and hook mutations (prepare=%s)",
   async (prepare) => {
@@ -156,6 +192,37 @@ it.each([false, true])(
     expect(boundaries.consume(call.toolCallId)).toBeUndefined();
   },
 );
+
+// Codex and Agents API used to send a thrown tool's error text to the model at any size.
+it("bounds the error text an adapter sends to the model", async () => {
+  const message = `FIRST-LINE\n${"error detail ".repeat(20_000)}\nLAST-LINE`;
+  const failure = await runAgentHarnessToolInvocation({
+    tool: {
+      name: "exec",
+      label: "exec",
+      description: "Execute a tool.",
+      parameters: Type.Object({}, { additionalProperties: true }),
+      execute: async () => {
+        throw new Error(message);
+      },
+    },
+    call: { ...call, arguments: {} },
+    signal: new AbortController().signal,
+    boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
+    applyMiddleware: async (event) => event.result,
+    resultBound: { contextWindowTokens: 32_000, spill: false },
+    onResult: () => {
+      throw new Error("expected the tool to fail");
+    },
+    onError: (bounded) => bounded,
+  });
+
+  expect(failure.message.length).toBeLessThan(message.length);
+  expect(toolResultFitsBudget(failure.message, resolveToolResultBudget(32_000))).toBe(true);
+  expect(failure.message).toContain("FIRST-LINE");
+  expect(failure.message).toContain("LAST-LINE");
+  expect(failure.message).toContain("Incomplete result");
+});
 
 function invokeTool(
   result: AgentToolResult<unknown>,

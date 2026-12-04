@@ -26,12 +26,9 @@ import { assertRuntimeMediaRequestSecretOwnerAvailable } from "../secrets/runtim
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { resolveOpenAiAudioAuthModelApi } from "./openai-audio-api.js";
 import { getMediaUnderstandingProvider, normalizeMediaProviderId } from "./provider-registry.js";
+import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { resolveCliModelEntry } from "./resolve.js";
-import type {
-  AudioTranscriptionRequest,
-  MediaUnderstandingCapability,
-  MediaUnderstandingProvider,
-} from "./types.js";
+import type { AudioTranscriptionRequest, MediaUnderstandingCapability } from "./types.js";
 
 type ProviderRegistry = Map<string, MediaUnderstandingProvider>;
 
@@ -150,7 +147,8 @@ export function executeProviderRequest<T>(
 }
 
 /** Availability uses the same hooks, secrets, and credential owner as execution. */
-export async function isAudioModelEntryAvailable(params: {
+export async function isMediaModelEntryAvailable(params: {
+  capability: MediaUnderstandingCapability;
   cfg: OpenClawConfig;
   agentDir?: string;
   workspaceDir?: string;
@@ -158,22 +156,28 @@ export async function isAudioModelEntryAvailable(params: {
   secretOwnerId?: string;
   providerRegistry: ProviderRegistry;
 }): Promise<boolean> {
-  const { entry } = params;
+  const { capability, entry } = params;
   if ((entry.type ?? (entry.command ? "cli" : "provider")) === "cli") {
     const cli = resolveCliModelEntry(entry);
     return cli.ok && Boolean(resolveExecutablePath(cli.value.command));
   }
   const providerId = normalizeMediaProviderId(entry.provider ?? "");
   const provider = getMediaUnderstandingProvider(providerId, params.providerRegistry);
-  if (!provider?.transcribeAudio && !provider?.transcribeAudioWithContext) {
+  const executes =
+    capability === "audio"
+      ? provider?.transcribeAudio || provider?.transcribeAudioWithContext
+      : capability === "video"
+        ? provider?.describeVideo
+        : provider?.describeImage || provider?.describeImages;
+  if (!provider || !executes) {
     return false;
   }
   try {
-    assertRuntimeMediaRequestSecretOwnerAvailable({ capability: "audio", entry });
+    assertRuntimeMediaRequestSecretOwnerAvailable({ capability, entry });
     if (params.secretOwnerId) {
       assertSecretOwnerAvailable("capability", params.secretOwnerId);
     }
-    if (provider.isAudioConfigured) {
+    if (capability === "audio" && provider.isAudioConfigured) {
       return await provider.isAudioConfigured({
         cfg: params.cfg,
         agentDir: params.agentDir,
@@ -188,8 +192,8 @@ export async function isAudioModelEntryAvailable(params: {
         }),
       });
     }
-    if (!provider.transcribeAudioWithContext) {
-      await resolveProviderExecutionAuth({ ...params, capability: "audio", providerId, provider });
+    if (!(capability === "audio" && provider.transcribeAudioWithContext)) {
+      await resolveProviderExecutionAuth({ ...params, providerId, provider });
     }
     return true;
   } catch {

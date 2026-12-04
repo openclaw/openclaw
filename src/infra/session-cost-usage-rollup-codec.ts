@@ -6,7 +6,7 @@ import { resolveZstdCodec } from "./zstd-codec.js";
 
 // Cache data is rebuildable. Semantic changes get a new version; old rows are
 // ignored and rebuilt instead of normalized through a runtime compatibility path.
-export const USAGE_COST_ROLLUP_VERSION = 11;
+export const USAGE_COST_ROLLUP_VERSION = 13;
 const USAGE_COST_ROLLUP_FORMAT_VERSION = 1;
 export const USAGE_COST_ROLLUP_SCOPE = "session-cost-usage-rollup-v3";
 /**
@@ -24,6 +24,8 @@ export type UsageCostJsonlCheckpoint = {
   device: number;
   inode: number;
   anchorHash: string;
+  /** Last committed totals carried to an archive that can no longer be decoded; never fresh. */
+  undecodable?: 1;
 };
 
 export type UsageCostSqliteCheckpoint = {
@@ -45,6 +47,7 @@ export type UsageCostRollupEntry = {
   scannedAt: number;
   parsedRecords: number;
   countedRecords: number;
+  includesTimedUsage?: true;
   rollup: SessionUsageRollupData;
 };
 
@@ -64,6 +67,60 @@ export type UsageCostRollupEnvelope = Omit<UsageCostRollupEntry, "rollup"> & {
   };
 };
 
+/** Envelope facts a reader checks for validity and freshness, stored beside report rows. */
+export type UsageCostRollupFacts = Pick<
+  UsageCostRollupEnvelope,
+  "pricingFingerprint" | "checkpoint" | "scannedAt" | "includesTimedUsage"
+>;
+
+/** Facts of one rollup update; `updatedAt` binds them to the rollup row they describe. */
+export function encodeUsageCostRollupFacts(entry: UsageCostRollupEntry, updatedAt: number): string {
+  return JSON.stringify({
+    version: USAGE_COST_ROLLUP_VERSION,
+    format: USAGE_COST_ROLLUP_FORMAT_VERSION,
+    updatedAt,
+    pricingFingerprint: entry.pricingFingerprint,
+    checkpoint: entry.checkpoint,
+    scannedAt: entry.scannedAt,
+    ...(entry.includesTimedUsage ? { includesTimedUsage: true } : {}),
+  });
+}
+
+/**
+ * Facts written with the rollup update `updatedAt` under the current version, or `undefined`
+ * when a reader must check the rollup envelope instead. Pricing follows the envelope rule.
+ */
+export function decodeUsageCostRollupFacts(
+  text: string | null,
+  updatedAt: number,
+  pricingFingerprint: string,
+): UsageCostRollupFacts | undefined {
+  if (text === null) {
+    return undefined;
+  }
+  try {
+    const record: unknown = JSON.parse(text);
+    if (
+      !isRecord(record) ||
+      record.version !== USAGE_COST_ROLLUP_VERSION ||
+      record.format !== USAGE_COST_ROLLUP_FORMAT_VERSION ||
+      record.updatedAt !== updatedAt ||
+      (record.pricingFingerprint !== pricingFingerprint &&
+        record.pricingFingerprint !== USAGE_COST_UNPRICED_FINGERPRINT) ||
+      !isRecord(record.checkpoint) ||
+      (record.checkpoint.kind !== "jsonl" && record.checkpoint.kind !== "sqlite") ||
+      typeof record.scannedAt !== "number" ||
+      (record.includesTimedUsage !== undefined && record.includesTimedUsage !== true)
+    ) {
+      return undefined;
+    }
+    // SAFETY: The producer above owns the checkpoint shape; the reader validates the envelope.
+    return record as UsageCostRollupFacts;
+  } catch {
+    return undefined;
+  }
+}
+
 export function encodeUsageCostRollup(entry: UsageCostRollupEntry): {
   valueJson: string;
   blob: Uint8Array<ArrayBuffer>;
@@ -80,6 +137,7 @@ export function encodeUsageCostRollup(entry: UsageCostRollupEntry): {
     scannedAt: entry.scannedAt,
     parsedRecords: entry.parsedRecords,
     countedRecords: entry.countedRecords,
+    includesTimedUsage: entry.includesTimedUsage,
     format: USAGE_COST_ROLLUP_FORMAT_VERSION,
     body: {
       encoding: useCompressed ? "zstd" : "identity",
@@ -94,7 +152,10 @@ export function encodeUsageCostRollup(entry: UsageCostRollupEntry): {
 }
 
 export type UsageCostFreshnessCheckpoint =
-  | Pick<UsageCostJsonlCheckpoint, "kind" | "observedSize" | "observedMtimeMs" | "device" | "inode">
+  | Pick<
+      UsageCostJsonlCheckpoint,
+      "kind" | "observedSize" | "observedMtimeMs" | "device" | "inode" | "undecodable"
+    >
   | Pick<UsageCostSqliteCheckpoint, "kind" | "maxSeq" | "eventCount" | "size" | "mtimeMs">;
 
 export function readUsageCostDeferredMetadata(envelope: UsageCostRollupEnvelope):
@@ -113,6 +174,7 @@ export function readUsageCostDeferredMetadata(envelope: UsageCostRollupEnvelope)
           observedMtimeMs: source.observedMtimeMs,
           device: source.device,
           inode: source.inode,
+          ...(source.undecodable ? { undecodable: source.undecodable } : {}),
         }
       : {
           kind: source.kind,
@@ -161,6 +223,7 @@ export function decodeUsageCostRollupEnvelope(
       typeof record.scannedAt !== "number" ||
       typeof record.parsedRecords !== "number" ||
       typeof record.countedRecords !== "number" ||
+      (record.includesTimedUsage !== undefined && record.includesTimedUsage !== true) ||
       !isRecord(record.body) ||
       (record.body.encoding !== "identity" && record.body.encoding !== "zstd") ||
       typeof record.body.bytes !== "number" ||
@@ -264,6 +327,7 @@ export function isUsageCostRollupFresh(params: {
   }
   if (checkpoint.kind === "jsonl") {
     return (
+      !checkpoint.undecodable &&
       checkpoint.observedSize === params.file.size &&
       checkpoint.observedMtimeMs === params.file.mtimeMs &&
       checkpoint.device === params.file.device &&

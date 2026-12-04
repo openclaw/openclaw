@@ -1,4 +1,4 @@
-import type { Page } from "playwright";
+import type { Page, WebSocketRoute } from "playwright";
 import { expect, it } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
@@ -138,19 +138,103 @@ async function openTalk(page: Page, width = 1366, height = 900) {
 }
 
 suite.define(() => {
+  it("shares the filled composer primary action between idle Talk and Send", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const gateway = await installTalkGateway(page, relaySession("voice-slot"));
+      await openTalk(page);
+      const composer = page.locator(".agent-chat__composer-shell");
+      const draft = composer.locator("textarea");
+      const talk = composer.getByRole("button", { name: "Tap to talk", exact: true });
+      const send = composer.locator(".chat-send-btn--send");
+      const dictation = composer.locator(".chat-talk-control > openclaw-tooltip > button");
+      const primaryStyle = (button: typeof talk) =>
+        button.evaluate((element) => {
+          const style = getComputedStyle(element);
+          const icon = getComputedStyle(element.querySelector("svg")!);
+          return {
+            background: style.backgroundColor,
+            clip: style.backgroundClip,
+            radius: style.borderRadius,
+            padding: style.padding,
+            glyphColor: icon.color,
+            glyphWidth: icon.width,
+          };
+        });
+      await talk.waitFor();
+      const idleBox = await talk.boundingBox();
+      const idleStyle = await primaryStyle(talk);
+      await captureComposerProof(suite, page, "primary-slot-idle.png");
+      const idleSendCount = await send.count();
+
+      await draft.fill("Can you summarize the launch checklist?");
+      await expect.poll(() => send.isEnabled()).toBe(true);
+      await captureComposerProof(suite, page, "primary-slot-draft.png");
+      expect(await talk.count()).toBe(0);
+      expect(idleSendCount).toBe(0);
+      expect(idleBox).not.toBeNull();
+      expect(await send.boundingBox()).toEqual(idleBox);
+      expect(await dictation.isEnabled()).toBe(true);
+      expect(idleStyle.background).not.toBe("rgba(0, 0, 0, 0)");
+      expect(idleStyle).toEqual(await primaryStyle(send));
+
+      await send.hover();
+      await expect
+        .poll(async () => (await primaryStyle(send)).background)
+        .not.toBe(idleStyle.background);
+      await send.evaluate(finishElementAnimations);
+      const hoverStyle = await primaryStyle(send);
+      await page.keyboard.press("Tab");
+      await send.focus();
+      const focusOutline = await send.evaluate((button) => getComputedStyle(button).outline);
+      expect(focusOutline).toContain("solid");
+      await page.mouse.move(0, 0);
+
+      await draft.clear();
+      await talk.waitFor();
+      expect(await send.count()).toBe(0);
+      await talk.hover();
+      await expect.poll(() => primaryStyle(talk)).toEqual(hoverStyle);
+      await page.keyboard.press("Tab");
+      await talk.focus();
+      expect(await talk.evaluate((button) => getComputedStyle(button).outline)).toBe(focusOutline);
+      await page.mouse.move(0, 0);
+      await draft.focus();
+      await page.setViewportSize({ width: 320, height: 844 });
+      await expect
+        .poll(async () => (await primaryStyle(talk)).background)
+        .toBe(idleStyle.background);
+      const narrowStyle = await primaryStyle(talk);
+      const narrowBox = await talk.boundingBox();
+      await captureComposerProof(suite, page, "primary-slot-idle-narrow.png");
+      await composer.locator(".agent-chat__file-input").setInputFiles({
+        name: "checklist.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("Synthetic checklist for the attachment-only draft"),
+      });
+      await expect.poll(() => send.isEnabled()).toBe(true);
+      expect(await draft.inputValue()).toBe("");
+      expect(await talk.count()).toBe(0);
+      expect(narrowBox).not.toBeNull();
+      expect(await send.boundingBox()).toEqual(narrowBox);
+      await expect.poll(() => primaryStyle(send)).toEqual(narrowStyle);
+      expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
+    });
+  });
+
   it("keeps reduced-motion voice activity readable in a narrow viewport", async () => {
     await suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const gateway = await installTalkGateway(page, googleSession("voice-browser-talk-e2e"), {
-        deferredMethods: ["talk.client.create"],
+        // A held consult keeps Talk thinking while the still meter is read.
+        deferredMethods: ["talk.client.create", "talk.client.toolCall"],
         webSocketPassthroughPrefixes: ["wss://generativelanguage.googleapis.com/"],
       });
       await installTalkBrowserFixtures(page);
-      const providerSetup = Promise.withResolvers<() => void>();
+      const provider = Promise.withResolvers<WebSocketRoute>();
       await page.routeWebSocket("wss://generativelanguage.googleapis.com/**", (socket) => {
         socket.onMessage((message) => {
           const frame = JSON.parse(message.toString()) as { setup?: unknown };
           if (frame.setup) {
-            providerSetup.resolve(() => socket.send(JSON.stringify({ setupComplete: {} })));
+            provider.resolve(socket);
           }
         });
       });
@@ -158,9 +242,12 @@ suite.define(() => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       const tapToTalk = page.getByRole("button", { name: "Tap to talk" });
       const activity = page.locator(".agent-chat__voice-activity");
-      const firstBar = page.locator(".agent-chat__voice-activity-bar").first();
-      const barTransform = () =>
-        firstBar.evaluate((element) => getComputedStyle(element).transform);
+      // At rest and in reduced motion CSS draws the meter; its shape shows the phase.
+      const stillShape = () =>
+        activity.evaluate((element) => {
+          const before = getComputedStyle(element, "::before");
+          return `${before.opacity} ${before.backgroundSize} ${getComputedStyle(element, "::after").content}`;
+        });
       await openTalk(page, 320, 720);
       await tapToTalk.click();
 
@@ -175,25 +262,39 @@ suite.define(() => {
       const pillBox = await page.getByRole("button", { name: "Stop voice input" }).boundingBox();
       expect(pillBox?.width ?? 0).toBeGreaterThanOrEqual(60);
       await expect
-        .poll(() => firstBar.evaluate((element) => getComputedStyle(element).animationName))
+        .poll(() =>
+          activity.evaluate((element) => getComputedStyle(element, "::after").animationName),
+        )
         .toBe("none");
-      const connectingReducedMotionTransform = await barTransform();
+      const connectingShape = await stillShape();
 
       await gateway.waitForRequest("talk.client.create");
       await gateway.resolveDeferred("talk.client.create");
-      const completeProviderSetup = await providerSetup.promise;
-      completeProviderSetup();
+      const providerSocket = await provider.promise;
+      providerSocket.send(JSON.stringify({ setupComplete: {} }));
       await expect
         .poll(() => page.locator('.agent-chat__voice-activity[data-status="listening"]').count())
         .toBe(1);
-      const reducedMotionTransform = await barTransform();
-      expect(reducedMotionTransform).not.toBe(connectingReducedMotionTransform);
+      const listeningShape = await stillShape();
+      expect(listeningShape).not.toBe(connectingShape);
 
       await feedAudio(page);
       await expect
         .poll(async () => Number(await activity.getAttribute("data-level")))
         .toBeGreaterThan(0);
-      await expect.poll(barTransform).toBe(reducedMotionTransform);
+      await expect.poll(stillShape).toBe(listeningShape);
+      // Asking the agent switches Talk to thinking; the held consult keeps it there.
+      providerSocket.send(
+        JSON.stringify({
+          toolCall: {
+            functionCalls: [
+              { id: "consult", name: "openclaw_agent_consult", args: { question: "?" } },
+            ],
+          },
+        }),
+      );
+      await expect.poll(() => activity.getAttribute("data-status")).toBe("thinking");
+      expect(await stillShape()).not.toBe(listeningShape);
 
       await page.getByRole("button", { name: "Stop voice input" }).click();
       await expect.poll(() => tapToTalk.isVisible()).toBe(true);
@@ -210,7 +311,9 @@ suite.define(() => {
       await installTalkBrowserFixtures(page);
 
       await openTalk(page);
-      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Dictation", exact: true }).hover();
+      await page.getByRole("button", { name: "Microphone input", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Tap to talk", exact: true }).click();
       await gateway.waitForRequest("talk.client.create");
       await completeGoogleSetup(page, gateway);
       const stopVoice = page.getByRole("button", { name: "Stop voice input" });
@@ -262,7 +365,7 @@ suite.define(() => {
 
       await openTalk(page);
 
-      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Tap to talk" }).click();
       await expect
         .poll(() =>
           page.evaluate(() =>
@@ -338,7 +441,7 @@ suite.define(() => {
       await page.setViewportSize({ width: 1366, height: 900 });
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForTalkReady(page);
-      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Tap to talk" }).click();
       const request = await gateway.waitForRequest("talk.client.create");
       expect(request.params).toMatchObject({
         sessionKey: "agent:main:main",
@@ -387,7 +490,7 @@ suite.define(() => {
       await page.setViewportSize({ width: 1366, height: 900 });
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForTalkReady(page);
-      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Tap to talk" }).click();
       await gateway.waitForRequest("talk.client.create");
       const turnCameraOn = page.getByRole("button", { name: "Turn camera on" });
       await expect.poll(() => turnCameraOn.isEnabled()).toBe(true);
@@ -405,7 +508,7 @@ suite.define(() => {
     });
   });
 
-  it("renders streamed relay assistant transcript deltas as readable text", async () => {
+  it.each(["Istanbul", "İstanbul"])("renders relay transcripts with %s overlap", async (place) => {
     await suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const relaySessionId = "relay-e2e-transcript";
       const gateway = await installTalkGateway(page, relaySession(relaySessionId), {
@@ -418,7 +521,7 @@ suite.define(() => {
       await installTalkBrowserFixtures(page);
 
       await openTalk(page);
-      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Tap to talk" }).click();
       await gateway.waitForRequest("talk.client.create");
       await gateway.resolveDeferred("talk.client.create");
       await expect.poll(() => inputReady(page)).toBe(true);
@@ -426,20 +529,30 @@ suite.define(() => {
       await expect
         .poll(() => page.locator('.agent-chat__voice-activity[data-status="listening"]').count())
         .toBe(1);
-      await gateway.emitGatewayEvent("talk.event", {
-        relaySessionId,
-        type: "transcript",
-        role: "user",
-        text: "Hey, what model are you using?",
-        final: true,
-      });
+      const userText = `Meet in ${place} tomorrow`;
+      for (const text of [`Meet in ${place}`, `${place} tomorrow`]) {
+        await gateway.emitGatewayEvent("talk.event", {
+          relaySessionId,
+          type: "transcript",
+          role: "user",
+          text,
+          final: false,
+        });
+      }
       await expect
         .poll(() =>
           page.locator(".agent-chat__voice-turn--user .agent-chat__voice-turn-text").textContent(),
         )
-        .toBe("Hey, what model are you using?");
+        .toBe(userText);
+      await gateway.emitGatewayEvent("talk.event", {
+        relaySessionId,
+        type: "transcript",
+        role: "user",
+        text: userText,
+        final: true,
+      });
       // Assistant audio transcripts stream as verbatim fragments that can split
-      // words ("I","'m"," Chat","G","PT"); regression coverage for #102556 where
+      // words ("I","'m"," Chat","G","PT"); check the regression where
       // the merge injected spaces mid-word and the turn collapsed while streaming.
       const assistantText =
         "I'm ChatGPT, a conversational AI model designed to help answer questions, brainstorm ideas, and chat about pretty much anything you want to talk about today.";
@@ -482,7 +595,7 @@ suite.define(() => {
       for (let index = 0; index < 4; index += 1) {
         await gateway.deferNext("talk.session.appendAudio");
       }
-      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Tap to talk" }).click();
       await gateway.waitForRequest("talk.client.create");
       await expect.poll(() => inputReady(page)).toBe(true);
       await gateway.emitGatewayEvent("talk.event", { relaySessionId, type: "ready" });
@@ -519,12 +632,12 @@ suite.define(() => {
       await waitForTalkReady(page);
       await gateway.deferNext("talk.client.create");
 
-      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Tap to talk" }).click();
       await expect
         .poll(() => gateway.getRequests("talk.client.create").then((requests) => requests.length))
         .toBe(1);
       await page.getByRole("button", { name: "Stop voice input" }).click();
-      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Tap to talk" }).click();
       await expect
         .poll(() => gateway.getRequests("talk.client.create").then((requests) => requests.length))
         .toBe(2);
@@ -579,7 +692,7 @@ suite.define(() => {
         )
         .toEqual([
           { sessionId: staleRelaySessionId },
-          { sessionId: currentRelaySessionId, disposition: "abort" },
+          { sessionId: currentRelaySessionId, disposition: "detach" },
         ]);
     });
   });
@@ -596,7 +709,7 @@ suite.define(() => {
       await waitForTalkReady(page);
       await page.getByRole("button", { name: "Tap to talk" }).click();
       await expect
-        .poll(() => page.getByRole("alert").locator(".agent-chat__talk-status-text").textContent())
+        .poll(() => page.locator(".agent-chat__composer-alert[role=status]").textContent())
         .toBe("Microphone access is blocked. Allow it in browser site settings to list inputs.");
       expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
       expect(await gateway.getRequests("talk.session.close")).toHaveLength(0);

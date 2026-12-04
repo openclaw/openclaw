@@ -327,8 +327,8 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
       assert(retryRun);
       expect(retryRun.prompt).toContain("Done — deployed v2 to staging.");
       expect(retryRun.prompt).toMatch(/^\[System\] /);
-      expect(retryRun.prompt).toContain("message(action=send)");
-      expect(retryRun.prompt).toContain("To reply here, use message(action=send)");
+      expect(retryRun.prompt).toContain("Your previous final response was not sent automatically.");
+      expect(retryRun.prompt).toContain("message(action=send) with final=true");
       expect(retryRun.prompt).toContain("If no reply is needed, answer exactly NO_REPLY.");
       expect(retryRun.prompt).not.toContain("Please deliver this reply now");
       expect(retryRun.prompt).not.toBe(initial.followupRun.prompt);

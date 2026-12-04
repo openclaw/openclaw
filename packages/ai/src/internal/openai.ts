@@ -3,6 +3,7 @@ export * from "../providers/azure-openai-responses-client-compat.js";
 export * from "../providers/openai-completions.js";
 export * from "../providers/openai-prompt-cache.js";
 export * from "../providers/openai-reasoning-effort.js";
+export { resolveOpenAICompletionsResponseFormat } from "../providers/openai-response-format.js";
 export * from "../providers/openai-responses.js";
 export * from "../providers/openai-responses-stream-compat.js";
 export * from "../providers/openai-responses-terminal-usage.js";
@@ -31,10 +32,8 @@ export type {
   ResponsesServiceTierObservation,
 } from "../transports/openai-responses-contracts.js";
 
-export {
-  independentResponsesRequest,
-  responsesRequestLifecycle,
-} from "../transports/openai-responses-request-lifecycle.js";
+export { responsesRequestLifecycle } from "../transports/openai-responses-request-lifecycle.js";
+export { isResponsesCompactRequest } from "../transports/openai-responses-compact-request.js";
 export { bindResponsesInputMessage } from "../transports/openai-responses-replay-messages-internal.js";
 export {
   encodedModelRequestBodyStream,

@@ -584,8 +584,10 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
   });
 
   it.each([
-    [800_000, 1200, 2_520_000],
-    [Number.NaN, 600, 1_320_000],
+    [357_000, 1200, 2_520_000],
+    [1_000_000, 1500, 3_120_000],
+    [1_500_000, 1800, 3_720_000],
+    [Number.NaN, 1200, 2_520_000],
   ])(
     "sizes Windows upgrade budgets from a %d ms baseline install",
     (durationMs, stepTimeoutSeconds, wrapperTimeoutMs) => {
@@ -838,7 +840,7 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         "--json",
         "--no-restart",
         "--timeout",
-        process.platform === "win32" ? "600" : "1200",
+        "1200",
       ],
       expectedPackageSpec: undefined,
       expectedNpmTag: undefined,
@@ -1217,6 +1219,17 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     }
   });
 
+  it("runs the resident JavaScript entry with Node on Windows", () => {
+    const entry = String.raw`C:\OpenClaw State\git-install\openclaw\openclaw.mjs`;
+    expect(
+      resolveInstalledCliInvocation(entry, ["plugins", "install"], { platform: "win32" }),
+    ).toEqual({
+      command: process.execPath,
+      args: [entry, "plugins", "install"],
+      shell: false,
+    });
+  });
+
   it("wraps installed Windows CLI cmd fallbacks without Node shell argv", () => {
     expect(
       resolveInstalledCliInvocation(
@@ -1342,9 +1355,13 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
           fixtureReceiptClientSource(receipts.endpoint),
           `const child = spawn(process.execPath, ['-e', ${JSON.stringify(childScript)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });`,
           "child.once('message', () => {",
+          "process.stdout.write('discarded stdout ' + 'x'.repeat(600) + 'stdout sentinel 😀\\n', () => {",
+          "process.stderr.write('discarded stderr ' + 'y'.repeat(600) + 'stderr sentinel 😀\\n', () => {",
           "fs.writeFileSync(process.env.OPENCLAW_TEST_CHILD_PID, String(child.pid));",
           "sendReceipt(process.env.OPENCLAW_TEST_CHILD_PID, 'ready');",
           "child.disconnect();",
+          "});",
+          "});",
           "});",
           "setInterval(() => {}, 1000);",
         ].join("");
@@ -1362,7 +1379,16 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         await withinTest(fixtureReadyBeforeSettlement(childPidPath, command), signal);
         const childPid = Number.parseInt(readFileSync(childPidPath, "utf8"), 10);
 
-        await expect(withinTest(releaseAndWait(), signal)).rejects.toThrow(/Command timed out:/u);
+        const settlement = withinTest(releaseAndWait(), signal);
+        await expect(settlement).rejects.toThrow(/Command timed out:/u);
+        await expect(settlement).rejects.toThrow(
+          /watchdog fired: \S+Z; child exit observed: \S+Z/u,
+        );
+        await expect(settlement).rejects.toMatchObject({
+          message: expect.stringMatching(
+            /\nstderr tail:\n.{0,300}stderr sentinel 😀\nstdout tail:\n.{0,300}stdout sentinel 😀$/su,
+          ),
+        });
         await waitForDead(childPid, signal);
         expect(readFileSync(logPath, "utf8")).toContain("timeout command=");
       } finally {
@@ -1681,6 +1707,12 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
     expect(isRecoverableWindowsPackagedUpgradeTimeoutError(error, "win32")).toBe(true);
     expect(
       isRecoverableWindowsPackagedUpgradeTimeoutError(
+        new Error(`${error.message}\nstderr tail:\nupdater progress`),
+        "win32",
+      ),
+    ).toBe(true);
+    expect(
+      isRecoverableWindowsPackagedUpgradeTimeoutError(
         new Error(
           "Command timed out: C:\\prefix\\node_modules\\openclaw\\openclaw.mjs update --yes --json --no-restart --timeout 1200",
         ),
@@ -1696,6 +1728,18 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
       ),
     ).toBe(true);
     expect(isRecoverableWindowsPackagedUpgradeTimeoutError(error, "linux")).toBe(false);
+    for (const headline of [
+      "Command timed out: powershell.exe installer.ps1",
+      "Command timeout cleanup failed: node updater",
+      "Command timed out and could not be terminated cleanly: node updater",
+    ]) {
+      expect(
+        isRecoverableWindowsPackagedUpgradeTimeoutError(
+          new Error(`${headline}\nstderr tail:\n${error.message}`),
+          "win32",
+        ),
+      ).toBe(false);
+    }
     expect(
       isRecoverableWindowsPackagedUpgradeTimeoutError(
         new Error("Command timed out: node openclaw.mjs update --tag openclaw@beta"),

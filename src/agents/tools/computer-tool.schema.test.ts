@@ -84,7 +84,7 @@ function expectUnavailable(
   const refusal = { status: "refused", reason: "action_unavailable", action, availableActions };
   expect(readToolExecutionRefusal(result)?.kind).toBe("gated");
   expect(result.details).toEqual(refusal);
-  expect(result.content[0]).toEqual({ type: "text", text: JSON.stringify(refusal, null, 2) });
+  expect(result.content[0]).toEqual({ type: "text", text: JSON.stringify(refusal) });
 }
 
 // Frozen from v2026.9.4 src/plugins/computer-use-contract.ts, including actionObject fields.
@@ -163,7 +163,6 @@ describe("createComputerTool v2 execution", () => {
     const upgraded = v2Descriptor(["screenshot", "launch_app"], {
       provider: { ...initial.provider, generation: "generation-2" },
     });
-    const gatewayOptions = { gatewayUrl: "wss://gateway.example", gatewayToken: "fixture-token" };
     listNodesMock
       .mockResolvedValueOnce([macComputerNode({ computerUse: initial })])
       .mockResolvedValue([macComputerNode({ computerUse: upgraded })]);
@@ -183,7 +182,6 @@ describe("createComputerTool v2 execution", () => {
       const observation = await tool.execute(`observe-${index}`, {
         action: "screenshot",
         node: "mac-1",
-        ...(index === 0 ? gatewayOptions : {}),
       });
       expect(definition(tool)).toBe(prefix);
       expect(readCapabilities(observation)).toMatchObject({ actions: phase.actions });
@@ -199,14 +197,10 @@ describe("createComputerTool v2 execution", () => {
       expect(definition(tool)).toBe(prefix);
       expect(callGatewayToolMock).toHaveBeenCalledTimes(index + 1);
     }
-    expect(listNodesMock).toHaveBeenLastCalledWith(
-      expect.objectContaining(gatewayOptions),
-      undefined,
-    );
     await tool.execute("new-action", { action: "launch_app", app: "Fixture" });
     expect(callGatewayToolMock).toHaveBeenCalledWith(
       "node.invoke",
-      expect.objectContaining(gatewayOptions),
+      expect.any(Object),
       expect.objectContaining({
         nodeId: "mac-1",
         command: "computer.act",
@@ -214,43 +208,6 @@ describe("createComputerTool v2 execution", () => {
       }),
       { signal: undefined },
     );
-    await expect(
-      tool.execute("retarget", {
-        action: "screenshot",
-        node: "mac-1",
-        gatewayUrl: "wss://other-gateway.example",
-      }),
-    ).rejects.toThrow("bound to its Gateway connection");
-  });
-
-  it("reports Gateway override capabilities without rewriting the prepared definition", async () => {
-    const remoteCapabilities = v2Descriptor(["screenshot", "launch_app", "get_accessibility_tree"]);
-    listNodesMock.mockResolvedValue([macComputerNode({ computerUse: remoteCapabilities })]);
-    const tool = createVisionComputerTool({
-      pairedNodeComputerUse: {
-        actions: ["screenshot", "list_windows", "get_window_state"],
-        guidanceCapabilities: v2Descriptor(["screenshot", "list_windows", "get_window_state"]),
-      },
-    });
-
-    const prefix = definition(tool);
-    const gatewayOptions = { gatewayUrl: "wss://gateway.example", gatewayToken: "remote-token" };
-    const result = await tool.execute("remote-observe", {
-      action: "screenshot",
-      ...gatewayOptions,
-    });
-    expect(definition(tool)).toBe(prefix);
-    expect(readCapabilities(result)).toMatchObject({
-      actions: ["screenshot", "launch_app", "get_accessibility_tree", "wait"],
-    });
-
-    expect(listNodesMock).toHaveBeenCalledWith(expect.objectContaining(gatewayOptions), undefined);
-    await expectForwarded(tool, "legacy-tree", {
-      action: "get_accessibility_tree",
-      query: "Save",
-      depth: 10,
-      maxElements: 100,
-    });
   });
 
   it.each([false, true])(
@@ -620,20 +577,9 @@ describe("createComputerTool schema", () => {
     };
     const first = createComputerTool({ transport });
     const prefix = definition(first);
-    const next = createComputerTool({
-      transport: {
-        ...transport,
-        computerUse: {
-          ...capabilities,
-          provider: { ...capabilities.provider, generation: "generation-2" },
-        },
-      },
-    });
-    expect(next.parameters).toBe(first.parameters);
     expect(Reflect.set(readActionEnum(first), "0", "launch_app")).toBe(false);
     capabilities.actions.push("launch_app");
     const changed = createComputerTool({ transport });
-    expect(changed.parameters).not.toBe(first.parameters);
     expect(readActionEnum(first)).toEqual(["screenshot", "key", "wait", "take_control"]);
     expect(readActionEnum(changed)).toContain("launch_app");
     expect(first.parameters).not.toHaveProperty("properties.target");

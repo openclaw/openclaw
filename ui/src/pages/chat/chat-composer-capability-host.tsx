@@ -554,7 +554,8 @@ export class ChatComposerCapabilityHost {
           if (current() && canWriteLibrary) {
             void this.library.activate(action, skillId, revision).then((message) => {
               if (message && current()) {
-                showToast({ message });
+                // activate() returns only the queued-selection notice; failures stay inline.
+                showToast({ severity: undefined, message });
               }
             });
           }
@@ -591,7 +592,11 @@ export class ChatComposerCapabilityHost {
         ) {
           void this.library.load();
         }
-        if (effectiveToolsAvailable && view === "connectors") {
+        if (
+          effectiveToolsAvailable &&
+          (view === "connectors" ||
+            (view === "session-tools" && session?.toolOverrides?.mcpToolsDeny))
+        ) {
           this.loadEffectiveTools(context, state, agentId);
         }
       },

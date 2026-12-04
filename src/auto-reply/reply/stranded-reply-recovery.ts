@@ -4,6 +4,11 @@ import {
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
+import {
+  markReplyOperationUserReplyAccepted,
+  readReplyOperationAcceptedUserReply,
+} from "../../sessions/reply-operation-accepted-reply.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, isReplyPayloadTerminalContent } from "../reply-payload.js";
@@ -22,6 +27,8 @@ type StrandedReplyRecovery =
 /** Resolve the one allowed recovery action for a final that missed source delivery. */
 export function resolveStrandedReplyRecovery(params: {
   base: FollowupRun;
+  /** The operation's accepted person reply survives the run that accepted it. */
+  replyOperation?: ReplyOperation;
   payloads: readonly ReplyPayload[];
   finalText: string;
   terminalReply?: AgentRunTerminalReplySnapshot;
@@ -30,15 +37,14 @@ export function resolveStrandedReplyRecovery(params: {
   successfulSourceReplyDelivery: boolean;
   isRoomEvent: boolean;
 }): StrandedReplyRecovery {
+  const replyExpectation = resolveReplyExpectation({
+    ...params.base.run,
+    replyOperation: params.replyOperation,
+    scheduledAutomation: params.base.run.scheduledAutomation !== undefined,
+  });
   // Host-owned payloads can still be awaiting transport when completion bookkeeping runs.
   if (
-    !isStrandedPrivateMessageToolFinal({
-      ...params,
-      replyExpectation: resolveReplyExpectation({
-        ...params.base.run,
-        scheduledAutomation: params.base.run.scheduledAutomation !== undefined,
-      }),
-    }) ||
+    !isStrandedPrivateMessageToolFinal({ ...params, replyExpectation }) ||
     params.payloads.some(
       (payload) =>
         (isReplyPayloadTerminalContent(payload) || payload.isError === true) &&
@@ -53,11 +59,16 @@ export function resolveStrandedReplyRecovery(params: {
       payload: createMissingReplyNotice(),
     };
   }
+  const acceptedUserReply = readReplyOperationAcceptedUserReply(params.replyOperation);
+  const onOperationAdmitted = params.base.run.onOperationAdmitted;
   return {
     kind: "retry",
     run: {
       ...params.base,
-      prompt: buildStrandedReplyRetryPrompt(params.finalText),
+      prompt: buildStrandedReplyRetryPrompt(
+        params.finalText,
+        replyExpectation !== "result-required",
+      ),
       summaryLine: STRANDED_REPLY_RETRY_MARKER,
       strandedReplyRetry: true,
       disableCollectBatching: true,
@@ -79,16 +90,25 @@ export function resolveStrandedReplyRecovery(params: {
           params.base.run.skillLibraryAuthoring,
           "Skill authoring is unavailable while retrying an undelivered reply. Send a fresh message requesting the change.",
         ),
+        // The retry runs in a new operation; it still owes the person who joined this one.
+        ...(acceptedUserReply
+          ? {
+              onOperationAdmitted: (operation: ReplyOperation) => {
+                onOperationAdmitted?.(operation);
+                markReplyOperationUserReplyAccepted(operation, acceptedUserReply);
+              },
+            }
+          : {}),
       },
     },
   };
 }
 
-function buildStrandedReplyRetryPrompt(finalText: string): string {
+function buildStrandedReplyRetryPrompt(finalText: string, allowSilentReply: boolean): string {
   return formatSystemTurnPrompt(
     `Your previous final response was not sent automatically. ` +
       `Your reply text was: "${finalText}". ` +
-      `To reply here, use message(action=send). If that tool is unavailable, report the delivery limitation; do not claim the reply was sent. ` +
-      `If no reply is needed, answer exactly NO_REPLY.`,
+      `To reply here, use message(action=send) with final=true. If unavailable, report the delivery limitation.` +
+      (allowSilentReply ? ` If no reply is needed, answer exactly NO_REPLY.` : ""),
   );
 }

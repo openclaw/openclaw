@@ -4,7 +4,6 @@ import type {
   SessionsResolveResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ControlUiSessionPreview } from "../../../src/gateway/control-ui-contract.js";
-import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { pathForSession } from "../app-session-path-builder.ts";
 import type { SessionPathTarget } from "../app-session-route-paths.ts";
@@ -18,15 +17,17 @@ import {
   resolveUiConfiguredMainKey,
 } from "../lib/sessions/session-key.ts";
 import { findLocalSessionReference } from "../pages/chat/route-loader-short-cache.ts";
-import { stampSessionTitleLabel, type SessionTitleDisplay } from "./markdown-link-display.ts";
+import { stampSessionTitleLabel } from "./markdown-link-display.ts";
 import {
   markdownSessionPublicOrigin,
   parseLocalMarkdownSessionUrl,
 } from "./markdown-session-links.ts";
+import type { SessionTitleDisplay } from "./session-progress-hovercard-target.ts";
 
 const SUCCESS_CACHE_MS = 5 * 60_000;
 const FAILURE_CACHE_MS = 30_000;
 const CACHE_LIMIT = 100;
+const MAX_CONCURRENT_LOOKUPS = 4;
 
 type SessionTitleTarget = {
   sessionKey: string;
@@ -40,6 +41,7 @@ type RegisteredTitle = {
   element: HTMLElement;
   label: HTMLElement;
   display?: SessionTitleDisplay;
+  lookup?: { scope: object; promise: Promise<void> };
 };
 
 /** A session URL the loaded roster cannot identify; the Gateway resolves it on demand. */
@@ -52,6 +54,7 @@ type SessionReference = {
 
 type CacheEntry<T = SessionTitle> = {
   expiresAt: number;
+  pending?: boolean;
   promise: Promise<T>;
   value?: T;
 };
@@ -62,6 +65,8 @@ export class SessionLinkTitler {
   private readonly cache = new Map<string, CacheEntry>();
   private readonly references = new Map<string, CacheEntry<SessionTitleTarget | null>>();
   private scope = {};
+  private readonly lookupSlots = new WeakMap<GatewayBrowserClient, { active: number }>();
+  private readonly waiting = new Map<RegisteredTitle, (admitted: boolean) => void>();
   private presentationScope: number | undefined;
   private readonly registered = new Map<HTMLElement, RegisteredTitle>();
   private refreshQueued = false;
@@ -95,6 +100,10 @@ export class SessionLinkTitler {
   private retireTitles(): void {
     this.cache.clear();
     this.references.clear();
+    for (const resume of this.waiting.values()) {
+      resume(false);
+    }
+    this.waiting.clear();
     this.scope = {};
   }
 
@@ -122,7 +131,11 @@ export class SessionLinkTitler {
   }
 
   register(element: HTMLElement, label: HTMLElement, display?: SessionTitleDisplay): () => void {
-    const entry = { element, label, display };
+    const previous = this.registered.get(element);
+    if (previous) {
+      this.cancelQueuedLookup(previous);
+    }
+    const entry: RegisteredTitle = { element, label, display };
     this.registered.set(element, entry);
     if (!this.refreshQueued) {
       this.refreshQueued = true;
@@ -134,6 +147,7 @@ export class SessionLinkTitler {
     return () => {
       if (this.registered.get(entry.element) === entry) {
         this.registered.delete(entry.element);
+        this.cancelQueuedLookup(entry);
       }
     };
   }
@@ -144,7 +158,7 @@ export class SessionLinkTitler {
     // A code link can acquire an anchor, changing its registration key below.
     const registrations = [...this.registered.values()];
     for (const entry of registrations) {
-      void this.decorate(entry.element, targets);
+      void this.decorateEntry(entry.element, targets);
     }
   }
 
@@ -154,10 +168,15 @@ export class SessionLinkTitler {
     this.context = null;
   }
 
-  async decorate(
+  decorate(element: HTMLElement): Promise<void> {
+    return Promise.resolve(this.decorateEntry(element));
+  }
+
+  private decorateEntry(
     element: HTMLElement,
     targets?: Map<string, SessionTitleTarget | SessionReference | null>,
-  ): Promise<void> {
+    admitted = false,
+  ): Promise<void> | void {
     const entry = this.registered.get(element);
     if (!entry) {
       return;
@@ -170,7 +189,7 @@ export class SessionLinkTitler {
       return;
     }
     const scope = this.currentScope();
-    let target = this.targetForAnchor(element, targets);
+    const target = this.targetForAnchor(element, targets);
     const anchor = stampSessionTitleLabel(element, entry.label);
     if (element !== anchor) {
       this.registered.delete(element);
@@ -189,31 +208,99 @@ export class SessionLinkTitler {
       if (!this.canRead("sessions.resolve")) {
         return;
       }
-      try {
-        target = await this.resolveReference(target, scope);
-      } catch {
-        // Resolution is decoration; the URL remains navigable.
-        return;
+      if (!admitted) {
+        return this.scheduleLookup(entry, scope);
       }
-      if (this.currentScope() !== scope || this.registered.get(anchor) !== entry) {
-        return;
-      }
+      return this.resolveReference(target, scope).then(
+        (resolved) => {
+          if (resolved && this.currentScope() === scope && this.registered.get(anchor) === entry) {
+            return this.decorateTarget(entry, resolved, scope, true);
+          }
+        },
+        () => undefined, // Unresolved URLs remain navigable.
+      );
     }
-    if (!target) {
-      return;
+    if (target) {
+      return this.decorateTarget(entry, target, scope, admitted);
     }
+  }
+
+  private decorateTarget(
+    entry: RegisteredTitle,
+    target: SessionTitleTarget,
+    scope: object,
+    admitted: boolean,
+  ): Promise<void> | void {
     const cached = this.cachedOrSeededEntry(target);
     this.stampAnchor(entry, target, cached?.value);
-    if (cached?.value) {
+    if (cached && !cached.pending) {
       return;
     }
-    try {
-      const title = await (cached?.promise ?? this.loadTitle(target));
-      if (this.currentScope() === scope && this.registered.get(anchor) === entry) {
-        this.stampAnchor(entry, target, title);
+    if (!admitted) {
+      if (!this.canRead("controlUi.sessionPreview")) {
+        return;
       }
-    } catch {
-      // A title is decoration; the session link remains usable with its raw key.
+      return this.scheduleLookup(entry, scope);
+    }
+    return (cached?.promise ?? this.loadTitle(target)).then(
+      (title) => {
+        if (this.currentScope() === scope && this.registered.get(entry.element) === entry) {
+          // A roster refresh can supply a newer title while the preview is in flight.
+          const current = this.cache.get(target.sessionKey) ?? this.cachedOrSeededEntry(target);
+          this.stampAnchor(entry, target, current?.value ?? title);
+        }
+      },
+      () => undefined, // The raw key remains usable when the preview fails.
+    );
+  }
+
+  private cancelQueuedLookup(entry: RegisteredTitle): void {
+    this.waiting.get(entry)?.(false);
+    this.waiting.delete(entry);
+  }
+
+  private scheduleLookup(entry: RegisteredTitle, scope: object): Promise<void> {
+    if (entry.lookup?.scope === scope) {
+      return entry.lookup.promise;
+    }
+    const promise = this.runLookup(entry, scope).finally(() => {
+      if (entry.lookup?.promise === promise) {
+        delete entry.lookup;
+      }
+    });
+    entry.lookup = { scope, promise };
+    return promise;
+  }
+
+  private async runLookup(entry: RegisteredTitle, scope: object): Promise<void> {
+    const client = this.client;
+    if (!client) {
+      return;
+    }
+    const slots = this.lookupSlots.get(client) ?? { active: 0 };
+    this.lookupSlots.set(client, slots);
+    if (slots.active < MAX_CONCURRENT_LOOKUPS) {
+      slots.active++;
+    } else {
+      const slot = Promise.withResolvers<boolean>();
+      this.waiting.set(entry, slot.resolve);
+      if (!(await slot.promise)) {
+        return;
+      }
+    }
+    try {
+      // The roster, registration or Gateway can change while this link is waiting.
+      if (this.currentScope() === scope && this.registered.get(entry.element) === entry) {
+        await this.decorateEntry(entry.element, undefined, true);
+      }
+    } finally {
+      const next = this.client === client ? this.waiting.entries().next().value : undefined;
+      if (next) {
+        this.waiting.delete(next[0]);
+        next[1](true);
+      } else {
+        slots.active--;
+      }
     }
   }
 
@@ -309,8 +396,8 @@ export class SessionLinkTitler {
     reference: SessionReference,
   ): SessionTitleTarget | SessionReference | null {
     const cached = this.references.get(reference.cacheKey);
-    return cached && cached.expiresAt > Date.now() && cached.value !== undefined
-      ? cached.value
+    return cached && !cached.pending && cached.expiresAt > Date.now()
+      ? (cached.value ?? null)
       : reference;
   }
 
@@ -320,7 +407,7 @@ export class SessionLinkTitler {
   ): Promise<SessionTitleTarget | null> {
     const now = Date.now();
     const cached = this.references.get(reference.cacheKey);
-    if (cached && cached.expiresAt > now) {
+    if (cached && (cached.pending || cached.expiresAt > now)) {
       return cached.promise;
     }
     const client = this.client;
@@ -357,7 +444,14 @@ export class SessionLinkTitler {
   private remember<T>(cache: Map<string, CacheEntry<T>>, key: string, entry: CacheEntry<T>): void {
     cache.delete(key);
     cache.set(key, entry);
-    pruneMapToMaxSize(cache, CACHE_LIMIT);
+    for (const [candidate, value] of cache) {
+      if (cache.size <= CACHE_LIMIT) {
+        break;
+      }
+      if (!value.pending) {
+        cache.delete(candidate);
+      }
+    }
   }
 
   private load<T>(
@@ -368,9 +462,11 @@ export class SessionLinkTitler {
     const entry: CacheEntry<T> = {
       expiresAt: Date.now() + SUCCESS_CACHE_MS,
       promise: Promise.resolve().then(request),
+      pending: true,
     };
     entry.promise = entry.promise.then(
       (value) => {
+        entry.pending = false;
         entry.value = value;
         if (value === null) {
           entry.expiresAt = Date.now() + FAILURE_CACHE_MS;
@@ -378,6 +474,7 @@ export class SessionLinkTitler {
         return value;
       },
       (error: unknown) => {
+        entry.pending = false;
         entry.expiresAt = Date.now() + FAILURE_CACHE_MS;
         throw error;
       },
@@ -393,7 +490,7 @@ export class SessionLinkTitler {
       areUiSessionKeysEquivalent(candidate.key, target.sessionKey),
     );
     if (!row) {
-      if (cached && cached.expiresAt > now) {
+      if (cached && (cached.pending || cached.expiresAt > now)) {
         this.remember(this.cache, target.sessionKey, cached);
         return cached;
       }
