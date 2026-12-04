@@ -133,7 +133,7 @@ function readLegacyObservedFile(pathname: string): {
 } {
   const skipped = (reason: string) => ({
     observed: null,
-    note: `Legacy Gateway lock ${pathname} was not inspected because ${reason}. Check that entry as the Gateway service account with the Gateway stopped, then inspect again.`,
+    note: `Legacy Gateway lock ${pathname} was not inspected because ${reason}. Check that entry as the Gateway service account with the Gateway stopped, then inspect again; once no Gateway uses this state, remove it by hand.`,
   });
   try {
     fs.lstatSync(pathname);
@@ -224,10 +224,17 @@ export async function inspectGatewayLockRecovery(
   const confirmation = createHash("sha256")
     .update(JSON.stringify({ databasePath, files, lease, postgres }))
     .digest("hex");
+  // A historical record has no PID namespace, so no local probe can identify its holder.
+  const holderState = ({ path: pathname, holder }: ObservedFile) =>
+    process.platform === "linux" &&
+    holder?.processNamespace == null &&
+    resolvedLockPath(pathname) === resolvedLockPath(legacyLockPath)
+      ? "unverifiable"
+      : "unknown";
   const holders = files.flatMap(({ observed }) =>
     observed
       ? [
-          `${observed.path}: ${describeGatewayLockHolder(observed.holder ?? {}, observed.path, "unknown")}`,
+          `${observed.path}: ${describeGatewayLockHolder(observed.holder ?? {}, observed.path, holderState(observed))}`,
         ]
       : [],
   );

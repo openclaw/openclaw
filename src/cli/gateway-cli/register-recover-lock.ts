@@ -42,7 +42,7 @@ export function addGatewayLockRecoveryCommand(gateway: Command): void {
               ? "Nothing was recovered: no eligible Gateway lock or owner lease is present. Resolve the entry above, if any, then inspect again."
               : unresolved.length > 0
                 ? "Gateway lock recovery completed for the records shown, but a skipped historical lock remains and can still block Doctor; resolve it, then inspect again."
-                : "Gateway lock recovery completed. Start the Gateway again.",
+                : "Gateway lock recovery completed. Retry Doctor if it sent you here, then start the Gateway again.",
           );
           return;
         }

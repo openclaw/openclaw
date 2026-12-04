@@ -189,9 +189,10 @@ describe("explicit Gateway lock recovery", () => {
     }
     const listed = test.regular && !test.unsafe ? 1 : 0;
     const inspection = await inspectGatewayLockRecovery({ env });
-    expect(inspection.holders.filter((holder) => holder.startsWith(legacyPath))).toHaveLength(
-      listed,
-    );
+    const legacyHolders = inspection.holders.filter((holder) => holder.startsWith(legacyPath));
+    expect(legacyHolders).toHaveLength(listed);
+    // No PID namespace: the listing asks for the operator's check, never to stop a reused PID.
+    expect(legacyHolders.join("\n")).not.toContain("Stop the holder");
     // A record that cannot be trusted is named, so a Doctor refusal on it is never a dead end.
     expect((inspection.notes ?? []).filter((note) => note.includes(legacyPath))).toHaveLength(
       1 - listed,
