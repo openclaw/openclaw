@@ -17,7 +17,6 @@ import {
 } from "../../../sessions/input-provenance.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { truncateUtf16Safe } from "../../../utils.js";
-import { readAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { listActiveProcessSessionReferences } from "../../bash-process-references.js";
 import { resolveProcessToolScopeKey } from "../../bash-process-scope.js";
 import { wrapPluginSystemContextSection } from "../../hook-system-context-boundary.js";
@@ -334,12 +333,9 @@ export function resolveAttemptFsWorkspaceOnly(params: {
   config?: OpenClawConfig;
   sessionAgentId?: string;
   requireWorkspaceOnly?: boolean;
-  admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
 }): boolean {
   return (
     params.requireWorkspaceOnly === true ||
-    readAdmittedRunOperatorAuthority(params.admittedRunContext)?.participationCeiling !==
-      undefined ||
     resolveEffectiveToolFsWorkspaceOnly({
       cfg: params.config,
       agentId: params.sessionAgentId,

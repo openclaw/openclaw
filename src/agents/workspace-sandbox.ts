@@ -235,7 +235,6 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
             config: params.config,
             sessionAgentId,
             requireWorkspaceOnly: params.requireWorkspaceOnly,
-            admittedRunContext: params.admittedRunContext,
           }),
           effectiveWorkspace,
           resolvedWorkspace,

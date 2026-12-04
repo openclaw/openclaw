@@ -88,7 +88,6 @@ export function bindHarnessMedia(params: {
         config,
         sessionAgentId: attempt.agentId,
         requireWorkspaceOnly: attempt.requireWorkspaceOnly,
-        admittedRunContext: attempt.admittedRunContext,
       }),
       permissionMode: attempt.permissionMode,
       ...(attempt.sandbox?.enabled && attempt.sandbox.fsBridge
