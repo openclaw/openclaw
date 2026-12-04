@@ -1401,6 +1401,7 @@ jobs:
       clawhub_bootstrap_run_id: ${{ steps.children.outputs.plugin_clawhub_bootstrap_run_id }}
       clawhub_recovery_run_id: ${{ steps.children.outputs.clawhub_recovery_run_id }}
       clawhub_receipt: ${{ inputs.original_clawhub_run_id != '' && steps.original_clawhub_receipt.outcome || steps.clawhub_receipt.outcome }}
+      auth_deferred_plugins: ${{ steps.core_start.outputs.auth_deferred_plugins }}
     if: ${{ !inputs.publish_docker_only }}
     env:
       # Artifact bytes may belong to an FRV child; the input run still authorizes npm dispatch.
@@ -2851,6 +2852,22 @@ jobs:
             ${{ runner.temp }}/linux-updater-carry
             ${{ runner.temp }}/core-finalization.json
           if-no-files-found: ignore
+
+  report_auth_deferred_plugin_npm:
+    name: Report ENEEDAUTH-deferred plugin npm packages
+    needs: [publish]
+    # Runs beside Docker and GitHub finalization; it gates nothing and only turns the run red.
+    if: ${{ always() && needs.publish.outputs.auth_deferred_plugins != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail while deferred plugin npm packages stay unpublished
+        env:
+          AUTH_DEFERRED_PLUGINS: ${{ needs.publish.outputs.auth_deferred_plugins }}
+        run: |
+          echo "::error::npm returned ENEEDAUTH for ${AUTH_DEFERRED_PLUGINS}; those plugin packages are unpublished. Core publication continued. Repair the npm trusted publisher, then run selected-package recovery with the original qualified bytes."
+          exit 1
 
   plugin_npm_trust_closeout:
     name: Close out beta.1 plugin trust

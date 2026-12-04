@@ -216,9 +216,11 @@ packages recorded as `npm-token-bootstrap` on the approved
 [first-package route](first-package.md); their recovery does not wait on this
 exchange. If no recovered package uses `npm-oidc`, skip this check.
 
-A regular release parent with core npm publication enabled may continue when one or more
-`npm-oidc` matrix entries return the exact npm `ENEEDAUTH` code. Each deferred
-entry uploads a `plugin-npm-deferred-auth-*` checkpoint. Treat every checkpoint
+A regular release parent with core npm publication enabled continues core
+publication, without a rerun or approval, when one or more `npm-oidc` matrix
+entries return the exact npm `ENEEDAUTH` code. Each deferred entry uploads a
+`plugin-npm-deferred-auth-*` checkpoint, and the parent's
+`report_auth_deferred_plugin_npm` job fails so the run finishes red. Treat every checkpoint
 as an unpublished package, not a successful plugin publication. After the npm
 trusted-publisher binding is repaired, run the read-only exchange above for all
 deferred package names, then publish only that selected set:
