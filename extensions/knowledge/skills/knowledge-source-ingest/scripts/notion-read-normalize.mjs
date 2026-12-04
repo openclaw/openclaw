@@ -7,8 +7,8 @@ const USAGE =
   "Usage: node notion-read-normalize.mjs candidates --coverage edited|created --from YYYY-MM-DD --through YYYY-MM-DD\n" +
   "                                      --dir DIR --changed-after TIME [--now TIME]\n" +
   "       node notion-read-normalize.mjs page --input PATH --output PATH [--rows PATH] [--edited TIME] [--now TIME]\n\n" +
-  "Does the exact work of a Learn from Notion run over results of the Notion plugin's notion-search and\n" +
-  "notion-fetch tools that the run saved to files. It reads files only: it never calls Notion, the\n" +
+  "Does the exact work of a Learn from Notion run over results of a Notion connection's notion-search\n" +
+  "and notion-fetch tools that the run saved to files. It reads files only: it never calls Notion, the\n" +
   "Gateway or the network, and keeps no state. A saved file holds one result: the result object, a Code\n" +
   "Mode MCP result ({structuredContent, isError?}), or the text a model sees (a first line\n" +
   "`structuredContent:`, then the result as JSON).\n\n" +
