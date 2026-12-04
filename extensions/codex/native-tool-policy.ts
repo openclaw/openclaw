@@ -12,9 +12,12 @@ export const CODEX_NATIVE_TOOL_REQUIREMENTS = [
 const CODEX_NATIVE_GOAL_DENY_NAMES = ["get_goal", "create_goal", "update_goal"] as const;
 
 /** Codex features a safe deny keeps off; managed config must not pin them back on. */
-const CODEX_SAFE_DENY_NATIVE_FEATURES: ReadonlyMap<string, readonly string[]> = new Map([
+const CODEX_SAFE_DENY_NATIVE_FEATURES: ReadonlyMap<string, readonly string[]> = new Map<
+  string,
+  readonly string[]
+>([
   ["image_generate", ["image_generation"]],
-  ...CODEX_NATIVE_GOAL_DENY_NAMES.map((name) => [name, ["goals"]] as const),
+  ...CODEX_NATIVE_GOAL_DENY_NAMES.map((name): [string, readonly string[]] => [name, ["goals"]]),
   ["plugins", ["tool_suggest", "recommended_plugins"]],
 ]);
 
