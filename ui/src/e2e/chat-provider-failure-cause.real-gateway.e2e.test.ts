@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.js";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.js";
+import { openChatModelPicker, selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.js";
 
@@ -35,16 +36,31 @@ const suite = createControlUiE2eSuite({
         }),
     });
     const baseUrl = `http://127.0.0.1:${upstream.claim.port}/v1`;
+    const provider = {
+      api: "openai-completions",
+      apiKey: "sk-synthetic-revoked",
+      baseUrl,
+      models: [{ id: "current", name: "Fixture model" }],
+    };
     instance = await createChatGatewayInstance({
       name: "chat-provider-failure-cause",
       provider: "fixture",
       identity: "Assistant",
       model: "current",
-      api: "openai-completions",
-      baseUrl,
-      apiKey: "sk-synthetic-revoked",
-      models: [{ id: "current", name: "Fixture model" }],
-      config: { update: { checkOnStart: false }, browser: { enabled: false } },
+      ...provider,
+      defaults: { modelPolicy: { allow: ["fixture/*", "rtx-pro-workstation/*"] } },
+      config: {
+        update: { checkOnStart: false },
+        browser: { enabled: false },
+        // Without a name a provider shows its id; with one, the name the user gave it.
+        models: {
+          catalogRefresh: { enabled: false },
+          providers: {
+            fixture: provider,
+            "rtx-pro-workstation": { ...provider, name: "Workstation" },
+          },
+        },
+      },
     });
     const close = async () => {
       try {
@@ -115,6 +131,34 @@ suite.define(() => {
         await stored.getByRole("button", { name: "Open Models", exact: true }).click();
         await page.waitForURL((url) => url.pathname.endsWith("/settings/model-providers"));
         expect(new URL(page.url()).searchParams.get("provider")).toBe("fixture");
+      },
+    );
+  });
+
+  it("shows a configured provider name in Models, the model picker and the failed reply", async () => {
+    await suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        await page.goto(await open("settings/model-providers"));
+        await waitForControlUiGatewayReady(page);
+        const row = page.locator('li.provider-row[data-provider-id="rtx-pro-workstation"]');
+        await expect
+          .poll(() => row.locator(".provider-row__name").textContent())
+          .toBe("Workstation");
+
+        await page.goto(await open("chat"));
+        await waitForControlUiGatewayReady(page);
+        await openChatModelPicker(page);
+        const toggle = page.locator('[data-chat-model-provider-toggle="rtx-pro-workstation"]');
+        expect(await toggle.getAttribute("aria-label")).toBe("Workstation");
+        await selectChatModelOption(page, "rtx-pro-workstation/current");
+        await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Hello");
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        // The newest failure is this send's; an earlier case may have left one above it.
+        const failure = page.locator(".chat-run-failure__title").last();
+        await expect
+          .poll(() => failure.textContent(), { timeout: 60_000 })
+          .toBe("Workstation didn’t accept the saved credentials");
       },
     );
   });
