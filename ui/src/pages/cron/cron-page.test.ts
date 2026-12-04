@@ -2,9 +2,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronJobsListResult } from "../../api/types.ts";
+import {
+  DEFAULT_AUTOMATIONS_FILTER,
+  setAutomationsFilter,
+} from "../../lib/cron/automations-filter.ts";
 import { startCronClone } from "../../lib/cron/index.ts";
 import { clearCronInventory } from "../../lib/cron/inventory-connection.ts";
 import { updateCronRunsFilter } from "../../lib/cron/runs.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import * as dom from "./cron-assertions.test-support.ts";
 import * as harness from "./cron-page.test-support.tsx";
 import { waitForCronPage as waitFor } from "./cron-page.test-support.tsx";
@@ -677,4 +682,52 @@ it.each([false, true])("preserves valid pacing when editing (once: %s)", async (
     expect(submitted).not.toHaveProperty("patch.pacing");
   }
   expect(source.pacing).toEqual({ min: "5m", max: "1h" });
+});
+
+it("lists running automations in All runs from the page's agent scope", async () => {
+  setAutomationsFilter({ ...DEFAULT_AUTOMATIONS_FILTER, agentId: "ops" });
+  try {
+    const jobs = [
+      {
+        id: "main-job",
+        name: "Main check",
+        agentId: "main",
+        enabled: true,
+        updatedAtMs: 0,
+        runningAtMs: 2,
+      },
+      {
+        id: "ops-job",
+        name: "Ops check",
+        agentId: "ops",
+        enabled: true,
+        updatedAtMs: 0,
+        runningAtMs: 1,
+      },
+    ];
+    const request = cronRpc({
+      "cron.list": (params) => {
+        const agentId = (params as { agentId?: string } | undefined)?.agentId;
+        return {
+          ...harness.cronListResponse([]),
+          jobs: jobs.filter((job) => !agentId || job.agentId === agentId),
+          total: 1,
+        };
+      },
+    });
+    const { gateway, page } = mountCronPage(request, { scopeId: "main" });
+    gateway.emitSnapshot({
+      hello: gatewayHelloForMethods(["cron.list", "cron.runs", "cron.status"]),
+    });
+    page.routeSearch = "?activity";
+    await waitFor(() =>
+      expect(
+        [...page.querySelectorAll(".cron-run-entry--running .cron-run-entry__job")].map(
+          (name) => name.textContent,
+        ),
+      ).toEqual(["Main check"]),
+    );
+  } finally {
+    setAutomationsFilter(DEFAULT_AUTOMATIONS_FILTER);
+  }
 });

@@ -245,6 +245,8 @@ export type SessionWriterDeliveryAuthority = {
 };
 
 export type ReplyPayloadMetadata = {
+  /** The notice owner has replaced raw classified failure text with its presentation. */
+  providerNoticeRendered?: true;
   /** Raw parsing classified the text as silent before removing its control token. */
   silentReply?: true;
   /** The model failed after a committed recovery compaction in the same turn. */

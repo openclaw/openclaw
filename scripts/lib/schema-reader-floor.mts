@@ -16,6 +16,8 @@ export type PostgresStep = { version: number; minReader?: number };
 export type FloorSide = {
   version: number;
   sql: string;
+  agentReaderFloors?: { strict: number; fresh: number };
+  migrationSchema?: (version: number) => string;
   /** Every exported compatibility object of the family's allowlist modules. */
   compatibility: CompatibilityExports;
   postgresSteps: readonly PostgresStep[];
@@ -179,6 +181,18 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
       `schema-reader-floor: this PR edits the schema classifier or this check (\`${input.changedGuardFiles.join("`, `")}\`). These files decide whether a schema change keeps the old floor of every store, and whether an edit only makes them stricter cannot be decided cheaply, so these edits count as a possible floor raise. ${LANDING}`,
     );
   }
+  const beforeFloors = input.base.agent.agentReaderFloors;
+  const afterFloors = input.head.agent.agentReaderFloors;
+  for (const [key, name] of [
+    ["strict", "AGENT_STRICT_READER_FLOOR"],
+    ["fresh", "AGENT_SCHEMA_READER_FLOOR"],
+  ] as const) {
+    if (beforeFloors && afterFloors && beforeFloors[key] !== afterFloors[key]) {
+      messages.push(
+        `schema-reader-floor: ${name} changes from ${beforeFloors[key]} to ${afterFloors[key]}. This changes the per-agent reader-floor contract. ${LANDING}`,
+      );
+    }
+  }
   for (const family of FAMILIES) {
     const store = STORES[family];
     const before = input.base[family];
@@ -222,8 +236,13 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
     const baseFloors = new Map(
       before.postgresSteps.map((step) => [step.version, step.minReader ?? step.version]),
     );
-    // The base store's PostgreSQL floor is the one its newest step declares.
-    const oldFloor = baseFloors.get(before.version) ?? before.version;
+    // Each publisher retains max(stored floor, step floor), not just the newest declaration.
+    const oldFloor = Math.max(
+      ...before.postgresSteps
+        .filter((step) => step.version <= before.version)
+        .map((step) => step.minReader ?? step.version),
+      before.postgresSteps.length === 0 ? before.version : 1,
+    );
     for (const { version, minReader } of after.postgresSteps) {
       // The migration adapter records a floor below the version; the runtime refuses to read an invalid one.
       if (
@@ -235,6 +254,16 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
           `schema-reader-floor: the ${store.postgres} migration to schema ${version} declares floor ${minReader}, which the runtime rejects (a floor is a whole number from 1 to the step's version), so no build could open a store that took this step. ${LANDING}`,
         );
         continue;
+      }
+      if (
+        family === "agent" &&
+        afterFloors &&
+        minReader !== undefined &&
+        minReader !== afterFloors.strict
+      ) {
+        messages.push(
+          `schema-reader-floor: the ${store.postgres} migration to schema ${version} declares floor ${minReader}, not AGENT_STRICT_READER_FLOOR (${afterFloors.strict}). ${LANDING}`,
+        );
       }
       if (version <= before.version) {
         const old = baseFloors.get(version);

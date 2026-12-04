@@ -181,8 +181,8 @@ Notes:
 - For long-running work that starts now, start it once. When enabled, automatic completion wake can happen after the command exits. New output while the command is still running does not start another turn. Use `process` for logs, status, input, or intervention. Do not emulate scheduling with sleep loops, timeout loops, or repeated polling.
 - When the command's exit will start a turn in this conversation, the running result says so, shows the deadline (`times out in 29m59s`) and tells the agent to end the turn if only waiting remains, instead of polling or starting another command for the same result. Every exit wakes the conversation, including a success with no output. To wait for a condition or a time, the agent runs one command that loops until it holds, exits non-zero on failure states and prints the result. To wait on a change it caused, it pins the expected state, for example the exact commit it pushed, and exits non-zero if that state moved. An idle `process poll` of such a command repeats the guidance. The running result also lists the other background commands still running in the same conversation, because the turn-start snapshot does not show commands started later in the same turn.
 - The exit wake carries the exit code, the duration and the last 2,000 characters of output, so the woken turn does not need `process log`. When the output is longer, the wake ends with `Full output: <path> (<N> bytes)`. Read only the part you need from that file with `read`.
-- Gateway-host commands write all stdout and stderr, in arrival order, to an owner-only file in the OS temp directory while they run. The file has a hard limit of 64 MiB; later output is discarded and the wake says so. OpenClaw keeps the file only when a result or wake omits some of its output. The file survives a Gateway restart and the OS temp-directory cleanup removes it, the same as `web_fetch` spill files. A foreground result that lost output at the in-memory retention cap names the same file.
-- Sandbox, node and durable commands keep no such file, because a sandboxed `read` cannot reach host temp files and a node runs on another machine. Their wake says how much output was omitted, and `process log` has the rest up to the retention cap. With `tools.fs.workspaceOnly`, `read` cannot reach the temp directory either; use `exec` to read the file.
+- Gateway-host commands write all stdout and stderr, in arrival order, to an owner-only file in the conversation's folder of the OS temp directory while they run. The file has a hard limit of 64 MiB; later output is discarded and the wake says so. OpenClaw keeps the file only when a result or wake omits some of its output. The file survives a Gateway restart and the OS temp-directory cleanup removes it, the same as `web_fetch` spill files. A foreground result that lost output at the in-memory retention cap names the same file.
+- Sandbox, node and durable commands keep no such file, because a sandboxed `read` cannot reach host temp files and a node runs on another machine. Their wake says how much output was omitted, and `process log` has the rest up to the retention cap. With `tools.fs.workspaceOnly`, `read` still opens the conversation's own output files.
 - With `tools.exec.notifyOnExitEmptySuccess=false`, a silent success does not wake the conversation. The running result then gives manual-collection guidance, because only output or a failure would wake it.
 
 - When `tools.exec.notifyOnExit=false`, a running result gives manual-collection guidance in both its text and structured `followUp`. Later `process poll`, `log`, and `list` results preserve that guidance while the command is running, using the policy captured when it started. If the task needs the result, collect it with `process poll` and a timeout before ending the turn, unless another continuation is already arranged. A running process or active session goal does not arrange that continuation.
@@ -404,6 +404,8 @@ Run noninteractive work that survives a Gateway restart on a supported Linux hos
 
 Use `process poll` for on-demand status and bounded waits when no automatic completion wake is available. Avoid rapid status loops; pass a timeout (at most 30000 ms) while waiting for a result the current task needs. If only waiting remains and the exit wakes this conversation, end the turn instead of polling. New output while it is still running does not wake the session.
 
+In Code Mode, `process poll` returns the ordinary poll text in `output`, including unread stdout and stderr and any omission notice. `aggregated` is the rolling combined log. A short stderr diagnostic can still be in `output` after later stdout has pushed it out of `aggregated`.
+
 Send keys (tmux-style):
 
 ```json
@@ -411,6 +413,8 @@ Send keys (tmux-style):
 {"tool":"process","action":"send-keys","sessionId":"<id>","keys":["C-c"]}
 {"tool":"process","action":"send-keys","sessionId":"<id>","keys":["Up","Up","Enter"]}
 ```
+
+When a terminal starts, wait for its first output before sending arrow keys, Home, or End. OpenClaw uses normal cursor keys unless the program requests application mode.
 
 For text, use `literal`. For exact input bytes, use `hex`. A mixed request sends literal UTF-8 text, hex bytes, then named keys, in that order:
 
@@ -431,7 +435,9 @@ Submit (send CR only):
 { "tool": "process", "action": "submit", "sessionId": "<id>" }
 ```
 
-Paste (bracketed by default):
+Paste sends plain text unless the terminal requests bracketed paste or the text
+contains a control character, such as a newline or tab. Set `bracketed: true` to
+always add paste markers, or `bracketed: false` to send the text unchanged.
 
 ```json
 { "tool": "process", "action": "paste", "sessionId": "<id>", "text": "line1\nline2\n" }

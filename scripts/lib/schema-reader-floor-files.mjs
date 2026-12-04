@@ -19,6 +19,15 @@ export const SCHEMA_READER_FLOOR_GUARD_FILES = [
   "src/infra/sqlite-schema-sql.ts",
   "src/infra/database-engine/schema-floor.ts",
   "src/infra/database-engine/adapters.ts",
+  "src/infra/database-engine/port.worker.ts",
+  "src/infra/database-engine/port-descriptor.ts",
+  "src/infra/database-engine/agent-port-descriptor.ts",
+  "src/infra/state-migrations.agent-database-plan.ts",
+  "src/state/state-upgrade-databases.ts",
+  "src/state/openclaw-agent-schema-history.ts",
+  "src/state/openclaw-agent-db-metadata.ts",
+  "src/state/openclaw-agent-db-engine.ts",
+  "src/state/openclaw-state-db-engine.ts",
   "src/state/openclaw-agent-db-metadata-write.ts",
   "src/state/openclaw-agent-db-schema-helpers.ts",
   "src/state/openclaw-agent-db-schema.ts",
@@ -53,7 +62,7 @@ export const SCHEMA_READER_FLOOR_ENGINE_FILES = {
 
 /** Modules the engines' step floors come from. */
 export const SCHEMA_READER_FLOOR_STEP_FILES = {
-  agent: ["src/state/openclaw-agent-member-access-schema.ts"],
+  agent: ["src/state/openclaw-schema-versions.ts"],
   state: [],
 };
 

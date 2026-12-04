@@ -311,7 +311,9 @@ necessarily the last GitHub prerelease. Stable notes accumulate since the previo
 published regular stable release, captured from npm latest before publication or
 supplied as its previously captured tag. Divergent release branches are supported:
 the shipped tag remains the semantic base, with canonical backport deduplication;
-a main-closeout commit is never a substitute for the shipped boundary. Recovery
+a main-closeout commit is never a substitute for the shipped boundary. A stable
+candidate on a new branch must carry every fix the previous stable shipped, or
+its contribution record names each one it leaves out with a reason. Recovery
 reuses that tag without consulting a moving registry selector. Extended-stable
 uses the previous published release on its own maintenance line. Missing legacy
 records produce diagnostics and retain uncertain contributions; stale legacy

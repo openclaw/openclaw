@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, Errored, For, latest, Loading, Repeat, Reveal } from "solid-js";
+import { createMemo, Errored, For, latest, Loading, Repeat, Reveal, Show } from "solid-js";
 import { comparePluginCatalogEntries } from "../../../../packages/plugin-package-contract/src/catalog-order.js";
 import {
   CatalogDiscoveryChip,
@@ -7,6 +7,7 @@ import {
   CatalogDiscoverySearch,
   CatalogDiscoverySection,
 } from "../../components/solid/catalog-discovery.tsx";
+import { CatalogPageSentinel } from "../../components/solid/catalog-page-sentinel.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
@@ -384,46 +385,36 @@ function CategoryChips(props: PluginCatalogResultsProps): JSX.Element {
   );
 }
 
-function LoadMoreButton(props: PluginCatalogResultsProps & { pending: boolean }): JSX.Element {
-  return (
-    <>
-      {props.result?.nextCursor ? (
-        <div class="plugin-catalog-load-more">
-          <button
-            type="button"
-            class="btn btn--sm oc-action oc-action-secondary"
-            disabled={props.pending}
-            onClick={() => props.onLoadMore()}
-          >
-            {t(props.pending ? "pluginsPage.loadingMore" : "pluginsPage.loadMore")}
-          </button>
-        </div>
-      ) : undefined}
-    </>
+function CatalogContinuation(props: CatalogResultsState): JSX.Element {
+  const { ready, receipt } = createCatalogRead(
+    () => props.reads.more,
+    () => props.loadMoreError,
   );
-}
-
-function LoadMore(props: PluginCatalogResultsProps): JSX.Element {
-  const { ready, receipt } = createCatalogRead(() => props.reads.more);
   return (
-    <Loading on={receipt().promise} fallback={<LoadMoreButton {...props} pending={true} />}>
+    <Loading on={receipt().promise} fallback={null}>
       <Errored
-        fallback={(error, reset) => (
-          <>
-            {renderError(formatUiError(error()), () => {
-              props.onLoadMore();
-              reset();
-            })}
-            <LoadMoreButton {...props} pending={false} />
-          </>
-        )}
+        fallback={(error, reset) =>
+          renderError(formatUiError(error()), () => {
+            props.onLoadMore();
+            reset();
+          })
+        }
       >
-        {ready() && (
-          <>
-            {props.loadMoreError ? renderError(props.loadMoreError, props.onLoadMore) : undefined}
-            <LoadMoreButton {...props} pending={false} />
-          </>
-        )}
+        <Show
+          when={ready() && props.hasCurrentResult && !props.remoteError && props.result?.nextCursor}
+          keyed
+        >
+          {(cursor) => (
+            <CatalogPageSentinel
+              initialCount={props.reads.more ? undefined : props.listed.length}
+              onLoadMore={() => {
+                if (cursor === props.result?.nextCursor) {
+                  props.onLoadMore();
+                }
+              }}
+            />
+          )}
+        </Show>
       </Errored>
     </Loading>
   );
@@ -481,7 +472,7 @@ function RawResults(props: CatalogResultsState): JSX.Element {
               )}
             </PluginCatalogGrid>
           )}
-          <LoadMore {...props} />
+          <CatalogContinuation {...props} />
         </>
       )}
     </>
