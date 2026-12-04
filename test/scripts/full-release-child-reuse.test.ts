@@ -384,7 +384,6 @@ describe("independent release child reuse", () => {
         childRole: "normalCi",
         jobName: "a synthetic failing test",
         reason: "Synthetic operator approval",
-        aggregates: [],
         aggregates: [
           {
             jobName: "b synthetic aggregate",
@@ -576,7 +575,6 @@ process.stdout.write("##[error]checks-node-core-test-nondist-shard finished with
                 childRole: "normalCi",
                 jobName,
                 reason: "Synthetic operator approval",
-                aggregates: [],
                 aggregates: [
                   {
                     jobName: "openclaw/ci-gate",
