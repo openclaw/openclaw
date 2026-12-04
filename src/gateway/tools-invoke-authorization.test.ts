@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import { callGatewayTool } from "../agents/tools/gateway.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
@@ -12,6 +13,7 @@ import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { linkOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import type * as GatewayCall from "./call.js";
 import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
@@ -48,11 +50,17 @@ const runtime = vi.hoisted(() => {
       })),
     ),
     execute,
+    callGateway: vi.fn(async () => ({ ok: true })),
   };
 });
 
 vi.mock("../config/config.js", () => ({ getRuntimeConfig: () => runtime.cfg }));
 vi.mock("../config/io.js", () => ({ getRuntimeConfig: () => runtime.cfg }));
+// mock-isolation: Observe transport fallbacks without opening a Gateway connection.
+vi.mock("./call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof GatewayCall>()),
+  callGateway: runtime.callGateway,
+}));
 vi.mock("./auth.js", () => ({ authorizeHttpGatewayConnect: runtime.authorize }));
 // mock-isolation: Keep execution inert while exercising HTTP and WebSocket authorization.
 vi.mock("../agents/openclaw-tools.js", () => ({ createOpenClawToolsAsync: runtime.createTools }));
@@ -383,3 +391,49 @@ it.each([false, true])(
     );
   },
 );
+
+it.each([
+  { scopes: ["operator.write"], refused: true },
+  { scopes: ["operator.admin"], refused: false },
+])("limits a tool's own Gateway calls to the caller's $scopes", async ({ scopes, refused }) => {
+  await withToolsInvokeTestState({ label: "standalone-tool-gateway-request" }, async () => {
+    const relay = vi.fn<(outcome: string) => void>();
+    runtime.createTools.mockResolvedValueOnce([
+      {
+        name: "session_status",
+        parameters: { type: "object", properties: {} },
+        // The browser tool's node relay names the scope it needs; only its caller can hold it.
+        execute: async () => {
+          await callGatewayTool(
+            "node.invoke",
+            {},
+            { nodeId: "workstation", command: "browser.proxy", idempotencyKey: "relay" },
+            { scopes: ["operator.admin"] },
+          ).then(
+            () => relay("relayed"),
+            (error: unknown) => relay(String(error)),
+          );
+          return { ok: true };
+        },
+      },
+    ]);
+    const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+      buildRequestContext: () => ({
+        getRuntimeConfig: () => runtime.cfg,
+        trackExecution: (run: () => unknown) => run(),
+      }),
+    });
+    await dispatcher.dispatch(
+      { type: "req", id: "tool-relay", method: "tools.invoke", params: { name: "session_status" } },
+      createOperatorWsClient({ scopes }),
+    );
+    expect(await awaitResponseFrame("tool-relay")).toMatchObject({ ok: true });
+    // An admitted relay fails later, at this fixture's empty node registry.
+    expect(relay).toHaveBeenCalledExactlyOnceWith(
+      refused
+        ? expect.stringContaining("missing scope: operator.admin")
+        : expect.not.stringContaining("missing scope"),
+    );
+    expect(runtime.callGateway).not.toHaveBeenCalled();
+  });
+});
