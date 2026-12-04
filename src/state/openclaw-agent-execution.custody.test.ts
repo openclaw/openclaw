@@ -5,6 +5,7 @@ import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { captureSessionStoreReadCandidate } from "../config/sessions/session-store-read-candidates.js";
 import { createSessionWorkerExecutionSource } from "../config/sessions/session-worker-execution-source.js";
 import * as admission from "../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "./openclaw-agent-db-lifecycle.js";
 import { createAgentCreationWitnessFixture } from "./openclaw-agent-execution.creation-fixture.test-support.js";
 import { createWorkerSourceLookupGate } from "./openclaw-agent-execution.custody.test-support.js";
@@ -128,18 +129,18 @@ it("pins a first-created workspace across native transaction and commit grants",
   };
   const key = "agent:main:workspace-custody";
   const create = admission.createSqliteWorkerOperationAdmission;
-  const stages: string[] = [];
+  using writer = sqliteWorkerOwnerProbe.writerLock(options.path);
   using spy = vi
     .spyOn(admission, "createSqliteWorkerOperationAdmission")
     .mockImplementation((callback, attachment) =>
       create((request, grant) => {
         if (request.stage === "transaction") {
           fs.mkdirSync(workspace);
-          stages.push(request.stage);
+          writer.observe(request.stage);
         } else if (request.stage === "commit") {
           fs.renameSync(workspace, `${workspace}-original`);
           fs.mkdirSync(workspace);
-          stages.push(request.stage);
+          writer.observe(request.stage);
         }
         return callback(request, grant);
       }, attachment),
@@ -158,7 +159,7 @@ it("pins a first-created workspace across native transaction and commit grants",
         }),
       ),
     ).rejects.toThrow("Workspace filesystem changed");
-    expect(stages).toEqual(["transaction", "commit"]);
+    expect(writer.observed).toEqual(["transaction:free", "commit:held"]);
     spy.mockRestore();
     const rows = await execution.runExisting(base, (worker) =>
       worker.execute({ type: "session.entry.read", input: { sessionKeys: [key] } }),

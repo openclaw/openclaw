@@ -874,8 +874,9 @@ file has an equal or older modification time; idempotent imports leave it intact
 
 ## Transactions and query shape
 
-Personal account mutations, approval operations, auth authorization enrollment,
-and auth usage writes obtain their initial host grant before `BEGIN IMMEDIATE`.
+Agent execution worker transactions, personal account mutations, approval operations,
+auth authorization enrollment, and auth usage writes obtain their initial host grant
+before `BEGIN IMMEDIATE`.
 They reread authoritative rows inside the transaction and retain final commit
 authorization. A busy host therefore cannot hold the writer during initial
 admission; commit admission still retains transaction custody.
