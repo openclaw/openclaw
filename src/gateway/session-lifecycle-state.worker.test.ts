@@ -100,6 +100,7 @@ it("retains missed shutdown markers in terminal writes without marking resets or
       stopReason?: string;
       stale?: boolean;
       unstarted?: boolean;
+      omitExecutionStarted?: boolean;
       unstartedRunId?: string;
       shellRunId?: string;
       entry?: Partial<SessionEntry>;
@@ -129,6 +130,45 @@ it("retains missed shutdown markers in terminal writes without marking resets or
         unstartedRunId: "running",
         entry: { resumeAfterRestart: { sourceInputId: "running", operatorSource: shellSource } },
         marker: { sourceInputId: "running", operatorSource: shellSource },
+      },
+      {
+        name: "settled-command-keeps-verified-backend",
+        shutdown: true,
+        omitExecutionStarted: true,
+        entry: { resumeAfterRestart: { sourceRunId: "running", operatorSource } },
+        marker: { sourceRunId: "running", operatorSource },
+      },
+      {
+        name: "settled-command-keeps-exact-shell-receipt",
+        shutdown: true,
+        omitExecutionStarted: true,
+        shellRunId: "running",
+        entry: { resumeAfterRestart: { sourceRunId: "running" } },
+        marker: { sourceRunId: "running", operatorSource: shellSource },
+      },
+      {
+        name: "input-marker-cannot-donate-backend-receipts",
+        shutdown: true,
+        omitExecutionStarted: true,
+        shellRunId: "running",
+        entry: { resumeAfterRestart: { sourceInputId: "running" } },
+        marker: { sourceInputId: "running", operatorSource: missingSource },
+      },
+      {
+        name: "mixed-marker-cannot-donate-predecessor-receipts",
+        shutdown: true,
+        omitExecutionStarted: true,
+        shellRunId: "previous",
+        entry: { resumeAfterRestart: { sourceRunId: "previous", sourceInputId: "running" } },
+        marker: { sourceInputId: "running", operatorSource: missingSource },
+      },
+      {
+        name: "out-of-scope-backend-is-not-retained",
+        shutdown: true,
+        omitExecutionStarted: true,
+        shellRunId: "running",
+        entry: { resumeAfterRestart: { scope: "previous", sourceRunId: "running" } },
+        marker: { operatorSource: missingSource },
       },
       {
         name: "replaced-accepted-input",
@@ -248,7 +288,7 @@ it("retains missed shutdown markers in terminal writes without marking resets or
               phase: "end",
               aborted: true,
               stopReason: test.stopReason ?? "restart",
-              executionStarted: !test.unstarted,
+              ...(test.omitExecutionStarted ? {} : { executionStarted: !test.unstarted }),
             },
           },
         });

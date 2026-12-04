@@ -98,6 +98,14 @@ it("imports null-assigned saved member work and admits it under current policy",
     await replaceSessionEntry(target, entrySeed);
     await replaceSessionEntry(target, {
       ...entrySeed,
+      lifecycleRunId: "legacy-running",
+      lifecycleRestartRequester: {
+        runId: "legacy-running",
+        sessionId: target.sessionId,
+        sourceInputId: "legacy-accepted",
+        sourceRunId: "legacy-running",
+        operatorSource: source,
+      },
       operatorSources: { [profile.id]: snapshot },
       resumeAfterRestart: { operatorSource: source },
     });
@@ -107,6 +115,27 @@ it("imports null-assigned saved member work and admits it under current policy",
     );
     expect(legacyEntry.operatorSources?.[profile.id]).toEqual(snapshot);
     expect(legacyEntry.resumeAfterRestart?.operatorSource).toEqual(source);
+    expect(legacyEntry.lifecycleRestartRequester?.operatorSource).toEqual(source);
+    const systemTarget = {
+      ...target,
+      sessionKey: "agent:main:upgrade-system",
+      sessionId: "upgrade-system",
+    };
+    const systemRequester = {
+      runId: "system-running",
+      sessionId: systemTarget.sessionId,
+      sourceRunId: "system-running",
+      operatorSource: null,
+    };
+    await replaceSessionEntry(systemTarget, {
+      sessionId: systemTarget.sessionId,
+      updatedAt: 1,
+      lifecycleRunId: systemRequester.runId,
+      lifecycleRestartRequester: systemRequester,
+    });
+    expect(
+      (await readSessionEntryReadOnlyInWorker(systemTarget))?.lifecycleRestartRequester,
+    ).toEqual(systemRequester);
     const hiddenTarget = {
       ...target,
       sessionKey: "agent:main:internal-session-effects:legacy",
@@ -181,6 +210,9 @@ it("imports null-assigned saved member work and admits it under current policy",
       await closeOpenClawStateDatabaseAsync();
       expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe("operator");
       expect(await readSessionEntryReadOnlyInWorker(hiddenTarget)).toEqual(hiddenEntry);
+      expect(
+        (await readSessionEntryReadOnlyInWorker(systemTarget))?.lifecycleRestartRequester,
+      ).toEqual(systemRequester);
       const migrated = { ...snapshot, assignedRole: "operator" };
       const stored = await loadCronJobsStore(storePath);
       expect(
@@ -205,8 +237,16 @@ it("imports null-assigned saved member work and admits it under current policy",
         kind: "gateway",
         snapshot: migrated,
       });
+      const lifecycleSource = expectDefined(
+        entry.lifecycleRestartRequester?.operatorSource,
+        "retained lifecycle authority",
+      );
+      expect(entry.lifecycleRestartRequester).toEqual({
+        ...legacyEntry.lifecycleRestartRequester,
+        operatorSource: { kind: "gateway", snapshot: migrated },
+      });
       expect(queued).toEqual({ kind: "gateway", snapshot: migrated });
-      for (const recovered of [entry.resumeAfterRestart!.operatorSource, queued]) {
+      for (const recovered of [entry.resumeAfterRestart!.operatorSource, lifecycleSource, queued]) {
         const restored = await restoreGatewayQueuedOperatorRecovery({
           source: recovered,
           context,

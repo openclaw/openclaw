@@ -107,7 +107,8 @@ export function resolveInterruptedShellNoticeRoute(
 ) {
   const route = pending.notice;
   return route &&
-    (!marker.operatorSource || isDeepStrictEqual(route.operatorSource, marker.operatorSource))
+    (marker.operatorSource === undefined ||
+      isDeepStrictEqual(route.operatorSource, marker.operatorSource))
     ? route
     : undefined;
 }

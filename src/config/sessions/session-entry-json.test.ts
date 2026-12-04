@@ -6,6 +6,108 @@ import {
 import { projectPublicSessionEntry } from "./session-entry-projection.js";
 import { preserveGenerationPrivateFields } from "./session-entry-public-patch.js";
 import { applySessionEntryWritePolicy } from "./session-entry-write-policy.js";
+import type { SessionLifecycleRestartRequester } from "./session-run-lifecycle-projection.js";
+import type { InternalSessionEntry } from "./types.js";
+
+describe("persisted lifecycle requester custody", () => {
+  const requester = {
+    runId: "run",
+    sessionId: "session",
+    sourceInputId: "input",
+    sourceRunId: "run",
+    operatorSource: null,
+  } satisfies SessionLifecycleRestartRequester;
+  const read = (lifecycleRestartRequester: unknown) =>
+    parseCanonicalSqliteSessionEntry({
+      entry_json: JSON.stringify({
+        sessionId: "session",
+        updatedAt: 1,
+        lifecycleRunId: "run",
+        lifecycleRestartRequester,
+      }),
+    });
+
+  it.each([
+    null,
+    {},
+    { ...requester, runId: "" },
+    { ...requester, sessionId: 1 },
+    { ...requester, sourceInputId: "" },
+    { ...requester, sourceRunId: "other" },
+    { ...requester, operatorSource: undefined },
+    { ...requester, operatorSource: { kind: "gateway" } },
+    { ...requester, extra: true },
+  ])("rejects malformed stored custody before typed metadata (%#)", (value) => {
+    expect(() => read(value)).toThrow(/lifecycle restart requester|operator recovery source/);
+  });
+
+  it("keeps recorded and verified system custody private", () => {
+    for (const operatorSource of [null, { kind: "unavailable", reason: "no-source" } as const]) {
+      const saved = { ...requester, operatorSource };
+      const entry = read(saved)!;
+      expect(entry.lifecycleRestartRequester).toEqual(saved);
+      expect(projectPublicSessionEntry(entry)).not.toHaveProperty("lifecycleRestartRequester");
+      expect(preserveGenerationPrivateFields(entry, { label: "Renamed" })).toMatchObject({
+        label: "Renamed",
+        lifecycleRestartRequester: saved,
+      });
+    }
+    expect(read(undefined)).not.toHaveProperty("lifecycleRestartRequester");
+  });
+
+  it("retains only the current incarnation's exact nonterminal run", () => {
+    const previous: InternalSessionEntry = {
+      sessionId: "session",
+      lifecycleRevision: "incarnation",
+      updatedAt: 1,
+      lifecycleRunId: "run",
+      lifecycleRestartRequester: requester,
+    };
+    const { lifecycleRestartRequester: _requester, ...withoutRequester } = previous;
+    const successor = { ...requester, runId: "next", sourceRunId: "next" };
+    const cases: Array<{
+      name: string;
+      next: InternalSessionEntry;
+      expected?: SessionLifecycleRestartRequester;
+    }> = [
+      { name: "same-run bookkeeping", next: withoutRequester, expected: requester },
+      { name: "explicit clear", next: { ...previous, lifecycleRestartRequester: undefined } },
+      { name: "stale successor", next: { ...previous, lifecycleRunId: "next" } },
+      {
+        name: "new successor custody",
+        next: { ...previous, lifecycleRunId: "next", lifecycleRestartRequester: successor },
+        expected: successor,
+      },
+      { name: "terminal", next: { ...previous, lifecycleRunId: undefined, status: "done" } },
+      { name: "terminal with stale run", next: { ...previous, status: "failed" } },
+      { name: "rotated session", next: { ...previous, sessionId: "other" } },
+      { name: "rotated revision", next: { ...previous, lifecycleRevision: "other" } },
+      { name: "archive", next: { ...previous, archivedAt: 2 } },
+      { name: "incognito", next: { ...previous, incognito: true } },
+    ];
+    for (const test of cases) {
+      const written = applySessionEntryWritePolicy(
+        "main",
+        "agent:main:session",
+        test.next,
+        { ...test.next },
+        previous,
+        {},
+      ).entry;
+      expect(written.lifecycleRestartRequester, test.name).toEqual(test.expected);
+    }
+    expect(
+      applySessionEntryWritePolicy(
+        "main",
+        "agent:main:session",
+        previous,
+        { ...previous },
+        undefined,
+        {},
+      ).entry.lifecycleRestartRequester,
+    ).toEqual(requester);
+  });
+});
 
 describe("persisted delegated operator sources", () => {
   it("retires an accepted-input restart source when admission selects another input", () => {

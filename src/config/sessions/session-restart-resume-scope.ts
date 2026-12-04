@@ -24,7 +24,7 @@ export type PendingSessionShellCalls = {
     accountId?: string;
     threadId?: string | number;
     replyToId?: string;
-    operatorSource?: RestartResumeMarker["operatorSource"];
+    operatorSource?: NonNullable<RestartResumeMarker["operatorSource"]>;
   };
 };
 
@@ -62,12 +62,18 @@ export function createLiveRestartResumeMarker(
   {
     sourceInputId: liveInputId,
     sourceRunId: liveRunId,
+    operatorSource: liveSource,
     ...marker
-  }: Omit<RestartResumeMarker, "scope">,
+  }: Omit<RestartResumeMarker, "scope" | "operatorSource"> & {
+    /** Null is positive custody of an admitted system turn, not a missing requester. */
+    operatorSource?: RestartResumeMarker["operatorSource"];
+  },
 ): RestartResumeMarker {
   const scope = resolveRestartResumeScope();
   const pendingContinuation =
-    !entry.lifecycleRunId && !isRestartResumeEntryOutOfScope(entry, scope);
+    !entry.lifecycleRunId &&
+    entry.resumeAfterRestart !== undefined &&
+    !isRestartResumeEntryOutOfScope(entry, scope);
   let sourceRunId = liveRunId;
   let sourceInputId = liveInputId;
   if (pendingContinuation) {
@@ -84,12 +90,13 @@ export function createLiveRestartResumeMarker(
       ...marker,
       ...(sourceInputId ? { sourceInputId } : {}),
       ...(sourceRunId ? { sourceRunId } : {}),
-      // Missing current custody must not become a legacy session-principal marker.
-      operatorSource: marker.operatorSource ??
-        (pendingContinuation ? entry.resumeAfterRestart?.operatorSource : undefined) ?? {
-          kind: "unavailable",
-          reason: "no-source",
-        },
+      // A repeated shutdown preserves the same pending continuation's source policy.
+      // Fresh work needs positive custody; null retains an admitted system turn explicitly.
+      operatorSource: pendingContinuation
+        ? entry.resumeAfterRestart?.operatorSource
+        : liveSource === undefined
+          ? { kind: "unavailable", reason: "no-source" }
+          : liveSource,
     },
     scope,
   );

@@ -5,6 +5,7 @@ import { listOrphanedSessionPendingInputTargets } from "../config/sessions/sessi
 import {
   createRestartResumeMarker,
   isRestartResumeEntryOutOfScope,
+  selectPendingRestartShellCalls,
 } from "../config/sessions/session-restart-resume-scope.js";
 import type { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
@@ -14,6 +15,7 @@ import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js";
 import type { GatewayRestartResumeWindow } from "../infra/gateway-boot-lifecycle.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
 export type RestartResumeParams = {
@@ -172,10 +174,12 @@ export function resolveStartupRestartMarker(
     parked,
     skip,
     windows,
+    yieldedSource,
   }: {
     parked: ReturnType<typeof resolveSessionYieldWait>;
     skip: ReturnType<typeof restartResumeSkipReason>;
     windows: PreparedRestartStore["windows"];
+    yieldedSource?: QueuedOperatorRecoverySource;
   },
 ) {
   const orphanedRun =
@@ -191,6 +195,31 @@ export function resolveStartupRestartMarker(
   const stale =
     Boolean(selected.resumeAfterRestart || orphanedRun || parked || selected.mainRestartRecovery) &&
     isRestartResumeEntryOutOfScope(selected);
+  const interruptedRunId = selected.lifecycleRunId ?? selected.lastRunId;
+  const savedRequester =
+    sameRunAsSnapshot &&
+    selected.lifecycleRestartRequester &&
+    selected.lifecycleRestartRequester.runId === interruptedRunId &&
+    selected.lifecycleRestartRequester.sessionId === selected.sessionId
+      ? selected.lifecycleRestartRequester
+      : undefined;
+  const legacyCycle = Boolean(
+    selected.mainRestartRecovery &&
+    selected.abortedLastRun === true &&
+    selected.status === "interrupted" &&
+    selected.updatedAt <= performance.timeOrigin &&
+    selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS,
+  );
+  const sourceRunId = savedRequester ? savedRequester.sourceRunId : orphanedRun;
+  const operatorSource = savedRequester
+    ? savedRequester.operatorSource
+    : (yieldedSource ??
+      selectPendingRestartShellCalls(selected, { sourceRunId })?.notice?.operatorSource ??
+      // The retired cycle is itself an explicit recovery marker. Preserve its legacy policy
+      // only when no newer lifecycle requester was captured; unknown crashes still refuse.
+      (legacyCycle && !selected.lifecycleRestartRequester
+        ? undefined
+        : { kind: "unavailable" as const, reason: "no-source" as const }));
   const marker: InternalSessionEntry["resumeAfterRestart"] = stale
     ? undefined
     : (selected.resumeAfterRestart ??
@@ -202,12 +231,14 @@ export function resolveStartupRestartMarker(
             selected.startedAt >= window.startedAt &&
             selected.startedAt < window.endedAt,
         )) ||
-      (selected.mainRestartRecovery &&
-        selected.abortedLastRun === true &&
-        selected.status === "interrupted" &&
-        selected.updatedAt <= performance.timeOrigin &&
-        selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
-        ? createRestartResumeMarker(orphanedRun ? { sourceRunId: orphanedRun } : {})
+      legacyCycle
+        ? createRestartResumeMarker({
+            ...(savedRequester?.sourceInputId
+              ? { sourceInputId: savedRequester.sourceInputId }
+              : {}),
+            ...(sourceRunId ? { sourceRunId } : {}),
+            ...(operatorSource !== undefined ? { operatorSource } : {}),
+          })
         : undefined));
   return { orphanedRun, stale, marker };
 }

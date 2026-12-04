@@ -93,7 +93,7 @@ export async function prepareSessionSystemTurnAuthority(
     SessionPrincipalRunParams,
     "profileId" | "sessionPrincipal" | "restored" | "participationCeiling"
   > & {
-    operatorSource?: QueuedOperatorRecoverySource;
+    operatorSource?: QueuedOperatorRecoverySource | null;
   },
 ) {
   const entry = await readSessionEntryReadOnlyInWorker(
@@ -108,6 +108,10 @@ export async function prepareSessionSystemTurnAuthority(
   // The person's admission below checks the session id it runs in.
   if (!entry) {
     throw new Error("System turn session is unavailable.");
+  }
+  // Positive system custody must not be replaced by a human who owns this session.
+  if (params.operatorSource === null) {
+    return undefined;
   }
   const restored = params.operatorSource
     ? await restoreGatewayQueuedOperatorRecovery({

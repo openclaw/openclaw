@@ -31,7 +31,9 @@ export type SessionLifecycleRestartRequester = {
   runId: string;
   sessionId: string;
   sourceInputId?: string;
-  operatorSource: QueuedOperatorRecoverySource;
+  /** Proven backend execution; accepted input alone does not own shell receipts. */
+  sourceRunId?: string;
+  operatorSource: QueuedOperatorRecoverySource | null;
 };
 
 export type SessionLifecyclePatchInput = {
@@ -115,7 +117,11 @@ type LifecycleSessionShape = Pick<
 
 type PersistedLifecycleSessionShape = Pick<
   SessionEntry,
-  keyof LifecycleSessionShape | "status" | "lifecycleRunId" | "lifecycleRestartScope"
+  | keyof LifecycleSessionShape
+  | "status"
+  | "lifecycleRunId"
+  | "lifecycleRestartScope"
+  | "lifecycleRestartRequester"
 >;
 
 type GatewaySessionLifecycleSnapshot = Partial<
@@ -276,6 +282,7 @@ export function derivePersistedSessionLifecyclePatch(params: {
   event: LifecycleEventLike;
   currentLifecycleGeneration: string;
   lastRunError?: string;
+  restartRequester?: SessionLifecycleRestartRequester;
 }): Partial<PersistedLifecycleSessionShape> {
   const phase = resolveLifecyclePhase(params.event);
   const runId = normalizeLifecycleRunId(params.event.runId);
@@ -300,10 +307,17 @@ export function derivePersistedSessionLifecyclePatch(params: {
       ? {
           lifecycleRunId: runId,
           lifecycleRestartScope: resolveRestartResumeScope(),
+          ...(params.restartRequester?.runId === runId
+            ? { lifecycleRestartRequester: params.restartRequester }
+            : {}),
           lastRunId: undefined,
         }
       : snapshot.status && resolveSettledLifecycleTerminalOutcome(params.event)
-        ? { lifecycleRunId: undefined, lastRunId: clientRunId }
+        ? {
+            lifecycleRunId: undefined,
+            lifecycleRestartRequester: undefined,
+            lastRunId: clientRunId,
+          }
         : {}),
   };
 }
@@ -450,6 +464,10 @@ export function projectSessionLifecyclePatch(
       event: params.event,
       currentLifecycleGeneration: params.currentLifecycleGeneration,
       lastRunError: params.lastRunError,
+      restartRequester:
+        params.restartRequester?.sessionId === entry.sessionId
+          ? params.restartRequester
+          : undefined,
     });
   if (providerReview && Object.keys(patch).length > 0) {
     patch.providerReview = providerReview.review;
@@ -469,10 +487,6 @@ export function projectSessionLifecyclePatch(
   ) {
     // A timed-out shutdown marker must not turn cancellation into a lost continuation.
     // A matching execution can supersede the earlier marker before shutdown captures its replacement.
-    const sourceRunId =
-      params.event.data?.executionStarted === true && entry.lifecycleRunId === eventRunId
-        ? eventRunId
-        : undefined;
     const retained =
       eventRunId &&
       entry.lifecycleRunId === eventRunId &&
@@ -482,21 +496,33 @@ export function projectSessionLifecyclePatch(
       !isRestartResumeEntryOutOfScope(entry)
         ? entry.resumeAfterRestart
         : undefined;
+    const sourceRunId =
+      entry.lifecycleRunId === eventRunId &&
+      (params.event.data?.executionStarted === true ||
+        retained?.sourceRunId === eventRunId ||
+        (entry.lifecycleRestartRequester &&
+          entry.lifecycleRestartRequester.runId === eventRunId &&
+          entry.lifecycleRestartRequester.sessionId === entry.sessionId &&
+          entry.lifecycleRestartRequester.sourceRunId === eventRunId))
+        ? eventRunId
+        : undefined;
+    const captured = params.restartRequester ?? entry.lifecycleRestartRequester;
     const requester =
-      params.restartRequester &&
-      params.restartRequester.runId === eventRunId &&
-      params.restartRequester.sessionId === entry.sessionId &&
+      captured &&
+      captured.runId === eventRunId &&
+      captured.sessionId === entry.sessionId &&
       entry.lifecycleRunId === eventRunId
-        ? params.restartRequester
+        ? captured
         : undefined;
     patch.resumeAfterRestart = createLiveRestartResumeMarker(entry, {
       ...retained,
       sourceInputId: requester?.sourceInputId ?? retained?.sourceInputId,
       sourceRunId,
-      operatorSource:
-        requester?.operatorSource ??
-        retained?.operatorSource ??
-        selectPendingRestartShellCalls(entry, { sourceRunId })?.notice?.operatorSource,
+      operatorSource: requester
+        ? requester.operatorSource
+        : retained?.operatorSource !== undefined
+          ? retained.operatorSource
+          : selectPendingRestartShellCalls(entry, { sourceRunId })?.notice?.operatorSource,
     });
   }
   const stopped =

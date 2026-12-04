@@ -47,6 +47,7 @@ import type {
 } from "./session-entry-provenance.js";
 import type { AgentPatchedSessionModelFallback } from "./session-model-fallback.js";
 import type { SessionSkillSnapshot } from "./session-prompt-types.js";
+import type { SessionLifecycleRestartRequester } from "./session-run-lifecycle-projection.js";
 import type { SessionSystemPromptReport } from "./session-system-prompt-report.js";
 import type { SessionToolOverrides } from "./session-tool-overrides.js";
 import type { PendingSessionWorktree } from "./session-worktree-intent.js";
@@ -707,6 +708,8 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   publicShare?: { id: string; sessionId: string; createdAt: number };
   /** Run that owns the current non-terminal Gateway lifecycle projection. */
   lifecycleRunId?: string;
+  /** Exact interrupted-run custody, transferred durably before accepted input is consumed. */
+  lifecycleRestartRequester?: SessionLifecycleRestartRequester;
   /** Restart resume scope the latest run started under; see session-restart-resume-scope. */
   lifecycleRestartScope?: string;
   /** Exact run that produced the latest terminal Gateway lifecycle projection. */
@@ -735,8 +738,8 @@ export type InternalSessionEntryCore = SessionEntryCore & {
     sourceRunId?: string;
     /** A direct chat turn in a visible spawned session, not its original delegated run. */
     directChat?: true;
-    /** Interrupted turn requester; revalidated before the replacement turn is admitted. */
-    operatorSource?: QueuedOperatorRecoverySource;
+    /** Interrupted requester; null records verified system custody, absence is legacy policy. */
+    operatorSource?: QueuedOperatorRecoverySource | null;
     /** Restart resume scope of the Gateway that wrote the marker; see session-restart-resume-scope. */
     scope?: string;
   };

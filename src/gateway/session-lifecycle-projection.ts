@@ -41,6 +41,7 @@ export function deriveGatewaySessionLifecycleProjectionPatch(params: {
   const {
     lifecycleRunId: _lifecycleRunId,
     lifecycleRestartScope: _lifecycleRestartScope,
+    lifecycleRestartRequester: _lifecycleRestartRequester,
     ...patch
   } = derivePersistedSessionLifecyclePatch({
     ...params,

@@ -70,6 +70,17 @@ export async function migrateLegacyMemberSessionSources(
                       },
                     }
                   : {}),
+                ...(entry.lifecycleRestartRequester?.operatorSource
+                  ? {
+                      lifecycleRestartRequester: {
+                        ...entry.lifecycleRestartRequester,
+                        operatorSource: importLegacyMemberQueuedSource(
+                          entry.lifecycleRestartRequester.operatorSource,
+                          input,
+                        ),
+                      },
+                    }
+                  : {}),
               },
             })),
           }),

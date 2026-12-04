@@ -22,6 +22,7 @@ export type SessionTranscriptTurnLifecyclePatch = {
   endedAt?: number;
   lifecycleRunId?: SessionEntry["lifecycleRunId"];
   lifecycleRestartScope?: SessionEntry["lifecycleRestartScope"];
+  lifecycleRestartRequester?: SessionEntry["lifecycleRestartRequester"];
   lastRunId?: SessionEntry["lastRunId"];
   lastRunError?: SessionEntry["lastRunError"];
   lastInteractionAt?: number;

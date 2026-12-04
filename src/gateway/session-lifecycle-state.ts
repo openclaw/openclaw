@@ -71,7 +71,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
       ? true
       : undefined;
   const restartRequester =
-    resumeOnShutdown && runId && phase !== "start"
+    runId && (phase === "start" || resumeOnShutdown)
       ? captureSessionLifecycleRestartRequester({
           runId,
           sessionKey: params.sessionKey,
@@ -144,7 +144,9 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     sessionEntry.entry.lifecycleRunId === startedRunId &&
     sessionEntry.entry.status === undefined &&
     sessionEntry.entry.endedAt === undefined &&
-    sessionEntry.entry.abortedLastRun !== true
+    sessionEntry.entry.abortedLastRun !== true &&
+    (!restartRequester ||
+      sessionEntry.entry.lifecycleRestartRequester?.sourceRunId === startedRunId)
   ) {
     // Fresh plain-input admission already committed the marker. Live events carry backend
     // timing until settlement persists it; yielded runs still need a resume write.
@@ -223,6 +225,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
                 runId: restartRequester.runId,
                 sessionId: restartRequester.sessionId,
                 sourceInputId: restartRequester.sourceInputId,
+                ...(phase === "start" ? { sourceRunId: restartRequester.runId } : {}),
                 operatorSource: restartRequester.operatorSource,
               }
             : undefined,

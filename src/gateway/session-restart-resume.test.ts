@@ -50,6 +50,7 @@ import {
   prepareAgentRestartRecovery,
   resumeMarkedSessions,
 } from "./session-restart-resume.js";
+import { startSystemChannelRun } from "./session-restart-resume.test-support.js";
 import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 
 it("requests original recorded custody only at the actual marked restart admission", () =>
@@ -114,14 +115,20 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
       const cfg = { agents: { entries: { main: {} } } };
       setRuntimeConfigSnapshot(cfg);
       const crash = mode === "crash" || mode === "slow-crash" || mode === "failed";
-      const target = { agentId: "main", sessionKey: "agent:main:prepared" };
-      replaceSessionEntrySync(target, { sessionId: "prepared", updatedAt: 110 });
-      replaceSessionEntrySync(target, {
-        ...loadExactSessionEntry(target)!.entry,
-        ...(crash
-          ? { lifecycleRunId: "predecessor", startedAt: 110 }
-          : { resumeAfterRestart: mode === "prepared" ? { sourceRunId: "retained-run" } : {} }),
-      });
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:prepared",
+        sessionId: "prepared",
+      };
+      replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 110 });
+      if (crash) {
+        await startSystemChannelRun({ cfg, target, runId: "predecessor", startedAt: 110 });
+      } else {
+        replaceSessionEntrySync(target, {
+          ...loadExactSessionEntry(target)!.entry,
+          resumeAfterRestart: mode === "prepared" ? { sourceRunId: "retained-run" } : {},
+        });
+      }
       const database = openOpenClawAgentDatabase({ agentId: "main" });
       const open = createDeferredCore();
       const opened = createDeferredCore();
@@ -299,7 +306,7 @@ it.each(["crash", "markers", "failed-preparation", "clean-or-unknown"] as const)
       setRuntimeConfigSnapshot(cfg);
       const sessionTarget = (name: string) => {
         const agentId = name === "marked" ? "other" : "main";
-        return { agentId, sessionKey: `agent:${agentId}:${name}` };
+        return { agentId, sessionKey: `agent:${agentId}:${name}`, sessionId: name };
       };
       const cases: Array<[string, Partial<InternalSessionEntry>, boolean]> = [
         ["crash", {}, mode !== "clean-or-unknown"],
@@ -327,18 +334,9 @@ it.each(["crash", "markers", "failed-preparation", "clean-or-unknown"] as const)
       ];
       for (const [name, patch] of cases) {
         const target = sessionTarget(name);
-        const { sessionKey } = target;
         const initial = { sessionId: name, updatedAt: 110, createdVia: patch.createdVia };
         replaceSessionEntrySync(target, initial);
-        await persistGatewaySessionLifecycleEvent({
-          sessionKey,
-          event: {
-            runId: name,
-            sessionId: name,
-            ts: 110,
-            data: { phase: "start", startedAt: 110 },
-          },
-        });
+        await startSystemChannelRun({ cfg, target, runId: name, startedAt: 110 });
         const entry = loadExactSessionEntry(target)!.entry;
         expect(entry.lifecycleRunId).toBe(name);
         replaceSessionEntrySync(target, { ...entry, ...patch });

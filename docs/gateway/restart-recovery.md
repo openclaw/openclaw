@@ -17,13 +17,15 @@ survives. A lost source settles a sub-agent with a visible failure; its registry
 completion wakes the requester. A root with no remaining child settlement or
 delivery receives the ordinary resume input to inspect and reconcile instead.
 The transcript remains the agent's context; the Gateway does not reconstruct or
-replay the old execution. For a captured interrupted turn, the shutdown marker
-retains its original requester's bounded authentication source. Startup revalidates
-that source and current session access before admitting the continuation; a shared
-session's owner or another participant cannot replace it. A revoked or unavailable
-source fails recovery rather than falling back to another person. New shutdown
-markers record an unavailable source when the requester cannot be captured.
-Older markers without a captured source keep the session-principal recovery policy.
+replay the old execution. Accepted inputs and running turns retain their original
+requester's bounded authentication source with the exact session and lifecycle
+identity. A shutdown marker carries that source into the next process. Startup
+revalidates the source and current session access before admitting the continuation;
+a shared session's owner or another participant cannot replace it. A revoked,
+missing, or mismatched requester source fails recovery rather than falling back to
+another person. An explicitly admitted system turn retains its system authority
+without borrowing a human session owner's access. Older explicit markers without
+a captured source keep the session-principal recovery policy.
 
 When only delegated work remains active, the root's recovery input retains the
 original child's requester. If several unfinished children have different
@@ -105,9 +107,28 @@ source adoption therefore uses root-session recovery, not queued-input replay.
 Recovery rechecks current authority; if admission fails, it records a visible
 failure in the conversation instead of silently dropping the turn.
 
-Unmarked crash recovery has no requester source captured by graceful shutdown.
-It follows the existing source-less session-principal policy; it does not
-manufacture a captured running-root requester from queued-input provenance.
+Unmarked crash recovery uses the requester recorded for that exact session and
+lifecycle. An accepted input keeps its input identity; once its backend starts,
+recovery also knows which execution owns any saved tool results. If no matching
+lifecycle, yielded-continuation, or shell source can be recovered, startup records
+an unavailable-source refusal instead of borrowing the session owner's access.
+A recorded system admission with no person remains distinct from a legacy marker
+whose source was never recorded. Startup does not infer requester authority from
+queued-input provenance, an unrelated child, or another execution's shell receipt.
+Existing explicit legacy restart markers keep their recorded source policy.
+This includes the retired `mainRestartRecovery` cycle marker when its run was
+interrupted and aborted within the six hours before startup. Its one-time bridge
+keeps the existing scope and eligibility limits, and never replaces a captured
+requester source or turns an unknown crash into legacy recovery.
+
+A direct upgrade from 2026.11.2 preserves a settled requester yield when the
+shared and affected agent databases still identify that released writer and its
+schema versions, and the complete stored child cohort matches the same session
+and lifecycle. Startup materializes a run-bound legacy marker under the existing
+exclusive migration and backup owner. Missing source fields alone do not qualify.
+If this compatibility migration fails or is interrupted after the database version
+advances, a later start may refuse automatic continuation. The session and
+transcript remain available; send a fresh message to continue.
 
 On upgrade from the retired restart-recovery subsystem (through 2026.10.9),
 startup and `openclaw doctor --fix` also repair tombstoned root sessions, with or

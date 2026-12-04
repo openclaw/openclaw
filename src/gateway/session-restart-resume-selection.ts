@@ -11,7 +11,6 @@ import {
 } from "../agents/subagents/registry/subagent-registry-read.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
-import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   getAgentRunContext,
@@ -30,9 +29,12 @@ import {
   hasCommittedReplyOperationOutcome,
 } from "../sessions/session-controller.state.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
-import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import type { createRestartResumeSummary } from "./session-restart-resume-log.js";
-import { captureSessionRestartOperatorSource } from "./session-restart-resume-source.js";
+import {
+  captureAgentRunRestartOperatorSource,
+  captureSessionRestartOperatorSource,
+  type SessionRestartOperatorSource,
+} from "./session-restart-resume-source.js";
 
 export type SessionIdentity = {
   agentId: string;
@@ -47,7 +49,7 @@ export type SessionIdentity = {
   parkedRequesterRuns?: SubagentRunRecord[];
   independentOperatorSource?: boolean;
   directChat?: boolean;
-  operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
+  operatorSource?: SessionRestartOperatorSource;
 };
 
 /** Select live work by its execution owner before shutdown aborts those owners. */
@@ -66,7 +68,7 @@ export async function selectLiveRestartResumeSessions(
   const operationInputs = new Map<ReplyOperation, Input>();
   const sources = new Map<
     string,
-    { independent: boolean; source: QueuedOperatorRecoverySource | undefined; inputId?: string }
+    { independent: boolean; source: SessionRestartOperatorSource | undefined; inputId?: string }
   >();
   const add = (input: Input) => inputs.push(input);
   const select = async (input: (typeof inputs)[number]) => {
@@ -100,8 +102,12 @@ export async function selectLiveRestartResumeSessions(
       chatRoots.add(key);
     }
     if (!input.parked && input.needsResume !== false && !input.scheduledAutomation) {
-      const source = input.operatorSource ?? delegatedSource;
       const independent = root === start;
+      // A system admission belongs to that execution; promotion still follows the child edge.
+      const source =
+        input.operatorSource === undefined || (!independent && input.operatorSource === null)
+          ? delegatedSource
+          : input.operatorSource;
       const previous = sources.get(key);
       if (!previous || (independent && !previous.independent)) {
         sources.set(key, {
@@ -230,7 +236,18 @@ export async function selectLiveRestartResumeSessions(
       continue;
     }
     if (run?.sessionKey && !isCronOwnedRestartRun(run)) {
-      add({ runId, sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
+      add({
+        runId,
+        sessionKey: run.sessionKey,
+        agentId: run.agentId,
+        sessionId: run.sessionId,
+        operatorSource: captureAgentRunRestartOperatorSource(runId, {
+          agentId: run.agentId,
+          sessionKey: run.sessionKey,
+          sessionId: run.sessionId,
+          lifecycleGeneration: run.lifecycleGeneration,
+        }),
+      });
     }
   }
   inputs.push(...listYieldWaitingSessions());

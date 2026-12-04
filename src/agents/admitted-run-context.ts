@@ -377,6 +377,17 @@ export function getAdmittedRunSource(
     : undefined;
 }
 
+/** Null identifies an active host-admitted system run; undefined has no verified custody. */
+export function readAdmittedRunOperatorSource(
+  authority: AgentRunDelegatedAuthority | undefined,
+): AdmittedRunOperatorAuthority | null | undefined {
+  const context = authority && admittedContextsByAuthority.get(authority);
+  if (!context || getAdmittedRunDelegatedAuthority(context) !== authority) {
+    return undefined;
+  }
+  return readAdmittedRunOperatorAuthority(context) ?? null;
+}
+
 /** Reads the initiating profile only from the host's exact active admission lease. */
 export function getAdmittedRunOperatorProfileId(
   authority: AgentRunDelegatedAuthority,

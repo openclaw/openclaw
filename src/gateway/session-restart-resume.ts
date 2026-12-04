@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
   resolveSessionYieldRestartSource,
   resolveSessionYieldWait,
@@ -450,6 +451,11 @@ async function resumeRestartStore(
               parked,
               skip,
               windows,
+              yieldedSource: parked
+                ? resolveSessionYieldRestartSource(sessionKey, selected, agentId, [
+                    ...getSubagentRunsForRequesterSession(sessionKey),
+                  ])
+                : undefined,
             });
             const { orphanedRun, marker } = resolved;
             stale = resolved.stale;
@@ -530,13 +536,16 @@ async function resumeRestartStore(
               sessionKey,
               sessionId: entry.sessionId,
               preserveRecordedSource: true,
-              operatorSource: marker.operatorSource ?? pendingShell?.notice?.operatorSource,
+              operatorSource:
+                marker.operatorSource === undefined
+                  ? pendingShell?.notice?.operatorSource
+                  : marker.operatorSource,
               assertCurrent: () => signal.throwIfAborted(),
             });
             requesterSignal = authority?.authority.signal;
             admissionStage = "target";
             const captured = await captureSessionEventTargetForHost(agentId, sessionKey, {
-              operatorAuthority: authority?.authority,
+              operatorAuthority: marker.operatorSource === null ? null : authority?.authority,
               assertCurrent: () => signal.throwIfAborted(),
             });
             if (captured.sessionId !== entry.sessionId) {

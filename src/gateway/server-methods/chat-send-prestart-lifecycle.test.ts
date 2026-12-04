@@ -130,6 +130,16 @@ it.for(["fresh", "failed-clear", "saved-before-terminal"] as const)(
       expect(response.mock.calls[0]?.[0]).toBe(true);
       await fixture.finishDispatch();
       expect(admittedEntry?.lifecycleRunId).toBe(fixture.params.idempotencyKey);
+      expect(admittedEntry?.lifecycleRestartRequester).toMatchObject({
+        runId: fixture.params.idempotencyKey,
+        sessionId: fixture.scope.sessionId,
+        sourceInputId: fixture.params.idempotencyKey,
+        operatorSource: {
+          kind: "gateway",
+          snapshot: { profileId, authPolicy: { authMethod: "token" } },
+        },
+      });
+      expect(admittedEntry?.lifecycleRestartRequester?.sourceRunId).toBeUndefined();
       expect(admittedEntry?.resumeAfterRestart).toBeUndefined();
       expect(
         [...activeSessionOperations()].some(
@@ -200,6 +210,7 @@ it.for(["held", "setup-error"] as const)(
         lastRunError: expect.stringContaining("Accepted input setup failed"),
       });
       expect(entry?.lifecycleRunId).toBeUndefined();
+      expect(entry?.lifecycleRestartRequester).toBeUndefined();
       expect(fixture.readTranscript()).toContainEqual(
         expect.objectContaining({
           type: "custom_message",

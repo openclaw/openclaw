@@ -27,7 +27,7 @@ import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
-import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
+import { readSqliteUserVersion, readSqliteWriterAppVersion } from "../infra/sqlite-user-version.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
 import { detectLegacyAuditLogs } from "../infra/state-migrations.audit-checkpoints.js";
 import { detectLegacyChannelPairingState } from "../infra/state-migrations.channel-pairing.js";
@@ -87,6 +87,8 @@ export type DatabaseTarget = {
   version: number;
   minReader: number;
   engine: "sqlite" | "postgres";
+  /** Writer observed before startup admission updates schema metadata. */
+  appVersion?: string;
 };
 
 export type StateUpgradeInventory = {
@@ -102,7 +104,7 @@ function readVersion(
 ): { version: number; appVersion?: string } {
   const user = readSqliteUserVersion(db);
   if (kind !== "state") {
-    return { version: user };
+    return { version: user, appVersion: readSqliteWriterAppVersion(db) };
   }
   try {
     const row = readStateSchemaVersionMetadata(db);
@@ -151,6 +153,7 @@ export async function discoverDatabases(
       return {
         anchor: readEngineAnchorIdentity(db, pathname),
         version: version.version,
+        appVersion: version.appVersion,
         minReader:
           kind === "state"
             ? readStateSchemaMinReader(db)
@@ -214,8 +217,16 @@ export async function discoverDatabases(
         path: resolveOpenClawRegisteredAgentDatabasePath(pathname, entry.path),
       }));
     }
-    const { version, minReader } = physical ?? image;
-    targets.push({ kind, agentId, path: pathname, version, minReader, engine: anchor.engine });
+    const { version, minReader, appVersion } = physical ?? image;
+    targets.push({
+      kind,
+      agentId,
+      path: pathname,
+      version,
+      minReader,
+      engine: anchor.engine,
+      ...(appVersion ? { appVersion } : {}),
+    });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
   let agents: string[] = [];

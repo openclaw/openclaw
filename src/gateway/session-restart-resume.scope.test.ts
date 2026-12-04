@@ -40,11 +40,18 @@ it("retains the interrupted source across shutdown only within the same pending 
     setScope("first");
     expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBe("original");
     expect(createLiveRestartResumeMarker(entry, {}).operatorSource).toEqual(operatorSource);
+    const legacy = { resumeAfterRestart: { scope: "first", sourceRunId: "original" } };
+    expect(createLiveRestartResumeMarker(legacy, { operatorSource })).toEqual(
+      legacy.resumeAfterRestart,
+    );
     const active = { ...entry, lifecycleRunId: "replacement" };
     expect(createLiveRestartResumeMarker(active, {}).operatorSource).toEqual(missingSource);
     expect(createLiveRestartResumeMarker(active, { operatorSource }).operatorSource).toEqual(
       operatorSource,
     );
+    expect(
+      createLiveRestartResumeMarker(active, { operatorSource: null }).operatorSource,
+    ).toBeNull();
     expect(
       createLiveRestartResumeMarker(active, { sourceRunId: "original" }).sourceRunId,
     ).toBeUndefined();
@@ -77,6 +84,7 @@ it("retains the interrupted source across shutdown only within the same pending 
     setScope("second");
     expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBeUndefined();
     expect(createLiveRestartResumeMarker(entry, {}).operatorSource).toEqual(missingSource);
+    expect(createLiveRestartResumeMarker(legacy, {}).operatorSource).toEqual(missingSource);
     expect(createLiveRestartResumeMarker({}, {}).operatorSource).toEqual(missingSource);
   } finally {
     vi.unstubAllEnvs();
@@ -234,6 +242,7 @@ it("keeps a recovered crash marker in scope across a second restart", () =>
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
         scope: "token-a",
         sourceRunId: "crash-twice-run",
+        operatorSource: { kind: "unavailable", reason: "no-source" },
       });
       await resumeMarkedSessions({
         context: createContext([], () => cfg),

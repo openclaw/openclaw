@@ -1,11 +1,14 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { createChannelParticipantAdmissionEvidence } from "../../test/helpers/channel-admission-evidence.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { prepareChannelRunAdmission } from "../auto-reply/reply/channel-run-admission.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
 import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { createChannelAdmissionAudit } from "../channels/message-access/admission-evidence.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -16,6 +19,7 @@ import {
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import {
   beginGatewayBootLifecycle,
   completeGatewayBootLifecycle,
@@ -46,13 +50,123 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
-import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import {
   prepareAgentRestartRecovery,
   resumeMarkedSessions,
   persistRunningSessionsForRestart,
 } from "./session-restart-resume.js";
+import { startSystemChannelRun } from "./session-restart-resume.test-support.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
+
+it.for(["admitted", "missing", "closed"] as const)(
+  "resumes source-less channel work only with live system custody (%s)",
+  (kind) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {} } },
+        gateway: {
+          roles: {
+            default: "admin",
+            definitions: {
+              admin: {
+                scopes: ["operator.admin"],
+                agents: "*",
+                sessions: { others: "write" },
+              },
+            },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const owner = ensureProfileForEmail(`system-restart-owner-${kind}@example.test`);
+      setUserProfileRole(owner.id, "admin");
+      const gateway = createContext([], () => cfg);
+      gateway.resolveGatewayContext = () => gateway;
+      const runId = `channel-system-${kind}`;
+      const target = {
+        agentId: "main",
+        sessionKey: `agent:main:test:dm:${kind}`,
+        sessionId: `channel-system-session-${kind}`,
+      };
+      replaceSessionEntrySync(target, {
+        sessionId: target.sessionId,
+        updatedAt: 1,
+        lifecycleRunId: runId,
+        createdActor: { type: "human", source: "profile", id: owner.id },
+      });
+      const legacy = expectDefined(
+        await prepareSessionSystemTurnAuthority({
+          context: gateway,
+          ...target,
+        }),
+        "independently recoverable human session owner",
+      );
+      expect(legacy.authority.profileId).toBe(owner.id);
+      expect(legacy.authority.scopes).toContain("operator.admin");
+      legacy.release();
+      const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
+      const audit = createChannelAdmissionAudit({ enabled: true });
+      const admission = prepareChannelRunAdmission({
+        cfg,
+        runId,
+        agentId: target.agentId,
+        ingressKind: "channel",
+        boundary: "auto-reply.agent-runner",
+        evidence: createChannelParticipantAdmissionEvidence({
+          audit,
+          channelId: "test",
+          participantId: "unlinked-sender",
+        }),
+      });
+      const enqueue = vi
+        .spyOn(sessionEvents, "enqueueSessionEventForHost")
+        .mockImplementation((text, options) => {
+          expect(prepareSessionEventInput(text, options).operatorAuthority).toBeUndefined();
+          return {
+            id: "system-restart-input",
+            accepted: Promise.resolve({ ok: true }),
+            settled: Promise.resolve({
+              status: "completed",
+              executionStarted: true,
+              delivered: false,
+            }),
+            cancel: () => false,
+          };
+        });
+      try {
+        if (kind !== "missing") {
+          await admission.admit("embedded");
+          if (kind === "closed") {
+            admission.close();
+          }
+        }
+        await withSessionTurn(target, async (operation) => {
+          const active = expectDefined(operation, "channel reply owner");
+          active.attachBackend({ kind: "embedded", runId, cancel() {} });
+          await persistRunningSessionsForRestart({ cfg });
+        });
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
+          sourceRunId: runId,
+          ...(kind === "admitted"
+            ? { operatorSource: null }
+            : { operatorSource: { kind: "unavailable", reason: "no-source" } }),
+        });
+        admission.close();
+        releaseAgentRunContext(runId, claim);
+        await resumeMarkedSessions({
+          context: gateway,
+          signal: new AbortController().signal,
+          log: { warn() {} },
+        });
+        expect(enqueue).toHaveBeenCalledTimes(kind === "admitted" ? 1 : 0);
+      } finally {
+        admission.close();
+        releaseAgentRunContext(runId, claim);
+        audit.close();
+        enqueue.mockRestore();
+      }
+    }),
+);
 
 it.for(["current-writer", undefined] as const)(
   "logs the interrupted writer (%s), not a historical run, with the refusal notice",
@@ -112,13 +226,16 @@ it.for(["aborted", "draining"] as const)(
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = { agents: { entries: { main: {} } } };
       setRuntimeConfigSnapshot(cfg);
-      const target = { agentId: "main", sessionKey: "agent:main:pending-resume" };
-      replaceSessionEntrySync(target, {
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:pending-resume",
         sessionId: "pending-resume",
+      };
+      replaceSessionEntrySync(target, {
+        sessionId: target.sessionId,
         updatedAt: 110,
-        lifecycleRunId: "predecessor",
-        startedAt: 110,
       });
+      await startSystemChannelRun({ cfg, target, runId: "predecessor", startedAt: 110 });
       const controller = new AbortController();
       const entered = createDeferredCore();
       const accepted = createDeferredCore<Awaited<SessionEventReceipt["accepted"]>>();
@@ -148,7 +265,7 @@ it.for(["aborted", "draining"] as const)(
       void recovery.catch(() => {});
       try {
         await withinTest(entered.promise, test.signal);
-        const predecessor = { sourceRunId: "predecessor" };
+        const predecessor = { sourceRunId: "predecessor", operatorSource: null };
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(predecessor);
         if (mode === "aborted") {
           const error = new Error("Another restart interrupted admission");
@@ -159,13 +276,13 @@ it.for(["aborted", "draining"] as const)(
           markGatewayRestartDraining();
           replaceSessionEntrySync(target, {
             ...loadExactSessionEntry(target)!.entry,
-            resumeAfterRestart: {},
+            resumeAfterRestart: { operatorSource: null },
           });
           accepted.resolve({ ok: true });
           await recovery;
         }
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
-          mode === "aborted" ? predecessor : {},
+          mode === "aborted" ? predecessor : { operatorSource: null },
         );
         expect(enqueue).toHaveBeenCalledOnce();
       } finally {
@@ -181,7 +298,11 @@ it("retains crash recovery across failed admission and a clean intermediate boot
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(cfg);
-    const target = (name: string) => ({ agentId: "main", sessionKey: `agent:main:${name}` });
+    const target = (name: string) => ({
+      agentId: "main",
+      sessionKey: `agent:main:${name}`,
+      sessionId: name,
+    });
     const database = openOpenClawAgentDatabase({ agentId: "main" });
     await beginGatewayBootLifecycle(process.env, 100);
     for (const [name, startedAt] of [
@@ -193,15 +314,7 @@ it("retains crash recovery across failed admission and a clean intermediate boot
         sessionId: name,
         updatedAt: startedAt,
       });
-      await persistGatewaySessionLifecycleEvent({
-        sessionKey: target(name).sessionKey,
-        event: {
-          runId: name,
-          sessionId: name,
-          ts: startedAt,
-          data: { phase: "start", startedAt },
-        },
-      });
+      await startSystemChannelRun({ cfg, target: target(name), runId: name, startedAt });
       expect(loadExactSessionEntry(target(name))?.entry.lifecycleRunId).toBe(name);
     }
     const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
