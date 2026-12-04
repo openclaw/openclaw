@@ -524,7 +524,7 @@ describe("Memory overview request presentation", () => {
         kind === "off"
           ? "Memory is hibernating"
           : kind === "offline"
-            ? "Gateway is offline"
+            ? "This page isn’t connected to the Gateway, so it can’t show memory status."
             : "Waking memory",
       ],
       ["retired-engine", "Testing"],
