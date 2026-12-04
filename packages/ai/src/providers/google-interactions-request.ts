@@ -1,7 +1,6 @@
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import packageManifest from "../../package.json" with { type: "json" };
 import { getAiTransportHost } from "../host.js";
-import { supportsGoogleInteractionsSystemInput } from "../internal/google-model-family.js";
 import { transformProviderMessages } from "../provider-transcript-transform.js";
 import {
   PROVIDER_MODEL_INPUT,
@@ -117,6 +116,7 @@ function convertMessages<T extends GoogleApiType>(
   model: ProviderModel<T>,
   context: ProviderContext,
   videoSlots?: GoogleVideoSlots,
+  systemInput = false,
 ): GoogleInteractionsStep[] {
   const steps: GoogleInteractionsStep[] = [];
   const transformed = transformProviderMessages(context.messages, model);
@@ -124,7 +124,6 @@ function convertMessages<T extends GoogleApiType>(
   // SAFETY: transformProviderMessages keeps only video blocks the provider input admits.
   const messages = transformed as ProviderContext["messages"];
 
-  const systemInput = supportsGoogleInteractionsSystemInput(model.api, model.id);
   let nextIndex = 0;
   const iterator = messages.values();
   for (const message of iterator) {
@@ -277,6 +276,8 @@ export function normalizeGoogleInteractionsToolChoice(
 export type GoogleInteractionsOptions = Omit<GoogleProviderOptions, "toolChoice"> &
   ProviderStreamOptions & {
     perUserQuota?: boolean;
+    /** Provider-resolved capability; not a request-body field. */
+    supportsSystemInput?: boolean;
     toolChoice?: GoogleInteractionsToolChoice;
   };
 
@@ -331,6 +332,7 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
       { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
       context,
       videoSlots,
+      options.supportsSystemInput === true,
     ),
     ...(context.systemPrompt
       ? {
