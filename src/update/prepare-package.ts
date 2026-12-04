@@ -135,8 +135,16 @@ export async function preparePackage(params: {
       manifest.dependencies ?? {},
       await fs.readFile(workspacePath, "utf8").catch(() => ""),
     );
-    if (Object.keys(overrides).length > 0) {
-      manifest.overrides = { ...manifest.overrides, ...overrides };
+    for (const [selector, children] of Object.entries(overrides)) {
+      // Keep the archive's own rules for this parent; a string override pins the parent itself.
+      const existing = manifest.overrides?.[selector];
+      const base =
+        typeof existing === "string"
+          ? { ".": existing }
+          : existing && typeof existing === "object"
+            ? (existing as Record<string, unknown>)
+            : {};
+      manifest.overrides = { ...manifest.overrides, [selector]: { ...children, ...base } };
       changed = true;
     }
     if (changed) {
@@ -188,14 +196,14 @@ function rootPinOverrides(dependencies: Record<string, string>, workspace: strin
     (parseYaml(workspace) as { overrides?: Record<string, unknown> } | null)?.overrides ?? {};
   for (const [edge, spec] of Object.entries(entries)) {
     const [selector = "", child, nested] = edge.split(">");
-    // A selector may carry a version range, as in `parent@1.2.3>child`.
+    // npm reads the same `name@range` selector, so a versioned rule keeps applying only there.
     const parent = selector.replace(/(?<=.)@[^@]*$/u, "");
     if (!child || nested !== undefined || !dependencies[parent]) {
       continue;
     }
     const pin = dependencies[child];
     if (pin !== undefined && pin === String(spec)) {
-      (overrides[parent] ??= {})[child] = pin;
+      (overrides[selector] ??= {})[child] = pin;
     }
   }
   return overrides;
