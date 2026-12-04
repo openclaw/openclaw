@@ -78,7 +78,7 @@ function trimOutput(text: string, maxChars?: number): string {
 type ProviderQuery = Record<string, string | number | boolean | string[]>;
 
 function resolveProviderQuery(
-  params: Pick<Parameters<typeof runProviderEntry>[0], "config" | "entry"> & {
+  params: Pick<Parameters<typeof runProviderEntry>[0], "config" | "entry" | "request"> & {
     providerId: string;
   },
 ): ProviderQuery | undefined {
@@ -104,6 +104,11 @@ function resolveProviderQuery(
         delete query[input];
       }
     }
+  }
+  if (providerId === "deepgram" && params.request?.language?.trim()) {
+    // Deepgram detection overrides language, even when the caller picked a dialect.
+    delete query.detect_language;
+    delete query.language;
   }
   return Object.keys(query).length > 0 ? query : undefined;
 }
