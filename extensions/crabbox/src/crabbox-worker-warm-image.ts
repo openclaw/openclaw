@@ -617,27 +617,44 @@ export function createCrabboxWarmImageManager(dependencies: {
     checkpointRuntimes: async (checkpointId: string) => {
       const images = new Map<string, WarmImageRecord["runtimeIdentity"]>();
       const retained = new Set<string>();
-      const held = new Set<string>();
+      const heldCheckpoints = new Set<string>();
       let complete = true;
       const retain = (digest: string | undefined) => {
-        if (typeof digest === "string" && /^[a-f0-9]{64}$/u.test(digest)) retained.add(digest);
-        else complete = false;
+        if (typeof digest === "string" && /^[a-f0-9]{64}$/u.test(digest)) {
+          retained.add(digest);
+        } else {
+          complete = false;
+        }
       };
       // entries() reads the full live warm-images namespace and rejects undecodable rows.
       for (const { value } of await openStore().entries()) {
-        if (value.operation) complete = false;
+        if (value.operation) {
+          complete = false;
+        }
         for (const image of [value.image, value.previous]) {
-          if (image === undefined) continue;
-          if (!image?.checkpointId || images.has(image.checkpointId)) complete = false;
-          else images.set(image.checkpointId, image.runtimeIdentity);
+          if (image === undefined) {
+            continue;
+          }
+          if (!image?.checkpointId || images.has(image.checkpointId)) {
+            complete = false;
+          } else {
+            images.set(image.checkpointId, image.runtimeIdentity);
+          }
           retain(image?.runtimeIdentity?.nodeBootstrapSha256);
         }
         for (const lease of Object.values(value.allocations)) {
           retain(lease.runtimeIdentity?.nodeBootstrapSha256);
-          if (lease.choice?.kind === "checkpoint") held.add(lease.choice.checkpointId);
-          else if (lease.choice?.kind !== "cold") complete = false;
-          if (lease.imageGeneration) held.add(lease.imageGeneration.checkpointId);
-          if (lease.publicationBase) held.add(lease.publicationBase.checkpointId);
+          if (lease.choice?.kind === "checkpoint") {
+            heldCheckpoints.add(lease.choice.checkpointId);
+          } else if (lease.choice?.kind !== "cold") {
+            complete = false;
+          }
+          if (lease.imageGeneration) {
+            heldCheckpoints.add(lease.imageGeneration.checkpointId);
+          }
+          if (lease.publicationBase) {
+            heldCheckpoints.add(lease.publicationBase.checkpointId);
+          }
         }
       }
       const identity = images.get(checkpointId);
@@ -645,7 +662,9 @@ export function createCrabboxWarmImageManager(dependencies: {
         ? {
             identity,
             retained:
-              complete && [...held].every((id) => images.has(id)) ? [...retained] : undefined,
+              complete && [...heldCheckpoints].every((id) => images.has(id))
+                ? [...retained]
+                : undefined,
           }
         : undefined;
     },
