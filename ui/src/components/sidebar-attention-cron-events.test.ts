@@ -117,3 +117,22 @@ it.each([null, "main"])(
     expect(h.calls()).toBe(2);
   },
 );
+
+it("lists a new automation result until it is read, and again when a newer one arrives", async () => {
+  const h = await setup();
+  const result = (atMs: number) => ({
+    state: {
+      lastRunStatus: "ok" as const,
+      lastMeaningfulResult: { outcome: "done" as const, summary: "Flights dropped to $612", atMs },
+    },
+  });
+  expect(store?.newAutomationResults).toEqual(new Set());
+  h.publish("finished", result(1));
+  expect(store?.newAutomationResults).toEqual(new Set(["incident"]));
+  store?.markAutomationResultRead("incident", 1);
+  expect(store?.newAutomationResults).toEqual(new Set());
+  h.publish("finished", result(2));
+  expect(store?.newAutomationResults).toEqual(new Set(["incident"]));
+  h.publish("finished", { state: { ...result(2).state, lastRunStatus: "error" } });
+  expect(store?.newAutomationResults).toEqual(new Set());
+});
