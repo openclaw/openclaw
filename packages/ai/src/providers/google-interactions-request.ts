@@ -119,29 +119,52 @@ function convertMessages<T extends GoogleApiType>(
   systemInput = false,
 ): GoogleInteractionsStep[] {
   const steps: GoogleInteractionsStep[] = [];
-  const transformed = transformProviderMessages(context.messages, model);
+  let source = context.messages;
+  if (systemInput) {
+    // Resolve ownership before replay filtering can erase an intervening failed assistant.
+    let nextSourceIndex = 0;
+    for (const message of context.messages) {
+      const next = context.messages[++nextSourceIndex];
+      const afterNext = context.messages[nextSourceIndex + 1];
+      if (
+        message.role === "user" &&
+        !isRuntimeContextMessage(message) &&
+        next &&
+        isRuntimeContextMessage(next) &&
+        (afterNext?.role !== "user" || isRuntimeContextMessage(afterNext))
+      ) {
+        if (!runtimeContextContentToText(next.content).trim()) {
+          continue;
+        }
+        if (source === context.messages) {
+          source = source.slice();
+        }
+        source[nextSourceIndex - 1] = next;
+        source[nextSourceIndex] = message;
+      }
+    }
+  }
+  const transformed = transformProviderMessages(source, model);
   // Canonical transcript types omit video, as on the GenerateContent projection.
   // SAFETY: transformProviderMessages keeps only video blocks the provider input admits.
   const messages = transformed as ProviderContext["messages"];
 
   let nextIndex = 0;
-  const iterator = messages.values();
-  for (const message of iterator) {
+  for (const message of messages) {
     nextIndex++;
     if (message.role === "user") {
       const next = messages[nextIndex];
       if (
         systemInput &&
-        !isRuntimeContextMessage(message) &&
-        next &&
-        isRuntimeContextMessage(next)
+        isRuntimeContextMessage(message) &&
+        next?.role === "user" &&
+        !isRuntimeContextMessage(next)
       ) {
-        const text = sanitizeSurrogates(runtimeContextContentToText(next.content));
+        const text = sanitizeSurrogates(runtimeContextContentToText(message.content));
         if (text.trim()) {
+          // Steering carriers already precede their owning user in durable history.
           steps.push({ type: "system_input", content: [{ type: "text", text }] });
-          // Retained context follows its user in the transcript; only the wire pair is reordered.
-          iterator.next();
-          nextIndex++;
+          continue;
         }
       }
       const sourceContent = message.content;

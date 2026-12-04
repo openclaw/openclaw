@@ -3,8 +3,14 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
+import { buildGoogleInteractionsParams } from "../../packages/ai/src/providers/google-interactions-request.js";
 import { streamSimpleGoogleInteractions } from "../../packages/ai/src/providers/google-interactions.js";
-import { buildRuntimeContextCustomMessage } from "./embedded-agent-runner/run/runtime-context-prompt.js";
+import { createAssistantOutput } from "../../packages/ai/src/transports/assistant-output.js";
+import {
+  attachSteeringRuntimeContext,
+  buildRuntimeContextCustomMessage,
+  materializeSteeringRuntimeContext,
+} from "./embedded-agent-runner/run/runtime-context-prompt.js";
 import { classifyFailoverSignalCore } from "./failover/classify-core.js";
 import { shouldRetryFailoverSignal } from "./failover/retry-evidence.js";
 import type { AgentMessage } from "./runtime/index.js";
@@ -114,6 +120,112 @@ describe("Google Interactions stream recovery", () => {
         ],
       },
       { type: "user_input", content: [{ type: "text", text: "Which project now?" }] },
+    ]);
+  });
+
+  it.each(["queued", "batched"] as const)(
+    "keeps %s steering context with its owning user through session conversion and replay",
+    (mode) => {
+      const model: Model<"google-interactions"> = makeProviderModelFixture({
+        id: "gemini-4-neon",
+        api: "google-interactions",
+        provider: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      });
+      const transcript: AgentMessage[] = [
+        { role: "user", content: "Read project status.", timestamp: 1 },
+        expectDefined(buildRuntimeContextCustomMessage("The project is amber."), "initial context"),
+        {
+          ...createAssistantOutput(model),
+          content: [{ type: "toolCall", id: "call_fact", name: "read_fact", arguments: {} }],
+          stopReason: "toolUse",
+        },
+        {
+          role: "toolResult",
+          toolCallId: "call_fact",
+          toolName: "read_fact",
+          content: [{ type: "text", text: "Project ready." }],
+          isError: false,
+          timestamp: 2,
+        },
+      ];
+      const project = () =>
+        buildGoogleInteractionsParams(
+          model,
+          { messages: convertToLlm(transcript) },
+          { supportsSystemInput: true },
+        ).input;
+      const before = project();
+      const steeringUser: AgentMessage = {
+        role: "user",
+        content: "Which project now?",
+        timestamp: 3,
+      };
+      attachSteeringRuntimeContext(steeringUser, { text: "The project is cobalt, not amber." });
+      const pending: AgentMessage[] =
+        mode === "batched"
+          ? [{ role: "user", content: "Keep the status brief.", timestamp: 3 }, steeringUser]
+          : [steeringUser];
+      transcript.push(...materializeSteeringRuntimeContext(pending));
+      const durableBytes = JSON.stringify(transcript);
+      const steered = project();
+      expect(steered.slice(-2)).toEqual([
+        {
+          type: "system_input",
+          content: [
+            { type: "text", text: expect.stringContaining("The project is cobalt, not amber.") },
+          ],
+        },
+        { type: "user_input", content: [{ type: "text", text: "Which project now?" }] },
+      ]);
+      if (mode === "batched") {
+        expect(steered.at(-3)).toEqual({
+          type: "user_input",
+          content: [{ type: "text", text: "Keep the status brief." }],
+        });
+      }
+      expect(JSON.stringify(steered.slice(0, before.length))).toBe(JSON.stringify(before));
+      expect(JSON.stringify(transcript)).toBe(durableBytes);
+      transcript.push(
+        { ...createAssistantOutput(model), content: [{ type: "text", text: "cobalt" }] },
+        { role: "user", content: "And now?", timestamp: 4 },
+        expectDefined(buildRuntimeContextCustomMessage("The project is jade."), "later context"),
+      );
+      expect(JSON.stringify(project().slice(0, steered.length))).toBe(JSON.stringify(steered));
+    },
+  );
+
+  it("keeps a normal turn's system-input prefix when a failed assistant is filtered on retry", () => {
+    const model: Model<"google-interactions"> = makeProviderModelFixture({
+      id: "gemini-4-neon",
+      api: "google-interactions",
+      provider: "google",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    });
+    const transcript: AgentMessage[] = [
+      { role: "user", content: "Which project?", timestamp: 1 },
+      expectDefined(buildRuntimeContextCustomMessage("The project is amber."), "initial context"),
+    ];
+    const project = () =>
+      buildGoogleInteractionsParams(
+        model,
+        { messages: convertToLlm(transcript) },
+        { supportsSystemInput: true },
+      ).input;
+    const first = project();
+    transcript.push(
+      { ...createAssistantOutput(model), stopReason: "error", content: [] },
+      { role: "user", content: "Try again.", timestamp: 2 },
+      expectDefined(buildRuntimeContextCustomMessage("The project is cobalt."), "retry context"),
+    );
+    const retried = project();
+    expect(JSON.stringify(retried.slice(0, first.length))).toBe(JSON.stringify(first));
+    expect(retried.slice(-2)).toEqual([
+      {
+        type: "system_input",
+        content: [{ type: "text", text: expect.stringContaining("The project is cobalt.") }],
+      },
+      { type: "user_input", content: [{ type: "text", text: "Try again." }] },
     ]);
   });
 
