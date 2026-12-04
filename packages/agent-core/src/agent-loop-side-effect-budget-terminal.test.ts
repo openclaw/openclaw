@@ -6,6 +6,8 @@
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { captureAgent, makeCall, makeTool } from "./agent-loop.test-support.js";
+
+const answer = [{ type: "text", text: "final answer" }] as const;
 import type { AgentTool } from "./types.js";
 
 function budgetedTool(
@@ -117,6 +119,50 @@ describe("budget terminal decision against the declared cap", () => {
       (m) => m.role === "toolResult" && JSON.stringify(m).includes("side-effect budget is spent"),
     );
     expect(refusalSeen).toBe(true);
+  });
+
+  it("does not terminate a mixed-success numeric-capacity batch that still has a free slot", async () => {
+    // Suggested test cut from tool-repeat-guard.test.ts (revision-4 P2 case):
+    // the scenario lives here because these are the budget terminal-decision
+    // regressions. Capacity two, three parallel calls: two reserve; the third
+    // is refused at admission. One admitted call succeeds and the other fails
+    // (details.ok=false releases without spending), leaving 1/2 spent.
+    const executed: string[] = [];
+    const tool: AgentTool = {
+      ...makeTool("send", []),
+      parameters: Type.Object({}, { additionalProperties: true }),
+      sideEffect: 2,
+      execute: async (_id: string, params: unknown) => {
+        const args = (params ?? {}) as Record<string, unknown>;
+        const target = String(args.to);
+        executed.push(target);
+        // The second admitted call to fail is deterministic: "b". Charging it
+        // would fake a spent budget.
+        if (target === "b") {
+          return { content: [{ type: "text", text: "boom" }], details: { ok: false } };
+        }
+        return { content: [{ type: "text", text: "sent" }], details: { ok: true } };
+      },
+    };
+    const { agent } = captureAgent([tool], {}, [
+      [
+        makeCall("send", { to: "a" }, "m1"),
+        makeCall("send", { to: "b" }, "m2"),
+        makeCall("send", { to: "c" }, "m3"),
+      ],
+      answer,
+    ]);
+    await agent.prompt("start");
+
+    // Third call refused at admission (cap 2): the mixed batch settles with
+    // one completion and a free slot, so the turn continues to the scripted
+    // assistant answer rather than ending on the pre-execution refusal verdict.
+    expect(executed).toEqual(["a", "b"]);
+    const last = agent.state.messages.at(-1) as { role?: string; errorCode?: string };
+    expect(last.role).toBe("assistant");
+    expect(last.errorCode).not.toBe("side_effect_budget");
+    // Only the successful execution contributes to send's completed count.
+    expect(agent.getSideEffectBudgetState().counts.get("send")).toBe(1);
   });
 
   it("keeps the default one-unit budget terminal after a single settled success", async () => {
