@@ -146,6 +146,7 @@ it.each(["automatic", "post-session"] as const)(
       config,
       env,
       surface: "configRepair",
+      pluginIds: ["external-owner"],
       deferredPluginMigrations: [],
     });
     expect(contracts.applyCompatibilityMigrations(config).changes).toContain(

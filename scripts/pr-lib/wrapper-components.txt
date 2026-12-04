@@ -1733,6 +1733,7 @@ src/plugins/doctor-contract-module.ts
 src/plugins/doctor-contract-preparation.ts
 src/plugins/doctor-contract-registry.ts
 src/plugins/doctor-contract-relevance.ts
+src/plugins/doctor-migration-applicability.ts
 src/plugins/doctor-migration-resources.ts
 src/plugins/loader-channel-setup.ts
 src/plugins/doctor-session-route-state-owner-types.ts
