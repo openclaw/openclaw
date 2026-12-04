@@ -284,8 +284,6 @@ export async function initializeDurableProcesses(
           // What the command left running becomes ordinary background sessions, named here.
           outcome: await settleHostExecDescendants(session, run, outcome, []),
           notifyOnExit: async (target, status) => {
-            // The unit can finish before the restarted Gateway can store or admit its wake.
-            await waitForAgentDatabasePreparation(record.agentId);
             await prepareNotification();
             await maybeNotifyOnExit(target, status, false);
           },

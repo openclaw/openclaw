@@ -2,6 +2,7 @@ import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-ev
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { isCronSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
@@ -42,6 +43,10 @@ export async function prepareAdoptedDurableProcessNotification(
   };
   try {
     assertNotificationsEnabled();
+    if (session.exited) {
+      // Adoption never waits; an armed exit needs the chat's writer before storing its result.
+      await waitForAgentDatabasePreparation(agentId);
+    }
     const target = await withoutGatewayToolCallerIdentity(() =>
       captureSessionEventTargetForHost(agentId, sessionKey, {
         assertCurrent: assertNotificationsEnabled,

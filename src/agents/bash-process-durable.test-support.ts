@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { after, it } from "node:test";
+import { after, it, type TestContext } from "node:test";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { isMainThread } from "node:worker_threads";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -49,6 +49,7 @@ import {
   getFinishedSession,
   getActiveBackgroundExecSessionCount,
   createProcessSession,
+  deleteSession,
   markBackgrounded,
   processSessionInstanceId,
   type ProcessSession,
@@ -367,7 +368,12 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
   });
 });
 
-void it("records a downtime exit as one display-only session result", async () => {
+void it("records a downtime exit as one display-only session result", (t) =>
+  downtimeExit(t, false));
+void it("keeps an evicted downtime exit recoverable until its session result is stored", (t) =>
+  downtimeExit(t, true));
+
+async function downtimeExit(t: TestContext, expireWhilePending: boolean) {
   await scenario(async (state, managerFile) => {
     await initializeDurableProcesses();
     const { id, content } = await launch(state, true);
@@ -412,46 +418,87 @@ void it("records a downtime exit as one display-only session result", async () =
         initializeDurableProcesses,
       );
       const adopted = getSession(id)!;
+      const store = createDurableProcessStore();
+      const [record] = await store.list();
+      assert.equal(record?.id, id);
+      const outputKey = retiredOutputKey(id);
+      const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+      const pastRetention = () => adopted.endedAt! + adopted.cleanupMs + 1;
       preparing = true;
       recordAgentDatabaseAdmissions([refusal], { source: "startup" });
       try {
         await adopted.durable!.observe();
         await Promise.race([waiting.promise, waitForExecSession(adopted)]);
+        if (expireWhilePending) {
+          assert.equal(getFinishedSession(id)?.exitCode, 7);
+          const clock = t.mock.method(Date, "now", pastRetention);
+          try {
+            deleteSession("unrelated"); // Triggers the normal expiry sweep.
+          } finally {
+            clock.mock.restore();
+          }
+          assert.equal(getFinishedSession(id), undefined);
+          await adopted.durable!.drain();
+          assert.partialDeepStrictEqual(await store.list(), [{ id, result: { exitCode: 7 } }]);
+          assert.match(await fs.readFile(record.logPath, "utf8"), /worker final output/);
+        }
       } finally {
         recordAgentDatabaseAdmissions([], { source: "startup" });
         preparing = false;
         ready.resolve();
       }
       await waitForExecSession(adopted);
-      const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+      const output = await readRetiredOutput(outputKey);
+      assert.ok(output);
+      assert.match(output, /code 7/);
+      assert.match(output, /worker final output/);
+      assert.equal(peekSystemEventEntries(sessionKey).length, 0);
+      if (expireWhilePending) {
+        await nextTurn();
+        await adopted.durable!.drain();
+        assert.deepEqual(await store.list(), []);
+        await assert.rejects(fs.access(record.logPath), { code: "ENOENT" });
+        return;
+      }
       const poll = await runWithSpawnBroker(undefined, () =>
         tool.execute("downtime", { action: "poll", sessionId: id }),
       );
       assert.match(JSON.stringify(poll), /worker final output/);
       assert.equal(getFinishedSession(id)?.exitCode, 7);
-      assert.partialDeepStrictEqual((await createDurableProcessStore().list())[0], {
+      assert.partialDeepStrictEqual((await store.list())[0], {
         result: { exitCode: 7 },
         notificationSettled: true,
       });
-      assert.equal(peekSystemEventEntries(sessionKey).length, 0);
-      const outputKey = retiredOutputKey(id);
-      const output = await readRetiredOutput(outputKey);
-      assert.ok(output);
-      assert.match(output, /code 7/);
-      assert.match(output, /worker final output/);
       await disposeDurableProcesses();
       resetProcessRegistryForTests();
-      await initializeDurableProcesses();
+      const waitIfSettled = t.mock.fn(() => ready.promise);
+      await withAgentDatabasePreparationContext(
+        () => (preparing ? { ...startup, waitForAgentPreparation: waitIfSettled } : undefined),
+        initializeDurableProcesses,
+      );
       const reAdopted = getSession(id)!;
-      await tool.execute("retained", { action: "poll", sessionId: id });
-      await waitForExecSession(reAdopted);
+      preparing = true;
+      const clock = t.mock.method(Date, "now", pastRetention);
+      try {
+        // Already settled: expire immediately on re-adoption, without waiting or resurrecting the row.
+        await reAdopted.durable!.observe();
+        await waitForExecSession(reAdopted);
+        await nextTurn();
+        await reAdopted.durable!.drain();
+      } finally {
+        clock.mock.restore();
+        preparing = false;
+      }
+      assert.equal(waitIfSettled.mock.callCount(), 0);
+      assert.deepEqual(await store.list(), []);
+      await assert.rejects(fs.access(record.logPath), { code: "ENOENT" });
       assert.equal(peekSystemEventEntries(sessionKey).length, 0);
       assert.equal(await readRetiredOutput(outputKey), output);
     } finally {
       suspended!.release("fixture complete");
     }
   });
-});
+}
 
 void it("recovers a memory-limit completion before its notification settles", async () => {
   await scenario(async (state) => {

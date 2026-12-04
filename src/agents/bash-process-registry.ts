@@ -320,7 +320,12 @@ function deleteFinishedSession(id: string): boolean {
   }
   finishedSessions.delete(id);
   finishedSessionOutputChars -= session.output.length;
-  session.durable?.remove();
+  if (session.finalizing && session.durable) {
+    // Expiry can precede the owed write. Evict the display now, and the restart record after it.
+    void waitForExecSession(session).then(session.durable.remove);
+  } else {
+    session.durable?.remove();
+  }
   queueProcessChange(session);
   return true;
 }
