@@ -4,7 +4,6 @@ import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { channelReadyPatch, channelStoppedPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { pollQaBus } from "./bus-client.js";
 import { handleQaInbound } from "./inbound.js";
-import { getQaChannelRuntime } from "./runtime.js";
 import type { CoreConfig, ResolvedQaChannelAccount } from "./types.js";
 
 export async function startQaGatewayAccount(
@@ -90,7 +89,6 @@ export async function startQaGatewayAccount(
       account,
       config: ctx.cfg as CoreConfig,
       message,
-      buildContext: (channelRuntime ?? getQaChannelRuntime().channel).inbound.buildContext,
       ...(channelRuntime ? { channelRuntime } : {}),
       onFollowupQueued,
       // Keep QA collect batching; core awaits adoption for every collected source.

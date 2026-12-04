@@ -1,4 +1,3 @@
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { onTestFinished, vi } from "vitest";
@@ -14,7 +13,6 @@ export function createQaInboundParams(
   } = {},
 ): HandleQaInboundParams {
   return {
-    buildContext: buildChannelInboundEventContext,
     channelId: "qa-channel",
     channelLabel: "QA Channel",
     account: {
