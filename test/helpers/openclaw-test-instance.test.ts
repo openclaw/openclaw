@@ -1484,16 +1484,27 @@ describe("openclaw test instance", () => {
     "profile-legacy-refuse",
     "startup-no-advice",
     "startup-warning",
-  ])("does not classify %s as an explained legacy migration refusal", async (action) => {
-    const { instance, readAttempts } = await createFakeGateway(action);
-    if (action === "profile-legacy-refuse") {
-      instance.env.OPENCLAW_PROFILE = "different-fixture";
-    }
-    const error = await instance.startGateway().catch((failure: unknown) => failure);
-    expect(error).toBeInstanceOf(Error);
-    expect(error).not.toBeInstanceOf(GatewayStartupRefusedError);
-    expect(await readAttempts()).toHaveLength(1);
-  });
+  ])(
+    "does not classify %s as an explained legacy migration refusal",
+    async (action, { signal }) => {
+      const { instance, readAttempts } = await createFakeGateway(action);
+      if (action === "profile-legacy-refuse") {
+        instance.env.OPENCLAW_PROFILE = "different-fixture";
+      }
+      // The child outcome, not Windows process bootstrap time, owns this classification.
+      const { restoreClock } = freezePolicyClock(signal);
+      try {
+        const error = await trackOperation(instance.startGateway()).catch(
+          (failure: unknown) => failure,
+        );
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(GatewayStartupRefusedError);
+        expect(await readAttempts()).toHaveLength(1);
+      } finally {
+        restoreClock();
+      }
+    },
+  );
 
   it("does not retry a drained migration refusal after owner cancellation", async () => {
     const controller = new AbortController();
