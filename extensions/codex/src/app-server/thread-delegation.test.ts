@@ -11,7 +11,7 @@ const DELEGATION_KEYS = ["agents.enabled", "features.multi_agent", "features.mul
 async function startConfig(overrides: object = {}, config?: Record<string, boolean>) {
   const start = await buildThreadStartParams(
     Object.assign(createAttemptParams({ provider: "openai" }), overrides),
-    { appServer: createAppServerOptions() as never, cwd: "/repo", config },
+    { appServer: createAppServerOptions() as never, cwd: "/repo", config, dynamicTools: [] },
   );
   return start.config ?? {};
 }
