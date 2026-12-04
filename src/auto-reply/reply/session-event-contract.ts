@@ -218,6 +218,8 @@ export type SessionEventExecution = {
   prepareInput?: (recorder: UserTurnTranscriptRecorder) => Promise<void>;
   /** Original command custody survives process eviction and deferred reply execution. */
   execRequestOwners?: readonly ExecRequestOwner[];
+  /** A private command wake passes only its local delivery restriction to new commands. */
+  localOnly?: true;
   /** Background producers inherit this turn's automatic-delivery restriction. */
   deliver?: false;
   /**

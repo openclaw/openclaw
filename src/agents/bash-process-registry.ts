@@ -91,6 +91,8 @@ export interface ProcessSession {
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
   completePeerReply?: (result: string | undefined) => void;
+  /** Persisted delivery restriction only; never a peer return route or execution grant. */
+  localOnly?: true;
   /** A restored process's saved requester; its exit wakes the chat as them, admitted again. */
   operatorSource?: QueuedOperatorRecoverySource;
   /** One-shot run (hidden subagent, cron run): the exit continues it only after sessions_yield. */

@@ -171,6 +171,7 @@ async function executeAgentTurnInternalLoop(
         : {}),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
       sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
+      localOnly: params.followupRun.run.internalEventExecution?.localOnly,
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }

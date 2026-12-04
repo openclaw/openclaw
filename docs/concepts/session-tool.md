@@ -521,7 +521,7 @@ completion. A delivery failure does not authorize switching to the operator CLI.
 This check prevents accidental loss of attribution; the environment marker is
 not authentication or isolation from other processes running as the same OS user.
 
-Peers and Control UI requesters receive the settled reply once. When the target starts a background shell command, its exit can return one more private answer to the requester. If another input arrives in the target conversation first, the completion stays there instead; it is not posted to the channel. A silent completion sends nothing.
+Peers and Control UI requesters receive the settled reply once. When the target starts a background shell command, its exit can return one more private answer to the requester. If another input arrives in the target conversation first, the completion stays there instead; it is not posted to the channel. A silent completion sends nothing. If the Gateway restarts first, the target can still finish locally as the original requester, but its private return to the sending agent does not resume. See [background process storage](/reference/database-schemas/layout#durable-background-processes) before downgrading with private commands pending.
 
 The requester response is not fed back into the target, and no target announcement turn is generated. Delivery to the target's own channel does not suppress a distinct requester's reply.
 

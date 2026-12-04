@@ -92,6 +92,13 @@ current access. Older rows have no source. Environment values, command arguments
 output, credentials, requester continuations, and approval grants are never stored
 in this table. Process output is a separate named log artifact under the state directory.
 
+Private delegated commands set the optional `localOnly: true` in the process row's `record_json`
+and in `originFacts` in the queued exec result's `message_json`. After a restart the original
+requester is admitted again and the result stays in the target chat. No peer return address,
+channel destination, or messaging grant is saved. Rows without the flag keep their previous
+behavior; there is no SQL migration or version change. Before downgrading to an older reader
+that ignores the flag, finish or stop pending private commands and drain their queued results.
+
 The shared-state writer installs the canonical STRICT table on the first durable
 launch; reads of absent storage create nothing. This additive feature uses the existing
 schema owner and leaves state schema version 36 unchanged. PostgreSQL receives the

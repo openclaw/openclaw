@@ -532,6 +532,7 @@ export function enqueueSessionEventForHost(
             await stageSessionEventInput(recorder, occurrenceId, assertCurrent, retry.attempt);
           },
           execRequestOwners: input.execRequestOwners,
+          localOnly: options.source === "exec" && options.deliver === false ? true : undefined,
           deliver: options.deliver === false || target.deliver === false ? false : undefined,
           // Restart resume passes a route only when it is the interrupted requester's saved one.
           restartRequester:

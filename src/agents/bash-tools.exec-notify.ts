@@ -34,6 +34,7 @@ import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/sessio
 import type { SessionSendExecReply } from "../sessions/session-send-exec-reply.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import {
   listFinishedSessions,
   listRunningSessions,
@@ -95,7 +96,8 @@ export function prepareExecExitNotification(
   }
   const caller = getGatewayToolCallerIdentity();
   const runId = caller?.operationalRunInstance?.runId;
-  const peerExec = runId && getAgentRunContext(runId)?.sessionSendExecReply;
+  const run = runId ? getAgentRunContext(runId) : undefined;
+  const peerExec = run?.sessionSendExecReply;
   return captureSessionEventTarget(owner, targetKey, {
     operatorAuthority: caller?.operatorAuthority,
     retainScheduledOrigin: true,
@@ -106,8 +108,11 @@ export function prepareExecExitNotification(
       if (oneShot && sessionsYieldAvailable) {
         session.exitWakeAfterYield = true;
       }
-      if (peerExec) {
+      if (peerExec || run?.localOnly) {
+        session.localOnly = true;
         target.deliver = false;
+      }
+      if (peerExec) {
         livePeerTargets.set(target, peerExec);
       }
       session.notifySessionTarget = target;
@@ -261,6 +266,14 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
   schedule(EXEC_STALL_QUIET_MS);
 }
 
+/** Local work still runs as its requester, but has no external source to reply to. */
+function localExecDelivery(sessionKey: string) {
+  return {
+    deliver: false,
+    deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
+  } as const;
+}
+
 function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: number) {
   const target = session.notifySessionTarget;
   const eventSessionKey =
@@ -293,6 +306,7 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
               sourceTurnId: id,
               sourceRunId: session.startedByRunId,
               deliveryContext: session.notifyDeliveryContext,
+              ...(session.localOnly ? localExecDelivery(eventSessionKey) : {}),
               expectedTarget: target,
             },
             readExecRequestOwners(session),
@@ -390,11 +404,6 @@ function prepareExecExitWake(
 
 /** Preserve unavailable custody: it must never turn into a session-principal fallback. */
 export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
-  // Restart cannot recover a private peer return from the operator identity alone.
-  // The existing display-only recovery keeps the result in the target conversation.
-  if (target && livePeerTargets.has(target)) {
-    return { kind: "unavailable", reason: "no-source" } as const;
-  }
   return captureQueuedOperatorRecoverySource(
     target && readSessionEventTargetOperatorAuthority(target),
   );
@@ -468,6 +477,7 @@ export function wakeOwedExec(
   try {
     receipt = enqueueSessionEvent(owed.text, {
       ...options,
+      ...(owed.originFacts?.localOnly ? localExecDelivery(owed.to.sessionKey) : {}),
       agentId: owed.to.agentId,
       sessionKey: owed.to.sessionKey,
       source: "exec",
@@ -567,7 +577,7 @@ async function notifyOnExit(
         kind: "exec",
         text: eventText,
         // Restart recovery replays the requester through admission, not the session principal.
-        originFacts: { operatorSource },
+        originFacts: { operatorSource, localOnly: session.localOnly },
       };
       // The completion outlives the turn that started the command, so it stores and wakes under
       // its own session actor and work scope: an incognito turn's actor and signal end with it.
@@ -620,9 +630,7 @@ async function notifyOnExit(
             owed,
             {
               ...eventOptions,
-              ...(completePeerReply
-                ? ({ onPrivateExecReply: completePeerReply, deliver: false } as const)
-                : {}),
+              onPrivateExecReply: completePeerReply,
               sourceRunId: session.startedByRunId,
               expectedTarget: admitted?.target ?? target,
             },

@@ -24,6 +24,8 @@ export type AgentRunContext = {
   completionSource?: "reply-dispatch";
   /** Retained background work cannot add automatic delivery to a private run. */
   sessionEventDelivery?: false;
+  /** The run continues a private command locally; it owns no peer return route. */
+  localOnly?: true;
   sessionSendExecReply?: Pick<
     import("../sessions/session-send-exec-reply.js").SessionSendExecReply,
     "attach" | "target"

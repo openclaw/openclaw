@@ -119,6 +119,7 @@ const ordinaryExitWakeRecorder = {
       notifyOnExitEmptySuccess: session.notifyOnExitEmptySuccess,
       // The lost-process notice wakes the chat as the requester who started the command.
       operatorSource: captureExecRequesterSource(session.notifySessionTarget),
+      localOnly: session.localOnly,
     };
     ordinaryRecords.set(session, record);
     writeOrdinary(session.id, () => persistence.upsert(record));
@@ -347,6 +348,7 @@ export async function startDurableExecProcess(
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
     // The exit after a restart wakes the chat as the requester who started the command.
     operatorSource: captureExecRequesterSource(session.notifySessionTarget),
+    localOnly: session.localOnly,
   };
   const assertCurrent = () => {
     persistence.assertCurrent();

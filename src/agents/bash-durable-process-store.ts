@@ -26,6 +26,7 @@ export type DurableProcessRecord = Pick<
   | "notifyOnExitEmptySuccess"
   | "cancellationRequested"
   | "operatorSource"
+  | "localOnly"
 > & {
   /** An ordinary wake-armed process: no unit, so a restart always settles it as lost. */
   kind?: "ordinary";
