@@ -1,0 +1,68 @@
+diff --git a/dist/node/chunks/node.js b/dist/node/chunks/node.js
+index 797794fd975e746a691212c9fe265fca28167242..b0bd4d7d13d74539e1be1d7f866aeae7ed7542d1 100644
+--- a/dist/node/chunks/node.js
++++ b/dist/node/chunks/node.js
+@@ -11971,7 +11971,7 @@ var require_chokidar = /* @__PURE__ */ __commonJSMin(((exports) => {
+ 			let readyCalls = 0;
+ 			this._emitReady = () => {
+ 				readyCalls++;
+-				if (readyCalls >= this._readyCount) {
++				if (!this._readyEmitted && readyCalls >= this._readyCount) {
+ 					this._emitReady = EMPTY_FN;
+ 					this._readyEmitted = true;
+ 					process.nextTick(() => this.emit(EV_READY));
+@@ -12016,16 +12016,15 @@ var require_chokidar = /* @__PURE__ */ __commonJSMin(((exports) => {
+ 				paths.forEach((path) => this._fsEventsHandler._addToFsEvents(path));
+ 			} else {
+ 				if (!this._readyCount) this._readyCount = 0;
+-				this._readyCount += paths.length;
+-				Promise.all(paths.map(async (path) => {
+-					const res = await this._nodeFsHandler._addToNodeFs(path, !_internal, 0, 0, _origAdd);
+-					if (res) this._emitReady();
+-					return res;
+-				})).then((results) => {
++				if (!paths.length) return this;
++				// Keep the batch pending until missing paths have registered their parent watches.
++				this._readyCount += paths.length + 1;
++				Promise.all(paths.map((path) => this._nodeFsHandler._addToNodeFs(path, !_internal, 0, 0, _origAdd))).then((results) => {
+ 					if (this.closed) return;
+ 					results.filter((item) => item).forEach((item) => {
+ 						this.add(sysPath.dirname(item), sysPath.basename(_origAdd || item));
+ 					});
++					this._emitReady();
+ 				});
+ 			}
+ 			return this;
+@@ -16870,6 +16869,11 @@ function createNoopWatcher(options) {
+ */
+ function makeWatcherCloseFinal(watcher) {
+ 	let closed = false;
++	const scan = promiseWithResolvers();
++	watcher.initialScan = scan.promise;
++	// An empty initial watch set has no scan and emits no ready event.
++	if (watcher._readyCount) watcher.once("ready", scan.resolve);
++	else scan.resolve();
+ 	const add = watcher.add;
+ 	watcher.add = function(...args) {
+ 		if (closed) return this;
+@@ -16878,6 +16882,7 @@ function makeWatcherCloseFinal(watcher) {
+ 	const close = watcher.close;
+ 	watcher.close = function(...args) {
+ 		closed = true;
++		scan.resolve();
+ 		return close.apply(this, args);
+ 	};
+ 	return watcher;
+diff --git a/dist/node/index.d.ts b/dist/node/index.d.ts
+index c757fd19af7f63011dac13e910d3ea1cd2f577bc..6654caf0e509db6f9436475c668523cd51ee80f0 100644
+--- a/dist/node/index.d.ts
++++ b/dist/node/index.d.ts
+@@ -331,6 +331,8 @@ type AnymatchMatcher = AnymatchPattern | AnymatchPattern[];
+ //#endregion
+ //#region src/types/chokidar.d.ts
+ declare class FSWatcher extends EventEmitter implements fs.FSWatcher {
++  /** Settles when the initial scan finishes or the server closes its watcher. */
++  readonly initialScan?: Promise<void>;
+   options: WatchOptions;
+   /**
+    * Constructs a new FSWatcher instance with optional WatchOptions parameter.

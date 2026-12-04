@@ -185,6 +185,29 @@ it("preserves Windows drive and filename case in native test admission", async (
   expect(result.status, result.stderr + result.stdout).toBe(0);
 });
 
+it.for(["watcher scan", "test glob", "configuration", "after-server hook"])(
+  "runs a failing test created during the initial %s",
+  { timeout: 30_000 },
+  async (phase, { signal }) => {
+    const artifacts = path.join(root, ".artifacts");
+    fs.mkdirSync(artifacts, { recursive: true });
+    const directory = tempDirs.make("watch-initial-scan-", artifacts);
+    const result = await runNodeScript(
+      [path.join(root, "test/fixtures/vitest-watch-initial-scan.mjs"), directory, phase],
+      testRunnerFixtureEnv(),
+      undefined,
+      {
+        cwd: directory,
+        signal,
+        executable: process.execPath,
+        requireProcessTreeExit: process.platform !== "win32",
+      },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+  },
+);
+
 type WatchRecord = {
   kind: "module" | "ready" | "add" | "removed" | "run";
   file?: string;
@@ -306,14 +329,14 @@ it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
         pnpmArgs: [
           "exec",
           "node",
-          "node_modules/vitest/vitest.mjs",
+          path.join(root, "node_modules/vitest/vitest.mjs"),
           "--watch",
           "--config",
           config,
           "--configLoader",
           "runner",
         ],
-        spawnParams: resolveVitestSpawnParams(env),
+        spawnParams: { ...resolveVitestSpawnParams(env), cwd: directory },
         env,
       });
       const wait = (token: string) =>
