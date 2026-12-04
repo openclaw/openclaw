@@ -86,6 +86,13 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
           );
         }
         Object.assign(payload, extraBody);
+        // Tool-choice overrides cannot apply to a tool-free request.
+        if (
+          Object.hasOwn(extraBody, "tool_choice") &&
+          (!Array.isArray(payload.tools) || payload.tools.length === 0)
+        ) {
+          delete payload.tool_choice;
+        }
       }
       if (stripStore) {
         delete payload.store;
