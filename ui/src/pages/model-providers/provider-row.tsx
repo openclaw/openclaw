@@ -529,6 +529,10 @@ export function ProviderRow(props: ProviderRowProps) {
   let summary: HTMLButtonElement | undefined;
   const card = () => props.card;
   const message = () => props.messages[`key:${card().id}`] ?? props.messages[card().id];
+  const keyRejection = () =>
+    keyEditorOpen(props) &&
+    message()?.kind === "error" &&
+    props.probeResults[card().id]?.status === "auth";
   // OpenAI also reports organization billing; account quota reads never replace that data.
   const organizationUsage = () =>
     card().usage?.costHistory || card().usage?.billing?.some((entry) => entry.type === "spend");
@@ -600,7 +604,8 @@ export function ProviderRow(props: ProviderRowProps) {
           </span>
         </span>
         <span class="provider-row__status">
-          {renderProviderStatus(summaryCard(), props.probeResults[card().id])}
+          {(!open() || !keyRejection()) &&
+            renderProviderStatus(summaryCard(), props.probeResults[card().id])}
         </span>
         <Icon name="chevronDown" class="provider-row__chevron" />
       </button>
@@ -608,6 +613,7 @@ export function ProviderRow(props: ProviderRowProps) {
         <div class="provider-row__detail" id={detailId()}>
           <ProviderCredentials {...props} />
           <KeyEditor {...props} onCancel={() => summary?.focus()} />
+          {keyRejection() && renderMutationMessage(message())}
           <Show when={limits()}>
             {(usage) => (
               <section
@@ -626,8 +632,10 @@ export function ProviderRow(props: ProviderRowProps) {
               </section>
             )}
           </Show>
-          {renderProbeResult(props.probeResults[card().id])}
-          {renderMutationMessage(message())}
+          <Show when={!keyRejection()}>
+            {renderProbeResult(props.probeResults[card().id])}
+            {renderMutationMessage(message())}
+          </Show>
           <ProviderActions {...props} />
         </div>
       </Show>
