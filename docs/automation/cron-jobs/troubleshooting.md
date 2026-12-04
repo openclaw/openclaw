@@ -35,6 +35,7 @@ openclaw automations runs <jobId> --limit 20
 openclaw automations show <jobId>
 openclaw logs --follow
 openclaw doctor
+openclaw doctor --lint --all
 ```
 
 <AccordionGroup>
@@ -75,6 +76,13 @@ openclaw doctor
     - With `delivery.target: "owner"`, no resolved owner DM means delivery is unavailable; it does not skip execution or fall back to the last group conversation. `delivery.directPolicy: "block"` intentionally suppresses DM delivery. Inspect and edit the job's delivery settings.
 
   </Accordion>
+  <Accordion title="Job skips itself with “scratch is explicitly empty”">
+    - A run with `status: "ok"` and the summary `Automation scratch is explicitly empty` means the job started, evaluated `payload.skipIfScratchEmpty`, and skipped without a model call. This is by design: blank text, comments, headings, fence markers, and empty checklist stubs all count as an empty checklist, and a quiet skip raises no alert because nothing failed.
+    - Check what the job actually evaluates: `openclaw automations scratch <jobId> --json`. The common trap is a scratch that looks like a to-do list but is written entirely as `#` comments — comments count as empty, so the job keeps skipping while the "tasks" are never read.
+    - To make the job run, store non-comment task text: `openclaw automations scratch <jobId> --set "Check X and report"`. Removing the scratch with `--unset` also stops the suppression: a missing scratch does not skip runs.
+    - Examples: `# TODO: check X` alone → skipped. `## Checks` heading with nothing under it → skipped. `- [ ] check X` with no text after the checkbox → skipped. Any line with non-comment prose → runs.
+    - To stop a quiet heartbeat completely, disable the job (`openclaw automations disable <jobId>`) instead of relying on the empty scratch; see [Silent token suppression](/cli/cron#silent-token-suppression) for how `NO_REPLY` stays quiet when a run does execute.
+
   <Accordion title="Automations or heartbeat appear to prevent /new-style rollover">
     - Daily and idle reset freshness is not based on `updatedAt`; see [Session management](/concepts/session#session-lifecycle).
     - Automation wakeups, heartbeat runs, exec notifications, and gateway bookkeeping may update the session row for routing/status, but they do not extend `sessionStartedAt` or `lastInteractionAt`.
