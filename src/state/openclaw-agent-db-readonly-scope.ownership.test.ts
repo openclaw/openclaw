@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import {
-  closeHistoryDatabaseScopes,
+  closeIdleHistoryDatabaseScopes,
   withHistoryDatabase,
 } from "../config/sessions/session-transcript-worker-scopes.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
@@ -31,7 +31,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  closeHistoryDatabaseScopes();
+  closeIdleHistoryDatabaseScopes();
   for (const scope of scopes.splice(0)) {
     scope.close();
   }
