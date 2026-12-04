@@ -154,6 +154,14 @@ it("loads and inspects a chain with a large CA bundle and configured symlinks", 
   expect(exec).not.toHaveBeenCalled();
 });
 
+it("preserves a valid CA certificate with a leading UTF-8 BOM", async () => {
+  const config = await createConfig(CERT_PEM);
+  const caPath = path.join(path.dirname(config.certPath), "ca.pem");
+  const ca = `\uFEFF${CERT_PEM}`;
+  await fs.writeFile(caPath, ca);
+  expect((await loadTls({ ...config, caPath })).tlsOptions?.ca).toBe(ca);
+});
+
 it("rejects a truncated intermediate after a complete CA certificate", async () => {
   const config = await createConfig(CERT_PEM);
   const caPath = path.join(path.dirname(config.certPath), "ca.pem");

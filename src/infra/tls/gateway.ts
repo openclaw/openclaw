@@ -252,7 +252,9 @@ export async function loadGatewayTlsServerRuntime(
     const ca = caPath ? await fs.readFile(caPath, "utf8") : undefined;
     if (ca !== undefined) {
       // OpenSSL silently skips malformed CA material, including a truncated final PEM.
-      const [, ...certificates] = ca.split(/^-----BEGIN (?=(?:TRUSTED |X509 )?CERTIFICATE-----)/mu);
+      const [, ...certificates] = ca
+        .replace(/^\uFEFF/u, "")
+        .split(/^-----BEGIN (?=(?:TRUSTED |X509 )?CERTIFICATE-----)/mu);
       if (certificates.length === 0) {
         throw new Error("CA bundle contains no certificates");
       }
