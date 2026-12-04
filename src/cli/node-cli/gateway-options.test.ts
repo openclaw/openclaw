@@ -3,6 +3,11 @@ import { encodePairingSetupCode } from "../../pairing/setup-code.js";
 import { resolveNodeGatewayOptions, resolveNodePairGatewayOptions } from "./gateway-options.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
+const PAIRED_NODE = {
+  version: 1,
+  nodeId: "paired",
+  gateway: { host: "[::1]", tls: true, tlsFingerprint: TLS_FINGERPRINT, contextPath: "/old" },
+} as const;
 
 describe("node gateway options", () => {
   it("preserves ordered pairing endpoint candidates and pins only the direct endpoint", () => {
@@ -33,17 +38,21 @@ describe("node gateway options", () => {
     expect(resolveNodeGatewayOptions({}, null, pair).contextPath).toBe("/openclaw-gw");
   });
 
-  it("keeps origin-only pairing endpoints pathless", () => {
+  it("keeps an origin-only pairing endpoint free of another gateway's path and pin", () => {
     const pair = resolveNodePairGatewayOptions(
       encodePairingSetupCode({
-        url: "wss://gateway.example",
+        url: "wss://[::1]",
         bootstrapToken: "bootstrap-123",
       }),
     );
 
-    expect(resolveNodeGatewayOptions({}, null, pair)).toMatchObject({
+    expect(resolveNodeGatewayOptions({}, PAIRED_NODE, pair)).toMatchObject({
       contextPath: undefined,
-      gatewayCandidates: [{ host: "gateway.example", port: 443, tls: true }],
+      gatewayCandidates: [{ host: "[::1]", port: 443, tls: true }],
+    });
+    expect(resolveNodeGatewayOptions({ host: "::1" }, PAIRED_NODE, pair)).toMatchObject({
+      contextPath: undefined,
+      tlsFingerprint: undefined,
     });
   });
 
@@ -60,6 +69,13 @@ describe("node gateway options", () => {
       host: "manual.example",
       gatewayCandidates: undefined,
     });
+  });
+
+  it("keeps the saved pin for the same IPv6 address without brackets", () => {
+    expect(resolveNodeGatewayOptions({ host: "::1" }, PAIRED_NODE).tlsFingerprint).toBe(
+      TLS_FINGERPRINT,
+    );
+    expect(resolveNodeGatewayOptions({ host: "::2" }, PAIRED_NODE).tlsFingerprint).toBeUndefined();
   });
 
   it("canonicalizes explicit TLS pins and rejects invalid values", () => {
