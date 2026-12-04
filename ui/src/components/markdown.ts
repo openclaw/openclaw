@@ -212,7 +212,7 @@ export function renderSanitizedMarkdown(
       rendered = markdownParser.render(input, renderOptions);
     }
   } catch (err) {
-    // Fall back to escaped plain text when md.render() throws (#36213).
+    // Fall back to escaped plain text when md.render() throws.
     console.warn("[markdown] md.render failed, falling back to plain text:", err);
     rendered = toPlainTextElement(input, renderOptions);
   }

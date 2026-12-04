@@ -15,7 +15,10 @@ import {
   resolveTextChunksWithFallback,
   sendMediaWithLeadingCaption,
 } from "openclaw/plugin-sdk/reply-payload";
-import { hasExplicitReplyTarget } from "openclaw/plugin-sdk/reply-reference";
+import {
+  hasExplicitReplyTarget,
+  isSingleUseReplyToMode,
+} from "openclaw/plugin-sdk/reply-reference";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import {
   listWhatsAppSendResultMessageIds,
@@ -207,7 +210,8 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
   );
   const mediaList = normalizedReply.mediaUrls ?? [];
 
-  const quoteFirstOnly = transport.replyToMode === "first" && !hasExplicitReplyTarget(replyResult);
+  const quoteFirstOnly =
+    isSingleUseReplyToMode(transport.replyToMode ?? "off") && !hasExplicitReplyTarget(replyResult);
   const getQuote = () => {
     if (!replyResult.replyToId || (quoteFirstOnly && sendResults.length > 0)) {
       return undefined;

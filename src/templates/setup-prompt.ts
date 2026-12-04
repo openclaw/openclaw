@@ -115,7 +115,7 @@ function pluginStep(
 /**
  * The hidden first-turn message of an agent the Gateway created from a Template.
  * Creation is finished; the agent completes setup with its ordinary tools.
- * Greeting-first and pending-dependency rules: https://github.com/openclaw/openclaw/pull/198637.
+ * Greet the user before setup work; pending dependencies report separately.
  *
  * Every model round trip here is time the user waits in a quiet chat, so the Gateway supplies
  * what it already knows (the manifest's declarations and plugin states) and asks for the
@@ -181,7 +181,6 @@ export function buildTemplateOpeningMessage(
 
 /**
  * Bounded installation facts arrive after the opening, without repeating onboarding.
- * Follow-up ordering incident: https://github.com/openclaw/openclaw/pull/198637.
  */
 export function buildTemplateDependencyMessage(report: TemplateSetupReport): string {
   return [

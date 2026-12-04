@@ -358,6 +358,7 @@ function repairCodexSessionStoreRoutes(params: {
       entry.agentRuntimeOverride !== selectedRuntime;
     if (changedRuntimePins) {
       entry.agentRuntimeOverride = selectedRuntime;
+      delete entry.agentRuntimeOverrideSource;
     }
     const changedCodexRuntimeHarness =
       selectedRuntime === "codex" ? clearRepairedCodexSessionHarness(entry) : false;

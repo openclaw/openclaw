@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { mergeAcceptedSessionSpawnsForRun } from "../../agents/accepted-session-spawn.js";
 import { captureAgentTerminalSnapshot } from "../../agents/embedded-agent-runner/run/attempt-terminal-snapshot.js";
 import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
 import {
@@ -6,9 +7,15 @@ import {
   emptyAssistant,
   expectComplete,
 } from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import { createOperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
+import { persistRegistryFixture } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
+import { createAgentsWaitTool } from "../../agents/tools/agents-wait-tool.js";
+import { collectorRun } from "../../agents/tools/agents-wait-tool.test-support.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { toPluginCronChangedEvent } from "../../gateway/server-cron-plugin-job.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
@@ -239,6 +246,72 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       expect.objectContaining({ spawnOnlyHandoff: collect }),
     );
   });
+
+  it.each([
+    { child: "failed", collected: true, handoff: false },
+    { child: "running", collected: true, handoff: true },
+    { child: "failed", collected: false, handoff: true },
+  ] as const)(
+    "hands off a silent run unless agents_wait collected its terminal child ($child, collected: $collected)",
+    ({ child, collected, handoff }) =>
+      withOpenClawTestState(
+        { env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" } },
+        async () => {
+          await useRealOutcome();
+          const parentKey = "agent:main:main";
+          const childRun = collectorRun("run-child", parentKey);
+          persistRegistryFixture(
+            new Map([
+              [
+                "run-child",
+                {
+                  ...childRun,
+                  delivery: { status: "not_required" as const },
+                  ...(child === "failed"
+                    ? { collectorCompletion: { status: "failed" as const } }
+                    : {}),
+                },
+              ],
+            ]),
+          );
+          // The parent spawns a collector, optionally collects it with the real tool, then ends NO_REPLY.
+          harness.runWithModelFallbackMock.mockImplementationOnce(async () => {
+            const run = createOperationalRunInstanceRef("cron-parent");
+            mergeAcceptedSessionSpawnsForRun(run, [
+              { runId: "run-child", childSessionKey: childRun.childSessionKey, collector: true },
+            ]);
+            if (collected) {
+              await withGatewayToolCallerIdentity(
+                { agentId: "main", sessionKey: parentKey, operationalRunInstance: run },
+                () =>
+                  createAgentsWaitTool({ agentSessionKey: parentKey, agentId: "main" }).execute(
+                    "wait",
+                    { ids: ["run-child"], timeoutSeconds: 0 },
+                  ),
+              );
+            }
+            return {
+              result: {
+                result: {
+                  payloads: [{ text: "NO_REPLY" }],
+                  meta: { terminalReply: { disposition: "silent" } },
+                  acceptedSessionSpawns: mergeAcceptedSessionSpawnsForRun(run),
+                },
+              },
+              provider: "anthropic",
+              model: "claude-opus-4-8",
+              attempts: [],
+            };
+          });
+          mockDelivery(handoff ? { disposition: { kind: "error", error: "handoff failed" } } : {});
+          const result = await runTurn();
+          expect(harness.dispatchCronDeliveryMock).toHaveBeenLastCalledWith(
+            expect.objectContaining({ spawnOnlyHandoff: handoff }),
+          );
+          expectObjectFields(result, { status: handoff ? "error" : "ok" });
+        },
+      ),
+  );
 
   it("preserves structured-parent delivery failures after accepting a child", async () => {
     const mediaPayload = { mediaUrl: "https://example.invalid/chart.png" };

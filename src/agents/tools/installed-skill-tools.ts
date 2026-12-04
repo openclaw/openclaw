@@ -16,7 +16,7 @@ import {
 } from "../skill-instruction-result.js";
 import {
   resolveToolResultBudget,
-  toolResultFitsDeliveryBudget,
+  toolResultFitsBudget,
   type ToolResultBudget,
 } from "../tool-result-limits.js";
 import {
@@ -47,11 +47,7 @@ export function formatSkillInstructionsForModel(
   readCallable: boolean,
 ): { text: string; whole: boolean } {
   const text = formatSkillInstructions(instructions);
-  if (
-    !budget ||
-    instructions.relativePath !== undefined ||
-    toolResultFitsDeliveryBudget(text, budget)
-  ) {
+  if (!budget || instructions.relativePath !== undefined || toolResultFitsBudget(text, budget)) {
     return { text, whole: true };
   }
   const lines = instructions.content.split("\n");
@@ -68,7 +64,7 @@ export function formatSkillInstructionsForModel(
   let high = lines.length - 1;
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    if (toolResultFitsDeliveryBudget(render(middle), budget)) {
+    if (toolResultFitsBudget(render(middle), budget)) {
       low = middle;
     } else {
       high = middle - 1;

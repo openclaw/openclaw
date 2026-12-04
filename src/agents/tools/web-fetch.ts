@@ -497,7 +497,7 @@ export function createWebFetchTool(options?: {
   const cacheScope = options?.sandboxed
     ? sha256Hex(JSON.stringify([options.agentSessionKey ?? randomUUID(), options.sandboxRoot]))
     : options?.spillOwner
-      ? sha256Hex(JSON.stringify([options.spillOwner.agentId, options.spillOwner.sessionKey]))
+      ? sha256Hex(JSON.stringify([options.spillOwner.agentId, options.spillOwner.sessionId]))
       : undefined;
   const tool: AnyAgentTool = {
     label: "Web Fetch",
@@ -509,7 +509,6 @@ export function createWebFetchTool(options?: {
     execute: async (_toolCallId, args, signal, onUpdate) => {
       const {
         config,
-        preferRuntimeProviders,
         providerSelectionId,
         runtimeMetadata: runtimeWebFetch,
       } = resolveWebToolRuntimeContext({
@@ -547,7 +546,6 @@ export function createWebFetchTool(options?: {
           config,
           sandboxed: options?.sandboxed,
           runtimeWebFetch,
-          preferRuntimeProviders,
         });
       });
       const params = args as Record<string, unknown>;
@@ -881,4 +879,3 @@ export function createWebFetchTool(options?: {
     formatWebFetchTerminalPresentation(result),
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

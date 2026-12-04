@@ -33,6 +33,43 @@ enum ChatInlineGlyph {
         return Text(Image(uiImage: image)).foregroundStyle(.tint)
     }
 
+    /// A person's initials on their identity color, a little taller than a capital and centered on the
+    /// capitals of the name beside it. SwiftUI sets a `Text(Image)` with its bottom on the baseline and
+    /// ignores the image's own baseline offset, so the text run lowers it instead.
+    static func initials(_ name: String, hue: Int, font: Font, environment: EnvironmentValues) -> Text {
+        let cap: CGFloat = if #available(iOS 26, *) {
+            CTFontGetCapHeight(font.resolve(in: environment.fontResolutionContext).ctFont)
+        } else {
+            OpenClawChatTypography.bodyUIFont.capHeight
+        }
+        let side = (cap * 1.45).rounded()
+        let letters = OpenClawChatParticipantColors.initials(for: name)
+        let format = UIGraphicsImageRendererFormat.preferred()
+        let key = "initials/\(letters)/\(hue)/\(side)/\(format.scale)" as NSString
+        let drop = self.initialsBaselineOffset(side: side, cap: cap)
+        if let cached = self.cache.object(forKey: key) {
+            return Text(Image(uiImage: cached)).baselineOffset(drop)
+        }
+        let size = CGSize(width: side, height: side)
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            UIColor(OpenClawChatParticipantColors.initialsFill(hue: hue)).setFill()
+            UIBezierPath(ovalIn: CGRect(origin: .zero, size: size)).fill()
+            let label = NSAttributedString(string: letters, attributes: [
+                .font: UIFont.systemFont(ofSize: side * (letters.count > 1 ? 0.38 : 0.48), weight: .semibold),
+                .foregroundColor: UIColor.white,
+            ])
+            let bounds = label.size()
+            label.draw(at: CGPoint(x: (side - bounds.width) / 2, y: (side - bounds.height) / 2))
+        }.withRenderingMode(.alwaysOriginal)
+        self.cache.setObject(image, forKey: key)
+        return Text(Image(uiImage: image)).baselineOffset(drop)
+    }
+
+    /// How far below the baseline the disc's bottom goes so its center sits at half the cap height.
+    nonisolated static func initialsBaselineOffset(side: CGFloat, cap: CGFloat) -> CGFloat {
+        -(side - cap) / 2
+    }
+
     /// Exact filename overrides and extension families from ui/src/components/file-kind.ts.
     static func fileAsset(for path: String) -> String {
         let name = path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last?.lowercased() ?? ""

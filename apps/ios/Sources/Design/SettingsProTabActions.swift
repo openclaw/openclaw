@@ -628,6 +628,7 @@ extension SettingsProTab {
             }.map(self.gatewayRegistry.compactName) ?? String(localized: "Connection")
         case .gatewayDetails: String(localized: "Connection details")
         case .appleWatch: String(localized: "Apple Watch")
+        case .liveActivities: String(localized: "Live Activities")
         case .espSetup: String(localized: "ESP device setup")
         case .approvals: String(localized: "Approvals")
         case .diagnostics: String(localized: "Diagnostics")

@@ -19,8 +19,9 @@ import {
   resolveCliRuntimeOwnerFingerprint,
 } from "../cli-auth-epoch.js";
 import { resolveCliExecutableIdentity } from "../cli-executable-identity.js";
+import { openingCliForks, type LiveCliForkRequester } from "../cli-fork-requester.js";
 import { hashCliImageTurnEntryId } from "../cli-image-turn-correlation.js";
-import type { CliNativeReply, CliOutput } from "../cli-output-contracts.js";
+import type { CliNativeReplyCallbacks, CliOutput } from "../cli-output-contracts.js";
 import {
   detectImageReferences,
   hasHydratableMediaImages,
@@ -79,12 +80,10 @@ function exactToolAvailabilityError(params: {
   });
 }
 
-type ExecutePreparedCliRunOptions = {
+type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   /** Exact current-turn image snapshot approved by before_agent_run, reused on recovery. */
   promptImages?: ImageContent[];
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
-  /** Completed visible Claude text records; the runner persists them on every settlement. */
-  onNativeReply?: (reply: CliNativeReply) => void;
   /** Receives the exact composed prompt sent to the CLI, once per attempt. */
   onPromptPrepared?: (prompt: string) => void;
 };
@@ -132,15 +131,14 @@ export async function executePreparedCliRun(
     ? params.prompt
     : (context.openClawHistoryPrompt ?? params.prompt);
   // Recovery reuses preparation. A timeout fork must not receive a handoff for a plain resume.
-  const resumeContext =
+  const preparedResume =
     useResume &&
     cliSessionIdToUse === resolveCliSessionId(context.reusableCliSession) &&
     (params.forkCliSessionOnResume
       ? params.cliSessionBinding?.forkNextResume &&
         params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
-      : !params.cliSessionBinding?.forkNextResume)
-      ? context.resumeContext
-      : undefined;
+      : !params.cliSessionBinding?.forkNextResume);
+  const resumeContext = preparedResume ? context.resumeContext : undefined;
   const turnContext = [context.contextEngineSystemPromptAddition, resumeContext]
     .filter(Boolean)
     .join("\n\n");
@@ -269,6 +267,8 @@ export async function executePreparedCliRun(
   let outerCleanupError: Error | undefined;
   let forkResumeClaimed = false;
   let forkSuccessorObserved = false;
+  let openingFork: LiveCliForkRequester["opening"];
+  const run = params.admittedRunContext.operationalRunInstance;
   let forkSuccessorPersistence: Promise<void> | undefined;
   const observeForkSuccessor = (sessionId: string) => {
     if (
@@ -280,6 +280,9 @@ export async function executePreparedCliRun(
       return;
     }
     forkSuccessorObserved = true;
+    if (openingFork) {
+      openingFork.successorSessionId = sessionId;
+    }
     forkSuccessorPersistence = params.persistCliSessionForkSuccessor?.(sessionId);
     void forkSuccessorPersistence?.catch(() => undefined);
   };
@@ -638,6 +641,18 @@ export async function executePreparedCliRun(
             // The fork argument only applies at process startup; a cached warm child
             // would run inside the source session. Force a fresh spawn.
             await restartCliLiveSession(context);
+            if (preparedResume && context.forkReplay && resolvedSessionId) {
+              openingFork = {
+                ...context.forkReplay,
+                sourceSessionId: resolvedSessionId,
+                // A request hook can remove or replace the prepared handoff.
+                userEntryIds:
+                  resumeContext && sentPrompt.includes(resumeContext)
+                    ? context.forkReplay.userEntryIds
+                    : new Set(),
+              };
+              openingCliForks.set(run, openingFork);
+            }
           }
           return await executeAttempt();
         };
@@ -670,6 +685,9 @@ export async function executePreparedCliRun(
     }
     throw failure;
   } finally {
+    if (openingFork) {
+      openingCliForks.delete(run);
+    }
     try {
       await runCliCleanup(params, "cli-outer-resource", async () => {
         await systemPromptFile?.cleanup();

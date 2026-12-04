@@ -837,6 +837,21 @@ describe("google-interactions provider", () => {
     expect(result.errorCode).toBe("gateway_timeout");
   });
 
+  // Google documents completed, requires_action and incomplete; anything else is not a finished turn.
+  it.each(["requires_continuation", "in_progress", "a_future_status"])(
+    "never reports a turn that ended with status %s as complete",
+    async (status) => {
+      mockSse(completedSse({ status }) + "data: [DONE]\n\n");
+
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "test-api-key",
+      }).result();
+
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain(`status: ${status}`);
+    },
+  );
+
   it.each(["completion", "step.stop"])("maps cumulative %s usage and costs", async (source) => {
     const cumulativeUsage = {
       total_input_tokens: 100,
@@ -910,6 +925,11 @@ describe("google-interactions provider", () => {
 
   it.each([
     {
+      modelId: "gemini-3.5-flash",
+      reasoning: "medium" as const,
+      expected: { thinking_level: "medium", thinking_summaries: "auto" },
+    },
+    {
       modelId: "gemini-2.5-flash",
       reasoning: "low" as const,
       expected: { thinking_level: "low", thinking_summaries: "auto" },
@@ -954,6 +974,7 @@ describe("google-interactions provider", () => {
       ).result();
 
       const request = requestJson(fetchMock.mock.calls[0]?.[1]?.body);
+      expect(request).toHaveProperty("model", modelId);
       expect(request).toHaveProperty("generation_config", { ...expected, top_p: 0.4, seed: 7 });
     },
   );

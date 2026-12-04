@@ -24,6 +24,8 @@ import {
 import { setRuntimeAuthProfileStoreSnapshot } from "../../auth-profiles/runtime-snapshots.js";
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import type { PreparedModelThinkingCapability } from "../../model-catalog-lookup.js";
+import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
+import type { ProviderModelProfilePolicy } from "../../model-profile.types.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { createEmptyPreparedModelRuntimeFixture } from "../model.fixture.test-support.js";
 import { createEmptyAgentDiscoveryStores } from "../model.js";
@@ -80,6 +82,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
   let state: OpenClawTestState;
   let root: string;
   let preparedModelRuntime: PreparedModelRuntimeSnapshot;
+  let profilePolicy: ProviderModelProfilePolicy;
 
   beforeEach(async () => {
     state = await createOpenClawTestState({ label: "effort-route", scenario: "minimal" });
@@ -88,6 +91,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
       buildOpenAIProvider: () => ProviderPlugin;
     }>({ pluginId: "openai", artifactBasename: "api.js" });
     const provider = buildOpenAIProvider();
+    profilePolicy = provider;
     const pluginDir = path.resolve("extensions/openai");
     const loaded = loadPluginManifest(pluginDir);
     if (!loaded.ok) {
@@ -216,83 +220,105 @@ describe("selected route thinking metadata at runtime preparation", () => {
   );
 
   it.each([
-    ["platform", "absent"],
-    ["platform", "subscription"],
-    ["subscription", "absent"],
-    ["subscription", "platform"],
-  ] as const)("preserves %s disablement with %s prepared capability", async (route, capability) => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => {
-        throw new Error("unexpected network request");
-      }),
-    );
-    // Catalog projection is covered by model-resolution-consistency.test.ts;
-    // this boundary proves that runtime auth selection owns disablement.
-    const modelThinkingCapability =
-      capability === "absent"
-        ? undefined
-        : ({
-            provider: "openai",
-            modelId: MODEL_ID,
-            agentRuntime: "codex",
-            compat: {
-              supportedReasoningEfforts: capability === "platform" ? ["none", ...EFFORTS] : EFFORTS,
-            },
-          } satisfies PreparedModelThinkingCapability);
-    const runId = `effort-${route}-${capability}`;
-    const runtime = await withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
-      prepareEmbeddedRunRuntime({
-        assertCurrent: () => {},
-        runParams: {
-          runId,
-          admittedRunContext: createTestAdmittedRunContext(runId),
-          sessionId: "effort-session",
-          sessionKey: "agent:main:effort-session",
-          agentId: "main",
-          prompt: "Reply briefly.",
-          workspaceDir: root,
-          timeoutMs: 5_000,
-          config: preparedModelRuntime.config,
-          authProfileId: `openai:${route}`,
-          authProfileIdSource: "user",
-          thinkLevel: "off",
-          modelThinkingCapability,
-        },
-        provider: "openai",
-        modelId: MODEL_ID,
-        agentDir: preparedModelRuntime.agentDir,
-        workspaceDir: root,
-        globalLane: "test",
-        hookRunner: undefined,
-        hookContext: { sessionId: "effort-session", workspaceDir: root },
-        markStartupStage: () => {},
-        notifyExecutionPhase: () => {},
-        fallbackConfigured: false,
-        preparedModelRuntime,
-      }),
-    );
-    try {
-      const { effectiveModel, activePreparedAuthPlan } = runtime.snapshot();
-      const platform = route === "platform";
-      expect(activePreparedAuthPlan.modelRoute?.authRequirement).toBe(
-        platform ? "api-key" : "subscription",
+    ["platform", "absent", "same"],
+    ["platform", "subscription", "replacement"],
+    ["subscription", "absent", "same"],
+    ["subscription", "platform", "same"],
+  ] as const)(
+    "preserves %s disablement with %s capability and %s profile",
+    async (route, capability, profileSelection) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => {
+          throw new Error("unexpected network request");
+        }),
       );
-      expect(effectiveModel).toMatchObject({
-        baseUrl: platform ? PLATFORM : SUBSCRIPTION,
-        thinkingLevelMap: { off: platform ? "none" : null },
+      // Catalog projection is covered by model-resolution-consistency.test.ts;
+      // this boundary proves that runtime auth selection owns disablement.
+      const modelThinkingCapability =
+        capability === "absent"
+          ? undefined
+          : ({
+              provider: "openai",
+              modelId: MODEL_ID,
+              agentRuntime: "codex",
+              compat: {
+                supportedReasoningEfforts:
+                  capability === "platform" ? ["none", ...EFFORTS] : EFFORTS,
+              },
+            } satisfies PreparedModelThinkingCapability);
+      const runId = `effort-${route}-${capability}`;
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider: "openai",
+        modelId: profileSelection === "same" ? MODEL_ID : "gpt-5.4",
+        wireModelId: profileSelection === "same" ? MODEL_ID : "gpt-5.4",
+        runtime: "codex",
+        policy: profilePolicy,
       });
-      const efforts = effectiveModel.compat?.supportedReasoningEfforts ?? [];
-      if (modelThinkingCapability) {
-        expect(efforts).toEqual(expect.arrayContaining(EFFORTS));
+      const runtime = await withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
+        prepareEmbeddedRunRuntime({
+          assertCurrent: () => {},
+          runParams: {
+            runId,
+            admittedRunContext: createTestAdmittedRunContext(runId),
+            sessionId: "effort-session",
+            sessionKey: "agent:main:effort-session",
+            agentId: "main",
+            prompt: "Reply briefly.",
+            workspaceDir: root,
+            timeoutMs: 5_000,
+            config: preparedModelRuntime.config,
+            authProfileId: `openai:${route}`,
+            authProfileIdSource: "user",
+            thinkLevel: "off",
+            modelThinkingCapability,
+            preparedModelProfile,
+          },
+          provider: "openai",
+          modelId: MODEL_ID,
+          agentDir: preparedModelRuntime.agentDir,
+          workspaceDir: root,
+          globalLane: "test",
+          hookRunner: undefined,
+          hookContext: { sessionId: "effort-session", workspaceDir: root },
+          markStartupStage: () => {},
+          notifyExecutionPhase: () => {},
+          fallbackConfigured: false,
+          preparedModelRuntime,
+        }),
+      );
+      try {
+        const {
+          effectiveModel,
+          activePreparedAuthPlan,
+          preparedModelProfile: currentProfile,
+        } = runtime.snapshot();
+        if (profileSelection === "same") {
+          expect(currentProfile).toBe(preparedModelProfile);
+        } else {
+          expect(currentProfile).not.toBe(preparedModelProfile);
+          expect(currentProfile.modelProfile.resolved.context.canonicalModelId).toBe(MODEL_ID);
+        }
+        const platform = route === "platform";
+        expect(activePreparedAuthPlan.modelRoute?.authRequirement).toBe(
+          platform ? "api-key" : "subscription",
+        );
+        expect(effectiveModel).toMatchObject({
+          baseUrl: platform ? PLATFORM : SUBSCRIPTION,
+          thinkingLevelMap: { off: platform ? "none" : null },
+        });
+        const efforts = effectiveModel.compat?.supportedReasoningEfforts ?? [];
+        if (modelThinkingCapability) {
+          expect(efforts).toEqual(expect.arrayContaining(EFFORTS));
+        }
+        if (platform) {
+          expect(efforts).toContain("none");
+        } else {
+          expect(efforts).not.toContain("none");
+        }
+      } finally {
+        runtime.stopRuntimeAuthRefreshTimer();
       }
-      if (platform) {
-        expect(efforts).toContain("none");
-      } else {
-        expect(efforts).not.toContain("none");
-      }
-    } finally {
-      runtime.stopRuntimeAuthRefreshTimer();
-    }
-  });
+    },
+  );
 });

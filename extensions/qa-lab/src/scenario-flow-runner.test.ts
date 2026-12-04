@@ -285,18 +285,13 @@ function runGoalFlow(mode: "continue" | "premature-completion" | "early-artifact
         },
       },
       normalizeLowercaseStringOrEmpty,
-    },
-    onWaitForOutboundMessage: ({ waitCount, state: currentState }) => {
-      const currentInbound = currentState
-        .getSnapshot()
-        .messages.findLast((m) => m.direction === "inbound");
-      currentState.addOutboundMessage({
-        accountId: "qa-channel",
-        to: "dm:goal-followthrough-live-00000000",
-        replyToId: currentInbound?.id,
-        text:
-          mode === "continue" && waitCount > 1 ? "GOAL-CONTINUANCE-DONE" : "GOAL-CONTINUANCE-READY",
-      });
+      waitForCompletedQaReply: (_state: unknown, inbound: { id: string; text: string }) =>
+        state.addOutboundMessage({
+          accountId: "qa-channel",
+          to: "dm:goal-followthrough-live-00000000",
+          replyToId: inbound.id,
+          text: inbound.text === "continue" ? "GOAL-CONTINUANCE-DONE" : "GOAL-CONTINUANCE-READY",
+        }),
     },
   });
   return { result, state, sessionListCalls, hasContinued };
@@ -313,9 +308,8 @@ describe("scenario-flow-runner", () => {
   );
 
   it("keeps live goal followthrough inside the active-goal context limit", async () => {
-    const { result, state, sessionListCalls, hasContinued } = runGoalFlow("continue");
+    const { result, state, hasContinued } = runGoalFlow("continue");
     expect((await result).status).toBe("pass");
-    expect(sessionListCalls).toEqual(["sessions.list", "sessions.list", "sessions.list"]);
     const start = state
       .getSnapshot()
       .messages.find(

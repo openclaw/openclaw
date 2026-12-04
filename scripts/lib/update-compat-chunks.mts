@@ -601,7 +601,7 @@ export function resolveUpdateCompatibilityOrigin(
   if (info.imports.has(origin.symbol) || info.exports.has(origin.symbol)) {
     throw new Error(`Cannot resolve current source binding ${origin.module}:${origin.symbol}`);
   }
-  // The published 9.36 dispatcher moved in 5b4fdfcb22cf without a runtime
+  // The published 9.36 dispatcher moved without a runtime
   // re-export, keeping storage independent of dispatch. Remove this relocation
   // when 9.36 leaves the supported first-hop inventory.
   if (

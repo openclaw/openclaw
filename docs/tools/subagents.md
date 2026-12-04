@@ -34,8 +34,13 @@ follow-up thread.
 
 The Control UI shows the assigned task without model-only subagent instructions.
 When a Claude CLI session spawns a child with forked context, the child can use
-the message that requested the spawn. It receives that message as history
-alongside its delegated task.
+the opening request and recent guidance the parent accepted through `/steer`.
+The Gateway keeps the link to the requesting turn in memory. After a Gateway
+restart, or if that link has expired, the child receives the opening request and
+omits steering it can no longer match. The child receives this history alongside its task. If the replay limit is reached,
+the fork keeps the opening request and the most recent messages that fit. A
+stopped prompt and its partial reply take two slots and stay together. Older
+guidance remains in the copied session history.
 Named subagent sessions use their task title without an automatic “Subagent:”
 prefix; their parent relationship and view-only state still identify the run.
 

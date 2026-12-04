@@ -681,13 +681,7 @@ describe("qa mock openai server", () => {
           ],
         },
         "tool search qa check target=fake_plugin_tool_17. Call exactly that tool once and then summarize.",
-        toolResult(
-          "call_tool_call_1",
-          JSON.stringify({
-            tool: { name: "fake_plugin_tool_17" },
-            result: { content: [{ type: "text", text: "FAKE_PLUGIN_OK fake_plugin_tool_17" }] },
-          }),
-        ),
+        toolResult("call_tool_call_1", "FAKE_PLUGIN_OK fake_plugin_tool_17"),
       ),
       "FAKE_PLUGIN_OK fake_plugin_tool_17",
     ],
@@ -1343,17 +1337,7 @@ describe("qa mock openai server", () => {
     expect(
       await reply(
         server,
-        userInputs(
-          prompt,
-          call,
-          toolResult(
-            String(call.call_id),
-            JSON.stringify({
-              tool: { id: "write", name: "write", source: "core" },
-              result: { content: [{ type: "text", text: "Wrote 40 bytes" }] },
-            }),
-          ),
-        ),
+        userInputs(prompt, call, toolResult(String(call.call_id), "Wrote 40 bytes")),
         { tools },
       ),
     ).toContain("QA-SUBAGENT-TERMINAL-INTERNAL-MUST-NOT-LEAK");
@@ -2638,7 +2622,6 @@ describe("qa mock openai server", () => {
       }
     }
   });
-  /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
   function expectTextOnly(response: unknown, text: string) {
     expect(outputText(response)).toBe(text);
     expectNoTool(response);

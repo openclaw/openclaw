@@ -133,7 +133,7 @@ export function resolveSharedAuthStorePath(env: NodeJS.ProcessEnv = process.env)
  * `(provider, profileId)` pairs by separator-sensitive string concatenation.
  *
  * This lock is the serialization point that prevents the `refresh_token_reused`
- * storm when N agents share one OAuth profile (see issue #26322): every agent
+ * storm when N agents share one OAuth profile: every agent
  * that attempts a refresh acquires this same file lock, so only one HTTP
  * refresh is in-flight at a time and peers can adopt the resulting fresh
  * credentials instead of racing against a single-use refresh token.

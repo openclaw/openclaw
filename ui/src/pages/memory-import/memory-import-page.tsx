@@ -492,6 +492,7 @@ export function MemoryImportPage() {
             candidates: progress.candidates + chunk.candidates,
             staged: progress.staged + chunk.staged,
             complete: chunk.candidates === 0,
+            hasLegacyMatches: progress.hasLegacyMatches || Boolean(chunk.legacyProgress?.length),
           };
           state.backfillProgress = progress;
           publish();

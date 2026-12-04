@@ -715,7 +715,9 @@ const enSettings = {
     catalogFallback: "Couldn’t load the tool catalog. Showing built-in tools instead.",
     previewTitle: "Tool preview",
     previewSubtitle:
-      "Based on saved session settings and discovered tools. Availability is checked before each reply, when more tools may become available. Saved changes may take time to appear; unsaved edits aren’t included. Session:",
+      "Based on saved session settings and discovered tools. Availability is checked before each reply, when more tools may become available. Saved changes may take time to appear; unsaved edits aren’t included.",
+    previewSession: "Session:",
+    previewSessionKey: "Session key:",
     noSession: "No session",
     switchAgent: "Switch to this agent’s session to view its tool preview.",
     previewLoading: "Loading preview…",
@@ -1417,9 +1419,14 @@ const enSettings = {
       disabledHint: "Enable this app to include its models in the picker.",
       signInHint:
         "Open {name} on the computer running OpenClaw and check its sign-in, then check again.",
+      signInCommandHint:
+        "Run {command} in a terminal on the computer running OpenClaw to sign in, then check again.",
+      updateCommandHint:
+        "{name} could not list models. Update it with {command} in a terminal on the computer running OpenClaw, then check again.",
       discoveryHint:
         "Open {name} on the computer running OpenClaw and check its access and sign-in, then check again.",
       toggle: "Use {name}",
+      signIn: "Sign in to {name}",
       check: "Check again",
       checking: "Checking…",
       empty: "No supported coding apps yet.",

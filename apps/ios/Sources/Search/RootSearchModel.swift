@@ -72,15 +72,13 @@ enum RootSearchRanking {
     static let archivedLimit = 3
     static let messageLimit = 10
 
-    static func normalized(_ text: String) -> String {
+    private static func normalized(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
     }
 
     /// 3 exact name, 2 prefix, 1 contains, 0 no match.
-    static func rank(_ title: String, query: String) -> Int {
+    private static func rank(_ title: String, normalizedQuery query: String) -> Int {
         let title = self.normalized(title)
-        let query = self.normalized(query)
-        guard !query.isEmpty else { return 0 }
         if title == query { return 3 }
         if title.hasPrefix(query) { return 2 }
         return title.contains(query) ? 1 : 0
@@ -88,16 +86,23 @@ enum RootSearchRanking {
 
     /// Commands first, then at most ten catalog items; inside a rank, base items keep their
     /// alphabetical lead over catalog items, as the palette's stable sort does.
-    static func pages(base: [RootSearchPage], catalog: [RootSearchPage], query: String) -> [RootSearchPage] {
+    static func pages(
+        base: @autoclosure () -> [RootSearchPage],
+        catalog: @autoclosure () -> [RootSearchPage],
+        query: String) -> [RootSearchPage]
+    {
+        let query = self.normalized(query)
+        guard !query.isEmpty else { return [] }
+
         func ranked(_ items: [RootSearchPage]) -> [(page: RootSearchPage, rank: Int)] {
-            items.map { (page: $0, rank: self.rank($0.title, query: query)) }
+            items.map { (page: $0, rank: self.rank($0.title, normalizedQuery: query)) }
                 .filter { $0.rank > 0 }
                 .sorted {
                     if $0.rank != $1.rank { return $0.rank > $1.rank }
                     return $0.page.title.localizedStandardCompare($1.page.title) == .orderedAscending
                 }
         }
-        let matches = ranked(base) + ranked(catalog).prefix(self.catalogLimit)
+        let matches = ranked(base()) + ranked(catalog()).prefix(self.catalogLimit)
         return matches.enumerated()
             .sorted { $0.element.rank == $1.element.rank ? $0.offset < $1.offset : $0.element.rank > $1.element.rank }
             .map(\.element.page)
@@ -110,8 +115,10 @@ enum RootSearchRanking {
         query: String,
         limit: Int = Self.sessionLimit) -> [OpenClawChatSessionEntry]
     {
-        sessions.compactMap { session -> (session: OpenClawChatSessionEntry, exact: Bool)? in
-            let rank = self.rank(SessionPresentation.title(session), query: query)
+        let query = self.normalized(query)
+        guard !query.isEmpty else { return [] }
+        return sessions.compactMap { session -> (session: OpenClawChatSessionEntry, exact: Bool)? in
+            let rank = self.rank(SessionPresentation.title(session), normalizedQuery: query)
             return rank > 0 ? (session, rank == 3) : nil
         }
         .sorted {
@@ -207,8 +214,14 @@ final class RootSearchModel {
     }
 
     func retryMessages() {
+        guard self.messagePhase == .failed else { return }
+        self.messagePhase = .loading
         self.retryNonce += 1
+    }
+
+    func serverScopeChanged() {
         self.resetServerResults()
+        self.retryNonce += 1
     }
 
     private func resetServerResults() {
@@ -219,26 +232,39 @@ final class RootSearchModel {
         self.messagePhase = phase
     }
 
+    typealias Request = @Sendable (OpenClawChatGatewayRequest) async throws -> Data
+
     func runServerSearch(appModel: NodeAppModel, titleMatches: @escaping () -> Set<String>) async {
         guard self.asksServer else { return }
+        let agentID = appModel.chatDeliveryAgentId
+        let session = appModel.operatorSession
+        let route = await session.currentRoute()
+        await self.runServerSearch(agentID: agentID, titleMatches: titleMatches) { request in
+            guard let route else { throw CancellationError() }
+            return try await session.request(request, ifCurrentRoute: route)
+        }
+    }
+
+    func runServerSearch(agentID: String?, titleMatches: () -> Set<String>, request: Request) async {
+        guard self.asksServer else { return }
         let query = self.normalizedQuery
+        let searchID = self.serverSearchID
         // Typing pauses before the server is asked; each keystroke cancels the previous wait.
         do {
             try await Task.sleep(for: .milliseconds(250))
         } catch {
             return
         }
-        let agentID = appModel.chatDeliveryAgentId
-        let session = appModel.operatorSession
-        async let archivedRows = Self.loadArchived(query: query, agentID: agentID, session: session)
-        async let transcript = Self.searchTranscripts(query: query, agentID: agentID, session: session)
-        let archived = await archivedRows
-        guard !Task.isCancelled, query == self.normalizedQuery else { return }
-        // Archived rows match by title only and stay few, so they never crowd out live results.
-        self.archived = RootSearchRanking.sessions(archived ?? [], query: query, limit: RootSearchRanking.archivedLimit)
-        self.archivedPhase = archived == nil ? .failed : .done
+        async let transcript = Self.searchTranscripts(query: query, agentID: agentID, send: request)
+        if self.archivedPhase == .loading {
+            let archived = await Self.loadArchived(query: query, agentID: agentID, send: request)
+            guard !Task.isCancelled, searchID == self.serverSearchID else { return }
+            self.archived = RootSearchRanking.sessions(
+                archived ?? [], query: query, limit: RootSearchRanking.archivedLimit)
+            self.archivedPhase = archived == nil ? .failed : .done
+        }
         let result = await transcript
-        guard !Task.isCancelled, query == self.normalizedQuery else { return }
+        guard !Task.isCancelled, searchID == self.serverSearchID else { return }
         switch result {
         case let .success(found):
             self.messages = RootSearchRanking.messages(
@@ -307,7 +333,7 @@ final class RootSearchModel {
     private static func loadArchived(
         query: String,
         agentID: String?,
-        session: GatewayNodeSession) async -> [OpenClawChatSessionEntry]?
+        send: Request) async -> [OpenClawChatSessionEntry]?
     {
         let request = OpenClawChatGatewayRequests.sessionsList(
             limit: RootSearchRanking.sessionLimit,
@@ -318,8 +344,7 @@ final class RootSearchModel {
         var params = request.params
         params["excludeSubagents"] = AnyCodable(true)
         do {
-            let data = try await session.request(
-                method: request.method, params: params, timeoutMs: request.timeoutMs)
+            let data = try await send(.init(method: request.method, params: params, timeoutMs: request.timeoutMs))
             let rows = try await GatewayPayloadDecoding.decode(OpenClawChatSessionsListResponse.self, from: data)
                 .sessions
             return CommandCenterTab.listedSessions(rows)
@@ -331,7 +356,7 @@ final class RootSearchModel {
     private static func searchTranscripts(
         query: String,
         agentID: String?,
-        session: GatewayNodeSession) async -> Result<TranscriptResult, Error>
+        send: Request) async -> Result<TranscriptResult, Error>
     {
         let request = OpenClawChatGatewayRequests.sidebarTranscriptSearch(
             query: OpenClawChatSidebarQuery(agentID: agentID, search: query))
@@ -341,8 +366,7 @@ final class RootSearchModel {
             params["scope"] = AnyCodable(scope)
         }
         do {
-            let data = try await session.request(
-                method: request.method, params: params, timeoutMs: request.timeoutMs)
+            let data = try await send(.init(method: request.method, params: params, timeoutMs: request.timeoutMs))
             return try .success(JSONDecoder().decode(TranscriptResult.self, from: data))
         } catch {
             return .failure(error)

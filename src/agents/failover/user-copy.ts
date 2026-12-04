@@ -15,6 +15,7 @@ import {
   parseApiErrorPayload,
 } from "../../shared/assistant-error-format.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
+import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
   renderAssistantRequestFailureCopy,
@@ -146,46 +147,51 @@ export function renderRateLimitRecoveryStopped(retries: number): string {
 
 type RateLimitResetContext = {
   rateLimitResetAt?: number;
+  rateLimitAccounts?: FallbackAttemptRecord["rateLimitAccounts"];
   provider?: string;
   model?: string;
   locale?: string;
   timeZone?: string;
   nowMs?: number;
+  /** Overload wording; the provider-stated wait renders the same way. */
+  overloaded?: boolean;
 };
 
 /** Provider deadlines outrank generic retry advice; diagnostic bodies never become this copy. */
 export function renderRateLimitResetCopy(params: RateLimitResetContext): string | undefined {
+  const { nowMs = Date.now(), rateLimitAccounts: accounts } = params;
   const resetAt = params.rateLimitResetAt ?? 0;
-  const remainingMs = resetAt - (params.nowMs ?? Date.now());
-  if (remainingMs <= 60_000 || !Number.isFinite(remainingMs)) {
+  if (resetAt - nowMs <= 60_000 || !Number.isFinite(resetAt - nowMs)) {
     return undefined;
   }
-  const unit = remainingMs >= 86_400_000 ? "day" : remainingMs >= 3_600_000 ? "hour" : "minute";
-  const divisor = unit === "day" ? 86_400_000 : unit === "hour" ? 3_600_000 : 60_000;
-  const options: Intl.DateTimeFormatOptions = {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-    timeZone: params.timeZone,
+  const format = (at: number) => {
+    const remainingMs = at - nowMs;
+    const unit = remainingMs >= 86_400_000 ? "day" : remainingMs >= 3_600_000 ? "hour" : "minute";
+    const divisor = unit === "day" ? 86_400_000 : unit === "hour" ? 3_600_000 : 60_000;
+    const options: Intl.DateTimeFormatOptions = {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+      timeZone: params.timeZone,
+    };
+    try {
+      return `${new Intl.RelativeTimeFormat(params.locale).format(Math.ceil(remainingMs / divisor), unit)} (${new Intl.DateTimeFormat(params.locale, options).format(at)})`;
+    } catch {
+      // Invalid saved display preferences must not hide the provider's reset.
+      return `${new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit)} (${new Date(at).toISOString()})`;
+    }
   };
-  let absolute: string;
-  let relative: string;
-  try {
-    absolute = new Intl.DateTimeFormat(params.locale, options).format(resetAt);
-    relative = new Intl.RelativeTimeFormat(params.locale).format(
-      Math.ceil(remainingMs / divisor),
-      unit,
-    );
-  } catch {
-    // Invalid saved display preferences must not hide the provider's reset.
-    absolute = new Date(resetAt).toISOString();
-    relative = new Intl.RelativeTimeFormat("en").format(Math.ceil(remainingMs / divisor), unit);
+  const provider = params.provider?.trim() && resolveProviderDisplayName(params.provider.trim());
+  const model = params.model?.trim();
+  const route = provider && model ? `${provider} (${model})` : provider || model || "This model";
+  // The enforced reset stays the latest; account facts only add which account resets first.
+  if (accounts && accounts.earliest.at > nowMs) {
+    return `⚠️ Retry with account ${accounts.earliest.account} ${format(accounts.earliest.at)}. Account ${accounts.latest.account} resets ${format(accounts.latest.at)}. To try sooner, choose another model or set up fallbacks in Settings.`;
   }
-  const route = [params.provider, params.model].filter(Boolean).join("/") || "This model";
-  return `⚠️ ${route} is rate-limited. The provider says to retry ${relative} (${absolute}). Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
+  return `⚠️ ${route} is ${params.overloaded ? "overloaded" : "rate-limited"}. The provider says to retry ${format(resetAt)}. Choose another model in the model picker, or configure Model fallbacks in Settings (\`agents.defaults.model.fallbacks\`).`;
 }
 
 /** Render rate-limit versus overload copy from the canonical classified reason. */
@@ -196,16 +202,14 @@ export function renderRateLimitOrOverloadedCopy(
     rateLimitRetriesExhausted?: number;
   },
 ): string {
-  const resetCopy = params.reason === "rate_limit" ? renderRateLimitResetCopy(params) : undefined;
-  if (resetCopy) {
-    return resetCopy;
-  }
-  const exhaustion =
-    params.reason === "rate_limit"
+  // A provider-stated wait outranks generic "in a moment" advice for both reasons.
+  const deadlineCopy =
+    renderRateLimitResetCopy({ ...params, overloaded: params.reason === "overloaded" }) ??
+    (params.reason === "rate_limit"
       ? renderRateLimitRetryExhaustion(params.rateLimitRetriesExhausted)
-      : undefined;
-  if (exhaustion) {
-    return exhaustion;
+      : undefined);
+  if (deadlineCopy) {
+    return deadlineCopy;
   }
   const raw = params.raw ?? "";
   if (MODEL_CAPACITY_ERROR_RE.test(raw)) {
@@ -739,13 +743,12 @@ const AUTH_PROFILE_RECOVERY_REASONS = new Set<FailoverReason>([
 ]);
 
 export function renderAuthProfileFailoverCopy(params: AuthProfileFailureCopyParams): string {
+  const provider = resolveProviderDisplayName(params.provider);
   const description = params.allInCooldown
-    ? AUTH_PROFILE_COOLDOWN_COPY[params.reason](params.provider)
-    : AUTH_PROFILE_DIRECT_COPY[params.reason]?.(params.provider);
+    ? AUTH_PROFILE_COOLDOWN_COPY[params.reason](provider)
+    : AUTH_PROFILE_DIRECT_COPY[params.reason]?.(provider);
   const hint = AUTH_PROFILE_RECOVERY_REASONS.has(params.reason) ? params.recoveryHint : null;
-  return [description ?? authProfileUnavailableCopy(params.provider), hint]
-    .filter(Boolean)
-    .join(" ");
+  return [description ?? authProfileUnavailableCopy(provider), hint].filter(Boolean).join(" ");
 }
 
 export function renderControlUiAgentFailureCopy(): string {

@@ -8,6 +8,7 @@ import {
 import type { PluginHookAfterToolCallEvent } from "../../plugins/hook-types.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { resolveToolResultBudget, toolResultFitsBudget } from "../tool-result-limits.js";
 import { runAgentHarnessAfterToolCallHook } from "./hook-helpers.js";
 import { createAgentHarnessToolExecutionBoundaryRegistry } from "./tool-execution.js";
 import { runAgentHarnessToolInvocation } from "./tool-invocation.js";
@@ -191,6 +192,37 @@ it.each([false, true])(
     expect(boundaries.consume(call.toolCallId)).toBeUndefined();
   },
 );
+
+// Codex and Agents API used to send a thrown tool's error text to the model at any size.
+it("bounds the error text an adapter sends to the model", async () => {
+  const message = `FIRST-LINE\n${"error detail ".repeat(20_000)}\nLAST-LINE`;
+  const failure = await runAgentHarnessToolInvocation({
+    tool: {
+      name: "exec",
+      label: "exec",
+      description: "Execute a tool.",
+      parameters: Type.Object({}, { additionalProperties: true }),
+      execute: async () => {
+        throw new Error(message);
+      },
+    },
+    call: { ...call, arguments: {} },
+    signal: new AbortController().signal,
+    boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
+    applyMiddleware: async (event) => event.result,
+    resultBound: { contextWindowTokens: 32_000, spill: false },
+    onResult: () => {
+      throw new Error("expected the tool to fail");
+    },
+    onError: (bounded) => bounded,
+  });
+
+  expect(failure.message.length).toBeLessThan(message.length);
+  expect(toolResultFitsBudget(failure.message, resolveToolResultBudget(32_000))).toBe(true);
+  expect(failure.message).toContain("FIRST-LINE");
+  expect(failure.message).toContain("LAST-LINE");
+  expect(failure.message).toContain("Incomplete result");
+});
 
 function invokeTool(
   result: AgentToolResult<unknown>,

@@ -326,7 +326,7 @@ it.each(["retained", "skipped", "rebound"] as const)(
         false,
       );
       expect(session).toBeDefined();
-      // A later update cold-archives the already-imported June history (issue #204834).
+      // A later update cold-archives the already-imported June history.
       const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
       database.db
         .prepare(
