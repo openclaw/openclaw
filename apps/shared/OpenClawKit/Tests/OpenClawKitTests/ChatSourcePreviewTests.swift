@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import OpenClawKit
+import Synchronization
 import Testing
 @testable import OpenClawChatUI
 
@@ -332,18 +334,34 @@ struct ChatSourcePreviewTests {
         #expect((projector.project([answer, inline])[answer.id] ?? []).isEmpty)
     }
 
-    @Test func `unfinished replies and unwrapped source prose never become completed previews`() {
+    @Test func `unfinished replies never become previews and unframed or whole-framed fields are read`() throws {
         let commentary = OpenClawChatMessage(
             role: "assistant",
             content: [.init(type: "text", text: "[source](\(self.first))", mimeType: nil, fileName: nil, content: nil)],
             timestamp: 3, transcriptRunID: self.runID, phase: "commentary")
         let answer = self.answer("[source](\(self.first))")
-        let result = self.search([["url": self.first, "title": "Unwrapped title", "snippet": "Unwrapped snippet"]])
+        let rows: [[String: Any]] = [["url": self.first, "title": "Unwrapped title", "snippet": "Unwrapped snippet"]]
+        let result = self.search(rows)
         var projector = ChatSourcePreviewProjector()
         let previews = projector.project([result, commentary, answer])
         #expect(previews[commentary.id] == nil)
-        #expect(previews[answer.id]?.first?.title == "example.com")
-        #expect(previews[answer.id]?.first?.excerpt == nil)
+        #expect(previews[answer.id]?.first?.title == "Unwrapped title")
+        #expect(previews[answer.id]?.first?.excerpt == "Unwrapped snippet")
+        let jsonText = try String(
+            decoding: JSONSerialization.data(withJSONObject: self.searchPayload(rows)), as: UTF8.self)
+        let framedText = OpenClawChatMessage(
+            role: "toolResult",
+            content: [.init(
+                type: "text", text: self.wrap(jsonText, name: "web_search"), mimeType: nil, fileName: nil,
+                content: nil)],
+            timestamp: 2, transcriptRunID: self.runID, toolName: "web_search")
+        var wholeFrame = ChatSourcePreviewProjector()
+        #expect(wholeFrame.project([framedText, answer])[answer.id]?.first?.title == "Unwrapped title")
+        let clippedSnippet = self.wrap("Recorded snippet", name: "web_search")
+            .components(separatedBy: "\n<<<END_")[0]
+        let clipped = self.search([["url": self.first, "title": "Guide", "snippet": clippedSnippet]])
+        var clippedProjector = ChatSourcePreviewProjector()
+        #expect(clippedProjector.project([clipped, answer])[answer.id]?.first?.excerpt == nil)
     }
 
     @Test func `bare cited URLs retain reading order without using URLs inside code`() {
@@ -438,6 +456,38 @@ struct ChatSourcePreviewTests {
         #expect(cards(footer("error", cites: self.first)).isEmpty)
         #expect(cards(footer("error")) == [self.second])
         #expect(cards(footer("error", ownsFooter: false)).isEmpty)
+    }
+
+    @Test @MainActor func `refresh keeps the current context and lands only a changed one`() async throws {
+        let state = ChatSourcePreviewState()
+        let gateway = try #require(URL(string: "https://gateway.example.com"))
+        let current = OpenClawChatSourceContext(gatewayURL: gateway, basePath: "", automaticallyFetchFavicons: true)
+        state.refresh { current }
+        await waitForObservedState { state.context == current }
+
+        let notified = Mutex(false)
+        withObservationTracking { _ = state.context } onChange: { notified.withLock { $0 = true } }
+        let gate = AsyncStream<Void>.makeStream()
+        let returning = AsyncStream<Void>.makeStream()
+        state.refresh {
+            for await _ in gate.stream {
+                break
+            }
+            returning.continuation.yield()
+            return current
+        }
+        // Favicons keep their context while the refresh loads, and the same context lands as no change.
+        #expect(state.context == current)
+        gate.continuation.yield()
+        var landed = returning.stream.makeAsyncIterator()
+        _ = await landed.next()
+        let didNotify = notified.withLock { $0 }
+        #expect(state.context == current)
+        #expect(!didNotify)
+
+        let changed = OpenClawChatSourceContext(gatewayURL: gateway, basePath: "", automaticallyFetchFavicons: false)
+        state.refresh { changed }
+        await waitForObservedState { state.context == changed }
     }
 
     private func answer(_ text: String) -> OpenClawChatMessage {

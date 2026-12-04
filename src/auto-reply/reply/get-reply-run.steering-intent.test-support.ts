@@ -91,6 +91,7 @@ async function prepareIngress(body: string, authorized = true): Promise<Prepared
       ...params,
       ...routed.result,
       ...levels,
+      model: params.model,
       defaultActivation: routed.result.defaultActivation,
       ctx,
       sessionCtx,
@@ -197,7 +198,7 @@ export function registerSteeringIntentProducerCases(params: {
             expect(queueMessage).not.toHaveBeenCalled();
             expect(followup).not.toHaveBeenCalled();
           } finally {
-            clearFollowupQueue(produced.queueKey);
+            clearFollowupQueue(produced.queueKey, "reset");
           }
           return undefined;
         });

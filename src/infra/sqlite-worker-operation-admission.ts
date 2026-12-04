@@ -15,7 +15,6 @@ import {
   prepareSqliteDatabaseAdmissionAsync,
   retainPreparedSqliteDatabaseAdmissionLocation,
   readSqliteDatabaseAdmissions,
-  retainSqliteDatabaseAdmissionLocation,
 } from "./sqlite-database-admission.js";
 import {
   readSqliteWorkerAdmissionDecision,
@@ -157,7 +156,7 @@ function createOperationAdmission(
     assertRelayCurrent,
     inOwnerContext: AsyncLocalStorage.snapshot(),
   };
-  // Only accepted broker creation attaches filesystem completion to its decision.
+  // Submitted physical acquisition remains owned even after its waiting decision is refused.
   const decisions = new Map<Int32Array, Promise<void> | undefined>();
   let finishing: Promise<void> | undefined;
   const databaseReplies = createSqliteDatabaseAdmissionReplies();
@@ -242,25 +241,22 @@ function createOperationAdmission(
             ? expected
             : undefined;
         const upstream = getSqliteDatabaseAdmissionUpstream();
-        const prepared =
-          !message.create &&
-          (!message.location ||
-            retainPreparedSqliteDatabaseAdmissionLocation(
-              message.location,
-              expectedIdentity,
-              observedLocation,
-            ));
-        if (!upstream && prepared) {
-          publishFacts(admissions);
-          return;
-        }
-        if (
-          !upstream &&
-          message.location &&
-          (!message.create || authority || assertRelayCreation)
-        ) {
+        if (!upstream) {
           const location = message.location;
-          const createRequest = message.create;
+          // Without a creation owner, this can observe an existing file but cannot create one.
+          const createRequest = authority || assertRelayCreation ? message.create : undefined;
+          if (
+            !location ||
+            (!createRequest &&
+              retainPreparedSqliteDatabaseAdmissionLocation(
+                location,
+                expectedIdentity,
+                observedLocation,
+              ))
+          ) {
+            publishFacts(admissions);
+            return;
+          }
           const assertCurrent = () => {
             assertWaiting();
             if (closed || callbacks !== currentCallbacks || databaseAuthority !== authority) {
@@ -280,6 +276,14 @@ function createOperationAdmission(
                 expectedIdentity,
                 observedLocation,
                 assertCurrent,
+                retainAcquisition(completion) {
+                  decisions.set(decision, completion);
+                  void completion.catch((error: unknown) => {
+                    if (!cleanupFailures.includes(error)) {
+                      cleanupFailures.push(error);
+                    }
+                  });
+                },
                 ...(createRequest
                   ? {
                       create: {
@@ -314,15 +318,6 @@ function createOperationAdmission(
                           assertCurrent();
                           currentCallbacks.inOwnerContext(() => authority.assertAccess());
                           coldOpenPath = undefined;
-                        },
-                        retain(completion: Promise<void>) {
-                          // The same waiting decision now also owns the submitted host effect.
-                          decisions.set(decision, completion);
-                          void completion.catch((error: unknown) => {
-                            if (!cleanupFailures.includes(error)) {
-                              cleanupFailures.push(error);
-                            }
-                          });
                         },
                       },
                     }
@@ -375,48 +370,21 @@ function createOperationAdmission(
         if (closed) {
           throw new SqliteWorkerError("SQLite worker admission is closed", "closed");
         }
-        if (upstream) {
-          if (upstream.closed) {
-            throw new SqliteWorkerError("SQLite admission upstream is closed", "closed");
-          }
-          // A descendant publication must reach the descriptor owner before its sibling opens.
-          installSqliteDatabaseAdmissions(
-            withSqliteDatabaseAdmissionWait(
-              {
-                deadlineAtMs,
-                assertActive: assertWaiting,
-              },
-              () =>
-                exchangeDatabaseAdmissions(
-                  upstream.port,
-                  admissions,
-                  location,
-                  create ? "admitted" : undefined,
-                  observedLocation,
-                ),
-            ),
-          );
-        } else if (location) {
-          try {
-            assertWaiting();
-            if (create) {
-              prepareSqliteDatabaseAdmission(location, { create: true });
-            }
-            const identity = databaseAuthority?.databaseIdentity;
-            retainSqliteDatabaseAdmissionLocation(
-              location,
-              identity &&
-                (location === identity.databasePath || location === databaseAuthority?.databasePath)
-                ? identity
-                : undefined,
-              observedLocation,
-            );
-          } catch (error) {
-            if (!isRecord(error) || error.code !== "ENOENT") {
-              throw error;
-            }
-          }
+        if (upstream.closed) {
+          throw new SqliteWorkerError("SQLite admission upstream is closed", "closed");
         }
+        // A descendant publication must reach the descriptor owner before its sibling opens.
+        installSqliteDatabaseAdmissions(
+          withSqliteDatabaseAdmissionWait({ deadlineAtMs, assertActive: assertWaiting }, () =>
+            exchangeDatabaseAdmissions(
+              upstream.port,
+              admissions,
+              location,
+              create ? "admitted" : undefined,
+              observedLocation,
+            ),
+          ),
+        );
         publishFacts(admissions);
       } catch (error) {
         failFacts(error, coldOpenPath);
@@ -662,7 +630,7 @@ function createOperationAdmission(
           "closed",
         );
       }
-      // Finish closes before draining, so queued requests cannot submit a new CREATE.
+      // Finish closes before draining, so queued requests cannot submit another acquisition.
       // Use the actual method so installed finish observers retain their existing order.
       const completion = admission.finish();
       if (completion !== undefined) {
@@ -679,7 +647,7 @@ function createOperationAdmission(
       closed = true;
       // Receipts remain observable; late requests can no longer obtain authority.
       service();
-      const acceptedCreations = [...decisions.values()].filter(
+      const acceptedAcquisitions = [...decisions.values()].filter(
         (pending): pending is Promise<void> => pending !== undefined,
       );
       for (const decision of decisions.keys()) {
@@ -711,11 +679,11 @@ function createOperationAdmission(
         callbacks = undefined;
         databaseReplies.release(admission);
       };
-      if (acceptedCreations.length === 0) {
+      if (acceptedAcquisitions.length === 0) {
         release();
         return undefined;
       }
-      finishing = Promise.allSettled(acceptedCreations)
+      finishing = Promise.allSettled(acceptedAcquisitions)
         .then(release)
         .finally(() => {
           finishing = undefined;

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -41,7 +42,7 @@ import { resolveOfficialExternalPluginRepairHint } from "../plugins/official-ext
 import { runExec } from "../process/exec.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { assertRuntimeMediaRequestSecretOwnerAvailable } from "../secrets/runtime-media-secret-owner.js";
-import { MediaAttachmentCache } from "./attachments.cache.js";
+import { maxBytesError, MediaAttachmentCache } from "./attachments.cache.js";
 import { resolveCliOutput } from "./cli-output.js";
 import { CLI_OUTPUT_MAX_BUFFER, MIN_AUDIO_FILE_BYTES } from "./defaults.constants.js";
 import {
@@ -62,7 +63,11 @@ import {
 } from "./provider-execution.js";
 import { getMediaUnderstandingProvider, normalizeMediaProviderId } from "./provider-registry.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
-import { resolveCliModelEntry, resolveEntryRunOptions } from "./resolve.js";
+import {
+  resolveCliModelEntry,
+  resolveEntryRunOptions,
+  resolveImageRequestEndpoint,
+} from "./resolve.js";
 import { isTranscriptArtifactText } from "./transcription-text.js";
 import type { AudioTranscriptionRequest } from "./types.js";
 
@@ -83,24 +88,28 @@ function resolveProviderQuery(
 ): ProviderQuery | undefined {
   const { providerId, config, entry } = params;
   const query: ProviderQuery = {};
-  for (const [key, value] of Object.entries({
-    ...config?.providerOptions?.[providerId],
-    ...entry.providerOptions?.[providerId],
-  })) {
-    if (value !== undefined) {
-      // Preserve assignment semantics for prototype-named query keys.
-      query[key] = value;
+  const layers = [config?.providerOptions?.[providerId], entry.providerOptions?.[providerId]];
+  for (const options of layers) {
+    if (!options) {
+      continue;
     }
-  }
-  if (providerId === "deepgram") {
-    for (const [input, output] of [
-      ["detectLanguage", "detect_language"],
-      ["smartFormat", "smart_format"],
-    ] as const) {
-      const value = query[input];
+    for (const [key, value] of Object.entries(options)) {
       if (value !== undefined) {
-        query[output] = value;
-        delete query[input];
+        // Preserve assignment semantics for prototype-named query keys.
+        query[key] = value;
+      }
+    }
+    if (providerId === "deepgram") {
+      // Resolve aliases within this layer before applying the next layer's overrides.
+      for (const [input, output] of [
+        ["detectLanguage", "detect_language"],
+        ["smartFormat", "smart_format"],
+      ] as const) {
+        const value = options[input];
+        if (value !== undefined) {
+          query[output] = value;
+          delete query[input];
+        }
       }
     }
   }
@@ -142,7 +151,9 @@ export function buildModelDecision(params: {
   };
 }
 
-export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language">;
+export type MediaRequestOverrides = Pick<AudioTranscriptionRequest, "prompt" | "language"> & {
+  modelOverride?: ProviderModelRef;
+};
 
 function assertMinAudioSize(params: { size: number; attachmentIndex: number }): void {
   if (params.size >= MIN_AUDIO_FILE_BYTES) {
@@ -242,15 +253,13 @@ export async function runProviderEntry(params: {
       });
     } catch (error) {
       if (error instanceof ImageOptimizationLimitError) {
-        throw new MediaUnderstandingSkipError(
-          "maxBytes",
-          `Attachment ${params.attachmentIndex + 1} exceeds maxBytes ${error.maxBytes}`,
-        );
+        throw maxBytesError({ attachmentIndex: params.attachmentIndex, maxBytes: error.maxBytes });
       }
       throw error;
     }
     const provider = getMediaUnderstandingProvider(requestProviderId, params.providerRegistry);
     const imageInput = {
+      requestEndpoint: resolveImageRequestEndpoint(params.config, entry),
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
       mime: optimizedMedia.mime,

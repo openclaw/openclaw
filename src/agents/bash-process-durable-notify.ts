@@ -10,10 +10,13 @@ import {
 } from "./subagents/spawn/subagent-capabilities.js";
 import { withoutGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
-/** Restart completions are fresh host input, never restored requester continuations. */
+/** Adoption captures the chat with no caller; the exit wakes it as the process's saved requester. */
 export async function prepareAdoptedDurableProcessNotification(
   session: ProcessSession,
 ): Promise<void> {
+  // Pre-custody records cannot prove who requested their next turn. Keep the result visible,
+  // but require a new request instead of borrowing the current session principal.
+  session.operatorSource ??= { kind: "unavailable", reason: "no-source" };
   session.notifySessionTarget = undefined;
   const { agentId, sessionKey } = session;
   if (

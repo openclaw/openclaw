@@ -3,19 +3,109 @@
  *
  * Creates owner-only log files without reusing predictable names.
  */
-import { randomBytes } from "node:crypto";
-import { createWriteStream } from "node:fs";
-import { open, unlink } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { createWriteStream, lstatSync, mkdirSync } from "node:fs";
+import { lstat, open, realpath, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
+import { resolveStateDir } from "../../../config/state-dir.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.types.js";
 import { getSandboxInputStager } from "../../sandbox/input-staging.js";
+
+/** The chat whose full tool outputs a spill holds. */
+export type SpillOwner = { agentId: string; sessionId: string };
+
+const durableLogRoot = () => join(resolveStateDir(), "processes");
+
+/** One private directory per transcript, stable across restarts. Neither id is a path segment. */
+function resolveSpillDir(owner: SpillOwner, parent?: string): string {
+  const id = createHash("sha256")
+    .update(JSON.stringify([owner.agentId, owner.sessionId]))
+    .digest("hex")
+    .slice(0, 32);
+  // Each OS user gets its own parent, since a shared /tmp parent is not traversable by others.
+  const user = typeof process.getuid === "function" ? `-${process.getuid()}` : "";
+  return join(parent ?? join(tmpdir(), `openclaw-tool-output${user}`), id);
+}
+
+/** Throws unless `path` itself is a directory only this user owns and can open. */
+function assertPrivateDir(path: string): void {
+  const stat = lstatSync(path);
+  if (
+    !stat.isDirectory() ||
+    // Windows stat bits do not describe access; there the per-user temp dir is private.
+    (process.platform !== "win32" && (stat.mode & 0o077) !== 0) ||
+    (typeof process.getuid === "function" && stat.uid !== process.getuid())
+  ) {
+    throw new Error("Private output directory is not owner-only");
+  }
+}
+
+/** Creates the chat's directory, checking the per-user parent before creating inside it. */
+function ensurePrivateDir(dir: string): string {
+  for (const path of [dirname(dir), dir]) {
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    assertPrivateDir(path);
+  }
+  return dir;
+}
+
+/** Durable logs keep the process registry's lifetime, not the OS temp directory's. */
+export function ensureDurableLogDir(owner?: SpillOwner): string {
+  const root = durableLogRoot();
+  if (owner) {
+    return ensurePrivateDir(resolveSpillDir(owner, root));
+  }
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  return root;
+}
+
+/** Removes a deleted chat's full outputs. Only a private per-user parent is entered. */
+export async function removeSpillFiles(owner: SpillOwner): Promise<void> {
+  const dir = resolveSpillDir(owner);
+  try {
+    assertPrivateDir(dirname(dir));
+  } catch {
+    return;
+  }
+  await rm(dir, { recursive: true, force: true });
+}
+
+/** Admits only direct children of the transcript's private output directories. */
+export async function resolveOwnSpillFile(
+  owner: SpillOwner,
+  filePath: string,
+): Promise<string | undefined> {
+  try {
+    const resolved = await realpath(filePath);
+    const dir = dirname(resolved);
+    const durable = basename(dirname(dir)) === "processes" && resolved.endsWith(".log");
+    const spillDir = resolveSpillDir(owner, durable ? durableLogRoot() : undefined);
+    if (basename(dir) !== basename(spillDir)) {
+      return undefined;
+    }
+    // Neither folder may be a link or another user's: realpath below must not redirect them.
+    assertPrivateDir(dirname(spillDir));
+    assertPrivateDir(spillDir);
+    if (dir !== (await realpath(spillDir))) {
+      return undefined;
+    }
+    const stat = await lstat(resolved);
+    // A same-uid local process can still swap between this check and open.
+    return stat.isFile() && (typeof process.getuid !== "function" || stat.uid === process.getuid())
+      ? resolved
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export type PrivateTempFileOptions = {
   sandbox?: { root?: string; bridge?: SandboxFsBridge };
   assertCurrent?: () => void;
   signal?: AbortSignal;
+  owner?: SpillOwner;
 };
 
 export async function writePrivateTempFile(
@@ -42,8 +132,9 @@ export async function writePrivateTempFile(
   }
   const { capturePathRemovalGuard, removePathWithinRoot } =
     await import("../../../infra/fs-safe-remove.js");
-  const filePath = createPrivateTempFilePath(prefix);
-  const assertRoot = capturePathRemovalGuard(tmpdir());
+  const dir = options?.owner ? ensurePrivateDir(resolveSpillDir(options.owner)) : tmpdir();
+  const filePath = createPrivateTempFilePath(dir, prefix);
+  const assertRoot = capturePathRemovalGuard(dir);
   if (!assertRoot) {
     throw new Error("Private output directory is unavailable");
   }
@@ -55,7 +146,7 @@ export async function writePrivateTempFile(
       return;
     }
     await removePathWithinRoot({
-      rootDir: tmpdir(),
+      rootDir: dir,
       relativePath: basename(filePath),
       assertBeforeMutation: () => {
         assertRoot();
@@ -94,8 +185,20 @@ export type PrivateTempFileStream = {
 };
 
 /** Host-only: opens one owner-only temp file for ordered appends up to maxBytes. */
-export function openPrivateTempFileStream(prefix: string, maxBytes: number): PrivateTempFileStream {
-  const path = createPrivateTempFilePath(prefix);
+export function openPrivateTempFileStream(
+  prefix: string,
+  maxBytes: number,
+  options?: { owner?: SpillOwner },
+): PrivateTempFileStream {
+  let dir = tmpdir();
+  if (options?.owner) {
+    try {
+      dir = ensurePrivateDir(resolveSpillDir(options.owner));
+    } catch {
+      // A running command keeps its output file; only reading it back through `read` is lost.
+    }
+  }
+  const path = createPrivateTempFilePath(dir, prefix);
   // An exclusive open never grants custody of an existing path.
   const stream = createWriteStream(path, { flags: "wx", mode: 0o600 });
   const done = finished(stream).then(
@@ -136,7 +239,7 @@ export function openPrivateTempFileStream(prefix: string, maxBytes: number): Pri
   };
 }
 
-function createPrivateTempFilePath(prefix: string): string {
+function createPrivateTempFilePath(dir: string, prefix: string): string {
   const id = randomBytes(8).toString("hex");
-  return join(tmpdir(), `${prefix}-${id}.log`);
+  return join(dir, `${prefix}-${id}.log`);
 }

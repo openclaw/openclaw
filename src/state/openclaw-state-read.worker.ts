@@ -36,6 +36,9 @@ import type {
 } from "./openclaw-state-read.types.js";
 import { encodeOpenClawStateWorkerError } from "./openclaw-state-worker-error.js";
 
+declare const WORKER_DEPLOY_BUILD: boolean;
+const packagedReader = typeof WORKER_DEPLOY_BUILD === "boolean" && !WORKER_DEPLOY_BUILD;
+
 const log = createSubsystemLogger("sqlite/transaction");
 
 const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
@@ -76,7 +79,16 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             sourceAdmitted = true;
           })
         : undefined;
+    // A literal require bundles the initializer with the worker without evaluating the
+    // ledger schema for unrelated reads. Unbundled ESM uses its normal module loader.
+    const statusRead: typeof import("../infra/update-run-status-snapshot.js") | undefined =
+      input.command.type !== "updateRuns.status"
+        ? undefined
+        : packagedReader
+          ? require("../infra/update-run-status-snapshot.js")
+          : await import("../infra/update-run-status-snapshot.js");
     const dedicatedRead =
+      statusRead !== undefined ||
       readStream !== undefined ||
       input.command.type === "admit" ||
       input.command.type === "plugins.metadata.read" ||
@@ -99,9 +111,11 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             await import("../acp/runtime/session-meta-read.worker.js")
           ).prepareAcpSessionMetadataRead(input.command)
         : undefined;
-    const preparedRead = handlers
-      ? await handlers.prepareOpenClawStateRead(input, input.command, metadataRead)
-      : undefined;
+    const preparedRead =
+      statusRead?.readUpdateRunStatusSnapshot ??
+      (handlers
+        ? await handlers.prepareOpenClawStateRead(input, input.command, metadataRead)
+        : undefined);
     const executeRead = async (): Promise<OpenClawStateReadReply> => {
       const quarantineStorePath = resolveQuarantineStorePath(input.context.environment);
       if (input.checkFreshAdmission) {
@@ -162,7 +176,8 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       const locationArgs = [
         input.databasePath,
         input.location,
-        command.type === "updateRuns.recoveryAdmission"
+        command.type === "updateRuns.recoveryAdmission" ||
+        command.type === "updateRuns.pluginCohortRecovery"
           ? openDoctorStateSchemaReadAdmission
           : undefined,
         input.expectedIdentity,
@@ -355,13 +370,15 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
   }
 };
 
-serveOwnedWorkerTasks(
+export const startHostedWorker = serveOwnedWorkerTasks(
   async (message, channel, control) => {
     // SAFETY: The typed state-read pool owns this private task input.
     const input = message as OpenClawStateReadRequest;
     const selection = input.context.databaseEngineSelection ?? getDatabaseEngineSelection();
     await using bridge =
-      selection?.postgres && (input.command.type !== "admit" || input.exportPostgresSnapshot)
+      selection?.postgres &&
+      !(packagedReader && input.command.type === "updateRuns.status") &&
+      (input.command.type !== "admit" || input.exportPostgresSnapshot)
         ? (
             await import("../infra/database-engine/bridge-prestart.js")
           ).prepareAdmittedPostgresBridge(input.databasePath, selection, { reuse: true })
@@ -371,6 +388,7 @@ serveOwnedWorkerTasks(
   },
   {
     closeResource: closeRetainedOpenClawStateReadConnections,
+    releaseRetainedResources: () => closeRetainedOpenClawStateReadConnections(),
     transferList: (reply) =>
       reply.ok && reply.type === "localWorkspace.manifest" ? [reply.snapshot.buffer] : [],
   },

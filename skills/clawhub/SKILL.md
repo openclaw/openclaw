@@ -1,6 +1,6 @@
 ---
 name: clawhub
-description: "Search ClawHub for plugins by default, or skills and agent Templates when requested; add Templates; install, verify, update, uninstall, publish, or sync skills."
+description: "Find an integration when asked to install, connect, or set up an app. Search ClawHub for plugins by default, or skills and agent Templates when requested; add Templates; install, verify, update, uninstall, publish, or sync skills."
 ---
 
 # ClawHub
@@ -25,6 +25,21 @@ unavailable, use the CLI:
 openclaw plugins search "notion"
 ```
 
+For a named app in Control UI chat, ask ClawHub for its app recommendation
+before choosing an installed connector. For example, for “install Gmail” use
+`message(action: "send", clawhub: {query: "Gmail", kind: "app"})`. Pass the app
+name or app alias, not the whole request; omit channel and target. Use
+`kind: "plugin"` for broad capabilities like “email automation”, even if the
+user says “install”. The card and verified outcome go to the chat. Omit `message` unless
+you have other information to share; don't guess or repeat the lookup result.
+
+An official plugin comes first only when its **title** names the requested
+app: “Gmail for OpenClaw” qualifies, but a different plugin that mentions
+Gmail only in its description doesn't. Otherwise ClawHub can recommend a
+verified connector. An installed connector needs no second install; use its
+available tools for the requested setup. Don't substitute a broad search hit
+or guess a package name. An incomplete lookup isn't proof that no connector exists.
+
 A discovery request does not authorize installation. Install only when the user
 asks.
 
@@ -46,7 +61,8 @@ openclaw skills install my-skill --version 1.2.3
 
 ## Discover and add Templates
 
-Use **Pages → Templates** or fetch the public ClawHub registry:
+Use **Customize → Templates** (find **Customize** in **Pages** if unpinned),
+or fetch the public ClawHub registry:
 
 ```text
 GET https://clawhub.ai/api/v1/packages?family=template&limit=100
@@ -60,16 +76,18 @@ categories and representative entries with package names and short descriptions;
 distinguish category filters from categories with published entries. Discovery
 is read-only; the `plugins` tool searches plugins, not Templates.
 
-When asked to install a Template, select its published release in **Pages →
-Templates → Add**. The page requires **Settings → Labs → Templates**; public
-registry reads do not. Explain that prerequisite if disabled. Review workspace
+When asked to install a Template, select its published release in **Customize →
+Templates → Add**. Templates are available by default, without a Labs switch.
+An explicit `gateway.controlUi.experimental.templates: false` remains an advanced
+opt-out; ask the administrator to enable it if disabled. Public registry reads
+are independent of that setting. Review workspace
 files, skills/plugins, MCP servers, and automations, and complete required
 trust/capability consent. Verify the new agent and report any remaining setup.
 
 For a reviewed local package, use `openclaw templates inspect <path>`, then
 `openclaw templates add <path> --dry-run --json` to preview and
 `openclaw templates add <path>` to apply. The CLI accepts a local package directory
-or `CLAW.md` path, not ClawHub package coordinates. See
+or `CLAW.md` path, or a ClawHub Template reference (`@publisher/slug`). See
 [Template review and Add details](https://docs.openclaw.ai/cli/templates).
 
 ## Manage installed skills

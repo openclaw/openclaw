@@ -16,6 +16,7 @@ import {
 } from "./eviction.test-support.js";
 import { requireGit } from "./git.js";
 import { deferWorktreeCleanup } from "./registry-retirement.js";
+import { updateRegistryWorktree } from "./registry.js";
 import { getRegistryWorktree } from "./registry.test-support.js";
 import { isWorktreeRepositoryCorruptionError } from "./removal-errors.js";
 import { resolveRepository } from "./repository-paths.js";
@@ -123,13 +124,15 @@ it.each([
   },
 );
 
-it("backs off shared-repository snapshots after a missing-object failure", async () => {
+it("shares missing-object backoff but stops retries only for the checkout that failed", async () => {
   const { root, source, repo, env, materialize } = await fixture("partial");
+  await git(repo, "sparse-checkout", "add", "/draft.txt");
   await git(repo, "checkout", "main");
   const records = await materialize(["broken-a", "broken-b"], {
     repoFingerprint: (await resolveRepository(repo)).fingerprint,
   });
-  await git(repo, "remote", "set-url", "origin", path.join(root, "unavailable"));
+  const offlineSource = path.join(root, "offline-source");
+  await fs.rename(source, offlineSource);
   await editRecords(records);
   const gc = (retryDeferred = false) => makeService(env).gc({ retryDeferred });
   const firstStarted = Date.now();
@@ -159,9 +162,20 @@ it("backs off shared-repository snapshots after a missing-object failure", async
   expect(retryState(env, failed.id)).toMatchObject({ attempts: 2, retryAt: expect.any(Number) });
   expect(retryState(env, failed.id)?.retryAt).toBeGreaterThanOrEqual(secondStarted + 4 * hour);
   expect(retryState(env, failed.id)?.retryAt).toBeLessThanOrEqual(Date.now() + 4 * hour);
-  const [healthy] = await materialize(["healthy"], { repoRoot: source });
+  const [healthy] = await materialize(["healthy"], { repoRoot: offlineSource });
   expect((await gc()).removed).toEqual([healthy!.id]);
   await setRetryAt(env, failed.id, Date.now() - 1);
+  // With the first checkout locked, its expired two-strike receipt must not count against the next.
+  await git(repo, "worktree", "lock", "--reason", "in use", failed.path);
+  const other = records.find((record) => record.id !== failed.id)!;
+  const otherStarted = Date.now();
+  expect((await gc()).failedCount).toBe(1);
+  const otherRetry = retryState(env, other.id)!;
+  expect(otherRetry).toMatchObject({ stage: "repository-corrupt", attempts: 1 });
+  expect(otherRetry.retryAt).toBeGreaterThanOrEqual(otherStarted + 2 * hour);
+  expect(otherRetry.retryAt).toBeLessThanOrEqual(Date.now() + 2 * hour);
+  await setRetryAt(env, other.id, Date.now() - 1);
+  await git(repo, "worktree", "unlock", failed.path);
   expect((await gc()).failedCount).toBe(1);
   expect(retryState(env, failed.id)).toMatchObject({
     stage: "repository-corrupt",
@@ -169,9 +183,42 @@ it("backs off shared-repository snapshots after a missing-object failure", async
     retryAt: null,
   });
   await closeOpenClawStateDatabaseAsync();
-  expect((await gc()).failedCount).toBe(0);
-  expect(retryState(env, failed.id)?.attempts).toBe(3);
-  await git(repo, "remote", "set-url", "origin", source);
+  // This checkout shares the object store, but its history does not need the absent blob.
+  await git(repo, "checkout", "--detach", "main^");
+  const sibling = (
+    await materialize(["a-healthy"], { repoFingerprint: failed.repoFingerprint })
+  )[0]!;
+  await fs.writeFile(path.join(sibling.path, "README.md"), "unpushed commit\n");
+  await git(
+    sibling.path,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "-am",
+    "local only",
+  );
+  const head = await git(sibling.path, "rev-parse", "HEAD");
+  const tree = await git(sibling.path, "rev-parse", "HEAD^{tree}");
+  await fs.writeFile(path.join(sibling.path, "README.md"), "uncommitted edit\n");
+  await fs.writeFile(path.join(sibling.path, "draft.txt"), "untracked draft\n");
+  const after = await gc();
+  expect(after).toMatchObject({ removed: [sibling.id], failedCount: 1, deferredCount: 1 });
+  expect(retryState(env, failed.id)).toMatchObject({ attempts: 3, retryAt: null });
+  expect(retryState(env, other.id)).toMatchObject({ stage: "repository-corrupt", attempts: 2 });
+  for (const record of records) {
+    expect(await read(record.path)).toBe("retained changes\n");
+  }
+  await expect(fs.stat(sibling.path)).rejects.toMatchObject({ code: "ENOENT" });
+  const restoredSibling = await makeService(env).restore({ id: sibling.id });
+  expect(await git(restoredSibling.path, "rev-parse", "HEAD")).toBe(head);
+  expect(await git(restoredSibling.path, "rev-parse", "HEAD^{tree}")).toBe(tree);
+  expect(await git(restoredSibling.path, "show", "HEAD:README.md")).toBe("unpushed commit");
+  expect(await read(restoredSibling.path)).toBe("uncommitted edit\n");
+  expect(await read(restoredSibling.path, "draft.txt")).toBe("untracked draft\n");
+
+  await fs.rename(offlineSource, source);
   expect((await gc(true)).removed.toSorted()).toEqual(
     records.map((record) => record.id).toSorted(),
   );
@@ -277,6 +324,42 @@ it("caps permission failures and preserves bytes until an explicit repaired retr
   expect(await read((await makeService(env).restore({ id: record!.id })).path)).toBe(
     "retained changes\n",
   );
+});
+
+it("re-arms stopped scratch clones without an explicit retry and preserves live work", async () => {
+  const { repo, env, materialize } = await fixture();
+  await git(repo, "repack", "-ad");
+  const directory = path.join(repo, ".git/objects/pack");
+  const pack = path.join(
+    directory,
+    (await fs.readdir(directory)).find((name) => name.endsWith(".pack"))!,
+  );
+  const records = await materialize(["scratch-idle", "scratch-live"], { ownerId: "fixture-owner" });
+  for (const record of records) {
+    const clone = path.join(record.path, ".openclaw/tmp/landing/native");
+    await fs.mkdir(path.dirname(clone), { recursive: true });
+    await git(repo, "clone", "--local", repo, clone);
+    await deferWorktreeCleanup(env, {
+      observed: getRegistryWorktree(env, record.id)!,
+      reason: "Checkout preserved: nested-repository; automatic retries stopped",
+      retry: { stage: "nested-repository", attempts: 3, elapsedMs: 0, retryAt: null },
+    });
+  }
+  expect((await fs.stat(pack)).nlink).toBe(3);
+  const lease = await acquireWorktreeRunLease(records[1]!.id, { env });
+  try {
+    const pace = vi.fn(async () => {});
+    expect((await makeService(env).gc({ beforeRemoval: pace })).removed).toEqual([records[0]!.id]);
+    expect(pace).toHaveBeenCalledOnce();
+    expect((await fs.stat(pack)).nlink).toBe(2);
+    await fs.access(records[1]!.path);
+  } finally {
+    await lease.release();
+  }
+  expect((await makeService(env).gc({ readOwnerState: () => "idle" })).removed).toEqual([]);
+  await updateRegistryWorktree(env, records[1]!.id, { lastActiveAt: 1 });
+  expect((await makeService(env).gc()).removed).toEqual([records[1]!.id]);
+  expect((await fs.stat(pack)).nlink).toBe(1);
 });
 
 it.each([
@@ -486,8 +569,14 @@ it.each(["idle", "retired"] as const)(
     expect(retryState(env, record.id)).toMatchObject({ attempts: 2, retryAt: expect.any(Number) });
     expect(retryState(env, record.id)?.retryAt).toBeGreaterThanOrEqual(secondStarted + 4 * hour);
     expect(retryState(env, record.id)?.retryAt).toBeLessThanOrEqual(Date.now() + 4 * hour);
+    const observed = getRegistryWorktree(env, record.id)!;
+    await deferWorktreeCleanup(env, {
+      observed,
+      reason: observed.gcProtection!,
+      retry: { ...observed.gcRetry!, attempts: 5, retryAt: Date.now() - 6 * 7 * 24 * hour },
+    });
     fail = false;
-    const retried = await gc(true);
+    const retried = await gc();
     expect(retried.removed).toEqual([record.id]);
     expect(attempts).toBe(3);
     expect(retryState(env, record.id)).toBeUndefined();

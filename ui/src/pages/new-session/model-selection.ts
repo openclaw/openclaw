@@ -6,6 +6,8 @@ import type {
   ModelCatalogEntry,
 } from "../../api/types.ts";
 import type { DurableDraftModelSelection } from "../../lib/chat/composer-draft-store.runtime.ts";
+import { resolveDaybreakModelSwitch } from "../../lib/chat/daybreak-access-program.ts";
+import { buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
 import {
   normalizeChatFastModeInput,
   type ChatFastModeSelectValue,
@@ -15,6 +17,7 @@ import { selectableRuntimeId } from "../../lib/model-runtime-choice.ts";
 import type { DraftCloudProfile } from "./discovery.ts";
 import {
   reconcileDraftModelSelection,
+  resolveDraftAccessProgram,
   resolveDraftModelTarget,
   resolveDraftDefaultModelTarget,
   resolveDraftDevicePlacementUnsupportedReason,
@@ -32,14 +35,32 @@ export type NewSessionModelLoadOptions = {
 export type ModelSelectionChange = (
   selection: Pick<
     NewSessionPreference,
-    | "model"
-    | "agentRuntime"
-    | "thinkingLevel"
-    | "fastMode"
-    | "cyberAccessProgram"
-    | "daybreakAccessProgram"
+    "model" | "agentRuntime" | "thinkingLevel" | "fastMode" | "cyberAccessProgram"
   >,
 ) => void;
+
+function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
+  const separator = model.indexOf("/");
+  if (separator <= 0) {
+    return model;
+  }
+  // Older pickers saved the raw ID when it already began with its provider.
+  const provider = model.slice(0, separator).toLowerCase();
+  const legacy = catalog.find(
+    (entry) => entry.id.trim() === model && entry.provider.trim().toLowerCase() === provider,
+  );
+  // A valid current reference wins: the saved string cannot disambiguate a collision.
+  const folded = model.toLowerCase();
+  if (
+    !legacy ||
+    catalog.some(
+      (entry) => buildQualifiedChatModelValue(entry.id, entry.provider).toLowerCase() === folded,
+    )
+  ) {
+    return model;
+  }
+  return buildQualifiedChatModelValue(legacy.id, legacy.provider);
+}
 
 /** Mutable intent belongs to this draft, separate from remembered defaults and catalog metadata. */
 export abstract class NewSessionModelSelection {
@@ -103,7 +124,6 @@ export abstract class NewSessionModelSelection {
   thinkingLevel = "";
   fastMode: FastMode | undefined;
   cyberAccessProgram: CyberAccessProgram | undefined;
-  daybreakAccessProgram: Exclude<CyberAccessProgram, "standard"> | undefined;
 
   private readonly listeners = createChangeListeners();
   protected readonly notify = () => {
@@ -120,7 +140,7 @@ export abstract class NewSessionModelSelection {
 
   initializeAccessProgram(): void {
     const selected = this.accessProgramForSubmission();
-    if (this.cyberAccessProgram === undefined && selected !== undefined) {
+    if (selected !== undefined && this.cyberAccessProgram !== selected) {
       this.cyberAccessProgram = selected;
       this.onSelectionChange({ cyberAccessProgram: selected });
     }
@@ -145,26 +165,12 @@ export abstract class NewSessionModelSelection {
     this.notify();
   };
 
-  protected readonly selectAccessProgram = (
-    value: CyberAccessProgram,
-    _sessionKey: string,
-    previous?: Exclude<CyberAccessProgram, "standard">,
-  ) => {
+  protected readonly selectAccessProgram = (value: CyberAccessProgram) => {
     this.selectionGeneration += 1;
     this.restoringPreference = false;
     this.cyberAccessProgram = value;
-    if (value !== "standard") {
-      this.daybreakAccessProgram = value;
-    } else if (previous) {
-      this.daybreakAccessProgram = previous;
-    }
     this.markExplicitSelection();
-    this.onSelectionChange({
-      cyberAccessProgram: value,
-      ...(this.daybreakAccessProgram === undefined
-        ? {}
-        : { daybreakAccessProgram: this.daybreakAccessProgram }),
-    });
+    this.onSelectionChange({ cyberAccessProgram: value });
     this.onDraftSelectionChange?.();
     this.notify();
   };
@@ -176,7 +182,6 @@ export abstract class NewSessionModelSelection {
     this.thinkingLevel = "";
     this.fastMode = undefined;
     this.cyberAccessProgram = undefined;
-    this.daybreakAccessProgram = undefined;
     this.selectionOrigin = "none";
     this.fastModeSelected = false;
   }
@@ -202,7 +207,6 @@ export abstract class NewSessionModelSelection {
           agentRuntime: this.agentRuntime,
           thinkingLevel: this.thinkingLevel,
           cyberAccessProgram: this.cyberAccessProgram,
-          daybreakAccessProgram: this.daybreakAccessProgram,
         }
       : undefined;
   }
@@ -224,13 +228,11 @@ export abstract class NewSessionModelSelection {
         agentRuntime: this.agentRuntime,
         thinkingLevel: this.thinkingLevel,
         cyberAccessProgram: this.cyberAccessProgram ?? preference?.cyberAccessProgram,
-        daybreakAccessProgram: this.daybreakAccessProgram ?? preference?.daybreakAccessProgram,
         fastMode,
       };
     }
     const access = {
       cyberAccessProgram: preference?.cyberAccessProgram,
-      daybreakAccessProgram: preference?.daybreakAccessProgram,
     };
     if (options.initialModel) {
       return {
@@ -262,7 +264,6 @@ export abstract class NewSessionModelSelection {
     this.agentRuntime = selection.agentRuntime;
     this.thinkingLevel = selection.thinkingLevel;
     this.cyberAccessProgram = selection.cyberAccessProgram;
-    this.daybreakAccessProgram = selection.daybreakAccessProgram;
     if (!this.fastModeSelected) {
       this.fastMode = fastMode ?? this.fastMode;
     }
@@ -286,7 +287,6 @@ export abstract class NewSessionModelSelection {
     this.agentRuntime = undefined;
     this.thinkingLevel = "";
     this.cyberAccessProgram = undefined;
-    this.daybreakAccessProgram = undefined;
     this.contextWindow = "";
     return true;
   }
@@ -303,7 +303,7 @@ export abstract class NewSessionModelSelection {
       return false;
     }
     const selection = reconcileDraftModelSelection({
-      model: preference.model ?? "",
+      model: restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
       agentRuntime: preference.agentRuntime,
       thinkingLevel: preference.thinkingLevel ?? "",
       fastMode: preference.fastMode,
@@ -311,7 +311,6 @@ export abstract class NewSessionModelSelection {
     });
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
     this.cyberAccessProgram = preference.cyberAccessProgram;
-    this.daybreakAccessProgram = preference.daybreakAccessProgram;
     const changed = this.applyModelSelection(selection) || accessChanged;
     if (selection.repaired && persistRepair) {
       this.persistSelection(preference.agentRuntime ? (this.agentRuntime ?? "") : undefined);
@@ -327,6 +326,7 @@ export abstract class NewSessionModelSelection {
       "model" | "agentRuntime" | "thinkingLevel" | "fastMode"
     >,
     effectiveModel: string,
+    catalogReady: boolean,
   ) {
     const selection = reconcileDraftModelSelection({
       model,
@@ -345,11 +345,32 @@ export abstract class NewSessionModelSelection {
       return false;
     }
     const runtimeChanged = this.agentRuntime !== selection.agentRuntime;
+    const target =
+      resolveDraftModelTarget(
+        selection.model,
+        undefined,
+        options.catalog,
+        selection.agentRuntime,
+      ) ?? resolveDraftDefaultModelTarget(options);
+    if (catalogReady && target?.entry) {
+      // Remap from the normalized program this draft displays and would submit.
+      const current = resolveDraftAccessProgram({
+        ...options,
+        model: effectiveModel,
+        agentRuntime: this.agentRuntime,
+        requested: this.cyberAccessProgram,
+      });
+      const update = resolveDaybreakModelSwitch(
+        target.entry.availableAccessPrograms?.cyber,
+        current,
+        this.cyberAccessProgram,
+      );
+      if (update !== undefined) {
+        this.cyberAccessProgram = update ?? undefined;
+      }
+    }
     this.applyModelSelection(selection);
     this.markExplicitSelection();
-    const target =
-      resolveDraftModelTarget(selection.model, undefined, options.catalog, this.agentRuntime) ??
-      resolveDraftDefaultModelTarget(options);
     this.contextWindow = "";
     return { target, runtimeChanged };
   }
@@ -363,9 +384,6 @@ export abstract class NewSessionModelSelection {
       ...(this.cyberAccessProgram === undefined
         ? {}
         : { cyberAccessProgram: this.cyberAccessProgram }),
-      ...(this.daybreakAccessProgram === undefined
-        ? {}
-        : { daybreakAccessProgram: this.daybreakAccessProgram }),
     });
   }
 }

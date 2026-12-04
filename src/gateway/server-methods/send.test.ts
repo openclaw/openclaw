@@ -38,6 +38,7 @@ import { startGatewayMaintenanceTimers } from "../server-maintenance.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { createGatewayMaintenanceStateForTest } from "../test-helpers.maintenance-state.js";
 import { registerSendDeliveryAttemptTests } from "./send.delivery-attempt.test-support.js";
+import { registerMessageActionProvenanceTests } from "./send.message-action-provenance.test-support.js";
 import { registerSendSessionRoutingTests } from "./send.session-routing.test-support.js";
 import {
   agentRuntimeClientForTests as agentRuntimeClient,
@@ -205,9 +206,7 @@ function runMessageActionRequest(...[params, ...args]: Parameters<typeof actionW
 
 function startRequest(
   request: Record<string, unknown>,
-  options: Partial<
-    Omit<Parameters<typeof invokeGatewayMessageMethod>[0], "request" | "respond">
-  > = {},
+  options: Partial<Omit<Parameters<typeof invokeGatewayMessageMethod>[0], "request" | "respond">>,
 ) {
   const respond = vi.fn();
   const promise = invokeGatewayMessageMethod({
@@ -625,7 +624,7 @@ describe("gateway send conversation ownership", () => {
 
     const { respond } = await request;
     expect(firstRespondCall(respond)[0]).toBe(false);
-    expect(firstRespondCall(respond)[2]?.message).toContain("authority is no longer active");
+    expect(firstRespondCall(respond)[2]?.message).toContain("Start a new turn to retry.");
     expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
     expect(mocks.ensureOutboundSessionEntry).not.toHaveBeenCalled();
   });
@@ -950,63 +949,10 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
   });
 
-  it.each([
-    "missing context",
-    "session mismatch",
-    "foreign source-reply agent",
-    "expired context",
-  ] as const)("validates ingress-issued message action authority: %s", async (failure) => {
-    const missing = failure === "missing context";
-    if (missing) {
-      mocks.getChannelPlugin.mockReturnValue({
-        id: "whatsapp",
-        actions: { handleAction: vi.fn() },
-        config: { listAccountIds: () => ["default"], resolveAccount: () => ({ enabled: true }) },
-      });
-      mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult({ ok: true }));
-    }
-    const sessionKey = "agent:main:whatsapp:direct:alice";
-    const { respond } = await runMessageActionRequest(
-      {
-        channel: "whatsapp",
-        action: "react",
-        params: { messageId: "wamid.1", emoji: "ok" },
-        requesterAccountId: "default",
-        requesterSenderId: "forged-sender",
-        sessionKey: failure === "session mismatch" ? "agent:main:whatsapp:direct:bob" : sessionKey,
-        sessionId: "session-1",
-        agentId: "main",
-        toolContext: { currentChannelProvider: "whatsapp", currentChannelId: "user:bob" },
-        idempotencyKey: `invalid-context-${failure}`,
-      },
-      messageActionClientForTests(sessionKey, {
-        messageActionContext: missing
-          ? undefined
-          : {
-              expiresAtMs: Date.now() + (failure === "expired context" ? -1 : 60_000),
-              sessionId: "session-1",
-              ...(failure === "foreign source-reply agent"
-                ? { sourceReplySessionKey: "agent:other:main" }
-                : {}),
-              toolContext: { currentChannelProvider: "whatsapp", currentChannelId: "user:alice" },
-            },
-      }),
-    );
-    expect(firstRespondCall(respond)[0]).toBe(missing);
-    if (missing) {
-      expectCall(mocks.dispatchChannelMessageAction, {
-        requesterAccountId: undefined,
-        requesterSenderId: undefined,
-        toolContext: undefined,
-      });
-    } else {
-      expect(firstRespondCall(respond)[2]?.message).toContain(
-        failure === "expired context"
-          ? "agent runtime context has expired"
-          : "agent runtime identity does not match the requested session",
-      );
-      expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
-    }
+  registerMessageActionProvenanceTests({
+    mocks,
+    registerMessageActionPlugin,
+    runMessageActionRequest,
   });
 
   it("uses the signed run session for gateway-owned source reply transcript mirrors", async () => {
@@ -1444,4 +1390,3 @@ describe("gateway send conversation ownership", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

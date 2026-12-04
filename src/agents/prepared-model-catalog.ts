@@ -2,6 +2,8 @@
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
+import { prepareRemoteModelCatalogStartupSnapshot } from "../model-catalog/remote-overlay.js";
+import { readRemoteModelCatalogStartupPublication } from "../model-catalog/remote-startup-snapshot.js";
 import {
   listAgentIds,
   resolveAgentDir,
@@ -10,10 +12,8 @@ import {
   resolveNativeModelPrimary,
   tryResolveAmbientOwnerAgentId,
 } from "./agent-scope.js";
-import {
-  getPreparedSharedAuthStoreOwnership,
-  prepareSharedAuthStoreOwnership,
-} from "./auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
+import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import { isTimeoutError } from "./failover/error.js";
 import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
 import { findModelInCatalog } from "./model-catalog-lookup.js";
@@ -54,13 +54,14 @@ import {
   type PreparedModelRuntimeInput,
   type PreparedModelRuntimeSnapshot,
 } from "./prepared-model-runtime.js";
+import { hasCurrentPreparedModelCatalogReplacement } from "./prepared-model-runtime.lifecycle.js";
 import { resolveInventoryInput } from "./prepared-model-runtime.owner.js";
 import { prepareScopedReadOnlyModelCatalog } from "./prepared-model-runtime.scoped-catalog.js";
 import {
   normalizeThinkingCatalogProviders,
   resolveEffectiveAgentRuntime,
 } from "./thinking-runtime.js";
-import { resolveDefaultAgentWorkspaceDir } from "./workspace.js";
+import { resolveDefaultAgentWorkspaceDir } from "./workspace-default-path.js";
 
 export { withPreparedModelRuntimeReadBatch } from "./prepared-model-runtime.owner.js";
 export { getPendingPreparedModelRuntimeReplacement } from "./prepared-model-runtime.js";
@@ -73,8 +74,8 @@ export type LoadPreparedModelCatalogParams = {
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
   providerDiscoveryProviderIds?: readonly string[];
-  /** Explicitly requests full inventory acquisition; writable reads also replace completed data. */
-  refreshFullCatalog?: boolean;
+  /** Refresh inventory; `wait` also requires acquisition to settle for a writable read. */
+  refreshFullCatalog?: boolean | "wait";
   /** Persist refreshed inventory only while the caller holds exclusive offline state custody. */
   persistOfflineRefresh?: boolean;
   /** Scoped read-only loads may run live discovery for the scoped providers only. */
@@ -110,20 +111,21 @@ async function materializeRequestedModelCatalog(
   if (!snapshot.loadFullModelCatalog) {
     return snapshot;
   }
-  // Explicit refresh waits for acquisition; ordinary reads return saved rows during renewal.
-  const inventoryCatalog =
-    refreshFullCatalog === true
-      ? await refreshPreparedModelRuntimeCatalog(snapshot, {
-          refresh: readOnly !== true,
-          ...(providerIds ? { providerIds } : {}),
-        })
-      : undefined;
+  const wait = refreshFullCatalog === "wait" ? { wait: true } : {};
+  const inventoryCatalog = refreshFullCatalog
+    ? await refreshPreparedModelRuntimeCatalog(snapshot, {
+        refresh: readOnly !== true,
+        ...wait,
+        ...(providerIds ? { providerIds } : {}),
+      })
+    : undefined;
   const modelCatalog =
     inventoryCatalog ??
     (readOnly === true
       ? snapshot.readFullModelCatalog?.()
       : await snapshot.loadFullModelCatalog({
-          refresh: refreshFullCatalog === true,
+          refresh: Boolean(refreshFullCatalog),
+          ...wait,
           ...(providerIds ? { providerIds } : {}),
         }));
   if (!modelCatalog) {
@@ -335,7 +337,7 @@ async function resolvePreparedModelCatalogOwnerSnapshotWithPolicy(
       release: () => lease[Symbol.asyncDispose](),
     };
   }
-  const persistOfflineRefresh = params.persistOfflineRefresh && params.refreshFullCatalog;
+  const persistOfflineRefresh = params.persistOfflineRefresh && Boolean(params.refreshFullCatalog);
   if (!persistOfflineRefresh) {
     try {
       const preparedExact = await preparePublishedOwner(exact);
@@ -389,13 +391,22 @@ async function withPreparedModelCatalogOwnerPolicy<T>(
   if (!getPreparedSharedAuthStoreOwnership(params.env ?? process.env)) {
     await prepareSharedAuthStoreOwnership(params.env);
   }
+  // Standalone readers describe listed models with the hosted catalog, as Gateway startup does.
+  // Prepared processes stay synchronous so callers join the owner published at call time.
+  if (readRemoteModelCatalogStartupPublication() === undefined) {
+    await prepareRemoteModelCatalogStartupSnapshot({ env: params.env });
+  }
   // Ordinary reads return published rows; explicit refresh keeps its writable default.
   const request = {
     ...params,
-    readOnly: params.readOnly ?? params.refreshFullCatalog !== true,
+    readOnly: params.readOnly ?? !params.refreshFullCatalog,
   };
+  // Published readers accept the owner after a config republish, so they must also find it here;
+  // an exact lookup would miss it and leave them with configured rows instead of its inventory.
   const publishedReadOnlyOwner = request.readOnly
-    ? getPreparedModelCatalogOwnerSnapshot(request)
+    ? configPolicy === "published"
+      ? getPublishedPreparedModelCatalogOwnerSnapshot(request)
+      : getPreparedModelCatalogOwnerSnapshot(request)
     : undefined;
   const { snapshot, run, release, refreshed } =
     await resolvePreparedModelCatalogOwnerSnapshotWithPolicy(
@@ -406,15 +417,35 @@ async function withPreparedModelCatalogOwnerPolicy<T>(
   try {
     const project = async () => {
       // Only published owners expose generation caches; temporary reads use their prepared facts.
-      const owner =
-        refreshed || (request.readOnly && !publishedReadOnlyOwner)
-          ? snapshot
-          : await materializeRequestedModelCatalog(
-              snapshot,
-              request.readOnly,
-              request.refreshFullCatalog,
-              request.providerDiscoveryProviderIds,
-            );
+      let owner = snapshot;
+      if (!refreshed && (!request.readOnly || publishedReadOnlyOwner)) {
+        const materialize = (candidate: PreparedModelRuntimeSnapshot) =>
+          materializeRequestedModelCatalog(
+            candidate,
+            request.readOnly,
+            request.refreshFullCatalog,
+            request.providerDiscoveryProviderIds,
+          );
+        try {
+          owner = await materialize(snapshot);
+        } catch (error) {
+          if (
+            configPolicy !== "published" ||
+            request.readOnly ||
+            !request.refreshFullCatalog ||
+            !(error instanceof PreparedModelRuntimePublicationSupersededError)
+          ) {
+            throw error;
+          }
+          const replacement = getPublishedPreparedModelCatalogOwnerSnapshot(request);
+          if (!replacement || !hasCurrentPreparedModelCatalogReplacement(snapshot, replacement)) {
+            throw error;
+          }
+          // Hosted metadata changed without changing request authority. Retry acquisition once;
+          // an interrupted second attempt or later account preparation still fails normally.
+          owner = await materialize(replacement);
+        }
+      }
       // Projection must finish before releasing the selected generation's resources.
       return await read(owner);
     };
@@ -429,6 +460,10 @@ async function loadScopedReadOnlyModelCatalog(
 ): Promise<ModelCatalogSnapshot> {
   if (!getPreparedSharedAuthStoreOwnership(params.env ?? process.env)) {
     await prepareSharedAuthStoreOwnership(params.env);
+  }
+  // Same hosted catalog preparation as withPreparedModelCatalogOwnerPolicy.
+  if (readRemoteModelCatalogStartupPublication() === undefined) {
+    await prepareRemoteModelCatalogStartupSnapshot({ env: params.env });
   }
   const { activationExact } = resolveInputs(params);
   const prepared = await resolveReadOnlyPublishedModelCatalogOwner(
@@ -602,7 +637,11 @@ export async function prewarmDefaultNativeModelCatalog(config: OpenClawConfig): 
   if (!agentId) {
     return;
   }
-  const { provider, model } = resolveDefaultModelForAgent({ cfg: config, agentId });
+  const defaultModel = resolveDefaultModelForAgent({ cfg: config, agentId });
+  if (!defaultModel) {
+    return;
+  }
+  const { provider, model } = defaultModel;
   const owner = getPublishedPreparedModelCatalogOwnerSnapshot({ config, agentId });
   // A built-in fallback is not startup demand. Keep warmup for configured models/runtimes and
   // signed-in defaults, without probing native auth or starting discovery to decide.
@@ -661,7 +700,7 @@ export async function loadPublishedPreparedModelCatalogOwnerSnapshot(
     (snapshot) => snapshot,
     async (input) => ({
       snapshot: await prepareModelRuntimeSnapshot(input, {
-        readPublished: params.readOnly !== false && params.refreshFullCatalog !== true,
+        readPublished: params.readOnly !== false && !params.refreshFullCatalog,
       }),
     }),
   );
@@ -680,7 +719,7 @@ export async function loadResolvedPublishedModelCatalogOwner(
 export async function loadPreparedModelCatalogSnapshot(
   params: LoadPreparedModelCatalogParams = {},
 ): Promise<ModelCatalogSnapshot> {
-  const readOnly = params.readOnly ?? params.refreshFullCatalog !== true;
+  const readOnly = params.readOnly ?? !params.refreshFullCatalog;
   if (readOnly && params.providerDiscoveryProviderIds) {
     return loadScopedReadOnlyModelCatalog({ ...params, readOnly });
   }

@@ -1,3 +1,4 @@
+import { validateAgentParams, formatValidationErrors } from "@openclaw/gateway-protocol";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -21,9 +22,14 @@ import {
   createContext,
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
-import { readSessionSendDeliveryAdmission } from "../../gateway/session-send-delivery.js";
 import { createDiagnosticToolExecutionLiveness } from "../../infra/diagnostic-tool-execution-liveness.js";
-import { drainSystemEvents, peekSystemEvents } from "../../infra/system-events.js";
+import {
+  drainSystemEvents,
+  enqueueSystemEventEntry,
+  peekSystemEventEntries,
+  peekSystemEvents,
+  SystemEventQueueFullError,
+} from "../../infra/system-events.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
@@ -34,6 +40,7 @@ import {
   getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import { stripInterSessionPromptPrefixForDisplay } from "../../sessions/input-provenance.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
@@ -53,10 +60,6 @@ import { attachActiveEmbeddedRun, detachActiveEmbeddedRun } from "../embedded-ag
 import { createEmbeddedRunHandle } from "../embedded-agent-runner/runs.test-support.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../harness/tool-authority.runtime.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
-import {
-  createSessionsSendTestCaller,
-  setSessionsSendTestActiveRun,
-} from "../openclaw-tools.sessions-steering.test-support.js";
 import "../test-helpers/fast-openclaw-tools-sessions.js";
 import {
   readFollowupRequest,
@@ -65,10 +68,12 @@ import {
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
+import * as sessionsSendExecutor from "./sessions-send-executor.js";
 import * as sessionsSendFollowup from "./sessions-send-followup-custody.js";
 import { runSessionsSendA2AFlow } from "./sessions-send-tool.a2a.js";
 import * as sessionsSendDelivery from "./sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
+import { SessionsSendToolSchema } from "./sessions-send-tool.schema.js";
 
 vi.mock("./sessions-send-tool.a2a.js", () => ({
   runSessionsSendA2AFlow: vi.fn(async () => {}),
@@ -254,6 +259,83 @@ describe("sessions_send dispatch admission", () => {
     await state.cleanup();
   });
 
+  it("flattens a 280-character description without reformatting the original peer message", async () => {
+    const description = "Verification\r\nis\nready.\u2028🦞\u2029" + "x".repeat(254);
+    const message = "  Full original receipt, not a replacement.\n\nSecond paragraph.  ";
+    expect(Value.Check(SessionsSendToolSchema, { message, description })).toBe(true);
+    const callGateway = mockAgentGateway(async (request) => {
+      expect(
+        validateAgentParams(request.params),
+        formatValidationErrors(validateAgentParams.errors),
+      ).toBe(true);
+      if (!isRecord(request.params)) {
+        throw new Error("Expected Gateway agent parameters");
+      }
+      expect(request.params.inputProvenance).toMatchObject({
+        kind: "inter_session",
+        sourceSessionKey: requesterSessionKey,
+        sourceTool: "sessions_send",
+        sourceSummary: "Verification is ready. 🦞 " + "x".repeat(254),
+      });
+      const dispatched = request.params.message;
+      expect(typeof dispatched).toBe("string");
+      if (typeof dispatched === "string") {
+        expect(stripInterSessionPromptPrefixForDisplay(dispatched)).toBe(message);
+      }
+      return { runId };
+    });
+    const result = await execute(createTool({ callGateway }), "description-peer", {
+      message,
+      description,
+    });
+    expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+  });
+
+  it.each(["x".repeat(281), "x".repeat(279) + "\r\n", " \r\n\u2028", 42])(
+    "rejects invalid descriptions before sending: %j",
+    async (description) => {
+      const callGateway = vi.fn();
+      expect(Value.Check(SessionsSendToolSchema, { message: "Original", description })).toBe(false);
+      await expect(
+        execute(createTool({ callGateway }), "invalid-description", { description }),
+      ).rejects.toThrow();
+      expect(callGateway).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ sessionKey: targetSessionKey }, { label: "synthetic-label" }])(
+    "returns a schema-valid result when admission outlives its deadline: %o",
+    async (target) => {
+      const execution = vi
+        .spyOn(sessionsSendExecutor, "executeSessionsSend")
+        .mockReturnValue(new Promise(() => {}));
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const tool = createTool();
+        const pending = tool.execute("admission-deadline", {
+          ...target,
+          message: "Continue the task",
+        });
+        await vi.advanceTimersByTimeAsync(30_000);
+        const { details } = await pending;
+        expect(details).toMatchObject({
+          runId,
+          status: "error",
+          error: expect.stringContaining("the message may have been accepted"),
+        });
+        expect(details).toEqual(
+          "sessionKey" in target
+            ? expect.objectContaining(target)
+            : expect.not.objectContaining({ sessionKey: expect.anything() }),
+        );
+        expect(Value.Check(tool.outputSchema!, details)).toBe(true);
+      } finally {
+        vi.useRealTimers();
+        execution.mockRestore();
+      }
+    },
+  );
+
   it("applies peer preferences to new notifications without revoking accepted events", async () => {
     const callGateway = vi.fn();
     callGateway.mockResolvedValue({ key: targetSessionKey, agentId: "main" });
@@ -261,6 +343,7 @@ describe("sessions_send dispatch admission", () => {
     const first = await tool.execute("notify-peer", {
       sessionKey: targetSessionKey,
       message: "accepted notice",
+      description: "An optional passive preview.",
       mode: "notify",
     });
     expect(first.details).toMatchObject({
@@ -282,6 +365,10 @@ describe("sessions_send dispatch admission", () => {
       updatedAt: 2,
       communication: { receive: "never" },
     });
+    expect(peekSystemEvents(targetSessionKey)).toHaveLength(1);
+    expect(peekSystemEventEntries(targetSessionKey)[0]?.inputProvenance).toMatchObject({
+      sourceSummary: "An optional passive preview.",
+    });
     const second = await tool.execute("notify-denied", {
       sessionKey: targetSessionKey,
       message: "unaccepted notice",
@@ -292,6 +379,25 @@ describe("sessions_send dispatch admission", () => {
     expect(consumed).toHaveLength(1);
     expect(consumed[0]).toContain("accepted notice");
     expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
+  });
+
+  it("tells the notifying caller when the passive queue is full", async () => {
+    const tool = createTool({
+      callGateway: vi.fn().mockResolvedValue({ key: targetSessionKey, agentId: "main" }),
+    });
+    for (let index = 0; index < 20; index += 1) {
+      enqueueSystemEventEntry(`pending notice ${index}`, { sessionKey: targetSessionKey });
+    }
+    const { details } = await tool.execute("notify-full", {
+      sessionKey: targetSessionKey,
+      message: "late notice",
+      mode: "notify",
+    });
+    expect(details).toMatchObject({
+      status: "error",
+      error: new SystemEventQueueFullError().message,
+    });
+    expect(peekSystemEvents(targetSessionKey)).toHaveLength(20);
   });
 
   it.each([
@@ -466,7 +572,7 @@ describe("sessions_send dispatch admission", () => {
     ) =>
       attachActiveEmbeddedRun("target-session", handle, targetSessionKey, file, "main", operation);
     attach(sibling, operations[1]!);
-    const captured = await operatorCapture.captureGatewayOperatorRunAuthority({
+    const captured = await operatorCapture.prepareGatewayOperatorRunAuthority({
       client: owner,
       context,
       hasCurrentClientAuthority: source.isCurrent,
@@ -562,7 +668,7 @@ describe("sessions_send dispatch admission", () => {
       expect(continuationSignal?.aborted).toBe(false);
       expect.soft(liveness.view.deadlineAtMs).toBe(deadline);
       await vi.advanceTimersByTimeAsync(30_000);
-      expect.soft(result).toMatchObject({ status: "timeout", runId, sessionKey: targetSessionKey });
+      expect.soft(result).toMatchObject({ status: "error", runId, sessionKey: targetSessionKey });
       expect.soft(continuationSignal?.aborted).toBe(false);
       detachActiveEmbeddedRun("target-session", sibling, targetSessionKey);
       await vi.advanceTimersByTimeAsync(0);
@@ -589,48 +695,6 @@ describe("sessions_send dispatch admission", () => {
     }
   });
 
-  it("queues an unsupported durable steer once without injecting volatile guidance", async () => {
-    const context = createContext([], () => config);
-    const caller = createSessionsSendTestCaller(requesterSessionKey);
-    const queueMessage = vi.fn(async () => {});
-    const handle = createEmbeddedRunHandle({
-      guarded: true,
-      queueMessage,
-      supportsTranscriptCommitWait: false,
-    });
-    const close = await setSessionsSendTestActiveRun(
-      "target-session",
-      handle,
-      targetSessionKey,
-      requesterSessionKey,
-      config,
-    );
-    const callGateway = mockAgentGateway(async () => {
-      expect(
-        readSessionSendDeliveryAdmission({ ...targetIdentity, runId })?.delivery,
-      ).toMatchObject({
-        source: { sessionKey: requesterSessionKey, sessionId: "requester-session" },
-        target: { sessionKey: targetSessionKey, sessionId: "target-session" },
-      });
-      return { runId, status: "accepted" };
-    });
-    try {
-      const result = await withGatewayToolCallerIdentity(
-        {
-          ...caller,
-          gatewayContextResolver: () => context,
-          receiptAuthority: () => true,
-        },
-        () => execute(createTool({ callGateway }), "durable-steer-fallback", { mode: "steer" }),
-      );
-      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
-      expect(queueMessage).not.toHaveBeenCalled();
-      expect(requestParams(callGateway, "agent")).toHaveLength(1);
-    } finally {
-      await close();
-    }
-  });
-
   it.each([1, 1200])(
     "preserves a %s-second reply wait after slow admission",
     async (timeoutSeconds) => {
@@ -648,9 +712,9 @@ describe("sessions_send dispatch admission", () => {
       const capturing = createDeferredCore();
       const allowCapture = createDeferredCore();
       let invocationStarted = false;
-      const capture = operatorCapture.captureGatewayOperatorRunAuthority;
+      const capture = operatorCapture.prepareGatewayOperatorRunAuthority;
       const heldCapture = vi
-        .spyOn(operatorCapture, "captureGatewayOperatorRunAuthority")
+        .spyOn(operatorCapture, "prepareGatewayOperatorRunAuthority")
         .mockImplementation(async (...args) => {
           const captured = await capture(...args);
           if (invocationStarted) {
@@ -897,14 +961,38 @@ describe("sessions_send dispatch admission", () => {
     }
   });
 
-  it.each(["rejected", "pending"] as const)(
+  it("preserves the accepted receipt when the caller is revoked during dispatch", async () => {
+    const controller = new AbortController();
+    const callGateway = mockAgentGateway(async () => {
+      controller.abort(new Error("Caller revoked after acceptance"));
+      return { runId, status: "accepted" };
+    }, true);
+    const result = await execute(
+      createTool({ callGateway, signal: controller.signal }),
+      "accepted-before-revocation",
+    );
+    expect(result.details).toMatchObject({
+      runId,
+      status: "accepted",
+      sessionKey: targetSessionKey,
+    });
+    expect(requestParams(callGateway, "agent")).toHaveLength(1);
+    expect(requestParams(callGateway, "agent.wait")).toHaveLength(0);
+  });
+
+  it.each(["rejected", "revoked", "pending"] as const)(
     "does not install a watch or start A2A when admission is %s",
     async (admission) => {
+      const controller = new AbortController();
+      const rejection = "Task admission failed before dispatch";
       const callGateway = mockGateway(async (request) => {
         switch (request.method) {
           case "agent":
-            if (admission === "rejected") {
-              throw new Error("Task admission failed before dispatch");
+            if (admission !== "pending") {
+              if (admission === "revoked") {
+                controller.abort(new Error(rejection));
+              }
+              throw new Error(rejection);
             }
             return { runId, status: "in_flight", admissionPending: true };
           case "agent.wait":
@@ -913,17 +1001,18 @@ describe("sessions_send dispatch admission", () => {
             return unexpectedRequest(request);
         }
       }, true);
-      const result = await execute(createTool({ callGateway }), "send-followup", {
-        watch: true,
-        timeoutSeconds: 1,
-      });
+      const result = await execute(
+        createTool({ callGateway, signal: controller.signal }),
+        "send-followup",
+        { watch: true, timeoutSeconds: 1 },
+      );
       expect.soft(result.details).toMatchObject({
         status: "error",
         runId,
         sessionKey: targetSessionKey,
         error:
-          admission === "rejected"
-            ? "Task admission failed before dispatch"
+          admission !== "pending"
+            ? rejection
             : expect.stringMatching(/admission|unconfirmed|pending/i),
       });
       if (admission === "pending") {

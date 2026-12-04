@@ -24,8 +24,8 @@ import {
   SessionTranscriptWriterClaimReboundError,
   withOwnedSessionTranscriptWrites,
 } from "../../../config/sessions/transcript-write-context.js";
+import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
-import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-transcript.types.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -703,11 +703,21 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     );
   });
 
-  it.each(["new request", "orphan wake", "restart"])(
-    "keeps accepted input visible through the next turn: %s",
-    async (nextInput) => {
+  it.each([
+    ["new request", undefined],
+    ["orphan wake", undefined],
+    ["restart", undefined],
+    ["restart", { kind: "inter_session", sourceTool: "subagent_settle" }],
+  ] as const)(
+    "keeps accepted input in context through %s (prior provenance: %j)",
+    async (nextInput, orphanProvenance) => {
       await withPersistedOrphanBoundary(
-        { parent: true, metadata: true, idempotencyKey: "accepted-user:user" },
+        {
+          parent: true,
+          metadata: true,
+          idempotencyKey: "accepted-user:user",
+          orphanProvenance,
+        },
         async ({ input, manager, orphanId, target }) => {
           const original = manager.getEntry(orphanId);
           const before = loadTranscriptEventsSync(target);

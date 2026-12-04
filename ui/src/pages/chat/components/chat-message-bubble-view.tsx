@@ -52,6 +52,7 @@ import {
   AssistantAttachments,
   ChatClawHubCard,
   ChatTemplatePluginCards,
+  AutomationCreationCard,
   MessageAttachment,
 } from "./chat-message-deferred.tsx";
 import { MessageImages } from "./chat-message-images-solid.tsx";
@@ -63,7 +64,12 @@ import {
   observeChatMediaResourceSubscriber,
   releaseChatMediaResourceOwner,
 } from "./chat-message-media.ts";
-import { MarkdownText, MessageJson, MessageMarkdown } from "./chat-message-text-view.tsx";
+import {
+  ForwardedDescriptionDisclosure,
+  MarkdownText,
+  MessageJson,
+  MessageMarkdown,
+} from "./chat-message-text-view.tsx";
 import { ReplyLineView } from "./chat-reply-attribution.tsx";
 import { ChatRowDisplayContext } from "./chat-row-display-context.ts";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
@@ -78,6 +84,9 @@ registerEnglishCatalog(registerChatSessionEnglish);
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
+const RecordingApiKeyNotice = lazy(() => import("./chat-read-aloud-status.tsx"), {
+  export: "RecordingApiKeyNotice",
+});
 const PluginInlineView = lazy(() => import("../../../plugins/control-ui-inline-view.tsx"), {
   export: "PluginInlineView",
 });
@@ -145,6 +154,30 @@ export function GroupedMessage(props: {
                       />
                     </Show>
                     <Switch>
+                      <Match when={props.options.forwardedDescription}>
+                        <ForwardedDescriptionDisclosure
+                          description={props.options.forwardedDescription!.text}
+                          expanded={props.options.isToolMessageExpanded?.(
+                            props.options.forwardedDescription!.disclosureId,
+                          )}
+                          searchResult={props.options.searchResult}
+                          onToggle={
+                            props.options.onToggleToolMessageExpanded &&
+                            ((wasExpanded) =>
+                              props.options.onToggleToolMessageExpanded?.(
+                                props.options.forwardedDescription!.disclosureId,
+                                wasExpanded,
+                              ))
+                          }
+                        >
+                          <BubbleContents
+                            state={state}
+                            messageKey={props.messageKey}
+                            options={props.options}
+                            onOpenSidebar={props.onOpenSidebar}
+                          />
+                        </ForwardedDescriptionDisclosure>
+                      </Match>
                       <Match when={state().voiceTranscript}>
                         <ChatBubbleActivity
                           label={t("chat.messages.voiceTranscript")}
@@ -378,6 +411,13 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
 }
 
 function BubbleContents(props: ContentProps) {
+  const audioKeyRequired = () => {
+    const message = asNullableRecord(props.state().message);
+    const provider = asNullableRecord(message?.["__openclaw"])?.audioApiKeyRequired;
+    return props.state().normalizedRole === "user" && typeof provider === "string"
+      ? provider
+      : undefined;
+  };
   const images = () =>
     props.state().renderInOrder ? props.state().supplementalImages : props.state().images;
   const previewCount = createMemo(() => props.state().videoPreviews.length);
@@ -391,6 +431,9 @@ function BubbleContents(props: ContentProps) {
   return (
     <>
       <Show when={props.state().sourceRole === "assistant"}>
+        <Show when={props.state().automationPlan}>
+          {(plan) => <AutomationCreationCard plan={plan()} />}
+        </Show>
         <ChatTemplatePluginCards notices={props.state().templatePluginCards} />
         <For each={props.state().clawHubCards} keyed={(card) => card.id}>
           {(card) => <ChatClawHubCard recommendation={card()} agentId={props.options.agentId} />}
@@ -417,6 +460,13 @@ function BubbleContents(props: ContentProps) {
         inlinePlayback={props.state().normalizedRole === "assistant"}
         inlineComments={props.state().inlineComments}
       />
+      <Show when={audioKeyRequired()}>
+        {(provider) => (
+          <ChatLazyBoundary>
+            <RecordingApiKeyNotice provider={provider()} agentId={props.options.agentId} />
+          </ChatLazyBoundary>
+        )}
+      </Show>
       <Show
         when={props.state().isStandaloneToolMessage && props.state().assistantViewBlocks.length > 0}
       >

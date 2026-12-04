@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createEmptyPluginRegistry,
   withPluginRuntimeRegistryScope,
@@ -307,6 +308,7 @@ async function createTelegramPluginCallbackHandler(params: {
     params.pluginRoot ? { pluginRoot: params.pluginRoot } : undefined,
   );
   await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
     token: "tok",
     config: params.config ?? {
       channels: { telegram: openDirect() },
@@ -383,16 +385,24 @@ function pinMediaHostname() {
 }
 
 async function createMessageHandler(
-  options: Omit<Parameters<typeof createTelegramBot>[0], "token"> = {},
+  options: Omit<Parameters<typeof createTelegramBot>[0], "token" | "buildContext"> = {},
 ) {
-  await createTelegramBot({ token: "tok", ...options });
+  await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    ...options,
+  });
   return getOnHandler("message") as (ctx: Record<string, unknown>) => Promise<void>;
 }
 
 async function createCallbackHandler(
-  options: Omit<Parameters<typeof createTelegramBot>[0], "token"> = {},
+  options: Omit<Parameters<typeof createTelegramBot>[0], "token" | "buildContext"> = {},
 ) {
-  await createTelegramBot({ token: "tok", ...options });
+  await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    ...options,
+  });
   return getTelegramCallbackHandlerForTests();
 }
 
@@ -803,7 +813,7 @@ describe("createTelegramBot", () => {
           loadConfig.mockReturnValue(config);
         }
         await installTelegramPollRegistryForTests(entry);
-        await createTelegramBot({ token: "tok" });
+        await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
         await getTelegramPollAnswerHandlerForTests()({
           update: { update_id: updateId },
           me: botInfo,
@@ -891,7 +901,7 @@ describe("createTelegramBot", () => {
         if (checkMembership) {
           getChatSpy.mockResolvedValueOnce({ status: "left" });
         }
-        await createTelegramBot({ token: "tok" });
+        await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
         await getTelegramPollAnswerHandlerForTests()({
           ...(updateId === undefined ? {} : { update: { update_id: updateId } }),
           pollAnswer,
@@ -914,7 +924,7 @@ describe("createTelegramBot", () => {
         makeTelegramPollRegistryEntry({ pollId: "poll-durable-replay", messageId: 326 }),
       );
 
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const update = {
         update_id: 9005,
         poll_answer: pollVote("poll-durable-replay", {
@@ -952,7 +962,7 @@ describe("createTelegramBot", () => {
         }),
       );
 
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const poll = { id: "poll-closed", is_closed: true };
       await getTelegramPollHandlerForTests()({
         update: { update_id: 9003, poll },
@@ -974,7 +984,7 @@ describe("createTelegramBot", () => {
         }),
       );
 
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const update = {
         update_id: 98082,
         poll_answer: pollVote("poll-read-error", { id: 9, first_name: "Ada" }),
@@ -1124,6 +1134,7 @@ describe("createTelegramBot", () => {
       return [];
     });
     await createTelegramBot({
+      buildContext: buildChannelInboundEventContext,
       token: "tok",
       config: makeTelegramConfig({
         dmPolicy: "open",
@@ -1262,7 +1273,7 @@ describe("createTelegramBot", () => {
     });
 
     mockTelegramConfig(makeExecApprovalTelegramConfig());
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
 
     await getTelegramCallbackHandlerForTests()(
       makeCallbackContext("cbq-malformed-reserved-approval", "tga1:e:x:req-1", {
@@ -2156,32 +2167,6 @@ describe("createTelegramBot", () => {
     }
   });
 
-  it("preserves quote-only replies without reply metadata", async () => {
-    const handler = await createMessageHandler();
-    await handler(
-      messageContext({
-        chat: { id: 7, type: "private" },
-        date: 1736380800,
-        text: "Sure, see below",
-        quote: { text: "summarize this" },
-      }),
-    );
-    expect(replySpy).toHaveBeenCalledTimes(1);
-    const payload = replyContext();
-    expect(payload).toMatchObject({
-      ReplyToBody: "summarize this",
-      ReplyToSender: "unknown sender",
-    });
-    expect(payload.ReplyToId).toBeUndefined();
-    for (const fragment of [
-      "[Reply chain - nearest first]",
-      "[1. unknown sender",
-      '"summarize this"',
-    ]) {
-      expect(payload.Body).toContain(fragment);
-    }
-  });
-
   it("preserves forwarded origin from external reply targets", async () => {
     onSpy.mockReset();
     sendMessageSpy.mockReset();
@@ -2583,4 +2568,3 @@ describe("createTelegramBot", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

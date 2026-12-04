@@ -119,6 +119,7 @@ async function plan(
       codeModeControlsEnabledForRun: surface.codeModeControlsEnabled,
       codeModeSkills: [],
       computerContextEpoch: { value: 0 },
+      spillOwner: { agentId: "main", sessionId: attempt.sessionId },
       skillInstructionDeliveryCache: new Map<string, Promise<boolean>>(),
       cronCreatorToolAllowlist: [],
       cronCreatorToolAllowlistCaptureRef: {},
@@ -153,11 +154,13 @@ async function plan(
             : seed,
       },
       toolSearchConfig: surface.plan.toolSearchConfig,
+      toolSearchProfileDefaults: surface.plan.toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun: surface.toolSearchControlsEnabled,
       toolSearchRuntimeConfig: surface.plan.toolSearchRuntimeConfig,
       nestedToolActivityState: createAttemptNestedToolActivityState(),
       toolsEnabled: options.toolsEnabled ?? true,
       messageToolAvailable: true,
+      fixedListing: false,
       toolsRaw: uncompactedTools,
     } satisfies Parameters<typeof prepareEmbeddedAttemptToolCatalog>[0]["preparedToolBase"];
     const result = await prepareEmbeddedAttemptToolCatalog({

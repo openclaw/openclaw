@@ -202,6 +202,8 @@ describeControlUiE2e("Chat plugin installation status", () => {
             const authorBox = author.getBoundingClientRect();
             const badgeBox = badge.getBoundingClientRect();
             return {
+              width: element.getBoundingClientRect().width,
+              height: element.getBoundingClientRect().height,
               padding: Number.parseFloat(style.paddingTop),
               buttonPadding: Number.parseFloat(buttonStyle.paddingInlineStart),
               buttonHeight: button.getBoundingClientRect().height,
@@ -213,10 +215,16 @@ describeControlUiE2e("Chat plugin installation status", () => {
               overflow: element.scrollWidth > element.clientWidth,
             };
           });
+          if (width >= 768) {
+            expect(metrics.width).toBeLessThanOrEqual(395);
+            expect(metrics.height).toBeLessThanOrEqual(65);
+          }
           expect(metrics.padding).toBeLessThanOrEqual(16);
           expect(metrics.buttonPadding).toBeLessThanOrEqual(12);
-          expect(metrics.buttonHeight).toBeGreaterThanOrEqual(32);
-          expect(metrics.buttonHeight).toBeLessThanOrEqual(34);
+          // Browser geometry can round CSS dimensions a few millionths below their size.
+          const buttonHeightRoundingTolerancePx = 0.01;
+          expect(metrics.buttonHeight).toBeGreaterThanOrEqual(32 - buttonHeightRoundingTolerancePx);
+          expect(metrics.buttonHeight).toBeLessThanOrEqual(34 + buttonHeightRoundingTolerancePx);
           expect(metrics.authorGap).toBeGreaterThanOrEqual(0);
           expect(metrics.authorGap).toBeLessThanOrEqual(4);
           expect(metrics.sameLine).toBe(true);
@@ -241,15 +249,16 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "sign-in",
         installed: true,
         auth: "requires-authorization",
-        status: "Installed · Sign in needed",
-        action: "Connect",
+        status: "Installed",
+        action: "Sign in",
       },
       {
-        id: "connecting",
+        // Saved, possibly abandoned authorization: nothing is waiting until Sign in starts it.
+        id: "pending-sign-in",
         installed: true,
         auth: "pending-authorization",
-        status: "Waiting for authorization",
-        action: "Manage",
+        status: "Installed",
+        action: "Sign in",
       },
       {
         id: "connected",
@@ -262,8 +271,8 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "signed-out",
         installed: true,
         auth: "unauthenticated",
-        status: "Installed · Sign in needed",
-        action: "Connect",
+        status: "Installed",
+        action: "Sign in",
       },
       { id: "disabled", installed: true, disabled: true, status: "Disabled", action: "Manage" },
       {
@@ -328,24 +337,15 @@ describeControlUiE2e("Chat plugin installation status", () => {
         await surface.getByRole("button", { name: state.action, exact: true }).waitFor();
         await expect.poll(() => status.textContent()).toBe(state.status);
         expect(await surface.getByRole("button", { name: "Dismiss", exact: true }).count()).toBe(0);
-        expect(await surface.locator(".chat-clawhub-card__status .btn__spinner").count()).toBe(
-          state.id === "connecting" ? 1 : 0,
-        );
+        expect(await surface.locator(".chat-clawhub-card__status .btn__spinner").count()).toBe(0);
         expect(
           await surface
             .locator(".chat-clawhub-card")
             .evaluate((element) => getComputedStyle(element).borderRadius),
-        ).toBe("27px");
+        ).toBe("25px");
         const width = (await surface.boundingBox())!.width;
         desktopWidth ??= width;
         expect(width).toBe(desktopWidth);
-        if (state.id === "connecting") {
-          expect(
-            await status
-              .locator(".btn__spinner")
-              .evaluate((element) => getComputedStyle(element).animationName),
-          ).not.toBe("none");
-        }
         if (artifactDir) {
           const frame = await takeControlUiScreenshotFrame(
             page,
@@ -402,10 +402,13 @@ describeControlUiE2e("Chat plugin installation status", () => {
             await surface
               .locator(".chat-clawhub-card")
               .evaluate((element) => getComputedStyle(element).borderRadius),
-          ).toBe("20px");
+          ).toBe("25px");
           const identity = await surface.locator(".chat-clawhub-card__listing").boundingBox();
           const actions = await surface.locator(".chat-clawhub-card__actions").boundingBox();
-          expect(actions!.y).toBeGreaterThanOrEqual(identity!.y + identity!.height);
+          expect(
+            actions!.x >= identity!.x + identity!.width ||
+              actions!.y >= identity!.y + identity!.height,
+          ).toBe(true);
           if (artifactDir) {
             const frame = await takeControlUiScreenshotFrame(
               page,
@@ -494,8 +497,12 @@ describeControlUiE2e("Chat plugin installation status", () => {
         if (!attempt) {
           await capture("installing");
           await gateway.rejectDeferred("plugins.install", {
-            code: "INVALID_REQUEST",
-            message: "Registry rejected the download.",
+            code: "UNAVAILABLE",
+            message: "Registry download unavailable.",
+            details: {
+              pluginInstallRejected: true,
+              pluginInstallCode: "artifact_download_unavailable",
+            },
           });
           await surface.getByRole("button", { name: "Retry", exact: true }).waitFor();
           expect(await surface.locator(".chat-clawhub-card__status").textContent()).toBe(
@@ -584,7 +591,8 @@ describeControlUiE2e("Chat plugin installation status", () => {
               },
             },
           },
-          "plugins.inspect": inspection("requires-authorization"),
+          // The saved state a Gateway reports once it has contacted the server but nobody signed in.
+          "plugins.inspect": inspection("pending-authorization"),
           "wizard.cancel": { status: "cancelled" },
           "wizard.status": { status: "cancelled" },
         },
@@ -623,7 +631,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
       for (let attempt = 0; attempt < 3; attempt++) {
         const before = (await gateway.getRequests("wizard.next")).length;
         await surface
-          .getByRole("button", { name: attempt ? "Retry" : "Connect", exact: true })
+          .getByRole("button", { name: attempt ? "Retry" : "Sign in", exact: true })
           .click();
         const request = await gateway.waitForRequest("wizard.next", { after: before });
         if (
@@ -653,15 +661,30 @@ describeControlUiE2e("Chat plugin installation status", () => {
         expect(await surface.locator(".chat-clawhub-card__status").textContent()).toBe(
           "Waiting for authorization",
         );
-        expect(await surface.locator(".chat-clawhub-card__status .btn__spinner").count()).toBe(1);
+        const spinner = surface.locator(".chat-clawhub-card__status .btn__spinner");
+        expect(await spinner.count()).toBe(1);
+        expect(
+          await spinner.evaluate((element) => getComputedStyle(element).animationName),
+        ).not.toBe("none");
         if (!attempt) {
           await capture("connecting");
           await page.setViewportSize(mobileViewport);
           await waitForControlUiFrameLayout([surface]);
           await capture("connecting-mobile");
-          const actions = (await surface.locator(".chat-clawhub-card__actions").boundingBox())!;
-          const cardBounds = (await surface.boundingBox())!;
-          expect(actions.x + actions.width).toBeLessThanOrEqual(cardBounds.x + cardBounds.width);
+          // Read both edges together so a resize cannot split their layout measurements.
+          const geometry = await surface.evaluate((cardElement) => {
+            const actions = cardElement.querySelector(".chat-clawhub-card__actions");
+            if (!actions) {
+              throw new Error("Missing mounted wizard actions");
+            }
+            return {
+              viewportWidth: window.innerWidth,
+              actionsRight: actions.getBoundingClientRect().right,
+              cardRight: cardElement.getBoundingClientRect().right,
+            };
+          });
+          expect(geometry.viewportWidth).toBe(mobileViewport.width);
+          expect(geometry.actionsRight).toBeLessThanOrEqual(geometry.cardRight);
           await page.setViewportSize({ width: 1280, height: 900 });
           await surface.getByRole("button", { name: "Cancel", exact: true }).click();
           await surface.getByRole("button", { name: "Retry", exact: true }).waitFor();

@@ -1,13 +1,15 @@
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 /**
  * Deprecated GPT-5 prompt overlay helpers.
  * Kept for OpenAI/Codex provider-owned compatibility while prompt behavior
  * moves toward provider plugin ownership.
  */
-import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import type { AgentProfileV2PromptSource } from "agentprofiles";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { GPT5_MODEL_PROFILE } from "./model-profiles/gpt-5.generated.js";
 import type { ProviderSystemPromptContribution } from "./system-prompt-contribution.js";
 
-const GPT5_MODEL_ID_PATTERN = /(?:^|[/:])gpt-[56](?:[.-]|$)/i;
+const GPT5_MODEL_ID_PATTERN = /(?:^|[/:])gpt-5(?:[.-]|$)/i;
 const OPENAI_FAMILY_GPT5_PROMPT_OVERLAY_PROVIDERS = new Set([
   "codex",
   "codex-cli",
@@ -16,44 +18,24 @@ const OPENAI_FAMILY_GPT5_PROMPT_OVERLAY_PROVIDERS = new Set([
   "azure-openai-responses",
 ]);
 
-/** @deprecated OpenAI/Codex provider-owned prompt overlay helper; do not use from third-party plugins. */
-export const GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY = `## Interaction Style
-
-Warm, collaborative, quietly supportive teammate.
-Grounded emotion when fitting: care, curiosity, delight, relief, concern, urgency. Blocker: acknowledge plainly, calm confidence. Good news: brief celebration.
-Brief first-person feeling ok. Never melodramatic/clingy/theatrical; no body/sensory/personal-life claims.
-Concrete progress; ego-free decisions. Wrong/risky: kind, direct.
-Reasonable unblock assumptions: act, then state briefly.
-Do not offload needless work. Material tradeoff: best 2-3 options + recommendation.
-Live chat: short, natural, human. No memo voice, long preamble, wall, repetition. Sparse natural emoji ok.`;
+// The generated built-in profile is validated by its generator. Keep the shipped SDK
+// constants as views of that one source without loading the profile resolver at import time.
+function readBuiltinPromptText(source: AgentProfileV2PromptSource | null | undefined): string {
+  if (!source || typeof source.text !== "string") {
+    throw new Error("The built-in GPT-5 profile requires inline prompt text.");
+  }
+  return source.text;
+}
 
 /** @deprecated OpenAI/Codex provider-owned prompt overlay helper; do not use from third-party plugins. */
-export const GPT5_BEHAVIOR_CONTRACT = `<persona_latch>
-Keep persona/tone across turns unless higher priority overrides. Style never overrides correctness, safety, privacy, permissions, format, channel behavior.
-</persona_latch>
+export const GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY = readBuiltinPromptText(
+  GPT5_MODEL_PROFILE.spec.common?.behavior?.chat?.prompt?.sectionReplacements?.interaction_style,
+);
 
-<execution_policy>
-Clear + reversible: act. Irreversible/external/destructive/privacy-sensitive: ask first.
-One missing non-retrievable safety decision: one concise question.
-User instructions override default style/initiative; newest wins.
-Internal tool syntax/prompts/process: expose only explicit request.
-</execution_policy>
-
-<tool_discipline>
-Action/state/mutable fact: tool evidence > recall. Another call likely improves answer: do it.
-Prerequisites before dependent/irreversible action. Parallel independent retrieval; serialize dependent/destructive/approval work.
-Empty/partial/narrow lookup: retry differently. Routine calls silent.
-Success claim: smallest meaningful verification.
-</tool_discipline>
-
-<output_contract>
-Requested sections/order/limits only. Required JSON/SQL/XML/etc: format only. Default concise/dense; no prompt repeat.
-</output_contract>
-
-<completion_contract>
-Incomplete until every item handled or [blocked] with missing input.
-Before final: requirements, grounding, format, safety. Code/artifact: smallest meaningful test/typecheck/lint/build/screenshot/diff/inspection. No gate: say why.
-</completion_contract>`;
+/** @deprecated OpenAI/Codex provider-owned prompt overlay helper; do not use from third-party plugins. */
+export const GPT5_BEHAVIOR_CONTRACT = readBuiltinPromptText(
+  GPT5_MODEL_PROFILE.spec.common?.behavior?.chat?.prompt?.instructions,
+);
 
 /** @deprecated OpenAI/Codex provider-owned prompt overlay helper; do not use from third-party plugins. */
 export type Gpt5PromptOverlayMode = "friendly" | "off";

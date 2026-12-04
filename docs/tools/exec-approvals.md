@@ -34,18 +34,29 @@ Node execution still checks the target policy before dispatch: caller
 requires approval even when the caller requests `full` / `off`.
 </Note>
 
+## Who can review session approvals
+
+A noncreator collaborator whose resolved Gateway role has
+`sessions.others: "invited"` and who holds a session membership can list or resolve
+only approvals raised by their own profile's turns, while the session remains
+readable. This restriction does not apply to creators, administrators, role-wide
+`view`, `suggest`, or `write` teammates, or legacy device-based approvers. Existing
+approval scopes and reviewer/device bindings still govern every caller.
+
+The Gateway records the initiating profile from authenticated turn authority,
+not tool arguments or an approval request payload. Older or unattributed
+approvals do not qualify as an invitee's own requests; their visibility to other
+callers is unchanged. The restriction covers exec, plugin, and system-agent
+requests, generic lookup and history, session events and replay, and approval
+notifications. Server-authenticated channel routes retain their separate
+reviewer custody checks; an invitation never lets an agent approve its own action.
+
 ## Where it applies
 
 Exec approvals are enforced locally on the execution host:
 
 - **Gateway host** -> `openclaw` process on the gateway machine.
 - **Node host** -> node runner (macOS companion app or headless node host).
-
-The `claude-cli` backend also checks native Bash commands against the agent's
-exec allowlist when `ask: "on-miss"`. This authorizes command arguments while
-Claude Code owns execution. It does not provide OpenClaw sandboxing. See
-[Native Bash and the exec allowlist](/gateway/cli-backends#native-bash-and-the-exec-allowlist)
-for matching, prompting, and binding restrictions.
 
 ### Trust model
 
@@ -185,7 +196,8 @@ import, including when the config still needs repair. This does not relax
 validation of the current policy: other malformed fields or conflicting legacy
 policies remain preserved for operator recovery. The Gateway and node host start
 degraded with canonical SQLite approvals still authoritative; they never import
-conflicting policy or socket credentials. Without canonical policy, exec approvals
+conflicting policy or socket credentials. Doctor and updates report a retained
+conflict as a warning and continue their other repairs. Without canonical policy, exec approvals
 remain unavailable until migration succeeds. Status and Doctor report the retained
 startup warning, including the possibility that an older node host or external
 writer is still changing the legacy file. Stop those writers and reconcile the
@@ -732,9 +744,14 @@ native approval clients), see
 ## Control UI editing
 
 Use the **Control UI → Devices → Command approvals** card to edit defaults,
-per-agent overrides, and allowlists. Pick a scope (Defaults or an agent),
+per-agent overrides, and allowlists. Pick a scope (Host defaults or an agent),
 tweak the policy, add/remove allowlist patterns, then **Save**. The UI
 shows last-used metadata per pattern so you can keep the list tidy.
+
+With the Gateway selected, **Gateway command defaults** combines the saved
+Gateway configuration with the host’s saved approval defaults. It does not
+include agent or session overrides. Setting host security to **Full** does not
+allow commands that the Gateway configuration denies.
 
 The target selector chooses **Gateway** (local approvals) or a **Node**.
 Nodes must advertise `system.execApprovals.get/set` (macOS app or headless

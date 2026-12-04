@@ -53,10 +53,14 @@ type CompactionMemoryTranscript = {
 };
 
 type CompactionAccountingRecorder = CompactionRequestConstraints & {
+  /** Host-issued operator authority follows native delegation, never public runtime metadata. */
+  operatorAuthority?: import("../../admitted-run-context.js").AdmittedRunOperatorAuthority;
   /** The queued host owns plugin hooks and refresh; native internal events still run. */
   hostOwnsCompactionLifecycle?: boolean;
   /** A precheck can require budget recovery while its user request is still pending. */
   pendingRequestState?: "unresolved";
+  /** Recovery that prepares as `/compact` does and keeps only the minimum tail (keepRecentTokens 0). */
+  manualPreparation?: true;
   preparedSession?: PreparedCompactionSession;
   withCompactionPersistenceAsync?: CompactionAppendPersistenceAsync;
   /** The caller's buffer owns recovery; its portable identity grants no durable access. */

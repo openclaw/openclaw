@@ -1,18 +1,18 @@
-import { root } from "@openclaw/fs-safe/root";
+import { root, type RootReadOptions } from "@openclaw/fs-safe/root";
 import { parseDocument } from "yaml";
 import { AUXILIARY_MAX_BYTES } from "./limits.js";
-export const safeRoot = (rootPath: string, maxBytes = AUXILIARY_MAX_BYTES) =>
+export const safeRoot = (rootPath: string) =>
   root(rootPath, {
-    maxBytes,
+    maxBytes: AUXILIARY_MAX_BYTES,
     symlinks: "reject",
     hardlinks: "reject",
   });
 export async function readText(
   rootPath: string,
   relative: string,
-  maxBytes = AUXILIARY_MAX_BYTES,
+  options?: Pick<RootReadOptions, "maxBytes" | "hardlinks">,
 ): Promise<string> {
-  const result = await (await safeRoot(rootPath, maxBytes)).read(relative);
+  const result = await (await safeRoot(rootPath)).read(relative, options);
   return new TextDecoder("utf-8", { fatal: true }).decode(result.buffer);
 }
 export const parseYaml = (raw: string): unknown => {

@@ -46,7 +46,7 @@ type CardStatus = CardPresentation & {
   install?: PluginInstallRequest;
   restricted: boolean;
   disabled: boolean;
-  connection?: "connected" | "connecting" | "sign-in";
+  connection?: "connected" | "sign-in";
 };
 type StatusRead =
   | { status: "empty" }
@@ -231,7 +231,7 @@ export function ChatClawHubCardBody(
                 name: plugin.catalog.name,
                 author: plugin.catalog.author,
                 description: plugin.catalog.summary,
-                iconUrl: plugin.catalog.imageUrl,
+                iconUrl: plugin.catalog.imageUrl ?? detail.detail?.author?.imageUrl,
                 pluginId: plugin.local.pluginId,
                 official: plugin.catalog.official,
                 inspection,
@@ -243,12 +243,12 @@ export function ChatClawHubCardBody(
                 restricted: !admin,
                 disabled: plugin.local.installed && plugin.local.state === "disabled",
                 // These are configured MCP server connections, not universal plugin accounts.
+                // A saved pending authorization may never finish, so it still needs sign-in.
+                // Only the wizard this card started shows that it is waiting.
                 connection: inspection?.mcpAuth?.length
-                  ? inspection.mcpAuth.some((server) => server.state === "pending-authorization")
-                    ? "connecting"
-                    : inspection.mcpAuth.some((server) => server.state !== "authorized")
-                      ? "sign-in"
-                      : "connected"
+                  ? inspection.mcpAuth.some((server) => server.state !== "authorized")
+                    ? "sign-in"
+                    : "connected"
                   : undefined,
               };
             }
@@ -287,8 +287,8 @@ export function ChatClawHubCardBody(
           if (!current()) {
             return { status: "empty" };
           }
-          if (result.installed) {
-            installations.reconcileInstalled(result.id, result.pluginId);
+          if (result.kind === "plugin" && result.installed) {
+            installations.reconcilePluginInventory("installed", result.id, result.pluginId);
           }
           if (result.iconUrl && !state.iconUrls[result.iconUrl]) {
             catalogIcons.invalidate(result.iconUrl);
@@ -397,10 +397,11 @@ export function ChatClawHubCardBody(
     if (installing()) {
       return t("chat.clawhub.installing");
     }
-    if (installProgress()?.failure) {
-      return installProgress()?.canRetry
+    const progress = installProgress();
+    if (progress?.failure) {
+      return progress.retry?.kind === "install"
         ? t("chat.clawhub.installFailed")
-        : installProgress()?.failure?.title;
+        : progress.failure.title;
     }
     if (authorizing()) {
       return t("chat.clawhub.connecting");
@@ -423,16 +424,13 @@ export function ChatClawHubCardBody(
         ? t("chat.clawhub.readyToInstall")
         : t(result.restricted ? "chat.clawhub.permissionRequired" : "chat.clawhub.unavailable");
     }
+    // The Sign in button already says what is missing; the status only reports installation.
     return t(
       result.disabled
         ? "chat.clawhub.disabled"
-        : result.connection === "connecting"
-          ? "chat.clawhub.connecting"
-          : result.connection === "sign-in"
-            ? "chat.clawhub.signInNeeded"
-            : result.connection === "connected"
-              ? "chat.clawhub.connected"
-              : "pluginsPage.installed",
+        : result.connection === "connected"
+          ? "chat.clawhub.connected"
+          : "pluginsPage.installed",
     );
   };
   const primaryLabel = () => {
@@ -447,7 +445,7 @@ export function ChatClawHubCardBody(
     }
     const progress = installProgress();
     if (progress?.failure) {
-      return t(progress.canRetry ? "common.retry" : "chat.clawhub.manage");
+      return t(progress.retry?.kind === "install" ? "common.retry" : "chat.clawhub.manage");
     }
     if (readFailed() || !online()) {
       return t("common.retry");
@@ -456,7 +454,7 @@ export function ChatClawHubCardBody(
     return result?.installed
       ? t(
           result.connection === "sign-in" && !result.disabled
-            ? "chat.clawhub.connect"
+            ? "chat.clawhub.signIn"
             : "chat.clawhub.manage",
         )
       : result?.canInstall
@@ -477,13 +475,14 @@ export function ChatClawHubCardBody(
     }
     const progress = installProgress();
     const result = readyStatus();
-    // A finished attempt that cannot be retried, such as a policy review, continues on the page.
-    if (result?.install && !result.installed && online() && progress?.canRetry !== false) {
+    // Only install from the current official listing. Activation and manual recovery stay on the page.
+    const retryInstall = progress?.retry?.kind === "install";
+    if (result?.install && online() && (!progress || retryInstall)) {
       void install(result.install);
       return;
     }
     if (progress?.failure) {
-      props.onOpenListing(progress.canRetry === true);
+      props.onOpenListing(retryInstall);
       return;
     }
     if (readFailed() || !online()) {
@@ -601,26 +600,17 @@ export function ChatClawHubCardBody(
                             { "chat-clawhub-card__installed": readyStatus()?.installed },
                           ]}
                         >
-                          <Show
-                            when={
-                              (installing() ||
-                                authorizing() ||
-                                readyStatus()?.connection === "connecting") &&
-                              !readyStatus()?.disabled
-                            }
-                          >
+                          <Show when={(installing() || authorizing()) && !readyStatus()?.disabled}>
                             <span class="btn__spinner" aria-hidden="true" />
                           </Show>
                           <Show
                             when={
-                              readyStatus()?.installed &&
+                              readyStatus()?.connection === "connected" &&
                               !installing() &&
                               !authorizing() &&
                               !authFailure() &&
                               !installProgress()?.failure &&
-                              !readyStatus()?.disabled &&
-                              (!readyStatus()?.connection ||
-                                readyStatus()?.connection === "connected")
+                              !readyStatus()?.disabled
                             }
                           >
                             <Icon name="check" style={{ width: "16px", height: "16px" }} />
@@ -676,9 +666,7 @@ export function ChatClawHubCardBody(
                             readFailed() ||
                             !online() ||
                             authFailure() ||
-                            Boolean(
-                              installProgress()?.failure?.title && installProgress()?.canRetry,
-                            ),
+                            installProgress()?.retry?.kind === "install",
                           "chat-clawhub-card__manage":
                             readyStatus()?.installed && readyStatus()?.connection !== "sign-in",
                         },

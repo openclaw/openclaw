@@ -6,11 +6,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
-import {
-  channelSnapshotEntryIsActive,
-  channelSnapshotHasActiveChannel,
-  createChannelCapability,
-} from "./index.ts";
+import { createChannelCapability } from "./index.ts";
 
 type GatewaySnapshot = Parameters<typeof createChannelCapability>[0]["snapshot"];
 type LoginResult = { message: string; connected: boolean; qrDataUrl: string };
@@ -83,39 +79,6 @@ function createChannelsSnapshot(label: string): ChannelsStatusSnapshot {
 function createStaticChannelCapability(request: GatewayRequestHandler) {
   return createHarness(request).channels;
 }
-
-describe("channel readiness", () => {
-  it("treats aggregate or account configuration as active", () => {
-    const snapshot = createChannelsSnapshot("Test");
-    snapshot.channelOrder = ["configured", "connected", "empty"];
-    snapshot.channels = {
-      configured: { configured: true },
-      connected: { configured: false, connected: false },
-      empty: { configured: false, running: false, connected: false },
-    };
-    snapshot.channelAccounts = {
-      connected: [{ accountId: "work", connected: true }],
-      empty: [],
-    };
-
-    expect(channelSnapshotEntryIsActive(snapshot, "configured")).toBe(true);
-    expect(channelSnapshotEntryIsActive(snapshot, "connected")).toBe(true);
-    expect(channelSnapshotEntryIsActive(snapshot, "empty")).toBe(false);
-    expect(channelSnapshotHasActiveChannel(snapshot)).toBe(true);
-  });
-
-  it("recognizes active channels omitted from channelOrder", () => {
-    const snapshot = createChannelsSnapshot("Test");
-    snapshot.channelOrder = [];
-    snapshot.channels = {};
-    snapshot.channelAccounts = {
-      telegram: [{ accountId: "default", running: true }],
-    };
-
-    expect(channelSnapshotHasActiveChannel(snapshot)).toBe(true);
-    expect(channelSnapshotHasActiveChannel(null)).toBe(false);
-  });
-});
 
 describe("channels controller WhatsApp wait", () => {
   it("rejects a stale login result after reconnecting with the same client", async () => {
@@ -319,6 +282,7 @@ describe("channels controller DM pairing", () => {
     senderId: "+1555",
     notification: "not-requested" as const,
     commandOwnerBootstrap: "not-requested" as const,
+    identityLink: "not-requested" as const,
   };
   const emptyPairing: ChannelsPairingListResult = {
     accounts: [],
@@ -580,6 +544,19 @@ describe("channel refresh sequencing", () => {
       expect(channels.state.channelsSnapshot).toBeNull();
     },
   );
+
+  it("shows the read-access denial without asking the Gateway for channel status", async () => {
+    const request = vi.fn(async (_method: string) => createChannelsSnapshot("refused"));
+    const { channels } = createHarness(request, ["operator.sessions.read", "operator.pairing"]);
+
+    await channels.refresh();
+
+    expect(request.mock.calls.some(([method]) => method === "channels.status")).toBe(false);
+    expect(channels.state.channelsSnapshot).toBeNull();
+    expect(channels.state.channelsError).toBe(
+      "Couldn’t view channel status. Ask an admin to grant read access.",
+    );
+  });
 
   it("clears a failed request generation on reconnect so status can recover", async () => {
     const request = vi
