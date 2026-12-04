@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { satisfies } from "semver";
+import { parse as parseYaml } from "yaml";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -85,6 +86,8 @@ export async function preparePackage(params: {
       devDependencies?: unknown;
       workspaces?: unknown;
       scripts?: Record<string, string>;
+      dependencies?: Record<string, string>;
+      overrides?: Record<string, unknown>;
     } = JSON.parse(await fs.readFile(manifestPath, "utf8"));
     if (manifest.name !== "openclaw") {
       throw new Error("Prepared archive is not the openclaw package.");
@@ -124,11 +127,23 @@ export async function preparePackage(params: {
         changed = true;
       }
     }
+    // npm rejects a peer conflict among the root's own dependencies, which a global install of
+    // the same package only warns about. Composed distributions pin both sides of such edges, and
+    // the workspace resolves them with pnpm overrides that npm never reads.
+    const workspacePath = path.join(releaseRoot, "pnpm-workspace.yaml");
+    const overrides = rootPinOverrides(
+      manifest.dependencies ?? {},
+      await fs.readFile(workspacePath, "utf8").catch(() => ""),
+    );
+    if (Object.keys(overrides).length > 0) {
+      manifest.overrides = { ...manifest.overrides, ...overrides };
+      changed = true;
+    }
     if (changed) {
       await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     }
     // Bun also imports checkout workspaces from pnpm's configuration.
-    await fs.rm(path.join(releaseRoot, "pnpm-workspace.yaml"), { force: true });
+    await fs.rm(workspacePath, { force: true });
     await params.onStep?.("install", "in_progress");
     // Bun rejects --production with --trust; this manifest already has no development dependencies.
     const result = await runCommandWithTimeout(
@@ -164,4 +179,24 @@ export async function preparePackage(params: {
       stderrTail: formatErrorMessage(error).slice(-8192),
     };
   }
+}
+
+/** Workspace `parent>child` overrides that point one root dependency at another's root pin. */
+function rootPinOverrides(dependencies: Record<string, string>, workspace: string) {
+  const overrides: Record<string, Record<string, string>> = {};
+  const entries =
+    (parseYaml(workspace) as { overrides?: Record<string, unknown> } | null)?.overrides ?? {};
+  for (const [edge, spec] of Object.entries(entries)) {
+    const [selector = "", child, nested] = edge.split(">");
+    // A selector may carry a version range, as in `parent@1.2.3>child`.
+    const parent = selector.replace(/(?<=.)@[^@]*$/u, "");
+    if (!child || nested !== undefined || !dependencies[parent]) {
+      continue;
+    }
+    const pin = dependencies[child];
+    if (pin !== undefined && pin === String(spec)) {
+      (overrides[parent] ??= {})[child] = pin;
+    }
+  }
+  return overrides;
 }

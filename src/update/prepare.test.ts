@@ -373,11 +373,25 @@ process.exit(result.status ?? 1);
           engines: { node: engine },
           devDependencies: { "fixture-development-only": "1.0.0" },
           workspaces: ["ui", "tools/solid-lint"],
-          dependencies: { "fixture-runtime": "2.0.0" },
+          dependencies: { "fixture-runtime": "2.0.0", "fixture-decoder": "3.1.0" },
           scripts: { prepare: "node development-only.mjs", postinstall: "node production.mjs" },
         }),
       );
-      await fs.writeFile(path.join(packedRoot, "pnpm-workspace.yaml"), "packages:\n  - ui\n");
+      // fixture-runtime's peer range excludes the root's fixture-decoder pin; the workspace
+      // settles that edge, while the other overrides do not join two root pins.
+      await fs.writeFile(
+        path.join(packedRoot, "pnpm-workspace.yaml"),
+        [
+          "packages:",
+          "  - ui",
+          "overrides:",
+          '  "fixture-runtime>fixture-decoder": 3.1.0',
+          '  "fixture-runtime>fixture-optional": "-"',
+          '  "fixture-other>fixture-decoder": 3.1.0',
+          "  fixture-transitive: 1.0.1",
+          "",
+        ].join("\n"),
+      );
       const archive = path.join(root, "openclaw.tgz");
       await exec("tar", ["-czf", archive, "-C", path.dirname(packedRoot), "package"]);
       const installScript = `
@@ -399,6 +413,7 @@ if (args[0] === 'pack') {
   if ('devDependencies' in manifest || 'workspaces' in manifest || 'prepare' in manifest.scripts) process.exit(10);
   if (fs.existsSync('pnpm-workspace.yaml')) process.exit(13);
   if (manifest.dependencies['fixture-runtime'] !== '2.0.0' || manifest.scripts.postinstall !== 'node production.mjs') process.exit(11);
+  if (JSON.stringify(manifest.overrides) !== JSON.stringify({'fixture-runtime':{'fixture-decoder':'3.1.0'}})) process.exit(14);
   fs.writeFileSync(${JSON.stringify(path.join(root, "dependencies-installed"))}, 'yes');
   fs.writeFileSync('argv.json', JSON.stringify(args));
 }
