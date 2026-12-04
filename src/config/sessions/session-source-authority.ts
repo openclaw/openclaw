@@ -23,6 +23,7 @@ export type SessionSourcePredicate = {
   members?: readonly string[];
   transcript?: { sessionId: string; version: SessionTranscriptContextVersion };
   conversationAlternatives?: readonly (readonly SessionSourceConversationPredicate[])[];
+  readCustody?: readonly SessionStoreReadCustody[];
 };
 
 export type SessionSourcePredicateFacts = {

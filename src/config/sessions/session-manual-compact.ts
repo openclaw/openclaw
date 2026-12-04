@@ -47,6 +47,10 @@ export function trimSessionTranscriptInWorker(
     databaseIdentity: authority.databaseIdentity,
     agentId: scope.agentId,
     candidateKind: "session-manual-compact",
+    workspaceEvidence: authority.source?.workspaceEvidence?.length
+      ? authority.source.workspaceEvidence
+      : undefined,
+    readCustody: authority.source?.readCustody?.length ? authority.source.readCustody : undefined,
     assertCurrent: authority.assertCurrent,
     assertCandidate: assertCommitCurrent,
     onTransactionFacts(facts) {

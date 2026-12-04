@@ -72,10 +72,15 @@ decoded rows even when a caller retains the inactive handle. Predicate compariso
 baselines last only until release; a late acknowledgement cannot restore them.
 Active authorities retain their existing publication and final-effect checks.
 
-Prepared entry-only session guards consume the retained database admission's
-identity and live publication instead of polling its path. Source preparation
-still validates aliases and physical replacement before a guarded write. Missing
-stores and cross-store conversation guards retain their existing discovery checks.
+Key-selected prepared entry-only and same-store conversation session guards
+with shared database admission consume the retained admission's identity and
+live publication instead of polling their paths. Public and scope checks for
+same-store conversation guards, ID-selected guards, unhosted workers, missing
+stores, and cross-store conversation guards retain their physical/discovery
+checks; source preparation, worker write admission, source-predicate validation,
+and cold-source commit guards—which keep validated predicate custody enforced
+through final worker commit admission—still validate aliases and physical
+replacement before a guarded write.
 Profile authority readers retain shared-cell views, never a cached allow decision;
 each use checks the exact lifetime, generation, and mutation publication.
 

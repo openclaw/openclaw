@@ -7,6 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveDatabasePathKey } from "../../infra/sqlite-worker-identity.js";
+import * as admission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   openOpenClawAgentDatabase,
@@ -31,8 +33,11 @@ import {
   replaceSessionEntrySync,
 } from "./session-accessor.sqlite-entry.js";
 import { deleteSessionEntryLifecycle } from "./session-accessor.sqlite-lifecycle.js";
+import { appendExpectedSessionTranscriptTurn } from "./session-accessor.sqlite-transcript-turn.js";
+import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcript-write.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "./session-entry-current-check.js";
 import type { PreparedSessionSourceAuthority } from "./session-source-authority.js";
+import { withSessionTranscriptWriteAssertion } from "./transcript-write-context.js";
 import type { InternalSessionEntry } from "./types.js";
 
 const tempDirs = createTempDirTracker();
@@ -525,6 +530,616 @@ it("revokes cold conversation authority when its database reader is retired", as
     check.release();
   }
 });
+
+it("keeps prepared same-store conversation authority current without path polling", async () => {
+  const scope = makeScope("conversation-current-no-polling-", "agent:main:chosen");
+  await replaceSessionEntry(scope, conversationEntry("chosen", 10));
+  let hostActive = true;
+  let alternativeActive = true;
+  const capture = () =>
+    captureSessionEntryCurrentCheckAsyncInternal({
+      ...scope,
+      isActive: () => hostActive,
+      alternatives: [
+        {
+          isActive: () => alternativeActive,
+          conversations: [{ ...conversationAddress, sessionKey: scope.sessionKey }],
+        },
+      ],
+    });
+  const active = await capture();
+  const prepared = await active.source.prepareSessionSource();
+  const retired = await capture();
+  const retiredPrepared = await retired.source.prepareSessionSource();
+  try {
+    expect(active.source.nativeSource).toBeFalsy();
+    const sql = observeHostDataSql();
+    const stat = vi.spyOn(fs, "statSync");
+    const realpath = vi.spyOn(fs.realpathSync, "native");
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        expect(() => prepared.assertCurrent()).not.toThrow();
+      }
+      expect(sql.queries).toEqual([]);
+      expect(stat).not.toHaveBeenCalled();
+      expect(realpath).not.toHaveBeenCalled();
+    } finally {
+      stat.mockRestore();
+      realpath.mockRestore();
+      sql.restore();
+    }
+    expect(() => active.source()).not.toThrow();
+    await expect(active.isCurrent()).resolves.toBe(true);
+
+    alternativeActive = false;
+    expect(() => prepared.assertCurrent()).toThrow("selected session changed");
+    await expect(active.isCurrent()).resolves.toBe(false);
+    alternativeActive = true;
+    expect(() => prepared.assertCurrent()).not.toThrow();
+
+    hostActive = false;
+    expect(() => prepared.assertCurrent()).toThrow("selected session changed");
+    await expect(active.isCurrent()).resolves.toBe(false);
+    hostActive = true;
+
+    active.release();
+    expect(() => prepared.assertCurrent()).toThrow("selected session changed");
+    await expect(active.isCurrent()).resolves.toBe(false);
+
+    await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
+    expect(() => retiredPrepared.assertCurrent()).toThrow(/revoked|selected session changed/i);
+    await expect(retired.isCurrent()).resolves.toBe(false);
+  } finally {
+    await prepared.release?.();
+    await retiredPrepared.release?.();
+    active.release();
+    retired.release();
+  }
+});
+
+it("refuses source preparation when a same-store symlink alias is repointed", async () => {
+  const root = tempDirs.make("conversation-current-repointed-alias-");
+  const env = { OPENCLAW_STATE_DIR: path.join(root, "state") };
+  const firstDir = path.join(root, "first");
+  const secondDir = path.join(root, "second");
+  const convAliasDir = path.join(root, "conv-alias");
+  const scopeAliasDir = path.join(root, "scope-alias");
+  fs.mkdirSync(firstDir, { recursive: true });
+  fs.mkdirSync(secondDir, { recursive: true });
+  const firstStore = path.join(firstDir, "sessions.sqlite");
+  const secondStore = path.join(secondDir, "sessions.sqlite");
+  const sessionKey = "agent:main:chosen";
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey, storePath: firstStore, env },
+    conversationEntry("chosen-1", 10),
+  );
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey, storePath: secondStore, env },
+    conversationEntry("chosen-2", 10),
+  );
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  fs.symlinkSync(firstDir, convAliasDir, linkType);
+  fs.symlinkSync(firstDir, scopeAliasDir, linkType);
+  const convAliasCheck = await captureSessionEntryCurrentCheckAsyncInternal({
+    agentId: "main",
+    sessionKey,
+    storePath: firstStore,
+    env,
+    matchGeneration: false,
+    alternatives: [
+      {
+        conversations: [
+          {
+            ...conversationAddress,
+            storePath: path.join(convAliasDir, "sessions.sqlite"),
+            sessionKey,
+          },
+        ],
+      },
+    ],
+  });
+  const scopeAliasCheck = await captureSessionEntryCurrentCheckAsyncInternal({
+    agentId: "main",
+    sessionKey,
+    storePath: path.join(scopeAliasDir, "sessions.sqlite"),
+    env,
+    matchGeneration: false,
+    alternatives: [{ conversations: [{ ...conversationAddress, sessionKey }] }],
+  });
+  try {
+    expect(convAliasCheck.source.nativeSource).toBeFalsy();
+    expect(scopeAliasCheck.source.nativeSource).toBeFalsy();
+    const initialPrepared = await convAliasCheck.source.prepareSessionSource();
+    const stat = vi.spyOn(fs, "statSync");
+    const realpath = vi.spyOn(fs.realpathSync, "native");
+    try {
+      expect(() => initialPrepared.assertCurrent()).not.toThrow();
+      expect(stat).not.toHaveBeenCalled();
+      expect(realpath).not.toHaveBeenCalled();
+    } finally {
+      stat.mockRestore();
+      realpath.mockRestore();
+      await initialPrepared.release?.();
+    }
+
+    fs.unlinkSync(convAliasDir);
+    fs.symlinkSync(secondDir, convAliasDir, linkType);
+    fs.unlinkSync(scopeAliasDir);
+    fs.symlinkSync(secondDir, scopeAliasDir, linkType);
+
+    for (const check of [convAliasCheck, scopeAliasCheck]) {
+      expect(() => check.source()).toThrow("selected session changed");
+      await expect(check.isCurrent()).resolves.toBe(false);
+      expect(() => check.source.assertScopeCurrent()).toThrow("selected session changed");
+      await expect(check.source.prepareSessionSource()).rejects.toThrow("selected session changed");
+      await expect(
+        patchSessionEntryCore(
+          { agentId: "main", sessionKey, storePath: firstStore, env },
+          () => ({ displayName: "Must not persist" }),
+          { workerGuard: { source: check.source }, skipMaintenance: true },
+        ),
+      ).rejects.toThrow("selected session changed");
+    }
+  } finally {
+    convAliasCheck.release();
+    scopeAliasCheck.release();
+  }
+});
+
+it.each(["conversation alias", "scope alias"] as const)(
+  "refuses a guarded same-store conversation write when a %s is repointed during preparation",
+  async (aliasKind) => {
+    const root = tempDirs.make("conversation-current-callback-alias-");
+    const env = { OPENCLAW_STATE_DIR: path.join(root, "state") };
+    const firstDir = path.join(root, "first");
+    const secondDir = path.join(root, "second");
+    const aliasDir = path.join(root, "alias");
+    fs.mkdirSync(firstDir, { recursive: true });
+    fs.mkdirSync(secondDir, { recursive: true });
+    const firstStore = path.join(firstDir, "sessions.sqlite");
+    const secondStore = path.join(secondDir, "sessions.sqlite");
+    const aliasStore = path.join(aliasDir, "sessions.sqlite");
+    const sessionKey = "agent:main:chosen";
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey, storePath: firstStore, env },
+      conversationEntry("chosen-1", 10),
+    );
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey, storePath: secondStore, env },
+      conversationEntry("chosen-2", 10),
+    );
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    fs.symlinkSync(firstDir, aliasDir, linkType);
+    const firstDb = openOpenClawAgentDatabase({ agentId: "main", path: firstStore, env });
+    const secondDb = openOpenClawAgentDatabase({ agentId: "main", path: secondStore, env });
+    const beforeEntries = [firstDb, secondDb].map((opened) => {
+      const row = opened.db
+        .prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?")
+        .get(sessionKey);
+      expect(typeof row?.entry_json).toBe("string");
+      return row?.entry_json;
+    });
+    const check = await captureSessionEntryCurrentCheckAsyncInternal({
+      agentId: "main",
+      sessionKey,
+      storePath: aliasKind === "scope alias" ? aliasStore : firstStore,
+      env,
+      matchGeneration: false,
+      alternatives: [
+        {
+          conversations: [
+            {
+              ...conversationAddress,
+              ...(aliasKind === "conversation alias" ? { storePath: aliasStore } : {}),
+              sessionKey,
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      expect(check.source.nativeSource).toBeFalsy();
+      let repointed = false;
+      await expect(
+        patchSessionEntryCore(
+          { agentId: "main", sessionKey, storePath: firstStore, env },
+          async () => {
+            fs.unlinkSync(aliasDir);
+            fs.symlinkSync(secondDir, aliasDir, linkType);
+            repointed = true;
+            await Promise.resolve();
+            return { displayName: "Must not persist" };
+          },
+          { workerGuard: { source: check.source }, skipMaintenance: true },
+        ),
+      ).rejects.toThrow(/custody|identity|target changed|selected session changed/i);
+      expect(repointed).toBe(true);
+      for (const [index, opened] of [firstDb, secondDb].entries()) {
+        const row = opened.db
+          .prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?")
+          .get(sessionKey);
+        expect(row?.entry_json).toBe(beforeEntries[index]);
+      }
+    } finally {
+      check.release();
+    }
+  },
+);
+
+it.each([
+  { aliasKind: "conversation alias", writer: "locked transcript append" },
+  { aliasKind: "scope alias", writer: "locked transcript append" },
+  { aliasKind: "conversation alias", writer: "session turn" },
+  { aliasKind: "scope alias", writer: "session turn" },
+] as const)(
+  "refuses $writer when a fresh-source $aliasKind is repointed at final commit admission",
+  async ({ aliasKind, writer }) => {
+    const root = tempDirs.make("conversation-current-commit-window-");
+    const env = { OPENCLAW_STATE_DIR: path.join(root, "state") };
+    const firstDir = path.join(root, "first");
+    const secondDir = path.join(root, "second");
+    const aliasDir = path.join(root, "alias");
+    fs.mkdirSync(firstDir, { recursive: true });
+    fs.mkdirSync(secondDir, { recursive: true });
+    const firstStore = path.join(firstDir, "sessions.sqlite");
+    const secondStore = path.join(secondDir, "sessions.sqlite");
+    const aliasStore = path.join(aliasDir, "sessions.sqlite");
+    const sessionKey = "agent:main:chosen";
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey, storePath: firstStore, env },
+      conversationEntry("chosen-1", 10),
+    );
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey, storePath: secondStore, env },
+      conversationEntry("chosen-2", 10),
+    );
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    fs.symlinkSync(firstDir, aliasDir, linkType);
+    const firstDb = openOpenClawAgentDatabase({ agentId: "main", path: firstStore, env });
+    const secondDb = openOpenClawAgentDatabase({ agentId: "main", path: secondStore, env });
+    const check = await captureSessionEntryCurrentCheckAsyncInternal({
+      agentId: "main",
+      sessionKey,
+      storePath: aliasKind === "scope alias" ? aliasStore : firstStore,
+      env,
+      matchGeneration: false,
+      alternatives: [
+        {
+          conversations: [
+            {
+              ...conversationAddress,
+              ...(aliasKind === "conversation alias" ? { storePath: aliasStore } : {}),
+              sessionKey,
+            },
+          ],
+        },
+      ],
+    });
+    const writeScope = {
+      agentId: "main",
+      sessionId: "chosen-1",
+      sessionKey,
+      storePath: firstStore,
+      env,
+    };
+    const readEntryRows = (opened: typeof firstDb) =>
+      opened.db
+        .prepare("SELECT session_key, entry_json FROM session_nodes WHERE session_key = ?")
+        .all(sessionKey);
+    const firstEntriesBefore = readEntryRows(firstDb);
+    const secondEntriesBefore = readEntryRows(secondDb);
+    let reachedCommit = false;
+    const admissionSpy = probe.admission(admission, (request, grant, callback) => {
+      if (request.stage === "commit" && !reachedCommit) {
+        fs.unlinkSync(aliasDir);
+        fs.symlinkSync(secondDir, aliasDir, linkType);
+        reachedCommit = true;
+      }
+      callback(request, grant);
+    });
+    try {
+      expect(check.source.nativeSource).toBeFalsy();
+      const write =
+        writer === "locked transcript append"
+          ? withTranscriptWriteSequence(writeScope, (locked) =>
+              locked.appendMessage({
+                eventId: "commit-window-repoint",
+                message: { role: "assistant", content: "Must not persist at commit" },
+                preparation: {
+                  source: check.source,
+                  prepareMessage: async (message) => message,
+                },
+              }),
+            )
+          : appendExpectedSessionTranscriptTurn(writeScope, {
+              expectedSessionId: "chosen-1",
+              sessionFile: "synthetic-session.jsonl",
+              touchSessionEntry: true,
+              messages: [
+                {
+                  eventId: "commit-window-turn-repoint",
+                  message: { role: "assistant", content: "Must not persist at commit" },
+                  workerPreparation: { beforeFreshMessageCommit: check.source },
+                },
+              ],
+            });
+      await expect(write).rejects.toThrow(
+        /custody|identity|target changed|selected session changed/i,
+      );
+      expect(reachedCommit).toBe(true);
+      for (const [opened, sessionId] of [
+        [firstDb, "chosen-1"],
+        [secondDb, "chosen-2"],
+      ] as const) {
+        const events = opened.db
+          .prepare("SELECT event_json FROM transcript_events WHERE session_id = ?")
+          .all(sessionId);
+        expect(events).toEqual([]);
+      }
+      expect(readEntryRows(firstDb)).toEqual(firstEntriesBefore);
+      expect(readEntryRows(secondDb)).toEqual(secondEntriesBefore);
+    } finally {
+      admissionSpy.mockRestore();
+      check.release();
+    }
+  },
+);
+
+it.each(["conversation alias", "scope alias"] as const)(
+  "refuses a guarded transcript append when a %s is repointed during preparation",
+  async (aliasKind) => {
+    const root = tempDirs.make("conversation-current-transcript-alias-");
+    const env = { OPENCLAW_STATE_DIR: path.join(root, "state") };
+    const firstDir = path.join(root, "first");
+    const secondDir = path.join(root, "second");
+    const aliasDir = path.join(root, "alias");
+    fs.mkdirSync(firstDir, { recursive: true });
+    fs.mkdirSync(secondDir, { recursive: true });
+    const firstStore = path.join(firstDir, "sessions.sqlite");
+    const secondStore = path.join(secondDir, "sessions.sqlite");
+    const aliasStore = path.join(aliasDir, "sessions.sqlite");
+    const sessionKey = "agent:main:chosen";
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey, storePath: firstStore, env },
+      conversationEntry("chosen-1", 10),
+    );
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey, storePath: secondStore, env },
+      conversationEntry("chosen-2", 10),
+    );
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    fs.symlinkSync(firstDir, aliasDir, linkType);
+    const firstDb = openOpenClawAgentDatabase({ agentId: "main", path: firstStore, env });
+    const secondDb = openOpenClawAgentDatabase({ agentId: "main", path: secondStore, env });
+    const check = await captureSessionEntryCurrentCheckAsyncInternal({
+      agentId: "main",
+      sessionKey,
+      storePath: aliasKind === "scope alias" ? aliasStore : firstStore,
+      env,
+      matchGeneration: false,
+      alternatives: [
+        {
+          conversations: [
+            {
+              ...conversationAddress,
+              ...(aliasKind === "conversation alias" ? { storePath: aliasStore } : {}),
+              sessionKey,
+            },
+          ],
+        },
+      ],
+    });
+    const writeScope = {
+      agentId: "main",
+      sessionId: "chosen-1",
+      sessionKey,
+      storePath: firstStore,
+      env,
+    };
+    try {
+      expect(check.source.nativeSource).toBeFalsy();
+      const intact = await withTranscriptWriteSequence(writeScope, (locked) =>
+        locked.appendMessage({
+          eventId: "intact-alias",
+          message: { role: "assistant", content: "Intact alias persisted" },
+          preparation: {
+            source: check.source,
+            prepareMessage: async (message) => message,
+          },
+        }),
+      );
+      expect(intact).toMatchObject({ appended: true, messageId: "intact-alias" });
+
+      let repointed = false;
+      await expect(
+        withTranscriptWriteSequence(writeScope, (locked) =>
+          locked.appendMessage({
+            eventId: "repointed-alias",
+            message: { role: "assistant", content: "Must not persist" },
+            preparation: {
+              source: check.source,
+              prepareMessage: async (message) => {
+                fs.unlinkSync(aliasDir);
+                fs.symlinkSync(secondDir, aliasDir, linkType);
+                repointed = true;
+                await Promise.resolve();
+                return message;
+              },
+            },
+          }),
+        ),
+      ).rejects.toThrow(/custody|identity|target changed|selected session changed/i);
+      expect(repointed).toBe(true);
+      const firstEvents = firstDb.db
+        .prepare("SELECT event_json FROM transcript_events WHERE session_id = ?")
+        .all("chosen-1")
+        .map((row) => String(row.event_json));
+      const secondEvents = secondDb.db
+        .prepare("SELECT event_json FROM transcript_events WHERE session_id = ?")
+        .all("chosen-2")
+        .map((row) => String(row.event_json));
+      expect(firstEvents.some((json) => json.includes("Intact alias persisted"))).toBe(true);
+      expect(firstEvents.some((json) => json.includes("Must not persist"))).toBe(false);
+      expect(secondEvents).toEqual([]);
+    } finally {
+      check.release();
+    }
+  },
+);
+
+it("refuses an owned-source transcript append when a conversation alias is repointed before commit", async () => {
+  const root = tempDirs.make("conversation-current-owned-transcript-alias-");
+  const env = { OPENCLAW_STATE_DIR: path.join(root, "state") };
+  const firstDir = path.join(root, "first");
+  const secondDir = path.join(root, "second");
+  const aliasDir = path.join(root, "alias");
+  fs.mkdirSync(firstDir, { recursive: true });
+  fs.mkdirSync(secondDir, { recursive: true });
+  const firstStore = path.join(firstDir, "sessions.sqlite");
+  const secondStore = path.join(secondDir, "sessions.sqlite");
+  const aliasStore = path.join(aliasDir, "sessions.sqlite");
+  const sessionKey = "agent:main:chosen";
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey, storePath: firstStore, env },
+    conversationEntry("chosen-1", 10),
+  );
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey, storePath: secondStore, env },
+    conversationEntry("chosen-2", 10),
+  );
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  fs.symlinkSync(firstDir, aliasDir, linkType);
+  const firstDb = openOpenClawAgentDatabase({ agentId: "main", path: firstStore, env });
+  const secondDb = openOpenClawAgentDatabase({ agentId: "main", path: secondStore, env });
+  const check = await captureSessionEntryCurrentCheckAsyncInternal({
+    agentId: "main",
+    sessionKey,
+    storePath: firstStore,
+    env,
+    matchGeneration: false,
+    alternatives: [
+      {
+        conversations: [{ ...conversationAddress, storePath: aliasStore, sessionKey }],
+      },
+    ],
+  });
+  const writeScope = {
+    agentId: "main",
+    sessionId: "chosen-1",
+    sessionKey,
+    storePath: firstStore,
+    env,
+  };
+  try {
+    expect(check.source.nativeSource).toBeFalsy();
+    let repointed = false;
+    await expect(
+      withSessionTranscriptWriteAssertion(writeScope, check.source, () =>
+        withTranscriptWriteSequence(writeScope, (locked) =>
+          locked.appendMessage({
+            eventId: "owned-repointed-alias",
+            message: { role: "assistant", content: "Owned must not persist" },
+            preparation: {
+              prepareMessage: async (message) => {
+                fs.unlinkSync(aliasDir);
+                fs.symlinkSync(secondDir, aliasDir, linkType);
+                repointed = true;
+                await Promise.resolve();
+                return message;
+              },
+            },
+          }),
+        ),
+      ),
+    ).rejects.toThrow(/custody|identity|target changed|selected session changed/i);
+    expect(repointed).toBe(true);
+    for (const [opened, sessionId] of [
+      [firstDb, "chosen-1"],
+      [secondDb, "chosen-2"],
+    ] as const) {
+      const rows = opened.db
+        .prepare("SELECT event_json FROM transcript_events WHERE session_id = ?")
+        .all(sessionId);
+      expect(rows).toEqual([]);
+    }
+  } finally {
+    check.release();
+  }
+});
+
+it.skipIf(process.platform === "win32").each(["before preparation", "during preparation"] as const)(
+  "refuses a guarded same-store conversation write after database replacement %s",
+  async (phase) => {
+    const scope = makeScope("conversation-current-replacement-", "agent:main:chosen");
+    const original = conversationEntry("chosen", 10);
+    replaceSessionEntrySync(scope, original);
+    const foreignPath = path.join(path.dirname(scope.storePath), "foreign.sqlite");
+    const originalPath = path.join(path.dirname(scope.storePath), "original.sqlite");
+    replaceSessionEntrySync(
+      { ...scope, storePath: foreignPath },
+      { ...original, label: "foreign" },
+    );
+    const database = openOpenClawAgentDatabase({
+      agentId: scope.agentId,
+      path: scope.storePath,
+      env: scope.env,
+    });
+    const foreign = openOpenClawAgentDatabase({
+      agentId: scope.agentId,
+      path: foreignPath,
+      env: scope.env,
+    });
+    const beforeEntries = [database, foreign].map((opened) => {
+      const row = opened.db
+        .prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?")
+        .get(scope.sessionKey);
+      expect(typeof row?.entry_json).toBe("string");
+      return row?.entry_json;
+    });
+    const check = await captureSessionEntryCurrentCheckAsyncInternal({
+      ...scope,
+      alternatives: [{ conversations: [{ ...conversationAddress, sessionKey: scope.sessionKey }] }],
+    });
+    let replaced = false;
+    const replace = () => {
+      fs.renameSync(scope.storePath, originalPath);
+      fs.renameSync(foreignPath, scope.storePath);
+      replaced = true;
+    };
+    try {
+      expect(check.source.nativeSource).toBeFalsy();
+      if (phase === "before preparation") {
+        replace();
+      }
+      await expect(
+        patchSessionEntryCore(
+          scope,
+          async () => {
+            if (!replaced) {
+              replace();
+            }
+            await Promise.resolve();
+            return { label: "must not persist" };
+          },
+          { workerGuard: { source: check.source }, skipMaintenance: true },
+        ),
+      ).rejects.toThrow(/identity|target changed|selected session changed/i);
+      expect(replaced).toBe(true);
+      for (const [index, opened] of [database, foreign].entries()) {
+        const row = opened.db
+          .prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?")
+          .get(scope.sessionKey);
+        expect(row?.entry_json).toBe(beforeEntries[index]);
+      }
+    } finally {
+      check.release();
+      if (replaced) {
+        fs.renameSync(scope.storePath, foreignPath);
+        fs.renameSync(originalPath, scope.storePath);
+      }
+    }
+  },
+);
 
 it.each([
   { existing: false, native: false },

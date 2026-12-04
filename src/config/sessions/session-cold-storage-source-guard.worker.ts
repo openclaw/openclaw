@@ -25,6 +25,7 @@ import type {
   SessionSourceValidation,
 } from "./session-source-authority.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
+import { assertSessionStoreReadCandidate } from "./session-store-read-candidates.js";
 import type { TranscriptAppendRefusal } from "./session-transcript-writer-claim-error.js";
 import type { InternalSessionEntry } from "./types.js";
 
@@ -102,6 +103,11 @@ export function prepareSessionColdSourceGuard(
         assertExistingDatabaseIdentity(predicate.source.path, expected.key, expected.birthtime);
         if (foreign && foreignReader) {
           assertOpenClawAgentDatabaseIdentity(foreignReader, expected);
+        }
+        if (!foreign && !database && predicate.readCustody?.length) {
+          for (const custody of predicate.readCustody) {
+            assertSessionStoreReadCandidate(custody.sourcePath, custody.candidates);
+          }
         }
       } catch {
         return { ...validation, refusedSource: { index, facts: { entry: undefined } } };

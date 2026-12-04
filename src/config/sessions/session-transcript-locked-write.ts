@@ -111,6 +111,8 @@ export async function withWorkerTranscriptWriteLock<T>(
       database,
       agentId: resolved.agentId,
       assertCurrent,
+      workspaceEvidence: owned.workspaceEvidence?.length ? owned.workspaceEvidence : undefined,
+      readCustody: owned.readCustody?.length ? owned.readCustody : undefined,
       candidateKind: "session-transcript-locked",
       retainedExecution: execution,
       releaseSource: () =>
