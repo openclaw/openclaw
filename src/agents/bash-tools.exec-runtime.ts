@@ -208,6 +208,7 @@ export async function runExecProcess({
   ...opts
 }: {
   command: string;
+  title?: string;
   spillOwner?: SpillOwner;
   durable?: DurableExecOptions;
   sessionId?: string;
@@ -294,6 +295,7 @@ export async function runExecProcess({
       {
         id: sessionId,
         command: opts.command,
+        title: opts.title,
         scopeKey: opts.scopeKey,
         sessionKey: opts.sessionKey,
         sandboxContainerName: opts.sandbox?.containerName,
