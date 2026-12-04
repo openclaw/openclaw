@@ -60,9 +60,29 @@ rows. `/btw` and `/side` remain ephemeral.
 
 ## Delivered automation results
 
-Canonical `openclaw` / `automation-result` assistant rows remain in model history,
-even when their text matches the preceding assistant reply and their usage is
-zero. The historical duplicate filter still removes marker-free delivery mirrors.
+Canonical `openclaw` / `automation-result` rows stay assistant rows in the
+transcript and in chat history. Model context gets each one as a labelled user
+message instead: an `[OpenClaw background result]` line says the agent sent the
+text to the user from a separate background run, the user saw it, and it is a
+record, not a new request. The original text follows the label. When the row
+records its source, the label names it as quoted data: the scheduled job id, a
+subagent, or the session whose turn sent the message (for example a `message`
+tool send from an isolated session). Rows without a recorded source keep the
+generic label. The label uses only facts stored on the row, so the projection is
+the same for a row on every request.
+
+The model never produced these rows in this conversation, and nothing in the
+conversation prompted them. Replayed as assistant turns, a run of consecutive
+hourly automation results looked like the model's own spontaneous habit, and the
+model continued it with fabricated future reports. The same projection runs
+before history assembly, at provider dispatch, and in exact-replay facts, and it
+runs before turn merging, so a result can never merge into an assistant turn on
+any route. Sessions that already hold results get one prompt-cache miss when
+this projection first applies.
+
+The historical duplicate filter still removes marker-free delivery mirrors. It
+never removes an automation result, even when its text matches the preceding
+assistant reply.
 
 ## Failed attempts and recovery
 
@@ -313,7 +333,8 @@ inter-session user turns that only have provenance metadata.
 - Historical calls to tools absent from the outgoing catalog, including tools whose
   schemas were rejected, replay as assistant text together with their results.
   The model still sees errors such as `Tool session_status not found`. Declared
-  calls retain native tool protocol, with their results kept together in mixed
+  calls, and calls to Tool Search directory tools that a direct call hydrates,
+  retain native tool protocol, with their results kept together in mixed
   batches. This deterministic request projection leaves stored history unchanged.
 - Historical assistant thinking/reasoning blocks are stripped before replay
   so local and proxy-style OpenAI-compatible servers do not receive

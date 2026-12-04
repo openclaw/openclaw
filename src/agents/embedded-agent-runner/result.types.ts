@@ -43,6 +43,7 @@ export type EmbeddedAgentMeta = {
   cliSessionBinding?: CliSessionBinding;
   clearCliSessionBinding?: boolean;
   compactionCount?: number;
+  compactionSkipReason?: string;
   /**
    * Token count estimate after the most recent successful auto-compaction.
    * Used as the freshest context snapshot when the follow-up model call omits
@@ -193,6 +194,7 @@ export type EmbeddedAgentRunMeta = {
       | "incomplete_turn"
       | "hook_block";
     message: string;
+    code?: string;
     /** True only when model fallback can retry this terminal error without repeating side effects. */
     fallbackSafe?: boolean;
     /** True when the payload includes a trusted structured terminal tool summary. */

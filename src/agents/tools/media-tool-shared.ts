@@ -5,7 +5,6 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
-  buildCapabilityProviderDefaultRefs,
   findCapabilityProviderById,
   resolveCapabilityModelRefForProviders,
 } from "../../../packages/media-generation-core/src/capability-model-ref.js";
@@ -13,6 +12,7 @@ import { parseGenerationModelRef } from "../../../packages/media-generation-core
 import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SsrFPolicy } from "../../infra/net/ssrf.js";
+import { resolveCapabilityModelCandidatesAsync } from "../../media-generation/runtime-shared.js";
 import { resolveChannelInboundAttachmentRootsForChannel } from "../../media/channel-inbound-roots.js";
 import type { decodeDataUrl } from "../../media/image-data-url.js";
 import { getDefaultLocalRootsCore } from "../../media/local-media-access.js";
@@ -57,7 +57,6 @@ import {
   coerceToolModelConfig,
   hasProviderAuthForTool,
   hasToolModelConfig,
-  resolveDefaultModelRef,
   type ToolModelConfig,
 } from "./model-config.helpers.js";
 
@@ -145,7 +144,6 @@ function isCapabilityProviderConfigured<T extends CapabilityProvider>(params: {
     provider: providerId,
     cfg: params.cfg,
     workspaceDir: params.workspaceDir,
-    agentDir: params.agentDir,
     authStore: params.authStore,
   });
 }
@@ -201,40 +199,6 @@ export function resolveSelectedCapabilityProvider<T extends CapabilityProvider>(
   return undefined;
 }
 
-async function resolveCapabilityModelCandidatesForTool(params: {
-  cfg?: OpenClawConfig;
-  workspaceDir?: string;
-  agentDir?: string;
-  authStore?: AuthProfileStore;
-  providers: readonly CapabilityProvider[];
-}): Promise<string[]> {
-  const configuredProviders = new Map<string, CapabilityProvider>();
-  for (const provider of params.providers) {
-    const providerId = provider.id.trim();
-    const modelId = provider.defaultModel?.trim();
-    if (
-      !providerId ||
-      !modelId ||
-      configuredProviders.has(providerId) ||
-      !(await isCapabilityProviderConfiguredAsync({
-        ...params,
-        provider,
-      }))
-    ) {
-      continue;
-    }
-    configuredProviders.set(providerId, provider);
-  }
-
-  return uniqueStrings(
-    buildCapabilityProviderDefaultRefs({
-      providers: [...configuredProviders.values()],
-      preferredProvider: resolveDefaultModelRef(params.cfg).provider,
-      normalizeProviderId,
-    }),
-  );
-}
-
 /**
  * Builds the model config for a generation tool from explicit config first, then configured
  * provider defaults ordered around the agent's primary provider.
@@ -255,11 +219,23 @@ export async function resolveCapabilityModelConfigForTool(params: {
     return explicit;
   }
   const providers = typeof params.providers === "function" ? params.providers() : params.providers;
+  // The generation runtime owns automatic provider order and readiness; the tool takes its list.
+  const candidates = params.cfg
+    ? await resolveCapabilityModelCandidatesAsync({
+        cfg: params.cfg,
+        modelConfig: undefined,
+        parseModelRef: parseGenerationModelRef,
+        agentDir: params.agentDir,
+        listProviders: () => [...providers],
+      })
+    : [];
   return buildToolModelConfigFromCandidates({
-    ...params,
+    cfg: params.cfg,
+    workspaceDir: params.workspaceDir,
+    authStore: params.authStore,
     explicit,
-    candidates: await resolveCapabilityModelCandidatesForTool({ ...params, providers }),
-    // Candidate selection already checked each provider against its current auth owner.
+    candidates: candidates.map((candidate) => `${candidate.provider}/${candidate.model}`),
+    // The runtime selector already checked each provider's readiness.
     isProviderConfigured: () => true,
   });
 }
@@ -314,7 +290,6 @@ export function hasGenerationToolAvailability(params: {
       provider: providerId,
       cfg: params.cfg,
       workspaceDir: params.workspaceDir,
-      agentDir: params.agentDir,
       authStore: params.authStore,
       capability: capabilityAuthOperation(params.providerKey),
     }),

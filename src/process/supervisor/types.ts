@@ -129,6 +129,8 @@ export type ProcessAdapterStartup<Adapter extends SpawnProcessAdapter> = {
 };
 
 type SpawnBaseInput = {
+  /** Admitted outer Sandbox limit, consumed only by the deployed worker. */
+  workerMemoryBoundary?: "sandbox";
   executionIntent?: ProcessExecutionIntent;
   executionScopeKey?: string;
   initiateSpawn?: SpawnInitiation;
@@ -162,6 +164,8 @@ type SpawnBaseInput = {
   onCancel?: (reason: TerminationReason) => void;
 };
 
+export type ChildStdinMode = "inherit" | "pipe-open" | "pipe-closed" | "overlapped";
+
 export type SpawnInput =
   | (SpawnBaseInput & {
       mode: "child";
@@ -178,7 +182,7 @@ export type SpawnInput =
       prepareInput?: () => void | Promise<void>;
       /** Prepare async policy after transport setup, before the target starts. */
       prepareTargetSpawn?: () => void | Promise<void>;
-      stdinMode?: "inherit" | "pipe-open" | "pipe-closed";
+      stdinMode?: ChildStdinMode;
       secretInput?: SpawnSecretInput;
       /**
        * Processes still running when the root exits normally keep running.

@@ -22,7 +22,7 @@ import {
   type AnthropicInlineImageBudget,
 } from "../internal/anthropic-inline-images.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
-import { preparedRequestSuffix, uncachedSuffixMessage } from "../provider-options.js";
+import { preparedRequestSuffix } from "../provider-options.js";
 import type { AnthropicOptions, AnthropicThinkingDisplay } from "../provider-options.js";
 import { transformProviderMessages } from "../provider-transcript-transform.js";
 import {
@@ -119,18 +119,21 @@ async function convertContentBlocks(
     content.some(isImageWithMediaPayload);
   if (!hasImages) {
     const text = extractToolResultText(content);
-    return text.trim()
-      ? text
-      : (mediaPlaceholder ??
-          (profile === "transport" ? "(no output)" : isError ? "[tool error with no output]" : ""));
+    return {
+      content: text.trim()
+        ? text
+        : (mediaPlaceholder ??
+          (profile === "transport" ? "(no output)" : isError ? "[tool error with no output]" : "")),
+    };
   }
   const blocks: Array<TextBlockParam | ImageBlockParam> = [];
+  const deferredImages: ImageBlockParam[] = [];
   for (const block of content) {
     if (!asOptionalObjectRecord(block)) {
       continue;
     }
     const blockText = extractToolResultBlockText(block);
-    if (blockText) {
+    if (blockText && (!isError || blockText.trim())) {
       blocks.push({ type: "text", text: blockText });
     }
     if (!isImageWithMediaPayload(block)) {
@@ -147,19 +150,25 @@ async function convertContentBlocks(
     if (normalizedImage?.type !== "image") {
       continue;
     }
-    blocks.push({
-      type: "image" as const,
+    const image: ImageBlockParam = {
+      type: "image",
       source: {
         type: "base64",
         media_type: resolveAnthropicImageMediaType(normalizedImage.mimeType),
         data: normalizedImage.data,
       },
-    });
+    };
+    if (isError) {
+      deferredImages.push(image);
+      blocks.push({ type: "text", text: "(image attached after the tool results)" });
+    } else {
+      blocks.push(image);
+    }
   }
   if (!blocks.some((block) => block.type === "text")) {
     blocks.unshift({ type: "text", text: mediaPlaceholder ?? "(see attached image)" });
   }
-  return blocks;
+  return { content: blocks, deferredImages };
 }
 
 /** Assemble both public Messages routes without changing their replay/default profiles. */
@@ -208,7 +217,6 @@ export async function buildAnthropicRequest(
   }
   const replayPlan = buildAnthropicReplayPlan(context.messages, model, {
     enabled: !isOAuthToken && options?.anthropicServerCompaction === true,
-    authProfileId: options?.authProfileId,
     sessionId: options?.sessionId,
   });
   const cacheBreakpointOptOutMessageIndexes = new Set<number>();
@@ -392,33 +400,46 @@ export async function buildAnthropicRequest(
     }
     if (msg.role === "toolResult") {
       const toolResults: ToolResultBlockParam[] = [];
+      const errorImages: Array<TextBlockParam | ImageBlockParam> = [];
       for (let j = i; j < end; j++) {
         const nextMsg = transformed.at(j);
         if (nextMsg?.role !== "toolResult") {
           break;
         }
+        const toolUseId = preparedRequestSuffix.has(context)
+          ? preparedRequestSuffix.toolCallId(
+              context,
+              nextMsg.toolCallId,
+              normalizeAnthropicToolCallId(nextMsg.toolCallId),
+            )
+          : nextMsg.toolCallId;
+        const { content, deferredImages } = await convertContentBlocks(
+          nextMsg.content,
+          model,
+          imageBudget,
+          profile,
+          nextMsg.isError,
+        );
+        // Anthropic requires text-only error results and all tool results before user images.
+        if (deferredImages?.length) {
+          errorImages.push(
+            {
+              type: "text",
+              text: `Images from failed tool call ${nextMsg.toolName} (${toolUseId}):`,
+            },
+            ...deferredImages,
+          );
+        }
         toolResults.push({
           type: "tool_result",
-          tool_use_id: preparedRequestSuffix.has(context)
-            ? preparedRequestSuffix.toolCallId(
-                context,
-                nextMsg.toolCallId,
-                normalizeAnthropicToolCallId(nextMsg.toolCallId),
-              )
-            : nextMsg.toolCallId,
-          content: await convertContentBlocks(
-            nextMsg.content,
-            model,
-            imageBudget,
-            profile,
-            nextMsg.isError,
-          ),
+          tool_use_id: toolUseId,
+          content,
           is_error: nextMsg.isError,
         });
       }
       return {
         role: "user",
-        content: toolResults,
+        content: errorImages.length ? [...toolResults, ...errorImages] : toolResults,
       };
     }
     return undefined;
@@ -487,17 +508,16 @@ export async function buildAnthropicRequest(
     }
     if (output) {
       appendMessage(output);
-      if (transformed.slice(i, end).some((source) => uncachedSuffixMessage.has(source))) {
-        cacheBreakpointOptOutMessageIndexes.add(messages.length - 1);
-      }
       if (msg.role === "user") {
         const runtimeContextRetained =
           msg.runtimeContext !== undefined
             ? msg.runtimeContext.retained
             : msg.runtimeContextCarrierRetained;
         if (
-          hasRuntimeContextMarker(msg) &&
-          !(runtimeContextRetained ?? modelRetainsRuntimeContext)
+          msg.cacheCheckpoint === false ||
+          // A prewarm's trailing item is sent once; the cache entry belongs to the prefix before it.
+          (options?.cachePrewarm === true && end >= transformed.length) ||
+          (hasRuntimeContextMarker(msg) && !(runtimeContextRetained ?? modelRetainsRuntimeContext))
         ) {
           cacheBreakpointOptOutMessageIndexes.add(messages.length - 1);
         }

@@ -17,6 +17,7 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { hasSessionPendingInputsSchema } from "../../state/openclaw-agent-pending-inputs-schema.js";
+import { pointCollectedInputReceiptsAtEntry } from "./session-accessor.sqlite-pending-input-receipts.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { MAX_SESSION_ACTOR_COMPLETIONS } from "./session-actor-hydration.types.js";
 import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
@@ -137,7 +138,7 @@ registerAgentEventLifecycleRotationHandler("session-pending-inputs", () => {
   const failures: unknown[] = [];
   for (const owner of owners.live.values()) {
     try {
-      owner.finish("cancelled");
+      owner.finish("cancelled", "reset");
     } catch (error) {
       failures.push(error);
     }
@@ -164,6 +165,8 @@ export function releaseSessionPendingInputOwner(owner: SessionPendingInputOwner)
   owner.assertReadCurrent = owner.assertCurrent;
   owner.assertMentionInvitationCurrent = undefined;
   owner.finish = () => {};
+  owner.release = () => {};
+  owner.relinquish = () => {};
   owner.authority = undefined;
   owner.promotedOwner = undefined;
 }
@@ -267,7 +270,8 @@ export function withSessionPendingInputRelocation<T>(
     return append();
   }
   assertPendingInputOwnerCurrent(owner);
-  if (JSON.stringify(message) !== owner.messageJson) {
+  // The append transaction proves the complete copy against the committed source.
+  if (!claimsOwner) {
     throw new Error("Pending input relocation does not match its admitted transcript entry");
   }
   return owners.relocation.run({ owner, sourceInputId }, append);
@@ -291,13 +295,13 @@ export function hasRegisteredSessionPendingInputOwner(
   );
 }
 
-/** Durable queued text is visible only while its ordinary input owner is live. */
+/** Live owners identify queued inputs already held by this process. */
 export function listLiveSessionPendingInputs(
   databasePath: string,
   sessionKey: string,
   sessionId: string,
   queuedOnly = false,
-): Pick<SessionPendingInputOwner, "inputId" | "runId" | "recoverySource">[] {
+): Pick<SessionPendingInputOwner, "inputId">[] {
   return [...owners.live.values()]
     .filter(
       (owner) =>
@@ -307,11 +311,7 @@ export function listLiveSessionPendingInputs(
         (!queuedOnly || (!owner.consumed && !owner.settling)) &&
         (owner.settling || isAgentEventLifecycleGenerationCurrent(owner.lifecycleGeneration)),
     )
-    .map((owner) => ({
-      inputId: owner.inputId,
-      runId: owner.runId,
-      recoverySource: owner.recoverySource,
-    }));
+    .map((owner) => ({ inputId: owner.inputId }));
 }
 
 /** Called after the exact IDs commit in the session marker, before shutdown cancellation. */
@@ -414,7 +414,8 @@ export function writeSessionInputCompletion(
       actor.completionsComplete = false;
     }
   }
-  if (isFinalInputCompletion(outcome)) {
+  // Active-only input needs its original source for exact retries even without a transcript.
+  if (isFinalInputCompletion(outcome) && !outcome.activeSteer) {
     // Handled hooks can finish without appending a user message. The completion
     // receipt retires that exact custody atomically in the caller's transaction.
     executeSqliteQuerySync(
@@ -587,6 +588,13 @@ export function resolveSessionPendingInputAppend(
           ) {
             throw new Error("Pending input relocation requires a transcript write transaction");
           }
+          if (owner.sources) {
+            pointCollectedInputReceiptsAtEntry(
+              database.db,
+              { inputIds: owner.sources.map((source) => source.inputId), from: transcriptInputId },
+              destinationInputId,
+            );
+          }
         }
       : undefined;
   if (owner.sources) {
@@ -624,7 +632,9 @@ export function resolveSessionPendingInputAppend(
       }
       return accepted;
     });
-    const alreadyPromoted = sources.every((source) => source.consumed_event_id === owner.inputId);
+    const alreadyPromoted = sources.every(
+      (source) => source.consumed_event_id === transcriptInputId,
+    );
     if (!alreadyPromoted) {
       if (sources.some((source) => source.consumed_event_id != null || source.state !== "queued")) {
         throw new SessionPendingInputCustodyError(
@@ -680,20 +690,11 @@ export function consumeSessionPendingInput(
       inputIds.has(candidate.inputId),
   );
   if (pending.sourceInputIds) {
-    const updated = executeSqliteQuerySync(
+    pointCollectedInputReceiptsAtEntry(
       database.db,
-      getSessionKysely(database.db)
-        .updateTable("session_pending_inputs")
-        .set({ consumed_event_id: pending.inputId })
-        .where("input_id", "in", [...pending.sourceInputIds])
-        .where("state", "=", "queued")
-        .where("consumed_event_id", "is", null),
+      { inputIds: pending.sourceInputIds, from: null },
+      pending.inputId,
     );
-    if (updated.numAffectedRows !== BigInt(pending.sourceInputIds.length)) {
-      throw new SessionPendingInputCustodyError(
-        "Collected input custody changed during transcript promotion",
-      );
-    }
   } else {
     const deleted = executeSqliteQuerySync(
       database.db,

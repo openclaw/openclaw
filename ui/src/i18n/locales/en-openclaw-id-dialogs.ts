@@ -1,7 +1,7 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Strings of the OpenClaw ID dialogs (Make reachable, Your devices, device sign-in) and the
+// Strings of the OpenClaw ID dialogs (Make reachable, Signed-in devices, device sign-in) and the
 // member welcome. They load with those views, not with the sidebar, and merge into the
 // openclawId namespace.
 const enOpenClawIdDialogs = {
@@ -17,6 +17,16 @@ const enOpenClawIdDialogs = {
     runsTools: "Runs tools",
     revokeNode: "Its node goes too: {device} stops running tools for your claw.",
     approvalDeny: "They do not match",
+    approvalMemberRequest: "They are asking to add a browser to their access.",
+    approvalMemberApprove: "Approve browser",
+    approvalMemberDeny: "Deny request",
+    approvalMemberCompare:
+      "Approve only if {member} reads you the code over a channel you trust. If you were not expecting this, deny.",
+    approvalMemberUncertain:
+      "Could not confirm the approval. In Access, check {member}’s device list. If this browser has access, use Remove before starting a new request.",
+    approvalMemberDevices: "Member devices in Access",
+    approvalMemberCode: "Enter the code the member reads to you",
+    approvalReportedLocation: "Location reported by OpenClaw ID: {location}",
     approvalApprove: "The numbers match",
     approvalEmpty:
       "No new devices are waiting for approval. Start “Approve from another device” on the new device.",
@@ -33,8 +43,6 @@ const enOpenClawIdDialogs = {
       "{device} disconnects now. To use it again, approve it from another device or use your recovery kit.",
     revokeCascade:
       "{device} loses access now, and so do the devices it approved: {devices}. To restore access, approve them from another device or use your recovery kit.",
-    notOwnerDevice:
-      "This browser can view devices but cannot remove their access. Use one of your approved owner browsers to make changes.",
     recoveryKitLine:
       "Keep your recovery kit safe. You need it if you lose access to all your devices.",
     signedInLinkCode: "Signed in as {account}.",
@@ -56,7 +64,6 @@ const enOpenClawIdDialogs = {
     welcomeDone: "People here see you as {name}. You can change this in Profile.",
     dialogTitle: "Turn on remote access",
     dialogDescription: "Open this claw from your other devices.",
-    nameBody: "Choose a name for this claw.",
     enrollmentCode: "Link code",
     enrollmentCodeHint: "Paste the code from the Add a claw page.",
     getLinkCode: "Get a link code",
@@ -67,15 +74,10 @@ const enOpenClawIdDialogs = {
     nameTaken: "https://{host} is taken. Choose another name.",
     continue: "Continue",
     ownerKeyTitle: "Protect your access",
-    ownerKeyBody:
-      "You control who can use this claw. Save a recovery kit so you can get back in if you lose your devices.",
-    createOwnerKey: "Create recovery kit",
     kitTitle: "Save your recovery kit",
-    kitHeading: "OpenClaw Recovery Kit",
     kitBody:
       "Save this kit somewhere safe. You need it to recover this claw if you lose your devices. It appears only once.",
     kitOwnerFingerprint: "Recovery kit ID",
-    kitOwner: "Owner",
     kitClaw: "First claw",
     kitCreated: "Created",
     kitWarning:
@@ -100,8 +102,9 @@ const enOpenClawIdDialogs = {
     step_reserve: "Setting up {host}",
     step_relay: "Connecting {name}",
     stepRelayOffline: "Remote access is not connected yet. This claw will keep trying.",
-    stepProfileNotLinked:
-      "Your OpenClaw ID isn't linked to your profile yet. Link it in Settings → Profile.",
+    stepProfileNotLinked: "Your OpenClaw ID isn't linked to your profile yet.",
+    stepProfileLinkSteps:
+      "Your OpenClaw ID isn't linked to your profile yet. It links on its own only when OpenClaw ID has verified its email and it's the email you signed in with. To link it, open Remote access in an approved owner browser, choose Invite someone, enter this OpenClaw ID's email, pick your profile under Existing person on this claw, set Role to the role you have now and choose Create invite link. Open that invite link and sign in with this OpenClaw ID. Then choose Approve on the request in People in the owner browser.",
     profileLinkSignIn:
       "Your OpenClaw ID isn't linked to your profile yet. Sign in again to link it.",
     linkProfile: "Link your profile",
@@ -115,7 +118,7 @@ const enOpenClawIdDialogs = {
       "Remote access setup could not finish. Check this claw’s remote access settings on the computer that runs it.",
     securityDetails: "Security details",
     moveKeysBody:
-      "This computer gets new keys for {host}. Your devices, people, nodes and invites stay. Connected devices disconnect for a moment and reconnect by themselves.",
+      "This computer gets new keys for {host}. Signed-in devices, people, nodes and invites stay. Connected devices disconnect for a moment and reconnect by themselves.",
     moveKeysKit: "Recovery code",
     moveKeysKitHint: "The code from your recovery kit. It stays in this browser.",
     moveKeysCheck: "Check",
@@ -136,6 +139,28 @@ const enOpenClawIdDialogs = {
     moveKeysDone: "This claw now uses new keys.",
     moveKeysFollowUpFailed:
       "Follow-up setup failed. Run {command} to check remote access. Do not move to new keys again.",
+    unlinkTitle: "Unlink {host} from OpenClaw ID?",
+    unlinkLoading: "Checking who has access…",
+    unlinkLosesAccess:
+      "{people} and {devices} lose access now. Every member is removed; linking again starts with no one.",
+    unlinkPeopleOne: "1 person",
+    unlinkPeopleMany: "{count} people",
+    unlinkDevicesOne: "1 device",
+    unlinkDevicesMany: "{count} devices",
+    unlinkAddressStops: "https://{host} stops working at once.",
+    unlinkNameRetired:
+      "The name “{name}” can never be used again, by any account, including yours.",
+    unlinkLocalStays:
+      "Conversations and everything else on this computer stay. You can link it again later as a new claw.",
+    unlinkConfirm: "Unlink",
+    unlinkDone: "{host} is unlinked from OpenClaw ID.",
+    unlinkLocalOnly: "OpenClaw ID never registered this claw, so it had no address to retire.",
+    unlinkPending:
+      "OpenClaw ID couldn't be reached. This computer sends the unlink as soon as it can.",
+    unlinkRefused:
+      "OpenClaw ID refused the unlink, so the address may still be listed. This computer no longer lets anyone in through it.",
+    unlinkFollowUpFailed:
+      "The claw is unlinked. Restart the Gateway to finish closing remote sessions.",
     regenExpiry: "End this device's owner access after (days)",
     regenExpiryHint: "Leave empty for no expiry.",
     deviceSignInTitle: "Sign in with OpenClaw ID",

@@ -42,7 +42,7 @@ openclaw_resolve_frozen_target_file() {
     fallback_path="${3:-}" context_status=0 source_status=0 source_operation=has
   local frozen_missing_path="${4-$fallback_path}"
 
-  openclaw_prepare_frozen_target_context "$source_root" || context_status=$?
+  openclaw_frozen_target_omissions_authorized || context_status=$?
   case "$context_status" in
     0)
       # The shipped survivor scenario is the sole directory-owned caller.
@@ -61,6 +61,7 @@ openclaw_resolve_frozen_target_file() {
   printf '%s\n' "$fallback_path"
 }
 
+# Every operation validates the pinned checkout before reading; resolver probes need no precheck.
 openclaw_frozen_target_source() {
   local operation="${1:?missing source operation}" source_root="${2:?missing selected source root}" helper
   shift 2
@@ -91,7 +92,6 @@ openclaw_resolve_frozen_upgrade_skill_library_contract() {
   local source_root="${1:?missing selected source root}" has_migration has_doctor
   export OPENCLAW_FROZEN_UPGRADE_SURVIVOR_SKILL_LIBRARY_MODE=current
   [ -n "${OPENCLAW_SELECTED_SHA:-}" ] || return 0
-  openclaw_frozen_target_source validate "$source_root" || return 2
   has_migration="$(openclaw_frozen_target_source_flag contains "$source_root" src/config/skill-library-tool-split-migration.ts 'export function materializeSkillLibraryToolSplit')" || return 2
   has_doctor="$(openclaw_frozen_target_source_flag contains "$source_root" src/commands/doctor/shared/legacy-config-migrations.runtime.tool-names.ts 'id: "tools.skill-library-split"')" || return 2
   # Pre-split targets must preserve the specimen, not acquire a future tool grant.
@@ -102,13 +102,41 @@ openclaw_resolve_frozen_upgrade_skill_library_contract() {
   esac
 }
 
+openclaw_resolve_frozen_update_channel_switch_contract() {
+  local source_root="${1:?missing selected source root}" legacy current normalized in_place detached owner_guard
+  export OPENCLAW_FROZEN_TARGET_UPDATE_MAIN_TAG=MAIN
+  export OPENCLAW_FROZEN_TARGET_PACKAGE_TO_GIT_MODE=detached
+  export OPENCLAW_FROZEN_TARGET_GIT_TO_PACKAGE_MODE=refuse
+  [ -n "${OPENCLAW_SELECTED_SHA:-}" ] || return 0
+  legacy="$(openclaw_frozen_target_source_flag contains "$source_root" src/cli/update-cli/update-command-target.ts 'updateInstallKind === "package" && explicitTag === "main"')" || return 2
+  current="$(openclaw_frozen_target_source_flag contains "$source_root" src/cli/update-cli/update-command-target.ts 'updateInstallKind === "package" && isMainPackageTarget(explicitTag)')" || return 2
+  normalized="$(openclaw_frozen_target_source_flag contains "$source_root" src/infra/update-global.ts $'export function isMainPackageTarget(value: string | null): boolean {\n  return normalizeLowercaseStringOrEmpty(value) === "main";\n}')" || return 2
+  # Exercise the shipped refusal contract, never omit it or learn it from failure.
+  case "$legacy:$current:$normalized" in
+    1:0:0) export OPENCLAW_FROZEN_TARGET_UPDATE_MAIN_TAG=main ;;
+    0:1:1) ;;
+    *) echo "unsupported selected update main-target contract" >&2; return 2 ;;
+  esac
+  local git_route=src/cli/update-cli/update-command-git.ts
+  in_place="$(openclaw_frozen_target_source_flag contains "$source_root" "$git_route" 'updateGitCheckout({')" || return 2
+  detached="$(openclaw_frozen_target_source_flag contains "$source_root" "$git_route" 'await updateGitRelease({')" || return 2
+  case "$in_place:$detached" in
+    1:0) export OPENCLAW_FROZEN_TARGET_PACKAGE_TO_GIT_MODE=in-place ;;
+    0:1) ;;
+    *) echo "unsupported selected package-to-Git updater contract" >&2; return 2 ;;
+  esac
+  # Resident-owned targets refuse installer-kind switches; older cuts still switch.
+  owner_guard="$(openclaw_frozen_target_source_flag contains "$source_root" src/cli/update-cli/update-command-admission-report.ts 'The resident launcher owns this installation.')" || return 2
+  [ "$owner_guard" = 1 ] || export OPENCLAW_FROZEN_TARGET_GIT_TO_PACKAGE_MODE=switch
+}
+
 openclaw_resolve_frozen_upgrade_survivor_capabilities() {
   local source_root="${1:?missing selected source root}" authorization_status=0 has_tool_search_recipe
   local has_membership_warning has_absent_membership
 
   export OPENCLAW_FROZEN_UPGRADE_SURVIVOR_TOOL_SEARCH_RECIPE="current" \
     OPENCLAW_FROZEN_UPGRADE_SURVIVOR_MEMBERSHIP_MODE="absent"
-  openclaw_prepare_frozen_target_context "$source_root" || authorization_status=$?
+  openclaw_frozen_target_omissions_authorized || authorization_status=$?
   [ "$authorization_status" -eq 1 ] && return 0
   [ "$authorization_status" -eq 0 ] || return "$authorization_status"
 
@@ -142,7 +170,7 @@ openclaw_resolve_frozen_plugin_harness_capabilities() {
 
   export OPENCLAW_FROZEN_TARGET_PLUGIN_UNINSTALL_MODE="current"
 
-  openclaw_prepare_frozen_target_context "$source_root" || authorization_status=$?
+  openclaw_frozen_target_omissions_authorized || authorization_status=$?
   [ "$authorization_status" -eq 1 ] && return 0
   [ "$authorization_status" -eq 0 ] || return "$authorization_status"
 
@@ -290,7 +318,7 @@ openclaw_resolve_frozen_typed_onboarding_contract() {
     OPENCLAW_FROZEN_TARGET_TYPED_ONBOARDING_ASSERTION_FILES_PATH="$harness_root/scripts/e2e/lib/release-assertion-files.mjs" \
     OPENCLAW_FROZEN_TARGET_TYPED_ONBOARDING_MOCK_CONFIG_PATH="$harness_root/scripts/e2e/lib/fixtures/mock-openai-config.mjs"
 
-  openclaw_prepare_frozen_target_context "$source_root" || authorization_status=$?
+  openclaw_frozen_target_omissions_authorized || authorization_status=$?
   [ "$authorization_status" -eq 1 ] && return 0
   [ "$authorization_status" -eq 0 ] || return "$authorization_status"
 
@@ -318,7 +346,7 @@ openclaw_resolve_frozen_session_cold_storage_contract() {
   local has_legacy_duration has_navigation has_legacy_archival
 
   export OPENCLAW_FROZEN_TARGET_SESSION_COLD_STORAGE_MODE="required"
-  openclaw_prepare_frozen_target_context "$source_root" || authorization_status=$?
+  openclaw_frozen_target_omissions_authorized || authorization_status=$?
   [ "$authorization_status" -eq 1 ] && return 0
   [ "$authorization_status" -eq 0 ] || return "$authorization_status"
 
@@ -341,7 +369,7 @@ openclaw_resolve_frozen_session_cold_storage_contract() {
 
   # Stable cuts before cold navigation restore archives on reads. Bind that dialect
   # to its committed archive writer, never infer it from missing or empty SQL rows.
-  has_navigation="$(openclaw_frozen_target_source_flag contains "$source_root" src/config/sessions/session-cold-storage-worker.ts 'retainSessionColdNavigationInTransaction(database, sessionId)')" || return 2
+  has_navigation="$(openclaw_frozen_target_source_flag contains "$source_root" src/config/sessions/session-cold-storage-worker.ts 'retainSessionColdNavigationInTransaction(')" || return 2
   has_legacy_archival="$(openclaw_frozen_target_source_flag contains "$source_root" src/config/sessions/session-cold-storage-worker.ts 'db.deleteFrom("transcript_events").where("session_id", "=", sessionId)')" || return 2
   case "$has_navigation:$has_legacy_archival" in
     1:0) ;;
@@ -359,7 +387,7 @@ openclaw_resolve_frozen_runtime_context_contract() {
 
   export OPENCLAW_FROZEN_TARGET_RUNTIME_CONTEXT_INPUT_MODE="producer-fragments" \
     OPENCLAW_FROZEN_TARGET_SESSION_REPAIR_MODE="sqlite"
-  openclaw_prepare_frozen_target_context "$source_root" || authorization_status=$?
+  openclaw_frozen_target_omissions_authorized || authorization_status=$?
   [ "$authorization_status" -eq 1 ] && return 0
   [ "$authorization_status" -eq 0 ] || return "$authorization_status"
 

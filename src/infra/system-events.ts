@@ -94,8 +94,14 @@ type PreparedAutomationNotice = {
 };
 type AutomationNoticeOwner = {
   jobId: string;
+  /** Identifies the receiving job within its cron store, across changes of session target. */
+  receiverKey?: string;
   /** The selected scheduled slot, independent of a later manual or early occurrence. */
   notBeforeRunAtMs?: number;
+  /** The saved record a restored notice came from; one queued occurrence per record. */
+  durableKey?: string;
+  /** Reports whether a started run adopted the notice, as receipt settlement does. */
+  onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
   prepare?: () => Promise<PreparedAutomationNotice>;
   coalescing?: { key: string; assertCurrent: () => void };
@@ -217,8 +223,9 @@ export function isSystemEventContextChanged(
 export function enqueueSystemEventEntry(
   text: string,
   options: SystemEventOptions,
+  receiptOptions?: { throwOnFull?: boolean },
 ): SystemEvent | null {
-  const event = enqueueOwnedSystemEventEntry(text, options);
+  const event = enqueueOwnedSystemEventEntry(text, options, receiptOptions);
   return event ? cloneSystemEvent(event) : null;
 }
 
@@ -415,6 +422,14 @@ export function enqueueAutomationSystemEvent(
   automation: AutomationNoticeOwner,
 ): "queued" | "coalesced" {
   automation.assertCurrent();
+  if (
+    automation.durableKey !== undefined &&
+    getSessionQueue(options.sessionKey)?.queue.some(
+      (event) => turnOwners.get(event)?.automation?.durableKey === automation.durableKey,
+    )
+  ) {
+    return "coalesced";
+  }
   const coalescing = automation.coalescing;
   let coalesced = false;
   if (coalescing) {
@@ -469,7 +484,20 @@ export function enqueueAutomationSystemEvent(
     throw new Error("Deferred automation event was not accepted");
   }
   turnOwners.set(event, { cancel: () => {}, started: false, automation });
+  if (automation.onSettled) {
+    receiptSettlements.set(event, automation.onSettled);
+  }
   return "queued";
+}
+
+/** Withdraws an unsaved notice or all notices for a receiver, including earlier session targets. */
+export function withdrawAutomationSystemEvents(field: "durableKey" | "receiverKey", key: string) {
+  for (const [sessionKey, { queue }] of queues) {
+    const notices = queue.filter((event) => turnOwners.get(event)?.automation?.[field] === key);
+    if (notices.length) {
+      consumeSelectedSystemEventEntries(sessionKey, notices);
+    }
+  }
 }
 
 export async function prepareAutomationSystemEvents(
@@ -662,9 +690,8 @@ export function consumeSelectedSystemEventEntries(
 export function adoptSelectedSystemEventEntries(
   sessionKey: string,
   consumedEntries: readonly SystemEvent[],
-  options?: { deferredEventIds?: readonly string[] },
 ): SystemEvent[] {
-  return consumeSelectedSystemEventEntriesCore(sessionKey, consumedEntries, options, true);
+  return consumeSelectedSystemEventEntriesCore(sessionKey, consumedEntries, undefined, true);
 }
 
 function consumeSelectedSystemEventEntriesCore(
@@ -678,8 +705,8 @@ function consumeSelectedSystemEventEntriesCore(
   if (!entry || entry.queue.length === 0 || consumedEntries.length === 0) {
     return [];
   }
-  // Prompt admission can defer captured occurrences to a delivery owner. Selection
-  // still resolves against the live queue, in captured order, never late arrivals.
+  // Consumers can retain captured occurrences while consuming the returned selection.
+  // Selection resolves against the live queue, in captured order, never late arrivals.
   const deferredIds = new Set(options?.deferredEventIds);
   const selected: SystemEvent[] = [];
   const retired: SystemEvent[] = [];

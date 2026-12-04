@@ -84,7 +84,7 @@ describe.skipIf(!hasBinding)("native OpenClaw ID node transport", () => {
   const finiteClosed = Promise.withResolvers<Buffer>();
 
   beforeAll(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), "oc-node-proof-"));
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "oc node-"));
     const servers: http.Server[] = [];
     const spy = vi.spyOn(http.Server.prototype, "emit").mockImplementation(function (
       this: http.Server,
@@ -170,7 +170,7 @@ describe.skipIf(!hasBinding)("native OpenClaw ID node transport", () => {
       gatewayServer: () => upstream,
       log: { warn: () => {} },
     });
-    const nodeSigner = await ed25519SignerFromSeed(loadNodeTunnelKey(dir));
+    const nodeSigner = await ed25519SignerFromSeed(await loadNodeTunnelKey(dir));
     const peerKey = formatIrohEndpointKey(nodeSigner.publicKey);
     const principal = { kind: "owner" as const, peerKey };
     // Until the node-principal stack lands, use the existing test resolver; no Gateway auth changes.
@@ -274,6 +274,7 @@ describe.skipIf(!hasBinding)("native OpenClaw ID node transport", () => {
       },
       evidence: { root_pub: world.rootPub, binding },
     };
+    using _ = vi.spyOn(os, "tmpdir").mockReturnValue(dir);
     transport = await startNodeTunnelTransport({
       stateDir: dir,
       target,

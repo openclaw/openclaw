@@ -61,7 +61,7 @@ import {
   SHELL_APPROVALS_OPEN_EVENT,
   type LazyShellEvent,
 } from "./lazy-shell-action.ts";
-import { isMobileNavLayout } from "./mobile-nav-layout.ts";
+import { observeNavigationLayout, isMobileNavLayout } from "./mobile-nav-layout.ts";
 import {
   NATIVE_HISTORY_STATE_EVENT,
   readNativeHistoryState,
@@ -74,6 +74,7 @@ import {
   handleNavDrawerKeydown,
   setToastInNavDrawer,
   visibleNavDrawerToggle,
+  type NavDrawerCloseOptions,
   type ShellNavigationElements,
   type ShellNavigationSurfaces,
 } from "./navigation-surface.ts";
@@ -100,7 +101,8 @@ export interface ShellChromeHost
   setNativeHistoryState(state: NativeHistoryState): void;
   commandPaletteTarget: CommandPaletteTargetDetail | undefined;
   invalidate(): void;
-  closeNavDrawer(options?: { restoreFocus?: boolean }): void;
+  invalidateViewport(sessionOnly: boolean): void;
+  closeNavDrawer(options?: NavDrawerCloseOptions): void;
 }
 
 export class ShellChromeOwner {
@@ -135,6 +137,7 @@ export class ShellChromeOwner {
       listen(document, "keydown", this.handleDocumentKeydownBubble),
       listen(window, "dragover", this.handleUnhandledFileDrag),
       listen(window, "drop", this.handleUnhandledFileDrag),
+      observeNavigationLayout(this.handleWindowResize),
     ];
     for (const type of [CHAT_HISTORY_RECOVERY_CHANGED_EVENT, CHAT_PANE_LIFECYCLE_CHANGED_EVENT]) {
       this.listeners.push(listen(host.element, type, () => host.invalidate()));
@@ -145,7 +148,6 @@ export class ShellChromeOwner {
       [SHELL_NAV_DRAWER_TOGGLE_EVENT, this.handleShellNavDrawerToggle],
       [DEBUG_OVERLAY_REQUEST_EVENT, this.handleDebugOverlayRequest],
       [KEYBOARD_SHORTCUTS_REQUEST_EVENT, this.handleKeyboardShortcutsRequest],
-      ["resize", this.handleWindowResize],
       [NATIVE_HISTORY_STATE_EVENT, this.handleNativeHistoryState],
       ["openclaw:native-toggle-sidebar", () => this.toggleNavigationSurface()],
       ["openclaw:native-open-search", this.openPalette],
@@ -266,19 +268,22 @@ export class ShellChromeOwner {
       target?.isConnected && target.checkVisibility() ? target : this.host.contentElement,
     );
 
-  readonly closeNavDrawer = (options: { restoreFocus?: boolean } = {}): void => {
+  readonly closeNavDrawer = (options: NavDrawerCloseOptions = {}): void => {
     const host = this.host;
     // Desktop navigation also calls this cleanup; a closed drawer never owned focus.
-    const restoreFocus = host.navDrawerOpen && options.restoreFocus;
-    if (host.navDrawerOpen) {
+    const { navDrawerOpen: drawerWasOpen, navDrawerTrigger: trigger } = host;
+    if (drawerWasOpen) {
       this.dismissSidebarTransientMenus();
       this.navDrawerSwipe.reset();
     }
     setToastInNavDrawer(host, false);
-    const trigger = restoreFocus ? host.navDrawerTrigger : null;
     host.navDrawerOpen = false;
     host.navDrawerTrigger = null;
-    if (restoreFocus) {
+    if (drawerWasOpen && options.finishMotion) {
+      // A chosen destination takes priority over watching the drawer exit.
+      this.finishNavigationMotion();
+    }
+    if (drawerWasOpen && options.restoreFocus) {
       requestAnimationFrame(() => this.restoreFocusTo(trigger));
     }
   };
@@ -345,9 +350,8 @@ export class ShellChromeOwner {
     this.host.setNativeHistoryState(detail);
   };
 
-  readonly handleWindowResize = (): void => {
+  private readonly handleWindowResize = (mobileNavLayout: boolean): void => {
     const host = this.host;
-    const mobileNavLayout = isMobileNavLayout();
     // Dismiss the old surface before moving the shared sidebar between breakpoints.
     const dismissedSidebarMenus =
       mobileNavLayout && !host.navDrawerOpen && this.dismissSidebarTransientMenus();
@@ -359,7 +363,7 @@ export class ShellChromeOwner {
       // Preserve the tab-local state while keeping the responsive handoff expanded.
       host.desktopNavigationExpanded = host.context?.navigation.snapshot.navCollapsed ?? false;
     }
-    host.invalidate();
+    host.invalidateViewport(isSessionRouteId(host.routeState.routeId) && !host.onboardingMode);
     void host.updateComplete.then(() => {
       if (isMobileNavLayout() && !host.navDrawerOpen && dismissedSidebarMenus) {
         requestAnimationFrame(() => this.restoreFocusTo(visibleNavDrawerToggle(host)));

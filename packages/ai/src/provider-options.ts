@@ -57,6 +57,37 @@ export const measuredRequestPressure = {
   },
 };
 
+// The host and provider can load different builds of this module. Option spreads retain the symbol.
+const providerToolResultKey = Symbol.for("openclaw.providerToolResultObserver");
+export type ProviderToolResultObserver = (result: {
+  toolName: string;
+  resultContentSource: "network";
+}) => void;
+type ProviderToolResultCarrier = object & { [providerToolResultKey]?: ProviderToolResultObserver };
+
+export const providerToolResultObserver = {
+  get(owner: ProviderToolResultCarrier | undefined): ProviderToolResultObserver | undefined {
+    return owner?.[providerToolResultKey];
+  },
+  set<T extends ProviderToolResultCarrier>(
+    owner: T,
+    observer: ProviderToolResultObserver | undefined,
+  ): T {
+    if (observer) {
+      owner[providerToolResultKey] = observer;
+    } else {
+      delete owner[providerToolResultKey];
+    }
+    return owner;
+  },
+  copy(source: ProviderToolResultCarrier | undefined, target: ProviderToolResultCarrier): void {
+    const observer = source?.[providerToolResultKey];
+    if (observer) {
+      target[providerToolResultKey] = observer;
+    }
+  },
+};
+
 const CODE_MODE_TOOL_SURFACE_OBSERVER = Symbol("openaiCodeModeToolSurfaceObserver");
 const CODE_MODE_TOOL_SURFACE_COLLECTOR = Symbol("openaiCodeModeToolSurfaceCollector");
 const STRICT_REASONING_TAG_TEXT = Symbol("openaiStrictReasoningTagText");
@@ -127,20 +158,6 @@ export const preparedRequestSuffix = {
     // SAFETY: Only mark() writes this private carrier, with the captured prefix's wire IDs.
     const ids = Reflect.get(context, PREPARED_REQUEST_SUFFIX) as ReadonlySet<string> | undefined;
     return ids && !ids.has(id) && ids.has(normalized) ? normalized : id;
-  },
-};
-
-const UNCACHED_SUFFIX_MESSAGE = Symbol("uncachedSuffixMessage");
-
-/** A side request's own suffix: transports place no prompt-cache checkpoint on or after it. */
-export const uncachedSuffixMessage = {
-  mark<T extends object>(message: T): T {
-    // Enumerable, so transport repair copies keep it.
-    Reflect.set(message, UNCACHED_SUFFIX_MESSAGE, true);
-    return message;
-  },
-  has(message: object): boolean {
-    return Reflect.get(message, UNCACHED_SUFFIX_MESSAGE) === true;
   },
 };
 

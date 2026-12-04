@@ -2,13 +2,19 @@ import { appendFileSync, existsSync, lstatSync, readFileSync } from "node:fs";
 import path, { matchesGlob } from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveTestGitCommits } from "../.github/actions/git-owner/test-prerequisites.mjs";
-import { isTestFileTarget } from "./lib/changed-path-facts.mjs";
+import {
+  getChangedPathFacts as getHarnessChangedPathFacts,
+  isTestFileTarget,
+} from "./lib/changed-path-facts.mjs";
 import { blacksmithRunnerLabel } from "./lib/ci-blacksmith-capacity.mjs";
 import {
   formatIosSimulatorSelectionSummary,
   resolveIosSimulatorTestSelection,
 } from "./lib/ci-ios-smoke-plan.mjs";
-import { resolveBoatNodeTestCapacity } from "./lib/ci-node-test-capacity.mts";
+import {
+  BOAT_HOSTED_PREPARED_WORKSPACE,
+  resolveBoatNodeTestCapacity,
+} from "./lib/ci-node-test-capacity.mts";
 import { resolveSkillsPythonTargets } from "./lib/ci-skills-python-plan.mjs";
 import { resolveCiTestAuditConfig } from "./lib/ci-test-observations.mjs";
 import { resolveReleaseContextIdentity } from "./lib/release-context.mjs";
@@ -85,6 +91,11 @@ if (!sourceChannelTestEnv) {
     OPENCLAW_VITEST_MAX_WORKERS: "1",
   };
 }
+
+const uiTestPlanPath = frozenTarget
+  ? "./lib/ci-ui-test-plan.mts"
+  : fromTarget("./scripts/lib/ci-ui-test-plan.mts");
+const uiTestPlan = await import(uiTestPlanPath);
 
 const importTargetPlan = async (targetPath) => {
   if (existsSync(targetPath)) {
@@ -238,8 +249,6 @@ const npmQualification = releaseScope === "npm-beta" || releaseScope === "npm-st
 // Stable tags also ship the macOS app, and its post-tag validation is too late
 // to block the tag, so only beta defers macOS Swift proof.
 const deferMacosSwift = releaseScope === "npm-beta";
-const fullNativeValidation =
-  eventName === "workflow_dispatch" && !mainValidation && !releaseGate && releaseScope === "full";
 if (releaseScope !== "full" && !npmQualification) {
   throw new Error("release_scope must be full, npm-beta, or npm-stable");
 }
@@ -443,6 +452,7 @@ const runMacosSwift =
 const supportsIosBuild = hasPackageScript("ios:build");
 const supportsCurrentIosCi = supportsIosBuild && supportsCurrentMacosSwiftCi;
 const iosBuildScope =
+  (eventName !== "workflow_dispatch" || releaseGate || mainValidation) &&
   !nativeGeneratedOnly &&
   scopeEnabled(process.env.OPENCLAW_CI_RUN_IOS_BUILD) &&
   !releaseFastLane &&
@@ -452,6 +462,7 @@ const iosBuildScope =
   (!frozenTarget || supportsCurrentIosCi || (releaseCandidateTarget && supportsIosBuild));
 const runIosBuild = !ordinaryPullRequest && iosBuildScope;
 const runAndroid =
+  (eventName !== "workflow_dispatch" || releaseGate || mainValidation) &&
   !nativeGeneratedOnly &&
   scopeEnabled(process.env.OPENCLAW_CI_RUN_ANDROID) &&
   !npmQualification &&
@@ -484,26 +495,16 @@ let runUiTests =
     !docsOnly &&
     !nodeDataOnly &&
     !releaseFastLane);
-// The UI owner graph also covers protocol and Gateway-served inputs
-// outside ui/. Ordinary UI test leaves retain their cheaper unit owner.
-const selectUiE2eFamily = (family) =>
-  fullUiPullRequest ||
-  (!docsOnly &&
-    !nodeDataOnly &&
-    !releaseFastLane &&
-    (runtimePullRequest &&
-    (!frozenTarget || releaseGate) &&
-    !compatibilityTarget &&
-    changedPaths !== null &&
-    typeof changedNodeTestPlan.hasUiE2eAffectingChange === "function"
-      ? changedNodeTestPlan.hasUiE2eAffectingChange(changedPaths, { family })
-      : runUiTests));
-let runControlUiE2e = selectUiE2eFamily("control-ui");
-let runBrowserExtensionE2e = selectUiE2eFamily("browser-extension");
-let runUiRealGateway =
-  (fullUiPullRequest || !ordinaryPullRequest) && selectUiE2eFamily("real-gateway");
-let runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
 const nodeRunnerBackend = process.env.OPENCLAW_CI_NODE_RUNNER_BACKEND || runnerProfile;
+const boatNodeJobLimit = process.env.OPENCLAW_CI_BOAT_NODE_JOB_LIMIT;
+let remainingBoatNodeJobs = boatNodeJobLimit ? Number(boatNodeJobLimit) : 0;
+if (
+  !Number.isSafeInteger(remainingBoatNodeJobs) ||
+  remainingBoatNodeJobs < 0 ||
+  remainingBoatNodeJobs > 20
+) {
+  throw new Error("Invalid Boat Node job allowance");
+}
 const usesHostedRunnerProfile = runnerProfile === "github" || runnerProfile === "hybrid";
 const supportsUiE2eProjects =
   existsSync("test/vitest/vitest.ui-e2e.config.ts") &&
@@ -554,7 +555,7 @@ const supportsPublishedDriverUpdate = targetWorkflow.includes(
   "published-driver-update-contract-v1",
 );
 const useCompatibleAndroidCi = compatibilityTarget && !supportsCurrentAndroidCi;
-const androidTestTier = !fullNativeValidation && !useCompatibleAndroidCi;
+const androidTestTier = !useCompatibleAndroidCi;
 // Wear production strings feed the phone generator; only its test/debug inputs
 // are independent. Shared modules, build inputs and missing paths keep all rows.
 const narrowAndroidUnitTests =
@@ -672,6 +673,7 @@ const nodeVolumeContext =
     ? Object.freeze({
         revision: checkoutRevision,
         runtimePolicy: testRuntimeMode,
+        fullPlan: () => createFullNodeTestPlan(),
         environment: Object.freeze({ ...process.env }),
         eligibility: Object.freeze({
           changedPaths: Object.freeze([...changedPaths]),
@@ -705,6 +707,26 @@ if (runtimePullRequest && runNodeFull) {
     },
   });
 }
+// Node selection prepares shared source facts before UI queries traverse their own edges.
+// The UI owner graph also covers protocol and Gateway-served inputs
+// outside ui/. Ordinary UI test leaves retain their cheaper unit owner.
+const selectUiE2eFamily = (family) =>
+  fullUiPullRequest ||
+  (!docsOnly &&
+    !nodeDataOnly &&
+    !releaseFastLane &&
+    (runtimePullRequest &&
+    (!frozenTarget || releaseGate) &&
+    !compatibilityTarget &&
+    changedPaths !== null &&
+    typeof changedNodeTestPlan.hasUiE2eAffectingChange === "function"
+      ? changedNodeTestPlan.hasUiE2eAffectingChange(changedPaths, { family })
+      : runUiTests));
+let runControlUiE2e = selectUiE2eFamily("control-ui");
+let runBrowserExtensionE2e = selectUiE2eFamily("browser-extension");
+let runUiRealGateway =
+  (fullUiPullRequest || !ordinaryPullRequest) && selectUiE2eFamily("real-gateway");
+let runUiE2e = runControlUiE2e || runBrowserExtensionE2e;
 const fullIosSimulatorPr = parseCiEnvFlag(process.env.OPENCLAW_CI_IOS_SIMULATOR_FULL);
 const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
   enabled: runIosBuild,
@@ -715,8 +737,15 @@ const iosSimulatorSelection = resolveIosSimulatorTestSelection(changedPaths, {
       ? "compatibility target"
       : "scheduled, main, or release validation",
 });
+const onlyUnsharedUiE2eChanges =
+  ordinaryPullRequest &&
+  !fullUiPullRequest &&
+  Array.isArray(selectedTestTargets) &&
+  changedPaths !== null &&
+  typeof changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges === "function" &&
+  changedNodeTestPlan.hasOnlyUnsharedUiE2eTestChanges(changedPaths);
 const uiOwnerScope = {
-  unit: runUiTests,
+  unit: runUiTests && !onlyUnsharedUiE2eChanges,
   mocked: runControlUiE2e,
   browser: runBrowserExtensionE2e,
   realGateway: runUiRealGateway,
@@ -737,8 +766,8 @@ let uiTestGroups =
   (runUiTests || runUiE2e || runUiRealGateway || selectedTestTargets) &&
   !compatibilityTarget &&
   (!frozenTarget || releaseGate) &&
-  typeof nodeTestPlan.createUiTestShardGroups === "function"
-    ? nodeTestPlan.createUiTestShardGroups({
+  typeof uiTestPlan.createUiTestShardGroups === "function"
+    ? uiTestPlan.createUiTestShardGroups({
         // Only edited test files opt into the release-only UI tier on automatic CI.
         includeReleaseOnlyTests: includeReleaseOnlyUiTests,
         ...(typeof nodeTestPlan.resolveUiE2ePrTestSelection === "function"
@@ -750,7 +779,15 @@ let uiTestGroups =
         ...(uiE2eSelection ? { uiE2eFiles: uiE2eSelection.files } : {}),
       })
     : null;
-let uiTestShardCount = compatibilityTarget ? 1 : 3;
+// Reuse the target's own native UI shard invocation, not the current runner:
+// compatibility still owns discovery, isolation, workers, and test deadlines.
+const supportsUiNativeSharding =
+  /OPENCLAW_NODE_TEST_VITEST_ARGS_JSON:.*--shard=\{0\}\/\{1\}.*matrix\.shard, needs\.preflight\.outputs\.ui_test_shard_count/u.test(
+    targetWorkflow,
+  );
+// Explicit runtime overrides retain their existing compatibility runner envelope.
+let uiTestShardCount =
+  compatibilityTarget && (!supportsUiNativeSharding || dispatchRuntimePolicy) ? 1 : 3;
 if (selectedTestTargets) {
   if (!uiTestGroups) {
     throw new Error("Current PR CI requires UI target groups");
@@ -835,7 +872,7 @@ const uiWebkitOwners = [
   "ui/src/components/{session-hovercard*,solid/session-hovercard*}.{ts,tsx,css}",
   "ui/src/components/solid/{menu*.{ts,tsx},overlay.css}",
   "ui/src/app/app-shell-chrome.ts",
-  "ui/src/pages/{cron/view-jobs-filter,plugins/settings-editor,plugins/settings-view}.{ts,tsx,css}",
+  "ui/src/pages/plugins/{settings-editor,settings-view}.{ts,tsx,css}",
   "ui/src/pages/chat/chat-composer*.{ts,tsx}",
   "ui/src/pages/chat/components/chat-{composer*,picker-overlay*,model-picker*,effort-picker*}.{ts,tsx}",
   "ui/src/pages/chat/{chat-pane-header,components/chat-pane-header*}.{ts,tsx}",
@@ -935,6 +972,31 @@ const compactPlanMode = !isCanonicalRepository
       ? "push"
       : undefined;
 const nodeMatrixLimit = mainValidation ? 77 : compactPlanMode === "pull-request" ? 130 : 70;
+// Accounting and execution share the original unselected plan's inputs.
+function createFullNodeTestPlan(workerShardCount = 0) {
+  return createNodeTestPlan({
+    includeProofTests: runProofTier,
+    includeReleaseOnlyPluginShards: false,
+    includeReleaseOnlyToolingShards:
+      mainValidation || eventName === "workflow_dispatch" || !isCanonicalRepository,
+    includeReleaseOnlyRuntimeTests,
+    includePrExemptRuntimeTests,
+    ...(runtimePullRequest && changedPaths ? { changedPaths } : {}),
+    // Keep the legacy boolean for historical targets. Hourly main uses
+    // the complete compact inventory within its 77-row main-tier cap.
+    compact: compactPlanMode !== undefined,
+    compactMode: mainValidation
+      ? "pull-request"
+      : (compactPlanMode ??
+        (splitRuntimeJobs && testRuntimeMode !== "node" ? "pull-request" : undefined)),
+    mainValidation,
+    compactNodeJobCap:
+      splitRuntimeJobs && testRuntimeMode !== "node"
+        ? undefined
+        : nodeMatrixLimit - workerShardCount,
+    runnerBackend: nodeRunnerBackend,
+  });
+}
 let changedNodeTestShards = null;
 /** @type {string | undefined} */
 let changedNodeTestFallbackReason;
@@ -964,8 +1026,6 @@ if (runtimePullRequest && runNodeFull) {
     dedicatedContractShards: [...pluginContractShards, ...channelContractShards],
     dedicatedUiE2e: (runUiE2e || runUiRealGateway) && !compatibilityTarget,
     dedicatedUiTests: runUiTests,
-    dedicatedMaxLinesRatchet:
-      runBaselineRatchets && (!proposedCheckScope || proposedCheckScope.baselineRatchets),
   });
   if (changedNodeTestShards === null) {
     throw new Error(
@@ -1000,33 +1060,20 @@ if (runCheckPlan && proposedCheckScope?.types) {
   );
   const compilerPaths = resolveChangedCiTsgoInputs(changedPaths, existsSync);
   if (preserveFullChecks && extensionLintMode && !releaseFastLane && compilerPaths) {
-    const { getChangedPathFacts, isTestLineAllocationPath } = await import(
+    const { getChangedPathFacts } = await import(
       fromTarget("./scripts/lib/changed-path-facts.mjs")
     );
-    const { resolveCiCheckFamilyScope } = await import(
-      fromTarget("./scripts/lib/ci-check-family-scope.mts")
-    );
-    const budgetCompanions = changedPaths.filter((file) => !isTestLineAllocationPath(file));
-    const budgetOnlyFallback =
-      budgetCompanions.length < changedPaths.length &&
-      resolveCiCheckFamilyScope(budgetCompanions).mode === "scoped";
     const sourceOnlyFallback = compilerPaths.every((file) => file.startsWith("src/"));
-    // Shared tests and numeric allocations retain every guard family, including
-    // allocation validation. A budget record does not widen otherwise scoped
-    // companions. Ordinary source inputs can also use complete compiler/lint
-    // consumer discovery even when a fixture requires all guard families.
+    // Source inputs can use complete compiler/lint consumer discovery even when
+    // a fixture requires all guard families.
     preserveFullChecks = !changedPaths.every((file) => {
       const facts = getChangedPathFacts(file);
       return (
         path.posix.normalize(file) === file &&
         !file.includes("\\") &&
-        (isTestLineAllocationPath(file) ||
-          (budgetOnlyFallback && facts.surface === "rootTest") ||
-          ((budgetOnlyFallback || sourceOnlyFallback) && facts.surface === "docs") ||
+        ((sourceOnlyFallback && facts.surface === "docs") ||
           (["source", "package", "ui", "extension"].includes(facts.surface) &&
-            (budgetOnlyFallback ||
-              sourceOnlyFallback ||
-              (facts.isTestOnly && facts.isChangedLaneTest))))
+            (sourceOnlyFallback || (facts.isTestOnly && facts.isChangedLaneTest))))
       );
     });
   }
@@ -1158,6 +1205,11 @@ const postgresConformancePaths = [
   "src/gateway/server-methods/cron.ts",
   "src/gateway/server-methods/cron-add.ts",
   "src/gateway/server-methods/cron-run.ts",
+  "src/infra/gateway-lock.ts",
+  "src/infra/gateway-lock-payload.ts",
+  "src/infra/gateway-lock-recovery*.ts",
+  "src/infra/gateway-owner-lease*.ts",
+  "src/infra/gateway-postgres-*.ts",
   "src/cli/gateway-cli/run.ts",
   "src/commands/*preflight*.ts",
   "src/commands/doctor-database-*.ts",
@@ -1206,8 +1258,10 @@ const postgresConformancePaths = [
   "src/infra/kysely-sync*.ts",
   "src/infra/sqlite-transaction.ts",
   "src/plugin-state/**",
+  "src/transcripts/meeting-chronology.postgres.test-support.ts",
   "src/transcripts/sqlite-schema.ts",
   "src/transcripts/store-read*.ts",
+  "src/transcripts/store-sqlite-read.ts",
   "src/transcripts/store-sqlite-write*.ts",
   "extensions/workboard/**",
   "extensions/logbook/src/store*.ts",
@@ -1262,6 +1316,57 @@ const runPostgresConformance =
                     isTestFileTarget(pattern)),
               )),
         ))));
+// Reader floors: every file the check reads (scripts/lib/schema-reader-floor-files.mjs), plus
+// generated PostgreSQL schemas. The harness copies only listed modules, so the list stays inline;
+// test/scripts/ci-workflow-planning.test.ts proves it covers the check's files.
+const schemaReaderFloorPaths = [
+  "src/state/openclaw-agent-schema.sql",
+  "src/state/openclaw-state-schema.sql",
+  "src/state/openclaw-schema-versions.ts",
+  "src/state/openclaw-agent-db-engine.ts",
+  "src/state/openclaw-agent-member-access-schema.ts",
+  "src/state/openclaw-state-db-engine.ts",
+  "src/state/postgres-schema.generated/**",
+  "src/state/openclaw-agent-db-schema-compatibility.ts",
+  "src/state/openclaw-agent-db-additive-columns.ts",
+  "src/state/openclaw-state-schema-compatibility.ts",
+  "src/state/openclaw-state-db-additive-columns.ts",
+  "src/state/openclaw-state-db-contract.ts",
+  "src/infra/sqlite-additive-column.ts",
+  "src/infra/sqlite-schema-catalog*.ts",
+  "src/infra/sqlite-schema-contract*.ts",
+  "src/infra/sqlite-schema-fingerprint.ts",
+  "src/infra/sqlite-schema-issues.ts",
+  "src/infra/sqlite-schema-sql.ts",
+  "scripts/check-schema-reader-floor.mts",
+  "scripts/lib/schema-reader-floor.mts",
+  "scripts/lib/schema-reader-floor-files.mjs",
+  "scripts/lib/sqlite-schema-catalog.mts",
+  "scripts/lib/typecheck-inert.mts",
+  "scripts/lib/native-typescript.mts",
+  "scripts/lib/ts-guard-utils.mts",
+  "src/infra/database-engine/schema-floor.ts",
+  "src/infra/database-engine/adapters.ts",
+  "src/infra/database-engine/port.worker.ts",
+  "src/infra/database-engine/port-descriptor.ts",
+  "src/infra/database-engine/agent-port-descriptor.ts",
+  "src/infra/state-migrations.agent-database-plan.ts",
+  "src/state/state-upgrade-databases.ts",
+  "src/state/openclaw-agent-schema-history.ts",
+  "src/state/openclaw-agent-db-metadata.ts",
+  "src/state/openclaw-agent-db-metadata-write.ts",
+  "src/state/openclaw-agent-db-schema-helpers.ts",
+  "src/state/openclaw-agent-db-schema.ts",
+  "src/state/openclaw-state-schema-publication.ts",
+];
+const runSchemaReaderFloor =
+  existsSync("scripts/check-schema-reader-floor.mts") &&
+  eventName === "pull_request" &&
+  !docsOnly &&
+  (changedPaths === null ||
+    changedPaths.some((file) =>
+      schemaReaderFloorPaths.some((pattern) => matchesGlob(file, pattern)),
+    ));
 const runBuildArtifacts =
   runBuiltSourceVerifiers ||
   publishedDriverUpdate ||
@@ -1305,31 +1410,7 @@ const nodeWorkerE2eShards =
 const rawNodeTestShards = runNodeFull
   ? changedNodeTestShards
     ? changedNodeTestShards
-    : [
-        ...createNodeTestPlan({
-          includeProofTests: runProofTier,
-          includeReleaseOnlyPluginShards: false,
-          includeReleaseOnlyToolingShards:
-            mainValidation || eventName === "workflow_dispatch" || !isCanonicalRepository,
-          includeReleaseOnlyRuntimeTests,
-          includePrExemptRuntimeTests,
-          ...(runtimePullRequest && changedPaths ? { changedPaths } : {}),
-          // Keep the legacy boolean for historical targets. Hourly main uses
-          // the complete compact inventory within its 77-row main-tier cap.
-          compact: compactPlanMode !== undefined,
-          compactMode: mainValidation
-            ? "pull-request"
-            : (compactPlanMode ??
-              (splitRuntimeJobs && testRuntimeMode !== "node" ? "pull-request" : undefined)),
-          mainValidation,
-          compactNodeJobCap:
-            splitRuntimeJobs && testRuntimeMode !== "node"
-              ? undefined
-              : nodeMatrixLimit - nodeWorkerE2eShards.length,
-          runnerBackend: nodeRunnerBackend,
-        }),
-        ...nodeWorkerE2eShards,
-      ]
+    : [...createFullNodeTestPlan(nodeWorkerE2eShards.length), ...nodeWorkerE2eShards]
   : [];
 if (
   ciQualification &&
@@ -1391,15 +1472,15 @@ const encodeNodeTestGroups = (groups) => {
 if (
   selectedTestTargets &&
   runUiRealGateway &&
-  typeof nodeTestPlan.createUiRealGatewayTestShards !== "function"
+  typeof uiTestPlan.createUiRealGatewayTestShards !== "function"
 ) {
   throw new Error("Current PR CI requires target-owned real-Gateway groups");
 }
 const plannedUiRealGatewayShards =
   uiTestGroups &&
   (!frozenTarget || releaseGate) &&
-  typeof nodeTestPlan.createUiRealGatewayTestShards === "function"
-    ? nodeTestPlan.createUiRealGatewayTestShards(uiTestGroups.e2e)
+  typeof uiTestPlan.createUiRealGatewayTestShards === "function"
+    ? uiTestPlan.createUiRealGatewayTestShards(uiTestGroups.e2e)
     : selectedTestTargets
       ? []
       : [{ shard: 1, shard_count: 1, run_desktop: true, groups: uiTestGroups?.e2e }];
@@ -1478,7 +1559,7 @@ const workerPresetOwner =
 const workerCachePreset = (shard) => {
   if (
     shard.requiresDist ||
-    shard.pretestBuildMode ||
+    (shard.pretestBuildMode && shard.pretestBuildMode !== "runtime") ||
     !workerPresetOwner?.resolveCiVitestWorkerPreset
   ) {
     return undefined;
@@ -1512,11 +1593,24 @@ const nodeTestShards = targetNodeTestShards
       !shard.requiresDist && splitRuntimeJobs
         ? testRuntimePolicy.ciTestShardRuntimes(shard, testRuntimeMode)
         : null;
-    // Node-hosted packaging proof also launches a pinned Bun child.
+    // Node-hosted packaging, retained-import, and native filesystem proofs launch pinned Bun children.
     const needsBunChild =
       !shard.requiresDist &&
-      shardRequiresTests(shard, ["test/scripts/bun-standalone-codegen.test.ts"], (plan) =>
-        plan.configs?.includes(goToolingConfig),
+      shardRequiresTests(
+        shard,
+        [
+          "test/scripts/bun-standalone-codegen.test.ts",
+          "src/infra/update-retained-runtime-imports.process.test.ts",
+          "src/agents/worktrees/filesystem-native.test.ts",
+        ],
+        (plan) =>
+          plan.configs?.some((config) =>
+            [
+              goToolingConfig,
+              "test/vitest/vitest.infra.config.ts",
+              "test/vitest/vitest.agents-support.config.ts",
+            ].includes(config),
+          ),
       );
     const minTotalMemoryBytes = Math.max(
       0,
@@ -1537,13 +1631,35 @@ const nodeTestShards = targetNodeTestShards
         : undefined);
     const packedGroups =
       groups?.length && nodeTestGroupsCodec ? encodeNodeTestGroups(groups) : undefined;
-    const capacity =
-      process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat"
+    let targetVolumes;
+    try {
+      if (shard.targetVolumes?.length && nodeTestGroupsCodec) {
+        targetVolumes = encodeNodeTestGroups(shard.targetVolumes);
+      }
+    } catch {
+      // Missing accounting must not change or prevent the execution plan.
+    }
+    let capacity =
+      process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat" ||
+      (remainingBoatNodeJobs > 0 &&
+        !shard.requiresDist &&
+        ![
+          ...(shard.includePatterns ?? []),
+          ...(shard.targets ?? []),
+          ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
+        ].includes(BOAT_HOSTED_PREPARED_WORKSPACE))
         ? resolveBoatNodeTestCapacity(shard.runner, shard.checkName, minTotalMemoryBytes, [
             ...(shard.includePatterns ?? []),
             ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
           ])
         : undefined;
+    if (capacity && nodeRunnerBackend === "github") {
+      // Hosted packing assumes 16 GiB. Preserve that floor and its CPU envelope.
+      capacity =
+        capacity.runner === "boat"
+          ? undefined
+          : { ...capacity, cpuBudget: Math.min(capacity.cpuBudget, shard.cpuBudget ?? 4, 4) };
+    }
     const auditCliObservations =
       eventName === "schedule" &&
       isCanonicalRepository &&
@@ -1568,6 +1684,9 @@ const nodeTestShards = targetNodeTestShards
       shard_name: shard.shardName,
       groups_gzip_base64: packedGroups,
       groups: groups && !nodeTestGroupsCodec ? groups : undefined,
+      // Accounting is optional and must fit the same per-environment-string bound as group pools.
+      target_volumes_gzip_base64:
+        targetVolumes && targetVolumes.length <= 60_000 ? targetVolumes : undefined,
       configs: packedGroups ? undefined : shard.configs,
       env: shard.env,
       includePatterns: packedGroups ? undefined : shard.includePatterns,
@@ -1660,6 +1779,17 @@ const nodeTestShards = targetNodeTestShards
           }),
         )
       : [row];
+    if (boatNodeJobLimit && capacity) {
+      for (const runtimeRow of rows) {
+        if (remainingBoatNodeJobs > 0) {
+          remainingBoatNodeJobs -= 1;
+        } else {
+          runtimeRow.runner = shard.runner;
+          runtimeRow.runner_label = blacksmithRunnerLabel(shard.runner, minTotalMemoryBytes);
+          runtimeRow.cpu_budget = shard.cpuBudget;
+        }
+      }
+    }
     if (packedGroups) {
       packedNodeTestRows.push(...rows.map((runtimeRow) => ({ row: runtimeRow, groups })));
     }
@@ -1905,7 +2035,9 @@ const manifest = {
   run_macos: runMacos,
   run_android: runAndroid,
   run_android_screenshots:
-    !ordinaryPullRequest && parseCiEnvFlag(process.env.OPENCLAW_CI_RUN_ANDROID_SCREENSHOTS),
+    (eventName !== "workflow_dispatch" || releaseGate) &&
+    !ordinaryPullRequest &&
+    parseCiEnvFlag(process.env.OPENCLAW_CI_RUN_ANDROID_SCREENSHOTS),
   run_skills_python: runSkillsPython,
   run_windows: runWindows,
   run_build_artifacts: runBuildArtifacts,
@@ -1937,6 +2069,7 @@ const manifest = {
   run_prompt_snapshots: runNodeFull && !releaseFastLane && changedScopeHasPromptSnapshotImpact,
   run_sqlite_session_lifecycle: runSqliteSessionLifecycle,
   run_postgres_conformance: runPostgresConformance,
+  run_schema_reader_floor: runSchemaReaderFloor,
   checks_fast_core_matrix: createMatrix(checksFastCoreTasks),
   run_plugin_contracts_shards: pluginContractShards.length > 0,
   plugin_contracts_matrix: createContractMatrix(pluginContractShards, "contracts-plugins"),
@@ -1954,6 +2087,16 @@ const manifest = {
   run_pr_kysely_guardrails: runPrKyselyGuardrails,
   split_pr_guards: splitPrGuards,
   narrow_check_paths_json: runCheckPlan ? JSON.stringify(changedPaths) : "",
+  // Full lint shards exclude test/. Keep its changed inputs for the fallback
+  // lint step without changing compiler, guard, or extension planning.
+  changed_root_test_paths_json:
+    runCheck && runtimePullRequest && !frozenTarget && !compatibilityTarget
+      ? JSON.stringify(
+          (changedPaths ?? []).filter(
+            (file) => getHarnessChangedPathFacts(file).isRootTestLintSource,
+          ),
+        )
+      : "[]",
   run_check_plan: runCheckPlan,
   check_plan_input_json: runCheckPlan
     ? JSON.stringify({
@@ -2102,15 +2245,12 @@ const manifest = {
             ? [
                 {
                   check_name: "android-build-play",
-                  task: useCompatibleAndroidCi ? "build-play-compat" : "build-play",
+                  task: "build-play-compat",
                 },
               ]
             : []),
           ...(!useCompatibleAndroidCi
             ? [
-                ...(!androidTestTier
-                  ? [{ check_name: "android-build-wear", task: "build-wear" }]
-                  : []),
                 {
                   check_name: "android-ktlint",
                   task: "ktlint",
@@ -2211,8 +2351,9 @@ if (hybridHostedEligible) {
     "check-docs": count(manifest.run_check_docs),
     "postgres-conformance": count(
       manifest.run_postgres_conformance,
-      workflowEventName === "pull_request" ? 4 : 3,
+      workflowEventName === "pull_request" ? 7 : 6,
     ),
+    "schema-reader-floor": count(manifest.run_schema_reader_floor),
     "skills-python": count(manifest.run_skills_python_job),
     "checks-windows": count(
       manifest.run_checks_windows,
@@ -2223,8 +2364,15 @@ if (hybridHostedEligible) {
     // and release rows require a different dispatch admission.
     "macos-swift": count(manifest.run_macos_swift, 3),
     "ios-build": count(manifest.run_ios_build),
-    "ios-screenshot-capture": count(parseCiEnvFlag(process.env.OPENCLAW_CI_RUN_IOS_SCREENSHOTS), 1),
-    "ios-screenshot-evidence": count(parseCiEnvFlag(process.env.OPENCLAW_CI_RUN_IOS_SCREENSHOTS)),
+    "ios-screenshot-capture": count(
+      (eventName !== "workflow_dispatch" || releaseGate) &&
+        parseCiEnvFlag(process.env.OPENCLAW_CI_RUN_IOS_SCREENSHOTS),
+      1,
+    ),
+    "ios-screenshot-evidence": count(
+      (eventName !== "workflow_dispatch" || releaseGate) &&
+        parseCiEnvFlag(process.env.OPENCLAW_CI_RUN_IOS_SCREENSHOTS),
+    ),
     "android-screenshots": count(manifest.run_android_screenshots),
     "android-access-native": count(manifest.run_android_access_native, 2),
     "docker-seed-e2e": count(

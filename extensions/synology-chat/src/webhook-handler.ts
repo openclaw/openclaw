@@ -454,7 +454,7 @@ export function createWebhookHandler(deps: WebhookHandlerDeps) {
       return;
     }
     // Only a durably admitted event is acknowledged here; mark the ack so
-    // proxies can distinguish it from other responses (same marker as #104407).
+    // proxies can distinguish it from other responses.
     res.setHeader(SYNOLOGY_WEBHOOK_ACCEPTED_HEADER, SYNOLOGY_WEBHOOK_ACCEPTED_VALUE);
     res.writeHead(204);
     res.end();

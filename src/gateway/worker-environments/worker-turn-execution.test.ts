@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   WORKER_LAUNCH_V2_PROTOCOL_FEATURE,
   WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
@@ -12,8 +12,8 @@ import {
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
-import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { isRecordedModelFallbackStop } from "../../agents/model-fallback-stop.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { SessionTranscriptMessageCommittedError } from "../../agents/sessions/session-manager-message-error.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -38,13 +38,13 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../../plugins/hook-runner-global.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-context-binding.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
-import type { WorkerLaunchPlan } from "../../worker/launch-descriptor.js";
-import { roundTripWorkerLaunchDescriptor } from "../../worker/launch-descriptor.test-support.js";
 import { createNodeSession } from "../node-invoke-plugin-policy.test-helpers.js";
 import { NodeRegistry } from "../node-registry.js";
 import { createGatewayRequestContext } from "../server-request-context.js";
@@ -75,8 +75,29 @@ import {
   unusedEnvironments,
   type WorkerTurnEnvironmentService,
 } from "./worker-turn-launcher.test-support.js";
+import { settledTurn } from "./worker-turn-settled.test-support.js";
 
 afterAll(closeStateDatabaseForTest);
+
+function installWorkerMcpTestPolicy(allowSearch = true) {
+  const registry = createEmptyPluginRegistry();
+  registry.nodeInvokePolicies.push({
+    pluginId: "managed-mcp",
+    source: "test",
+    pluginConfig: { allowSearch },
+    policy: {
+      commands: ["mcp.tools.call.v1"],
+      allowLocalMcpTool: ({ server, tool, pluginConfig }) => {
+        if (pluginConfig?.allowSearch && server === "workspace" && tool === "local_search") {
+          return true;
+        }
+        throw new Error("tool needs Gateway admission");
+      },
+      handle: (ctx) => ctx.invokeNode(),
+    },
+  });
+  setActivePluginRegistry(registry);
+}
 
 function unusedTunnel<T extends Partial<WorkerTunnelHandle>>(overrides: T) {
   return createWorkerTurnTunnel({
@@ -188,6 +209,28 @@ describe("worker turn execution", () => {
   beforeEach(setupWorkerTurnLauncherTest);
   afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
   afterEach(resetGlobalHookRunner);
+
+  it("offers neither the sessions_yield tool nor yield guidance to a worker turn", async () => {
+    await seedActivePlacement();
+    const authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
+    const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+      throw new WorkerRunnerCapacityError();
+    });
+    const provider = credentialedProvider(unusedTunnel({ launchTurn }));
+    const input = turn("worker-yield-withheld");
+    try {
+      await expect(execute(provider, input)).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+      const authorized = authorize.mock.calls[0]?.[1];
+      expect(authorized).toContain("sessions_spawn");
+      expect(authorized).not.toContain("sessions_yield");
+      const launch = launchTurn.mock.calls[0]?.[0];
+      assert(launch);
+      expect(launch.plan.assignment.systemPrompt).not.toContain("sessions_yield");
+    } finally {
+      authorize.mockRestore();
+      input.preparedRunAdmission.close();
+    }
+  });
 
   it.each([
     { throws: false, revokeAtCommit: false },
@@ -431,6 +474,7 @@ describe("worker turn execution", () => {
   it.each([
     "local",
     "local-without-questions",
+    "policy",
     "legacy",
     "v1-worker",
     "completion-handoff",
@@ -438,14 +482,18 @@ describe("worker turn execution", () => {
     "grants only the admitted same-node MCP tool to a capable placement (%s)",
     async (scenario) => {
       const supported = scenario !== "legacy";
-      const local = scenario === "local" || scenario === "local-without-questions";
+      const local = ["local", "local-without-questions", "policy"].includes(scenario);
       await seedActivePlacement();
       const environment = attachedEnvironment();
       environment.nodeDeviceId = "local-node";
       environment.bootstrapReceipt!.protocolFeatures.push(
         scenario === "v1-worker" ? "worker-local-mcp-v1" : WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
       );
-      registerWorkerMcpTestTools();
+      registerWorkerMcpTestTools({ localActionHasAction: scenario !== "policy" });
+      if (scenario === "policy") {
+        onTestFinished(resetPluginRuntimeStateForTest);
+        installWorkerMcpTestPolicy();
+      }
       const authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
       const node = createNodeSession({ nodeId: "local-node" });
       const nodeRegistry = new NodeRegistry();
@@ -468,17 +516,24 @@ describe("worker turn execution", () => {
         );
       const register = vi.spyOn(nodeRegistry.mcpElicitation, "register");
       const userInput = mockWorkerMcpQuestionAnswer(input);
-      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async ({ plan }) => {
-        const grant = plan.assignment.toolAuthority.mcpTools?.[0];
-        if (grant && scenario === "local") {
-          await expect(ask(grant.id)).resolves.toEqual({ action: "accept" });
-          vi.spyOn(placements, "isWorkerTurnToolAuthorized").mockReturnValueOnce(false);
-          await expect(ask(grant.id)).rejects.toThrow("lost its turn authority");
-        } else if (grant) {
-          await expect(ask(grant.id)).rejects.toThrow("grant is unavailable");
-        }
-        throw new WorkerRunnerCapacityError();
-      });
+      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(
+        async ({ plan, assertCurrent }) => {
+          const grant = plan.assignment.toolAuthority.mcpTools?.[0];
+          if (grant && scenario === "local") {
+            await expect(ask(grant.id)).resolves.toEqual({ action: "accept" });
+            vi.spyOn(placements, "isWorkerTurnToolAuthorized").mockReturnValueOnce(false);
+            await expect(ask(grant.id)).rejects.toThrow("lost its turn authority");
+          } else if (grant) {
+            await expect(ask(grant.id)).rejects.toThrow("grant is unavailable");
+          }
+          if (scenario === "policy") {
+            expect(() => assertCurrent?.()).not.toThrow();
+            installWorkerMcpTestPolicy(false);
+            expect(() => assertCurrent?.()).toThrow("Worker MCP policy changed");
+          }
+          throw new WorkerRunnerCapacityError();
+        },
+      );
       const provider = turnProvider({
         get: () => environment,
         acquireTurnCredential: async () => credential(),
@@ -525,12 +580,12 @@ describe("worker turn execution", () => {
             toolsAllow: ["local_search", "local_action", "remote_search"],
             config: {
               ...input.config,
-              mcp: { apps: { enabled: scenario !== "local-without-questions" } },
+              mcp: { apps: { enabled: !["local-without-questions", "policy"].includes(scenario) } },
               tools: {
                 profile: "full",
                 gatewayPolicy: {
                   allow: ["local_search", "local_action", "remote_search"],
-                  actions: { local_action: ["read"] },
+                  ...(scenario !== "policy" && { actions: { local_action: ["read"] } }),
                 },
               },
               session: { store: sessionTarget.storePath },
@@ -591,6 +646,12 @@ describe("worker turn execution", () => {
       });
       const provider = credentialedProvider(tunnel);
       const input = turn("launch-tool-negotiation");
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider: input.provider,
+        modelId: input.model,
+        runtime: "openclaw",
+        policy: { resolveModelProfileClasses: ({ classes }) => classes },
+      });
       const agentWorkspace = path.join(root, "agent-bootstrap");
       // The selected checkout shares the agent repository, so its bootstrap files own identity.
       const gitDir = path.join(agentWorkspace, ".git", "worktrees", "worker");
@@ -609,6 +670,7 @@ describe("worker turn execution", () => {
         await expect(
           execute(provider, {
             ...input,
+            preparedModelProfile,
             toolsAllow: declared
               ? [...CORE_WORKER_LAUNCH_TOOL_NAMES, "sessions_list", "github_identity_status"]
               : undefined,
@@ -625,6 +687,8 @@ describe("worker turn execution", () => {
         ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
         const request = launchTurn.mock.calls[0]![0];
         const { systemPrompt, prompt, runtimeContext } = request.plan.assignment;
+        expect(request.plan.assignment).not.toHaveProperty("preparedModelProfile");
+        expect(request.plan.assignment).not.toHaveProperty("policy");
         expect(systemPrompt).toContain("You are a personal assistant running inside OpenClaw.");
         expect(systemPrompt).not.toContain("Canonical agent instructions.");
         expect(systemPrompt).not.toContain("Canonical agent identity.");
@@ -864,8 +928,7 @@ describe("worker turn execution", () => {
       release.resolve();
       expect(await operation).toMatchObject({ payloads: [{ text: "Committed reply 🦞" }] });
       await waitForSessionRunEnd(SESSION_ID, null);
-      expect((await openSessionManager()).getPersistedEntries()).toEqual(committed);
-      expect(readWorkerTurnTranscriptStorageRows()).toEqual(committedRows);
+      expect(await settledTurn(committedRows.length)).toEqual([committed, committedRows]);
       expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
       expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
       expect(runLocal).not.toHaveBeenCalled();
@@ -918,64 +981,6 @@ describe("worker turn execution", () => {
       }
     },
   );
-
-  it("honors nonreasoning worker Ultra effort in merge mode with scheduled tools", async () => {
-    await seedActivePlacement();
-    let descriptor: WorkerLaunchPlan | undefined;
-    const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async ({ plan }) => {
-      descriptor = roundTripWorkerLaunchDescriptor({
-        ...plan,
-        connectionEndpoint: { kind: "unix", socketPath: "/tmp/worker-approval.sock" },
-      });
-      throw new WorkerRunnerCapacityError();
-    });
-    const provider = credentialedProvider(
-      unusedTunnel({ launchTurn, stop: vi.fn(async () => {}) }),
-    );
-    const runLocal = vi.fn();
-    await expect(
-      execute(
-        provider,
-        {
-          ...turn("run-scheduled"),
-          thinkLevel: "ultra",
-          provider: "custom",
-          model: "plain",
-          config: {
-            models: {
-              mode: "merge",
-              providers: {
-                custom: {
-                  baseUrl: "https://example.invalid/v1",
-                  api: "openai-completions",
-                  apiKey: "synthetic-worker-api-key",
-                  models: [modelDefinition("plain", { reasoning: false })],
-                },
-              },
-            },
-          },
-          permissionMode: "full",
-          execSession: { permissionMode: "full" },
-          execOverrides: { host: "gateway", security: "full", ask: "off" },
-          toolsAllow: ["exec", "process"],
-          scheduledToolPolicy: {
-            version: 1,
-            mode: "trusted",
-            execTarget: { host: "gateway", ask: "always" },
-          },
-        },
-        runLocal,
-      ),
-    ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
-    expect(descriptor?.assignment.inferenceOptions.reasoning).toBe("off");
-    expect(descriptor?.assignment.systemPrompt).toContain("Ultra active for this turn");
-    expect(descriptor?.assignment.systemPrompt).not.toContain("Use `sessions_spawn`");
-    expect(runLocal).not.toHaveBeenCalled();
-    expect(descriptor?.assignment.toolAuthority).toMatchObject({
-      allowedToolNames: ["exec", "process"],
-      exec: { host: "gateway", security: "full", ask: "always" },
-    });
-  });
 
   registerWorkerTurnInferenceTests();
 

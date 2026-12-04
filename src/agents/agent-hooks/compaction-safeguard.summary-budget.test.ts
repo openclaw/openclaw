@@ -35,6 +35,25 @@ afterEach(() => {
 });
 
 describe("compaction-safeguard mixed-script summary budget", () => {
+  it.each([64, 4_096])("keeps a first-turn fact in a %i-token checkpoint", async (budget) => {
+    const seal = "CINDER-472";
+    const session = createQualityGuardSessionManager({
+      recentTurnsPreserve: 3,
+      qualityGuardMaxRetries: 0,
+    });
+    const event = createCompactionEvent({
+      messageText: `The North Pier registry seal is ${seal}. Acknowledge without repeating it.`,
+      preparation: { summaryTokenBudget: budget, requestSelection: { state: "none" } },
+    });
+    mockSummarizeCompactionHistory.mockImplementation(async ({ messages }) => {
+      const code = JSON.stringify(messages).match(/CINDER-\d+/u)?.[0];
+      return structuredSummary({ decisions: code ?? "Unknown seal." });
+    });
+    const { result } = await runCompactionScenario(session, event);
+    expect(expectCompactionResult(result).summary).toContain(seal);
+    expect(mockSummarizeCompactionHistory).toHaveBeenCalledTimes(budget === 64 ? 1 : 0);
+  });
+
   it("trims CJK prose while preserving an affordable ASCII request", async () => {
     const tokenBudget = 1_000;
     const sessionManager = createQualityGuardSessionManager({ qualityGuardMaxRetries: 0 });

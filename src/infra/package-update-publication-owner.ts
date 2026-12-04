@@ -43,6 +43,7 @@ import {
   packageIntegrityMatches,
   type PackageIntegrityFingerprint,
 } from "./package-update-integrity.js";
+import { publicationExchange } from "./package-update-publication-exchange.js";
 import {
   copyPackagePublicationTree,
   createPackagePublicationTreeMatcher,
@@ -133,9 +134,9 @@ export function createPublicationOwner(
       }
     }
   };
-  const assertCurrent = () => {
+  const assertCurrent = (assertJournalCurrent = journal.assertCurrent) => {
     assertion();
-    journal.assertCurrent(record);
+    assertJournalCurrent(record);
     let currentAnchor: string | null;
     try {
       currentAnchor = privatePackageActivationIdentity(custodyPath("anchor"), "anchor");
@@ -238,6 +239,7 @@ export function createPublicationOwner(
     }
     return { selected, previous, candidate, launcherStates };
   };
+  const exchange = publicationExchange(anchor, () => record, assertCurrent, transition, inspect);
   const verifyClosure = async () => {
     assertion();
     assertInventory();
@@ -377,6 +379,7 @@ export function createPublicationOwner(
       }
       await discardIncompleteCopy();
       await finishCopiedDisplacement();
+      await exchange.restore();
       let observed = await inspect();
       assertCurrent();
       if (resume && observed.selected === "previous" && !observed.previous) {
@@ -386,6 +389,7 @@ export function createPublicationOwner(
         transition("aborted");
         return packageActivationStatus(record);
       }
+      observed = (await exchange.publish(resume, observed, onDisplaced)) ?? observed;
       if (observed.selected === "previous") {
         transition("publishing", { kind: "displace" });
         assertCurrent();
@@ -566,8 +570,11 @@ export function createPublicationOwner(
       // Intent survives partial recursive removal; resumption still requires
       // this exact private root, never a newly created directory with equal bytes.
       transition("retiring", { kind: "remove", name, identity: id, selected });
+      // Reuse the connection only for this removal; every mutation still reads
+      // the current intent, and failures close it before settlement can archive it.
+      using reader = journal.createAssertionReader();
       await removePackagePath(target, () => {
-        assertCurrent();
+        assertCurrent(reader.assertCurrent);
         // The removal owner also checks authority after its final unlink. That
         // intended absence is safe; a replacement directory never is.
         const current = entryIdentity(target, true);
@@ -663,6 +670,7 @@ export function createPublicationOwner(
       privateCandidate = false;
       assertCurrent();
       await discardIncompleteCopy();
+      await exchange.restore();
       const observed = await inspect();
       assertCurrent();
       if (
@@ -712,6 +720,7 @@ export function createPublicationOwner(
       transition("rolled-back", null, publications);
     },
     status: () => packageActivationStatus(record),
+    exchangeOutcome: exchange.outcome,
     assertCurrent,
   };
 }

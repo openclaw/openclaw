@@ -66,14 +66,14 @@ function insightCard(container: ParentNode, title: string): Element | undefined 
   );
 }
 
-function averageCostSummary(container: ParentNode) {
-  const hint = container.querySelector("#usage-summary-hint-average-cost");
+function costSummary(container: ParentNode) {
+  const hint = container.querySelector("#usage-summary-hint-cost");
+  const badge = [...container.querySelectorAll(".usage-metric-badge")].find((entry) =>
+    entry.querySelector("small")?.textContent?.startsWith("Cost"),
+  );
   return {
     hint: hint?.parentElement?.querySelector('[slot="content"]')?.textContent?.trim(),
-    value: hint
-      ?.closest(".usage-summary-card")
-      ?.querySelector(".usage-summary-value")
-      ?.textContent?.trim(),
+    value: badge?.querySelector("strong")?.textContent?.trim(),
   };
 }
 
@@ -227,14 +227,9 @@ describe("renderUsage", () => {
   });
 
   it.each(["session", "day"] as const)(
-    "restores the range warning after clearing a known-zero %s filter",
+    "distinguishes selected %s pricing and restores the range warning when cleared",
     (filter) => {
       const fixture = createRecordedCostUsage();
-      const zeroSession = fixture.sessions[0]!;
-      const selected: Partial<UsageProps["filters"]> =
-        filter === "session"
-          ? { selectedSessions: [zeroSession.key] }
-          : { selectedDays: zeroSession.usage!.activityDates! };
       const props = usageFixture(
         {
           ...fixture,
@@ -243,36 +238,42 @@ describe("renderUsage", () => {
         { startDate: fixture.costDaily[0]!.date },
       );
       const clearedFilters = { ...props.filters };
-      const container = document.createElement("div");
-      const [currentFilters, setFilters] = createSignal(props.filters);
-      mountUsage(
-        {
-          ...props,
-          get filters() {
-            return currentFilters();
-          },
-          get data() {
-            return { ...props.data, ...projectUsageData(fixture.sessions, currentFilters()) };
-          },
-        },
-        container,
-      );
-      for (const { filters, missing, value } of [
-        { filters: clearedFilters, missing: true, value: "$0.03" },
-        { filters: { ...clearedFilters, ...selected }, missing: false, value: "$0.00" },
-        { filters: clearedFilters, missing: true, value: "$0.03" },
-      ]) {
+      const { container, setFilters, setData } = mountReactiveUsage(props);
+      for (const [index, missing, cost] of [
+        [-1, true, "$0.20"],
+        [0, false, "$0.00"],
+        [-1, true, "$0.20"],
+        [1, false, "$0.20"],
+        [2, true, "Unpriced"],
+      ] as const) {
+        const session = fixture.sessions[index];
+        const selected: Partial<UsageProps["filters"]> = !session
+          ? {}
+          : filter === "session"
+            ? { selectedSessions: [session.key] }
+            : { selectedDays: session.usage!.activityDates! };
+        const filters = { ...clearedFilters, ...selected };
         setFilters(filters);
+        setData({ ...props.data, ...projectUsageData(fixture.sessions, filters) });
         flush();
-        expect(averageCostSummary(container)).toEqual({
-          hint: missing
-            ? "Known cost, including estimates, divided by all user and agent messages. Some usage has no cost data."
-            : "Known cost, including estimates, divided by all user and agent messages.",
-          value,
+        expect(costSummary(container)).toEqual({
+          hint: missing ? "Some usage has no cost data." : undefined,
+          value: cost,
         });
       }
     },
   );
+
+  it("retains the cost hint button when a refresh changes the total but not the warning", () => {
+    const fixture = createRecordedCostUsage();
+    const { container, setData } = mountReactiveUsage(usageFixture(fixture));
+    const hint = container.querySelector("#usage-summary-hint-cost");
+    expect(hint).not.toBeNull();
+    setData((data) => ({ ...data, totals: { ...fixture.totals, totalCost: 5 } }));
+    flush();
+    expect(costSummary(container).value).toBe("$5.00");
+    expect(container.querySelector("#usage-summary-hint-cost")).toBe(hint);
+  });
 
   it("surfaces a provider-usage failure instead of hiding the panel", () => {
     const container = mountFixture({ providerUsageUnavailable: true });
@@ -307,6 +308,9 @@ describe("renderUsage", () => {
     expect(textAt(container, ".filter-chip-label")).toContain(`${"a".repeat(19)}…`);
     expect(textAt(container, ".session-detail-title")).toBe(
       `${"a".repeat(19)}🚀${"b".repeat(28)}…`,
+    );
+    expect(container.querySelector(".session-detail-title span")?.getAttribute("title")).toBe(
+      label,
     );
   });
 
@@ -552,7 +556,41 @@ describe("renderUsage", () => {
     expect(firstDay?.getAttribute("aria-label")).toContain("May 1, 2026");
     expect(firstDay?.getAttribute("aria-label")).toContain("990 tokens, $9.90");
     expect(firstDay?.querySelector(".daily-bar--empty")).toBeNull();
-    expect(textAt(container, ".cost-window--range .cost-window__value")).toBe("$10.00");
+  });
+
+  it("shows throughput from timed turns on the selected day", () => {
+    const latency = {
+      count: 1,
+      avgMs: 60_000,
+      p95Ms: 60_000,
+      minMs: 60_000,
+      maxMs: 60_000,
+      timedMs: 60_000,
+      timedTokens: 1_000,
+      timedCost: 0.1,
+    };
+    const otherDay = { ...latency, timedTokens: 5_000, timedCost: 0.5 };
+    const container = mountFixture(
+      {
+        totals: usageTotals(10_000, 1),
+        overview: createUsageOverview({ durationMs: 48 * 60 * 60 * 1000, durationCount: 1 }),
+        aggregates: {
+          ...buildAggregatesFromSessions([]),
+          latency: { ...otherDay, count: 2, timedMs: 120_000, timedTokens: 6_000, timedCost: 0.6 },
+          dailyLatency: [
+            { date: "2026-05-13", ...otherDay },
+            { date: "2026-05-14", ...latency },
+          ],
+        },
+      },
+      { startDate: "2026-05-01", endDate: "2026-05-14", selectedDays: ["2026-05-14"] },
+    );
+
+    const throughput = container
+      .querySelector("#usage-summary-hint-throughput")
+      ?.closest(".usage-summary-card");
+    expect(throughput && textAt(throughput, ".usage-summary-value")).toBe("1.0K tok/min");
+    expect(throughput && textAt(throughput, ".usage-summary-sub")).toBe("$0.10 / min");
   });
 
   it("retains an accepted zero overview and guards refresh until settlement, but not an error or retired result", async () => {

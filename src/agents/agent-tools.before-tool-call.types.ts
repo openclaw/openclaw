@@ -3,6 +3,7 @@
  * Kept separate from the facade so implementation modules do not import back
  * through the barrel that re-exports them.
  */
+import type { WorkerToolAttempt } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { DiagnosticToolTerminalReason } from "../infra/diagnostic-events.js";
 import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
@@ -20,6 +21,8 @@ export type HookContext = {
   /** Host-owned workspace attribution barrier, captured for this exact run. */
   awaitSessionDiffBaseline?: () => Promise<void>;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
+  /** The execution owner's live deadline, excluding lane cleanup grace. */
+  getRunAbortDeadlineAtMs?: () => number | undefined;
   agentId?: string;
   config?: OpenClawConfig;
   /** Selected tool registration owner; independent of the hook requesting approval. */
@@ -46,6 +49,8 @@ export type HookContext = {
   turnSourceAccountId?: string;
   turnSourceThreadId?: string | number;
   onToolOutcome?: ToolOutcomeObserver;
+  /** Worker-local tools report attempt observations through the admitted live turn. */
+  reportToolAttempt?: (event: WorkerToolAttempt) => void;
   allocateToolOutcomeOrdinal?: (toolCallId?: string) => number;
   skillsSnapshot?: SkillSnapshot;
   skillUsagePaths?: SkillUsagePath[];

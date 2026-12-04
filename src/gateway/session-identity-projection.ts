@@ -331,6 +331,56 @@ export function filterSessionEntriesByProfile<T extends { entry: SessionEntry }>
   });
 }
 
+/** Viewer-independent relationships; personal Activity overrides never alter this set. */
+export function projectSessionRelatedProfileIds(
+  entry: SessionEntry,
+  identities: Map<string, SessionActorProfileIdentity | undefined>,
+  owner: SessionOwnerFacetIdentity | undefined,
+  states: ReadonlyMap<string, SessionProfileInvolvement> = projectSessionProfileInvolvements(
+    entry,
+    identities,
+  ),
+): Set<string> {
+  const related = new Set<string>();
+  if (owner?.identity?.type === "profile") {
+    related.add(owner.identity.id);
+  }
+  for (const { identity } of entry.participants ?? []) {
+    if (identity.type === "profile") {
+      related.add(resolveSessionProfileId(identity.id, identities));
+    }
+  }
+  for (const [profileId, state] of states) {
+    if (state.lastMention) {
+      related.add(profileId);
+    }
+  }
+  return related;
+}
+
+/**
+ * Profiles whose "Involving me" list shows this session: its related profiles, minus a
+ * personal "Hide from Involving me", plus a personal "Show in Involving me".
+ */
+export function projectSessionPersonalProfileIds(
+  related: ReadonlySet<string>,
+  states: ReadonlyMap<string, SessionProfileInvolvement>,
+): ReadonlySet<string> {
+  // Most rows have identical facets; copy only when a personal override changes membership.
+  let personal: Set<string> | undefined;
+  for (const [profileId, state] of states) {
+    if (state.hidden === (personal ?? related).has(profileId)) {
+      personal ??= new Set(related);
+      if (state.hidden) {
+        personal.delete(profileId);
+      } else {
+        personal.add(profileId);
+      }
+    }
+  }
+  return personal ?? related;
+}
+
 /** Participation, creation, and responsibility are associations, never access grants. */
 export function projectSessionPeople(
   entry: SessionEntry,

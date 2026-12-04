@@ -8,12 +8,12 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { button } from "./cloud-worker-snapshots-dom.test-support.ts";
 import {
   buildEnvironmentFixture,
   snapshotListFixture,
 } from "./cloud-worker-snapshots.test-support.ts";
 import {
+  button,
   setupSnapshotTests,
   sheet,
   click,
@@ -44,22 +44,30 @@ function localSnapshot() {
 }
 
 describe("Cloud environments", () => {
-  it.each(["rejection", "reconnect"])(
-    "retains pool drafts across %s and retires stale feedback",
+  it.each(["rejection", "reconnect", "access loss"])(
+    "handles a pending pool save across %s without stale feedback",
     async (mode) => {
       const pending = createDeferred<unknown>();
       let hold = true;
-      const { page, request, harness, client } = mountTestPage(methods, {
+      const { page, request, harness, client, runtimeConfig } = mountTestPage(methods, {
         response: (method) => (method === "config.patch" && hold ? pending.promise : undefined),
       });
-      await waitForSolid(() => expect(input(page, "Pool limit").disabled).toBe(false));
+      await runtimeConfig.ensureLoaded();
+      flush();
+      expect(input(page, "Pool limit").disabled).toBe(false);
       change(input(page, "Pool limit"), "6");
       click(page, "Save pool");
       await configPatch(request);
       await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(true));
       expect(input(page, "Pool limit").value).toBe("6");
-      if (mode === "reconnect") {
-        harness.publish(false, client, null);
+      if (mode !== "rejection") {
+        if (mode === "access loss") {
+          harness.publish(true, client, gatewayHelloForMethods(methods, ["operator.read"]));
+          flush();
+          expect(input(page, "Pool limit").value).not.toBe("6");
+        } else {
+          harness.publish(false, client, null);
+        }
         harness.publish(true, client, gatewayHelloForMethods(methods));
         await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
         pending.reject(new Error("Synthetic save failure"));

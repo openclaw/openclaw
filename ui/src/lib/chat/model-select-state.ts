@@ -1,6 +1,8 @@
+import { normalizeAgentModelRefForConfig } from "../../../../src/config/model-input.js";
 import type {
   FastMode,
   GatewaySessionRow,
+  ModelAuthStatusResult,
   ModelCatalogEntry,
   ModelCatalogResult,
   SessionsListResult,
@@ -236,6 +238,42 @@ export function hasChatModelCatalogSelection(
   );
 }
 
+function hasConfiguredChatModelRoute(
+  entry: Pick<ModelCatalogEntry, "available" | "unavailableReason">,
+): boolean {
+  // Failed credentials and cooldowns still describe a configured route.
+  return (
+    entry.available !== false ||
+    entry.unavailableReason === "auth-failed" ||
+    entry.unavailableReason === "cooldown"
+  );
+}
+
+/** An empty catalog alone cannot establish that a configured model needs initial setup. */
+export function hasNoConnectedChatModel(
+  catalog: readonly ModelCatalogEntry[],
+  auth: ModelAuthStatusResult | null | undefined,
+): boolean {
+  return Boolean(
+    catalog.length > 0 &&
+    auth &&
+    auth.ts > 0 &&
+    !auth.unavailable &&
+    auth.providers.every(
+      (provider) =>
+        provider.status === "missing" &&
+        provider.profiles.length === 0 &&
+        !provider.apiKey &&
+        !provider.nativeAuth,
+    ) &&
+    !catalog.some(
+      (entry) =>
+        hasConfiguredChatModelRoute(entry) ||
+        entry.runtimeChoices?.some(hasConfiguredChatModelRoute),
+    ),
+  );
+}
+
 export function chatModelUnavailableMessage(
   reason: ModelCatalogEntry["unavailableReason"],
   inference?: "worker",
@@ -301,6 +339,9 @@ export function resolveChatModelSelectState(
   return {
     currentOverride,
     defaultModel,
+    brandedLabel: displayLookup.get(
+      normalizeAgentModelRefForConfig(currentOverride || defaultModel),
+    )?.brandedLabel,
     defaultLabel: defaultModel ? `Default (${defaultLabel})` : t("chat.modelControls.defaultModel"),
     modelOverrideSource: resolveModelOverrideSource(state),
     options,
@@ -444,14 +485,13 @@ export function resolveChatFastModeSelectState(input: {
   const isOpenAI = effectiveProvider === "openai";
   const savedMode = activeRow?.effectiveFastMode ?? activeRow?.fastMode;
   const selectedValue = normalizeChatModelAvailabilityKey(
-    normalizeChatModelOverrideValue(
-      input.currentModelOverride ||
-        buildQualifiedChatModelValue(
-          activeRow?.model ?? input.sessionsResult?.defaults?.model ?? "",
+    input.currentModelOverride
+      ? normalizeChatModelOverrideValue(input.currentModelOverride, input.catalog)
+      : resolvePreferredServerChatModelValue(
+          activeRow?.model ?? input.sessionsResult?.defaults?.model,
           effectiveProvider,
+          input.catalog,
         ),
-      input.catalog,
-    ),
   );
   const selectedEntries = input.catalog
     .filter((entry) => catalogModelAvailabilityKey(entry) === selectedValue)

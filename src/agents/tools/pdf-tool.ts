@@ -3,6 +3,7 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { Type } from "typebox";
+import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { omitNullRequestHeaders } from "../../../packages/llm-core/src/utils/request-headers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
@@ -107,7 +108,6 @@ export function createPdfTool(options?: {
   agentId?: string;
   agentDir?: string;
   authProfileStore?: AuthProfileStore;
-  authProfileStoreSource?: boolean;
   workspaceDir?: string;
   cwd?: string;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
@@ -127,7 +127,6 @@ export function createPdfTool(options?: {
   const resolveInitialModelConfig = (authStore: AuthProfileStore | undefined) =>
     resolvePdfModelConfigForTool({
       cfg: options?.config,
-      agentDir,
       workspaceDir: options?.workspaceDir,
       authStore,
       activeModel: options?.activeModel,
@@ -177,12 +176,10 @@ export function createPdfTool(options?: {
     const password = typeof record.password === "string" ? record.password : undefined;
 
     let pdfModelConfig = registrationPdfModelConfig;
-    const authProfileStoreSource = options?.authProfileStoreSource;
     if (!pdfModelConfig) {
       const authStore = await prepareToolAuthProfileStore(options);
       signal?.throwIfAborted();
       assertResourcesOpen?.();
-      operatorAuthority?.assertCurrent();
       pdfModelConfig = resolveInitialModelConfig(authStore);
     }
     if (!pdfModelConfig) {
@@ -205,6 +202,8 @@ export function createPdfTool(options?: {
       resolvedInput: string;
       rewrittenFrom?: string;
     }> = [];
+    // A downloaded PDF is web content: its analysis taints the turn like web_fetch.
+    let loadedRemotePdf = false;
 
     for (const pdfRaw of pdfInputs) {
       // Stop before starting the next sequential download when the run was
@@ -263,6 +262,7 @@ export function createPdfTool(options?: {
         resolvedInput: resolvedPath,
         ...(rewrittenFrom ? { rewrittenFrom } : {}),
       });
+      loadedRemotePdf ||= isHttpUrl;
     }
 
     let extractionCache: PdfExtractedContent[] | undefined;
@@ -340,13 +340,11 @@ export function createPdfTool(options?: {
         : await prepareToolAuthProfileStore({
             agentDir: runtimeAgentDir,
             authProfileStore,
-            authProfileStoreSource,
           });
       signal?.throwIfAborted();
       assertResourcesOpen?.();
       const committedPdfModelConfig = resolvePdfModelConfigForTool({
         cfg: preparedRuntime.config,
-        agentDir: runtimeAgentDir,
         ...(runtimeWorkspaceDir ? { workspaceDir: runtimeWorkspaceDir } : {}),
         authStore: runtimeAuthProfileStore,
         activeModel,
@@ -512,6 +510,7 @@ export function createPdfTool(options?: {
             effectiveExtractions,
             explicitSelectionLimit,
             model,
+            loadedRemotePdf,
           );
           // A run cancelled mid-dispatch must not buy another provider call.
           assertModelCurrent();
@@ -554,7 +553,13 @@ export function createPdfTool(options?: {
       const pdfDetails = buildMediaReferenceDetails(loadedPdfs, "pdf");
 
       const text = [...truncationNotices, result.text].join("\n");
-      return buildTextToolResult({ ...result, text }, { native: result.native, ...pdfDetails });
+      const toolResult = buildTextToolResult(
+        { ...result, text },
+        { native: result.native, ...pdfDetails },
+      );
+      return loadedRemotePdf
+        ? attachInternalToolResultContentSource(toolResult, "network")
+        : toolResult;
     };
     return await (runtimeLease ? runtimeLease.run(analyze) : analyze());
   };
@@ -590,7 +595,6 @@ export function createPdfTool(options?: {
             : operatorAuthority.signal
           : signal;
         capturedOperator.assertInvocationCurrent?.();
-        operatorAuthority?.assertCurrent();
         const suppliedClaim = options?.preparedModelRuntime
           ? acquirePreparedModelRuntimeSnapshotInvocation(options.preparedModelRuntime)
           : undefined;
@@ -606,7 +610,6 @@ export function createPdfTool(options?: {
             },
             () => {
               capturedOperator.assertInvocationCurrent?.();
-              operatorAuthority?.assertCurrent();
               suppliedClaim?.assertOpen();
               executionSignal?.throwIfAborted();
             },

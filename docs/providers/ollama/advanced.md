@@ -128,9 +128,12 @@ Other balance failures include guidance for checking the server or its access pe
     With `temperature: 0`, OpenClaw still normalizes `top_p` to `1` for greedy
     sampling after applying overrides.
     A few keys (`format`, `keep_alive`, `truncate`, `shift`) are forwarded as
-    top-level request fields instead of nested `options`. Local native chat
-    requests default to `truncate: false` and `shift: false`, so supporting
-    servers reject overflowing input instead of silently dropping history.
+    top-level request fields instead of nested `options`. Native requests omit
+    `format` when they offer tools so the model can emit tool calls. Without
+    tools, a supported per-request response format takes precedence over
+    `params.format`. Local native chat requests default to `truncate: false` and
+    `shift: false`, so supporting servers reject overflowing input instead of
+    silently dropping history.
     OpenClaw then attempts compaction and retries. If recovery cannot make the
     request fit, a replay-safe turn can use the configured model fallback chain,
     preferring candidates with known context headroom; otherwise it reports the failure.

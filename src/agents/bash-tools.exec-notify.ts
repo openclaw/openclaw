@@ -1,25 +1,39 @@
 /** Owns captured destinations and cancellation for background exec completion notifications. */
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { enqueueBatchedSessionEventForHost as enqueueSessionEvent } from "../auto-reply/reply/session-event-batch.js";
+import type {
+  SessionEventOptions,
+  SessionEventOutcome,
+  SessionEventTarget,
+} from "../auto-reply/reply/session-event-contract.js";
 import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../auto-reply/reply/session-event-handoff.js";
-import {
-  followSessionEventTargetForHost,
-  type SessionEventTargetFollow,
-} from "../auto-reply/reply/session-event-target.js";
-import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
+import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
+import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
+import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
+import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
+import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
+import { prepareSessionPrincipalRunAuthority } from "../gateway/session-sharing-authorization-async.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withSystemEventOwner } from "../infra/system-event-ownership.js";
 import {
   enqueueSystemEventWithReceipt,
   SystemEventQueueFullError,
 } from "../infra/system-events.js";
 import { logWarn } from "../logger.js";
-import { parseAgentSessionKey } from "../routing/session-key.js";
+import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
+import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
+import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
+import { owe, readPendingOwed, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
 import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
+  listFinishedSessions,
   listRunningSessions,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
@@ -32,26 +46,6 @@ import {
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
-
-function enqueueExecExitNotification(
-  text: string,
-  target: NonNullable<ProcessSession["notifySessionTarget"]>,
-  id: string,
-  options: Omit<
-    Parameters<typeof enqueueSessionEvent>[1],
-    "agentId" | "sessionKey" | "source"
-  > = {},
-) {
-  return enqueueSessionEvent(text, {
-    ...options,
-    agentId: target.agentId!,
-    sessionKey: target.sessionKey!,
-    source: "exec",
-    contextKey: options.contextKey ?? `exec:${id}`,
-    sourceTurnId: `exec:${id}`,
-    expectedTarget: target,
-  });
-}
 
 /** Capture the original session before spawning work that may outlive its turn. */
 export function prepareExecExitNotification(
@@ -79,6 +73,7 @@ export function prepareExecExitNotification(
   }
   return captureSessionEventTarget(owner, targetKey, {
     operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
+    retainScheduledOrigin: true,
     // The completion continues the requester's own command, not a new sender's request.
     retainRequesterOwner: true,
   }).then(
@@ -94,44 +89,76 @@ export function prepareExecExitNotification(
         session.notifyOnExit = false;
       }
       logWarn(
-        `exec: automatic completion has no destination (${formatErrorMessage(error)}); use process poll.`,
+        `exec: automatic completion has no destination (${sessionKind(session.sessionKey)} session; ${formatErrorMessage(error)}); use process poll.`,
       );
     },
   );
 }
 
-/** A cron run executor resumes its yielded turn in place, keyed by the run that yielded. */
+/** A cron run executor resumes its yielded turn in place, keyed by the run's chat. */
 type ExecYieldResume = { awaited: Set<ProcessSession>; exits: string[]; changed?: () => void };
 const execYieldResumes = new Map<string, ExecYieldResume>();
 
-/** Wake-armed running commands this run started; each one's deadline bounds a yield on it. */
-export function listYieldAwaitableExecs(runId: string | undefined): ProcessSession[] {
-  if (!runId) {
+/** A chat is its agent plus session key; a raw key such as `global` is shared across agents. */
+type ExecChat = { agentId: string; sessionKey: string };
+const execChatKey = (chat: ExecChat) => `${chat.agentId}\0${chat.sessionKey}`;
+/** Failure logs name the session kind, never the session key or id. */
+const sessionKind = (sessionKey: string | undefined) =>
+  isIncognitoSessionKey(sessionKey) ? "incognito" : "normal";
+const processChat = (session: ProcessSession) =>
+  session.sessionKey && session.agentId
+    ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
+    : undefined;
+
+/** Running commands this chat started, from any of its runs. */
+export function listChatRunningSessions(chat: ExecChat): ProcessSession[] {
+  const key = execChatKey(chat);
+  return listRunningSessions().filter((session) => processChat(session) === key);
+}
+
+/**
+ * Wake-armed running commands of this chat; each one's deadline bounds a yield on it. The chat
+ * owns its commands, so a later run awaits commands an earlier run started.
+ */
+export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSession[] {
+  if (!chat?.sessionKey) {
     return [];
   }
-  return listRunningSessions().filter(
-    (session) =>
-      session.originRunId === runId && !session.cancellationRequested && hasExitWake(session),
+  return listChatRunningSessions(chat).filter(
+    (session) => !session.cancellationRequested && hasExitWake(session),
   );
 }
 
-/** An accepted sessions_yield awaits these commands: each exit resumes the yielded run. */
+/** The notification owner keeps a wake alive through finalization; the owed row covers the rest. */
+export function hasExecYieldWake(chat: ExecChat): boolean {
+  if (listYieldAwaitableExecs(chat).length > 0) {
+    return true;
+  }
+  const key = execChatKey(chat);
+  return listFinishedSessions().some(
+    (session) => session.finalizing && session.resumesYieldedRun && processChat(session) === key,
+  );
+}
+
+/** An accepted sessions_yield awaits these commands: each exit resumes the yielded chat. */
 export function awaitExecsForYield(sessions: readonly ProcessSession[]): void {
   for (const session of sessions) {
     session.resumesYieldedRun = true;
-    if (session.originRunId) {
-      execYieldResumes.get(session.originRunId)?.awaited.add(session);
+    const chat = processChat(session);
+    if (chat) {
+      execYieldResumes.get(chat)?.awaited.add(session);
     }
   }
 }
 
 /**
- * Cron run executor: own resumption of this run's yielded turns until disposed. `next` resolves the
- * wake text of every awaited exit so far, or undefined once nothing awaited remains.
+ * Cron run executor: own resumption of this chat's yielded turns until disposed. `next` resolves
+ * the wake text of every awaited exit so far, or undefined once nothing awaited remains.
  */
-export function openExecYieldResume(runId: string) {
+export function openExecYieldResume(chat: ExecChat) {
+  const key = execChatKey(chat);
   const state: ExecYieldResume = { awaited: new Set(), exits: [] };
-  execYieldResumes.set(runId, state);
+  execYieldResumes.set(key, state);
   return {
     async next(signal?: AbortSignal): Promise<string | undefined> {
       for (;;) {
@@ -148,8 +175,8 @@ export function openExecYieldResume(runId: string) {
       }
     },
     [Symbol.dispose]() {
-      if (execYieldResumes.get(runId) === state) {
-        execYieldResumes.delete(runId);
+      if (execYieldResumes.get(key) === state) {
+        execYieldResumes.delete(key);
       }
     },
   };
@@ -160,7 +187,8 @@ export async function maybeNotifyOnExit(
   status: "completed" | "failed",
   subagentSession: boolean,
 ) {
-  const resume = session.originRunId ? execYieldResumes.get(session.originRunId) : undefined;
+  const chat = processChat(session);
+  const resume = chat ? execYieldResumes.get(chat) : undefined;
   if (!resume?.awaited.has(session)) {
     return notifyOnExit(session, status, subagentSession);
   }
@@ -229,55 +257,130 @@ function prepareExecExitWake(
   return appendExecTimeoutRetryGuidance(summary, session.exitReason);
 }
 
-/** A new conversation does not get the old command's wake; it gets a visible note instead. */
-async function withholdExecExitNotification(
-  session: ProcessSession,
-  target: NonNullable<ProcessSession["notifySessionTarget"]>,
-  followed: Exclude<SessionEventTargetFollow, { status: "current" }>,
-) {
-  const reason =
-    followed.status === "deleted"
-      ? "the conversation was deleted"
-      : "the conversation was reset, rewound or moved to a new session after the command started";
-  logWarn(`exec: completion ${session.id} withheld (${reason}); inspect the process result.`);
-  if (followed.status === "deleted") {
-    return;
+/** Preserve unavailable custody: it must never turn into a session-principal fallback. */
+export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
+  return captureQueuedOperatorRecoverySource(
+    target && readSessionEventTargetOperatorAuthority(target),
+  );
+}
+
+/**
+ * Admits a saved requester again and captures their chat as them, so the wake runs as them. The
+ * caller releases the admission once the wake and its retry settle (`wakeOwedExec` resolves).
+ */
+export async function captureOwedRequesterTarget(
+  to: ChatRef,
+  source: unknown,
+  context: GatewayRequestContext | undefined,
+  assertCurrent: () => void,
+): Promise<{ target: SessionEventTarget; release: () => void }> {
+  if (!context) {
+    throw new GatewayOperatorAccessUnavailableError();
   }
-  const runId = `exec-withheld:${processSessionInstanceId(session)}`;
+  const admitted = await restoreGatewayQueuedOperatorRecovery({
+    agentId: to.agentId,
+    context,
+    source,
+    assertCurrent,
+  });
+  let assertAuthorized = () => {};
+  let target: SessionEventTarget;
   try {
-    // Transcript storage stays lazy: almost every completion is delivered.
-    const { appendSessionTranscriptReport } =
-      await import("../config/sessions/session-accessor.js");
-    const appended = await runWithoutOwnedSessionTranscriptWrites(() =>
-      appendSessionTranscriptReport(
-        {
-          agentId: target.agentId!,
-          sessionKey: target.sessionKey!,
-          storePath: target.storePath,
-          sessionId: followed.sessionId,
-          expectedLifecycleRevision: followed.lifecycleRevision,
-        },
-        {
-          kind: "custom",
-          customTypes: ["run-failed-before-reply"],
-          selectReport: (latest) =>
-            isRecord(latest?.details) && latest.details.runId === runId
-              ? undefined
-              : {
-                  customType: "run-failed-before-reply",
-                  display: true,
-                  excludeFromContext: true,
-                  content: `Background command result withheld (${session.id}, ${renderExecExitLabel(session)}): ${reason}. Its output stays in process log.`,
-                  details: { runId, processId: session.id },
-                },
-        },
-      ),
+    target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
+      operatorAuthority: admitted.authority,
+      assertCurrent: () => {
+        assertCurrent();
+        assertAuthorized();
+      },
+    });
+  } catch (error) {
+    admitted.release();
+    throw error;
+  }
+  // The session-run owner takes custody of the source and verifies the physical destination,
+  // selected agent, session incarnation, sharing permission, and required sandbox together.
+  const authorized = await prepareSessionPrincipalRunAuthority({
+    ...to,
+    sessionId: target.sessionId,
+    profileId: admitted.authority.profileId,
+    preserveRecordedSource: true,
+    participationCeiling: admitted.authority.participationCeiling,
+    restored: admitted,
+    context,
+    assertCurrent,
+  });
+  assertAuthorized = authorized.assertCurrent;
+  return { target, release: authorized.release };
+}
+
+/**
+ * The one exec wake: it delivers a stored exec result through session-event admission. A live
+ * wake passes the producer's captured target; restart recovery passes none, so admission
+ * captures the chat's current target. Its settlement reads the stored row; `retries` stored
+ * wakes follow a failed one. Resolves once the last attempt settles, so a caller holding the
+ * target's admission keeps it for the retry too.
+ */
+export function wakeOwedExec(
+  owed: Owed,
+  options: Omit<SessionEventOptions, "agentId" | "sessionKey" | "source"> = {},
+  onWake?: (cancel: () => boolean) => void,
+  retries = 0,
+): Promise<void> {
+  const wakeAgain =
+    retries > 0 ? (stored: Owed) => wakeOwedExec(stored, options, onWake, retries - 1) : undefined;
+  let receipt: ReturnType<typeof enqueueSessionEvent>;
+  try {
+    receipt = enqueueSessionEvent(owed.text, {
+      ...options,
+      agentId: owed.to.agentId,
+      sessionKey: owed.to.sessionKey,
+      source: "exec",
+      contextKey: owed.id,
+      sourceTurnId: owed.id,
+    });
+  } catch (error) {
+    // A refused enqueue (for example a full wake pool) settles like a wake that never started.
+    const failed = { status: "failed", executionStarted: false, delivered: false } as const;
+    return settleOwedExecWake(owed, { ...failed, error: formatErrorMessage(error) }, wakeAgain);
+  }
+  onWake?.(receipt.cancel);
+  return receipt.settled.then((outcome) => settleOwedExecWake(owed, outcome, wakeAgain));
+}
+
+/**
+ * Settles a wake by the stored row, not by its outcome; a row its turn appended or a fold
+ * consumed needs nothing. A completed wake that left the row pending answered it inside a shared
+ * turn's input (its fold failed); the row is hidden. A failed wake with a retry left wakes the
+ * chat again from the stored row, whose text a fold may have joined. A stop, or a failure with
+ * no retry left, withholds the result with that cause. Restart drains leave the row owed for
+ * restart recovery.
+ */
+async function settleOwedExecWake(
+  owed: Owed,
+  outcome: SessionEventOutcome,
+  wakeAgain?: (stored: Owed) => Promise<void>,
+) {
+  if (outcome.status === "failed") {
+    logWarn(
+      `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
     );
-    if (!appended.ok) {
-      throw new Error(`transcript refused the note: ${appended.error.code}`);
+  }
+  try {
+    const stored = isGatewayRestartDraining() ? undefined : await readPendingOwed(owed);
+    if (!stored) {
+      return;
+    }
+    if (outcome.status === "completed") {
+      await withhold(owed, "failed", "interrupted");
+    } else if (outcome.status === "failed" && wakeAgain) {
+      await wakeAgain(stored);
+    } else {
+      await withhold(owed, outcome.status === "cancelled" ? "user-stop" : "failed");
     }
   } catch (error) {
-    logWarn(`exec: completion ${session.id} withheld note failed (${formatErrorMessage(error)}).`);
+    logWarn(
+      `exec: completion ${owed.id} stays owed (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(error)}).`,
+    );
   }
 }
 
@@ -305,46 +408,91 @@ async function notifyOnExit(
   // A yielded hidden subagent resumes through an ordinary wake turn; otherwise it gets a passive notice.
   if (session.resumesYieldedRun || (!subagentSession && !isSubagentSessionKey(sessionKey))) {
     const agentId = session.agentId ?? parseAgentSessionKey(eventSessionKey)?.agentId;
-    if (!agentId || !session.notifySessionTarget) {
+    const target = session.notifySessionTarget;
+    if (!agentId || !target?.storePath) {
       logWarn(
-        `exec: completion ${session.id} has no admitted session destination; inspect its process result.`,
+        `exec: completion ${session.id} has no admitted session destination (${sessionKind(eventSessionKey)} session); inspect its process result.`,
       );
       return;
     }
-    const target = session.notifySessionTarget;
     try {
-      const followed = await followSessionEventTargetForHost(target);
-      if (followed.status !== "current") {
-        await withholdExecExitNotification(session, target, followed);
-        return;
-      }
-    } catch (error) {
-      // Admission still checks the captured generation and refuses a stale one.
-      logWarn(
-        `exec: completion ${session.id} could not read its session (${formatErrorMessage(error)}).`,
-      );
-    }
-    try {
-      const receipt = enqueueExecExitNotification(
-        eventText,
-        target,
-        processSessionInstanceId(session),
-        {
-          ...eventOptions,
-          sourceRunId: session.originRunId,
-        },
-      );
-      recordNotifyOnExitRemoval(session, receipt.cancel);
-      void receipt.settled.then(async (outcome) => {
-        if (outcome.status === "failed") {
-          logWarn(
-            `exec: completion delivery failed (${outcome.error}); inspect the process result.`,
+      // A restored process carries its saved requester; a live one has it on the captured target.
+      const operatorSource =
+        session.operatorSource ??
+        captureExecRequesterSource(target) ??
+        ({
+          kind: "unavailable",
+          reason: "no-source",
+        } as const);
+      // The result is stored before any delivery: a Goal check or restart sees it from here on.
+      const owed: Owed = {
+        id: `exec:${processSessionInstanceId(session)}`,
+        to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
+        kind: "exec",
+        text: eventText,
+        // Restart recovery replays the requester through admission, not the session principal.
+        originFacts: { operatorSource },
+      };
+      // The completion outlives the turn that started the command, so it stores and wakes under
+      // its own session actor and work scope: an incognito turn's actor and signal end with it.
+      await runOutsideAsyncWorkScope(() =>
+        runWithoutSessionActorStorage(async () => {
+          // A store failure must not drop the result: it is delivered live once, without a
+          // stored row to retry from or to replay after a restart.
+          const stored = await owe(owed).then(
+            () => true,
+            (error: unknown) => {
+              logWarn(
+                `exec: completion ${session.id} was not stored (${sessionKind(eventSessionKey)} session; ${formatErrorMessage(error)}); delivering it without restart recovery.`,
+              );
+              return false;
+            },
           );
-        }
-      });
+          if (
+            stored &&
+            session.operatorSource &&
+            isMissingOwedExecRequester(session.operatorSource)
+          ) {
+            await retireOwedOutput(owed, target.sessionId, () => target.assertCurrent?.());
+            return;
+          }
+          let admitted: { target: SessionEventTarget; release: () => void } | undefined;
+          if (session.operatorSource) {
+            // A restored process wakes as its requester, admitted again now. If their access
+            // ended, the stored result stays in the chat with that cause.
+            try {
+              admitted = await captureOwedRequesterTarget(
+                owed.to,
+                session.operatorSource,
+                getInProcessGatewayRequestContext(),
+                () => target.assertCurrent?.(),
+              );
+            } catch (error) {
+              if (!stored) {
+                throw error;
+              }
+              await withhold(owed, resolvePendingInputEndCause(undefined, error) ?? "failed");
+              return;
+            }
+          }
+          // Admission resolves the chat by key: a deleted chat refuses the wake. The captured
+          // target and request owners carry the requester's authority into the one retry too.
+          // The admission is held until the last attempt settles, so the retry keeps it too.
+          void wakeOwedExec(
+            owed,
+            {
+              ...eventOptions,
+              sourceRunId: session.startedByRunId,
+              expectedTarget: admitted?.target ?? target,
+            },
+            (cancel) => recordNotifyOnExitRemoval(session, cancel),
+            stored ? 1 : 0,
+          ).finally(() => admitted?.release());
+        }),
+      );
     } catch (error) {
       logWarn(
-        `exec: completion was not admitted (${formatErrorMessage(error)}); inspect the result with process log.`,
+        `exec: completion was not admitted (${sessionKind(eventSessionKey)} session; ${formatErrorMessage(error)}); inspect the result with process log.`,
       );
     }
     return;
@@ -363,6 +511,8 @@ async function notifyOnExit(
     if (!(error instanceof SystemEventQueueFullError)) {
       throw error;
     }
-    logWarn(`exec: completion ${session.id} was not queued (${error.message}); use process poll.`);
+    logWarn(
+      `exec: completion ${session.id} was not queued (${sessionKind(sessionKey)} session; ${error.message}); use process poll.`,
+    );
   }
 }

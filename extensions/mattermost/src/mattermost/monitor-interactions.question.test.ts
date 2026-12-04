@@ -20,6 +20,22 @@ vi.mock("./interactions.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./interactions.js")>()),
   createMattermostInteractionHandler: createInteractionHandlerMock,
 }));
+const dispatchReplyMock = vi.hoisted(() => vi.fn());
+vi.mock("./monitor-event-plan.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./monitor-event-plan.js")>()),
+  buildMattermostEventPlan: async () => ({
+    channelDisplay: "town-square",
+    kind: "channel",
+    turn: () => ({}),
+    buildContext: ({ message }: { message: { rawBody: string } }) => ({
+      BodyForAgent: message.rawBody,
+    }),
+  }),
+}));
+vi.mock("./monitor-interaction-dispatch.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./monitor-interaction-dispatch.js")>()),
+  dispatchMattermostInteractionReply: dispatchReplyMock,
+}));
 vi.mock("./runtime-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./runtime-api.js")>()),
   registerPluginHttpRoute: vi.fn(() => () => {}),
@@ -51,10 +67,18 @@ function captureHandlers() {
     handleModelPickerInteraction: picker,
   } as never);
   const options = createInteractionHandlerMock.mock.calls[0]?.[0];
-  if (!options?.handleInteraction || !options.authorizeButtonClick) {
+  if (
+    !options?.handleInteraction ||
+    !options.authorizeButtonClick ||
+    !options.dispatchButtonClick
+  ) {
     throw new Error("registration did not supply interaction handlers");
   }
-  return { dispatch: options.handleInteraction, authorize: options.authorizeButtonClick };
+  return {
+    dispatch: options.handleInteraction,
+    authorize: options.authorizeButtonClick,
+    click: options.dispatchButtonClick,
+  };
 }
 let handlers: ReturnType<typeof captureHandlers>;
 function expectPrompt(response: Awaited<ReturnType<typeof handlers.dispatch>>, text: string) {
@@ -162,4 +186,29 @@ it("still hands every other click to the model picker", async () => {
   expect(resolveOptionMock).not.toHaveBeenCalled();
   expect(picker).toHaveBeenCalledTimes(1);
   expect(response?.ephemeral_text).toBe("picker");
+});
+
+it("dispatches an admitted agent button under its admission, without the mark", async () => {
+  const authorization = await handlers.authorize({
+    payload: { channel_id: "chan-1", post_id: "post-1", user_id: "user-1", user_name: "ada" },
+    post: { id: "post-1" },
+    actionId: "pickb",
+  } as never);
+  // The post is already updated and acknowledged; a later policy read must not drop the turn.
+  authorizeMock.mockResolvedValue(denied);
+  await handlers.click({
+    channelId: "chan-1",
+    userId: "user-1",
+    userName: "ada",
+    actionId: "pickb",
+    actionName: "Beta",
+    callbackData: "::/pick b",
+    postId: "post-1",
+    post: { id: "post-1" },
+    admitted: authorization.ok ? authorization.admitted : undefined,
+  } as never);
+  expect(authorizeMock).toHaveBeenCalledTimes(1);
+  expect(dispatchReplyMock.mock.calls[0]?.[2]?.ctxPayload).toMatchObject({
+    BodyForAgent: "callback_data: /pick b",
+  });
 });

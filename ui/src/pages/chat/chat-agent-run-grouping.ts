@@ -4,10 +4,8 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup, SystemEventGroup } from "../../lib/chat/chat-types.ts";
 import {
   assistantMessageCanOwnTurnActions,
-  assistantMessageIsInterrupted,
   groupEndsRunInFailure,
-  isProviderVoiceTranscript,
-  resolveAssistantReplyPhase,
+  hasTerminalRunOutcome,
 } from "./chat-assistant-reply.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
@@ -24,7 +22,6 @@ import {
   type StreamRunRenderItem,
   type WorkGroupRenderItem,
 } from "./chat-turn-presentation.ts";
-import { isLiveTerminalForRun } from "./terminal-message-identity.ts";
 
 type AgentRunFramePart =
   | MessageGroup
@@ -75,7 +72,7 @@ export function chatItemGroups(
 }
 
 /** What woke the work a part resumes, which opens it with a Resumed rule. */
-export function partContinuation(item: AgentRunFrameInput | ChatItem) {
+function partContinuation(item: AgentRunFrameInput | ChatItem) {
   return readProjectedContinuation(chatItemGroups(item)[0]?.messages[0]?.message);
 }
 
@@ -158,32 +155,12 @@ export function agentRunFrameActiveStatusParts(
     : undefined;
 }
 
-function hasTerminalRunOutcome(message: unknown, runId: string): boolean {
-  const record = asRecord(message);
-  const metadata = asRecord(record?.["__openclaw"]);
-  if (
-    isLiveTerminalForRun(message, runId) ||
-    metadata?.runTerminal === true ||
-    assistantMessageIsInterrupted(message) ||
-    record?.stopReason === "error"
-  ) {
-    return true;
-  }
-  // Provider speech, commentary and reasoning mirrors can stop a message without ending its run.
-  const phase = resolveAssistantReplyPhase(message);
-  return (
-    !isProviderVoiceTranscript(message) &&
-    phase !== "commentary" &&
-    metadata?.mirrorOrigin !== "codex-app-server" &&
-    (phase === "final_answer" || record?.stopReason === "stop")
-  );
-}
-
 /** Wrap semantic work/activity rows in one run-owned presentation frame. */
 export function coalesceAgentRunFrames(
   items: AgentRunFrameInput[],
   opts: {
     searchActive?: boolean;
+    showToolCalls?: boolean;
     /** Source history includes silent/empty terminals omitted from rendered groups. */
     messages?: readonly unknown[];
     activeRunId?: string | null;
@@ -222,12 +199,15 @@ export function coalesceAgentRunFrames(
   // row; `resuming` lets exactly the next run in.
   let opened: { runId: string; boundaryId: string | undefined } | undefined;
   let resuming = false;
-  // Without a Resumed rule marking the handoff, operations on either side of it are one log.
+  // A background command wake can continue the visible operation log.
   let afterHandoff = false;
   const addPart = (item: AgentRunFramePart) => {
     const last = parts.at(-1);
+    const wake = afterHandoff && last ? partContinuation(item) : undefined;
     const joined =
-      afterHandoff && last && !partContinuation(item) ? joinActivityRuns(last, item) : undefined;
+      afterHandoff && last && (!wake || (wake === "exec" && opts.showToolCalls !== false))
+        ? joinActivityRuns(last, item)
+        : undefined;
     afterHandoff = false;
     if (joined) {
       parts[parts.length - 1] = joined;

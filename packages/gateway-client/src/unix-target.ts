@@ -1,4 +1,10 @@
+import { connect } from "node:net";
 import path from "node:path";
+
+export function unixWebSocketOptions(socketPath: string) {
+  // ws URL-encodes spaces in its default Unix dialer. The filesystem path is already literal.
+  return { createConnection: () => connect(socketPath), followRedirects: false };
+}
 
 /** Local, filesystem-authorized WebSocket transport. Never a TCP fallback. */
 export function parseUnixGatewayUrl(url: string): { socketPath: string; path: string } | undefined {

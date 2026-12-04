@@ -231,6 +231,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let snapshot = StatusMenuDescriptor.Snapshot(
             isPaused: self.state.isPaused,
             connection: connection,
+            showsTokenHelp: ControlChannel.protectedTokenFailure(
+                self.controlChannel.state, in: self.state.connectionMode, healthSummary: HealthStore.shared.degradedSummary) != nil,
             quickChatEnabled: self.state.quickChatEnabled,
             debugEnabled: self.state.debugPaneEnabled,
             updateReady: self.updater.isAvailable && self.updater.updateStatus.isUpdateReady,
@@ -241,8 +243,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             mainSessionKey: self.activityStore.mainSessionKey,
             approvals: self.approvals.requests,
             gateways: DashboardGatewayMenuModel.items(from: self.dashboard.gatewayEntries),
-            removal: MacOpenClawIDDeviceStore.shared.lastRemoval(),
-            openClawIDAvailable: MacOpenClawIDConfiguration.current() != nil)
+            removal: MacOpenClawIDFeature.isEnabled ? MacOpenClawIDDeviceStore.shared.lastRemoval() : nil,
+            openClawIDAvailable: MacOpenClawIDFeature.isEnabled && MacOpenClawIDConfiguration.current() != nil)
         if self.updater.isAvailable {
             self.renderer?.onInstallUpdate = { [weak self] in
                 guard let self, self.updater.isAvailable else { return }

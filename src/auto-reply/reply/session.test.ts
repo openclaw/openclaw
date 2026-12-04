@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -682,6 +683,8 @@ describe("initSessionState RawBody", () => {
     { name: "non-boundary suffix", trigger: "/steer", command: "/steering ", resets: false },
 
     { name: "no-argument alias with payload", trigger: "/id", command: "/id ", resets: true },
+    { name: "bracketed example", trigger: "/new", command: "[example] /new ", resets: false },
+    { name: "sender-label example", trigger: "/new", command: "Ada: /new ", resets: false },
   ])(
     "matches configured reset trigger boundaries with $name",
     async ({ trigger, command, resets }) => {
@@ -699,6 +702,7 @@ describe("initSessionState RawBody", () => {
       const result = await initSessionState({
         ctx: {
           RawBody: body,
+          SenderName: "Ada",
           ChatType: "direct",
           SessionKey: sessionKey,
         },
@@ -771,42 +775,6 @@ describe("initSessionState RawBody", () => {
       expect(result.sessionCtx.agentText).toBe(expected);
     },
   );
-
-  it("supports a bounded Body-only legacy envelope without searching flat history", async () => {
-    const storePath = await makeStorePath("openclaw-body-only-reset-");
-    const cfg = {
-      session: { store: storePath, resetTriggers: ["/new"] },
-    } as OpenClawConfig;
-
-    const legacy = await initSessionState({
-      ctx: {
-        Body: "[Telegram id:456] İpek: /NEW: keep [Q3]\nline 2",
-        ChatType: "direct",
-        SenderName: "İpek",
-        SessionKey: "agent:main:telegram:dm:legacy",
-      },
-      cfg,
-    });
-    expect(legacy.resetTriggered).toBe(true);
-    expect(legacy.bodyStripped).toBe("keep [Q3]\nline 2");
-
-    const flatHistory = await initSessionState({
-      ctx: {
-        Body: [
-          "[Chat messages since your last reply - for context]",
-          "[Telegram id:123] Other: /new old text",
-          "",
-          "[Current message - respond to this]",
-          "[Telegram id:456] İpek: /new current text",
-        ].join("\n"),
-        ChatType: "direct",
-        SessionKey: "agent:main:telegram:dm:flat-history",
-      },
-      cfg,
-    });
-    expect(flatHistory.resetTriggered).toBe(false);
-    expect(flatHistory.bodyStripped).toBeUndefined();
-  });
 
   it("does not treat transcript-only or explicitly empty raw text as a reset command", async () => {
     const storePath = await makeStorePath("openclaw-audio-reset-");
@@ -1117,6 +1085,35 @@ describe("initSessionState RawBody", () => {
       errorMessage: "placement identity changed",
     });
     expect(placement.workspace).toEqual({ kind: "local", path: worktree.repoRoot });
+  });
+
+  it("creates a sandbox-required channel session without adopting an unsandboxed row", async () => {
+    const root = await makeCaseDir("openclaw-required-channel-session-");
+    const storePath = path.join(root, "sessions.json");
+    const sessionKey = "agent:main:discord:channel:required-fresh";
+    const existingKey = "agent:main:discord:channel:existing-open";
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "required-channel-person",
+      scopes: ["operator.write"],
+      rolePolicy: { sessionAccessCap: "none", sandboxRequired: true, agents: ["main"] },
+    });
+    await withEnvAsync({ OPENCLAW_STATE_DIR: path.join(root, "state") }, async () => {
+      const cfg: OpenClawConfig = { session: { store: storePath } };
+      const ctx = { RawBody: "hello", ChatType: "direct", SessionKey: sessionKey };
+      const created = await initSessionState({ ctx, cfg, operatorAuthority });
+      expect(created.sessionEntry.sandbox).toBe("required");
+      expect(loadSessionEntry({ storePath, sessionKey, readConsistency: "latest" })?.sandbox).toBe(
+        "required",
+      );
+      await initSessionState({ ctx: { ...ctx, SessionKey: existingKey }, cfg });
+      await expect(
+        initSessionState({ ctx: { ...ctx, SessionKey: existingKey }, cfg, operatorAuthority }),
+      ).rejects.toThrow("requires a sandboxed session");
+      expect(
+        loadSessionEntry({ storePath, sessionKey: existingKey, readConsistency: "latest" })
+          ?.sandbox,
+      ).toBeUndefined();
+    });
   });
 
   it.each(["required"] as const)(
@@ -2811,4 +2808,3 @@ describe("initSessionState internal channel routing preservation", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

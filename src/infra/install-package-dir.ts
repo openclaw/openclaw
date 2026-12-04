@@ -17,6 +17,7 @@ import {
   assertCanonicalPathWithinBase,
   assertInstallBaseStable,
   INSTALL_BASE_CHANGED_ERROR_MESSAGE,
+  INSTALL_TRANSACTION_DIR_PREFIX,
   resolveInstallPublishTarget,
 } from "./install-safe-path.js";
 import { formatNpmCommandFailureOutput } from "./install-source-utils.js";
@@ -316,7 +317,7 @@ export async function installPackageDir<
       }
       if (!quarantine) {
         const directory = await fs.mkdtemp(
-          path.join(installBaseRealPath, ".openclaw-install-rollback-"),
+          path.join(installBaseRealPath, `${INSTALL_TRANSACTION_DIR_PREFIX}rollback-`),
         );
         const identity = await readDirectoryIdentity(directory);
         try {
@@ -326,7 +327,7 @@ export async function installPackageDir<
           assertRollbackOwned(assertCurrent);
           assertDirectoryIdentity(directory, identity);
           assertDirectoryIdentity(canonicalTargetDir, installedIdentity);
-          fsSync.renameSync(canonicalTargetDir, path.join(directory, "package"));
+          await fs.rename(canonicalTargetDir, path.join(directory, "package"));
           quarantine = { directory, identity };
         } catch (error) {
           await fs.rmdir(directory).catch(() => undefined);
@@ -400,9 +401,8 @@ export async function installPackageDir<
         }
         const original = originalIdentity;
         // Copy-fallback displacement can stop at a held file after deleting siblings.
-        // Synchronous filters recheck recovery authority before each missing entry is
-        // restored, without yielding between the check and write or touching held files.
-        fsSync.cpSync(restoring.path, canonicalTargetDir, {
+        // Filters admit each missing entry before asynchronous restoration and leave held files alone.
+        await fs.cp(restoring.path, canonicalTargetDir, {
           recursive: true,
           verbatimSymlinks: true,
           force: false,
@@ -471,7 +471,9 @@ export async function installPackageDir<
       candidatePath: canonicalTargetDir,
       boundaryLabel: "install directory",
     });
-    stageDir = await fs.mkdtemp(path.join(installBaseRealPath, ".openclaw-install-stage-"));
+    stageDir = await fs.mkdtemp(
+      path.join(installBaseRealPath, `${INSTALL_TRANSACTION_DIR_PREFIX}stage-`),
+    );
     if (params.sourceDir !== undefined) {
       await withInstallActivity(params.logger, "files", () =>
         fs.cp(params.sourceDir!, stageDir!, {
@@ -580,7 +582,7 @@ export async function installPackageDir<
     return await fail(`${params.copyErrorPrefix}: required update target disappeared`);
   }
   if (hasUpdateTarget) {
-    const backupRoot = path.join(installBaseRealPath, ".openclaw-install-backups");
+    const backupRoot = path.join(installBaseRealPath, `${INSTALL_TRANSACTION_DIR_PREFIX}backups`);
     const backupPath = path.join(
       backupRoot,
       `${path.basename(canonicalTargetDir)}-${randomUUID()}`,

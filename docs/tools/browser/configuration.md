@@ -90,6 +90,10 @@ without an agent-qualified identity are discarded as invalid bookkeeping when
 cleanup reads the tab store. Their tabs stay open: OpenClaw does not guess an
 owner or adopt them into another session. Close those tabs manually if needed.
 
+If cleanup cannot reach a sandbox browser, OpenClaw retries closing its tab.
+After 24 hours without tab activity, an unsuccessful connection ends tracking
+for that tab. The cleanup log records retirement separately from a confirmed close.
+
 Periodic cleanup belongs to the Browser plugin service and continues after the
 request that first started browser control ends. Stopping or reloading that
 service cancels future sweeps and waits for active cleanup to finish.
@@ -230,8 +234,8 @@ main model can read the screenshot directly.
 - OpenClaw-managed local CDP readiness checks and DevTools WebSocket connections bypass the managed network proxy for the exact launched loopback endpoint, so `openclaw browser start` still works when an operator proxy blocks loopback egress.
 - To proxy the managed browser itself, pass explicit Chrome proxy flags through `browser.extraArgs`, such as `--proxy-server=...` or `--proxy-pac-url=...`. Strict SSRF mode blocks explicit browser proxy routing unless private-network browser access is intentionally enabled.
 - When `browser.ssrfPolicy` is absent, unrestricted same-host agents may open any loopback port in OpenClaw-owned local Chrome. Any explicit policy, including `{}`, disables this automatic exception. See [Local preview access](/tools/browser/security#local-preview-access).
-- Leave `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork` unset (the default) to allow public hostname URLs while keeping private destinations blocked, apart from the local preview exception above.
-- Setting `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork: false` explicitly enables stricter checks: `http(s)` navigation requires an IP address in the URL unless the hostname is listed in `allowedHostnames`. Destination checks still apply. Strict mode also requires redirect-hop inspection, which `existing-session` (Chrome MCP) profiles cannot provide, so those profiles refuse `http(s)` navigation and tab opens in this mode; use the `openclaw` driver for strict navigation.
+- Leave `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork` unset (the default) to allow public hostname URLs while blocking direct navigation to private destinations, apart from the local preview exception above. **Default-mode redirect limitation:** Chrome MCP and raw CDP fallback do not inspect intermediate redirects. A permitted public URL can redirect to a private destination before the final-URL check rejects the result; rejection cannot undo a request already sent.
+- Setting `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork: false` explicitly enables stricter checks: `http(s)` navigation requires an IP address in the URL unless the hostname is listed in `allowedHostnames`. Destination checks still apply. Strict mode also requires redirect-hop inspection, which `existing-session` (Chrome MCP) profiles cannot provide, so those profiles refuse `http(s)` navigation and tab opens before dispatch in this mode. The raw CDP fallback likewise refuses network tab creation before dispatch. Use the managed browser with driver `openclaw` for strict navigation.
 - Set `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork: true` only when private-network browser access is intentionally trusted.
 - `browser.ssrfPolicy.allowedHostnames` grants exact hosts while the rest of the private network remains blocked.
 - `browser.ssrfPolicy.allowRfc2544BenchmarkRange` and `browser.ssrfPolicy.allowIpv6UniqueLocalRange` narrowly allow trusted fake-IP proxy ranges.
@@ -354,3 +358,30 @@ Or set it in config, per platform:
 Per-profile `executablePath` only affects local managed profiles that OpenClaw
 launches. `existing-session` profiles attach to an already-running browser
 instead, and remote CDP profiles use the browser behind `cdpUrl`.
+
+### Try Ardia on Linux
+
+[Ardia](https://ardia.dev/) can run in an opt-in managed profile on Linux x86-64.
+Install Ardia's native Linux package on the Gateway host, then add a profile
+using a free CDP port. The example uses the executable from the `.deb` package.
+It starts a separate browser data directory, not your signed-in Ardia session,
+and leaves your default OpenClaw profile unchanged.
+
+```bash
+openclaw config set browser.profiles.ardia '{"cdpPort":18802,"executablePath":"/usr/bin/ardia","headless":false}' --strict-json --merge
+openclaw browser --browser-profile ardia start
+openclaw browser --browser-profile ardia open https://example.com
+```
+
+The headed profile needs a display. In testing with Ardia 0.2.49 on Linux, a new
+tab could open with a zero-size viewport. If clicks time out even though the
+element is in the snapshot, replace `TAB_ID` with the ID returned by `open`
+and resize before retrying:
+
+```bash
+openclaw browser --browser-profile ardia resize 1280 720 --target-id TAB_ID
+```
+
+This uses OpenClaw's Chromium control path, not Ardia's native `ardia browse`
+command. The workaround was verified in headed mode only; if you need an
+unattended headless profile, use the default managed Chromium browser.
