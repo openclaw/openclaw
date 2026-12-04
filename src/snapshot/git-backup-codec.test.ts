@@ -60,27 +60,18 @@ it("restores historical agent data without migration and rejects incompatible ve
   }
 });
 
-it("restores an agent Git dump written before the writer knew to omit the CJK index", async () => {
+it("restores an agent Git backup without restoring derived CJK postings", async () => {
   const identity = { role: "agent", agentId: "main" } as const;
-  const projection = withDatabase(sourcePath, (source) => {
+  withDatabase(sourcePath, (source) => {
     ensureOpenClawAgentSchema(source, "main", sourcePath, OPENCLAW_AGENT_SCHEMA_VERSION);
     ensureTranscriptCjkIndex(source);
-    return source
-      .prepare(
-        "SELECT sql FROM sqlite_schema WHERE name GLOB 'session_transcript_cjk*' AND sql IS NOT NULL",
-      )
-      .all()
-      .map(({ sql }) => String(sql) + ";")
-      .join("\n");
   });
   await dump(identity);
-  const schemaPath = path.join(outputPath, "schema.sql");
-  const schema = await fs.readFile(schemaPath, "utf8");
-  expect(schema).not.toContain("session_transcript_cjk");
-  // A downgraded dumper included these definitions but omitted FTS data.
-  await fs.writeFile(schemaPath, projection + "\n" + schema);
   await restore(identity);
-  expectDatabaseRows(targetPath, { "PRAGMA integrity_check": [{ integrity_check: "ok" }] });
+  expectDatabaseRows(targetPath, {
+    "SELECT name FROM sqlite_schema WHERE name GLOB '*cjk*'": [],
+    "PRAGMA integrity_check": [{ integrity_check: "ok" }],
+  });
 });
 
 it("preserves TEXT, storage classes, key order, quoted DDL, and CASE triggers", async () => {

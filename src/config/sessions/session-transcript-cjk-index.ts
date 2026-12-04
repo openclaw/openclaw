@@ -1,8 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
-import { sql, type ColumnType } from "kysely";
-import type { TextQuery } from "../../infra/database-engine/text-contract.js";
+import { sql, type Kysely, type ColumnType } from "kysely";
 import {
-  executeSqliteQuerySync,
+  createSqliteQueryCache,
+  prepareSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
@@ -14,47 +14,70 @@ import { TRANSCRIPT_CJK_RUN } from "./session-transcript-search-policy.js";
 
 export type CjkDatabase = DB & {
   session_transcript_fts: DB["session_transcript_fts"] & { rowid: number };
-  session_transcript_cjk: { rowid: ColumnType<number, bigint, never>; tokens: string };
-  session_transcript_cjk_rows: { id: bigint; checkpoint: number };
+  session_transcript_fts_cjk_postings: { gram: number; id: ColumnType<number, bigint, never> };
 };
 
-// This projection is optional on existing stores. Only its own table has a trigger:
-// released writers can still insert and delete ordinary FTS identities unchanged.
+export const TRANSCRIPT_CJK_POSTINGS = "session_transcript_fts_cjk_postings";
+// The checkpoint is outside both gram ranges. Each pair is an exact integer
+// even at U+10FFFF: radix + first * radix + second stays below 2^41.
+const SCALAR_RADIX = 0x110000;
+const CHECKPOINT = -1;
+
 export function ensureTranscriptCjkIndex(db: DatabaseSync): void {
-  if (!tableExists(db, "session_transcript_cjk")) {
-    db.exec(`CREATE VIRTUAL TABLE session_transcript_cjk USING fts5(
-      tokens, content='', contentless_delete=1, tokenize='unicode61'
-    );
-    CREATE TABLE session_transcript_cjk_rows (
-      id INTEGER PRIMARY KEY REFERENCES session_transcript_fts_rows(id) ON DELETE CASCADE,
-      checkpoint INTEGER NOT NULL
-    ) STRICT;
-    CREATE INDEX session_transcript_cjk_checkpoints ON session_transcript_cjk_rows(id) WHERE checkpoint=1;
-    CREATE TRIGGER session_transcript_cjk_rows_delete AFTER DELETE ON session_transcript_cjk_rows
-    BEGIN DELETE FROM session_transcript_cjk WHERE rowid=OLD.id; END;`);
+  if (!tableExists(db, TRANSCRIPT_CJK_POSTINGS)) {
+    // Git snapshots omit the word FTS family and rebuild it from transcripts.
+    // Keep this projection in that family, with no standalone trigger or index.
+    db.exec(`CREATE TABLE session_transcript_fts_cjk_postings (
+      gram INTEGER NOT NULL,
+      id INTEGER NOT NULL REFERENCES session_transcript_fts_rows(id) ON DELETE CASCADE,
+      PRIMARY KEY (gram, id), UNIQUE (id, gram)
+    ) STRICT, WITHOUT ROWID`);
   }
 }
 
-function encodedRuns(text: string): string[] {
-  return Array.from(text.matchAll(TRANSCRIPT_CJK_RUN), ([run]) =>
-    Array.from(run, (scalar) => `u${scalar.codePointAt(0)!.toString(16)}`).join(" "),
-  );
+function cjkGrams(text: string, forQuery: boolean): Set<number> {
+  const grams = new Set<number>();
+  for (const [run] of text.matchAll(TRANSCRIPT_CJK_RUN)) {
+    let previous: number | undefined;
+    for (const ch of run) {
+      const scalar = ch.codePointAt(0)!;
+      if (!forQuery || ch.length === run.length) {
+        grams.add(scalar);
+      }
+      if (previous !== undefined) {
+        grams.add(SCALAR_RADIX + previous * SCALAR_RADIX + scalar);
+      }
+      previous = scalar;
+    }
+  }
+  return grams;
 }
 
-export function transcriptCjkMatch(terms: string[]): TextQuery {
-  return {
-    kind: "all",
-    clauses: terms.flatMap(encodedRuns).map((text) => ({ kind: "phrase", text })),
-  };
+export function transcriptCjkCandidates(db: Kysely<CjkDatabase>, terms: string[]) {
+  const grams = [...cjkGrams(terms.join(" "), true)];
+  const matches = db.selectFrom(TRANSCRIPT_CJK_POSTINGS).select("id");
+  // Probe the primary key directly for the common one-character or pair search.
+  // For longer queries a single bound list intersects postings without a join or
+  // SQL predicate per character. Source text verifies order and multiplicity.
+  return grams.length === 1
+    ? matches.where("gram", "=", grams[0]!)
+    : matches
+        .where(
+          "gram",
+          "in",
+          /* kysely-allow-raw: expand the bounded numeric gram set with one SQLite parameter. */ sql<number>`(SELECT value FROM json_each(${JSON.stringify(grams)}))`,
+        )
+        .groupBy("id")
+        .having((eb) => eb.fn.countAll(), "=", grams.length);
 }
 
 // Both MAXs are indexed endpoint seeks. Checkpoints point to live allocation IDs, not
 // a historical maximum: cascading a tail deletion also rewinds the covered prefix.
 function checkpoint(db: DatabaseSync) {
   return getNodeSqliteKysely<CjkDatabase>(db)
-    .selectFrom("session_transcript_cjk_rows")
+    .selectFrom(TRANSCRIPT_CJK_POSTINGS)
     .select((eb) => eb.fn.max<bigint | null>("id").as("id"))
-    .where("checkpoint", "=", sql.lit(1));
+    .where("gram", "=", sql.lit(CHECKPOINT));
 }
 
 export function transcriptCjkIndexCaughtUp(db: DatabaseSync, before?: bigint): boolean {
@@ -74,26 +97,39 @@ export function transcriptCjkIndexCaughtUp(db: DatabaseSync, before?: bigint): b
   );
 }
 
+const insertGrams = createSqliteQueryCache((db: DatabaseSync) => {
+  const q = getNodeSqliteKysely<CjkDatabase>(db);
+  return prepareSqliteQuerySync<{ id: bigint; grams: string }>(db, (param) =>
+    q
+      .insertInto(TRANSCRIPT_CJK_POSTINGS)
+      .orIgnore()
+      .columns(["gram", "id"])
+      .expression(
+        q
+          .selectFrom(
+            /* kysely-allow-raw: SQLite expands one message's distinct integers with one binding, regardless of message length. */
+            sql<{ value: number }>`json_each(${param((row) => row.grams)})`.as("grams"),
+          )
+          .select(["value as gram", param((row) => row.id).as("id")]),
+      ),
+  );
+});
+
 export function indexTranscriptCjkRows(
   db: DatabaseSync,
   rows: readonly { id: bigint; text: string | null }[],
   contiguous: boolean,
 ): void {
-  const q = getNodeSqliteKysely<CjkDatabase>(db);
-  const tokens = rows.flatMap(({ id, text }) => {
-    const encoded = text && encodedRuns(text).join(" gap ");
-    return encoded ? [{ rowid: id, tokens: encoded }] : [];
-  });
+  const insert = insertGrams(db);
   const last = contiguous ? rows.at(-1)?.id : undefined;
-  const owners = tokens.map(({ rowid }) => ({ id: rowid, checkpoint: Number(rowid === last) }));
-  if (last !== undefined && owners.at(-1)?.id !== last) {
-    owners.push({ id: last, checkpoint: 1 });
-  }
-  if (owners.length) {
-    executeSqliteQuerySync(db, q.replaceInto("session_transcript_cjk_rows").values(owners));
-  }
-  if (tokens.length) {
-    executeSqliteQuerySync(db, q.replaceInto("session_transcript_cjk").values(tokens));
+  for (const { id, text } of rows) {
+    const grams = cjkGrams(text ?? "", false);
+    if (id === last) {
+      grams.add(CHECKPOINT);
+    }
+    if (grams.size) {
+      insert({ id, grams: JSON.stringify([...grams]) });
+    }
   }
 }
 

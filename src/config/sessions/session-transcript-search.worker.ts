@@ -22,15 +22,13 @@ import {
   type OpenClawAgentReadOnlyDatabase,
 } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
-import {
-  agentTranscriptSearchSchema,
-  sqliteTranscriptCjkSearchSchema,
-} from "../../state/openclaw-agent-search-schema.js";
+import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import {
   transcriptCjkIndexCaughtUp,
-  transcriptCjkMatch,
+  transcriptCjkCandidates,
+  TRANSCRIPT_CJK_POSTINGS,
   type CjkDatabase,
 } from "./session-transcript-cjk-index.js";
 import {
@@ -90,7 +88,7 @@ export async function searchSessionTranscriptsFiltered(
     return { found: false, hits: [], truncated: false };
   }
   const cursor = readSessionTranscriptSearch(retained.database, validated, true);
-  // A host visibility round-trip can yield between the two MATCH cursors. Hold
+  // A host visibility round-trip can yield between word and substring reads. Hold
   // one native read snapshot so a delete/reused rowid cannot mix generations.
   const connection = retained.database.db;
   const pin =
@@ -170,14 +168,13 @@ function* readSessionTranscriptSearch(
     }
   }
   const fullQuery = sessionTranscriptSearchFtsQuery(query, params.match);
-  const cjkTerms = fullQuery.clauses
-    .map((clause) => clause.text)
-    .filter(isTranscriptSearchSubstringTerm);
+  const cjkTerms = [
+    ...new Set(
+      fullQuery.clauses.map((clause) => clause.text).filter(isTranscriptSearchSubstringTerm),
+    ),
+  ];
   const sqliteCjk = !postgres && cjkTerms.length > 0;
-  const search = admitStoreSearch(
-    database.db,
-    sqliteCjk ? sqliteTranscriptCjkSearchSchema : agentTranscriptSearchSchema,
-  );
+  const search = admitStoreSearch(database.db, agentTranscriptSearchSchema);
   const fullText = search.fullText;
   if (!fullText) {
     throw new DatabaseSearchCapabilityUnavailableError("fullText", search.diagnostics.join("; "));
@@ -232,7 +229,7 @@ function* readSessionTranscriptSearch(
         cold.select((eb) => eb.fn.countAll<number>().as("count")),
       )?.count ?? 0;
   }
-  const hasCjk = sqliteCjk && tableExists(database.db, "session_transcript_cjk");
+  const hasCjk = sqliteCjk && tableExists(connection, TRANSCRIPT_CJK_POSTINGS);
   const cjkPending = sqliteCjk && (!hasCjk || !transcriptCjkIndexCaughtUp(connection));
   let substringTerms: string[] = [];
   type Candidate = SessionTranscriptSearchResult["hits"][number] & { rowId: string };
@@ -255,19 +252,27 @@ function* readSessionTranscriptSearch(
     const expression = expressionBuilder<DB, "session_transcript_fts">();
     const foldedText = expression.fn<string>("lower", ["text"]);
     const needles = substringTerms.map((term) => term.toLowerCase());
-    const substringPositions = needles.map((needle) =>
-      engineStringPosition(database.db, foldedText, expression.val(needle)),
-    );
+    const substringPosition = (needle: string) =>
+      engineStringPosition(database.db, foldedText, expression.val(needle));
+    // A single scalar or adjacent pair is proven by its posting. Other terms
+    // must occur literally: sharing all pairs does not prove order, gaps, or repeats.
+    const verify = indexedSubstring
+      ? needles.filter((_, i) => {
+          const term = substringTerms[i]!;
+          return (
+            term.length > 4 ||
+            Array.from(term).length > 2 ||
+            term.match(TRANSCRIPT_CJK_RUN)?.[0] !== term
+          );
+        })
+      : needles;
     const match = expression.and([
       ...(useFts ? [fullText.match(textIndex, literalQuery)] : []),
-      ...substringPositions.flatMap((position, i) => {
-        const term = substringTerms[i]!;
-        // An indexed phrase proves a contiguous CJK run. Only mixed literals
-        // still need to check their unindexed characters in the source text.
-        return indexedSubstring && term.match(TRANSCRIPT_CJK_RUN)?.[0] === term
-          ? []
-          : [expression(position, ">", 0)];
-      }),
+      ...(indexedSubstring && verify.length > 1
+        ? [
+            /* kysely-allow-raw: keep arbitrary mixed/long terms in one bound set, not an unbounded SQL expression tree. */ sql<boolean>`NOT EXISTS (SELECT 1 FROM json_each(${JSON.stringify(verify)}) AS needle WHERE instr(${foldedText}, needle.value) = 0)`,
+          ]
+        : verify.map((needle) => expression(substringPosition(needle), ">", 0))),
     ]);
     const order =
       params.order === "recent"
@@ -278,7 +283,7 @@ function* readSessionTranscriptSearch(
     // are excluded: their rows may still hold rewound-away branch text that
     // sessions_history no longer exposes, so they stay hidden until reconcile
     // rebuilds them (indexing=true tells the caller to retry).
-    // Both SQLite MATCH cursors produce row IDs before the original text is read.
+    // Both SQLite indexes produce row IDs before the original text is read.
     const candidates = (
       useFts && !indexedSubstring
         ? db
@@ -304,14 +309,7 @@ function* readSessionTranscriptSearch(
       )
       .where(match)
       .$if(indexedSubstring, (builder) =>
-        builder.where(
-          "mapped.id",
-          "in",
-          db
-            .selectFrom("session_transcript_cjk")
-            .select("rowid")
-            .where(fullText.match(search.text.cjk!, transcriptCjkMatch(substringTerms))),
-        ),
+        builder.where("mapped.id", "in", transcriptCjkCandidates(db, substringTerms)),
       )
       // Depend on the scoped window so SQLite cannot read role before excluding sessions.
       .$if(Boolean(params.role), (builder) =>
@@ -415,7 +413,9 @@ function* readSessionTranscriptSearch(
       snippet,
       snippetFocus,
       snippetLine.as("snippet_line"),
-      (substringPositions[0] ?? sql.lit(null)).as("substring_focus"),
+      needles.length
+        ? substringPosition(needles[0]!).as("substring_focus")
+        : sql.lit(null).as("substring_focus"),
       substringTerms.length ? text.as("substring_text") : sql.lit(null).as("substring_text"),
       substringTerms.length && params.includeMatchLines
         ? foldedText.as("folded_text")

@@ -119,14 +119,14 @@ Other terms keep their word or prefix matching. Existing stores build the additi
 index in bounded batches while the Gateway runs. Until it catches up, results may
 be incomplete and search reports `indexing: true`. No configuration change is needed.
 
-The additional SQLite index stores positions, not a second copy of the messages.
+The additional SQLite index records which characters and adjacent pairs occur in
+each message. For longer terms it checks the original text to confirm the match.
 Its checkpoints commit with each batch and resume after restart. Deleting or
 replacing a message removes its index entry with the original search row. This
 does not change the agent schema version or reader floor: a compatible older
 writer can use the same store, and its new rows are indexed on re-upgrade.
-If you make a Git-format backup with an older writer after rolling back, restore
-it with a version that supports the additional index. The older Git restorer
-does not know to skip this derived data. Physical database backups are unchanged.
+Git backups omit the index along with the other derived transcript search data.
+After restore it rebuilds from the retained messages. Physical backups are unchanged.
 
 PostgreSQL retries these terms as literal substrings only when the word search
 returns no matches. This retry scans text in the selected scope, so narrow the
