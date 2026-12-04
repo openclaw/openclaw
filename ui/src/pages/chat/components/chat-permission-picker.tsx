@@ -156,11 +156,15 @@ export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
     {
       kind: "content",
       id: "permission-next-turn",
+      // Reuses the heading band and option description styles: a muted full-width line.
       content: (
         <Show when={props.appliesNextTurn}>
-          <p class="chat-controls__permission-next-turn" data-chat-permission-next-turn="true">
+          <div
+            class="oc-menu-heading chat-controls__permission-option-description"
+            data-chat-permission-next-turn="true"
+          >
             {t("chat.permissionControls.appliesNextTurn")}
-          </p>
+          </div>
         </Show>
       ),
     },
