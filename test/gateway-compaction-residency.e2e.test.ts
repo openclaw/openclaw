@@ -346,7 +346,7 @@ if (gateway) {
           config: {
             ...BASE_GATEWAY_BENCH_CONFIG,
             gateway: { ...BASE_GATEWAY_BENCH_CONFIG.gateway, auth: { mode: "token" } },
-            plugins: { slots: { memory: "none" } },
+            plugins: { allow: ["openai"], slots: { memory: "none" } },
             cron: { enabled: false },
             tools: { profile: "minimal" },
             agents: {
