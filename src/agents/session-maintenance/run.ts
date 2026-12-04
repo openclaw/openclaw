@@ -1,5 +1,6 @@
 import { isMainThread } from "node:worker_threads";
 import type { FollowupRun } from "../../auto-reply/reply/queue.js";
+import { runWithoutSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import type { CapturedSessionEntryCurrentRead } from "../../config/sessions/session-entry-current.types.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
 import {
@@ -242,197 +243,201 @@ export function scheduleSessionMaintenance(
   };
   // Maintenance leaves the completed turn's controller and plugin custody.
   // Its original Gateway selects the generation when this work becomes eligible.
-  const run = runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-    runOutsidePluginRuntimeGenerationScope(() =>
-      runWithSessionControllerCleanup(async () => {
-        if (
-          afterOwnerSettles &&
-          !(await racePromiseWithAbortSignal(afterOwnerSettles, owner.signal))
-        ) {
-          log.debug(
-            "Optional session maintenance skipped: foreground owner did not complete successfully.",
-          );
-          return;
-        }
-        const currentRegistry = gatewayOwner ? gatewayOwner.current() : pluginRegistry;
-        if (!currentRegistry) {
-          throw createAbortError("Optional maintenance plugin runtime retired");
-        }
-        await withPluginRuntimeGatewayRequestScope(
-          {
-            pluginRegistry: currentRegistry,
-            resolveGatewayContext,
-            isWebchatConnect: () => false,
-          },
-          () =>
-            owner.run({
-              admit: (runAdmitted) =>
-                runWithGatewayIndependentRootWorkAdmission(
-                  async () =>
-                    await withSessionTurn(
-                      {
-                        sessionKey,
-                        storePath: prepared.storePath,
-                        sessionId: request.sessionId,
-                        agentId: followupRun.run.agentId,
-                        abortSignal: owner.signal,
-                        // Post-turn upkeep must not look like the finished turn restarting.
-                        projectSessionActive: false,
-                      },
-                      async (operation, operationSignal) => {
-                        if (!operation) {
-                          throw new Error("Maintenance requires a session controller owner");
-                        }
-                        bindSessionControllerTarget(operation, target);
-                        const assertTurnCurrent = () => {
-                          operationSignal.throwIfAborted();
-                          assertCurrent();
-                        };
-                        return await runAdmitted(async () => {
-                          assertTurnCurrent();
-                          const {
-                            captureSessionEntryCurrentRead,
-                            withSessionEntryReadOnlyInWorker,
-                          } = await loadSessionStoreRuntime();
-                          let entry: SessionEntry | undefined;
-                          const admission = await beginSessionEffect({
-                            agentId: followupRun.run.agentId,
-                            scope: prepared.storePath,
-                            identities: [sessionKey, request.sessionId],
-                            signal: operationSignal,
-                            operation,
-                            onInterrupt: () =>
-                              interrupted.abort(
-                                createAbortError(
-                                  "Session maintenance writer admission interrupted",
-                                ),
-                              ),
-                            assertAllowed: async () => {
-                              assertTurnCurrent();
-                              entry = await withSessionEntryReadOnlyInWorker(
-                                sessionReadScope,
-                                assertTurnCurrent,
-                                async (read, source) => {
-                                  if (!read.ok) {
-                                    throw read.error;
-                                  }
-                                  const captured = captureSessionEntryCurrentRead(
-                                    sessionReadScope,
-                                    source,
-                                  );
-                                  if (
-                                    (readSource &&
-                                      (captured.kind !== readSource.kind ||
-                                        (captured.kind === "file" &&
-                                          readSource.kind === "file" &&
-                                          (captured.source.agentId !== readSource.source.agentId ||
-                                            captured.source.path !== readSource.source.path ||
-                                            captured.source.databaseIdentity !==
-                                              readSource.source.databaseIdentity ||
-                                            captured.source.databaseBirthtime !==
-                                              readSource.source.databaseBirthtime)))) ||
-                                    (captured.kind === "file" &&
-                                      !sourceIdentities.some(
-                                        (identity) =>
-                                          identity.canonicalPath === captured.source.path &&
-                                          identity.key ===
-                                            `file:${captured.source.databaseIdentity}` &&
-                                          identity.birthtime === captured.source.databaseBirthtime,
-                                      ))
-                                  ) {
-                                    throw createAbortError(
-                                      "Session maintenance database changed before admission",
-                                    );
-                                  }
-                                  readSource ??= captured;
-                                  return read.value;
-                                },
-                              );
-                              assertTurnCurrent();
-                              if (
-                                !entry ||
-                                entry.sessionId !== request.sessionId ||
-                                entry.lifecycleRevision !== request.lifecycleRevision
-                              ) {
-                                throw createAbortError(
-                                  "Session changed before optional maintenance admission",
-                                );
-                              }
-                              if (entry.pendingFinalDelivery) {
-                                throw createAbortError(
-                                  "Optional maintenance skipped while final delivery is pending",
-                                );
-                              }
-                            },
-                          });
-                          try {
-                            await admission.run(async () => {
-                              assertTurnCurrent();
-                              if (!entry) {
-                                throw createAbortError(
-                                  "Session maintenance has no admitted session",
-                                );
-                              }
-                              const sessionStore = { [sessionKey]: entry };
-                              const memory = await loadAgentRunnerMemoryRuntime();
-                              followupRun.run.timeoutMs = budget.remainingMs();
-                              assertTurnCurrent();
-                              const flushed = await memory.runMemoryFlushIfNeeded({
-                                cfg: prepared.cfg,
-                                followupRun,
-                                promptForEstimate: "",
-                                defaultModel: followupRun.run.model,
-                                resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
-                                sessionEntry: entry,
-                                sessionStore,
-                                sessionKey,
-                                runtimePolicySessionKey:
-                                  prepared.runtimePolicySessionKey ?? sessionKey,
-                                storePath: prepared.storePath,
-                                replyOperation: operation,
-                                abortSignal: operationSignal,
-                              });
-                              // Flush reports aborted attempts as failed outcomes; cancellation still forbids compaction.
-                              assertTurnCurrent();
-                              entry = flushed.sessionEntry ?? entry;
-                              followupRun.run.sessionId = entry.sessionId;
-                              followupRun.run.timeoutMs = budget.remainingMs();
-                              assertTurnCurrent();
-                              await memory.runSessionCompactionIfNeeded({
-                                cfg: prepared.cfg,
-                                followupRun,
-                                promptForEstimate: "",
-                                // The completed user is canonical history; do not reserve its input twice.
-                                compactionRequestBudget: request.compactionRequestBudget
-                                  ? { ...request.compactionRequestBudget, pendingTokens: 0 }
-                                  : undefined,
-                                sessionEntry: entry,
-                                sessionStore,
-                                sessionKey,
-                                runtimePolicySessionKey:
-                                  prepared.runtimePolicySessionKey ?? sessionKey,
-                                storePath: prepared.storePath,
-                                defaultModel: followupRun.run.model,
-                                agentHarnessId: request.agentHarnessId,
-                                abortSignal: operationSignal,
-                                authorize: () => {
-                                  assertTurnCurrent();
-                                  return true;
-                                },
-                              });
-                            });
-                          } finally {
-                            admission.release();
+  const run = runWithoutSessionActorStorage(() =>
+    runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+      runOutsidePluginRuntimeGenerationScope(() =>
+        runWithSessionControllerCleanup(async () => {
+          if (
+            afterOwnerSettles &&
+            !(await racePromiseWithAbortSignal(afterOwnerSettles, owner.signal))
+          ) {
+            log.debug(
+              "Optional session maintenance skipped: foreground owner did not complete successfully.",
+            );
+            return;
+          }
+          const currentRegistry = gatewayOwner ? gatewayOwner.current() : pluginRegistry;
+          if (!currentRegistry) {
+            throw createAbortError("Optional maintenance plugin runtime retired");
+          }
+          await withPluginRuntimeGatewayRequestScope(
+            {
+              pluginRegistry: currentRegistry,
+              resolveGatewayContext,
+              isWebchatConnect: () => false,
+            },
+            () =>
+              owner.run({
+                admit: (runAdmitted) =>
+                  runWithGatewayIndependentRootWorkAdmission(
+                    async () =>
+                      await withSessionTurn(
+                        {
+                          sessionKey,
+                          storePath: prepared.storePath,
+                          sessionId: request.sessionId,
+                          agentId: followupRun.run.agentId,
+                          abortSignal: owner.signal,
+                          // Post-turn upkeep must not look like the finished turn restarting.
+                          projectSessionActive: false,
+                        },
+                        async (operation, operationSignal) => {
+                          if (!operation) {
+                            throw new Error("Maintenance requires a session controller owner");
                           }
-                        });
-                      },
-                    ),
-                  "session-maintenance",
-                  owner.signal,
-                ),
-            }),
-        );
-      }),
+                          bindSessionControllerTarget(operation, target);
+                          const assertTurnCurrent = () => {
+                            operationSignal.throwIfAborted();
+                            assertCurrent();
+                          };
+                          return await runAdmitted(async () => {
+                            assertTurnCurrent();
+                            const {
+                              captureSessionEntryCurrentRead,
+                              withSessionEntryReadOnlyInWorker,
+                            } = await loadSessionStoreRuntime();
+                            let entry: SessionEntry | undefined;
+                            const admission = await beginSessionEffect({
+                              agentId: followupRun.run.agentId,
+                              scope: prepared.storePath,
+                              identities: [sessionKey, request.sessionId],
+                              signal: operationSignal,
+                              operation,
+                              onInterrupt: () =>
+                                interrupted.abort(
+                                  createAbortError(
+                                    "Session maintenance writer admission interrupted",
+                                  ),
+                                ),
+                              assertAllowed: async () => {
+                                assertTurnCurrent();
+                                entry = await withSessionEntryReadOnlyInWorker(
+                                  sessionReadScope,
+                                  assertTurnCurrent,
+                                  async (read, source) => {
+                                    if (!read.ok) {
+                                      throw read.error;
+                                    }
+                                    const captured = captureSessionEntryCurrentRead(
+                                      sessionReadScope,
+                                      source,
+                                    );
+                                    if (
+                                      (readSource &&
+                                        (captured.kind !== readSource.kind ||
+                                          (captured.kind === "file" &&
+                                            readSource.kind === "file" &&
+                                            (captured.source.agentId !==
+                                              readSource.source.agentId ||
+                                              captured.source.path !== readSource.source.path ||
+                                              captured.source.databaseIdentity !==
+                                                readSource.source.databaseIdentity ||
+                                              captured.source.databaseBirthtime !==
+                                                readSource.source.databaseBirthtime)))) ||
+                                      (captured.kind === "file" &&
+                                        !sourceIdentities.some(
+                                          (identity) =>
+                                            identity.canonicalPath === captured.source.path &&
+                                            identity.key ===
+                                              `file:${captured.source.databaseIdentity}` &&
+                                            identity.birthtime ===
+                                              captured.source.databaseBirthtime,
+                                        ))
+                                    ) {
+                                      throw createAbortError(
+                                        "Session maintenance database changed before admission",
+                                      );
+                                    }
+                                    readSource ??= captured;
+                                    return read.value;
+                                  },
+                                );
+                                assertTurnCurrent();
+                                if (
+                                  !entry ||
+                                  entry.sessionId !== request.sessionId ||
+                                  entry.lifecycleRevision !== request.lifecycleRevision
+                                ) {
+                                  throw createAbortError(
+                                    "Session changed before optional maintenance admission",
+                                  );
+                                }
+                                if (entry.pendingFinalDelivery) {
+                                  throw createAbortError(
+                                    "Optional maintenance skipped while final delivery is pending",
+                                  );
+                                }
+                              },
+                            });
+                            try {
+                              await admission.run(async () => {
+                                assertTurnCurrent();
+                                if (!entry) {
+                                  throw createAbortError(
+                                    "Session maintenance has no admitted session",
+                                  );
+                                }
+                                const sessionStore = { [sessionKey]: entry };
+                                const memory = await loadAgentRunnerMemoryRuntime();
+                                followupRun.run.timeoutMs = budget.remainingMs();
+                                assertTurnCurrent();
+                                const flushed = await memory.runMemoryFlushIfNeeded({
+                                  cfg: prepared.cfg,
+                                  followupRun,
+                                  promptForEstimate: "",
+                                  defaultModel: followupRun.run.model,
+                                  resolvedVerboseLevel: followupRun.run.verboseLevel ?? "off",
+                                  sessionEntry: entry,
+                                  sessionStore,
+                                  sessionKey,
+                                  runtimePolicySessionKey:
+                                    prepared.runtimePolicySessionKey ?? sessionKey,
+                                  storePath: prepared.storePath,
+                                  replyOperation: operation,
+                                  abortSignal: operationSignal,
+                                });
+                                // Flush reports aborted attempts as failed outcomes; cancellation still forbids compaction.
+                                assertTurnCurrent();
+                                entry = flushed.sessionEntry ?? entry;
+                                followupRun.run.sessionId = entry.sessionId;
+                                followupRun.run.timeoutMs = budget.remainingMs();
+                                assertTurnCurrent();
+                                await memory.runSessionCompactionIfNeeded({
+                                  cfg: prepared.cfg,
+                                  followupRun,
+                                  promptForEstimate: "",
+                                  // The completed user is canonical history; do not reserve its input twice.
+                                  compactionRequestBudget: request.compactionRequestBudget
+                                    ? { ...request.compactionRequestBudget, pendingTokens: 0 }
+                                    : undefined,
+                                  sessionEntry: entry,
+                                  sessionStore,
+                                  sessionKey,
+                                  runtimePolicySessionKey:
+                                    prepared.runtimePolicySessionKey ?? sessionKey,
+                                  storePath: prepared.storePath,
+                                  defaultModel: followupRun.run.model,
+                                  agentHarnessId: request.agentHarnessId,
+                                  abortSignal: operationSignal,
+                                  authorize: () => {
+                                    assertTurnCurrent();
+                                    return true;
+                                  },
+                                });
+                              });
+                            } finally {
+                              admission.release();
+                            }
+                          });
+                        },
+                      ),
+                    "session-maintenance",
+                    owner.signal,
+                  ),
+              }),
+          );
+        }),
+      ),
     ),
   );
   void owner

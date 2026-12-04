@@ -1,4 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  getSessionActorStorageBinding,
+  runWithSessionActorStorage,
+} from "../../config/sessions/session-actor-storage-binding.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { emitSessionsChanged, flushPendingSessionsChangedEvents } from "./session-change-event.js";
@@ -42,3 +46,37 @@ it.each([
     }
   },
 );
+
+it("drains detached session change publications outside the emitter's session actor binding", async () => {
+  const observedBindings: unknown[] = [];
+  const context = {
+    getRuntimeConfig: () => ({}),
+    getSessionEventSubscriberConnIds: () => new Set(["listener"]),
+    broadcastToConnIds: vi.fn(() => {
+      observedBindings.push(getSessionActorStorageBinding({}));
+    }),
+  } satisfies Parameters<typeof emitSessionsChanged>[0];
+
+  runWithSessionActorStorage(
+    {
+      actor: {
+        target: { database: { kind: "memory" } },
+        storage: {},
+      } as never,
+      agentId: "main",
+      path: "/tmp/incognito/openclaw-agent.sqlite",
+      authority: {
+        assertCurrent: () => {
+          throw new Error("agent input admission no longer owns this run");
+        },
+      },
+    },
+    () => {
+      emitSessionsChanged(context, { reason: "end" }, { preparedPublication: true });
+    },
+  );
+
+  await flushPendingSessionsChangedEvents(context);
+  expect(context.broadcastToConnIds).toHaveBeenCalledTimes(1);
+  expect(observedBindings).toEqual([undefined]);
+});

@@ -15,6 +15,7 @@ import { onTrustedMessageAuditEvent } from "../audit/message-audit-events.js";
 import { configureRuntimeActionDecisionSink } from "../audit/runtime-action-decision.js";
 import { createChannelAdmissionAudit } from "../channels/message-access/admission-evidence.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   type AgentEventRuntimePayload,
@@ -673,13 +674,15 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
       );
       return;
     }
-    const dispatch = dispatchEventHandler({
-      loadHandler: getLifecycleEventHandler,
-      event: evt,
-      log: params.log,
-      failureMessage: "Lifecycle event dispatch failed",
-      context: { sessionKey: evt.sessionKey },
-    });
+    const dispatch = runWithoutSessionActorStorage(() =>
+      dispatchEventHandler({
+        loadHandler: getLifecycleEventHandler,
+        event: evt,
+        log: params.log,
+        failureMessage: "Lifecycle event dispatch failed",
+        context: { sessionKey: evt.sessionKey },
+      }),
+    );
     agentEventDispatches.add(dispatch);
     void dispatch.then(() => agentEventDispatches.delete(dispatch));
   });
@@ -693,13 +696,15 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
         agentId: target.agentId,
         dropIfSlow: true,
       });
-      const dispatch = dispatchEventHandler({
-        loadHandler: getLifecycleEventHandler,
-        event: { ...target, reason: "background-processes", scope: "runtime" },
-        log: params.log,
-        failureMessage: "Background process row dispatch failed",
-        context: { sessionKey: target.sessionKey },
-      });
+      const dispatch = runWithoutSessionActorStorage(() =>
+        dispatchEventHandler({
+          loadHandler: getLifecycleEventHandler,
+          event: { ...target, reason: "background-processes", scope: "runtime" },
+          log: params.log,
+          failureMessage: "Background process row dispatch failed",
+          context: { sessionKey: target.sessionKey },
+        }),
+      );
       agentEventDispatches.add(dispatch);
       void dispatch.then(() => agentEventDispatches.delete(dispatch));
     }

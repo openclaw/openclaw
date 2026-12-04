@@ -1,3 +1,4 @@
+import { runWithoutSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -355,21 +356,23 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
     return;
   }
   // The sidecar drain owns publication after the emitting request has completed.
-  pending.work = runOutsideAsyncWorkScope(async () => {
-    await Promise.resolve();
-    if (leading) {
-      await publishSessionChange(pending.context, leading);
-    }
-    while (pending.due) {
-      const next = pending.latest;
-      if (next) {
-        pending.latest = undefined;
-        await publishSessionChange(pending.context, next);
-      } else {
-        break;
+  pending.work = runWithoutSessionActorStorage(() =>
+    runOutsideAsyncWorkScope(async () => {
+      await Promise.resolve();
+      if (leading) {
+        await publishSessionChange(pending.context, leading);
       }
-    }
-  })
+      while (pending.due) {
+        const next = pending.latest;
+        if (next) {
+          pending.latest = undefined;
+          await publishSessionChange(pending.context, next);
+        } else {
+          break;
+        }
+      }
+    }),
+  )
     .catch((error: unknown) => {
       log.warn("Session change publication failed", { error: formatErrorMessageWithCode(error) });
     })

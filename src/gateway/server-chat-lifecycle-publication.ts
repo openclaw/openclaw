@@ -1,3 +1,4 @@
+import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { projectedAgentRunInputKey } from "../infra/agent-run-projection.js";
 import type { AgentRunContext } from "../infra/agent-run-registry.types.js";
@@ -162,12 +163,14 @@ export function createSessionLifecyclePublisher(
           ) {
             return undefined;
           }
-          return withPreparedSessionEventRow(projection, sessionKey, agentId, (read, ancestors) => {
-            const sessionEventConnIds = deps.sessionEventSubscribers.getAll();
-            if (hasSessionChangeReceivers(sessionEventConnIds)) {
-              broadcastSnapshot(snapshotEvent, sessionEventConnIds, projection, read, ancestors);
-            }
-          });
+          return runWithoutSessionActorStorage(() =>
+            withPreparedSessionEventRow(projection, sessionKey, agentId, (read, ancestors) => {
+              const sessionEventConnIds = deps.sessionEventSubscribers.getAll();
+              if (hasSessionChangeReceivers(sessionEventConnIds)) {
+                broadcastSnapshot(snapshotEvent, sessionEventConnIds, projection, read, ancestors);
+              }
+            }),
+          );
         };
         // Terminal writes serialize with restart markers. Reload only after the
         // write so subscribers see the canonical post-race session state.
@@ -238,9 +241,10 @@ export function createSessionLifecyclePublisher(
             publishedModelInputs.set(runContext, modelInput);
           }
         };
-        void withPreparedSessionEventRow(projection, sessionKey, agentId, publishPrepared).catch(
-          (error: unknown) =>
-            logError(`gateway: session snapshot publication failed: ${formatErrorMessage(error)}`),
+        void runWithoutSessionActorStorage(() =>
+          withPreparedSessionEventRow(projection, sessionKey, agentId, publishPrepared),
+        ).catch((error: unknown) =>
+          logError(`gateway: session snapshot publication failed: ${formatErrorMessage(error)}`),
         );
       }
     }
