@@ -8,6 +8,7 @@ import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
 import { resolveAgentHarnessSelectionDecision } from "../agents/harness/selection-decision.js";
 import * as modelAuth from "../agents/model-auth.js";
 import { createFixtureProviderModels } from "../agents/test-helpers/model-fallback-config-fixture.js";
+import { createTestModelDefinition } from "../commands/test-runtime-config-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAgentEventTestHarness } from "../gateway/server-chat.agent-events.test-harness.js";
 import {
@@ -283,24 +284,43 @@ describe("setup inference plugin ownership", () => {
       }),
   );
 
-  it("gives a custom loopback provider the 90-second setup budget", async () => {
-    const route = embeddedRoute("openclaw", "custom-127-0-0-1-8080", "fixture-model");
-    route.runConfig.models = {
-      providers: {
-        [route.provider]: {
-          baseUrl: "http://127.0.0.1:8080/v1",
-          api: "openai-completions",
-          models: [],
+  it.each([
+    { provider: "custom-loopback", timeoutMs: 90_000 },
+    {
+      provider: "custom-model-local",
+      baseUrl: "https://models.example.com/v1",
+      modelUrl: "http://127.0.0.1:8080/v1",
+      timeoutMs: 90_000,
+    },
+    {
+      provider: "custom-model-hosted",
+      modelUrl: "https://models.example.com/v1",
+      timeoutMs: 30_000,
+    },
+    { provider: "ollama-cloud", timeoutMs: 30_000 },
+    { provider: "ollama", remote: true as const, timeoutMs: 30_000 },
+  ])(
+    "gives $provider its $timeoutMs setup budget",
+    async ({ provider, baseUrl, modelUrl, remote, timeoutMs }) => {
+      const route = embeddedRoute("openclaw", provider, "fixture-model");
+      route.runConfig.models = {
+        providers: {
+          [route.provider]: {
+            baseUrl: baseUrl ?? "http://127.0.0.1:8080/v1",
+            ...(remote ? { remote } : {}),
+            api: "openai-completions",
+            models: modelUrl ? [createTestModelDefinition(route.model, { baseUrl: modelUrl })] : [],
+          },
         },
-      },
-    };
-    const run = vi
-      .spyOn(embeddedAgent, "runEmbeddedAgent")
-      .mockClear()
-      .mockResolvedValue(probeReply(route));
-    await expect(runProbe(route)).resolves.toMatchObject({ ok: true });
-    expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timeoutMs: 90_000 }));
-  });
+      };
+      const run = vi
+        .spyOn(embeddedAgent, "runEmbeddedAgent")
+        .mockClear()
+        .mockResolvedValue(probeReply(route));
+      await expect(runProbe(route)).resolves.toMatchObject({ ok: true });
+      expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timeoutMs }));
+    },
+  );
 
   it("runs an uncapped read-only probe with a detached transcript", async () => {
     const route = embeddedRoute("openclaw");

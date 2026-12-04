@@ -19,6 +19,7 @@ describe("isLocalSystemAgentRoute", () => {
         runConfig,
         agentId: "main",
         provider,
+        model: "fixture-model",
         modelLabel: `${provider}/fixture-model`,
       }),
     ).toBe(expected);
@@ -34,6 +35,7 @@ describe("isLocalSystemAgentRoute", () => {
         runConfig: {},
         agentId: "main",
         provider,
+        model: "fixture-model",
         modelLabel: `${provider}/fixture-model`,
       }),
     ).toBe(expected);
