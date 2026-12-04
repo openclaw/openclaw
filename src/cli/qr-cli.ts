@@ -190,7 +190,7 @@ export function registerQrCli(program: Command) {
                   : null;
               if (!target?.tlsFingerprint) {
                 throwExpectedCliError(
-                  "Could not verify the running Gateway's certificate. No pairing code was created. Learn more: https://docs.openclaw.ai/cli/qr#gateway-certificate",
+                  "The Gateway's certificate couldn't be verified, so restart the Gateway or create the pairing code in a Control UI that's already connected.",
                 );
               }
               return target.tlsFingerprint;
