@@ -460,8 +460,9 @@ export class CodexGeneratedMediaProjection {
       if (savedPath) {
         projectedUrlBySource.set(normalizeMediaReferenceForComparison(savedPath), mediaUrl);
       }
-      if (contentKey) {
-        // A confirmed send of a same-bytes copy at another path is this image.
+      if (generated && contentKey) {
+        // A confirmed send of a same-bytes copy at another path is this generated image;
+        // an inspected image with the same bytes must not take over that match.
         projectedUrlBySource.set(contentKey, mediaUrl);
       }
     }

@@ -8,6 +8,7 @@ import {
 import {
   createBoundedRemoteFileReader,
   isPathStrictlyInside,
+  readFileHandleBounded,
   root,
   type RemoteWorkspaceFileReader,
 } from "openclaw/plugin-sdk/file-access-runtime";
@@ -272,7 +273,8 @@ export async function readCodexMediaContentKeys(
       file = path.resolve(workspaceDir, file);
     }
     const rootDir = roots.find((dir) => dir && isPathStrictlyInside(dir, file));
-    if (!rootDir || contentKeys.has(reference)) {
+    // `..` after a symlinked folder means another file than the collapsed path: keep path-only matching.
+    if (!rootDir || contentKeys.has(reference) || /(^|[\\/])\.\.([\\/]|$)/.test(url)) {
       continue;
     }
     try {
@@ -281,7 +283,10 @@ export async function readCodexMediaContentKeys(
       try {
         const stat = await opened.handle.stat();
         if (stat.isFile() && stat.size <= maxBytes) {
-          contentKeys.set(reference, codexMediaContentKey(await opened.handle.readFile()));
+          contentKeys.set(
+            reference,
+            codexMediaContentKey(await readFileHandleBounded(opened.handle, maxBytes)),
+          );
         }
       } finally {
         await opened[Symbol.asyncDispose]();

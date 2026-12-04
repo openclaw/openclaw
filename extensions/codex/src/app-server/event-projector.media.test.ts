@@ -377,12 +377,14 @@ describe("CodexAppServerEventProjector media projection", () => {
     ["byte-identical copy outside the workspace", tinyPngBase64, false, false],
     ["byte-identical copy named without its folder", tinyPngBase64, false, true],
     ["symlink to the generated image", tinyPngBase64, false, false],
+    ["byte-identical copy named through ..", tinyPngBase64, false, false],
   ] as const)("keeps local image delivery evidence: %s", async (name, copy, partial, matched) => {
     const params = await createParams();
     const { events } = await createProjection(params);
     const savedPath = path.join(params.workspaceDir, "generated-local.png");
+    // A second private temp dir (cleaned up with the others) stands outside the workspace.
     const copyDir = name.includes("outside")
-      ? path.dirname(params.workspaceDir)
+      ? (await createParams()).workspaceDir
       : params.workspaceDir;
     const sentPath = copy ? path.join(copyDir, "copy.png") : savedPath;
     await fs.writeFile(savedPath, Buffer.from(tinyPngBase64, "base64"));
@@ -394,7 +396,11 @@ describe("CodexAppServerEventProjector media projection", () => {
       async () => messageResult({ messageDelivery: receipt(partial) }),
       { workspaceDir: params.workspaceDir },
     );
-    const sentArg = name.includes("without its folder") ? path.basename(sentPath) : sentPath;
+    const sentArg = name.includes("without its folder")
+      ? path.basename(sentPath)
+      : name.includes("..")
+        ? `${params.workspaceDir}/../${path.basename(params.workspaceDir)}/copy.png`
+        : sentPath;
     await sendMedia(bridge, sentArg, "chat-source");
     if (name.includes("overwritten")) {
       await fs.copyFile(savedPath, sentPath);
@@ -413,5 +419,31 @@ describe("CodexAppServerEventProjector media projection", () => {
     expect(result.messagingToolSentTargets?.flatMap((target) => target.mediaUrls ?? [])).toEqual(
       sentMediaUrls,
     );
+  });
+
+  it("keeps the copy match when a byte-identical inspected image is projected later", async () => {
+    const params = await createParams();
+    const { events } = await createProjection(params);
+    const savedPath = path.join(params.workspaceDir, "generated-local.png");
+    const copyPath = path.join(params.workspaceDir, "copy.png");
+    await fs.writeFile(savedPath, Buffer.from(tinyPngBase64, "base64"));
+    await fs.writeFile(copyPath, Buffer.from(tinyPngBase64, "base64"));
+    await events.completed(nativeImage("generated-local", undefined, savedPath));
+    await events.raw({
+      type: "custom_tool_call_output",
+      call_id: "inspect-copy",
+      output: [{ type: "input_image", image_url: `data:image/png;base64,${tinyPngBase64}` }],
+    });
+    const { bridge } = createMessageBridge(
+      async () => messageResult({ messageDelivery: receipt() }),
+      { workspaceDir: params.workspaceDir },
+    );
+    await sendMedia(bridge, copyPath, "chat-source");
+    await events.complete();
+
+    expect(events.result(bridge.telemetry).messagingToolSentMediaUrls).toEqual([
+      copyPath,
+      savedPath,
+    ]);
   });
 });
