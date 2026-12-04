@@ -128,3 +128,17 @@ it("refuses a linked sender whose access ended between ingress and the turn", ()
     expect(readChannelOperatorRefusal(turn)).toEqual({ text: operatorRefusalText("access-ended") });
     expect(prepareInternalGetReplyOptions(undefined, turn)?.operatorAuthority).toBeUndefined();
   }));
+
+it("keeps configured channel owners distinct from a denied linked role", () =>
+  withAdminIngress(async ({ admins, activatePolicy, cfg, context }) => {
+    const owner = expectDefined(admins[0], "configured owner");
+    cfg.commands = {
+      ...cfg.commands,
+      ownerAllowFrom: [`${owner.identity.channelId}:${owner.identity.senderId}`],
+    };
+    await activatePolicy({ roles: testRoles });
+    setUserProfileRole(owner.profile.id, "empty");
+
+    const turn = await context(owner.identity.senderId);
+    expect(readChannelOperatorRefusal(turn)).toBeUndefined();
+  }));

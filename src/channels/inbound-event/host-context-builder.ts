@@ -225,6 +225,7 @@ export function createHostChannelInboundEventContextBuilder<
           }
           bindCommandOwnerAuthority(built, {
             channelPrincipal: ownerPrincipal,
+            configuredChannelOwner: authority.source === "configured-owner" ? true : undefined,
             recoveryReference: authority.recoveryReference,
             operatorAuthority,
             // The owner decision above is fixed at admission; only the ingress lifetime ends it.
