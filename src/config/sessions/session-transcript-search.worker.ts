@@ -237,8 +237,10 @@ function* readSessionTranscriptSearch(
   let hits: Candidate[];
   do {
     const indexedSubstring = hasCjk && substringTerms.length > 0;
+    // The picker passes its entire visible roster as sessionKeys. Probe mapped
+    // rows only for a single chat or generation; otherwise start at the postings.
     const scopedPostings =
-      indexedSubstring && (params.sessionKeys !== undefined || params.sessionId !== undefined);
+      indexedSubstring && (params.sessionKeys?.length === 1 || params.sessionId !== undefined);
     const literalQuery = {
       ...fullQuery,
       clauses: fullQuery.clauses.filter((clause) => !substringTerms.includes(clause.text)),
