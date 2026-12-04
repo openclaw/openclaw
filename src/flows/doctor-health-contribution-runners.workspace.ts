@@ -1,5 +1,7 @@
+import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
+import { hasMemberRolePresetRepair } from "./doctor-member-roles.js";
 
 export async function runMemorySearchHealthContribution(
   ctx: DoctorHealthFlowContext,
@@ -16,4 +18,18 @@ export async function runMemorySearchHealthContribution(
     gatewayMemoryProbe: ctx.gatewayMemoryProbe ?? { checked: false, ready: false, skipped: false },
   });
   await noteMemoryRecallHealth(cfg, ctx.options.deep === true);
+}
+
+/** Role repairs stage config; the registry and image repairs answer for themselves. */
+export async function checkSandboxContributionPending(
+  ctx: DoctorHealthFlowContext,
+): Promise<DoctorMaintenancePending> {
+  if (hasMemberRolePresetRepair(ctx)) {
+    return "work";
+  }
+  const { checkSandboxImageRepairPending, checkSandboxRegistryFilesPending } =
+    await import("../commands/doctor-sandbox.js");
+  return (await checkSandboxRegistryFilesPending(ctx.prompter)) === "work"
+    ? "work"
+    : checkSandboxImageRepairPending(ctx.cfg);
 }

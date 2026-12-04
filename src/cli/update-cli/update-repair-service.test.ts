@@ -579,7 +579,7 @@ it("reports a serving Gateway as running when a recorded mark is inconsistent", 
 
 const triageLead = "Run `openclaw triage` for an agent with the recorded facts, or by hand: ";
 
-// #188303: a refused recovery after migrated state leaves the managed service stopped
+// A refused recovery after migrated state leaves the managed service stopped
 // (launchd boots it out); without named data risk, repair restarts it on the installed package.
 it("restarts a Gateway left stopped by a refused post-migration recovery", async () => {
   seed(

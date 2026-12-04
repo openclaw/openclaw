@@ -8,6 +8,8 @@ import type { JsonSchemaValidationError } from "../plugins/schema-validator.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import { resolveAgentToolExecutionSchema } from "./agent-tool-availability.js";
+import { markToolContractFailure } from "./tool-contract-error.js";
+import { ToolInputError } from "./tool-input-error.js";
 import { compactToolInputHint } from "./tool-schema-hints.js";
 import type { UnknownToolErrorOptions } from "./tool-search-protocol.js";
 import type { ToolSearchCatalogEntry, ToolSearchToolContext } from "./tool-search-types.js";
@@ -89,7 +91,7 @@ export function formatUnknownToolIdError(
   const recoveryText =
     options.recoverySurface === "catalog"
       ? "Use catalog.search to find a callable tool handle, then call the handle or use its describe method."
-      : "Use tool_search to find a tool, tool_describe to inspect it, then dispatch_action with the exact id or name.";
+      : "Use tool_search to find a tool, then dispatch_action with the exact id or name.";
   if (suggestions.length === 0) {
     return `Unknown tool id: ${needle}. ${recoveryText}`;
   }
@@ -97,6 +99,8 @@ export function formatUnknownToolIdError(
 }
 
 const MAX_INPUT_ERROR_DETAILS = 5;
+// Far above the largest single schema of the measured MCP servers (1.7 KB).
+const MAX_INPUT_ERROR_SCHEMA_CHARS = 8_192;
 const SENSITIVE_INPUT_PATH =
   /(?:auth|card|code|cookie|credential|cvc|cvv|key|pass|pin|secret|session|signature|token)/iu;
 const SCALAR_STRING = /^(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)$/u;
@@ -128,12 +132,12 @@ function receivedInputHint(value: unknown, path: readonly string[]): string {
   return `received ${preview} (${type})`;
 }
 
-export function formatCatalogInputError(
+export function createCatalogInputError(
   entry: ToolSearchCatalogEntry,
   errors: JsonSchemaValidationError[],
   value: unknown,
   recoverySurface?: ToolLookupErrorOptions["recoverySurface"],
-): string {
+): ToolInputError {
   const executionSchema = resolveAgentToolExecutionSchema(entry.tool, entry.parameters);
   const schema = isRecord(executionSchema) ? executionSchema : undefined;
   const propertyNames = isRecord(schema?.properties) ? Object.keys(schema.properties) : [];
@@ -175,13 +179,52 @@ export function formatCatalogInputError(
     details.push(`${errors.length - details.length} additional validation issues omitted`);
   }
   const hint = suggestions.length > 0 ? ` Did you mean: ${suggestions.join(", ")}?` : "";
+  // The full schema lets the model retry in one step instead of calling tool_describe.
+  const schemaText = recoverySurface !== "catalog" && schema ? JSON.stringify(schema) : undefined;
   const input = compactToolInputHint(schema);
   const signature = input === "unknown" ? "" : ` Expected input: ${input}.`;
   const recovery =
     recoverySurface === "catalog"
       ? `Find ${JSON.stringify(entry.id)} with catalog.search, then call the tool handle's describe() for its input schema.`
       : `Use tool_describe with id ${JSON.stringify(entry.id)} for its input schema.`;
-  return `Invalid arguments for tool "${entry.id}": ${details.join("; ")}.${hint}${signature} ${recovery}`;
+  const guidance =
+    schemaText && schemaText.length <= MAX_INPUT_ERROR_SCHEMA_CHARS
+      ? ` Input schema: ${schemaText}`
+      : `${signature} ${recovery}`;
+  const issue = errors[0];
+  // Follow declared properties only. Dictionary keys and additional properties are input content.
+  let location = "";
+  let owner: unknown = schema;
+  let supplied: unknown = value;
+  for (const key of issue?.valuePath ?? []) {
+    if (
+      !isRecord(owner) ||
+      !isRecord(owner.properties) ||
+      !Object.hasOwn(owner.properties, key) ||
+      !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) ||
+      location.length + key.length + 1 > 80
+    ) {
+      break;
+    }
+    location = location ? `${location}.${key}` : key;
+    owner = owner.properties[key];
+    supplied = isRecord(supplied) && Object.hasOwn(supplied, key) ? supplied[key] : undefined;
+  }
+  return markToolContractFailure(
+    new ToolInputError(
+      `Invalid arguments for tool "${entry.id}": ${details.join("; ")}.${hint}${guidance}`,
+    ),
+    "input_contract",
+    {
+      schemaField: location || "<root>",
+      validationReason:
+        location && supplied === undefined
+          ? "missing_field"
+          : issue?.additionalProperty || (!location && unexpectedProperties.length)
+            ? "unexpected_field"
+            : "invalid_value",
+    },
+  );
 }
 
 export function formatCatalogOutputError(

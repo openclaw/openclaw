@@ -15,6 +15,7 @@ import {
   clearToolSearchCatalog,
   createToolSearchCatalogRef,
   createToolSearchTools,
+  resolveToolSearchConfig,
 } from "../../tool-search.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createPromptBuildToolPolicy } from "./attempt-prompt-support.js";
@@ -52,6 +53,7 @@ describe("prompt tool policy with the session registry", () => {
           replaySafetyOptions: { declaredReplaySafe: () => undefined },
           sessionAgentId: "main",
           toolSearchCatalogRef: catalogRef,
+          toolSearchConfig: resolveToolSearchConfig(config),
           toolSearchRuntimeConfig: config,
           uncompactedEffectiveTools: native,
           clientTools: [createClientToolDefinition("acme_lookup")],

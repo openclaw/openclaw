@@ -59,14 +59,12 @@ import {
 import { reportPreMutationUpdateResult } from "./update-command-admission-report.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
-import {
-  captureUpdateCommandExecutorAuthority,
-  type UpdateCommandExecutor,
-} from "./update-command-executor.js";
-import { assertUpdatePackageActivationAdmission } from "./update-command-package-activation.js";
+import type { UpdateCommandExecutor } from "./update-command-executor.js";
+import { admitUpdatePackageRoot } from "./update-command-package-activation.js";
 import {
   inspectCheckoutLinkPackageSwitch,
   inspectNpmGlobalDestination,
+  resolvePreviewNpmFrontend,
 } from "./update-command-package-destination.js";
 import { UnreportedUpdateAdmissionOutcome, type RefuseUpdate } from "./update-command-result.js";
 import { recordUpdateCommandTarget, type prepareUpdateCommand } from "./update-command-run.js";
@@ -326,6 +324,7 @@ export async function resolveUpdateCommandTarget(
       let downgradeRisk = false;
       let fallbackToLatest = false;
       let packageInstallSpec: string | null = null;
+      let previewFrontend: string | undefined;
       let packageInstallEnv: NodeJS.ProcessEnv | undefined;
       let packageInstallTarget: ResolvedGlobalInstallTarget | undefined;
       let installedPackageName: string;
@@ -362,20 +361,8 @@ export async function resolveUpdateCommandTarget(
 
       // Read-only native/root admission is complete. Own interruption settlement
       // before metadata can block, but defer mutable housekeeping until target admission.
-      if (updateInstallKind === "package" && !opts.dryRun) {
-        assertUpdatePackageActivationAdmission(root, { serviceRoot: managedServiceRoot });
-        const fence = await executor.enter(root, {
-          preflight: true,
-          serviceRoot: managedServiceRoot,
-        });
-        if (opts.run) {
-          opts.run.executorFence = fence;
-        }
-        fence.assertCurrent();
-        assertUpdatePackageActivationAdmission(
-          captureUpdateCommandExecutorAuthority(fence).installKey,
-          { serviceRoot: managedServiceRoot },
-        );
+      if (updateInstallKind === "package" && !switchToPackage && !opts.dryRun) {
+        await admitUpdatePackageRoot(executor, root, managedServiceRoot, opts.run);
       }
 
       const currentVersion = await readPackageVersion(root);
@@ -383,8 +370,12 @@ export async function resolveUpdateCommandTarget(
         recoveryState.triageTarget.root = root;
         recoveryState.triageTarget.nodeRunner = packageUpdateNodeRunner;
         installedPackageName = (await readPackageName(root)) ?? DEFAULT_PACKAGE_NAME;
+        if (opts.dryRun && !malformedConfig && installKind === "package") {
+          previewFrontend = await resolvePreviewNpmFrontend(root, updateStepTimeoutMs);
+        }
+        const ownerRoot = previewFrontend ?? root;
         const manager = await (malformedConfig ? assertGlobalUpdateOwner : resolveGlobalManager)({
-          root,
+          root: ownerRoot,
           installKind,
           timeoutMs: updateStepTimeoutMs,
           pkgOwnership,
@@ -421,7 +412,7 @@ export async function resolveUpdateCommandTarget(
                 : manager,
             runCommand: runCommandWithTimeout,
             timeoutMs: updateStepTimeoutMs,
-            pkgRoot: root,
+            pkgRoot: ownerRoot,
             honorPackageRoot:
               managedServiceRootRedirect !== null ||
               managedServiceRoot !== undefined ||
@@ -434,7 +425,7 @@ export async function resolveUpdateCommandTarget(
             // Candidate staging runs npm lifecycle scripts before the runtime preflight rebinds PATH.
             packageInstallEnv = withNodeRuntimePath(packageInstallEnv, packageUpdateNodeRunner);
           }
-          if (packageInstallTarget.manager === "npm") {
+          if (packageInstallTarget.manager === "npm" && !previewFrontend) {
             const destination = await inspectNpmGlobalDestination(root, packageInstallTarget, opts);
             if (destination.kind !== "owned" && destination.kind !== "empty") {
               await refuseUpdate(destination.reason, destination.message, destination.failureFacts);
@@ -448,6 +439,22 @@ export async function resolveUpdateCommandTarget(
             if (destination.kind === "owned" && destination.releaseBoundService) {
               warn(destination.releaseBoundService.warning);
               packageInstallTarget = destination.releaseBoundService.installTarget;
+            }
+          }
+          if (switchToPackage && packageInstallTarget.packageRoot) {
+            // A switch from Git updates the package destination, which owns this update's
+            // lease and publication recovery; the installed target's continuation checks them.
+            if (
+              packageInstallTarget.manager === "npm" &&
+              managedServicePlan?.service &&
+              prepared.shouldRestart &&
+              process.platform !== "win32"
+            ) {
+              managedServiceRoot ??= discoveredRoot;
+            }
+            root = packageInstallTarget.packageRoot;
+            if (!opts.dryRun) {
+              await admitUpdatePackageRoot(executor, root, managedServiceRoot, opts.run);
             }
           }
           const npmLifecycleGate = resolveNpmLifecyclePolicyGate(packageInstallTarget);
@@ -676,6 +683,7 @@ export async function resolveUpdateCommandTarget(
 
       return {
         root,
+        ...(previewFrontend ? { previewFrontend } : {}),
         ...(inspectionWarning ? { inspectionWarning } : {}),
         ...(preflightSteps.length ? { preflightSteps } : {}),
         mode: await resolveMode(),

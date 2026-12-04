@@ -39,9 +39,9 @@ afterEach(async () => {
 
 function createBindings() {
   const sessionStore: Record<string, Record<string, unknown>> = {};
-  const runEmbeddedAgent = vi.fn(async () => ({ payloads: [{ text: "391." }], meta: {} }));
+  const runCommandFromIngress = vi.fn(async () => ({ payloads: [{ text: "391." }], meta: {} }));
   const agent = {
-    runEmbeddedAgent,
+    runCommandFromIngress,
     resolveAgentDir: () => state.statePath("agent"),
     resolveAgentWorkspaceDir: () => state.statePath("workspace"),
     ensureAgentWorkspace: async () => {},
@@ -74,7 +74,7 @@ function createBindings() {
     runtime: { agent } as never,
     logger: { warn: vi.fn() } as never,
   });
-  return { bindings, runEmbeddedAgent };
+  return { bindings, runCommandFromIngress };
 }
 
 // Meeting creation runs inside a request root (for example googlemeet.create).
@@ -99,7 +99,7 @@ async function inReleasedCreationRoot<T>(run: () => Promise<T>): Promise<T> {
 }
 
 it("answers agent-mode and native-delegation consults after the creation root released", async () => {
-  const { bindings, runEmbeddedAgent } = createBindings();
+  const { bindings, runCommandFromIngress } = createBindings();
   await expect(
     inReleasedCreationRoot(() =>
       bindings.consultAgent({
@@ -109,12 +109,12 @@ it("answers agent-mode and native-delegation consults after the creation root re
       }),
     ),
   ).resolves.toEqual({ text: "391." });
-  expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+  expect(runCommandFromIngress).toHaveBeenCalledOnce();
   expect(getActiveGatewayRootWorkCount()).toBe(0);
 });
 
 it("answers a bidi function-tool consult after the creation root released", async () => {
-  const { bindings, runEmbeddedAgent } = createBindings();
+  const { bindings, runCommandFromIngress } = createBindings();
   const submitToolResult = vi.fn(async () => {});
   await inReleasedCreationRoot(() =>
     bindings.handleToolCall({
@@ -135,12 +135,12 @@ it("answers a bidi function-tool consult after the creation root released", asyn
     }),
   );
   expect(submitToolResult).toHaveBeenCalledWith("call-1", { text: "391." });
-  expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+  expect(runCommandFromIngress).toHaveBeenCalledOnce();
   expect(getActiveGatewayRootWorkCount()).toBe(0);
 });
 
 it("still refuses a consult while the Gateway drains for restart", async () => {
-  const { bindings, runEmbeddedAgent } = createBindings();
+  const { bindings, runCommandFromIngress } = createBindings();
   markGatewayRestartDraining();
   await expect(
     bindings.consultAgent({
@@ -149,5 +149,5 @@ it("still refuses a consult while the Gateway drains for restart", async () => {
       transcript: [],
     }),
   ).rejects.toBeInstanceOf(GatewayDrainingError);
-  expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  expect(runCommandFromIngress).not.toHaveBeenCalled();
 });

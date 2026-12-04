@@ -46,7 +46,12 @@ import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
 import { classifyGatewayStaleInstall } from "../../stale-install.js";
-import { formatForLog, logWs, summarizeSessionListForWsLog } from "../../ws-log.js";
+import {
+  formatForLog,
+  formatRequestHandlerErrorForLog,
+  logWs,
+  summarizeSessionListForWsLog,
+} from "../../ws-log.js";
 import {
   hasCurrentGatewayPolicyClientSource,
   invalidateGatewayPolicyClient,
@@ -206,8 +211,9 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       invalidateGatewayPolicyClient(client, {
         reason: "publication-transport-authority-changed",
         code: 4001,
-        message: "publication transport authority changed",
-        close: () => close(4001, "publication transport authority changed"),
+        message: "Publication transport credentials changed. Reconnect and try again.",
+        close: () =>
+          close(4001, "Publication transport credentials changed. Reconnect and try again."),
       });
       return false;
     };
@@ -362,11 +368,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       const expectedProfileBinding =
         req.expectedProfileId === undefined
           ? undefined
-          : await createExpectedProfileBinding(req.expectedProfileId, client, () => {
-              if (!hasCurrentClientAuthority()) {
-                throw new Error("Gateway requester authority changed");
-              }
-            });
+          : await createExpectedProfileBinding(req.expectedProfileId, client);
       const publishResponse = (
         initialOk: boolean,
         initialPayload?: unknown,
@@ -595,9 +597,11 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           // Failure diagnostics and responses belong to the same request trace as the handler.
           if (!startTimedOut && client.connectionSignal?.aborted) {
             // The requester has gone and its close is already logged; nobody can act on this.
-            logGateway.debug(`request handler failed after disconnect: ${formatForLog(err)}`);
+            logGateway.debug(
+              `request handler failed after disconnect: ${formatRequestHandlerErrorForLog(err)}`,
+            );
           } else if (!startTimedOut) {
-            logGateway.error(`request handler failed: ${formatForLog(err)}`);
+            logGateway.error(`request handler failed: ${formatRequestHandlerErrorForLog(err)}`);
           }
           const staleInstall = classifyGatewayStaleInstall(err);
           respond(

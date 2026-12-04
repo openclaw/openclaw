@@ -11,8 +11,8 @@ import type {
 //   operator scopes resolve through the linked Gateway profile.
 // While OpenClaw ID is off no resolver is published and nothing here runs.
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
-import { GatewayOperatorRecoveryAuthorizationError } from "../../infra/restart-recovery-errors.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
+import { OperatorRefusalError } from "../operator-refusal.js";
 
 /** Who an admitted tunnel device is, decided by the Gateway's membership authority. */
 export type OpenClawIdTunnelPrincipal = (
@@ -194,7 +194,7 @@ export function openclawIdTunnelUser(principal: OpenClawIdTunnelPrincipal): stri
 
 /** Owner devices bypass profile roles; nodes never receive operator scopes. */
 export function openclawIdTunnelRolePolicy(
-  principal: OpenClawIdTunnelPrincipal | undefined,
+  principal: OpenClawIdTunnelPrincipal | Pick<OpenClawIdTunnelPrincipal, "kind"> | undefined,
 ): GatewayOperatorRoleDefinition | undefined {
   return principal?.kind === "node"
     ? { scopes: [], agents: [], sessions: { others: "none" } }
@@ -208,7 +208,7 @@ export function openclawIdTunnelRolePolicy(
  * profile decides who it is, its certificate what it may do. Others follow their profile's role.
  */
 export function openclawIdSubjectRolePolicy(
-  principal: OpenClawIdTunnelPrincipal | undefined,
+  principal: OpenClawIdTunnelPrincipal | Pick<OpenClawIdTunnelPrincipal, "kind"> | undefined,
   resolveProfileRole: () => GatewayOperatorRoleDefinition | undefined,
 ): GatewayOperatorRoleDefinition | undefined {
   if (principal?.kind === "owner") {
@@ -250,9 +250,9 @@ export function currentOwnerDevicePrincipal(
     : undefined;
 }
 
-export class OpenClawIdPrincipalChangedError extends GatewayOperatorRecoveryAuthorizationError {
+export class OpenClawIdPrincipalChangedError extends OperatorRefusalError {
   constructor() {
-    super("OpenClaw ID membership authority changed");
+    super("sign-in-ended");
   }
 }
 

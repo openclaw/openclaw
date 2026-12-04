@@ -1,5 +1,14 @@
 import path from "node:path";
 import { WebClient } from "@slack/web-api";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import type { ChannelIngressContextBinding } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import {
+  consumeChannelAdmissionEvidence,
+  createChannelAdmissionAudit,
+  createHostChannelInboundEventContextBuilder,
+  createHostChannelIngressRuntime,
+  readChannelContextAdmissionEvidence,
+} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
@@ -8,6 +17,7 @@ import {
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { getSlackRuntime } from "../runtime.js";
 import {
   createArgMenusHarness,
   createSlashCommand,
@@ -193,6 +203,71 @@ describe("slack slash commands access groups", () => {
     });
     const { respond } = await registerAndRunPolicySlash(harness);
     expectBlockedResponse(respond, "You are not authorized to use this command.");
+  });
+});
+
+describe("slack slash command sender binding", () => {
+  it("builds the turn from an access decision bound to the slash turn", async () => {
+    const harness = createPolicyHarness({
+      channelId: "D123",
+      resolveChannelName: async () => ({ type: "im" }),
+    });
+    type HostOwner = Parameters<typeof createHostChannelIngressRuntime>[0];
+    type GatewayContext = NonNullable<ReturnType<NonNullable<HostOwner["resolveGatewayContext"]>>>;
+    // SAFETY: host ingress reads only config and the admission audit from this Gateway.
+    const gateway = {
+      getRuntimeConfig: () => ({}),
+      channelAdmissionAudit: createChannelAdmissionAudit({ enabled: true }),
+    } as GatewayContext;
+    const owner = { channelId: "slack", isLive: () => true, resolveGatewayContext: () => gateway };
+    const hostIngress = createHostChannelIngressRuntime(owner);
+    const bindings: Array<ChannelIngressContextBinding | undefined> = [];
+    const inbound = getSlackRuntime().channel.inbound;
+    const previousIngress = inbound.ingress;
+    inbound.ingress = {
+      ...hostIngress,
+      createResolver: (base) => {
+        const resolver = hostIngress.createResolver(base);
+        return {
+          ...resolver,
+          message: (input) => {
+            bindings.push(input.contextBinding);
+            return resolver.message(input);
+          },
+        };
+      },
+    };
+    Object.assign(harness.ctx, {
+      accountId: "acct",
+      buildContext: createHostChannelInboundEventContextBuilder(
+        buildChannelInboundEventContext,
+        owner,
+      ),
+    });
+
+    try {
+      await registerAndRunPolicySlash(harness);
+    } finally {
+      inbound.ingress = previousIngress;
+    }
+
+    const ctx = firstDispatchArg().ctx;
+    expect(ctx).toMatchObject({
+      SenderId: "U1",
+      ChatType: "direct",
+      CommandSource: "native",
+      CommandAuthorized: true,
+    });
+    expect(bindings.at(-1)).toEqual({
+      agentId: "main",
+      sessionKey: ctx?.SessionKey,
+      messageId: ctx?.MessageSid,
+      inboundEventKind: "user_request",
+    });
+    // The host attaches a linked sender's profile and role only through this handoff.
+    expect(
+      consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(ctx ?? {})),
+    ).toMatchObject({ ingressState: "present", invoker: { state: "present", kind: "person" } });
   });
 });
 

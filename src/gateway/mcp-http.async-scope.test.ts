@@ -452,7 +452,7 @@ it("keeps requester grant minting at execution when management needs a construct
   admissions.push(admission);
   const admittedRunContext = await admission.admit("gateway", runId);
   const scope = expectDefined(
-    createCronCreatorAuthorityCapability(runId, { kind: "local" }, { source: "control-ui-admin" }),
+    createCronCreatorAuthorityCapability(runId, { kind: "local" }, { source: "operator" }),
     "Cron run scope",
   );
   const constructionIssuers: boolean[] = [];
@@ -467,7 +467,7 @@ it("keeps requester grant minting at execution when management needs a construct
     const redeemed = consumeCronCreatorAuthorityGrant(grant);
     expect(redeemed.authority).toBeUndefined();
     redeemed.assertCurrent();
-    expect(() => consumeCronCreatorAuthorityGrant(grant)).toThrow(/no longer active/);
+    expect(() => consumeCronCreatorAuthorityGrant(grant)).toThrow(/access has ended/);
     return completed;
   });
   await runWithCronCreatorAuthorityCapability(scope, async () => {
@@ -491,4 +491,56 @@ it("keeps requester grant minting at execution when management needs a construct
     expect(constructionIssuers).toEqual([false]);
     expect(scope.grantTokens.size).toBe(0);
   });
+});
+
+it("cancels only the originating CLI grant's already-started tool", async () => {
+  await ensureMcpLoopbackServer();
+  const gates = new Map<string, ReturnType<typeof createDeferred<void>>>();
+  const started = new Set<string>();
+  const effects: string[] = [];
+  execute.mockImplementation(async (_id, input, signal: AbortSignal) => {
+    const label = (input as { label: string }).label;
+    started.add(label);
+    await gates.get(label)!.promise;
+    signal.throwIfAborted();
+    effects.push(label);
+    return completed;
+  });
+  const turns = await Promise.all(
+    ["selected", "unrelated"].map(async (label) => {
+      gates.set(label, createDeferred());
+      const admission = mcp.prepareAdmission(`mcp-cancel-${label}`, "mcp-cancel-proof");
+      admissions.push(admission);
+      const admittedRunContext = await admission.admit("gateway", `gateway-${label}`);
+      const lifetime = new AbortController();
+      const grant = mcp.captureGrant(
+        {
+          context: {
+            sessionKey: "agent:main:scope-proof",
+            runId: `mcp-cancel-${label}`,
+            senderIsOwner: false,
+          },
+          runtimeOwnerToken: mcp.runtime().ownerToken,
+          admittedRunContext,
+          toolPolicyConfig: {},
+          abortSignal: lifetime.signal,
+        },
+        `capture-cancel-${label}`,
+      );
+      const pending = mcp
+        .request(mcp.runtime(), mcp.toolCall("scope_probe", { label }), grant)
+        .then(mcp.json);
+      return { label, lifetime, pending };
+    }),
+  );
+  try {
+    await vi.waitFor(() => expect(started.size).toBe(2));
+    expectDefined(turns[0], "selected turn").lifetime.abort(new Error("access removed"));
+    gates.forEach((gate) => gate.resolve());
+    await Promise.all(turns.map((turn) => turn.pending));
+    expect(effects).toEqual(["unrelated"]);
+  } finally {
+    gates.forEach((gate) => gate.resolve());
+    await Promise.allSettled(turns.map((turn) => turn.pending));
+  }
 });

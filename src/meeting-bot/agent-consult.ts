@@ -165,7 +165,7 @@ async function consultMeetingAgent(
   const sessionKey = `agent:${agentId}:subagent:${params.surface.id}:${params.meetingSessionId}`;
   // Spoken questions and tool calls fire from callbacks registered by the request
   // that started the meeting, so they inherit its long-released root. Each consult
-  // owns a fresh root, as browser Talk consults do; drain and suspension still refuse.
+  // needs a fresh root before session preparation, which precedes agent-turn ingress.
   const admission = tryBeginGatewayIndependentRootWorkAdmission(
     `meeting:${params.surface.id}:consult`,
   );
@@ -185,6 +185,7 @@ async function consultMeetingAgent(
         runIdPrefix: `${params.surface.id}:${params.meetingSessionId}`,
         spawnedBy: requesterSessionKey,
         contextMode: "fork",
+        runner: "agent-turn",
         args: params.args,
         transcript: params.transcript,
         surface: params.surface.surface,

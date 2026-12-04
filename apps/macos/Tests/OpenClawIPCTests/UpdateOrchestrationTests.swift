@@ -103,7 +103,7 @@ struct UpdateOrchestrationTests {
         #expect(PostAppUpdateReceiptStore.pending(currentVersion: "2026.7.4", defaults: defaults) == updated)
     }
 
-    @Test func `launch transition bootstraps upgrades but not fresh onboarding`() throws {
+    @Test func `launch transition bootstraps upgrades but not fresh onboarding`() async throws {
         let suite = "UpdateOrchestrationTests.launch-transition.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -140,17 +140,32 @@ struct UpdateOrchestrationTests {
 
         defaults.removeObject(forKey: lastLaunchedAppVersionKey)
         let bootstrap = try #require(PostAppUpdateReceiptStore.pendingForLaunch(
-            currentVersion: "2026.7.5",
+            currentVersion: "2026.7.5", currentRuntimeBuildID: "build-a",
             onboardingSeen: true,
             defaults: defaults,
             now: now))
         #expect(bootstrap == PostAppUpdateReceipt(
             fromVersion: "unknown",
             toVersion: "2026.7.5",
-            recordedAt: now))
-
-        PostAppUpdateReceiptStore.clear(defaults: defaults)
-        defaults.set("2026.7.5", forKey: lastLaunchedAppVersionKey)
+            recordedAt: now, runtimeBuildID: "build-a"))
+        let resolution = await PostUpdateController.resolveGatewayAction(
+            context: .init(
+                bundledApp: true,
+                usesSeededGateway: true,
+                hasService: false,
+                installedCLI: nil,
+                ownsManagedRuntime: true,
+                localCompanionVerified: true),
+            receipt: bootstrap)
+        {
+            Issue.record("A bundled launch must not probe a legacy package")
+            return .missing(location: "/fixture/openclaw")
+        }
+        #expect(resolution.action != .prepareBundledRuntime)
+        _ = PostAppUpdateReceiptStore.finishNotification(receipt: bootstrap, retry: false, defaults: defaults)
+        #expect(PostAppUpdateReceiptStore.pendingForLaunch(
+            currentVersion: "2026.7.5", currentRuntimeBuildID: "build-a", onboardingSeen: true, defaults: defaults) ==
+            nil)
         let transition = try #require(PostAppUpdateReceiptStore.pendingForLaunch(
             currentVersion: "2026.7.6",
             onboardingSeen: true,

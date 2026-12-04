@@ -295,7 +295,7 @@ describe("worker launch capabilities", () => {
           ? Object.assign(new Error("provider request failed"), { status: 507 })
           : new FailoverError("provider failed", providerFailure)
         : primary === "abort"
-          ? createAgentRunDirectAbortError()
+          ? createAgentRunDirectAbortError("rpc")
           : primary === "timeout"
             ? await abortable(
                 AbortSignal.abort(new DOMException("turn timed out", "TimeoutError")),

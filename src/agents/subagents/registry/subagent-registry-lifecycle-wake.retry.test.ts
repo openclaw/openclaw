@@ -142,7 +142,7 @@ describe("requester settle retry lifetime", () => {
     });
   });
 
-  it("reports a lost-run batch failure in the requester's current transcript", async () => {
+  it("records lost-run child status in the requester's current transcript", async () => {
     await withSubagentCompletionWorkerState(async (database) => {
       const input = armRequesterWake(records());
       const requester = {
@@ -184,9 +184,16 @@ describe("requester settle retry lifetime", () => {
           expect.objectContaining({
             type: "custom_message",
             customType: "subagent-completion",
-            details: expect.objectContaining({ error: "requester turn failed" }),
+            display: false,
+            content: expect.stringContaining(`run ${input.subagent.runId}): completed`),
+            details: expect.objectContaining({ childRunIds: [input.subagent.runId] }),
           }),
         );
+        expect(storedRun(input)?.delivery).toMatchObject({
+          status: "delivered",
+          disposition: "delivered",
+        });
+        expect(storedWake(input)).toBeUndefined();
       } finally {
         driver.controller.clearRuntimeState();
       }
@@ -330,6 +337,73 @@ describe("requester settle retry lifetime", () => {
           driver.controller.clearRuntimeState();
           vi.useRealTimers();
           resetGatewayWorkAdmission();
+        }
+      });
+    },
+  );
+
+  // Production: a Stop during the resumed turn retired the wake after the result was committed
+  // to the requester transcript, and the row stayed `pending` with nothing left to deliver it.
+  // A yielded cohort can also hold a member that was never owed a result; it keeps its status.
+  // An uncommitted result has no stored value for "retired by a Stop": it stays pending, and
+  // the retirement suppresses its completion delivery.
+  it.each([
+    {
+      name: "a committed owed result",
+      status: "pending",
+      expects: true,
+      consumed: true,
+      expected: "delivered",
+    },
+    {
+      name: "an uncommitted owed result",
+      status: "pending",
+      expects: true,
+      consumed: false,
+      expected: "pending",
+    },
+    {
+      // A stored row without the field is owed, as ensureDeliveryState defaults it.
+      name: "a committed result with no owed flag",
+      status: "pending",
+      expects: undefined,
+      consumed: true,
+      expected: "delivered",
+    },
+    {
+      name: "a committed result that was never owed",
+      status: "not_required",
+      expects: false,
+      consumed: true,
+      expected: "not_required",
+    },
+  ] as const)(
+    "settles $name as $expected when a Stop retires its wake",
+    async ({ status, expects, consumed, expected }) => {
+      await withSubagentCompletionWorkerState(async (database) => {
+        const input = armRequesterWake(records());
+        input.subagent.expectsCompletionMessage = expects;
+        input.subagent.delivery = {
+          status,
+          ...(consumed
+            ? { requesterDelivery: { state: "consumed" as const, runId: "settle-run", at: 5_000 } }
+            : {}),
+        };
+        const driver = seedDriver(database, input);
+        try {
+          await driver.controller.retireSubagentObligations(currentCompletionRun(input), () => {}, {
+            requesterNotified: true,
+          });
+          const stored = storedRun(input);
+          expect(stored?.requesterSettleWake).toBeUndefined();
+          expect(stored?.delivery?.status).toBe(expected);
+          // The delivered facts too: a row the codec reads back as not_required must not claim them.
+          const delivered = expected === "delivered";
+          expect(stored?.delivery?.disposition).toBe(delivered ? "delivered" : undefined);
+          expect(typeof stored?.delivery?.deliveredAt).toBe(delivered ? "number" : "undefined");
+          expect(stored?.suppressCompletionDelivery).toBe(true);
+        } finally {
+          driver.controller.clearRuntimeState();
         }
       });
     },
@@ -540,54 +614,6 @@ describe("requester settle retry lifetime", () => {
         database.db.exec("DROP TRIGGER IF EXISTS reject_delivered_batch");
         driver.controller.clearRuntimeState();
         worker.mockRestore();
-      }
-    });
-  });
-
-  it("retries a failed wake publication through the existing sweep", async () => {
-    await withSubagentCompletionWorkerState(async (database) => {
-      const input = armRequesterWake(records());
-      const driver = seedDriver(database, input);
-      const attempts = vi.fn();
-      const batchRunIds = [input.subagent.runId];
-      const pending = {
-        ...structuredClone(input.subagent.requesterSettleWake!),
-        nextAttemptAt: Date.now() + 30_000,
-      };
-      database.db.exec(
-        "CREATE TRIGGER reject_wake_publication BEFORE UPDATE ON subagent_runs WHEN json_extract(NEW.payload_json, '$.requesterSettleWake.status') = 'pending' BEGIN SELECT RAISE(ABORT, 'wake publication unavailable'); END",
-      );
-      driver.wake.mockImplementation(async (params) => {
-        await params.transitionBatch(
-          [currentCompletionRun(input)],
-          { ...pending, status: "dispatching", attemptCount: 1, batchRunIds },
-          () => {},
-        );
-        attempts();
-        if (attempts.mock.calls.length === 1) {
-          await params.transitionBatch([currentCompletionRun(input)], pending, () => {});
-          return false;
-        }
-        await params.completeBatch([currentCompletionRun(input)], pending.rearmGeneration, {
-          delivered: true,
-          path: "direct",
-          deliveredAt: 5_000,
-        });
-        return true;
-      });
-      try {
-        await driver.run();
-        expect(attempts).toHaveBeenCalledOnce();
-        expect(storedWake(input)).toBeDefined();
-        database.db.exec("DROP TRIGGER reject_wake_publication");
-        await driver.sweep();
-        expect(attempts).toHaveBeenCalledTimes(2);
-        expect(driver.wake).toHaveBeenCalledTimes(2);
-        expect(storedWake(input)).toBeUndefined();
-        expect(storedRun(input)?.delivery?.status).toBe("delivered");
-      } finally {
-        database.db.exec("DROP TRIGGER IF EXISTS reject_wake_publication");
-        driver.controller.clearRuntimeState();
       }
     });
   });

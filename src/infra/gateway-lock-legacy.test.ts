@@ -1,15 +1,51 @@
 import fs from "node:fs";
+import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as processIdentity from "../shared/pid-alive.js";
-import { assertLegacyGatewayStoppedForMaintenance } from "./gateway-lock-legacy.js";
+import {
+  assertLegacyGatewayStoppedForMaintenance,
+  readLegacyGatewayLockIdentity,
+} from "./gateway-lock-legacy.js";
 import { GATEWAY_OWNER_HEARTBEAT_STALE_MS } from "./gateway-lock-payload.js";
 import { resolveGatewayLockPaths } from "./gateway-lock.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
+
+it.runIf(process.platform === "win32")(
+  "correlates an April lock with its serving Windows process, not a recycled PID",
+  async () => {
+    const root = tempDirs.make("gateway-april-maintenance-");
+    vi.spyOn(os, "tmpdir").mockReturnValue(root);
+    const env = { OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json") };
+    const lockDir = path.join(root, "openclaw");
+    fs.mkdirSync(lockDir);
+    const { configPath, configLockPath } = resolveGatewayLockPaths(env, lockDir);
+    await using listener = createServer();
+    await new Promise<void>((resolve) => {
+      listener.listen(0, "127.0.0.1", resolve);
+    });
+    const address = listener.address();
+    if (!address || typeof address === "string") {
+      throw new Error("TCP listener missing");
+    }
+    const service = { pid: process.pid, port: address.port, executable: process.execPath };
+    const writeLock = (createdAt: string) =>
+      fs.writeFileSync(configLockPath, JSON.stringify({ pid: service.pid, configPath, createdAt }));
+    writeLock(new Date().toISOString());
+    await expect(readLegacyGatewayLockIdentity(env)).resolves.toMatchObject({ state: "unknown" });
+    await expect(readLegacyGatewayLockIdentity(env, service)).resolves.toMatchObject({
+      state: "alive",
+    });
+    writeLock(new Date(0).toISOString());
+    await expect(readLegacyGatewayLockIdentity(env, service)).resolves.toMatchObject({
+      state: "unknown",
+    });
+  },
+);
 
 // A Linux PID may belong to a container in another PID namespace sharing this directory.
 const platforms = [

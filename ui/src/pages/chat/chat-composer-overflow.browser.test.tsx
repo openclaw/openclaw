@@ -267,14 +267,17 @@ it("restores full mention names after narrowing and reconnecting the composer", 
   await expect.poll(visibleNames).toEqual(["@Jordan Rivera", "@" + longName]);
   const editor = container.querySelector<HTMLElement>(".chat-composer-editor")!;
   expect(editor.scrollWidth).toBeLessThanOrEqual(editor.clientWidth + 1);
-  // The editor's theme mirrors the textarea's queued and scrollbar-gutter rules.
-  const textarea = container.querySelector("textarea")!;
+  // The editor's theme mirrors the native textarea's queued and scrollbar-gutter rules.
+  // Compare with a plain sibling textarea: the mounted one is the editor's restyled backing port.
+  const textarea = document.createElement("textarea");
+  container.querySelector(".agent-chat__composer-combobox")!.append(textarea);
   textarea.toggleAttribute("data-composer-scrollable", true);
   editor.toggleAttribute("data-composer-overflow", true);
   container.querySelector(".agent-chat__input")!.classList.add("agent-chat__input--submit-queued");
   const [native, rich] = [getComputedStyle(textarea), getComputedStyle(editor)];
   expect([rich.paddingRight, rich.color]).toEqual([native.paddingRight, native.color]);
   expect(rich.paddingRight).not.toBe(rich.paddingLeft);
+  textarea.remove();
 });
 
 async function expectEdges(
@@ -524,7 +527,20 @@ it.each([
   const action = status === "active" ? "pause" : "resume";
   expect(document.activeElement).toBe(query(`.agent-chat__goal-${action}`, commands));
   await userEvent.keyboard("{Enter}");
-  expect(onGoalAction).toHaveBeenCalledExactlyOnceWith(goal.id, action);
+  if (status === "blocked") {
+    expect(onGoalAction).not.toHaveBeenCalled();
+    const keep = page.getByRole("button", { name: "Keep blocked", exact: true });
+    await expect.element(keep).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    const resume = page.getByRole("button", { name: "Resume goal", exact: true });
+    await expect.element(resume).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await page.getByRole("button", { name: "Retry goal", exact: true }).click();
+    expect(onGoalAction).toHaveBeenCalledExactlyOnceWith(goal.id, "resume", undefined);
+    await expect.element(keep).not.toBeInTheDocument();
+  } else {
+    expect(onGoalAction).toHaveBeenCalledExactlyOnceWith(goal.id, action);
+  }
   for (const button of commands.querySelectorAll<HTMLButtonElement>("button")) {
     const box = button.getBoundingClientRect();
     expectInside(box, cardBox);
