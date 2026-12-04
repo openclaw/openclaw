@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { buildAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { readRestartSession } from "../../../test/gateway-restart.test-support.js";
 import { startQaBusServer } from "./bus-server.js";
 import { createQaBusState } from "./bus-state.js";
 import { createQaGatewayChild } from "./gateway-child.js";
@@ -34,9 +36,12 @@ afterEach(async () => {
   }
 });
 
-it.skipIf(process.platform === "win32")(
-  "resumes a killed run once and accepts fresh input after abort",
-  async () => {
+it.skipIf(process.platform === "win32").each([
+  { name: "resumes a killed run once and accepts fresh input after abort", recoverable: true },
+  { name: "refuses a source-less killed run and accepts fresh input", recoverable: false },
+])(
+  "$name",
+  async ({ recoverable }) => {
     const state = createQaBusState();
     const transport = createQaChannelTransport(state);
     const bus = await startQaBusServer({ state });
@@ -92,7 +97,25 @@ it.skipIf(process.platform === "win32")(
     const send = (text: string) => transport.sendInbound({ ...inbound, text });
     const killedLog = "gateway child exited unexpectedly (exitCode=null, signal=SIGKILL)";
     await transport.waitReady({ gateway });
-    await send("Code Mode restart wait QA check. Original prompt marker: KILL-RESTART-PROMPT.");
+    const prompt = "Code Mode restart wait QA check. Original prompt marker: KILL-RESTART-PROMPT.";
+    const runId = randomUUID();
+    if (recoverable) {
+      // The bus asserts sender IDs. Use the authenticated Gateway client for the original
+      // request and give it the real QA channel route, not the DM sender's identity.
+      expect(
+        await gateway.call("chat.send", {
+          sessionKey: key,
+          message: `${prompt} Also run sleep 30 in the foreground.`,
+          idempotencyKey: runId,
+          originatingChannel: "qa-channel",
+          originatingAccountId: transport.accountId,
+          originatingTo: `dm:${conversation.id}`,
+          deliver: true,
+        }),
+      ).toMatchObject({ runId });
+    } else {
+      await send(prompt);
+    }
     const pending = await poll(async () => {
       const listed = await gateway.call("sessions.list", { agentId: "qa", activeOnly: true });
       if (!isRecord(listed) || !Array.isArray(listed.sessions)) {
@@ -112,6 +135,36 @@ it.skipIf(process.platform === "win32")(
         ? { entry, transcript }
         : undefined;
     });
+    // Only the shell owner can record the original requester for an unmarked crash.
+    await vi.waitFor(
+      () => {
+        const interrupted = readRestartSession(
+          path.join(gateway.tempRoot, "state/agents/qa/agent"),
+          key,
+        );
+        expect(interrupted?.sessionId).toBe(pending.entry.sessionId);
+        expect(interrupted?.resumeAfterRestart).toBeUndefined();
+        if (recoverable) {
+          expect(interrupted?.lifecycleRunId).toBe(runId);
+          expect(interrupted?.pendingShellCalls).toMatchObject({
+            runId,
+            calls: [expect.objectContaining({ callId: expect.any(String) })],
+            notice: {
+              channel: "qa-channel",
+              to: `dm:${conversation.id}`,
+              accountId: transport.accountId,
+              operatorSource: {
+                kind: "gateway",
+                snapshot: { authPolicy: { authMethod: "token" } },
+              },
+            },
+          });
+        } else {
+          expect(interrupted?.pendingShellCalls).toBeUndefined();
+        }
+      },
+      { timeout: 10_000 },
+    );
     const sinceIndex = state
       .getSnapshot()
       .messages.filter((message) => message.direction === "outbound").length;
@@ -135,43 +188,57 @@ it.skipIf(process.platform === "win32")(
     });
     expect(gateway.pid).not.toBe(pid);
     await transport.waitReady({ gateway });
-    // Crash recovery sends one ordinary input; it does not replay the old prompt.
-    await poll(async () => {
-      const transcript = await readTranscript({
-        afterEventCursor: pending.transcript.eventCursor,
-        allowEmpty: true,
-        includeCodeModeControl: true,
-        pendingCodeModeExecNeedle: "CHECKPOINT-2",
+    const requestsAfterCrash = () =>
+      fetchOkJson<QaMockRequestSnapshot[]>(`${mock.baseUrl}/debug/requests?after=${requestCursor}`);
+    if (!recoverable) {
+      await poll(async () => {
+        const history = await gateway.call("chat.history", { sessionKey: key });
+        return isRecord(history) &&
+          JSON.stringify(history.messages).includes(
+            "The original requester's sign-in was not saved",
+          )
+          ? true
+          : undefined;
       });
-      return transcript.hasPendingCodeModeWait ? transcript : undefined;
-    });
-    expect((await readEntry())?.sessionId).toBe(pending.entry.sessionId);
-    const requests = await fetchOkJson<QaMockRequestSnapshot[]>(
-      `${mock.baseUrl}/debug/requests?after=${requestCursor}`,
-    );
-    const resumedInput = requests.at(-1)?.allInputText ?? "";
-    expect([...resumedInput.matchAll(new RegExp(QA_RESTART_RESUME_PROMPT_RE, "gu"))]).toHaveLength(
-      1,
-    );
-    expect(resumedInput.match(/KILL-RESTART-PROMPT/g)).toHaveLength(1);
-    await transport.waitForNoOutbound({ sinceIndex });
-    // This fixture normally waits for three restarts; stop this test's resumed run.
-    expect(await gateway.call("chat.abort", { sessionKey: key })).toMatchObject({
-      ok: true,
-      aborted: true,
-    });
-    await poll(async () => {
-      const listed = await gateway.call("sessions.list", { agentId: "qa" });
-      const idle = expect.objectContaining({ key, hasActiveRun: false });
-      return isRecord(listed) &&
-        Array.isArray(listed.sessions) &&
-        listed.sessions.some((row) => idle.asymmetricMatch(row))
-        ? true
-        : undefined;
-    }, 30_000);
-    expect(
-      (await readTranscript({ afterEventCursor: pending.transcript.eventCursor })).userMessageCount,
-    ).toBe(1);
+      expect(await requestsAfterCrash()).toEqual([]);
+    } else {
+      // Crash recovery sends one ordinary input; it does not replay the old prompt.
+      await poll(async () => {
+        const transcript = await readTranscript({
+          afterEventCursor: pending.transcript.eventCursor,
+          allowEmpty: true,
+          includeCodeModeControl: true,
+          pendingCodeModeExecNeedle: "CHECKPOINT-2",
+        });
+        return transcript.hasPendingCodeModeWait ? transcript : undefined;
+      });
+      expect((await readEntry())?.sessionId).toBe(pending.entry.sessionId);
+      const requests = await requestsAfterCrash();
+      const resumedInput = requests.at(-1)?.allInputText ?? "";
+      expect([
+        ...resumedInput.matchAll(new RegExp(QA_RESTART_RESUME_PROMPT_RE, "gu")),
+      ]).toHaveLength(1);
+      expect(resumedInput.match(/KILL-RESTART-PROMPT/g)).toHaveLength(1);
+      await transport.waitForNoOutbound({ sinceIndex });
+      // This fixture normally waits for three restarts; stop this test's resumed run.
+      expect(await gateway.call("chat.abort", { sessionKey: key })).toMatchObject({
+        ok: true,
+        aborted: true,
+      });
+      await poll(async () => {
+        const listed = await gateway.call("sessions.list", { agentId: "qa" });
+        const idle = expect.objectContaining({ key, hasActiveRun: false });
+        return isRecord(listed) &&
+          Array.isArray(listed.sessions) &&
+          listed.sessions.some((row) => idle.asymmetricMatch(row))
+          ? true
+          : undefined;
+      }, 30_000);
+      expect(
+        (await readTranscript({ afterEventCursor: pending.transcript.eventCursor }))
+          .userMessageCount,
+      ).toBe(1);
+    }
     const second = await send("repeated request queued reply gateway qa check");
     const reply = await transport.waitForOutbound({
       conversation,
