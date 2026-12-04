@@ -690,18 +690,10 @@ export function createMarkdownParser(): MarkdownItParser {
     ) {
       return;
     }
-    const numeric: { token: Token; offset: number; line: number }[] = [];
+    const numeric: { token: Token; offset: number }[] = [];
     let prose = env.colorContext?.proseTail ?? "";
     let hasColor = env.colorContext?.hasColor ?? false;
-    let blockLine = 0;
-    for (const block of state.tokens) {
-      if (block.level === 0 && block.map) {
-        blockLine = block.map[0];
-      }
-      const children = block.children;
-      if (block.type !== "inline" || !children) {
-        continue;
-      }
+    for (const children of markdownInlineChildren(state.tokens)) {
       let linkDepth = 0;
       for (let index = 0; index < children.length; index += 1) {
         const token = children[index]!;
@@ -732,14 +724,14 @@ export function createMarkdownParser(): MarkdownItParser {
           if (/[a-f]/i.test(color.content)) {
             hasColor = true;
           } else if (!hasColor) {
-            numeric.push({ token: color, offset: offset + match.index, line: blockLine });
+            numeric.push({ token: color, offset: offset + match.index });
           }
           return [color];
         });
       }
     }
     // A palette may confirm an earlier number. A word alone only describes nearby prose.
-    for (const { token, offset, line } of numeric) {
+    for (const { token, offset } of numeric) {
       if (
         !hasColor &&
         !COLOR_WORD_RE.test(
@@ -751,7 +743,7 @@ export function createMarkdownParser(): MarkdownItParser {
       ) {
         token.type = "text";
         if (env.streamingPrefix) {
-          env.unresolvedColorLine ??= line;
+          env.unresolvedColor = true;
         }
       }
     }

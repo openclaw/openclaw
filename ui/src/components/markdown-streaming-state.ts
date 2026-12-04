@@ -21,15 +21,6 @@ export type StreamingMarkdownCursor = {
   openFence: FenceMarker | null;
 };
 
-export type RenderedMarkdownPrefix = {
-  options: string;
-  candidate: string;
-  markdown: string;
-  html: string;
-  hasHtml: boolean;
-  colorContext?: MarkdownColorContext;
-};
-
 type StreamingMarkdownState = {
   input?: { source: string; normalized: string };
   split?: {
@@ -38,7 +29,14 @@ type StreamingMarkdownState = {
     rawTail: boolean;
     result: StreamingMarkdownSplit;
   };
-  rendered?: RenderedMarkdownPrefix;
+  rendered?: {
+    pendingColor?: string;
+    colorContext?: MarkdownColorContext;
+    options: string;
+    markdown: string;
+    html: string;
+    hasHtml: boolean;
+  };
 };
 const streamingCache = new Map<string, StreamingMarkdownState>();
 

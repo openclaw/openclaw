@@ -32,7 +32,7 @@ export type MarkdownRenderEnv = Required<MarkdownRenderOptions> & {
   /** Completed stream fragments are not the end of the whole message. */
   streamingPrefix?: boolean;
   colorContext?: MarkdownColorContext;
-  unresolvedColorLine?: number;
+  unresolvedColor?: boolean;
   humanMentionTokens?: readonly MarkdownHumanMentionToken[];
 };
 
