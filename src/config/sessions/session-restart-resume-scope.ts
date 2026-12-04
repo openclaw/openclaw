@@ -2,6 +2,11 @@ import type { InternalSessionEntry } from "./types.js";
 
 type RestartResumeMarker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
 
+/** Legacy source-less markers remain eligible; an explicit refusal cannot own a reply. */
+export function hasRecoverableRestartResumeSource(marker: RestartResumeMarker): boolean {
+  return marker.operatorSource?.kind !== "unavailable";
+}
+
 export function restartResumeMarkerMatchesRun(
   marker: RestartResumeMarker,
   runId: string | undefined,

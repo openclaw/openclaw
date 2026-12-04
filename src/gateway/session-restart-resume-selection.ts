@@ -31,33 +31,8 @@ import {
 } from "../sessions/session-controller.state.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
-import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import type { createRestartResumeSummary } from "./session-restart-resume-log.js";
-
-/** Capture the interrupted execution's source, never a later steering participant. */
-function captureSessionRestartOperatorSource(
-  operation: ReplyOperation,
-): QueuedOperatorRecoverySource | undefined {
-  try {
-    const requester = operation.personalToolParticipants?.resolve(undefined, {
-      allowTurnOwner: () => true,
-    });
-    if (requester) {
-      return captureQueuedOperatorRecoverySource(requester.operatorAuthority);
-    }
-    const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
-    const sources =
-      claim?.operation === operation && !claim.released && !claim.releaseRequested
-        ? claim.sources
-        : [];
-    return sources.length > 1
-      ? { kind: "unavailable" }
-      : captureQueuedOperatorRecoverySource(sources[0]?.operatorAuthority);
-  } catch {
-    // A failed known source cannot fall back to the session principal.
-    return { kind: "unavailable" };
-  }
-}
+import { captureSessionRestartOperatorSource } from "./session-restart-resume-source.js";
 
 export type SessionIdentity = {
   agentId: string;

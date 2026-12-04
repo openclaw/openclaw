@@ -6,6 +6,7 @@ import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
+import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
 import {
   isAcpSessionKey,
   isCronSessionKey,
@@ -26,6 +27,13 @@ export type SessionLifecycleProviderReview = Pick<
   "target" | "expectedWriterRunId" | "review"
 >;
 
+export type SessionLifecycleRestartRequester = {
+  runId: string;
+  sessionId: string;
+  sourceInputId?: string;
+  operatorSource: QueuedOperatorRecoverySource;
+};
+
 export type SessionLifecyclePatchInput = {
   event: LifecycleEventLike;
   currentLifecycleGeneration: string;
@@ -34,6 +42,7 @@ export type SessionLifecyclePatchInput = {
   lifecycleRevision?: string;
   exactCronRun: boolean;
   gatewayShutdown?: true;
+  restartRequester?: SessionLifecycleRestartRequester;
   providerReview?: SessionLifecycleProviderReview;
   /** When the newest visible assistant row in the transcript arrived; drives unread at run end. */
   visibleActivityAt?: number;
@@ -473,10 +482,19 @@ export function projectSessionLifecyclePatch(
       !isRestartResumeEntryOutOfScope(entry)
         ? entry.resumeAfterRestart
         : undefined;
+    const requester =
+      params.restartRequester &&
+      params.restartRequester.runId === eventRunId &&
+      params.restartRequester.sessionId === entry.sessionId &&
+      entry.lifecycleRunId === eventRunId
+        ? params.restartRequester
+        : undefined;
     patch.resumeAfterRestart = createLiveRestartResumeMarker(entry, {
       ...retained,
+      sourceInputId: requester?.sourceInputId ?? retained?.sourceInputId,
       sourceRunId,
       operatorSource:
+        requester?.operatorSource ??
         retained?.operatorSource ??
         selectPendingRestartShellCalls(entry, { sourceRunId })?.notice?.operatorSource,
     });

@@ -1,12 +1,21 @@
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { captureAgentTurnPrincipal } from "../gateway/agent-turn/principal.js";
+import { captureGatewayAuthPolicy } from "../gateway/auth-policy.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
+import { prepareGatewayOperatorRunAuthority } from "../gateway/operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
+import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
 import { activateGatewayAgentDatabaseStartup } from "../gateway/server-agent-database-startup.js";
-import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -15,6 +24,7 @@ import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   readAgentDatabaseAdmissionRefusal,
@@ -44,11 +54,17 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
       vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
       const sharedStore =
         outcome === "shared" ? path.join(env.OPENCLAW_STATE_DIR, "shared.sqlite") : undefined;
+      const requesterEmail = "restart-admission@example.test";
       const config: OpenClawConfig = {
         agents: { ownership: "explicit", entries: { main: {}, ready: {} } },
         ...(outcome === "ready" ? { session: { mainKey: "restart-admission" } } : {}),
         ...(sharedStore ? { session: { store: sharedStore } } : {}),
         gateway: {
+          auth: {
+            mode: "trusted-proxy",
+            identityScopes: { [requesterEmail]: ["operator.write"] },
+            trustedProxy: { userHeader: "x-fixture-user", allowUsers: [requesterEmail] },
+          },
           roles: {
             default: "writer",
             definitions: {
@@ -59,7 +75,27 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
         },
       };
       setRuntimeConfigSnapshot(config);
-      const profile = ensureProfileForEmail("restart-admission@example.test");
+      const profile = ensureProfileForEmail(requesterEmail);
+      const sourceContext = createContext([], () => config);
+      const client = createOperatorClient({ profileId: profile.id, scopes: ["operator.write"] });
+      client.internal = { authenticatedOperator: true };
+      client.authPolicy = captureGatewayAuthPolicy(config, {
+        role: "operator",
+        authMethod: "trusted-proxy",
+        verifiedIdentity: requesterEmail,
+      });
+      const requester = await prepareGatewayOperatorRunAuthority({
+        client: captureAgentTurnPrincipal(client),
+        context: sourceContext,
+        sourceAuthority: null,
+      });
+      assert(requester, "Restart fixture requester was not admitted");
+      const operatorSource = captureQueuedOperatorRecoverySource(requester.authority);
+      assert(operatorSource?.kind === "gateway", "Restart fixture source was not recorded");
+      expect(operatorSource.snapshot).toMatchObject({
+        profileId: profile.id,
+        scopes: ["operator.write"],
+      });
       const scope = {
         agentId: "main",
         env,
@@ -74,7 +110,7 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
         sessionId: "ready-restart-admission",
       };
       const targets = [scope, readyScope];
-      const marker = {};
+      const marker = { operatorSource };
       const claims: Array<[string, string | undefined]> = [];
       try {
         for (const target of targets) {
@@ -89,17 +125,47 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
             claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true }),
           ]);
         }
-        await persistRunningSessionsForRestart({ cfg: config });
+        await withSessionTurn(scope, async (mainOperation) =>
+          withSessionTurn(readyScope, async (readyOperation) => {
+            for (const [target, operation] of [
+              [scope, mainOperation],
+              [readyScope, readyOperation],
+            ] as const) {
+              assert(operation, "Restart fixture operation was not admitted");
+              operation.attachBackend({
+                kind: "embedded",
+                runId: `${target.agentId}-restart-work`,
+                cancel() {},
+              });
+              await operation.bindToolAuthoritySnapshotAsync({
+                personalToolOwner: { operatorAuthority: requester.authority },
+                fingerprint: () => "restart-admission-policy",
+                fingerprintAsync: async () => "restart-admission-policy",
+                project: () => "restart-admission-policy",
+                projectAsync: async () => "restart-admission-policy",
+              });
+            }
+            await persistRunningSessionsForRestart({ cfg: config });
+          }),
+        );
       } finally {
         for (const [runId, claim] of claims) {
           releaseAgentRunContext(runId, claim);
         }
+        requester.release();
       }
       for (const target of targets) {
         expect((await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart).toEqual(
           marker,
         );
       }
+      const restored = await restoreGatewayQueuedOperatorRecovery({
+        source: operatorSource,
+        agentId: scope.agentId,
+        context: sourceContext,
+        assertCurrent() {},
+      });
+      restored.release();
       const legacyScope =
         outcome === "ready"
           ? {
@@ -336,7 +402,7 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
             }
             expect(warn).toHaveBeenCalledWith(
               expect.stringContaining(
-                `Skipped restart resume for ${scope.sessionKey}: Error: Session principal has no current run authority.`,
+                `Skipped restart resume for ${scope.sessionKey}: OperatorRefusalError: ${operatorRefusalText("role-denies", "run your queued request")}`,
               ),
             );
           }

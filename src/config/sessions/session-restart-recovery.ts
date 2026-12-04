@@ -7,6 +7,7 @@ import {
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { captureSessionEntrySourceAssertion } from "./session-entry-source-authority.js";
 import {
+  hasRecoverableRestartResumeSource,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
   selectPendingRestartShellCalls,
@@ -32,6 +33,7 @@ export async function hasSessionRestartResume(
   return (
     entry?.sessionId === target.sessionId &&
     marker !== undefined &&
+    hasRecoverableRestartResumeSource(marker) &&
     !isRestartResumeEntryOutOfScope(entry) &&
     restartResumeMarkerMatchesRun(marker, runId)
   );

@@ -18,6 +18,7 @@ import {
 } from "../config/sessions/session-restart-recovery.js";
 import {
   createLiveRestartResumeMarker,
+  hasRecoverableRestartResumeSource,
   restartResumeMarkerMatchesRun,
   selectPendingRestartShellCalls,
 } from "../config/sessions/session-restart-resume-scope.js";
@@ -179,6 +180,7 @@ async function persistRunningSessions(
             const notice =
               params.collectNotice &&
               session.sourceRunId &&
+              hasRecoverableRestartResumeSource(marker) &&
               restartResumeMarkerMatchesRun(marker, session.sourceRunId)
                 ? getAgentRunContext(session.sourceRunId)?.onRestartResumeSaved
                 : undefined;

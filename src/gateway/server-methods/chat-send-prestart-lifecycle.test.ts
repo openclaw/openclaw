@@ -9,6 +9,10 @@ import {
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { activeSessionOperations } from "../../sessions/session-controller.state.js";
+import { captureGatewayAuthPolicy } from "../auth-policy.js";
+import { resolveGatewayOperatorAccessAuthority } from "../operator-access-policy.js";
+import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
+import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -24,6 +28,25 @@ it.for(["fresh", "failed-clear", "saved-before-terminal"] as const)(
   "retains accepted restart intent after pre-runtime dispatch settles (%s)",
   async (prior) => {
     await using fixture = await createFixture({ active: false });
+    const operator = createOperatorClient({
+      profileName: `prestart-restart-${prior}`,
+      scopes: fixture.client.connect.scopes ?? [],
+    });
+    const profileId = operator.authenticatedUserProfile!.profileId;
+    fixture.context.resolveGatewayContext = () => fixture.context;
+    fixture.client.authenticatedUserId = operator.authenticatedUserId;
+    fixture.client.authenticatedUserProfile = operator.authenticatedUserProfile;
+    fixture.client.internal = {
+      authenticatedOperator: true,
+      operatorAccessAuthority: resolveGatewayOperatorAccessAuthority(
+        profileId,
+        fixture.context.getRuntimeConfig(),
+      ),
+    };
+    fixture.client.authPolicy = captureGatewayAuthPolicy(fixture.context.getRuntimeConfig(), {
+      role: "operator",
+      authMethod: "token",
+    });
     if (prior === "failed-clear") {
       const predecessor = { sourceRunId: "earlier-execution" };
       await sessionWriter.patchSessionEntryCore(fixture.scope, () => ({
@@ -63,12 +86,27 @@ it.for(["fresh", "failed-clear", "saved-before-terminal"] as const)(
       typeof import("../../auto-reply/dispatch.js")
     >("../../auto-reply/dispatch.js");
     dispatchInboundMessageMock.mockImplementation(
-      (params: Parameters<typeof dispatchInboundMessage>[0]) =>
-        dispatchInboundMessage({
+      (params: Parameters<typeof dispatchInboundMessage>[0]) => {
+        const authority = params.replyOptions?.operatorAuthority;
+        assert(authority);
+        const source = captureQueuedOperatorRecoverySource(authority);
+        expect(source, `Accepted requester source: ${JSON.stringify(source)}`).toMatchObject({
+          kind: "gateway",
+          snapshot: { profileId, authPolicy: { authMethod: "token" } },
+        });
+        return dispatchInboundMessage({
           ...params,
           replyResolver: async (_ctx, options) => {
             const operation = options?.replyOperation;
             assert(operation);
+            // The real reply runner binds admitted custody before starting its backend.
+            await operation.bindToolAuthoritySnapshotAsync({
+              personalToolOwner: { operatorAuthority: authority },
+              fingerprint: () => "prestart-restart-policy",
+              fingerprintAsync: async () => "prestart-restart-policy",
+              project: () => "prestart-restart-policy",
+              projectAsync: async () => "prestart-restart-policy",
+            });
             admittedEntry = loadSessionEntry(fixture.scope);
             markGatewayRestartDraining();
             if (prior === "saved-before-terminal") {
@@ -76,12 +114,16 @@ it.for(["fresh", "failed-clear", "saved-before-terminal"] as const)(
               savedMarker = loadSessionEntry(fixture.scope)?.resumeAfterRestart;
               expect(savedMarker?.sourceInputId).toBe(fixture.params.idempotencyKey);
               expect(savedMarker?.sourceRunId).toBeUndefined();
-              expect(savedMarker?.operatorSource).toBeDefined();
+              expect(savedMarker?.operatorSource).toMatchObject({
+                kind: "gateway",
+                snapshot: { profileId, authPolicy: { authMethod: "token" } },
+              });
             }
             operation.abortForRestart();
             return {};
           },
-        }),
+        });
+      },
     );
     try {
       const response = await fixture.send();
@@ -95,11 +137,18 @@ it.for(["fresh", "failed-clear", "saved-before-terminal"] as const)(
         ),
       ).toBe(false);
       await persistRunningSessionsForRestart({ cfg: {} });
-      expect(loadSessionEntry(fixture.scope)?.resumeAfterRestart).toEqual(
-        prior === "saved-before-terminal"
-          ? savedMarker
-          : { operatorSource: { kind: "unavailable", reason: "no-source" } },
-      );
+      const resumed = loadSessionEntry(fixture.scope)?.resumeAfterRestart;
+      expect(resumed).toMatchObject({
+        sourceInputId: fixture.params.idempotencyKey,
+        operatorSource: {
+          kind: "gateway",
+          snapshot: { profileId, authPolicy: { authMethod: "token" } },
+        },
+      });
+      expect(resumed?.sourceRunId).toBeUndefined();
+      if (prior === "saved-before-terminal") {
+        expect(resumed).toEqual(savedMarker);
+      }
     } finally {
       resetGatewayWorkAdmission();
     }

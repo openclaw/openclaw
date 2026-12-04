@@ -6,9 +6,11 @@ import { subagentRuns } from "../agents/subagents/registry/subagent-registry-mem
 import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
+import { hasSessionRestartResume } from "../config/sessions/session-restart-recovery.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
@@ -49,6 +51,78 @@ function recordedRequester(cfg: OpenClawConfig, senderId = "111") {
     ),
   };
 }
+
+it.each(["recorded", "unavailable"] as const)(
+  "offers a restart notice only for a recoverable requester (%s)",
+  (kind) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = restartConfig();
+      setRuntimeConfigSnapshot(cfg);
+      const target = {
+        agentId: "main",
+        sessionKey: `agent:main:restart-notice-${kind}`,
+        sessionId: `restart-notice-${kind}`,
+      };
+      const runId = `restart-notice-run-${kind}`;
+      const requester = kind === "recorded" ? recordedRequester(cfg) : undefined;
+      replaceSessionEntrySync(target, {
+        sessionId: target.sessionId,
+        updatedAt: 1,
+        lifecycleRunId: runId,
+      });
+      const notice = vi.fn();
+      const claim = claimAgentRunContext(
+        runId,
+        { ...target, onRestartResumeSaved: notice },
+        { trackOwner: true, ownsContext: true },
+      );
+      const collected = vi.fn();
+      try {
+        await withSessionTurn(target, async (operation) => {
+          const active = expectDefined(operation, "interrupted operation");
+          active.attachBackend({
+            kind: "embedded",
+            runId,
+            cancel() {},
+          });
+          if (requester) {
+            await active.bindToolAuthoritySnapshotAsync({
+              personalToolOwner: { operatorAuthority: requester.authority },
+              fingerprint: () => "restart-notice-policy",
+              fingerprintAsync: async () => "restart-notice-policy",
+              project: () => "restart-notice-policy",
+              projectAsync: async () => "restart-notice-policy",
+            });
+          }
+          await persistRunningSessionsForRestart({ cfg, collectNotice: collected });
+        });
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
+          sourceRunId: runId,
+          operatorSource: requester?.source ?? { kind: "unavailable", reason: "no-source" },
+        });
+        expect(collected.mock.calls.map(([callback]) => callback)).toEqual(
+          requester ? [notice] : [],
+        );
+        const storedTarget = {
+          ...target,
+          storePath: resolveSessionStorePathCore(undefined, { agentId: target.agentId }),
+        };
+        await expect(hasSessionRestartResume(storedTarget, runId)).resolves.toBe(
+          kind === "recorded",
+        );
+        await expect(hasSessionRestartResume(storedTarget, "another-run")).resolves.toBe(false);
+        // A legacy marker keeps the prior session-principal recovery contract.
+        replaceSessionEntrySync(target, {
+          sessionId: target.sessionId,
+          updatedAt: 2,
+          resumeAfterRestart: { sourceRunId: runId },
+        });
+        await expect(hasSessionRestartResume(storedTarget, runId)).resolves.toBe(true);
+      } finally {
+        releaseAgentRunContext(runId, claim);
+      }
+    }),
+);
 
 it.each([
   "single",

@@ -28,6 +28,7 @@ import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
+import { captureSessionLifecycleRestartRequester } from "./session-restart-resume-source.js";
 import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
@@ -69,6 +70,16 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     )
       ? true
       : undefined;
+  const restartRequester =
+    resumeOnShutdown && runId && phase !== "start"
+      ? captureSessionLifecycleRestartRequester({
+          runId,
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          sessionId: params.event.sessionId,
+          lifecycleGeneration: params.event.lifecycleGeneration,
+        })
+      : undefined;
   const prepared = loadGatewaySessionEntryReadOnlyInWorker({
     cfg: getRuntimeConfig(),
     key: params.sessionKey,
@@ -85,6 +96,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         phase,
         sessionEntry,
         resumeOnShutdown,
+        restartRequester,
       );
     } catch (error) {
       // Drain settlement transfers the outcome to deletion, not to a successful write.
@@ -105,6 +117,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 phase,
                 sessionEntry,
                 resumeOnShutdown,
+                restartRequester,
               ),
           },
         )
@@ -120,6 +133,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   phase: LifecyclePhase,
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
   resumeOnShutdown?: true,
+  restartRequester?: ReturnType<typeof captureSessionLifecycleRestartRequester>,
 ): Promise<void> {
   if (!sessionEntry.entry) {
     return;
@@ -199,6 +213,19 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         lifecycleRevision,
         exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
         gatewayShutdown: resumeOnShutdown,
+        restartRequester:
+          restartRequester?.sessionId === sessionEntry.entry.sessionId &&
+          (!restartRequester.agentId || restartRequester.agentId === sessionEntry.agentId) &&
+          (!restartRequester.storePath ||
+            restartRequester.storePath === sessionEntry.storePath ||
+            restartRequester.storePath === sessionEntry.capturedReadSource?.path)
+            ? {
+                runId: restartRequester.runId,
+                sessionId: restartRequester.sessionId,
+                sourceInputId: restartRequester.sourceInputId,
+                operatorSource: restartRequester.operatorSource,
+              }
+            : undefined,
         visibleActivityAt,
         expectedWriter: params.expectedWriter,
         providerReview: providerReview
