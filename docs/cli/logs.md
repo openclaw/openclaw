@@ -27,7 +27,8 @@ query; omitting both keeps local timestamps.
 
 `--limit`, `--max-bytes`, and `--interval` require positive integers. Invalid
 values exit with status `1` and name the option and accepted values on stderr,
-without requiring debug mode.
+without requiring debug mode. The CLI caps larger requests at 5,000 lines and
+1,000,000 bytes per request.
 
 Polling intervals larger than 2,147,000,000 ms are capped at that value to avoid timer overflow.
 
