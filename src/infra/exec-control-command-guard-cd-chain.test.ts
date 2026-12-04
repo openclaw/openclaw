@@ -51,6 +51,9 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
     name: string;
     command: string;
     expected: "live-state-sqlite" | null;
+    // Overrides the declared workdir, for the cells that pin the exec tool's `workdir`
+    // parameter instead of a `cd` in the text (the second door onto the same resolution).
+    workdir?: string;
   };
 
   const rows: CdRow[] = [
@@ -308,6 +311,39 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       command: brokenQuote("cd state && sqlite3 openclaw.sqlite .tables"),
       expected: "live-state-sqlite",
     },
+    // The exec tool's own `workdir` parameter moves the reference directory without any `cd`
+    // in the text. The parsed path already resolves a relative target against that workdir, so
+    // a state-dir workdir makes the relative target unsafe — and a foreign workdir stays
+    // allowed. These cells pin that second door and its counter-direction.
+    {
+      name: "workdir: relative target under a state-dir workdir",
+      command: "sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+      workdir: fixture.stateDir,
+    },
+    {
+      name: "workdir: ./relative target under a state-dir workdir",
+      command: "sqlite3 ./openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+      workdir: fixture.stateDir,
+    },
+    {
+      name: "workdir: subdirectory target under a state-dir workdir",
+      command: "sqlite3 agents/openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+      workdir: fixture.stateDir,
+    },
+    {
+      name: "workdir: relative target under another workdir stays allowed",
+      command: "sqlite3 openclaw.sqlite .tables",
+      expected: null,
+    },
+    {
+      name: "workdir: absolute offline target under a state-dir workdir stays allowed",
+      command: `sqlite3 ${JSON.stringify(absOffline)} .tables`,
+      expected: null,
+      workdir: fixture.stateDir,
+    },
   ];
 
   it("holds the ruled verdict on every cd-chain row", async () => {
@@ -316,7 +352,7 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
     for (const [index, row] of rows.entries()) {
       const verdict = await detectUnsafeExecControlShellCommand(row.command, {
         stateDir: fixture.stateDir,
-        workdir: fixture.root,
+        workdir: row.workdir ?? fixture.root,
       });
       report.push(
         `CDCHAIN|${index + 1}|${row.name}|${String(verdict)}|${JSON.stringify(row.command).replaceAll(fixture.root, "<ROOT>")}`,
