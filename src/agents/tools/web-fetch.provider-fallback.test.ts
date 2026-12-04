@@ -401,17 +401,23 @@ describe("web_fetch", () => {
   it.each([
     ["download", "application/pdf", "%PDF-1.6"],
     ["report.docx?download=1", "application/octet-stream", "PK\x03\x04"],
-  ])("reads document %s through a provider or reports that it cannot", async (path, type, body) => {
-    global.fetch = withFetchPreconnect(
-      vi.fn(async () => new Response(body, { headers: { "content-type": type } })),
-    );
-    const tool = fallbackTool({ cacheTtlMinutes: 0 });
-    await expect(execute(tool, path)).rejects.toThrow(/document/i);
-    setProvider(async () => ({ text: "Quarterly revenue: 42" }));
-    expect((await execute(tool, path)).details).toMatchObject({
-      text: expect.stringContaining("Quarterly revenue: 42"),
-    });
-  });
+    ["asset-id", "application/octet-stream", "%PDF-1.6", "attachment; filename=report.pdf"],
+  ])(
+    "reads %s with a document provider or explains why not",
+    async (path, type, body, disposition?: string) => {
+      const headers = new Headers({ "content-type": type });
+      if (disposition) {
+        headers.set("content-disposition", disposition);
+      }
+      global.fetch = withFetchPreconnect(vi.fn(async () => new Response(body, { headers })));
+      const tool = fallbackTool({ cacheTtlMinutes: 0 });
+      await expect(execute(tool, path)).rejects.toThrow(/document/i);
+      setProvider(async () => ({ text: "Quarterly revenue: 42" }));
+      expect((await execute(tool, path)).details).toMatchObject({
+        text: expect.stringContaining("Quarterly revenue: 42"),
+      });
+    },
+  );
 
   it("does not pass operator request headers to provider fallbacks", async () => {
     failDirectFetch();

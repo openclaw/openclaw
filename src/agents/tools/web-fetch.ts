@@ -18,6 +18,7 @@ import { sha256Hex } from "../../infra/crypto-digest.js";
 import type { GuardedFetchResult } from "../../infra/net/fetch-guard.js";
 import { SsrFBlockedError, type LookupFn } from "../../infra/net/ssrf.js";
 import { logWarn } from "../../logger.js";
+import { parseContentDispositionFileName } from "../../media/content-disposition.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebFetchMetadata } from "../../secrets/runtime-web-tools.types.js";
@@ -706,7 +707,9 @@ export function createWebFetchTool(options?: {
             const contentType = normalizeContentType(res.headers.get("content-type"));
             const extension =
               !contentType || contentType === "application/octet-stream"
-                ? getFileExtension(finalUrl)
+                ? (getFileExtension(
+                    parseContentDispositionFileName(res.headers.get("content-disposition")),
+                  ) ?? getFileExtension(finalUrl))
                 : extensionForMime(contentType);
             if (extension && DOCUMENT_EXTENSIONS.has(extension)) {
               const payload = await fetchProviderPayload(url);
