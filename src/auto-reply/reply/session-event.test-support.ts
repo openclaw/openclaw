@@ -77,6 +77,19 @@ export function runEventFixture(
   return work;
 }
 
+export function buildEventToolRunContext(params: RunEmbeddedAgentParams) {
+  return buildEmbeddedAttemptToolRunContext({
+    ...params,
+    fastMode: createEmbeddedRunProgressController({
+      attempt: params,
+      startedAtMs: Date.now(),
+      noteLaneTaskProgress: () => {},
+    }).resolveAttemptFastModeParam(),
+    model:
+      params.provider && params.model ? { provider: params.provider, id: params.model } : undefined,
+  });
+}
+
 /** Admits an event turn and opens its real managed tool host; only the model is synthetic. */
 export async function openEventToolHost(
   params: RunEmbeddedAgentParams,
@@ -118,16 +131,7 @@ export async function openEventToolHost(
     host.capabilities.createToolSurface,
     "managed tool surface",
   );
-  const toolRunContext = buildEmbeddedAttemptToolRunContext({
-    ...params,
-    fastMode: createEmbeddedRunProgressController({
-      attempt: params,
-      startedAtMs: Date.now(),
-      noteLaneTaskProgress: () => {},
-    }).resolveAttemptFastModeParam(),
-    model:
-      params.provider && params.model ? { provider: params.provider, id: params.model } : undefined,
-  });
+  const toolRunContext = buildEventToolRunContext(params);
   const construction = resolveEmbeddedAttemptToolConstructionPlan({
     toolsAllow: toolRunContext.runtimeToolAllowlist,
   });
