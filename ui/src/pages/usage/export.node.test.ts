@@ -115,7 +115,10 @@ it("matches reordered tool identities without losing duplicate rows", async () =
   await exporter.run("json");
   expect(download).toHaveBeenCalledOnce();
   expect(toast).toHaveBeenCalledWith(
-    expect.objectContaining({ message: expect.stringContaining("Refresh usage and try again") }),
+    expect.objectContaining({
+      message:
+        "Export: OpenClaw couldn’t confirm that the export matches the Usage report. Select Refresh, then export again.",
+    }),
   );
 });
 
@@ -131,7 +134,9 @@ it("refuses incomplete exports and allows a complete retry", async () => {
   await exporter.run(format);
   expect(download).not.toHaveBeenCalled();
   expect(toast).toHaveBeenCalledOnce();
-  expect(toast.mock.calls[0]?.[0].message).toContain("incomplete");
+  expect(toast.mock.calls[0]?.[0].message).toBe(
+    "Export: OpenClaw didn’t export the report because the usage data is incomplete. Select Refresh, then export again.",
+  );
   expect(exporter.pending).toBe(false);
 
   Object.assign(result, build([selected]));
