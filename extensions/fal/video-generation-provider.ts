@@ -31,6 +31,12 @@ import { resolveFalHttpRequestConfig } from "./http-config.js";
 const DEFAULT_FAL_QUEUE_BASE_URL = "https://queue.fal.run";
 const DEFAULT_FAL_VIDEO_MODEL = "fal-ai/minimax/video-01-live";
 const HEYGEN_VIDEO_AGENT_MODEL = "fal-ai/heygen/v2/video-agent";
+const PROMPT_ONLY_CONTROLS = {
+  supportsAspectRatio: false,
+  supportsResolution: false,
+  supportsSize: false,
+  supportsAudio: false,
+};
 const SEEDANCE_2_TEXT_IMAGE_VIDEO_MODELS = [
   "bytedance/seedance-2.0/fast/text-to-video",
   "bytedance/seedance-2.0/fast/image-to-video",
@@ -159,12 +165,7 @@ function resolveFalVideoModelCapabilities(
   model: string,
 ): VideoGenerationProviderCapabilities | undefined {
   if (isFalPromptOnlyVideoModel(model)) {
-    const controls = {
-      supportsAspectRatio: false,
-      supportsResolution: false,
-      supportsSize: false,
-      supportsAudio: false,
-    };
+    const controls = PROMPT_ONLY_CONTROLS;
     return normalizeLowercaseStringOrEmpty(model) === HEYGEN_VIDEO_AGENT_MODEL
       ? { generate: controls, imageToVideo: { enabled: false }, videoToVideo: { enabled: false } }
       : { generate: controls, imageToVideo: { enabled: true, ...controls } };
@@ -345,6 +346,7 @@ function buildFalVideoModeCapabilities(models: readonly string[]) {
 }
 
 export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
+  const promptCapabilities = { maxVideos: 1, ...PROMPT_ONLY_CONTROLS };
   return {
     id: "fal",
     label: "fal",
@@ -359,6 +361,19 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
     ],
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "fal", ...ctx }),
     resolveModelCapabilities: ({ model }) => resolveFalVideoModelCapabilities(model),
+    catalogByModel: {
+      [DEFAULT_FAL_VIDEO_MODEL]: {
+        modes: ["generate", "imageToVideo"],
+        capabilities: {
+          generate: promptCapabilities,
+          imageToVideo: { enabled: true, maxInputImages: 1, ...promptCapabilities },
+        },
+      },
+      [HEYGEN_VIDEO_AGENT_MODEL]: {
+        modes: ["generate"],
+        capabilities: { generate: promptCapabilities },
+      },
+    },
     capabilities: {
       generate: buildFalVideoModeCapabilities(SEEDANCE_2_VIDEO_MODELS),
       imageToVideo: {

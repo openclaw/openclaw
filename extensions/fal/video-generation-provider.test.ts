@@ -45,6 +45,29 @@ async function expectRejected(request: Partial<VideoGenerationRequest>, message:
 }
 
 describe("fal video generation provider", () => {
+  it("lists only supported modes and controls for MiniMax Live and HeyGen", () => {
+    const provider = buildFalVideoGenerationProvider();
+    const controls = {
+      maxVideos: 1,
+      supportsAspectRatio: false,
+      supportsResolution: false,
+      supportsSize: false,
+      supportsAudio: false,
+    };
+    expect(provider.catalogByModel?.["fal-ai/minimax/video-01-live"]).toEqual({
+      modes: ["generate", "imageToVideo"],
+      capabilities: {
+        generate: controls,
+        imageToVideo: { enabled: true, maxInputImages: 1, ...controls },
+      },
+    });
+    expect(provider.catalogByModel?.["fal-ai/heygen/v2/video-agent"]).toEqual({
+      modes: ["generate"],
+      capabilities: { generate: controls },
+    });
+    expect(provider.catalogByModel?.[referenceModel]).toBeUndefined();
+  });
+
   it.each([
     { inputImages: references("image", 1) },
     { inputVideos: references("video", 1) },
@@ -80,7 +103,9 @@ describe("fal video generation provider", () => {
         },
       );
       if (model === "fal-ai/heygen/v2/video-agent") {
-        await expect(generation).rejects.toThrow("does not support reference image inputs");
+        await expect(generation).rejects.toThrow(
+          "fal/fal-ai/heygen/v2/video-agent does not support image-to-video generation; skipping",
+        );
         expect(fetchGuardMock).not.toHaveBeenCalled();
         return;
       }
