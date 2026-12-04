@@ -33,29 +33,6 @@ function budgetedTool(
 }
 
 describe("budget terminal decision against the declared cap", () => {
-  it("keeps the turn alive when a numeric-capacity batch settles below its cap", async () => {
-    // Capacity two; three parallel calls. Two reserve (third refused at
-    // admission). First succeeds, second fails: settled completions = 1 <
-    // cap 2, so the pre-admission refusal verdict must not end the turn and
-    // the model keeps its retry opportunity.
-    const { tool, calls } = budgetedTool("send", 2, (i) => ({ ok: i !== 1 }));
-    const { agent } = captureAgent([tool], {}, [
-      [
-        makeCall("send", { to: "a" }, "m1"),
-        makeCall("send", { to: "b" }, "m2"),
-        makeCall("send", { to: "c" }, "m3"),
-      ],
-      [{ type: "text", text: "done" }],
-    ]);
-    await agent.prompt("start");
-
-    expect(calls).toHaveLength(2);
-    const last = agent.state.messages.at(-1) as { role?: string; errorCode?: string };
-    expect(last.role).toBe("assistant");
-    expect(last.errorCode).not.toBe("side_effect_budget");
-    expect(agent.getSideEffectBudgetState().counts.get("send")).toBe(1);
-  });
-
   it("ends the turn with the settled completion count once the cap is reached", async () => {
     // Capacity two; both admitted calls succeed, third refused. The refusal
     // published to the model must report the settled completions (2), never

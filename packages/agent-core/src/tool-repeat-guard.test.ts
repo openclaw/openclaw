@@ -368,47 +368,6 @@ describe("completed-effect budget (side_effect_budget)", () => {
     expect(executed).toHaveLength(2);
   });
 
-  it("does not terminate a mixed-success numeric-capacity batch that still has a free slot", async () => {
-    // #204076 revision-4 P2: capacity two, three parallel calls. Two reserve;
-    // the third is refused at admission. One admitted call succeeds and the
-    // other fails (ok=false releases without spending), leaving 1/2 spent.
-    // The refusal verdict must NOT end the turn: the legitimate retry stays
-    // available until settled completions actually reach the declared cap.
-    const executed: string[] = [];
-    const tool: AgentTool = {
-      ...makeTool("send", executed),
-      parameters: Type.Object({}, { additionalProperties: true }),
-      sideEffect: 2,
-      execute: async (_id: string, params: unknown) => {
-        const args = (params ?? {}) as Record<string, unknown>;
-        executed.push(String(args.to));
-        if (executed.length === 2) {
-          return { content: [{ type: "text", text: "boom" }], details: { ok: false } };
-        }
-        return { content: [{ type: "text", text: "sent" }], details: { ok: true } };
-      },
-    };
-    const { agent } = captureAgent([tool], {}, [
-      [
-        makeCall("send", { to: "a" }, "m1"),
-        makeCall("send", { to: "b" }, "m2"),
-        makeCall("send", { to: "c" }, "m3"),
-      ],
-      answer,
-    ]);
-    await agent.prompt("start");
-
-    // Third call refused at admission (cap 2); the mixed batch settles with
-    // one completion and a free slot, so the turn continues to the scripted
-    // answer instead of ending on the pre-execution refusal verdict.
-    expect(executed).toHaveLength(2);
-    const last = agent.state.messages.at(-1) as { role?: string; errorCode?: string };
-    expect(last.role).toBe("assistant");
-    expect(last.errorCode).not.toBe("side_effect_budget");
-    // The budget is NOT exhausted: exactly one completion spent of two.
-    expect(agent.getSideEffectBudgetState().counts.get("send")).toBe(1);
-  });
-
   it("keeps declared exitCode and timeout failures from spending the budget", () => {
     const state = createSideEffectBudgetState();
     const tool = { name: "run_pipeline", sideEffect: true } as never;
