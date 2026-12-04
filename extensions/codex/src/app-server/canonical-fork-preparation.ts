@@ -16,6 +16,7 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
 import { prepareCodexWorkspaceDeveloperInstructions } from "./attempt-workspace-context.js";
 import { resolveOpenClawExecPolicyForCodexAppServer } from "./config-exec-approvals.js";
+import { readCodexEffectiveConfig } from "./config-layer-policy.js";
 import { assertCodexModelBackedReviewerEffectiveConfig } from "./config-reviewer.js";
 import { resolveCodexSupervisionAppServerRuntimeOptions } from "./config.js";
 import { renderCodexThreadPolicy } from "./developer-instruction-sections.js";
@@ -27,6 +28,10 @@ import {
   buildCodexNativeHookRelayId,
   resolveCodexNativeHookRelayEvents,
 } from "./native-hook-relay.js";
+import {
+  buildCodexNativeToolNames,
+  resolveCodexNativeModelInputTools,
+} from "./native-model-input-tools.js";
 import {
   applyCodexNativeSkillIsolation,
   resolveCodexNativeSkillIsolation,
@@ -225,11 +230,19 @@ export async function prepareCanonicalCodexFork(params: {
     await assertCodexNativeHookRelayAllowed(context.client);
     assertCurrent();
   }
-  await assertCodexModelBackedReviewerEffectiveConfig({
+  const reviewerConfig = await assertCodexModelBackedReviewerEffectiveConfig({
     client: context.client,
     approvalsReviewer: appServer.approvalsReviewer,
     cwd,
   });
+  // Only a spawn-scoped matcher needs to look up the fork's V2 namespace.
+  const needsSpawnNamespace = events.some(
+    (event) =>
+      relay.shouldRelayEvent(event) && relay.toolMatcherForEvent(event)?.includes("spawn_agent"),
+  );
+  const effectiveConfig =
+    reviewerConfig ??
+    (needsSpawnNamespace ? await readCodexEffectiveConfig(context.client, cwd, {}) : undefined);
   assertCurrent();
   const workspaceInstructions = await prepareCodexWorkspaceDeveloperInstructions({
     config,
@@ -268,6 +281,9 @@ export async function prepareCanonicalCodexFork(params: {
       appServer.networkProxy?.configPatch,
       buildCodexNativeHookRelayConfig({
         relay,
+        nativeToolNames: buildCodexNativeToolNames(
+          effectiveConfig ? resolveCodexNativeModelInputTools(effectiveConfig.config) : undefined,
+        ),
         events,
         clearOmittedEvents: true,
         ...(appServer.nativeHookRelay

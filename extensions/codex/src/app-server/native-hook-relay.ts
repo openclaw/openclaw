@@ -23,7 +23,10 @@ import type { CodexAppServerRuntimeOptions } from "./config.js";
 import type { CodexInferenceThreadQualification } from "./inference-qualification.js";
 import { createCodexNativeHookRemoteCredential } from "./native-hook-relay-remote.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
-import type { CodexNativeModelInputTools } from "./native-model-input-tools.js";
+import type {
+  CodexNativeModelInputTools,
+  CodexNativeToolNames,
+} from "./native-model-input-tools.js";
 import type { CodexNativeProcessAuthority } from "./native-process-authority.js";
 import { NativeModelInputReceiverLineageError } from "./native-subagent-model-input.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
@@ -53,26 +56,6 @@ const CODEX_NATIVE_HOOK_RELAY_DEFAULT_TIMEOUT_SEC = 10;
 const CODEX_NATIVE_HOOK_RELAY_UNREGISTER_GRACE_MS = 10_000;
 const CODEX_NATIVE_HOOK_RELAY_UNREGISTER_EXTRA_GRACE_MS = 5_000;
 const MAX_PENDING_DIRECT_CHILD_ADMISSIONS = 32;
-const CODEX_NATIVE_SPAWN_HOOK_NAMES: readonly string[] = ["spawn_agent", "Agent"];
-
-const CODEX_HOOK_MATCHER_NAMES_BY_TOOL_ID: Readonly<Record<string, readonly string[]>> = {
-  exec: ["Bash", "exec", "exec_command"],
-  process: ["process", "write_stdin"],
-  read: ["read", "Read", "read_file"],
-  write: ["write", "Write"],
-  edit: ["edit", "Edit"],
-  ls: ["ls", "list_dir"],
-  grep: ["grep", "Grep", "grep_files"],
-  find: ["find", "Glob"],
-  view_image: ["view_image"],
-  apply_patch: ["apply_patch", "Write", "Edit"],
-  spawn_agent: CODEX_NATIVE_SPAWN_HOOK_NAMES,
-};
-
-// Codex reports a V2 tool as `<namespace><name>`; the namespace is configurable.
-const CODEX_NAMESPACED_HOOK_MATCHERS_BY_TOOL_ID: Readonly<Record<string, string>> = {
-  spawn_agent: "[a-z0-9_-]+spawn_agent",
-};
 
 type CodexHookEventName = "PreToolUse" | "PostToolUse" | "PermissionRequest" | "Stop";
 
@@ -212,6 +195,7 @@ export function createCodexNativeHookRelay(params: {
     tools?: CodexNativeModelInputTools;
     readQualification: (threadId: string) => CodexInferenceThreadQualification | undefined;
   };
+  nativeToolNames: CodexNativeToolNames;
   remoteCallback?: {
     config: NonNullable<CodexAppServerRuntimeOptions["nativeHookRelay"]>;
     client: CodexAppServerClient;
@@ -270,6 +254,7 @@ export function createCodexNativeHookRelay(params: {
     sessionId: params.sessionId,
     ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
     ...(params.config ? { config: params.config } : {}),
+    nativeToolNames: params.nativeToolNames,
     autoApproveMcpTools: params.autoApproveMcpTools,
     projectedMcpServers: params.projectedMcpServers,
     runId: params.runId,
@@ -307,9 +292,7 @@ export function createCodexNativeHookRelay(params: {
             ],
             admit: async (invocation, assertAdmissionCurrent, preparation) => {
               const payload = invocation.rawPayload;
-              const toolName = CODEX_NATIVE_SPAWN_HOOK_NAMES.includes(invocation.toolName ?? "")
-                ? "spawn_agent"
-                : invocation.toolName;
+              const toolName = invocation.toolName;
               if (params.nativeModelAdmission && toolName && modelInputTools.includes(toolName)) {
                 const admission = params.nativeModelAdmission;
                 if (toolName.endsWith("spawn_agent")) {
@@ -366,7 +349,7 @@ export function createCodexNativeHookRelay(params: {
               }
               if (
                 !params.nativeProcessAuthority ||
-                !["Bash", "exec", "exec_command"].includes(invocation.toolName ?? "")
+                !["Bash", "exec"].includes(invocation.toolName ?? "")
               ) {
                 return undefined;
               }
@@ -618,6 +601,7 @@ const CODEX_SESSION_FLAGS_HOOK_SOURCE_PATHS = [
 
 export function buildCodexNativeHookRelayConfig(params: {
   relay: NativeHookRelayCommandPlan;
+  nativeToolNames: CodexNativeToolNames;
   events?: readonly NativeHookRelayEvent[];
   hookTimeoutSec?: number;
   clearOmittedEvents?: boolean;
@@ -651,7 +635,10 @@ export function buildCodexNativeHookRelayConfig(params: {
       timeoutMs: resolveCodexNativeHookRelayCommandTimeoutMs(timeout),
       ...(params.remoteCredentialPath ? { remoteCredentialPath: params.remoteCredentialPath } : {}),
     });
-    const matcher = buildCodexNativeToolMatcher(params.relay.toolMatcherForEvent(event));
+    const matcher = buildCodexNativeToolMatcher(
+      params.relay.toolMatcherForEvent(event),
+      params.nativeToolNames,
+    );
     // Codex hashes the installed matcher group; retain the omitted match-all
     // matcher because null becomes an empty TOML string before native hashing.
     const group = {
@@ -708,41 +695,26 @@ function resolveCodexNativeHookRelayCommandTimeoutMs(hookTimeoutSec: number | un
   return Math.max(1, parentTimeoutMs - parentMarginMs);
 }
 
-function buildCodexNativeToolMatcher(toolNames: readonly string[] | undefined): string | undefined {
+function buildCodexNativeToolMatcher(
+  toolNames: readonly string[] | undefined,
+  nativeToolNames: CodexNativeToolNames,
+): string | undefined {
   if (toolNames === undefined) {
     return undefined;
   }
   if (toolNames.length === 0) {
     throw new TypeError("Codex native hook matcher requires at least one tool name");
   }
-  const nativeNames = new Set<string>();
-  const namespacedPatterns = new Set<string>();
-  let hasCustomToolName = false;
-  for (const toolName of toolNames) {
-    const canonicalToolName = toolName.trim();
-    if (!canonicalToolName || canonicalToolName === "*") {
-      throw new TypeError("Codex native hook matcher requires canonical OpenClaw tool ids");
-    }
-    const nativeAliases = CODEX_HOOK_MATCHER_NAMES_BY_TOOL_ID[canonicalToolName];
-    if (!nativeAliases) {
-      hasCustomToolName = true;
-    }
-    for (const nativeName of nativeAliases ?? [canonicalToolName]) {
-      nativeNames.add(nativeName);
-    }
-    const namespacedPattern = CODEX_NAMESPACED_HOOK_MATCHERS_BY_TOOL_ID[canonicalToolName];
-    if (namespacedPattern) {
-      namespacedPatterns.add(namespacedPattern);
+  const toolIds = new Set(toolNames.map((toolName) => toolName.trim()));
+  if (toolIds.has("") || toolIds.has("*")) {
+    throw new TypeError("Codex native hook matcher requires canonical OpenClaw tool ids");
+  }
+  // Inverts the relay's resolution table; unmapped tool ids match their own native name,
+  // case-insensitively because the relay lowercases unmapped names.
+  for (const [nativeName, toolId] of nativeToolNames) {
+    if (toolIds.has(toolId)) {
+      toolIds.add(nativeName);
     }
   }
-  const sortedNames = Array.from(nativeNames).toSorted();
-  if (
-    !hasCustomToolName &&
-    namespacedPatterns.size === 0 &&
-    sortedNames.every((toolName) => /^[A-Za-z0-9_]+$/.test(toolName))
-  ) {
-    return sortedNames.join("|");
-  }
-  const patterns = [...sortedNames.map(escapeRegExp), ...namespacedPatterns];
-  return `(?i)^(?:${patterns.join("|")})$`;
+  return `(?i)^(?:${Array.from(toolIds).toSorted().map(escapeRegExp).join("|")})$`;
 }
