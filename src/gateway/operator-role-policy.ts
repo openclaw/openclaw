@@ -408,6 +408,12 @@ export function resolveOperatorRolePolicy(
   );
 }
 
+/** A role's project grant and the verified GitHub accounts of the person it applies to. */
+export type CurrentProjectGrant = {
+  projects: NonNullable<GatewayOperatorRoleDefinition["projects"]>;
+  githubAccountIds?: readonly number[];
+};
+
 type ProjectGrantSubject =
   | { client: GatewayClient | null | undefined }
   | {
@@ -423,17 +429,25 @@ type ProjectGrantSubject =
 export function resolveCurrentProjectGrant(
   cfg: OpenClawConfig,
   subject: ProjectGrantSubject,
-): GatewayOperatorRoleDefinition["projects"] {
+): CurrentProjectGrant | undefined {
   if ("profileId" in subject) {
     const { profileId } = subject;
-    return openclawIdSubjectRolePolicy(subject.openclawIdPrincipal, () => {
+    // One reader for the profile's identity and verified GitHub accounts.
+    const profileAccess = (id: string) => captureResidentUserProfileAccess(id);
+    const projects = openclawIdSubjectRolePolicy(subject.openclawIdPrincipal, () => {
       const policy = resolveOperatorRolePolicyForProfile(profileId, cfg);
-      return policy &&
-        profileId &&
-        captureResidentUserProfileAccess(profileId).assertCurrent().id !== profileId
+      return policy && profileId && profileAccess(profileId).assertCurrent().id !== profileId
         ? undefined
         : policy;
     })?.projects;
+    if (!projects) {
+      return undefined;
+    }
+    // Private granted repositories also need the person's own verified GitHub access.
+    const githubAccountIds = profileId
+      ? profileAccess(profileId).readCurrentFacts().githubAccountIds
+      : undefined;
+    return githubAccountIds?.length ? { projects, githubAccountIds } : { projects };
   }
   const { client } = subject;
   if (!resolveOperatorRolePolicy(client ?? null, cfg)) {

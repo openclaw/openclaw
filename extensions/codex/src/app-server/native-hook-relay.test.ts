@@ -677,8 +677,18 @@ describe("Codex native hook relay config", () => {
       expect.objectContaining({ matcher: "Bash|exec|exec_command" }),
     ]);
     expect(config["hooks.PostToolUse"]).toEqual([
-      expect.objectContaining({ matcher: "Agent|Edit|Write|apply_patch|spawn_agent" }),
+      expect.objectContaining({
+        matcher: "(?i)^(?:Agent|Edit|Write|apply_patch|spawn_agent|[a-z0-9_-]+spawn_agent)$",
+      }),
     ]);
+    const [postToolUse] = config["hooks.PostToolUse"] as [{ matcher: string }];
+    const matcher = new RegExp(postToolUse.matcher.replace("(?i)", ""), "i");
+    for (const name of ["spawn_agent", "collaborationspawn_agent", "crew-1spawn_agent"]) {
+      expect(matcher.test(name), name).toBe(true);
+    }
+    for (const name of ["collaborationsend_message", "spawn_agent_status"]) {
+      expect(matcher.test(name), name).toBe(false);
+    }
     expect(JSON.stringify(config)).not.toContain("web_search");
   });
 

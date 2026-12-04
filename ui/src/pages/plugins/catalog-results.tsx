@@ -39,6 +39,7 @@ import type { PluginDiscoveryIntent, PluginDiscoveryState } from "./plugin-disco
 import {
   indexInstalledCatalog,
   installedState,
+  isPinnedInCategory,
   PLUGIN_PREVIEW_SIZE,
 } from "./plugin-overview-previews.ts";
 import { renderPluginRowMessage, type PluginRowMessage } from "./plugin-row-message.tsx";
@@ -295,7 +296,9 @@ function CatalogSection(params: {
                   <CatalogCard
                     plugin={plugin()}
                     state={params.state}
-                    showInstalledLabel={params.id === "featured"}
+                    showInstalledLabel={
+                      params.id === "featured" || isPinnedInCategory(plugin(), params.id)
+                    }
                   />
                 )}
               </For>
@@ -467,7 +470,9 @@ function RawResults(props: CatalogResultsState): JSX.Element {
                   plugin={plugin()}
                   state={props}
                   contentRef={contentRef}
-                  showInstalledLabel={props.intent === "featured"}
+                  showInstalledLabel={
+                    props.intent === "featured" || isPinnedInCategory(plugin(), props.category)
+                  }
                 />
               )}
             </PluginCatalogGrid>
@@ -479,13 +484,35 @@ function RawResults(props: CatalogResultsState): JSX.Element {
   );
 }
 
-function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX.Element {
-  const items = createMemo(() => props.listed);
-  const hasCategoryItems = createMemo(() =>
-    items().some((plugin) =>
-      props.categories.some((category) => plugin.catalog.categories.includes(category.slug)),
-    ),
-  );
+function GroupedCatalog(
+  props: CatalogResultsState & {
+    loading?: boolean;
+    available: (item: PluginDiscoveryEntry) => boolean;
+  },
+): JSX.Element {
+  const sourceItems = createMemo(() => props.result?.items ?? NO_ENTRIES);
+  const itemsByCategory = createMemo(() => {
+    const shelves = new Map<string, PluginDiscoveryEntry[]>();
+    for (const item of sourceItems()) {
+      const available = props.available(item);
+      for (const slug of item.catalog.categories) {
+        if (!available && !isPinnedInCategory(item, slug)) {
+          continue;
+        }
+        const shelf = shelves.get(slug);
+        if (shelf) {
+          shelf.push(item);
+        } else {
+          shelves.set(slug, [item]);
+        }
+      }
+    }
+    for (const [slug, shelf] of shelves) {
+      shelf.sort((left, right) => comparePluginCatalogEntries(left, right, slug));
+    }
+    return shelves;
+  });
+  const hasCategoryItems = () => props.categories.some(({ slug }) => itemsByCategory().has(slug));
   const hasAnySection = () =>
     props.featured.length > 0 ||
     props.trending.length > 0 ||
@@ -494,7 +521,7 @@ function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX
   return (
     <>
       {!hasAnySection() && !props.loading && !props.error && !props.remoteError ? (
-        renderCatalogEmptyState(items().length < (props.result?.items.length ?? 0))
+        renderCatalogEmptyState(props.listed.length < (props.result?.items.length ?? 0))
       ) : (
         <>
           <For each={PROMOTED_SECTIONS}>
@@ -515,11 +542,7 @@ function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX
                 id={category().slug}
                 title={category().label}
                 hasPreviewCursor={Boolean(category().previewCursor)}
-                items={items()
-                  .filter((plugin) => plugin.catalog.categories.includes(category().slug))
-                  .toSorted((left, right) =>
-                    comparePluginCatalogEntries(left, right, category().slug),
-                  )}
+                items={itemsByCategory().get(category().slug) ?? NO_ENTRIES}
                 onViewAll={() => props.onCategoryChange(category().slug)}
                 state={props}
               />
@@ -569,17 +592,23 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
         left.selection === right.selection && left.ids.size === right.ids.size,
     },
   );
-  const listable = (plugin: PluginDiscoveryEntry) =>
-    installedState(plugin, installedByCatalogId()) === null || installedHere().ids.has(plugin.id);
+  const listable = (plugin: PluginDiscoveryEntry, shelf: string | null) =>
+    isPinnedInCategory(plugin, shelf) ||
+    installedState(plugin, installedByCatalogId()) === null ||
+    installedHere().ids.has(plugin.id);
   const listed = createMemo(
     () => {
       const items = props.result?.items ?? NO_ENTRIES;
-      return query() || intent() === "featured" ? items : items.filter(listable);
+      return query() || intent() === "featured"
+        ? items
+        : items.filter((plugin) => listable(plugin, category()));
     },
     { equals: sameEntries },
   );
   // Featured always keeps its curated lineup; Trending fills its preview with plugins to add.
-  const trending = createMemo(() => props.trending.filter(listable), { equals: sameEntries });
+  const trending = createMemo(() => props.trending.filter((plugin) => listable(plugin, null)), {
+    equals: sameEntries,
+  });
   const grouped = () => !query() && intent() === "all" && category() === null;
   // Publisher headers must not repeat the virtualizer's scroll compensation.
   const windowed = () => !grouped() && listed().length > 60;
@@ -633,6 +662,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
                   categories={visibleCategories()}
                   installedByCatalogId={installedByCatalogId()}
                   listed={listed()}
+                  available={(item) => listable(item, null)}
                   trending={trending()}
                   loading={true}
                 />
@@ -670,6 +700,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
                 categories={visibleCategories()}
                 installedByCatalogId={installedByCatalogId()}
                 listed={listed()}
+                available={(item) => listable(item, null)}
                 trending={trending()}
               />
             ) : props.hasCurrentResult || !recordedError() ? (

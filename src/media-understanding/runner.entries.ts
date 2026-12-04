@@ -63,7 +63,11 @@ import {
 } from "./provider-execution.js";
 import { getMediaUnderstandingProvider, normalizeMediaProviderId } from "./provider-registry.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
-import { resolveCliModelEntry, resolveEntryRunOptions } from "./resolve.js";
+import {
+  resolveCliModelEntry,
+  resolveEntryRunOptions,
+  resolveImageRequestEndpoint,
+} from "./resolve.js";
 import { isTranscriptArtifactText } from "./transcription-text.js";
 import type { AudioTranscriptionRequest } from "./types.js";
 
@@ -255,6 +259,7 @@ export async function runProviderEntry(params: {
     }
     const provider = getMediaUnderstandingProvider(requestProviderId, params.providerRegistry);
     const imageInput = {
+      requestEndpoint: resolveImageRequestEndpoint(params.config, entry),
       buffer: optimizedMedia.buffer,
       fileName: optimizedMedia.fileName ?? media.fileName,
       mime: optimizedMedia.mime,

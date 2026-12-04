@@ -225,6 +225,7 @@ function ConfigBody(props: {
         <TalkSettingsPage
           presentationRetired={props.config.presentationRetired}
           configObject={props.configObject}
+          settingsDisclosed={props.config.configReadAccess !== "denied"}
           mutationDisabled={props.state.mutationDisabled()}
           schema={config().schema}
           buildEditor={() => editor("talk", t("tabs.talk"), talkSettingsSchema(config().schema))}

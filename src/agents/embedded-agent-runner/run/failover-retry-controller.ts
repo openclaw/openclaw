@@ -142,9 +142,10 @@ export function createEmbeddedRunFailoverRetryController(input: {
     profileId?: string;
     reason?: AuthProfileFailureReason | null;
     modelId?: string;
+    message?: string;
     retryAfterMs?: number;
   }) => {
-    const { profileId, reason } = failure;
+    const { profileId, reason, message } = failure;
     if (
       preparedRuntime.snapshot().pluginHarnessOwnsTransport &&
       (reason === "auth" || reason === "auth_permanent")
@@ -171,10 +172,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       retryAfterMs: failure.retryAfterMs,
     };
     if (profileId) {
-      await markAuthProfileFailure({
-        ...failureParams,
-        profileId,
-      });
+      await markAuthProfileFailure({ ...failureParams, profileId, message });
       return;
     }
     const apiKeyInfo = preparedRuntime.getApiKeyInfo();
@@ -366,7 +364,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retry.reason !== "overloaded" &&
         retry.reason !== "server_error" &&
         retry.reason !== "timeout" &&
-        retry.reason !== "output_limit"
+        retry.reason !== "output_limit" &&
+        retry.sameModelRetry !== true
       ) {
         recordDecision("rejected", "non_transient");
         return false;
@@ -494,6 +493,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
             profileId: preparedRuntime.snapshot().lastProfileId,
             reason: resolveProfileFailureReason("rate_limit", { transientRateLimit: true }),
             modelId,
+            message: retry.message,
             retryAfterMs: retry.retryAfterMs,
           });
         } catch (error) {

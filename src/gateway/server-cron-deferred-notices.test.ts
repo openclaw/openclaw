@@ -98,21 +98,42 @@ it("retains the notice until adoption, not preparation, and never replays it aft
   }
 });
 
-it("keeps a one-shot notice for the edited time, not an earlier forced run", async () => {
+const scheduleEdits = [
+  ["at", "at"],
+  ["cron", "cron"],
+  ["every", "every"],
+  ["every", "at"],
+] as const;
+it.each(scheduleEdits)("keeps notices when editing %s to %s", async (from, to) => {
   const adapter = gateway();
+  const earlier = Date.parse("2030-01-02T11:00:00Z");
+  const later = earlier + 3_600_000;
+  const now = earlier - 60_000;
   const cron = new CronService(
     cronTestDeps({
       storePath: resolveDefaultCronStorePath(process.env),
       cronEnabled: false,
       defaultAgentId: "main",
       ...adapter,
+      nowMs: () => now,
     }),
   );
-  const earlier = Date.now() + 60_000;
-  const at = (ms: number) => ({ kind: "at" as const, at: new Date(ms).toISOString() });
-  const job = await cron.add(cronTestInput({ ...receiver, schedule: at(earlier + 60_000) }));
-  await adapter.deferSessionEvent("Bring the umbrella", job, undefined, () => {}, earlier + 60_000);
-  const edited = await cron.update(job.id, { schedule: at(earlier) });
+  const schedule = (kind: typeof from, ms: number) => {
+    if (kind === "every") {
+      return { kind: "every" as const, everyMs: ms - now };
+    }
+    return kind === "at"
+      ? { kind: "at" as const, at: new Date(ms).toISOString() }
+      : {
+          kind: "cron" as const,
+          expr: `0 ${new Date(ms).getUTCHours()} * * *`,
+          tz: "UTC",
+          staggerMs: 0,
+        };
+  };
+  const job = await cron.add(cronTestInput({ ...receiver, schedule: schedule(from, later) }));
+  await adapter.deferSessionEvent("Bring the umbrella", job, undefined, () => {}, later);
+  const edited = await cron.update(job.id, { schedule: schedule(to, earlier) });
   expect(await occurrenceNotices(edited, earlier - 1, false, adapter)).toEqual([]);
   expect(await occurrenceNotices(edited, earlier, false, adapter)).toEqual(["Bring the umbrella"]);
   resetSystemEventsForTest();

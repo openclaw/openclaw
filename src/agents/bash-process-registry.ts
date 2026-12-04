@@ -67,6 +67,7 @@ type PendingPollDelivery = PollOutput & {
 export interface ProcessSession {
   id: string;
   command: string;
+  title?: string;
   scopeKey?: string;
   sessionKey?: string;
   /** Runtime selected by the sandbox owner, including detached command cleanup. */
@@ -128,6 +129,8 @@ export interface ProcessSession {
   output: ProcessOutput;
   /** Every output chunk in order, beyond the in-memory caps; kept only when the agent needs it. */
   outputFile?: PrivateTempFileStream;
+  /** Existing supervisor log, while the durable process record retains it. */
+  logPath?: string;
   readonly aggregated: string;
   readonly tail: string;
   exitCode?: number | null;
