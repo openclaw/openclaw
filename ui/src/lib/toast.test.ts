@@ -47,6 +47,47 @@ it("requires an explicit severity, including neutral outcomes", () => {
 });
 
 describe("shared toast", () => {
+  it.each([
+    { lifetime: "the seven-second default", durationMs: undefined, deadline: 7_000 },
+    { lifetime: "a caller-selected duration", durationMs: 12_000, deadline: 12_000 },
+  ])("dismisses an error toast at $lifetime", async ({ durationMs, deadline }) => {
+    vi.useFakeTimers();
+    const host = await mountHost();
+    const message = "Couldn’t save this setting.";
+    const onDismiss = vi.fn();
+    showToast({ severity: "error", message, durationMs, onDismiss });
+
+    await vi.advanceTimersByTimeAsync(deadline - 1);
+    await settleHost(host);
+    expect(host.querySelector('[role="alert"][data-active="true"]')?.textContent).toContain(
+      message,
+    );
+
+    await vi.advanceTimersByTimeAsync(1 + EXIT_MS);
+    await settleHost(host);
+    expect(titles(host)).toEqual([]);
+    expect(onDismiss).toHaveBeenCalledExactlyOnceWith("timeout");
+  });
+
+  it("keeps an error toast until dismissed when the caller opts out of a deadline", async () => {
+    vi.useFakeTimers();
+    const host = await mountHost();
+    const message = "Couldn’t finish the operation.";
+    const onDismiss = vi.fn();
+    showToast({ severity: "error", message, durationMs: null, onDismiss });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settleHost(host);
+    expect(titles(host)).toEqual([message]);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    host.querySelector<HTMLButtonElement>(".app-toast__dismiss")!.click();
+    await vi.advanceTimersByTimeAsync(EXIT_MS);
+    await settleHost(host);
+    expect(titles(host)).toEqual([]);
+    expect(onDismiss).toHaveBeenCalledExactlyOnceWith("dismiss");
+  });
+
   it("keeps redacted error details collapsed until opened", async () => {
     const host = await mountHost();
     showToast({

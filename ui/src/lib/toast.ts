@@ -61,7 +61,7 @@ const TOAST_DURATION_MS: Record<ToastSeverity | "neutral", number> = {
   info: 6_000,
   progress: 6_000,
   warning: 8_000,
-  error: 10_000,
+  error: 7_000,
 };
 const TOAST_EXIT_MS = 200;
 const ANCHORED_EXIT_FALLBACK_MS = 450;
