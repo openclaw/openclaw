@@ -116,11 +116,6 @@
   min-width: 0;
 }
 
-/* The dialog is the surface: what sits in it is rows, not a card in a card. */
-.channels-detail__body {
-  align-content: start;
-}
-
 /* Connection errors and suggested fixes can contain unbroken account or destination IDs. */
 .channels-detail__body > .callout {
   overflow-wrap: anywhere;
