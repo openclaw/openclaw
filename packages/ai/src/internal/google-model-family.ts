@@ -22,3 +22,16 @@ export function isGoogleGemini3ThinkingLevelModel(modelId: string): boolean {
     isGoogleGemini4Model(modelId)
   );
 }
+
+/** Interactions preview models that accept in-history system_input steps. */
+export function supportsGoogleInteractionsSystemInput(
+  api: string | null | undefined,
+  modelId: string | undefined,
+): boolean {
+  if (api !== "google-interactions" || !modelId) {
+    return false;
+  }
+  const normalized = normalizeLowercaseStringOrEmpty(modelId);
+  const id = normalized.slice(normalized.lastIndexOf("/") + 1);
+  return id === "gemini-4-carbon" || id === "gemini-4-neon" || id === "gemini-4-hydrogen";
+}

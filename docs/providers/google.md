@@ -192,6 +192,19 @@ billed at the new model's rate ([Gemini API changelog](https://ai.google.dev/gem
 OpenClaw marks `google/gemini-2.5-pro` and `google/gemini-2.5-flash` as deprecated
 but keeps configured refs unchanged; choose a replacement model yourself.
 
+## Mid-conversation instructions
+
+On the Interactions API (`v1beta`), OpenClaw sends trusted per-turn runtime
+context as a text-only `system_input` directly before its user turn on
+`gemini-4-carbon`, `gemini-4-neon`, and `gemini-4-hydrogen`. Earlier updates stay
+in the conversation and replay unchanged. New facts can supersede earlier facts
+without rewriting the initial system instruction.
+
+OpenClaw keeps full-history replay with `store: false`; it does not store or chain
+Google interaction IDs. Other models and the GenerateContent transport keep
+their existing message format. Cache reuse still depends on Google's reported
+usage. See [Google's preview rules](https://aistudio.google.com/docs/mid-conversation-instructions).
+
 ## Capabilities
 
 | Capability             | Supported                     |

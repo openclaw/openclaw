@@ -1,6 +1,7 @@
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import packageManifest from "../../package.json" with { type: "json" };
 import { getAiTransportHost } from "../host.js";
+import { supportsGoogleInteractionsSystemInput } from "../internal/google-model-family.js";
 import { transformProviderMessages } from "../provider-transcript-transform.js";
 import {
   PROVIDER_MODEL_INPUT,
@@ -8,7 +9,12 @@ import {
   type ProviderModel,
   type ProviderStreamOptions,
 } from "../provider-types.js";
-import type { Model, ModelRequestHeaders } from "../types.js";
+import {
+  isRuntimeContextMessage,
+  runtimeContextContentToText,
+  type Model,
+  type ModelRequestHeaders,
+} from "../types.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
 import {
@@ -53,6 +59,10 @@ type GoogleInteractionsStep =
         | { type: "image"; mime_type: string; data: string }
         | { type: "video"; mime_type: string; data: string; processing?: Record<string, unknown> }
       >;
+    }
+  | {
+      type: "system_input";
+      content: Array<{ type: "text"; text: string }>;
     }
   | {
       type: "thought";
@@ -114,8 +124,24 @@ function convertMessages<T extends GoogleApiType>(
   // SAFETY: transformProviderMessages keeps only video blocks the provider input admits.
   const messages = transformed as ProviderContext["messages"];
 
+  const systemInput = supportsGoogleInteractionsSystemInput(model.api, model.id);
+  let nextIndex = 0;
   for (const message of messages) {
+    nextIndex++;
     if (message.role === "user") {
+      const next = messages[nextIndex];
+      if (
+        systemInput &&
+        isRuntimeContextMessage(message) &&
+        next?.role === "user" &&
+        !isRuntimeContextMessage(next)
+      ) {
+        const text = sanitizeSurrogates(runtimeContextContentToText(message.content));
+        if (text.trim()) {
+          steps.push({ type: "system_input", content: [{ type: "text", text }] });
+          continue;
+        }
+      }
       const sourceContent = message.content;
       const parts =
         typeof sourceContent === "string"

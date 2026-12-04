@@ -4,6 +4,8 @@ export {
   isGoogleGemini3FlashModel,
   isGoogleGemini3ProModel,
   isGoogleGemini3ThinkingLevelModel,
+  // Private local-only capability; public SDK export budget delta: zero.
+  supportsGoogleInteractionsSystemInput,
 } from "@openclaw/ai/internal/google-model-family";
 
 // Provider policies load eagerly; keep this module free of streaming runtime imports.

@@ -1,9 +1,11 @@
 import type {
   ProviderFailoverErrorContext,
+  ProviderReplayPolicyContext,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
 import { createPayloadPatchStreamWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
+import { supportsGoogleInteractionsSystemInput } from "openclaw/plugin-sdk/provider-thinking-runtime";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { stripGoogleProviderPrefix } from "./model-id.js";
@@ -14,10 +16,17 @@ import {
 } from "./provider-policy.js";
 import { sanitizeGoogleThinkingPayload } from "./thinking-api.js";
 
+const googleGeminiReplayHooks = buildProviderReplayFamilyHooks({ family: "google-gemini" });
+
 export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
-  ...buildProviderReplayFamilyHooks({
-    family: "google-gemini",
-  }),
+  ...googleGeminiReplayHooks,
+  buildReplayPolicy: (ctx: ProviderReplayPolicyContext) => {
+    const policy = googleGeminiReplayHooks.buildReplayPolicy?.(ctx);
+    if (policy && supportsGoogleInteractionsSystemInput(ctx.modelApi, ctx.modelId)) {
+      policy.appendOnlyRuntimeContext = true;
+    }
+    return policy;
+  },
   ...buildProviderToolCompatFamilyHooks("gemini"),
   resolveThinkingProfile: resolveGoogleThinkingProfile,
   wrapStreamFn: (ctx: ProviderWrapStreamFnContext) =>
