@@ -127,7 +127,6 @@ export async function prepareSessionsSendCommunication(params: {
     a2aPolicy: createAgentToAgentPolicy(policyConfig, { sandboxed }),
   }));
   let acceptedRunId: string | undefined;
-  let peerReplyRunId: string | undefined;
   let execReply: SessionSendExecReply | undefined;
   let closed = false;
   let dirty = false;
@@ -611,10 +610,7 @@ export async function prepareSessionsSendCommunication(params: {
       ) {
         return withSessionSendDelivery(
           {
-            execReply:
-              runId === peerReplyRunId
-                ? (execReply ??= observeSessionSendExecReply(endpoint, runId))
-                : undefined,
+            execReply: execReply?.ownsRun(runId) ? execReply : undefined,
             delivery: {
               version: 1,
               runId,
@@ -659,7 +655,9 @@ export async function prepareSessionsSendCommunication(params: {
       callGateway,
       ownedTask,
       expectPeerExecReply(runId: string) {
-        peerReplyRunId = runId;
+        if (!closed && context && source[0]!.entry) {
+          execReply = observeSessionSendExecReply(target[0]!, runId);
+        }
       },
       sourceSandboxed: sandboxed,
       captureReplyAdmission: (runId: string): SessionSendReplyAdmission => {
