@@ -36,6 +36,8 @@ type PluginToolMeta = {
   workspaceAccess?: boolean | "execute";
   replaySafe?: boolean;
   sideEffecting?: boolean;
+  /** Completed-effect budget opt-in (manifest `sideEffectBudget`). */
+  sideEffectBudget?: true | number;
   trustedLocalMedia?: boolean;
   /** Node-claimed plugin ids can match denies, but cannot grant plugin-scoped access. */
   ownerUnverified?: true;

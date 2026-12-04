@@ -126,4 +126,11 @@ export interface PromptOptions {
   preflightResult?: (success: boolean) => void;
   /** Internal identity for a current user turn that is already durable. */
   persistedUserIdempotencyKey?: string;
+  /**
+   * Marks this submission as a host-generated continuation of the accepted input
+   * (unsettled-tail/recovery), not new human input (#204076 revision-7 P1). The
+   * runtime user message carries llm-core's `synthetic` admission fact so agent-core
+   * does not refill completed side-effect/tool-repeat windows for it.
+   */
+  internalContinuation?: true;
 }

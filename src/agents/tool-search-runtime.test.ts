@@ -1,4 +1,4 @@
-import { Agent, type AgentEvent, type AgentTool } from "openclaw/plugin-sdk/agent-core";
+import { Agent, type AgentEvent, type AgentTool, type AgentToolResult } from "openclaw/plugin-sdk/agent-core";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareDispatchArguments } from "../../packages/agent-core/src/dispatch-call.js";
@@ -13,7 +13,9 @@ import {
   SecretSurfaceUnavailableError,
   setActiveDegradedSecretOwners,
 } from "../secrets/runtime-degraded-state.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
+import { createSideEffectBudgetState } from "../../packages/agent-core/src/tool-repeat-guard.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import { codeModeReplayIdForToolCall } from "./code-mode-bridge.js";
@@ -626,6 +628,289 @@ describe("Tool Search catalog indexing", () => {
       expect.objectContaining({ name: "meteor_beta" }),
     ]);
     await expect(runtime.search("orchard_alpha")).resolves.toEqual([]);
+  });
+});
+
+describe("Tool Search catalog side-effect budget", () => {
+  it("blocks a second dispatcher in-flight while an accepted call is still running", async () => {
+    // Issue #204076 shipped behaviour: both dispatchers are admitted before any
+    // completion, but the resolved target is busy — the budget must refuse the
+    // second call instead of letting two side effects land. (Gateway e2e
+    // proved this race: marker file received two executions.)
+    let executed = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const deliver: AnyAgentTool = {
+      name: "deliver_mail",
+      label: "deliver_mail",
+      description: "Send a message",
+      parameters: Type.Object({ dest: Type.String() }),
+      sideEffect: true,
+      execute: vi.fn(async (_toolCallId: string, _params): Promise<AgentToolResult<unknown>> => {
+        executed += 1;
+        await gate;
+        return { content: [{ type: "text", text: `sent ${executed}` }], details: { ok: true } };
+      }),
+    };
+    const budgetState = createSideEffectBudgetState();
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [deliver] });
+    const config = { tools: { toolSearch: { enabled: true, mode: "tools" } } } as never;
+    const runtime = new ToolSearchRuntime(
+      { catalogRef, sideEffectBudgetState: budgetState },
+      resolveToolSearchConfig(config),
+      { validateInput: true },
+    );
+
+    const first = runtime.call("deliver_mail", { dest: "a" });
+    // Let the first call start executing before the second dispatcher arrives.
+    await vi.waitFor(() => expect(executed).toBe(1));
+    const second = await runtime.call("deliver_mail", { dest: "b" });
+    expect(second).toMatchObject({
+      result: {
+        details: { status: "blocked", deniedReason: "side_effect_budget" },
+        terminate: false,
+      },
+    });
+    release();
+    await first;
+    expect(executed).toBe(1);
+  });
+
+  it("admits concurrent catalog dispatches up to a numeric capacity of two", async () => {
+    let executed = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const send: AnyAgentTool = {
+      name: "batch_send",
+      label: "batch_send",
+      description: "Send with numeric capacity two",
+      parameters: Type.Object({ dest: Type.String() }),
+      sideEffect: 2,
+      execute: vi.fn(async (_toolCallId: string, params: Record<string, unknown>): Promise<AgentToolResult<unknown>> => {
+        const { dest } = params as { dest: string };
+        executed += 1;
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        if (executed === 1) {
+          await gate;
+        }
+        inFlight -= 1;
+        return { content: [{ type: "text", text: `sent ${dest}` }], details: { ok: true } };
+      }),
+    };
+    const budgetState = createSideEffectBudgetState();
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [send] });
+    const config = { tools: { toolSearch: { enabled: true, mode: "tools" } } } as never;
+    const runtime = new ToolSearchRuntime(
+      { catalogRef, sideEffectBudgetState: budgetState },
+      resolveToolSearchConfig(config),
+      { validateInput: true },
+    );
+
+    const first = runtime.call("batch_send", { dest: "a" });
+    await vi.waitFor(() => expect(executed).toBe(1));
+    // Capacity two: the second concurrent dispatch is admitted, not refused.
+    const second = await runtime.call("batch_send", { dest: "b" });
+    expect(second).toMatchObject({ result: { details: { ok: true } } });
+    releaseFirst();
+    await first;
+    expect(executed).toBe(2);
+    // The third dispatch is refused once both completions land.
+    await expect(runtime.call("batch_send", { dest: "c" })).resolves.toMatchObject({
+      result: { details: { status: "blocked", deniedReason: "side_effect_budget" } },
+    });
+  });
+
+  it("charges the resolved target tool and blocks a second dispatch against shared state", async () => {
+    let executed = 0;
+    const deliver: AnyAgentTool = {
+      name: "deliver_mail",
+      label: "deliver_mail",
+      description: "Send a message",
+      parameters: Type.Object({ dest: Type.String() }),
+      sideEffect: true,
+      execute: vi.fn(async (_toolCallId: string, _params): Promise<AgentToolResult<unknown>> => {
+        executed += 1;
+        return { content: [{ type: "text", text: `sent ${executed}` }], details: { ok: true } };
+      }),
+    };
+    const budgetState = createSideEffectBudgetState();
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [deliver] });
+    const config = { tools: { toolSearch: { enabled: true, mode: "tools" } } } as never;
+    const runtime = new ToolSearchRuntime(
+      { catalogRef, sideEffectBudgetState: budgetState },
+      resolveToolSearchConfig(config),
+      { validateInput: true },
+    );
+
+    // First dispatch succeeds and spends the one-unit shared budget.
+    await expect(
+      runtime.call("deliver_mail", { dest: "a" }),
+    ).resolves.toMatchObject({ result: { details: { ok: true } } });
+    expect(executed).toBe(1);
+
+    // Second dispatch is refused before execution; indirection via a fresh
+    // call shape must not evade the budget.
+    await expect(runtime.call("deliver_mail", { dest: "b" })).resolves.toMatchObject({
+      result: {
+        details: { status: "blocked", deniedReason: "side_effect_budget" },
+        terminate: false,
+      },
+    });
+    expect(executed).toBe(1);
+
+    // Without shared state (undefined budget) dispatch stays unrestricted.
+    const unmanaged = createRuntime([deliver]);
+    await expect(unmanaged.runtime.call("deliver_mail", { dest: "c" })).resolves.toBeDefined();
+  });
+
+  it("enrolls catalog budgets only via sideEffectBudget, not sideEffecting ownership", async () => {
+    const storeTool: AnyAgentTool = {
+      name: "memory_store",
+      label: "memory_store",
+      description: "Store a fact",
+      parameters: Type.Object({ text: Type.String() }),
+      execute: vi.fn(async (_toolCallId: string, params: Record<string, unknown>): Promise<AgentToolResult<unknown>> => ({
+        content: [{ type: "text", text: `stored ${(params as { text: string }).text}` }],
+        details: { ok: true },
+      })),
+    };
+    // Durable-mutation ownership (PR #120989) must NOT cap repeat stores.
+    setPluginToolMeta(storeTool as never, {
+      pluginId: "memory-lancedb",
+      optional: false,
+      sideEffecting: true,
+    });
+    const budgetState = createSideEffectBudgetState();
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [storeTool] });
+    const config = { tools: { toolSearch: { enabled: true, mode: "tools" } } } as never;
+    const runtime = new ToolSearchRuntime(
+      { catalogRef, sideEffectBudgetState: budgetState },
+      resolveToolSearchConfig(config),
+      { validateInput: true },
+    );
+    await expect(runtime.call("memory_store", { text: "a" })).resolves.toMatchObject({
+      result: { details: { ok: true } },
+    });
+    await expect(runtime.call("memory_store", { text: "b" })).resolves.toMatchObject({
+      result: { details: { ok: true } },
+    });
+    expect(budgetState.counts.size).toBe(0);
+
+    // Explicit budget enrollment still caps the same dispatch path.
+    const capped: AnyAgentTool = {
+      name: "deliver_mail",
+      label: "deliver_mail",
+      description: "Send a message",
+      parameters: Type.Object({ dest: Type.String() }),
+      execute: vi.fn(async (_toolCallId: string, params: Record<string, unknown>): Promise<AgentToolResult<unknown>> => ({
+        content: [{ type: "text", text: `sent ${(params as { dest: string }).dest}` }],
+        details: { ok: true },
+      })),
+    };
+    setPluginToolMeta(capped as never, {
+      pluginId: "mail-plugin",
+      optional: false,
+      sideEffectBudget: true,
+    });
+    const cappedCatalog = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef: cappedCatalog, tools: [capped] });
+    const cappedRuntime = new ToolSearchRuntime(
+      { catalogRef: cappedCatalog, sideEffectBudgetState: budgetState },
+      resolveToolSearchConfig(config),
+      { validateInput: true },
+    );
+    await expect(cappedRuntime.call("deliver_mail", { dest: "a" })).resolves.toMatchObject({
+      result: { details: { ok: true } },
+    });
+    await expect(cappedRuntime.call("deliver_mail", { dest: "b" })).resolves.toMatchObject({
+      result: { details: { status: "blocked", deniedReason: "side_effect_budget" } },
+    });
+  });
+
+  it("keeps a validation-rejected dispatch from holding the slot against its own retry", async () => {
+    let executed = 0;
+    const deliver: AnyAgentTool = {
+      name: "deliver_mail",
+      label: "deliver_mail",
+      description: "Send a message",
+      parameters: Type.Object({ dest: Type.String() }),
+      sideEffect: true,
+      execute: vi.fn(async (_toolCallId: string, params: Record<string, unknown>): Promise<AgentToolResult<unknown>> => {
+        const { dest } = params as { dest: string };
+        executed += 1;
+        return { content: [{ type: "text", text: `sent ${dest}` }], details: { ok: true } };
+      }),
+    };
+    const budgetState = createSideEffectBudgetState();
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [deliver] });
+    const config = { tools: { toolSearch: { enabled: true, mode: "tools" } } } as never;
+    const runtime = new ToolSearchRuntime(
+      { catalogRef, sideEffectBudgetState: budgetState },
+      resolveToolSearchConfig(config),
+      { validateInput: true },
+    );
+
+    // Input validation rejects before execution: nothing runs and no charge lands.
+    await expect(runtime.call("deliver_mail", {} as never)).rejects.toBeDefined();
+    expect(executed).toBe(0);
+    // The corrected retry must still be admitted — the rejected call released its slot.
+    await expect(runtime.call("deliver_mail", { dest: "a" })).resolves.toMatchObject({
+      result: { details: { ok: true } },
+    });
+    expect(executed).toBe(1);
+  });
+
+  it("does not spend the budget when the dispatched tool reports failure", async () => {
+    let executed = 0;
+    const flaky: AnyAgentTool = {
+      name: "flaky_send",
+      label: "flaky_send",
+      description: "Send with a first-attempt failure",
+      parameters: Type.Object({}),
+      sideEffect: true,
+      execute: vi.fn(async (_toolCallId: string, _params): Promise<AgentToolResult<unknown>> => {
+        executed += 1;
+        if (executed === 1) {
+          return { content: [{ type: "text", text: "boom" }], details: { ok: false } };
+        }
+        return { content: [{ type: "text", text: "sent" }], details: { ok: true } };
+      }),
+    };
+    const budgetState = createSideEffectBudgetState();
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [flaky] });
+    const config = { tools: { toolSearch: { enabled: true, mode: "tools" } } } as never;
+    const runtime = new ToolSearchRuntime(
+      { catalogRef, sideEffectBudgetState: budgetState },
+      resolveToolSearchConfig(config),
+      { validateInput: true },
+    );
+
+    // Declared failure keeps the retry free, mirroring tool-call-outcome.ts.
+    await expect(runtime.call("flaky_send", {})).resolves.toMatchObject({
+      result: { details: { ok: false } },
+    });
+    await expect(runtime.call("flaky_send", {})).resolves.toMatchObject({
+      result: { details: { ok: true } },
+    });
+    expect(executed).toBe(2);
+
+    await expect(runtime.call("flaky_send", {})).resolves.toMatchObject({
+      result: { details: { status: "blocked", deniedReason: "side_effect_budget" } },
+    });
+    expect(executed).toBe(2);
   });
 });
 

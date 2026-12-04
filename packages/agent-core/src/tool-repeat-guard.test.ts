@@ -1,4 +1,5 @@
 // Agent Core tests cover the arguments-only tool repeat guard.
+import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { captureAgent, makeCall, makeTool } from "./agent-loop.test-support.js";
 import { setInternalToolRepeatPolicy, setInternalToolTurnCompletion } from "./internal-hooks.js";
@@ -6,9 +7,11 @@ import {
   TOOL_REPEAT_LIMIT_CODE,
   TOOL_REPEAT_NOTE_AT,
   TOOL_REPEAT_STOP_AT,
-  createToolRepeatState,
-  observeToolRepeat,
   type ToolRepeatVerdict,
+  createSideEffectBudgetState,
+  createToolRepeatState,
+  observeSideEffectCompletion,
+  observeToolRepeat,
 } from "./tool-repeat-guard.js";
 import type { AgentTool, AgentToolCall } from "./types.js";
 
@@ -281,5 +284,224 @@ describe("repeated identical failures", () => {
       stopReason: "stop",
       content: answer,
     });
+  });
+});
+
+describe("completed-effect budget (side_effect_budget)", () => {
+  function sideEffectTool(
+    name: string,
+    executed: string[],
+    details: unknown = { ok: true },
+  ): AgentTool {
+    return {
+      ...makeTool(name, executed),
+      parameters: Type.Object({}, { additionalProperties: true }),
+      sideEffect: true,
+      execute: async () => {
+        executed.push(name);
+        return { content: [{ type: "text", text: `${name} sent` }], details };
+      },
+    };
+  }
+
+  it("blocks the second successful invocation even when signatures alternate", async () => {
+    const executed: string[] = [];
+    // Alternating wrapper/dispatch style calls: distinct arguments every time,
+    // so the consecutive streak never reaches its cap — only the completed-effect
+    // budget can stop this loop.
+    const { agent, requests } = captureAgent([sideEffectTool("lobster", executed)], {}, [
+      [makeCall("lobster", { action: "run", pipeline: "a" }, "c1")],
+      [makeCall("lobster", { action: "resume", token: "t1" }, "c2")],
+      answer,
+    ]);
+    setInternalToolRepeatPolicy(agent, { enabled: true });
+    await agent.prompt("start");
+
+    expect(executed).toEqual(["lobster"]);
+    const results = agent.state.messages.filter((message) => message.role === "toolResult");
+    expect(results[1]?.content[0]).toMatchObject({
+      text: expect.stringContaining("already completed successfully"),
+    });
+    expect(requests).toHaveLength(2);
+    // A capped turn ends with a terminal assistant message carrying the stop code.
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      errorCode: "side_effect_budget",
+    });
+  });
+
+  it("does not spend the budget on failed or self-reported-failure results", async () => {
+    const executed: string[] = [];
+    const failingThenOk: AgentTool = {
+      ...makeTool("deliver", executed),
+      sideEffect: true,
+      execute: async () => {
+        executed.push("deliver");
+        if (executed.length === 1) {
+          return { content: [{ type: "text", text: "boom" }], details: { ok: false } };
+        }
+        return { content: [{ type: "text", text: "sent" }], details: { ok: true } };
+      },
+    };
+    const { agent } = captureAgent([failingThenOk], {}, [
+      [makeCall("deliver", {}, "d1")],
+      [makeCall("deliver", {}, "d2")],
+      [makeCall("deliver", {}, "d3")],
+      answer,
+    ]);
+    await agent.prompt("start");
+
+    // First (failed) and second (successful) run; the third is blocked.
+    expect(executed).toHaveLength(2);
+  });
+
+  it("honours a per-tool numeric budget", async () => {
+    const executed: string[] = [];
+    const tool: AgentTool = { ...sideEffectTool("send", executed), sideEffect: 2 };
+    const { agent } = captureAgent([tool], {}, [
+      [makeCall("send", { to: "a" }, "s1")],
+      [makeCall("send", { to: "b" }, "s2")],
+      [makeCall("send", { to: "c" }, "s3")],
+      answer,
+    ]);
+    await agent.prompt("start");
+    expect(executed).toHaveLength(2);
+  });
+
+  it("does not terminate a mixed-success numeric-capacity batch that still has a free slot", async () => {
+    // #204076 revision-4 P2: capacity two, three parallel calls. Two reserve;
+    // the third is refused at admission. One admitted call succeeds and the
+    // other fails (ok=false releases without spending), leaving 1/2 spent.
+    // The refusal verdict must NOT end the turn: the legitimate retry stays
+    // available until settled completions actually reach the declared cap.
+    const executed: string[] = [];
+    const tool: AgentTool = {
+      ...makeTool("send", executed),
+      parameters: Type.Object({}, { additionalProperties: true }),
+      sideEffect: 2,
+      execute: async (_id: string, params: unknown) => {
+        const args = (params ?? {}) as Record<string, unknown>;
+        executed.push(String(args.to));
+        if (executed.length === 2) {
+          return { content: [{ type: "text", text: "boom" }], details: { ok: false } };
+        }
+        return { content: [{ type: "text", text: "sent" }], details: { ok: true } };
+      },
+    };
+    const { agent } = captureAgent([tool], {}, [
+      [
+        makeCall("send", { to: "a" }, "m1"),
+        makeCall("send", { to: "b" }, "m2"),
+        makeCall("send", { to: "c" }, "m3"),
+      ],
+      answer,
+    ]);
+    await agent.prompt("start");
+
+    // Third call refused at admission (cap 2); the mixed batch settles with
+    // one completion and a free slot, so the turn continues to the scripted
+    // answer instead of ending on the pre-execution refusal verdict.
+    expect(executed).toHaveLength(2);
+    const last = agent.state.messages.at(-1) as { role?: string; errorCode?: string };
+    expect(last.role).toBe("assistant");
+    expect(last.errorCode).not.toBe("side_effect_budget");
+    // The budget is NOT exhausted: exactly one completion spent of two.
+    expect(agent.getSideEffectBudgetState().counts.get("send")).toBe(1);
+  });
+
+  it("keeps declared exitCode and timeout failures from spending the budget", () => {
+    const state = createSideEffectBudgetState();
+    const tool = { name: "run_pipeline", sideEffect: true } as never;
+    // Declared failure fields with a clean transport flag must not charge.
+    observeSideEffectCompletion(state, "run_pipeline", tool, { details: { exitCode: 1 } }, false);
+    observeSideEffectCompletion(
+      state,
+      "run_pipeline",
+      tool,
+      { details: { timedOut: true } },
+      false,
+    );
+    expect(state.counts.size).toBe(0);
+    // A zero exit with ok status is a real completion and does charge.
+    observeSideEffectCompletion(
+      state,
+      "run_pipeline",
+      tool,
+      { details: { exitCode: 0, ok: true } },
+      false,
+    );
+    expect(state.counts.get("run_pipeline")).toBe(1);
+  });
+
+  // #204076 P1 status (direct loop): runAgentLoop admits each tool call in a
+  // parallel group without pending-occupancy reservations — only successful
+  // completions are charged — so two side-effecting calls of the same target
+  // admitted in one assistant batch can both execute. The catalog dispatch
+  // path (ToolSearchRuntime) reserves occupancy and refuses the second; the
+  // direct loop requires admission-time reservations against the declared cap
+  // to close fully. A robust test for that gap needs a controllable
+  // preparation/launch seam in agent-loop.test-support; tracking separately
+  // rather than pinning timing-fragile behaviour here.
+
+  it("keeps batch termination non-terminal when every admitted call failed to settle", async () => {
+    // ClawSweeper P2: parallel admission can record a stop verdict for the
+    // second call before either body runs. If the admitted execution then
+    // fails (ok=false), settlement releases its reservation without spending,
+    // so the turn must NOT end on the pre-execution refusal verdict — the
+    // model keeps its retry opportunity with an unspent budget.
+    let executed = 0;
+    const failing: AgentTool = {
+      ...makeTool("deliver", []),
+      parameters: Type.Object({}, { additionalProperties: true }),
+      sideEffect: true,
+      execute: async () => {
+        executed += 1;
+        return { content: [{ type: "text", text: "boom" }], details: { ok: false } };
+      },
+    };
+    const { agent } = captureAgent([failing], {}, [
+      // One assistant message, two parallel calls of the same target: the
+      // second receives a stop verdict at admission; the first fails on settle.
+      [makeCall("deliver", { n: 1 }, "p1"), makeCall("deliver", { n: 2 }, "p2")],
+      answer,
+    ]);
+    await agent.prompt("start");
+
+    // Exactly one executed (admission cap); the refusal verdict did not end
+    // the turn, so the scripted final answer was still produced.
+    expect(executed).toBe(1);
+    const last = agent.state.messages.at(-1);
+    expect(last).toMatchObject({ role: "assistant" });
+    expect((agent.state.messages.at(-1) as { errorCode?: string } | undefined)?.errorCode).not.toBe(
+      "side_effect_budget",
+    );
+  });
+
+  it("terminates the turn after a settled completion spends the budget", async () => {
+    // Counterpart guard: with a real success the refusal verdict IS terminal
+    // (the existing alternate-signature stop behaviour must survive).
+    const executed: string[] = [];
+    const { agent } = captureAgent([sideEffectTool("lobster", executed)], {}, [
+      [makeCall("lobster", { action: "run" }, "t1")],
+      [makeCall("lobster", { action: "resume" }, "t2")],
+      answer,
+    ]);
+    await agent.prompt("start");
+    expect(executed).toEqual(["lobster"]);
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      errorCode: "side_effect_budget",
+    });
+  });
+
+  it("leaves tools without the sideEffect declaration unaffected by the budget", async () => {
+    const executed: string[] = [];
+    const { agent } = captureAgent(
+      [makeTool("read", executed)],
+      {},
+      turns(5, (i) => makeCall("read", {}, `r${i}`)),
+    );
+    await agent.prompt("start");
+    expect(executed).toHaveLength(5);
   });
 });

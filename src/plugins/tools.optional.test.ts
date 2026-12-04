@@ -972,7 +972,9 @@ describe("resolvePluginTools optional tools", () => {
           toolMetadata: { optional_tool: { optional: true, sideEffecting: false } },
         }),
         createToolManifest("optional-demo", ["optional_tool"], {
-          toolMetadata: { optional_tool: { optional: true, sideEffecting: true } },
+          toolMetadata: {
+            optional_tool: { optional: true, sideEffecting: true, sideEffectBudget: 3 },
+          },
         }),
       ],
     });
@@ -1000,12 +1002,16 @@ describe("resolvePluginTools optional tools", () => {
         }
         const tools = resolveTools();
         expectResolvedToolNames(tools, ["optional_tool"]);
-        expect(getPluginToolMeta(expectDefined(tools[0], "tools[0] test invariant"))).toMatchObject(
-          {
-            pluginId: "optional-demo",
-            sideEffecting: true,
-          },
-        );
+        const tool = expectDefined(tools[0], "tools[0] test invariant");
+        expect(getPluginToolMeta(tool)).toMatchObject({
+          pluginId: "optional-demo",
+          sideEffecting: true,
+          sideEffectBudget: 3,
+        });
+        // Manifest enrollment must also land on the executable definition so
+        // direct agent-core admission (which only reads tool.sideEffect) caps
+        // repeated calls (#204076 review finding).
+        expect(tool.sideEffect).toBe(3);
         await expect(tools[0]?.execute(phase, {}, undefined)).resolves.toEqual({
           content: [{ type: "text", text: "ok" }],
         });
