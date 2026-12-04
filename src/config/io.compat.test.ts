@@ -257,7 +257,7 @@ it("preserves selector-free config and Lean behavior when model profile selectio
       expect(after.sourceConfig.agents).toEqual(next.agents);
       expect(after.sourceConfig.gateway).toEqual(authored.gateway);
       expect(after.sourceConfig.logging).toEqual(authored.logging);
-      expect(Object.keys(after.sourceConfig).sort()).toEqual([
+      expect(Object.keys(after.sourceConfig).toSorted()).toEqual([
         "agents",
         "gateway",
         "logging",
