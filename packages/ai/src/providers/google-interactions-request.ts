@@ -151,7 +151,7 @@ function convertMessages<T extends GoogleApiType>(
         result: message.content.map((item) =>
           item.type === "image"
             ? { type: "image", mime_type: item.mimeType, data: item.data }
-            : { type: "text", text: sanitizeSurrogates(item.text) },
+            : { type: "text", text: sanitizeSurrogates(item.text) || " " },
         ),
         is_error: message.isError,
       });
