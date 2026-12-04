@@ -362,6 +362,23 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
   });
 });
 
+void it("keeps a running durable process removed across restart", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, false);
+    const session = getSession(id)!;
+    const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+    const removed = await tool.execute("remove", { action: "remove", sessionId: id });
+    assert.partialDeepStrictEqual(removed.details, { cancellationRequested: true });
+    await waitForExecSession(session);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    const list = await tool.execute("list", { action: "list" });
+    assert.deepEqual(list.details, { status: "completed", sessions: [] });
+  });
+});
+
 void it("records a downtime exit as one display-only session result", async () => {
   await scenario(async (state, managerFile) => {
     await initializeDurableProcesses();

@@ -92,6 +92,7 @@ function createHarness({
       createCommandHandlers({
         ...shared,
         ...actions,
+        loadHistory: (reason) => actions.loadHistory({ preserveBtw: reason === "toggle-thinking" }),
         opts: {},
         deliverDefault: false,
         openOverlay: (component) => tui.showOverlay(component),
