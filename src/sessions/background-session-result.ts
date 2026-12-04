@@ -24,6 +24,7 @@ import {
 } from "../shared/transcript-only-openclaw-assistant.js";
 import { isSessionControllerWorkActive } from "./session-controller.lifecycle-observation.js";
 import { captureSessionTarget, runSessionMutation } from "./session-controller.lifecycle.js";
+import { noteSessionSendExecInput } from "./session-send-exec-reply.js";
 
 type BackgroundSessionResultCommit = { ok: true } | { ok: false; reason: string };
 
@@ -193,7 +194,12 @@ export async function commitBackgroundResultToSession(params: {
             // A retry can finish media ownership after a committed append failed to publish.
             publishWhen: params.prepareDisplayContent ? "always" : undefined,
             config: params.config,
-            onMessageCommitted: params.onMessageCommitted,
+            onMessageCommitted: (...args) => {
+              if (args[0].appended && !params.displayOnly) {
+                noteSessionSendExecInput(scope);
+              }
+              return params.onMessageCommitted?.(...args);
+            },
           });
           const appended = committed.messages[0];
           return appended

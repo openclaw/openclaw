@@ -392,8 +392,9 @@ function prepareExecExitWake(
 export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
   // Restart cannot recover a private peer return from the operator identity alone.
   // The existing display-only recovery keeps the result in the target conversation.
-  if (target && livePeerTargets.has(target))
+  if (target && livePeerTargets.has(target)) {
     return { kind: "unavailable", reason: "no-source" } as const;
+  }
   return captureQueuedOperatorRecoverySource(
     target && readSessionEventTargetOperatorAuthority(target),
   );

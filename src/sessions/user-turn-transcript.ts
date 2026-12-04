@@ -232,7 +232,9 @@ export function createUserTurnTranscriptRecorder(
   const notifyOriginalInputCommitted = (commit: UserTurnOriginalInputCommit) => {
     const sourceMessage = commit.message;
     const metadata = sourceMessage["__openclaw"];
-    if (!originalInputCommitted && !blocked) noteSessionSendExecInput(commit.anchor, sourceMessage);
+    if (!originalInputCommitted && !blocked) {
+      noteSessionSendExecInput(commit.anchor, sourceMessage);
+    }
     if (originalInputCommitted || blocked || !isOriginalVisibleUserInput(sourceMessage)) {
       return;
     }

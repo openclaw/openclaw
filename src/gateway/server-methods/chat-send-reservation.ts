@@ -90,7 +90,9 @@ export function createPendingChatSendReservationAccess(params: {
         throw new Error("Chat input acceptance marker changed before acknowledgment");
       }
       accepted.effectAccepted = true;
-      if (unstaged) noteSessionSendExecInput({ agentId: params.session.agentId, sessionKey });
+      if (unstaged) {
+        noteSessionSendExecInput({ agentId: params.session.agentId, sessionKey });
+      }
       // Commands without a durable input transfer custody here, rather than at append/stage.
       if (
         unstaged &&

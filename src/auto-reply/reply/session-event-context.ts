@@ -24,7 +24,6 @@ import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
-import { noteSessionSendExecInput } from "../../sessions/session-send-exec-reply.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -182,23 +181,12 @@ export function claimSessionEventOccurrenceInput(params: {
         ),
         // Refuse matching keyed plugin and tool-handoff retries; unkeyed and host occurrences stay distinct.
         {
+          execSourceRunId: options.source === "exec" ? options.sourceRunId : undefined,
           allowDuplicate:
             (options.source !== "plugin" && options.source !== "tool_handoff") ||
             !options.contextKey?.trim(),
         },
       );
-  if (freshOccurrence)
-    noteSessionSendExecInput(
-      { agentId, sessionKey },
-      {
-        idempotencyKey: options.sourceTurnId,
-        provenance: {
-          kind: "internal_system",
-          sourceTool: options.source,
-          runId: options.sourceRunId,
-        },
-      },
-    );
   const occurrences = options.occurrences
     ? [...options.occurrences]
     : freshOccurrence

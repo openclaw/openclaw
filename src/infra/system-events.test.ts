@@ -10,12 +10,17 @@ import {
   enqueueSystemEvent as enqueueSdk,
   peekSystemEventEntries as peekSdk,
 } from "../plugin-sdk/system-event-runtime.js";
+import {
+  observeSessionSendExecReply,
+  noteSessionSendExecInput,
+} from "../sessions/session-send-exec-reply.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { withSystemEventOwner } from "./system-event-ownership.js";
 import {
   claimSystemEventTurn,
   consumeSelectedSystemEventEntries as consumeSelected,
   drainSystemEventEntries,
+  enqueueRequiredSystemEventEntry,
   enqueueSystemEvent,
   enqueueSystemEventEntry,
   enqueueSystemEventWithReceipt,
@@ -58,6 +63,29 @@ function expectRetired(owner: ReturnType<typeof claim>, cancelled: ReturnType<ty
   expect(owner.cancel()).toBe(false);
   expect(() => owner.start()).toThrow("cancelled before admission");
 }
+
+it("an already-enqueued webhook or notify input withholds the peer answer in its own global chat", async () => {
+  for (const enqueue of [enqueueRequiredSystemEventEntry, enqueueSystemEventEntry]) {
+    const target = { agentId: "main", sessionKey: "global", sessionId: "source" };
+    const reply = expectDefined(
+      observeSessionSendExecReply(target, "peer", "peer:user"),
+      "peer return",
+    );
+    try {
+      noteSessionSendExecInput(target, {
+        idempotencyKey: "peer:user",
+        provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+      });
+      const complete = expectDefined(reply.attach("handle"), "command result");
+      const pending = reply.take();
+      enqueue("unrelated input", withSystemEventOwner({ sessionKey: "global" }, "main"));
+      complete("do not forward");
+      await expect(pending).resolves.toBeUndefined();
+    } finally {
+      reply.close();
+    }
+  }
+});
 
 const route = { channel: "telegram", to: "-100123", threadId: "42" };
 

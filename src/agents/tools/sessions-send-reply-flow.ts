@@ -200,11 +200,17 @@ export function startSessionsSendReplyFlow(
   };
   // No caller-owned transcript/resource scope may survive in the detached turn.
   const admitted = createDeferredCore();
-  if (params.execReply) params.execReply.observed = true;
+  const execReply = params.replyAdmission?.execReply;
+  if (execReply) {
+    execReply.observed = true;
+  }
   void continueOwned((signal) => {
-    const stop = params.execReply?.close;
-    if (stop && signal?.aborted) stop();
-    else if (stop) signal?.addEventListener("abort", stop, { once: true });
+    const stop = execReply?.close;
+    if (stop && signal?.aborted) {
+      stop();
+    } else if (stop) {
+      signal?.addEventListener("abort", stop, { once: true });
+    }
     admitted.resolve();
     return runOutsidePreparedModelRuntimePluginGenerationScope(() =>
       runWithoutOwnedSessionTranscriptWrites(async () => {
@@ -220,7 +226,9 @@ export function startSessionsSendReplyFlow(
         }
       }),
     ).finally(() => {
-      if (stop) signal?.removeEventListener("abort", stop);
+      if (stop) {
+        signal?.removeEventListener("abort", stop);
+      }
     });
   })
     .then(() => completion?.close())
@@ -232,7 +240,7 @@ export function startSessionsSendReplyFlow(
         error: formatErrorMessage(error),
       });
     })
-    .finally(() => params.execReply?.close());
+    .finally(() => execReply?.close());
   return admitted.promise;
 }
 
@@ -314,7 +322,6 @@ export function prepareSessionsSendReplyContext(params: {
 /** Resolve one accepted send inline or transfer its existing result custody before returning. */
 export async function finishSessionsSendReply(params: {
   start: SessionsSendStart;
-  execReply?: Parameters<typeof startSessionsSendReplyFlow>[0]["execReply"];
   completion?: FollowupCompletionOwner;
   registryCompletion: boolean;
   requesterTurnRunId?: string;
@@ -408,7 +415,6 @@ export async function finishSessionsSendReply(params: {
       targetSessionKey: acceptedTargetSessionKey,
       targetSession: start.a2aSession ?? replyContext.targetSession,
       replyAdmission: start.replyAdmission,
-      execReply: params.execReply,
       initialReplyConsumed,
       displayKey: start.a2aSessionKey ?? replyContext.displayKey,
       notifyRequesterOnWaitFailure: notifyRequesterOnWaitFailure && !isIsolatedCronRequester,
@@ -436,7 +442,7 @@ export async function finishSessionsSendReply(params: {
     // A deadline can win during reply materialization; the accepted result still needs a consumer.
     if (params.signal?.aborted && delayedDelivery.status === "pending" && !registryCompletion) {
       await startReplyFlow(true, reply);
-    } else if (reply.status === "ok" && params.execReply?.take()) {
+    } else if (reply.status === "ok" && start.replyAdmission?.execReply?.take()) {
       await startReplyFlow(false, reply, true);
     } else {
       completion?.close();

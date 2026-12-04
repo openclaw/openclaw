@@ -163,7 +163,9 @@ export async function injectGatewayAssistantMessage(
           // Authority can end while the write waits for its target or queue.
           ...(sessionMutationCommitGuard ? { assertCurrent: sessionMutationCommitGuard } : {}),
           onMessageCommitted: (...args) => {
-            noteSessionSendExecInput({ agentId, sessionKey });
+            if (args[0].appended) {
+              noteSessionSendExecInput({ agentId, sessionKey });
+            }
             return params.onMessageCommitted?.(...args);
           },
           sessionId,

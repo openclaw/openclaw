@@ -3,6 +3,15 @@ import { resolveGlobalMap } from "../shared/global-singleton.js";
 import type { InputProvenance } from "./input-provenance.js";
 
 type Target = { agentId: string; sessionKey: string; sessionId: string };
+type Input = { idempotencyKey?: string; provenance?: InputProvenance };
+const pending = resolveGlobalMap<
+  string,
+  { target: Target; input: (input?: Input) => void; close: () => void }
+>(Symbol.for("openclaw.sessionSendExecReplies"), (observers) => {
+  for (const observer of observers.values()) {
+    observer.close();
+  }
+});
 
 /** Observes one requested run. Only its existing peer reply owner can send the resulting text. */
 export function observeSessionSendExecReply(
@@ -10,79 +19,79 @@ export function observeSessionSendExecReply(
   runId: string,
   originalInputId: string,
 ) {
-  // Reconciliation of an already-submitted input must not install a second observer.
-  if (pending.has(runId)) return undefined;
+  if (pending.has(runId)) {
+    return undefined;
+  }
   const completion = createDeferredCore<string | undefined>();
   let processId: string | undefined;
-  const current = (): boolean => pending.get(runId) === observer;
+  let accepted = false;
+  const current = () => pending.get(runId) === observer;
+  const close = () => {
+    if (current()) {
+      pending.delete(runId);
+    }
+    completion.resolve(undefined);
+  };
   const observer = {
     target,
-    runId,
-    accepted: false,
-    observed: false,
-    get processId() {
-      return processId;
+    close,
+    input(input?: Input) {
+      const provenance = input?.provenance;
+      if (
+        provenance?.kind === "inter_session" &&
+        provenance.sourceTool === "sessions_send" &&
+        input?.idempotencyKey === originalInputId
+      ) {
+        accepted = true;
+      } else if (
+        accepted &&
+        !(
+          provenance?.kind === "internal_system" &&
+          provenance.sourceTool === "exec" &&
+          provenance.runId === runId &&
+          processId &&
+          (input?.idempotencyKey === `exec:${processId}` ||
+            input?.idempotencyKey === `exec-stall:${processId}`)
+        )
+      ) {
+        close();
+      }
     },
-    originalInputId,
+  };
+  pending.set(runId, observer);
+  return {
+    target,
+    runId,
+    close,
+    observed: false,
     attach(id: string) {
-      if (current() && observer.accepted && !processId) {
+      if (accepted && current() && !processId) {
         processId = id;
         return completion.resolve;
       }
       return undefined;
     },
-    take: (): Promise<string | undefined> | undefined =>
-      current() && processId ? completion.promise : undefined,
+    take: () => (current() && processId ? completion.promise : undefined),
     assertCurrent() {
-      if (!current())
+      if (!current()) {
         throw new Error("The private background reply no longer belongs to the original request.");
-    },
-    close() {
-      if (current()) pending.delete(runId);
-      completion.resolve(undefined);
+      }
     },
   };
-  pending.set(runId, observer);
-  return observer;
 }
 export type SessionSendExecReply = NonNullable<ReturnType<typeof observeSessionSendExecReply>>;
-const pending = resolveGlobalMap<string, SessionSendExecReply>(
-  Symbol.for("openclaw.sessionSendExecReplies"),
-  (entries) => {
-    for (const observer of entries.values()) observer.close();
-  },
-);
 
 /** Input owners report acceptance, including queued and injected input, not just model execution. */
 export function noteSessionSendExecInput(
   target: { agentId?: string; sessionKey: string },
-  input?: { idempotencyKey?: string; provenance?: InputProvenance },
+  input?: Input,
 ) {
   for (const observer of pending.values()) {
     if (
-      observer.target.sessionKey !== target.sessionKey ||
-      (target.agentId && target.agentId !== observer.target.agentId)
-    )
-      continue;
-    const provenance = input?.provenance;
-    if (
-      provenance?.kind === "inter_session" &&
-      provenance.sourceTool === "sessions_send" &&
-      input?.idempotencyKey === observer.originalInputId
+      observer.target.sessionKey === target.sessionKey &&
+      (!target.agentId || observer.target.agentId === target.agentId)
     ) {
-      observer.accepted = true;
-      continue;
+      observer.input(input);
     }
-    if (!observer.accepted) continue;
-    if (
-      provenance?.kind === "internal_system" &&
-      provenance.sourceTool === "exec" &&
-      provenance.runId === observer.runId &&
-      observer.processId &&
-      (input?.idempotencyKey === `exec:${observer.processId}` ||
-        input?.idempotencyKey === `exec-stall:${observer.processId}`)
-    )
-      continue;
-    observer.close();
   }
 }

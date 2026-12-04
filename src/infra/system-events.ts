@@ -177,7 +177,7 @@ type SystemEventOptions = {
   replace?: boolean;
 };
 
-type ReceiptOptions = { allowDuplicate?: boolean };
+type ReceiptOptions = { allowDuplicate?: boolean; execSourceRunId?: string };
 
 function requireSessionKey(key?: string | null): string {
   const trimmed = normalizeOptionalString(key) ?? "";
@@ -355,8 +355,20 @@ function enqueueOwnedSystemEventEntry(
     wakeEvents.add(event);
   }
   entry.queue.push(event);
-  if (!wake)
-    noteSessionSendExecInput({ agentId: parseAgentSessionKey(key)?.agentId, sessionKey: key });
+  const parsed = parseAgentSessionKey(key);
+  noteSessionSendExecInput(
+    { agentId: parsed?.agentId, sessionKey: parsed?.rest === "global" ? "global" : key },
+    receiptOptions?.execSourceRunId
+      ? {
+          idempotencyKey: normalizedContextKey ?? undefined,
+          provenance: {
+            kind: "internal_system",
+            sourceTool: "exec",
+            runId: receiptOptions.execSourceRunId,
+          },
+        }
+      : undefined,
+  );
   // Install the replacement before cancellation callbacks can enqueue more work.
   retireSystemEvents(replaced);
   return event;

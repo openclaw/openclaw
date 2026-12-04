@@ -26,7 +26,11 @@ import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
 } from "../../sessions/session-row-changes.js";
-import type { SessionSendExecReply } from "../../sessions/session-send-exec-reply.js";
+import {
+  observeSessionSendExecReply,
+  type SessionSendExecReply,
+} from "../../sessions/session-send-exec-reply.js";
+import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../embedded-agent-runner/run-state.js";
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
@@ -51,10 +55,10 @@ import {
 class SessionCommunicationDeniedError extends Error {}
 
 /** A host-held return route minted only after the original request was accepted. */
-export type SessionSendReplyAdmission = (
-  source: CommunicationEndpoint,
-  target: CommunicationEndpoint,
-) => void;
+export type SessionSendReplyAdmission = {
+  (source: CommunicationEndpoint, target: CommunicationEndpoint): void;
+  execReply?: SessionSendExecReply;
+};
 
 /** One prepared peer operation; identity bounds never choose its completion route. */
 export async function prepareSessionsSendCommunication(params: {
@@ -124,6 +128,7 @@ export async function prepareSessionsSendCommunication(params: {
     a2aPolicy: createAgentToAgentPolicy(policyConfig, { sandboxed }),
   }));
   let acceptedRunId: string | undefined;
+  let execReply: SessionSendExecReply | undefined;
   let closed = false;
   let dirty = false;
   // Only the compaction owner can clear a matching committed binding change.
@@ -285,6 +290,9 @@ export async function prepareSessionsSendCommunication(params: {
   const close = () => {
     if (!closed) {
       closed = true;
+      if (!execReply?.observed) {
+        execReply?.close();
+      }
       unsubscribe();
       params.signal?.removeEventListener("abort", close);
     }
@@ -519,7 +527,7 @@ export async function prepareSessionsSendCommunication(params: {
     await refresh();
     const callGateway = async <T>(
       request: Parameters<AgentToolGatewayRequestCaller>[0],
-      execReply?: SessionSendExecReply,
+      observeExec = false,
     ): Promise<T> => {
       if (request.method !== "agent") {
         return params.callGateway<T>(request);
@@ -602,6 +610,17 @@ export async function prepareSessionsSendCommunication(params: {
         hasRunId &&
         inputProvenance?.sourceTool === "sessions_send"
       ) {
+        if (observeExec && !params.acceptedReply) {
+          execReply ??= observeSessionSendExecReply(
+            {
+              agentId: endpoint.agentId,
+              sessionKey: endpoint.sessionKey,
+              sessionId: endpoint.entry.sessionId,
+            },
+            runId,
+            buildRunUserTurnIdempotencyKey(runId),
+          );
+        }
         return withSessionSendDelivery(
           {
             execReply,
@@ -665,7 +684,7 @@ export async function prepareSessionsSendCommunication(params: {
         const peer = identity(target[0]!);
         // This route outlives the sender tool; the continuation separately checks
         // live operator authority. It grants no unrelated peer send or history access.
-        return (replySource, replyTarget) => {
+        const admit: SessionSendReplyAdmission = (replySource, replyTarget) => {
           if (
             identity(replySource) !== peer ||
             identity(replyTarget) !== requester ||
@@ -675,6 +694,10 @@ export async function prepareSessionsSendCommunication(params: {
             throw new Error("Requested reply no longer names its accepted session incarnations.");
           }
         };
+        if (execReply?.runId === runId) {
+          admit.execReply = execReply;
+        }
+        return admit;
       },
       targetSession: target[0]!.entry
         ? {

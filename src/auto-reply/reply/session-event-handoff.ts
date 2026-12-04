@@ -359,7 +359,9 @@ export function enqueueSessionEventForHost(
         return;
       }
       const { status } = terminal;
-      if (status === "completed" && privateReply) options.onPrivateExecReply?.(privateReply);
+      if (status === "completed" && privateReply) {
+        options.onPrivateExecReply?.(privateReply);
+      }
       resolve({
         status,
         executionStarted: started,

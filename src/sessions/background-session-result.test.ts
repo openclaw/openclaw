@@ -51,6 +51,10 @@ import {
 import { commitBackgroundResultToSession } from "./background-session-result.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import { getSessionMutationCount, runSessionMutation } from "./session-controller.lifecycle.js";
+import {
+  observeSessionSendExecReply,
+  noteSessionSendExecInput,
+} from "./session-send-exec-reply.js";
 import { onSessionTranscriptUpdate } from "./transcript-events.js";
 
 registerAgentSessionLoopTestLifecycle();
@@ -91,6 +95,27 @@ async function createTarget() {
     });
   return { config, generation, scope, commit, replace, ...scope };
 }
+
+it("a fresh background result intervenes, but replaying an already committed one does not", async () => {
+  const target = await createTarget();
+  await target.commit();
+  const reply = observeSessionSendExecReply(target.scope, "peer", "peer:user")!;
+  try {
+    noteSessionSendExecInput(target.scope, {
+      idempotencyKey: "peer:user",
+      provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+    });
+    const complete = reply.attach("command")!;
+    await target.commit();
+    expect(reply.take()).toBeDefined();
+    const pending = reply.take();
+    await target.commit({ idempotencyKey: "fresh-result" });
+    complete("do not forward");
+    await expect(pending).resolves.toBeUndefined();
+  } finally {
+    reply.close();
+  }
+});
 
 const lookupCall = { role: "assistant", content: [{ type: "toolCall", id: "lookup-call" }] };
 const lookupResult = { role: "toolResult", toolCallId: "lookup-call", isError: false };
