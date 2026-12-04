@@ -919,7 +919,9 @@ internal class WearViewModel(
         val visible = ownsVisibleReply()
         val ownsAttempt = if (routed) drafts.value[target]?.attempt === attempt else visible
         if (!ownsAttempt) return@launch
-        if (!retryingUncertainDelivery && err is WearProxyException && err.definitelyRejectedSend) {
+        val cancelled = err is WearProxyException && err.code == "chat-input-cancelled"
+        if (cancelled || (!retryingUncertainDelivery && err is WearProxyException && err.definitelyRejectedSend)) {
+          val retryCancelled = cancelled && retryingUncertainDelivery && tracker.isCurrent(attempt) && state.value.replyAbort?.replyRunId != attempt.idempotencyKey
           val prior = originalsOfPendingCopies[attempt]
           val unconfirmed = original?.takeIf { prior?.retryable == true }
           if (unconfirmed == null) {
@@ -929,7 +931,6 @@ internal class WearViewModel(
             if (tracker.isCurrent(attempt)) tracker.restoreAmbiguous(unconfirmed)
             setDraft(target, WearComposerDraft(drafts.value.getValue(target).text, unconfirmed, editedAfterSend = true))
           }
-          noticeForDraft(WearDraftNotice.Saved)
           if (visible) {
             val restoredReply = prior?.takeIf { it.runId == pending?.runId }
             val pendingOriginal = restoredReply?.takeIf { it.terminalAwaitingHistory == null }
@@ -946,6 +947,9 @@ internal class WearViewModel(
             val terminal = prior?.terminalAwaitingHistory
             if (terminal != null && session != null) reloadHistoryIfSelected(session, generation, terminal.message)
           }
+          // Only a cancelled original can turn an explicit retry into a new send.
+          if (retryCancelled && sendReply(target, text, drafts.value[target], onOriginalRestored, onAccepted)) return@launch
+          noticeForDraft(WearDraftNotice.Saved)
         } else {
           tracker.markAmbiguous(attempt)
           if (visible || target != state.value.draftTarget || session == null) noticeForDraft(WearDraftNotice.Unconfirmed(attempt))

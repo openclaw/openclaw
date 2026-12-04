@@ -1699,6 +1699,26 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun retryOfCancelledInputSendsTheSameTextOnceWithAFreshKey() =
+    withFlow { flow ->
+      flow.sendFails = true
+      flow.send()
+      val cancelled = flow.runId
+      flow.sendErrorCode = "chat-input-cancelled"
+      val rejection = CompletableDeferred<Unit>()
+      flow.sendGate = rejection
+      flow.send()
+      flow.sendFails = false
+      rejection.complete(Unit)
+      flow.idle()
+      assertTrue(flow.runId != cancelled)
+      assertEquals(listOf(cancelled, cancelled, flow.runId), flow.sentRunIds)
+      assertEquals(listOf("Hello", "Hello", "Hello"), flow.sentMessages)
+      assertEquals(flow.runId, flow.state.pendingReply?.runId)
+      assertNull(flow.state.failure)
+    }
+
+  @Test
   fun rejectedRetryPreservesUncertainDeliveryAcrossFailureAndRediscovery() {
     for (code in listOf("INVALID_REQUEST", "invalid_request")) {
       for (disconnected in listOf(false, true)) {
