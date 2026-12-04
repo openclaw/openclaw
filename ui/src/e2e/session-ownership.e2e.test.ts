@@ -958,13 +958,14 @@ suite.define(() => {
     ).toHaveCount(0);
   });
 
-  it("clears a selected draft mode when sharing policy becomes unavailable", async () => {
+  it("keeps a pending Draft private when draft creation becomes unavailable", async () => {
     const context = await suite.browser.newContext({ viewport: { height: 800, width: 1200 } });
     const currentPage = await context.newPage();
     page = currentPage;
     const gateway = await installMockGateway(currentPage, {
       allowedSessionVisibilities: ["shared", "draft"],
       hasMultipleSessionSharingIdentities: true,
+      featureMethods: ["chat.metadata", "chat.startup", "sessions.create"],
       methodResponses: { "sessions.list": sessionsList(["profile-ada", "profile-bob"]) },
     });
 
@@ -972,23 +973,32 @@ suite.define(() => {
     const draftToggle = currentPage.getByRole("switch", { name: "Draft", exact: true });
     await currentPage.locator(".new-session-page__composer .agent-chat__composer-footer").hover();
     await draftToggle.check();
+    const message = currentPage.locator(".new-session-page__message");
+    await message.fill("Keep this draft private");
     await gateway.setSessionSharingPolicy({
       allowedSessionVisibilities: ["shared"],
       hasMultipleSessionSharingIdentities: false,
     });
     await replaceGatewayClient(currentPage);
-    await expect
-      .poll(() => currentPage.getByRole("button", { name: "Draft", exact: true }).count())
-      .toBe(0);
-
-    await gateway.setSessionSharingPolicy({
-      allowedSessionVisibilities: ["shared", "draft"],
-      hasMultipleSessionSharingIdentities: true,
-    });
-    await replaceGatewayClient(currentPage);
+    const start = currentPage.getByRole("button", { name: "Start session", exact: true });
+    await expectBrowser(start).toBeDisabled();
     await currentPage.locator(".new-session-page__composer .agent-chat__composer-footer").hover();
-    await draftToggle.waitFor();
-    expect(await draftToggle.isChecked()).toBe(false);
+    await expectBrowser(draftToggle).toBeChecked();
+    await expectBrowser(message).toHaveValue("Keep this draft private");
+    const blocked = currentPage.locator(".agent-chat__composer-status-text").filter({
+      hasText: "Draft sessions are unavailable.",
+    });
+    await expectBrowser(blocked).toBeVisible();
+    await message.press("Enter");
+    expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+
+    await currentPage.locator(".new-session-page__composer .agent-chat__composer-footer").hover();
+    await draftToggle.uncheck();
+    await expectBrowser(blocked).toHaveCount(0);
+    await start.click();
+    const create = await gateway.waitForRequest("sessions.create");
+    expect(create.params).toMatchObject({ message: "Keep this draft private" });
+    expect(create.params).not.toHaveProperty("visibility");
   });
 
   it("keeps create-as-draft dormant for one owner", async () => {

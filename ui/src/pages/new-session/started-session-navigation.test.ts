@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { consumeSessionNavigationHandoff } from "../../lib/sessions/navigation-handoff.ts";
 import { CHAT_ROUTE_READY_EVENT } from "../chat/chat-history-events.ts";
@@ -261,7 +262,13 @@ describe("confirmed session navigation", () => {
         { id: "other", workspace: "/workspace", model: { primary: "openai/test" } },
       ],
     });
-    const { context, flow } = fixture;
+    const { context, flow, gateway } = fixture;
+    const hello = expectDefined(context.gateway.snapshot.hello, "connected welcome");
+    hello.policy = {
+      allowedSessionVisibilities: ["shared", "draft"],
+      hasMultipleSessionSharingIdentities: true,
+    };
+    gateway.synchronize(context.gateway);
     vi.mocked(context.sessions.createResult)
       .mockResolvedValueOnce({ key: "agent:main:dashboard:old", initialRun: { status: "idle" } })
       .mockImplementationOnce(async (params) => ({
