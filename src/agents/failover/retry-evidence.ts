@@ -12,13 +12,13 @@ import {
   extractProviderWrappedHttpStatus,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
-import { classifyFailoverReasonFromCode, inferSignalStatus } from "./classification-rules.js";
+import { classifyFailoverReasonFromCode, isRefusedProviderRoute } from "./classification-rules.js";
 import {
   INCOMPLETE_ASSISTANT_STREAM_RE,
   MALFORMED_SSE_MESSAGE_RE,
   isPeriodicUsageLimitErrorMessage,
 } from "./message-patterns.js";
-import type { FailoverClassification, FailoverReason, FailoverSignal } from "./signal.js";
+import type { FailoverClassification, FailoverSignal } from "./signal.js";
 
 type RateLimitWindow =
   | { kind: "short"; retryAfterSeconds?: number }
@@ -172,29 +172,17 @@ export function classifyRateLimitWindow(
   return { kind: "unknown" };
 }
 
-/** A refused socket never reached the provider. An HTTP rejection must still fail over. */
-export function isRefusedProviderRoute(
-  reason: FailoverReason | null | undefined,
-  signal: FailoverSignal | undefined,
-): boolean {
-  return (
-    reason === "route_unavailable" &&
-    signal?.code === "ECONNREFUSED" &&
-    inferSignalStatus(signal) === undefined
-  );
-}
-
 /** Apply the intra-attempt replay policy to one already-classified failover signal. */
 export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
-  signal: Pick<FailoverSignal, "code" | "message" | "status">;
+  signal: FailoverSignal;
 }): boolean {
   const reason =
     params.classification?.kind === "reason" ? params.classification.reason : undefined;
-  if (reason === "route_unavailable") {
-    return isRefusedProviderRoute(reason, params.signal);
-  }
-  if (!hasTransientRetryEvidence(params.signal)) {
+  if (
+    (reason === "route_unavailable" && !isRefusedProviderRoute(reason, params.signal)) ||
+    !hasTransientRetryEvidence(params.signal)
+  ) {
     return false;
   }
   const status = resolveRetrySignalStatus(params.signal);

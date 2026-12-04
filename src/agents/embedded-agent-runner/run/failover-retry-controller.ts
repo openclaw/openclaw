@@ -367,7 +367,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retry.reason !== "server_error" &&
         retry.reason !== "timeout" &&
         retry.reason !== "output_limit" &&
-        !(retry.reason === "route_unavailable" && retry.sameModelRetry === true)
+        retry.sameModelRetry !== true
       ) {
         recordDecision("rejected", "non_transient");
         return false;

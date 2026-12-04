@@ -1,5 +1,6 @@
 // Runs an `openclaw agent --local` turn in this process and writes its output the way the
 // Gateway route does.
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { measureAgentStartup } from "../agents/startup-timing.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
 import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
@@ -77,7 +78,7 @@ export async function runLocalAgentCliTurn(
             event.data.reason === "route_unavailable" &&
             typeof event.data.message === "string"
           ) {
-            runtime.error(event.data.message);
+            runtime.error(sanitizeTerminalText(event.data.message));
             stopEvents?.();
           }
         })
