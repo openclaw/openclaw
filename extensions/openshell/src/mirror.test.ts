@@ -108,6 +108,29 @@ describe("replaceDirectoryContents", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "recovers a sandbox file when a host link keeps its destination directory in place",
+    async () => {
+      const link = path.join(target, "report", "note-link");
+      await writeFiles(target, { "report/note.txt": "uploaded note" });
+      const baseline = new Map<string, string>();
+      await captureMirrorBaseline(target, { entries: baseline, shadowPaths: [] });
+      await fs.symlink("../host-note.txt", link);
+      await writeFiles(target, { "host-note.txt": "host note" });
+      await writeFiles(source, { report: "sandbox report", "host-note.txt": "host note" });
+
+      const result = replaceDirectoryContents({
+        sourceDir: source,
+        targetDir: target,
+        merge: { baseline, recoveryRoot: outside },
+      });
+      await expect(result).rejects.toThrow('OpenShell mirror conflict at "report"');
+      const [recovery] = await fs.readdir(outside);
+      await expectFiles(outside, { [recovery + "/sandbox-version"]: "sandbox report" });
+      await expect(fs.readlink(link)).resolves.toBe("../host-note.txt");
+    },
+  );
+
   it.each([true, false])(
     "keeps a host file replaced by a sandbox link (merge: %s)",
     async (merge) => {
