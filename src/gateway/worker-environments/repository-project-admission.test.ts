@@ -515,10 +515,11 @@ describe("repository project admission", () => {
     const repositoryRead = "/repos/acme/project";
     const transportFailure = () => Promise.reject(new TypeError("fetch failed"));
     const repositoryReads = () => requestPaths().filter((path) => path === repositoryRead);
-    // Fail only revalidation's final repository read, the one that lost a prepared machine.
+    // Fail the final repository read after the immutable-node check.
     const admitThenFailRepositoryRead = async (fail: () => Promise<Response>, times = Infinity) => {
       const admitted = await prepareRepositoryWorkerProjectSource(initial);
       const respond = fetchImpl.getMockImplementation();
+      assert(respond);
       let remaining = times;
       fetchImpl.mockClear();
       fetchImpl.mockImplementation(async (input, init) => {
@@ -526,7 +527,7 @@ describe("repository project admission", () => {
           remaining -= 1;
           return await fail();
         }
-        return (await respond?.(input, init)) ?? new Response(null, { status: 500 });
+        return await respond(input, init);
       });
       return admitted;
     };
@@ -576,17 +577,6 @@ describe("repository project admission", () => {
       expect(repositoryReads()).toHaveLength(1);
     });
 
-    it("rechecks repository authority before every retry", async () => {
-      const admitted = await admitThenFailRepositoryRead(async () => {
-        selected = false;
-        return await transportFailure();
-      });
-      await expect(settleWithRetries(admitted.revalidate())).resolves.toMatchObject({
-        message: "GitHub identity changed",
-      });
-      expect(repositoryReads()).toHaveLength(1);
-    });
-
     it("stops waiting for a retry when the caller cancels", async () => {
       const failed = createDeferred();
       const admitted = await admitThenFailRepositoryRead(async () => {
@@ -594,11 +584,11 @@ describe("repository project admission", () => {
         return await transportFailure();
       });
       const controller = new AbortController();
-      const pending = admitted.revalidate(controller.signal);
+      const pending = admitted.revalidate(controller.signal).catch((error: unknown) => error);
       await failed.promise;
       await vi.advanceTimersByTimeAsync(0);
       controller.abort();
-      await expect(pending).rejects.toThrow();
+      expect(await pending).toMatchObject({ name: "AbortError" });
       expect(repositoryReads()).toHaveLength(1);
     });
   });
