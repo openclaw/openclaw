@@ -14,7 +14,7 @@ it("labels the project move handoff, not the end of the tool call", () => {
     args: { action: "move", projectId: "garden" },
   };
   for (const [status, label] of [
-    ["started", "Project move requested · chat resumes automatically"],
+    ["started", "Requested project move"],
     ["deferred", "Move chat to project"],
     ["moved", "Moved chat to project"],
   ]) {

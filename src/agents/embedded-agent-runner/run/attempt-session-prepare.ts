@@ -432,11 +432,11 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   };
 
   const baseConvertToLlm = activeSession.agent.convertToLlm.bind(activeSession.agent);
-  // The tested local Chat Completions route accepts retired tools in history.
+  // These transports can replay the completed call after the move tool leaves the catalog.
   const replayCompletedMoves =
     !preserveExactPrompt &&
-    attempt.model?.api === "openai-completions" &&
-    isLocalBaseUrl(attempt.model.baseUrl);
+    (isOpenAIResponsesApi(attempt.model?.api) ||
+      (attempt.model?.api === "openai-completions" && isLocalBaseUrl(attempt.model.baseUrl)));
   activeSession.agent.convertToLlm = async (messages) => {
     let removedRuntimeContext: AgentMessage[] | undefined;
     const normalized = normalizeMessages(foreignInputs?.omitInput(messages) ?? messages, {

@@ -2631,7 +2631,7 @@ const enChatToolOperations = {
               "Moving chat to project",
               "Moved chat to project",
             ),
-            requested: "Project move requested · chat resumes automatically",
+            requested: "Requested project move",
           },
         },
         subagents: {
