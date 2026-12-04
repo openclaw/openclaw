@@ -1,5 +1,4 @@
 import path from "node:path";
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
@@ -98,8 +97,14 @@ async function waitForSignalToolResultIngressIdle() {
   );
 }
 
-/** The context builder and an inert context registry, like the bare monitor tests on main. */
-export function createSignalToolResultChannelRuntime(): MonitorSignalOpts["channelRuntime"] {
+/**
+ * The context builder and an inert context registry, like the bare monitor tests on main.
+ * Imported on demand so the SDK inbound module loads after the per-test state is installed.
+ */
+export async function createSignalToolResultChannelRuntime(): Promise<
+  MonitorSignalOpts["channelRuntime"]
+> {
+  const { buildChannelInboundEventContext } = await import("openclaw/plugin-sdk/channel-inbound");
   return {
     inbound: { buildContext: buildChannelInboundEventContext },
     runtimeContexts: {
@@ -134,7 +139,7 @@ export async function receiveSignalPayloads(params: {
 
   const { monitorSignalProvider } = await import("./monitor.js");
   await monitorSignalProvider({
-    channelRuntime: createSignalToolResultChannelRuntime(),
+    channelRuntime: await createSignalToolResultChannelRuntime(),
     autoStart: false,
     baseUrl: "http://127.0.0.1:8080",
     abortSignal: abortController.signal,
