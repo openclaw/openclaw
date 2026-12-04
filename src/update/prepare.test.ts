@@ -4,6 +4,9 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
+import * as updateShared from "../cli/update-cli/shared.js";
+import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
+import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as gatewayService from "../daemon/service.js";
@@ -84,6 +87,35 @@ describe("release preparation", () => {
   });
 
   registerGitBuildContextTests();
+
+  it("prepares the first dev switch with the serving package as its rollback target", async () => {
+    const { checkout, sha } = await repository(false, ">=1", true);
+    const pkg = path.join(root, "package");
+    await fs.mkdir(pkg);
+    await fs.writeFile(
+      path.join(pkg, "package.json"),
+      JSON.stringify({ name: "openclaw", version: VERSION }),
+    );
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
+    vi.stubEnv("GIT_COMMIT", sha);
+    vi.spyOn(updateShared, "resolveUpdateRoot").mockResolvedValue(pkg);
+    const opts = { channel: "dev", yes: true, restart: false };
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      await tryRunReleaseUpdateCommand(opts, await prepareUpdateCommand(opts));
+      const trial = await readTrial();
+      expect(trial).toMatchObject({ phase: "pending", buildId: "fixture-build" });
+      const prefix = resolvePrefix();
+      expect(await fs.realpath(path.resolve(prefix, trial!.previous))).toBe(await fs.realpath(pkg));
+      expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(pkg));
+      expect((await getUpdateRunAsync(trial!.runId))?.target).toMatchObject({ kind: "git", sha });
+    } finally {
+      process.exitCode = undefined;
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
 
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
     // Installers bootstrap pnpm only for their own build; the update must provision it again.

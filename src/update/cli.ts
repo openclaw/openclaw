@@ -109,6 +109,8 @@ export type ReleaseUpdateOptions = {
   restart: boolean;
   /** The installation the update command admitted. */
   runningRoot: string;
+  /** Checkout to acquire for a first package-to-dev switch. */
+  gitInstallDir?: string;
   /** Requested with --channel; persisted before the update. */
   channel?: UpdateChannel;
   /** The saved `update.channel`, used when nothing was requested. */
@@ -299,16 +301,22 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
     expired: new Error(UPDATE_TIMEOUT_MESSAGE),
   };
+  // update.run cannot carry an explicit package target or the CLI's checkout destination.
+  const prepareLocally = Boolean(opts.tag || opts.gitInstallDir);
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
-    if (!(error instanceof UnverifiedForegroundUpdateOwnerError) || !opts.restart || opts.tag) {
+    if (
+      !(error instanceof UnverifiedForegroundUpdateOwnerError) ||
+      !opts.restart ||
+      prepareLocally
+    ) {
       throw error;
     }
     // A local update.run can identify its own argv; preparation rechecks under its lock.
   }
   const { channel } = opts;
-  if (!opts.yes) {
+  if (!opts.yes && !opts.gitInstallDir) {
     const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
     if (status.installKind === "package") {
       const selected = await resolveTarget({
@@ -362,10 +370,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   if (channel) {
     await writeUpdateChannel(channel);
   }
-  // Explicit package targets stay local: update.run cannot carry them without a protocol change.
   // --no-restart prepares in this process; the release starts at the Gateway's next start.
   let request =
-    opts.restart && !opts.tag ? await requestGatewayUpdate(target, opts, deadline) : null;
+    opts.restart && !prepareLocally ? await requestGatewayUpdate(target, opts, deadline) : null;
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
@@ -373,7 +380,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     record = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
       : await updateWithoutGateway(opts, deadline);
-    if (opts.tag && opts.restart && record && isPendingActivation(record)) {
+    if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
         // Publication already succeeded; its pending trial remains valid for the
@@ -639,6 +646,7 @@ async function updateWithoutGateway(
   const outcome = await prepareUpdate({
     runId: run.runId,
     runningRoot: opts.runningRoot,
+    gitInstallDir: opts.gitInstallDir,
     runningVersion: VERSION,
     channel,
     sha: opts.sha,

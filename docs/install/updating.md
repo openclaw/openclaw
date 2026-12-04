@@ -1855,7 +1855,9 @@ the selected channel. A version explicitly supplied to a plugin update command
 still applies to that operation.
 
 `--channel dev` gives a persistent moving GitHub `main` checkout for npm-owned
-package installs and existing Git checkouts. Package
+package installs and existing Git checkouts. On the first switch from a package,
+the updater builds and checks a separate Git release while the package keeps
+serving. If the trial fails, the launcher restores the original package. Package
 installs reject the `--tag main` shorthand because the workspace checkout is
 not a self-contained package artifact. Use `openclaw update --channel dev` to
 switch to the supported checkout and build flow. Other explicit package specs

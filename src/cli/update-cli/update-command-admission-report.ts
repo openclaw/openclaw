@@ -27,6 +27,7 @@ import {
   assertMacosGitForUnownedCheckout,
   parseUpdateTimeoutMs,
   normalizeTag,
+  resolveGitInstallDir,
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "./shared.js";
@@ -104,13 +105,18 @@ export async function tryRunReleaseUpdateCommand(
         channelConfig?.storedChannel === "dev" &&
         normalizeTag(opts.tag) === null);
     const staysGit = prepared.requestedChannel === null || prepared.requestedChannel === "dev";
+    const owned = await hasReleaseUpdateOwner(env);
+    const gitInstallDir =
+      prepared.installKind === "package" && switchesToGit && !owned
+        ? resolveGitInstallDir()
+        : undefined;
     const releaseRoute =
       !opts.dryRun &&
-      ((prepared.installKind === "package" &&
-        !switchesToGit &&
-        !isMainPackageTarget(normalizeTag(opts.tag))) ||
+      (gitInstallDir !== undefined ||
+        (prepared.installKind === "package" &&
+          !switchesToGit &&
+          !isMainPackageTarget(normalizeTag(opts.tag))) ||
         (prepared.installKind === "git" && staysGit));
-    const owned = await hasReleaseUpdateOwner(env);
     if (!releaseRoute) {
       if (owned && !opts.dryRun) {
         const route = opts.channel ? `--channel ${opts.channel}` : "--tag main";
@@ -133,8 +139,9 @@ export async function tryRunReleaseUpdateCommand(
     });
     await assertUpdateRecoveryAdmission();
     const { runReleaseUpdateCli } = await import("../../update/cli.js");
-    let tag = prepared.installKind === "git" ? undefined : (normalizeTag(opts.tag) ?? undefined);
-    if (prepared.installKind !== "git") {
+    let tag: string | undefined;
+    if (prepared.installKind === "package" && !gitInstallDir) {
+      tag = normalizeTag(opts.tag) ?? undefined;
       const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: tag ?? "" });
       if (spec !== `openclaw@${tag ?? ""}`) {
         tag = spec;
@@ -144,6 +151,7 @@ export async function tryRunReleaseUpdateCommand(
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
+      gitInstallDir,
       channel: prepared.requestedChannel ?? undefined,
       storedChannel: channelConfig?.storedChannel ?? undefined,
       sha: opts.sha,

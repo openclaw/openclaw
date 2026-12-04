@@ -6,6 +6,10 @@ import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-sou
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import {
+  resolveDevUpdateTargetRevision,
+  type DevUpdateTarget,
+} from "../infra/update-dev-target.js";
+import {
   canResolveRegistryVersionForPackageTarget,
   resolveGlobalInstallSpec,
 } from "../infra/update-global.js";
@@ -106,6 +110,7 @@ export async function resolveTarget(params: {
   checkout?: string;
   tag?: string;
   sha?: string;
+  devTarget?: DevUpdateTarget;
   timeoutMs?: number;
   /** The release worktree or package archive lives here through preparation. */
   staging?: string;
@@ -210,11 +215,12 @@ export async function resolveTarget(params: {
     totalSteps: 1,
     results: steps,
   });
-  const explicit = params.sha ?? params.tag;
+  const devTarget = params.sha ? { mode: "detached" as const, ref: params.sha } : params.devTarget;
+  const explicit = devTarget ? resolveDevUpdateTargetRevision(devTarget) : params.tag;
   const fetched = await fetchGitUpdateTarget({
     root: checkout,
     channel: params.sha ? "dev" : params.tag ? "stable" : params.channel,
-    ...(params.sha ? { devTarget: { mode: "detached" as const, ref: params.sha } } : {}),
+    devTarget,
     name: "fetch",
     step,
     workStep: step,

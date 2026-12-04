@@ -5,7 +5,7 @@ This directory, `src/infra/update-*` and `src/infra/package-update-*` hold the i
 ## What still runs here
 
 - **Shipped updaters' first update.** A shipped updater updates to a new release in place, with its own code, and then calls into the new release: the migrated-finalize worker (`--check` and its capabilities), candidate `update` with `OPENCLAW_UPDATE_POST_CORE=1`, the `dist/cli/daemon-cli.js` exports, and the compatibility chunks recorded in `scripts/lib/update-compat-inventory.json`. These are shipped contracts.
-- **Routes not moved yet:** `openclaw update --dry-run`, channel switches between a Git checkout and a package, a package update to `--tag main`, immutable installs, `update repair`, `update status`, and the legacy recovery admission (`assertUpdateRecoveryAdmission`).
+- **Routes not moved yet:** `openclaw update --dry-run`, switching a Git checkout to a package, a package update to `--tag main`, immutable installs, `update repair`, `update status`, and the legacy recovery admission (`assertUpdateRecoveryAdmission`).
 
 - Gateway status, history, reporting, and recovery methods in `src/gateway/server-methods/update-status.ts`, `update-report.ts`, and `update-cleanup.ts`. `update.run` uses the release updater.
 

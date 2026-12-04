@@ -9,6 +9,7 @@ import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
   assertGlobalUpdateOwner,
   assertMacosGitForUnownedCheckout,
+  ensureGitCheckout,
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
@@ -19,6 +20,7 @@ import { gitCommandArgv } from "../infra/git-exec.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
+import { readDevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
@@ -39,6 +41,7 @@ import {
   recordUpdateRunPhaseAsync,
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
+import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
@@ -85,6 +88,7 @@ export type UpdateRunOutcome =
 export async function prepareUpdate(params: {
   runId: string;
   runningRoot: string;
+  gitInstallDir?: string;
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
@@ -238,12 +242,41 @@ export async function prepareUpdate(params: {
         }
         throw error;
       }
-      staging = await allocateStaging({ kind: install.kind }, prefix);
       gitCheckout = install.kind === "git" ? install.checkout : undefined;
       let target;
       try {
+        const devTarget = params.gitInstallDir ? readDevUpdateTarget() : undefined;
+        if (params.gitInstallDir) {
+          await assertGlobalUpdateOwner({
+            root: params.gitInstallDir,
+            installKind: "git",
+            timeoutMs: remainingMs(),
+          });
+          const unsupported = await describeUnsupportedGit(runCommandWithTimeout, {
+            cwd: runningRoot,
+            timeoutMs: remainingMs(),
+          });
+          if (unsupported) {
+            return await fail("git-version-unsupported", unsupported);
+          }
+          const checkout = await ensureGitCheckout({
+            dir: params.gitInstallDir,
+            timeoutMs: remainingMs(),
+          });
+          if (checkout.step && checkout.step.exitCode !== 0) {
+            return await fail(
+              "git-clone-failed",
+              "Could not clone the OpenClaw checkout. The current version is still running.",
+              checkout.step.stderrTail ?? undefined,
+            );
+          }
+          gitCheckout = checkout.checkoutDir;
+        }
+        const kind = gitCheckout ? "git" : "package";
+        staging = await allocateStaging({ kind }, prefix);
         target = await resolveTarget({
-          kind: install.kind,
+          kind,
+          devTarget,
           channel: params.channel,
           checkout: gitCheckout,
           tag: params.tag,
@@ -264,7 +297,7 @@ export async function prepareUpdate(params: {
         : undefined;
       await recordPhase("staging", {
         target: {
-          kind: install.kind,
+          kind: target.kind,
           version: target.version,
           ...(target.kind === "git" ? { sha: target.sha } : {}),
         },
@@ -281,7 +314,11 @@ export async function prepareUpdate(params: {
       }
       // The serving build decides, not the checkout HEAD: a pull without a rebuild still runs the
       // old code. An unknown build commit prepares a release.
-      if (target.kind === "git" && (await gitTargetIsCurrent(target, serving.sha, remainingMs()))) {
+      if (
+        install.kind === "git" &&
+        target.kind === "git" &&
+        (await gitTargetIsCurrent(target, serving.sha, remainingMs()))
+      ) {
         return await current(target.version);
       }
       // System-level services can keep their definition: both package entry points already
@@ -304,7 +341,14 @@ export async function prepareUpdate(params: {
       const releaseAwareGit =
         target.kind !== "git" ||
         (await gitTargetSupportsReleaseUpdates(target.checkout, target.sha, remainingMs()));
-      const checked = await preflight({ target, runningRoot, prefix, node, env });
+      const checked = await preflight({
+        target,
+        runningRoot,
+        gitWorktree: params.gitInstallDir ? gitCheckout : undefined,
+        prefix,
+        node,
+        env,
+      });
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
@@ -442,7 +486,10 @@ export async function prepareUpdate(params: {
       }
       // Older releases lack post-ready maintenance, but a lower semver can still have
       // newer schemas. Never let that candidate migrate live state before the trial.
-      if ((compareSemverStrings(serving.version, prepared.version) ?? 0) > 0) {
+      if (
+        install.kind === target.kind &&
+        (compareSemverStrings(serving.version, prepared.version) ?? 0) > 0
+      ) {
         const schemas = parsePackageOpenClawSchemaVersions(
           JSON.parse(await fs.readFile(path.join(releaseRoot, "package.json"), "utf8")),
         );
