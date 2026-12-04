@@ -76,6 +76,12 @@ vi.mock("../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
   loadAuthProfileStoreWithoutExternalProfilesAsync,
 }));
 
+const resolveScopedAuthProfileStoreAsync = vi.hoisted(() => vi.fn());
+vi.mock("../agents/model-auth-provider.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/model-auth-provider.js")>()),
+  resolveScopedAuthProfileStoreAsync,
+}));
+
 const resolveDefaultAgentId = vi.hoisted(() => vi.fn(() => "default"));
 const resolveAgentWorkspaceDir = vi.hoisted(() => vi.fn(() => "/tmp/workspace"));
 const resolveAgentDir = vi.hoisted(() => vi.fn(() => "/tmp/agent"));
@@ -244,6 +250,10 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
       version: 1,
       profiles: {},
     });
+    resolveScopedAuthProfileStoreAsync.mockReset().mockResolvedValue({
+      version: 1,
+      profiles: {},
+    });
     resolveManifestProviderAuthChoice.mockReturnValue(undefined);
     resolvePluginSetupProvider.mockReturnValue(undefined);
     resolveProviderInstallCatalogEntry.mockReturnValue(undefined);
@@ -377,6 +387,16 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
       provider,
       method: expectDefined(provider.auth[0], "provider.auth[0] test invariant"),
     });
+    resolveScopedAuthProfileStoreAsync.mockResolvedValue({
+      version: 1,
+      profiles: {
+        "amazon-bedrock:default": {
+          type: "api_key",
+          provider: "amazon-bedrock",
+          key: "bedrock-key",
+        },
+      },
+    });
     const note = vi.fn(async () => {});
 
     const result = await applyAuthChoiceLoadedPluginProvider(
@@ -391,6 +411,7 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
             },
           },
         },
+        env: {},
         prompter: {
           note,
         } as unknown as ApplyAuthChoiceParams["prompter"],
@@ -408,6 +429,38 @@ describe("applyAuthChoiceLoadedPluginProvider", () => {
     expect(runProviderModelSelectedHook).not.toHaveBeenCalled();
     expect(note).toHaveBeenCalledWith(
       `Kept existing default model ${EXISTING_DEFAULT_MODEL}; ${LOCAL_DEFAULT_MODEL} is available.`,
+      "Model configured",
+    );
+  });
+
+  it("applies the provider default when the existing primary has no usable account", async () => {
+    const provider = buildProviderWithDefaultModelPatch();
+    resolvePluginProviders.mockReturnValue([provider]);
+    resolveProviderPluginChoice.mockReturnValue({
+      provider,
+      method: expectDefined(provider.auth[0], "provider.auth[0] test invariant"),
+    });
+    const note = vi.fn(async () => {});
+
+    const result = await applyAuthChoiceLoadedPluginProvider(
+      buildParams({
+        config: {
+          agents: { defaults: { model: { primary: "unusable-provider/kept-model" } } },
+        },
+        env: {},
+        prompter: {
+          note,
+        } as unknown as ApplyAuthChoiceParams["prompter"],
+        preserveExistingDefaultModel: true,
+      }),
+    );
+
+    expect(result?.config.agents?.defaults?.model).toEqual({
+      primary: LOCAL_DEFAULT_MODEL,
+    });
+    expect(runProviderModelSelectedHook).toHaveBeenCalledOnce();
+    expect(note).toHaveBeenCalledWith(
+      `Default model set to ${LOCAL_DEFAULT_MODEL}`,
       "Model configured",
     );
   });
