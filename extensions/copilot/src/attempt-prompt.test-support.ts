@@ -117,7 +117,8 @@ export function registerCopilotPromptTests({
       expect(content).not.toContain("sessions_yield");
       expect(content).not.toContain("subagents(action=list)");
       expect(content).toContain("spawn `sessions_spawn` with `visible=true`");
-      expect(content).toContain("automatically to the caller.");
+      expect(content).toContain("No external source conversation was resolved.");
+      expect(content).toContain("the invoking workflow controls delivery.");
       expect(llmInput).toHaveBeenCalledWith(
         expect.objectContaining({ systemPrompt: content }),
         expect.any(Object),
