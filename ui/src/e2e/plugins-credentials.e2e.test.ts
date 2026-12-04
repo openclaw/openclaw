@@ -68,13 +68,14 @@ const featureMethods = [
 
 suite.define(() => {
   it.each([
-    { width: 390, readOnly: false, missing: false },
-    { width: 1174, readOnly: false, missing: false },
-    { width: 1174, readOnly: true, missing: false },
-    { width: 390, readOnly: false, missing: true },
+    { width: 390, readOnly: false, missing: false, deferred: false },
+    { width: 1174, readOnly: false, missing: false, deferred: false },
+    { width: 1174, readOnly: false, missing: false, deferred: true },
+    { width: 1174, readOnly: true, missing: false, deferred: false },
+    { width: 390, readOnly: false, missing: true, deferred: false },
   ])(
-    "edits the advertised nested credential through the acknowledged writer at $width (readOnly=$readOnly, missing=$missing)",
-    async ({ width, readOnly, missing }) => {
+    "edits the advertised nested credential at $width (readOnly=$readOnly, missing=$missing, deferred=$deferred)",
+    async ({ width, readOnly, missing, deferred }) => {
       await suite.withPage(
         { colorScheme: "dark", viewport: { width, height: 900 } },
         async ({ page }) => {
@@ -234,6 +235,31 @@ suite.define(() => {
           const uncertainWrite = await gateway.waitForRequest("config.set", {
             after: writesBeforeFailure,
           });
+          if (deferred) {
+            const raw = String(asRecord(uncertainWrite.params).raw);
+            const config = JSON.parse(raw);
+            const hash = "deferred-credential-write";
+            await gateway.setMethodResponse("config.get", {
+              ...configMocks["config.get"],
+              config,
+              raw,
+              hash,
+            });
+            await gateway.setMethodResponse(
+              "plugins.credentials.inspect",
+              referenceInspection({ ...changedRef, id: "/search/failed" }, hash),
+            );
+            await gateway.rejectDeferred("config.set", {
+              code: "UNAVAILABLE",
+              message: "Fixture config saved with deferred application",
+              details: { persistedConfig: { config, hash }, application: { status: "deferred" } },
+            });
+            await expect.poll(() => alert.textContent()).toContain("The reference was saved");
+            expect(await identifier.inputValue()).toBe("/search/failed");
+            expect(await toast.count()).toBe(0);
+            expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeFailure + 1);
+            return;
+          }
           await gateway.rejectDeferred("config.set", {
             code: width === 390 ? "INVALID_REQUEST" : "UNAVAILABLE",
             message: "Fixture write rejected",

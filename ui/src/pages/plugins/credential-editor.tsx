@@ -77,6 +77,11 @@ type CredentialOperation = {
   kind: "save" | "discard";
   current: () => boolean;
 };
+const dialogFailureCopy = {
+  rejected: "pluginsPage.credentials.referenceSaveRejected",
+  deferred: "pluginsPage.credentials.referenceSaveDeferred",
+  "discard-read-failed": "pluginsPage.credentials.referenceDiscardReadFailed",
+} as const;
 
 export type PluginCredentialEditorProps = {
   field: CredentialField;
@@ -105,7 +110,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
   const loading = () => isPending(inspectionPending) || latest(inspectionPending);
   const [revisionError, setRevisionError] = createSignal("");
   const [dialogOpen, setDialogOpen] = createSignal(false);
-  const [dialogFailure, setDialogFailure] = createSignal<"rejected" | "discard-read-failed">();
+  const [dialogFailure, setDialogFailure] = createSignal<keyof typeof dialogFailureCopy>();
   const [reference, setReference] = createStore<SecretRef>({
     source: "env",
     provider: "default",
@@ -679,15 +684,14 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
                     ) : null}
                   </>
                 )}
-                <InspectionFeedback dialog />
-                <Show when={!saving() && !cancelling() && dialogFailure()}>
+                <Show
+                  when={!saving() && !cancelling() && dialogFailure()}
+                  fallback={<InspectionFeedback dialog />}
+                  keyed
+                >
                   {(failure) => (
-                    <InlineAlert tone="danger">
-                      {t(
-                        failure() === "rejected"
-                          ? "pluginsPage.credentials.referenceSaveRejected"
-                          : "pluginsPage.credentials.referenceDiscardReadFailed",
-                      )}
+                    <InlineAlert tone={failure === "deferred" ? "warning" : "danger"} role="alert">
+                      {t(dialogFailureCopy[failure])}
                     </InlineAlert>
                   )}
                 </Show>

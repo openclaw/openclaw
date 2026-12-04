@@ -123,9 +123,9 @@ export type ConfigMethod =
   | "config.openFile"
   | "config.schema";
 
-/** Returns whether the field editor presented the failure. Definitive write rejections also stay in Settings. */
+/** Returns whether the field editor presented the failure. Known write outcomes also stay in Settings. */
 export type ConfigFieldFailureReporter = (
-  reason: "unconfirmed" | "rejected" | "discard-read-failed",
+  reason: "unconfirmed" | "rejected" | "deferred" | "discard-read-failed",
 ) => boolean;
 
 export type ConfigWriteCoordinator = {
@@ -514,6 +514,9 @@ export async function submitConfigDraft(
       } else {
         state.lastError = outcome.message;
         state.configAutoSaveStatus = persisted?.deferred ? "deferred" : outcome.status;
+        if (submission && persisted?.deferred) {
+          reportFailure?.("deferred");
+        }
       }
     }
     return false;

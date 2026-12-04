@@ -169,10 +169,10 @@ export function createPluginsPage(options: {
       runtime.patchForm(path, value);
     }
     if (state.detail && state.installedDetailTab === "configuration") {
-      // A mixed draft keeps uncertainty with Settings, but an actual rejection
-      // of this dispatch still needs to be visible inside the reference dialog.
+      // A mixed draft keeps uncertainty with Settings, but known results from
+      // this dispatch still need to be visible inside the reference dialog.
       write = runtime.flushFormChanges(
-        ownDraft || !feedback ? feedback : (reason) => reason === "rejected" && feedback(reason),
+        ownDraft || !feedback ? feedback : (reason) => reason !== "unconfirmed" && feedback(reason),
       );
     }
     return true;
