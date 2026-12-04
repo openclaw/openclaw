@@ -276,8 +276,8 @@ export class KnowledgeStorage extends StorageConversations {
       return result;
     });
   }
-  timeline(input: TimelineInput, access: VaultAccess, day?: DayInput) {
-    return this.withChronicle(access, (source) => chronicle(input, source, day));
+  timeline(input: TimelineInput, access: VaultAccess) {
+    return this.withChronicle(access, (source) => chronicle(input, source));
   }
   chronicleDay(input: DayInput, access: VaultAccess) {
     return this.withChronicle(access, (source) => chronicleDay(input, source));

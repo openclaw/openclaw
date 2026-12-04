@@ -317,11 +317,11 @@ function chroniclePage(input: TimelineInput, snapshot: string, data?: Snapshot):
   };
 }
 
-export function chronicle(input: TimelineInput, source?: ChronicleSource, onDay?: DayInput) {
-  if (!Check(TimelineInput, input) || (onDay && !Check(DayInput, onDay))) {
+export function chronicle(input: TimelineInput, source?: ChronicleSource) {
+  if (!Check(TimelineInput, input)) {
     throw new Error("Invalid temporal query input.");
   }
-  return readChronicle(input, source, onDay);
+  return readChronicle(input, source);
 }
 
 export function chronicleDay(input: DayInput, source?: ChronicleSource) {
