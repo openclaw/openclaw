@@ -328,9 +328,10 @@ it("continues a reopened chat when saved tool arguments exceed the Responses fie
   expect(tool.argumentsSignature?.raw.length).toBe(raw.length);
   messages.push(first, makeTextToolResult(tool.id, tool.name, "recorded", false, 2));
   const stored = JSON.stringify(messages);
+  let transcript = stored;
   for (const followup of ["Continue.", "Continue again."]) {
     cleanupSessionResources();
-    const reopened: Context["messages"] = JSON.parse(JSON.stringify(messages));
+    const reopened: Context["messages"] = JSON.parse(transcript);
     reopened.push(userMessage(followup));
     const reply = await respond(reopened);
     expect(reply.errorMessage).toBeUndefined();
@@ -349,7 +350,8 @@ it("continues a reopened chat when saved tool arguments exceed the Responses fie
       output: "recorded",
     });
     expect(JSON.stringify(reopened.slice(0, 3)) === stored).toBe(true);
-    messages.push(userMessage(followup), reply);
+    reopened.push(reply);
+    transcript = JSON.stringify(reopened);
   }
   expect(server.requests).toHaveLength(3);
 });
