@@ -10,6 +10,7 @@ import {
   cronUpdateRequiresStreamExecAuthority,
   type CronStreamExecPolicy,
 } from "../../cron/stream-exec-authority.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { createExecApprovalPolicySnapshot } from "../../infra/exec-approvals-allow-always.js";
 import { requiresExecApproval } from "../../infra/exec-approvals-policy.js";
 import { loadExecApprovalsReadOnlyAsync } from "../../infra/exec-approvals-store.js";
@@ -265,24 +266,32 @@ function assertNoCronCreateOnlyUpdateFields(patch: Record<string, unknown>): voi
   }
 }
 
-export function assertNoCronShellExecution(value: unknown): void {
+/**
+ * Refuses command payloads and on-exit schedules. `chatAdminCanEdit` says whether a Control UI
+ * administrator or channel owner turn could make the same edit, so the person is sent there.
+ * Stream argv has its own Gateway exec and persistent approval check.
+ */
+export function assertNoCronShellExecution(value: unknown, chatAdminCanEdit = false): void {
   if (!isRecord(value)) {
     return;
   }
   const payload = isRecord(value.payload) ? value.payload : undefined;
-  if (normalizeLowercaseStringOrEmpty(payload?.kind) === "command") {
-    throw new Error(
-      "automation command payloads cannot be created or edited through the agent automations tool; use the CLI or Gateway API.",
-    );
-  }
   const schedule = isRecord(value.schedule) ? value.schedule : undefined;
-  if (schedule?.kind === "on-exit") {
-    throw new Error(
-      "automation on-exit schedules cannot be created or edited through the agent automations tool; use the CLI or Gateway API.",
-    );
+  const kind =
+    normalizeLowercaseStringOrEmpty(payload?.kind) === "command"
+      ? "command payloads"
+      : schedule?.kind === "on-exit"
+        ? "on-exit schedules"
+        : undefined;
+  if (!kind) {
+    return;
   }
-  // Stream argv has a separate Gateway exec and persistent approval check below;
-  // keep it out of this blanket operator-only payload/schedule prohibition.
+  if (chatAdminCanEdit) {
+    throw new Error(operatorRefusalText("automation-command-admin-only", "change this automation"));
+  }
+  throw new Error(
+    `automation ${kind} cannot be created or edited through the agent automations tool; use the CLI or Gateway API.`,
+  );
 }
 
 export function assertCronCreatorAuthorityResolutionAvailable(params: {
@@ -434,7 +443,8 @@ export async function updateCronJobFromAgentTool(params: {
   id: string;
   expectedConfigRevision?: string;
   patch: Record<string, unknown>;
-  adminManagement?: boolean;
+  /** Refuses a command or on-exit edit this turn may not make; defaults to refusing every one. */
+  assertCommandEdit?: (patch: Record<string, unknown>) => void;
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined;
   creatorToolAllowlistCaptureRef?: CronToolsAllowCaptureRef;
   resolveCreatorToolAuthority?: (options?: {
@@ -469,10 +479,10 @@ export async function updateCronJobFromAgentTool(params: {
         params.creatorAuthorityUnavailableReason === undefined,
       resolveCreatorToolAuthority,
     });
-    if (!params.adminManagement && callerIncludedPayloadPatch) {
+    if (callerIncludedPayloadPatch) {
       // Kind-less caller payloads inherit the stored kind above. Recheck those
       // edits, but not a toolsAllow cap synthesized internally.
-      assertNoCronShellExecution(prepared.patch);
+      (params.assertCommandEdit ?? assertNoCronShellExecution)(prepared.patch);
     }
     if (prepared.streamExecAuthorityRequired) {
       await params.prepareStreamExecAuthority(

@@ -114,7 +114,7 @@ it("consumes human steering once after the same logical owner recovers its detac
       expect(followup).not.toHaveBeenCalled();
     } finally {
       readiness.mockRestore();
-      clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+      clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
       operation.complete();
       await steering;
     }
@@ -167,7 +167,7 @@ it("reports the wait of a steer the reply runner delivers", async () => {
       expect(readSessionControllerSteerNow(input)).toBeUndefined();
     } finally {
       committed.resolve();
-      clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+      clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
       operation.complete();
       await steering;
     }
@@ -225,7 +225,7 @@ it("adopts active steering through prepared policy without caller-thread SQL", a
       calls.expectIdle();
     } finally {
       calls.restore();
-      clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+      clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
       operation.complete();
     }
   });
@@ -298,7 +298,7 @@ it.for([
           expect(followup).toHaveBeenCalledOnce();
         }
       } finally {
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+        clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
         operation.complete();
       }
     });
@@ -365,9 +365,12 @@ it.for([undefined, true])(
           await steer(run);
         }
         await steer(runs[0]!);
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target, [
-          runs[2]!.controllerInput!,
-        ]);
+        clearSessionQueues(
+          [key],
+          "reset",
+          getSessionControllerEntryForOperation(operation).target,
+          [runs[2]!.controllerInput!],
+        );
         expect(injected).toEqual([]);
         expect(executed).toEqual([]);
         expect(operation.result).toBeNull();
@@ -376,7 +379,7 @@ it.for([undefined, true])(
         await Promise.all(runs.map((run) => run.controllerInput!.settlement.promise));
         expect(executed).toEqual(["second", "third"]);
       } finally {
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+        clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
         operation.complete();
       }
     });
@@ -447,7 +450,7 @@ it.for([
         }
         await run.controllerInput?.settlement.promise;
       } finally {
-        clearSessionQueues([key], getSessionControllerEntryForOperation(operation).target);
+        clearSessionQueues([key], "reset", getSessionControllerEntryForOperation(operation).target);
         operation.complete();
       }
     });

@@ -58,6 +58,7 @@ import {
   hasSessionEventOriginatingCaller,
   readSessionEventTargetOperatorAuthority,
   readSessionEventTargetScheduledOrigin,
+  readSessionEventTargetProducingRunModel,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
 } from "./session-event-target.js";
@@ -517,6 +518,7 @@ export function enqueueSessionEventForHost(
         },
         internalEventExecution: {
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
+          producingRunModel: readSessionEventTargetProducingRunModel(target),
           // The admitted source authorizes board writes, not a disconnected inline renderer.
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
@@ -526,6 +528,11 @@ export function enqueueSessionEventForHost(
           },
           execRequestOwners: input.execRequestOwners,
           deliver: options.deliver === false || target.deliver === false ? false : undefined,
+          // Restart resume passes a route only when it is the interrupted requester's saved one.
+          restartRequester:
+            options.source === "restart" && options.deliveryContext
+              ? { replyToId: options.restartReplyToId }
+              : undefined,
           assertCurrent: assertEffectCurrent,
           ...(target.sessionId === "" && options.createIfMissing
             ? {

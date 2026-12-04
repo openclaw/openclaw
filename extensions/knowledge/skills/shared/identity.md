@@ -9,12 +9,13 @@ how it matched, confidence). Reuse that map; don't search the same name again.
 Run in order and stop at the first clear answer. Never ask the user "who is X?"
 when Knowledge or the source already says.
 
-1. Exact lookup first. If the source has a stable account ID, `knowledge_lookup`
+1. Use `knowledge_lookup` for a known record ID, stored title or declared alias.
+   If the source has a stable account ID, look up
    its namespaced alias (`email:<address>`, `github:<login>`, `discord:<user id>`,
-   `slack:<user id>`); one key on two pages means a duplicate. Otherwise
-   `knowledge_lookup` the full name or known alias. `found` is a candidate:
+   `slack:<user id>`); one key on two pages means a duplicate. `found` is a candidate:
    confirm it with `knowledge_record({id, maxChars: 1000})`.
-2. Only on `missing` or `ambiguous`, `knowledge_grep` with the expected `type`
+2. For a name without an exact key, or on `missing` or `ambiguous`,
+   use `knowledge_grep` with the expected `type`
    and a small `limit` (about 5); try spelling variants and synonyms. A hit
    count is not an answer; confirm candidates with a summary read. Read a full
    body only for a page you will update, once.

@@ -500,6 +500,15 @@ suite.define(() => {
 
       await trigger.click();
       await panel.waitFor();
+      // The modal backdrop must also intercept taps at the outer edge of its trigger.
+      await expect
+        .poll(() =>
+          trigger.evaluate((button) => {
+            const { right, top, height } = button.getBoundingClientRect();
+            return document.elementFromPoint(right - 1, top + height / 2)?.className;
+          }),
+        )
+        .toContain("oc-sheet__backdrop");
       await panel.getByRole("searchbox", { name: "Provider", exact: true }).fill("discord-voice");
       await panel.getByLabel("Started on or after", { exact: true }).fill("2026-08-01");
       await panel.getByRole("button", { name: "Filter", exact: true }).click();

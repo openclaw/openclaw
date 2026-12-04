@@ -50,6 +50,7 @@ export type MicrophonePickerProps = {
   onOpen: () => void;
   onClose: () => void;
   onSelect: (deviceId: string) => void;
+  onStartTalk?: () => void;
   onOpenTalkSettings?: () => void;
   onOpenDictationSettings?: () => void;
   apiKeyProviders?: VoiceApiKeyProviders;

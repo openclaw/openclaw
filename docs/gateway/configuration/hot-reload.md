@@ -98,7 +98,12 @@ Another admitted-work timeout defers again; other failures remain errors.
 A new attempt replaces any earlier idle retry; if it fails for
 another reason, make a new edit or use the manual reload command below after
 fixing the error. Unapplied plugin settings cannot publish through an unrelated
-hot update; all pending changes apply together only after the transaction succeeds.
+hot update. A later edit confined to `logging`, `talk`, `tui`, `ui`, or config
+metadata can take effect while the original transaction waits, provided those
+sections have no pending changes and the edit requires no reload actions. For
+example, a new `talk.transcription.provider` takes effect in `talk.catalog`
+without publishing the pending plugin settings. Settings saved together with
+the plugin change still apply together.
 While edits are pending, `config.get` reports an
 `appliedConfigHash` that differs from the saved revision, which the Control UI
 shows as unapplied config. `openclaw plugins reload <id> --wait` also lets you
@@ -205,6 +210,11 @@ superseding an earlier publication does not itself require a Gateway restart.
 
 Auth-profile edits refresh credential facts without replacing unchanged plugin
 instances.
+
+Every hot reload recomputes which plugins the Gateway startup plan loads for the
+new config. When that set changes, for example after selecting a web search
+provider whose plugin was enabled but not loaded, the reload replaces plugins and
+the next agent turn uses the new provider without a restart.
 
 Configuration edits apply to the next turn. A session event that has started
 (a hook, model request, or delivery may have performed work), including a

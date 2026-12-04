@@ -25,6 +25,7 @@ import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disc
 import { prepareAcpPromptInput } from "./translator.prompt-input.js";
 import type {
   AcpAgentWaitResult,
+  AcpDisconnectContext,
   AcpPendingApprovalRelay,
   AcpPendingPrompt,
 } from "./translator.prompt-state.js";
@@ -96,7 +97,7 @@ export class AcpTranslatorPromptStream {
       gateway,
       this.pendingPrompts,
       (sessionId, runId) => this.getPendingPrompt(sessionId, runId),
-      (sessionId, pending, result) => this.settleRecoveredPrompt(sessionId, pending, result),
+      (pending, result, context) => this.settleRecoveredPrompt(pending, result, context),
       (pending, error, options) => this.rejectPendingPrompt(pending, error, options),
       log,
     );
@@ -181,8 +182,22 @@ export class AcpTranslatorPromptStream {
             .map((block) => block[field] ?? "")
             .join("\n")
             .trimEnd();
-          const sent = pending[sentField] ?? "";
-          if (!fullText || fullText.length <= sent.length || !fullText.startsWith(sent)) {
+          if (!fullText) {
+            continue;
+          }
+          let sent = pending[sentField] ?? "";
+          const boundary = pending.textLengthBeforeTool;
+          if (
+            state === "final" &&
+            blockType === "text" &&
+            boundary !== undefined &&
+            boundary <= sent.length &&
+            !fullText.startsWith(sent)
+          ) {
+            // Native live text includes narration and a paragraph break; the final may be answer-only.
+            sent = sent.slice(boundary).replace(/^\n{1,2}/u, "");
+          }
+          if (fullText.length <= sent.length || !fullText.startsWith(sent)) {
             continue;
           }
           pending[sentField] = fullText;
@@ -612,10 +627,11 @@ export class AcpTranslatorPromptStream {
   }
 
   private async settleRecoveredPrompt(
-    sessionId: string,
     pending: AcpPendingPrompt,
     result: AcpAgentWaitResult,
+    disconnectContext: AcpDisconnectContext,
   ): Promise<void> {
+    const { sessionId } = pending;
     const disposition = result.terminalReply?.disposition;
     const terminal = resolveAgentRunWaitTerminalFacts(result);
     const cancelled = terminal && classifyAgentRunTerminalOutcome(terminal) === "cancellation";
@@ -629,6 +645,14 @@ export class AcpTranslatorPromptStream {
       });
     }
     const reply = await this.readCommittedReply(pending, result);
+    if (
+      reply.unavailable === "history-request-failed" &&
+      pending.disconnectContext &&
+      pending.disconnectContext !== disconnectContext
+    ) {
+      // The newer disconnect owns the next history read and its grace deadline.
+      return;
+    }
     // A live final or cancellation can win while history is being read.
     if (!this.claimPendingPrompt(pending)) {
       return;
@@ -641,7 +665,9 @@ export class AcpTranslatorPromptStream {
     const sentText = pending.sentText ?? "";
     const unavailable =
       reply.unavailable ??
-      (outputText?.startsWith(sentText) === false ? "reply-rewritten" : undefined);
+      (disposition !== "silent" && outputText?.startsWith(sentText) === false
+        ? "reply-rewritten"
+        : undefined);
     // A Stop can leave a saved partial without reply metadata, or no answer at all.
     if (unavailable && !(cancelled && !disposition && unavailable === "reply-not-found")) {
       const message = `Full reply recovery unavailable (${unavailable}). Check the session history.`;

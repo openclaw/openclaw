@@ -625,6 +625,7 @@ extension TalkModeRuntime {
                     thinking: nil,
                     idempotencyKey: runId,
                     attachments: [],
+                    useTalkSettings: true,
                     ifCurrentRoute: route)
             }
             guard self.isCurrent(gen) else { return }
@@ -844,7 +845,7 @@ extension TalkModeRuntime {
                 inputConsumptions: history.inputConsumptions) else { return nil }
             if assistant.isTruncated {
                 guard let messageID = assistant.transcriptMessageID, !messageID.isEmpty else { return nil }
-                let request = try MacGatewayChatTransport.fullMessageRequest(
+                let request = OpenClawChatGatewayRequests.fullMessage(
                     sessionKey: sessionKey, agentID: nil, messageID: messageID)
                 let data = try await self.gateway.request(request, ifCurrentRoute: route)
                 let result = try JSONDecoder().decode(ChatMessageGetResult.self, from: data)

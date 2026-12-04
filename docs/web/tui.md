@@ -142,7 +142,7 @@ prompt, never in the composer.
 - Ctrl+G: agent picker
 - Ctrl+P: session picker
 - Ctrl+O: toggle tool output expansion
-- Ctrl+T: toggle thinking visibility (reloads history)
+- Ctrl+T: show or hide thinking without dismissing a visible `/btw` answer
 
 ## Slash commands
 
@@ -181,6 +181,7 @@ Session controls:
 - `/activation <mention|always>`
 - `/queue <steer|followup|collect|interrupt> [debounce:<duration>] [cap:<n>] [drop:<summarize|old|new>]`
 - `/queue default` (or `/queue reset`) clears the session override
+- `/followup <message>` starts a separate turn without changing the queue mode. If you submit it during `/reset`, the message stays in the editor. Press Return after the reset to send it.
 
 Session lifecycle:
 

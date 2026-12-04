@@ -145,6 +145,7 @@ data class ChatTranscriptMarker(
   val id: String? = null,
   val tokensBefore: Double? = null,
   val tokensAfter: Double? = null,
+  val projectName: String? = null,
 )
 
 /** One selectable transcript branch returned by sessions.branches.list. */
@@ -648,8 +649,15 @@ data class ChatHistory(
   val hasActiveLeafEntryId: Boolean = false,
   val isDelta: Boolean = false,
   val olderComplete: Boolean = false,
+  // Local paging evidence belongs to the accepted rows, not to the session ID.
+  internal val loadedOlder: Boolean = false,
 ) {
-  internal fun oldestPosition(): ChatHistoryPosition? = messages.asSequence().mapNotNull { it.displayPosition }.minByOrNull { it.rawSeq }
+  internal fun oldestPagingRow(): ChatMessage? {
+    val first = messages.firstOrNull() ?: return null
+    val source = first.displayPosition?.source ?: return first
+    // Activity can move within a same-source segment, but never across an imported row.
+    return messages.asSequence().takeWhile { it.displayPosition?.source == source }.minBy { checkNotNull(it.displayPosition).rawSeq }
+  }
 }
 
 /** Paging is independent of initial hydration and never blocks the composer. */

@@ -246,6 +246,7 @@ function clearQueuedSessionWork(target: SessionTarget | undefined): void {
   if (target) {
     cancelCapturedSessionControllerSource(
       captureSessionControllerStop({ targets: [target], includeActive: false }),
+      { cause: "rpc" },
     );
   }
 }

@@ -208,28 +208,20 @@
 .plugin-catalog-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
 }
 
 .plugin-catalog-chip--skeleton {
   flex: 0 0 104px;
   height: 32px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
 }
 
 .plugin-catalog-chip {
   display: inline-flex;
-  min-height: 32px;
   align-items: center;
   gap: 7px;
-  padding: 5px 11px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: var(--control-ui-text-sm);
   white-space: nowrap;
   transition:
     border-color var(--duration-fast) ease,
@@ -239,18 +231,11 @@
 
 .plugin-catalog-chip:hover {
   border-color: var(--border-strong);
-  background: var(--bg-hover);
   color: var(--text-strong);
 }
 
 .plugin-catalog-chip.is-active {
   border-color: var(--text);
-  background: var(--text);
-  color: var(--bg);
-}
-
-.plugin-catalog-chip > span {
-  display: inline-flex;
 }
 
 .plugin-catalog-chip svg {
@@ -260,18 +245,15 @@
 
 .plugin-catalog-results__body {
   display: grid;
-  gap: var(--space-6);
   min-width: 0;
 }
 
-.plugin-catalog-load-more {
-  display: flex;
-  justify-content: center;
+.catalog-page-sentinel {
+  height: 1px;
 }
 
 .plugin-catalog-section {
   display: grid;
-  gap: var(--space-3);
   min-width: 0;
 }
 
@@ -312,8 +294,6 @@
 
 .plugin-catalog-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--space-3);
 }
 
 .plugin-catalog-window-item {
@@ -326,11 +306,6 @@
   min-width: 0;
   display: grid;
   align-content: start;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--bg-elevated);
   color: inherit;
   transition:
     border-color var(--duration-fast) ease,
@@ -341,13 +316,6 @@
 .plugin-catalog-card__content {
   display: grid;
   min-width: 0;
-  gap: var(--space-2);
-}
-
-.plugin-catalog-card:hover {
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-sm);
-  transform: translateY(-1px);
 }
 
 .plugin-catalog-card__primary-link {
@@ -378,8 +346,7 @@
   flex: 0 0 auto;
 }
 
-/* Loading skeleton: same grid, same card slots (40px art, title, author, action,
-   two summary lines), so the loaded cards land exactly where the placeholders were. */
+/* Loading skeleton: uses the same grid and row slots as the loaded catalog. */
 .plugin-catalog-card--skeleton {
   /* Lighter than the default skeleton fill: eight cards of solid bars read as a wall. */
   --skeleton-base: color-mix(in srgb, var(--muted) 8%, transparent);
@@ -411,31 +378,8 @@
   border-radius: var(--radius-md);
 }
 
-.plugin-catalog-card__skeleton-line {
-  width: 84%;
-  height: 9px;
-}
-
-.plugin-catalog-card__skeleton-line:last-child {
-  width: 52%;
-}
-
 @media (max-width: 1100px) {
-  .plugin-catalog-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
   .plugin-catalog-section--expandable .plugin-catalog-card:nth-child(n + 7) {
-    display: none;
-  }
-}
-
-@media (max-width: 900px) {
-  .plugin-catalog-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .plugin-catalog-section--expandable .plugin-catalog-card:nth-child(n + 5) {
     display: none;
   }
 }
@@ -469,14 +413,6 @@
       black calc(100% - 32px),
       transparent
     );
-  }
-
-  .plugin-catalog-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .plugin-catalog-section--expandable .plugin-catalog-card:nth-child(n + 3) {
-    display: none;
   }
 }
 
@@ -666,19 +602,6 @@
 
 .plugin-compatibility-apis dd {
   margin: var(--space-1) 0 0;
-}
-
-.plugins-row-message--warning {
-  align-items: stretch;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) 0 0;
-  border-top: 1px solid color-mix(in srgb, var(--warn) 28%, var(--border));
-  border-radius: 0;
-  background: transparent;
-  color: var(--text);
-  font-size: var(--control-ui-text-sm);
-  white-space: normal;
 }
 
 .plugins-row-message .btn {
@@ -1525,10 +1448,6 @@
     align-items: stretch;
     flex-direction: column;
   }
-
-  .plugins-row-message--warning {
-    padding: var(--space-2) 0 0;
-  }
 }
 
 .plugin-metadata__placeholder {
@@ -1744,6 +1663,7 @@
 
 /* ── Plugins catalog as rows: tile, name with its mark and handle, the summary, one action ── */
 .plugin-catalog-results--rows {
+  --catalog-row-columns: 2;
   --plugin-row-tone: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
@@ -1797,7 +1717,7 @@
 }
 
 .plugin-catalog-results--rows .plugin-catalog-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--catalog-row-columns), minmax(0, 1fr));
   gap: 4px 28px;
 }
 
@@ -1952,20 +1872,20 @@
   color: var(--text-strong);
   font-size: 12.5px;
   font-weight: 550;
-}
 
-.settings-page.oc-app-surface
-  .plugin-catalog-results--rows
-  .btn.plugin-catalog-card__install:hover:not(:disabled) {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--text) 11%, transparent);
-}
+  &:hover:not(:disabled) {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--text) 11%, transparent);
+  }
 
-.settings-page.oc-app-surface
-  .plugin-catalog-results--rows
-  .btn.plugin-catalog-card__install.plugin-install-action__button--failed {
-  box-shadow: inset 0 0 0 1px var(--warn);
-  color: var(--warn);
+  &.plugin-install-action__button--failed {
+    box-shadow: inset 0 0 0 1px currentColor;
+    color: var(--warn);
+  }
+
+  &.plugin-install-action__button--retry {
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
 }
 
 .plugin-catalog-results--rows .plugin-catalog-card__status {
@@ -1995,16 +1915,12 @@
 }
 
 @media (max-width: 900px) {
-  .plugin-catalog-results--rows .plugin-catalog-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
+  .plugin-catalog-results--rows {
+    --catalog-row-columns: 1;
   }
 
-  /* Row previews show six cards on tablets; the base grid already hides later cards. */
-  .plugin-catalog-results--rows
-    .plugin-catalog-section--expandable
-    .plugin-catalog-card:nth-child(-n + 6) {
-    display: grid;
+  .plugin-catalog-results--rows .plugin-catalog-grid {
+    gap: 2px;
   }
 }
 
@@ -2204,6 +2120,12 @@
   height: 20px;
   margin: 0 4px 0 2px;
   background: color-mix(in srgb, var(--text) 13%, transparent);
+}
+
+.plugin-catalog-detail__toggle-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .plugin-catalog-detail__enabled {

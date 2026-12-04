@@ -676,6 +676,18 @@ describe("node worker bundle installer", () => {
     ).resolves.toContain(fixture.input.build.bundleHash);
   });
 
+  it("reuses the prewarmed bundle when the host requests a relative compile cache", async () => {
+    await using cache = await fs.mkdtempDisposable(path.join(process.cwd(), ".worker-cache-"));
+    const fixture = await bundleFixture({ bundlePrewarm: 1 });
+    const served = await serve(fixture);
+    const { ensure } = installation(fixture, served.gatewayUrl, {
+      env: { NODE_COMPILE_CACHE: path.basename(cache.path) },
+    });
+    await ensure();
+    await ensure();
+    expect(served.requests).toHaveBeenCalledOnce();
+  });
+
   it("prewarms a downloaded worker with the standalone executable's generic runtime", async () => {
     const marker = path.join(root, "generic-worker-prewarmed");
     const fixture = await bundleFixture({

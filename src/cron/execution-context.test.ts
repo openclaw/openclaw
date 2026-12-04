@@ -193,7 +193,7 @@ describe("buildScheduledExecutionContext principals", () => {
     });
   });
 
-  // Jobs created before #179062 name their conversation only by key.
+  // Older jobs name their conversation only by key.
   const KEY_OWNER = { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" };
   const LIVE_ROW = {
     sessionId: "parent-session",

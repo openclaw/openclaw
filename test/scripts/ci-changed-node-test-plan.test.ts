@@ -15,6 +15,7 @@ import {
 import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import {
   createNodeTestShardBundles,
+  createNodeTestShards,
   createSelectedNodeTestShardBundles,
   type CompactNodeTestShard,
   type NodeTestShard,
@@ -299,6 +300,30 @@ it.each(
   expect(hasUiE2eAffectingChange(paths)).toBe(true);
 });
 
+it("keeps shared native resources and mixed Swift changes in UI ownership", () => {
+  const cwd = argvTempDirs.make("openclaw-ui-native-inputs-");
+  const swift = "apps/macos/Example.swift";
+  const resource = "apps/shared/fixture.json";
+  const nativeScript = "apps/shared/runtime.ts";
+  const source = "src/shared.ts";
+  writeFiles(cwd, {
+    [swift]: "struct Example {}",
+    [resource]: "{}",
+    [nativeScript]: "export {};",
+    [source]: "export {};",
+    "ui/src/entry.ts": `import "../../${resource}" with { type: "json" };
+      import "../../${nativeScript}";
+      import "../../${source}";`,
+  });
+  execFileSync("git", ["init", "-q"], { cwd });
+  execFileSync("git", ["add", "."], { cwd });
+
+  expect(hasUiE2eAffectingChange([swift, "apps/macos/Package.swift"], { cwd })).toBe(false);
+  for (const paths of [[resource], [nativeScript], [swift, source]]) {
+    expect(hasUiE2eAffectingChange(paths, { cwd }), paths.join(", ")).toBe(true);
+  }
+});
+
 it.each([
   ["ui/src/e2e/page.e2e.test.ts", true],
   ["ui/src/pages/page.ts", false],
@@ -516,6 +541,7 @@ describe("CI changed Node test plan", () => {
       "src/types.ts": "export interface Value { value: string }\n",
       "src/type-consumer.test.ts": 'import type { Value } from "./types.js";\n',
       "src/later.ts": "export const value = 1;\n",
+      "test/helpers/later.test.ts": "export const value = 1;\n",
     };
     writeFiles(cwd, files);
     const git = (...args: string[]) =>
@@ -549,6 +575,14 @@ describe("CI changed Node test plan", () => {
       writeFileSync(path.join(cwd, "src/later-consumer.test.ts"), 'import "./later.js";\n');
       git("add", "src/later-consumer.test.ts");
       expect(hasImportGraphConsumers(["src/later.ts"], cwd, options)).toBe(true);
+      writeFileSync(
+        path.join(cwd, "src/helper-consumer.test.ts"),
+        'import "../test/helpers/later.test.js";\n',
+      );
+      git("add", "src/helper-consumer.test.ts");
+      expect(
+        resolveAffectedTestsFromImportGraph(["test/helpers/later.test.ts"], cwd, options),
+      ).toEqual(["src/helper-consumer.test.ts"]);
     } finally {
       spawn.mockRestore();
       syncBuiltinESMExports();
@@ -1391,7 +1425,9 @@ describe("CI changed Node test plan", () => {
           }
           expect(group.runner).toBe(owner.runner);
           expectProjectedNodeTestResources(job, group, ownerJob, owner, envScratch);
-          expect(job.pretestBuildMode).toEqual(ownerJob.pretestBuildMode);
+          // A job's build mode merges whatever groups packing put beside this one;
+          // ownership is the group's own prerequisite.
+          expect(group.pretestBuildMode).toEqual(owner.pretestBuildMode);
           expect(job.timeoutMinutes ?? 60).toBeLessThanOrEqual(ownerJob.timeoutMinutes ?? 60);
           expect(job.predictedSeconds).toBeGreaterThan(0);
           expect(job.predictedSeconds).toBeLessThanOrEqual(300);
@@ -1555,17 +1591,32 @@ describe("CI changed Node test plan", () => {
         expectedTargets.toSorted(),
       );
       expectCanonicalGroupedConcurrency(shards, runnerBackend);
-      const full = fullOwnerPlan(runnerBackend, changedPaths);
-      const canonical = full.flatMap((shard) => shard.groups);
+      const canonical = createNodeTestShards({
+        compactMode: "pull-request",
+        runnerBackend,
+        changedPaths,
+        includeReleaseOnlyPluginShards: false,
+        includeReleaseOnlyToolingShards: true,
+      });
       for (const group of tooling) {
-        const owner = canonical.find((candidate) => candidate.shard_name === group.shard_name);
-        expect(owner).toBeDefined();
+        // Capacity fitting can repartition hosted children. Their ordinal names
+        // do not replace the canonical parent as the file owner.
+        expect(group.shard_name).toMatch(/^core-tooling-\d+(?:-hosted-\d+)?$/u);
+        const parentName = group.shard_name.replace(/-hosted-\d+$/u, "");
+        const owners = canonical.filter(
+          (candidate) =>
+            candidate.shardName === parentName &&
+            candidate.configs.includes("test/vitest/vitest.tooling.config.ts"),
+        );
+        expect(owners).toHaveLength(1);
+        const owner = expectDefined(owners[0], "canonical tooling parent");
+        expect(owner.includePatterns).toBeDefined();
         expect(group.configs).toEqual(["test/vitest/vitest.tooling.config.ts"]);
         expect(group.env).toEqual({ ...owner?.env, OPENCLAW_VITEST_MAX_WORKERS: "2" });
         expect(group.pretestBuildMode).toBeUndefined();
         // Capacity for an excluded compiler fixture must not transfer to these files.
         expect(group.runner).toBe("blacksmith-4vcpu-ubuntu-2404");
-        expect(group.timing_key).not.toBe(owner?.timing_key ?? owner?.shard_name);
+        expect(group.timing_key).not.toBe(owner.shardName);
         expect(group.timing_key).toContain("#selector-");
         expect(group.includePatterns?.every((file) => owner?.includePatterns?.includes(file))).toBe(
           true,
@@ -1609,6 +1660,26 @@ describe("CI changed Node test plan", () => {
       );
     },
   );
+
+  it("retains every checkout fixture consumer in aggressive plans", () => {
+    const shards = createChangedNodeTestShardsWithSmoke(
+      ["test/scripts/fixtures/ci-checkout-auth.py"],
+      {
+        selectionMode: "aggressive",
+        includeReleaseOnlyRuntimeTests: false,
+        includePrExemptRuntimeTests: false,
+      },
+    );
+    expect(shards).not.toBeNull();
+    expect(selectedFiles(shards)).toEqual(
+      expect.arrayContaining([
+        ...gitToolingTargets,
+        "test/scripts/ci-git-owner-auth.test.ts",
+        "test/scripts/ci-git-prerequisites.test.ts",
+        "test/scripts/full-release-validation-nightly.test.ts",
+      ]),
+    );
+  });
 
   it("retains ordinary and embedded targets beside a shared Git fixture's canonical family", () => {
     const ordinary = "src/plugin-sdk/plugin-config-runtime.test.ts";

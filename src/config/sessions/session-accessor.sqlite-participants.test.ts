@@ -25,7 +25,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { captureRuntimeConfigAsyncReader } from "../io.js";
+import { setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
   assignSessionOwner,
   deleteSessionEntryLifecycle,
@@ -58,7 +58,7 @@ it.aroundEach(async (run) => {
   try {
     await withOpenClawTestState({ scenario: "minimal" }, async (currentState) => {
       state = currentState;
-      await captureRuntimeConfigAsyncReader()();
+      setRuntimeConfigSnapshot({});
       await run();
     });
   } finally {

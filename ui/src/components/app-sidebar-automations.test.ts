@@ -110,7 +110,7 @@ it("keeps its rows while the tab is hidden and reads again when it returns", asy
   expect(sidebar.textContent).not.toContain("no longer presented");
 });
 
-it("keeps failures visible and links ended one-shots from History", async () => {
+it("groups failures under Needs attention and links ended one-shots from History", async () => {
   const pages = inventory.read.getMockImplementation()!;
   inventory.read.mockImplementation(async () => ({
     jobs: [
@@ -122,7 +122,14 @@ it("keeps failures visible and links ended one-shots from History", async () => 
         updatedAtMs: 0,
         lastRunStatus: "ok",
       },
-      { id: "error", name: "Broken", enabled: true, updatedAtMs: 0, lastRunStatus: "error" },
+      {
+        id: "error",
+        name: "Broken",
+        enabled: true,
+        updatedAtMs: 0,
+        lastRunStatus: "error",
+        runningAtMs: 1,
+      },
       { id: "stopped", name: "Stopped", enabled: false, updatedAtMs: 0, autoDisabled: true },
       { id: "paused", name: "Resting", enabled: false, updatedAtMs: 0 },
       {
@@ -144,7 +151,8 @@ it("keeps failures visible and links ended one-shots from History", async () => 
     gateway.publish({ hello: gatewayHelloForMethods(["cron.list"]) });
     const context = createContext(gateway.gateway, createSessionsHarness("main", []).sessions);
     const { sidebar } = await mountSidebarContext(context);
-    Object.assign(sidebar, { connected: true, navigationView: "automations" });
+    const onNavigate = vi.fn();
+    Object.assign(sidebar, { connected: true, navigationView: "automations", onNavigate });
     await sidebar.updateComplete;
     const group = (label: string) => sidebar.querySelector(`[role='group'][aria-label='${label}']`);
     const groupNames = (label: string) =>
@@ -152,30 +160,21 @@ it("keeps failures visible and links ended one-shots from History", async () => 
         (name) => name.textContent,
       );
     const groupFailureIndicator = (label: string) =>
-      group(label)?.querySelector(".sidebar-session-group-attention[aria-label='Failed']");
-    await waitForSolid(() => expect(group("Needs attention")).toBeNull());
-    expect(groupNames("Active")).toEqual(["Broken", "Healthy"]);
-    expect(groupFailureIndicator("Active")).not.toBeNull();
-    const activeToggle = sidebar.querySelector<HTMLButtonElement>(
-      "[role='group'][aria-label='Active'] button",
-    );
-    expect(activeToggle).not.toBeNull();
-    activeToggle!.click();
-    await waitForSolid(() => expect(groupNames("Active")).toEqual([]));
-    expect(groupFailureIndicator("Active")).not.toBeNull();
-    const pausedToggle = sidebar.querySelector<HTMLButtonElement>(
-      "[role='group'][aria-label='Paused'] button",
-    );
-    expect(pausedToggle).not.toBeNull();
-    expect(pausedToggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(groupFailureIndicator("Paused")).not.toBeNull();
-    pausedToggle!.click();
-    await waitForSolid(() => expect(groupNames("Paused")).toEqual(["Resting", "Stopped"]));
-    expect(group("Paused")?.querySelector(".sidebar-automations__failed")).not.toBeNull();
-    expect(groupFailureIndicator("History")).not.toBeNull();
-    group("History")!.querySelector("button")!.click();
+      group(label)?.querySelector<HTMLAnchorElement>("a.sidebar-session-group-status");
+    await waitForSolid(() => expect(groupNames("Needs attention")).toEqual(["Broken", "Stopped"]));
+    expect(groupNames("Active")).toEqual(["Healthy"]);
+    const running = group("Needs attention")?.querySelector(".sidebar-automations__row");
+    expect(running?.querySelector(".sidebar-automations__byline")?.textContent).toBe("Running");
+    expect(running?.querySelector(".session-run-spinner")).not.toBeNull();
+    expect(groupFailureIndicator("Active")).toBeNull();
+    group("Paused")!.querySelector("button")!.click();
+    await waitForSolid(() => expect(groupNames("Paused")).toEqual(["Resting"]));
+    groupFailureIndicator("History")!.click();
+    expect(onNavigate).toHaveBeenCalledWith("cron", { search: "?job=ended" });
     await waitForSolid(() =>
-      expect(group("History")?.querySelector("a")?.getAttribute("href")).toContain("?job=ended"),
+      expect(
+        group("History")?.querySelector(".sidebar-automations__row")?.getAttribute("href"),
+      ).toContain("?job=ended"),
     );
   } finally {
     inventory.read.mockImplementation(pages);

@@ -7,7 +7,10 @@ import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.j
 import { buildSystemPromptParams } from "../../agents/system-prompt-params.js";
 import { buildAgentSystemPrompt } from "../../agents/system-prompt.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
-import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
+import {
+  createSyntheticSourceInfo,
+  formatSkillsForPromptCore,
+} from "../../skills/loading/skill-contract.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/session-snapshot.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { resolveCommandsSystemPromptBundle } from "./commands-system-prompt.js";
@@ -34,7 +37,6 @@ vi.mock("../../agents/runtime-capabilities.js", async (importOriginal) => ({
 
 // mock-isolation: Keep shell discovery independent of the host running the prompt fixture.
 vi.mock("../../agents/shell-utils.js", () => ({
-  detectRuntimeShell: vi.fn(() => "zsh"),
   resolveRuntimeShell: vi.fn(async () => "zsh"),
 }));
 
@@ -308,20 +310,19 @@ describe("resolveCommandsSystemPromptBundle", () => {
     const skillsWorkspaceDir = path.join(root, "state", "sandbox-skills");
     const skillDir = path.join(skillsWorkspaceDir, "skills", "gog");
     const hostSkillPath = "/host/skills/gog/SKILL.md";
+    const hostSkill = {
+      name: "gog",
+      description: "Gog skill",
+      filePath: hostSkillPath,
+      baseDir: path.dirname(hostSkillPath),
+      source: "openclaw-library",
+      sourceInfo: createSyntheticSourceInfo(hostSkillPath, { source: "openclaw-library" }),
+      disableModelInvocation: false,
+    };
     const hostSnapshot: SkillSnapshot = {
-      prompt: "<available_skills>Host skill catalog</available_skills>",
+      prompt: formatSkillsForPromptCore([hostSkill]),
       skills: [{ name: "gog" }],
-      resolvedSkills: [
-        {
-          name: "gog",
-          description: "Gog skill",
-          filePath: hostSkillPath,
-          baseDir: path.dirname(hostSkillPath),
-          source: "openclaw-library",
-          sourceInfo: createSyntheticSourceInfo(hostSkillPath, { source: "openclaw-library" }),
-          disableModelInvocation: false,
-        },
-      ],
+      resolvedSkills: [hostSkill],
       librarySelections: [
         { skillId: "test-pin", revision: "revision-1", name: "gog", ownerProfileId: null },
       ],

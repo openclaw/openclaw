@@ -60,11 +60,12 @@ export function resolveCustomModelImageInputInference(
     /\bclaude-(?:3|4|sonnet|opus|haiku)\b/.test(normalized) ||
     /\bgemini\b/.test(normalized) ||
     /\b(?:qwen[\w.-]*-?vl|qwen-vl)\b/.test(normalized) ||
-    /\b(?:vision|llava|pixtral|internvl|mllama|minicpm-v|glm-4v)\b/.test(normalized) ||
+    /\b(?:vision|llava|pixtral|mllama|minicpm-v)\b/.test(normalized) ||
+    /\b(?:internvl(?:\d+(?:_\d+)?)?|glm-4(?:\.\d+)?v)\b/.test(normalized) ||
     /(?:^|[-_/])vl(?:[-_/]|$)/.test(normalized);
   const knownModel =
     matchesKnownVision ||
-    /\b(?:llama\d*|deepseek|mistral|mixtral|kimi|moonshot|codestral|devstral|phi|qwq|codellama)\b/.test(
+    /\b(?:llama-?[23]|deepseek|mixtral|kimi|moonshot|codestral|devstral|qwq|codellama)\b/.test(
       normalized,
     ) ||
     /\bqwen(?!.*(?:vl|vision))/.test(normalized);
@@ -619,6 +620,7 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
     params.supportsImageInput === undefined
       ? undefined
       : customModelInputs(params.supportsImageInput);
+  let assumedTextInputCount = 0;
   // Keep the established reverse append order while merging the catalog once.
   for (const id of modelIds.toReversed()) {
     const position = modelPositions.get(id);
@@ -628,6 +630,10 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
     if (isReasoning) {
       reasoningModels.add(id);
     }
+    const inferredInput =
+      explicitInput === undefined && !isAzure
+        ? resolveCustomModelImageInputInference(id)
+        : undefined;
     const nextModel = {
       id,
       name: `${id} (Custom Provider)`,
@@ -637,11 +643,7 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
       maxTokens: isAzure
         ? AZURE_DEFAULT_MAX_TOKENS
         : resolveDefaultModelMaxTokens(CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS),
-      input:
-        explicitInput ??
-        customModelInputs(
-          isAzure ? isReasoning : resolveCustomModelImageInputInference(id).supportsImageInput,
-        ),
+      input: explicitInput ?? customModelInputs(inferredInput?.supportsImageInput ?? isReasoning),
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       reasoning: isReasoning,
       ...(isAzure ? { compat: { supportsStore: false } } : {}),
@@ -657,6 +659,9 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
         maxTokens: existingModel.maxTokens ?? nextModel.maxTokens,
       };
     } else {
+      if (inferredInput?.confidence === "unknown") {
+        assumedTextInputCount += 1;
+      }
       modelPositions.set(id, mergedModels.length);
       mergedModels.push(nextModel);
     }
@@ -744,6 +749,7 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
         : applyModelDefaults(config),
     providerId,
     modelId,
+    assumedTextInputCount,
     ...(providerIdResult.providerIdRenamedFrom
       ? { providerIdRenamedFrom: providerIdResult.providerIdRenamedFrom }
       : {}),

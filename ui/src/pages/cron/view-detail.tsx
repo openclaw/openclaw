@@ -5,7 +5,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
 import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { registerPreferencesEnglish } from "../../i18n/locales/en-preferences.ts";
-import { resolveCronJobAttention } from "../../lib/cron-status.ts";
+import { isCronJobRunning, resolveCronJobAttention } from "../../lib/cron-status.ts";
 import { jobToForm } from "../../lib/cron/form.ts";
 import { formatCronCadence } from "../../lib/presenter.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -54,6 +54,16 @@ export function DetailView(
     // refreshes reach its child accessor without remounting the open panel.
     return job && resolveCronJobAttention(job) ? { job } : undefined;
   };
+  const historyEmptyHint = () => {
+    const job = selectedJob();
+    return props.canManage &&
+      job?.payloadSource?.kind === "scriptCopy" &&
+      job.payloadSource.runAsProfileId &&
+      !job.enabled &&
+      job.state.lastRunAtMs === undefined
+      ? t("cron.runs.turnOnCopy")
+      : undefined;
+  };
   const conditionActivity = () => {
     const job = selectedJob();
     return job?.trigger
@@ -89,10 +99,10 @@ export function DetailView(
               <CronSuggestionLists {...props} />
             </>
           ) : (
-            <Show when={selectedJob()} keyed>
+            <Show when={selectedJob()}>
               {(job) => (
                 <>
-                  <SavedPrompt {...props} job={job} />
+                  <SavedPrompt {...props} job={job()} />
                   <Show when={attentionJob()}>
                     {(current) => (
                       <AttentionDetails
@@ -112,16 +122,13 @@ export function DetailView(
                   </Show>
                   <RunHistory
                     {...props}
-                    title={t("cron.detail.historyTitle")}
-                    emptyHint={
-                      props.canManage &&
-                      job.payloadSource?.kind === "scriptCopy" &&
-                      job.payloadSource.runAsProfileId &&
-                      !job.enabled &&
-                      job.state.lastRunAtMs === undefined
-                        ? t("cron.runs.turnOnCopy")
-                        : undefined
+                    runsInProgress={
+                      isCronJobRunning(job())
+                        ? [{ ...job(), runningAtMs: job().state.runningAtMs }]
+                        : []
                     }
+                    title={t("cron.detail.historyTitle")}
+                    emptyHint={historyEmptyHint()}
                     conditionActivity={conditionActivity()}
                   />
                 </>

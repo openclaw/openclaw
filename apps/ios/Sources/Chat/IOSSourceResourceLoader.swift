@@ -64,6 +64,30 @@ actor IOSSourceResourceLoader {
         return AgentIdentityPresentation.image(data: data)?.pngData()
     }
 
+    /// A plugin's artwork from the route the Control UI Plugins page reads it from. The Gateway
+    /// serves a PNG of at most 256 px for bundled and installed plugins.
+    func pluginIcon(pluginID: String, route: GatewayNodeSessionRoute) async -> Data? {
+        guard let connection = await connectionProvider(), !pluginID.isEmpty, pluginID != ".", pluginID != "..",
+              let id = pluginID.addingPercentEncoding(
+                  withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))),
+              let url = AuthenticatedControlUI.pageURL(
+                  config: connection.config,
+                  path: "__openclaw__/plugin-icon/" + id,
+                  queryItems: []),
+              let (data, response) = try? await self.request(
+                  url: url,
+                  maximumBytes: Self.maximumPluginIconBytes,
+                  connection: connection,
+                  route: route),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              response.mimeType?.lowercased().hasPrefix("image/") == true,
+              !data.isEmpty
+        else { return nil }
+        return data
+    }
+
+    static let maximumPluginIconBytes = 512 * 1024
+
     /// A user's upload from the route the Control UI reads it from, with the same accepted socket
     /// bearer and pinned TLS as the avatars above: the thumbnail, or the original for the viewer.
     func loadInboundImage(

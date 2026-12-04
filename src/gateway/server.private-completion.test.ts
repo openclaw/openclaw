@@ -191,6 +191,7 @@ describe("private subagent completion processing receipts", () => {
     const entry = expectDefined(source(), "queued cancellation owner");
     targets.push({ runId, entry });
     return chatAbort.abortChatRunById(kernel.gatewayRequestContext, {
+      diagnosticReason: "timeout",
       runId,
       expectedEntry: entry,
       stopReason: "timeout",
@@ -256,6 +257,7 @@ describe("private subagent completion processing receipts", () => {
           frame.event === "chat" &&
           frame.payload?.runId === successorRunId &&
           ["final", "error", "aborted"].includes(String(frame.payload?.state)),
+        signal,
       );
       void terminal.catch(() => undefined);
       try {
@@ -273,7 +275,7 @@ describe("private subagent completion processing receipts", () => {
           terminal,
           "Successor terminated before reaching the real runner's embedded-agent boundary",
         );
-        const final = await withinTest(terminal, signal);
+        const final = await terminal;
         expect(final.payload?.state).toBe("final");
         await withinTest(
           withPluginRuntimeGatewayContextResolver(resolveGatewayContext(), () =>
@@ -518,6 +520,7 @@ describe("private subagent completion processing receipts", () => {
       await consumed.promise;
       const entry = expectDefined(source(), "accepted settle source");
       chatAbort.abortChatRunById(kernel.gatewayRequestContext, {
+        diagnosticReason: "restart",
         runId,
         expectedEntry: entry,
         stopReason: "restart",

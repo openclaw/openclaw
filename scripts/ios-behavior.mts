@@ -481,7 +481,7 @@ const prepareHistory = async () => {
 // Screen oracle. Each sample is a screenshot plus the accessibility geometry nearest in time
 // (where the transcript and composer are, and the chrome to ignore); text recognition runs over a
 // batch of screenshots afterwards. The view tree and accessibility both kept listing content while
-// a real iPhone showed a blank chat (#191478); recognized pixels do not.
+// a real iPhone showed a blank chat; recognized pixels do not.
 type ScreenSample = {
   png: string;
   screen: { width: number; height: number };
@@ -692,7 +692,7 @@ const sendTime = (log: ProbeLog) =>
 
 // A long reply streams in after a send. The app has two reading policies (ChatView
 // handleTimelineChange): with the keyboard hidden it pins the sent message near the top and lets
-// the reply grow below it; with the keyboard up it follows the live edge (#108692).
+// the reply grow below it; with the keyboard up it follows the live edge.
 function streamCase(keyboardUp: boolean): Case {
   return {
     kind: "guard",
@@ -762,7 +762,7 @@ function streamCase(keyboardUp: boolean): Case {
         };
       }
       // The one-shot move to the new turn lands within a second; after that the pin must hold. The
-      // gate reads the recording: on the `List` transcript (#192232) the probe also reports cell
+      // gate reads the recording: on the `List` transcript the probe also reports cell
       // layouts of 5–60 pt that never reach the screen, so its drift is reported only. Two drawn
       // windows cover it. While the reply grows, its footer row moves down, which the recording
       // cannot tell from a scroll, so the early window's area ends above the footer's first
@@ -960,7 +960,7 @@ const cases: Record<string, Case> = {
       // An interactive swipe would also dismiss the keyboard and move every row; settle it first.
       await hideKeyboard();
       // By coordinates inside the transcript's frame: the iOS transcript is a `List`, which the
-      // UI driver does not offer as a scroll container (#192232).
+      // UI driver does not offer as a scroll container.
       const area =
         axFrame((node) => node.AXUniqueId === "chat-transcript") ?? fail("no transcript.");
       const x = String(Math.round(area.x + area.width / 2));
@@ -1415,8 +1415,8 @@ const cases: Record<string, Case> = {
 };
 
 // Every combination of keyboard up/down, short/long chat and plain/agent content, each judged by
-// the screen oracle from composer focus until after the reply ends. The harness missed #191478
-// because its only keyboard-up sends were in short plain chats; `blank-up-long-agent` is that bug.
+// the screen oracle from composer focus until after the reply ends. Short plain chats alone cannot catch
+// a blank transcript during a keyboard-up send in a long chat with agent content (`blank-up-long-agent`).
 function blankMatrix(): Record<string, Case> {
   const matrix: Record<string, Case> = {};
   for (const keyboard of ["up", "down"] as const) {

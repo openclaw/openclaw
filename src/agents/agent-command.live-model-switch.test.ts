@@ -2853,7 +2853,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       const controller = new AbortController();
       const direct = source === "active-run";
       if (direct) {
-        state.runWithModelFallbackMock.mockRejectedValueOnce(createAgentRunDirectAbortError());
+        state.runWithModelFallbackMock.mockRejectedValueOnce(createAgentRunDirectAbortError("rpc"));
       } else {
         state.runWithModelFallbackMock.mockImplementationOnce(async () => {
           controller.abort();

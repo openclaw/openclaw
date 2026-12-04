@@ -192,7 +192,11 @@ function expectInvocation(
       timeoutMs: mcp ? 120_000 : 30_000,
       ...params,
     },
-    { scopes: ["operator.write"], ...(signal ? { signal } : {}) },
+    {
+      scopes: ["operator.write"],
+      nodeInvokeToolCallId: expect.any(String),
+      ...(signal ? { signal } : {}),
+    },
   );
 }
 
@@ -291,6 +295,10 @@ describe("materializeNodeTools", () => {
       { idempotencyKey: "turn-2:exec_0", params: { text: "second" } },
       { idempotencyKey: "turn-1:exec_0", params: { text: "first" } },
     ]);
+    // A replay shares the original model tool ID. Its dispatch key also contains a turn ID.
+    expect(
+      vi.mocked(callGatewayTool).mock.calls.map((call) => call[3]?.nodeInvokeToolCallId),
+    ).toEqual(["exec_0", "exec_0", "exec_0"]);
   });
 
   it("materializes connected node plugin tools and invokes their node command", async () => {
@@ -609,7 +617,11 @@ describe("materializeNodeTools", () => {
         nodeId: "node-c",
         params: { server: "docs", tool: "search_c", arguments: {} },
       }),
-      { scopes: ["operator.write"], signal: expect.any(AbortSignal) },
+      {
+        scopes: ["operator.write"],
+        nodeInvokeToolCallId: expect.any(String),
+        signal: expect.any(AbortSignal),
+      },
     );
   });
 

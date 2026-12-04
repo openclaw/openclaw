@@ -53,6 +53,10 @@ export function showProfileLogoutSuccess(warning?: string): void {
   });
 }
 
+export function configOrderBusyKey(provider: string): string {
+  return "config-order:" + provider;
+}
+
 type ProviderProfile = ModelProviderCard["profiles"][number];
 
 export type ProviderProfilesViewProps = {
@@ -64,6 +68,8 @@ export type ProviderProfilesViewProps = {
   mutationBlockedReason: string | null;
   profileOrders: Record<string, string[]>;
   onProfileOrderChange: (cardId: string, provider: string, profileIds: string[] | null) => void;
+  /** Removes the provider's `auth.order` entry from configuration, for every agent. */
+  onClearConfigOrder: (cardId: string, provider: string) => void;
   onRenameProfile: (profileId: string, displayName: string) => Promise<boolean>;
   onRequestLogout: (pending: ModelProviderPendingLogout) => void;
   /** A provider sign-in is open or settling; only one runs at a time. */
@@ -360,6 +366,27 @@ export function ProviderProfiles(
                     onClick={() => props.onProfileOrderChange(card().id, provider, null)}
                   >
                     {t("modelProviders.profiles.resetOrder")}
+                  </button>
+                )}
+              </For>
+              <For
+                each={groups().flatMap((group) =>
+                  group.lock === "auth-config" ? [group.provider] : [],
+                )}
+              >
+                {(provider) => (
+                  <button
+                    type="button"
+                    class="btn btn--sm btn--ghost"
+                    disabled={!props.canMutate || props.busy[configOrderBusyKey(provider)]}
+                    title={
+                      !props.canMutate
+                        ? (props.mutationBlockedReason ?? "")
+                        : t("modelProviders.profiles.clearConfigOrderHint", { provider })
+                    }
+                    onClick={() => props.onClearConfigOrder(card().id, provider)}
+                  >
+                    {t("modelProviders.profiles.clearConfigOrder")}
                   </button>
                 )}
               </For>

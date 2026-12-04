@@ -190,9 +190,10 @@ function encodeKeyToken(
   const baseSeq = namedKeyMap.get(baseLower);
   if (baseSeq) {
     if (modifiableNamedKeys.has(baseLower) && hasAnyModifier(parsed.mods)) {
-      // Bare cursor sequences omit the first parameter; xterm modifiers require it.
-      const parameter = baseSeq.slice(2, -1) || "1";
-      return `${ESC}[${parameter};${xtermModifier(parsed.mods)}${baseSeq.at(-1)}`;
+      // Modified cursor keys use the cursor final (including H/F) in every mode.
+      const seq = DECCKM_SS3_KEYS[baseLower] ?? baseSeq;
+      const parameter = seq.slice(2, -1) || "1";
+      return `${ESC}[${parameter};${xtermModifier(parsed.mods)}${seq.at(-1)}`;
     }
     return applyCharModifiers(baseSeq, parsed.mods);
   }
