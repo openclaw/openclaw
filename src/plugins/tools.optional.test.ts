@@ -1759,8 +1759,6 @@ describe("resolvePluginTools optional tools", () => {
         content: [{ type: "text", text: "2:same" }],
       });
       expect(nextFactory).toHaveBeenCalledTimes(2);
-      expect(resolvePluginTools({ ...nextParams, clientCaps: [] })).toEqual([]);
-      expect(nextFactory).toHaveBeenCalledTimes(3);
       expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
     },
   );

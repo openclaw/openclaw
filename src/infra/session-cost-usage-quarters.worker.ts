@@ -14,6 +14,10 @@ import {
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
 import {
+  writeSessionUsageRowsInDatabase,
+  type SessionUsageRowsWrite,
+} from "./session-cost-usage-partitions.worker.js";
+import {
   encodeUsageCostQuarters,
   USAGE_COST_QUARTER_SCOPE,
 } from "./session-cost-usage-quarters.js";
@@ -259,15 +263,32 @@ export function deriveUsageCostQuarterBackfill(
  * Add quarter rows derived from existing partitions. Each insert copies the
  * partition's `updated_at` and applies only while the partition header is the
  * one the worker decoded, so a concurrent rewrite is never paired with stale data.
+ * Report table rows apply only while their rollup row keeps the observed `updated_at`.
  */
 export function writeSessionCostUsageQuartersInDatabase(
   db: EngineConnection,
-  rows: readonly UsageCostQuarterBackfillRow[],
+  input: {
+    quarters: readonly UsageCostQuarterBackfillRow[];
+    usage: readonly SessionUsageRowsWrite[];
+  },
 ): boolean {
   assertUsageQuarterWorker();
   return withSqliteDatabaseWriteScope(db, [USAGE_COST_ROLLUP_SCOPE], () => {
     const kysely = getNodeSqliteKysely<CacheDatabase>(db);
-    for (const row of rows) {
+    const current = input.usage.filter(
+      (write) =>
+        executeSqliteQuerySync(
+          db,
+          kysely
+            .selectFrom("cache_entries")
+            .select("key")
+            .where("scope", "=", USAGE_COST_ROLLUP_SCOPE)
+            .where("key", "=", write.rollupId)
+            .where("updated_at", "=", write.updatedAt),
+        ).rows.length > 0,
+    );
+    writeSessionUsageRowsInDatabase(db, current);
+    for (const row of input.quarters) {
       executeSqliteQuerySync(
         db,
         kysely

@@ -70,13 +70,12 @@ through Codex tool search under that namespace. This keeps the initial model
 context smaller. A small set of tools stay directly callable regardless of
 `codexDynamicToolsLoading`, because Codex tool search can be unavailable or
 resolve a connector-only universe: `agents_list`, `sessions_spawn`, and
-`sessions_yield`. `sessions_spawn` is the only subagent tool: OpenClaw turns off
-Codex native multi-agent (`agents.enabled`, `features.multi_agent`,
-`features.multi_agent_v2`) on every thread it starts or resumes, because native
-children cannot run OpenClaw tools and the native tools would duplicate
-`sessions_spawn` in every request. A parent resumed this way no longer has
-native collaboration tools; OpenClaw still observes native children that were
-already running and routes their results to the parent.
+`sessions_yield`. OpenClaw does not turn off Codex native multi-agent on
+ordinary threads, so `spawn_agent` and the other native collaboration tools
+keep Codex's default. Native children can inherit dynamic tool schemas but have
+no OpenClaw executor: a call returns an error that tells the child to ask its
+parent, or the parent to use `sessions_spawn`. Explicit OpenClaw, ACP and
+cross-agent delegation uses `sessions_spawn`.
 Message-tool-only source replies also stay direct, since that is a
 turn-control contract.
 

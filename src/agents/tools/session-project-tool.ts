@@ -24,9 +24,14 @@ const DESCRIPTION =
   "Original files and links stay in place. Move only once. Finish or stop background exec, unfinished children, open terminals, and other runs before moving.";
 
 /** The operator driving this run; owner and channel runs have none. */
-function currentRequester() {
-  const authority = resolveGatewayToolOperatorSelection().operatorAuthority;
-  return authority ? { profileId: authority.profileId, scopes: authority.scopes } : undefined;
+function currentOperator() {
+  return resolveGatewayToolOperatorSelection().operatorAuthority;
+}
+
+/** Project access for this run's operator: their scopes and their role's project grants. */
+async function currentProjectRequester(cfg: OpenClawConfig) {
+  const { resolveRunProjectRequester } = await import("../../gateway/project-access.js");
+  return resolveRunProjectRequester(cfg, { operatorAuthority: currentOperator() });
 }
 
 export function createSessionProjectTool(
@@ -76,8 +81,9 @@ export function createSessionProjectTool(
       if (input.action === "list") {
         const { listSessionProjects } =
           await import("../../gateway/session-project-move-policy.js");
+        const cfg = context.getRuntimeConfig();
         return jsonResult({
-          projects: await listSessionProjects(context.getRuntimeConfig(), currentRequester()),
+          projects: await listSessionProjects(cfg, await currentProjectRequester(cfg)),
         });
       }
       // A retained tool definition can outlive the prompt that advertised it.
@@ -127,10 +133,11 @@ export function createSessionProjectTool(
         signal,
         // The move runs after this turn ends, still for the person who asked for it.
         retainRequester: true,
+        resumeInMovedWorkspace: true,
         fenceSuccessors: true,
-        run: ({ assertCurrent, signal: handoffSignal }) => {
-          const requester = currentRequester();
-          return moveSessionIntoProject({
+        run: async ({ assertCurrent, signal: handoffSignal }) => {
+          const requester = await currentProjectRequester(context.getRuntimeConfig());
+          return await moveSessionIntoProject({
             context,
             session,
             carrySource: carrySandbox

@@ -265,8 +265,8 @@ describe("web_fetch", () => {
   it("keeps cached host spill files scoped to the writer's exact session", async () => {
     failDirectFetch();
     setProvider(async () => ({ text: "host spill content ".repeat(500) }));
-    const owner = { agentId: "main", sessionKey: randomUUID() };
-    const other = { ...owner, sessionKey: randomUUID() };
+    const owner = { agentId: "main", sessionId: randomUUID() };
+    const other = { ...owner, sessionId: randomUUID() };
     const firstTool = fallbackTool({ maxChars: 800 }, owner);
     const first = await fetchDetails(firstTool, "https://example.com/host-owner-cache");
     const cached = await fetchDetails(firstTool, "https://example.com/host-owner-cache");
@@ -396,6 +396,21 @@ describe("web_fetch", () => {
     expect(secondDetails.externalContent?.provider).toBe("perplexity-fetch");
     expect(secondDetails.text).toContain("perplexity-fetch fallback body");
     expect(secondDetails.cached).toBeUndefined();
+  });
+
+  it.each([
+    ["download", "application/pdf", "%PDF-1.6"],
+    ["report.docx?download=1", "application/octet-stream", "PK\x03\x04"],
+  ])("reads document %s through a provider or reports that it cannot", async (path, type, body) => {
+    global.fetch = withFetchPreconnect(
+      vi.fn(async () => new Response(body, { headers: { "content-type": type } })),
+    );
+    const tool = fallbackTool({ cacheTtlMinutes: 0 });
+    await expect(execute(tool, path)).rejects.toThrow(/document/i);
+    setProvider(async () => ({ text: "Quarterly revenue: 42" }));
+    expect((await execute(tool, path)).details).toMatchObject({
+      text: expect.stringContaining("Quarterly revenue: 42"),
+    });
   });
 
   it("does not pass operator request headers to provider fallbacks", async () => {
