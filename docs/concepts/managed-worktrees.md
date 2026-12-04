@@ -931,8 +931,9 @@ not establish disposal authority. Put future disposable landing clones under
 `.openclaw/tmp/` to opt into automatic expiry.
 
 Gateway idle cleanup starts at most one removal attempt per minute, including
-across archive-triggered sweeps. On Linux, btrfs commits totaling at least one second
-between samples (or a single current or fresh last commit taking that long), a one-second delay in the
+across archive-triggered sweeps. On Linux, a current or newly observed Btrfs
+commit of at least one second, Btrfs commits totaling at least one second and
+accounting for at least half the time between samples, a one-second delay in the
 Gateway’s own asynchronous kernel-counter reads (including event-loop and IO-pool
 wait), or IO PSI `some avg60` of at least 50% pause admission for five minutes
 before checking again. These derive distress from filesystem latency, local
