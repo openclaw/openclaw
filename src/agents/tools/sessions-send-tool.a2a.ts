@@ -95,9 +95,6 @@ export async function runSessionsSendA2AFlow(params: {
             error: wait.error,
             sourceReplyDelivered: wait.sourceReplyDelivered,
           }),
-          extraSystemPrompt: wait.sourceReplyDelivered
-            ? "The target run failed after its final source reply was delivered. Preserve the run error diagnosis. Do not resend the message or the reply."
-            : "A previous sessions_send delivery failed after it was accepted. Decide whether to retry, use another route, or report the failure. Do not assume the target received the message.",
         });
       }
       return;
