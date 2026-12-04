@@ -8,6 +8,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveSlackAccount } from "../accounts.js";
+import { noteSlackDraftThreadReply } from "../draft-message-boundaries.js";
 import type { SlackMessageEvent } from "../types.js";
 import { hasSlackMessageTableBlock } from "./block-text.js";
 import { stripSlackMentionsForCommandDetection } from "./commands.js";
@@ -433,6 +434,17 @@ export function createSlackMessageHandler(params: {
       ...(opts.turnAdoptionLifecycle ? { turnAdoptionLifecycle: opts.turnAdoptionLifecycle } : {}),
     });
     const teamId = opts.eventScope?.teamId;
+    const replyRootSessionKey =
+      resolvedMessage.thread_ts &&
+      resolvedMessage.thread_ts !== resolvedMessage.ts &&
+      resolvedMessage.user !== ctx.botUserId
+        ? noteSlackDraftThreadReply({
+            accountId: ctx.accountId,
+            teamId,
+            channelId: resolvedMessage.channel,
+            threadTs: resolvedMessage.thread_ts,
+          })
+        : undefined;
     const debounceKey = buildSlackDebounceKey(resolvedMessage, ctx.accountId, teamId);
     const conversationKey = buildTopLevelSlackConversationKey(
       resolvedMessage,
@@ -466,6 +478,7 @@ export function createSlackMessageHandler(params: {
       message: resolvedMessage,
       opts: {
         ...opts,
+        replyRootSessionKey,
         ...(dispatchCompletion
           ? {
               dispatchCompletion: {

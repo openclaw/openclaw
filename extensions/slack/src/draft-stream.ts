@@ -38,6 +38,8 @@ type SlackDraftMessage = {
   messageId: string;
   detachedByHuman?: boolean;
   retained?: boolean;
+  hasThreadReply?: boolean;
+  releaseReplyRoot?: () => void;
 };
 
 export function createSlackDraftStream(params: {
@@ -50,6 +52,7 @@ export function createSlackDraftStream(params: {
   maxChars?: number;
   throttleMs?: number;
   resolveThreadTs?: () => string | undefined;
+  replyRootSessionKey?: string;
   metadata?: MessageMetadata;
   warn?: (message: string) => void;
 }) {
@@ -123,15 +126,6 @@ export function createSlackDraftStream(params: {
         return;
       }
       const threadTs = params.resolveThreadTs?.();
-      const trackMessage = (channelId: string, messageTs?: string) =>
-        trackSlackDraftMessage({
-          accountId: params.accountId,
-          teamId: params.eventScope?.teamId,
-          channelId,
-          threadTs,
-          messageTs,
-          onInterveningMessage: () => forceNewMessage("human"),
-        });
       await lifecycle.createMessage(
         async () => {
           const sent = await sendMessageSlack(params.target, visibleUpdate.text, {
@@ -159,7 +153,31 @@ export function createSlackDraftStream(params: {
           const { channelId, messageId } = sentMessage;
           streamMessage = sentMessage;
           stopTrackingConversationBoundary();
-          untrackConversationBoundary = trackMessage(channelId, messageId).stop;
+          const sessionKey = !threadTs ? params.replyRootSessionKey : undefined;
+          const { stop } = trackSlackDraftMessage({
+            accountId: params.accountId,
+            teamId: params.eventScope?.teamId,
+            channelId,
+            threadTs,
+            messageTs: messageId,
+            onInterveningMessage: () => {
+              if (streamMessage === sentMessage) {
+                forceNewMessage("human");
+              }
+            },
+            onThreadReply: sessionKey
+              ? () => {
+                  sentMessage.hasThreadReply = true;
+                  return sessionKey;
+                }
+              : undefined,
+          });
+          if (sessionKey) {
+            // A rotated preview can still receive replies until cleanup removes it.
+            sentMessage.releaseReplyRoot = stop;
+          } else {
+            untrackConversationBoundary = stop;
+          }
           return true;
         },
         { defer: true },
@@ -182,7 +200,12 @@ export function createSlackDraftStream(params: {
     isValidMessageId: (value): value is SlackDraftMessage =>
       typeof value === "object" && value !== null,
     deleteMessage: async (message) => {
-      if (!message.retained && !(preserveHumanReplies && message.detachedByHuman)) {
+      message.releaseReplyRoot?.();
+      if (
+        !message.hasThreadReply &&
+        !message.retained &&
+        !(preserveHumanReplies && message.detachedByHuman)
+      ) {
         await deleteSlackMessage(message.channelId, message.messageId, {
           token: params.token,
           accountId: params.accountId,

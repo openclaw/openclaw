@@ -14,6 +14,7 @@ export type SlackMessageSourceOptions = {
   /** `block_action`: an agent-button tap, admitted as the tapper's message. */
   source: "message" | "app_mention" | "block_action";
   wasMentioned?: boolean;
+  replyRootSessionKey?: string;
   relayIdentity?: SlackSendIdentity;
   senderAuthentication?: "verified" | "asserted";
   /** Non-serializable listener scope for a validated enterprise event. */

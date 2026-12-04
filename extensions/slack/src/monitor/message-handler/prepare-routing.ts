@@ -37,6 +37,7 @@ export async function resolveSlackRoutingContext(params: {
   chatType: "direct" | "group" | "channel";
   channelConfig?: SlackChannelConfigResolved | null;
   seedTopLevelRoomThread?: boolean;
+  replyRootSessionKey?: string;
   assistantThreadTs?: string;
   agentViewThreadTs?: string;
   eventScope?: SlackEventScope;
@@ -113,7 +114,9 @@ export async function resolveSlackRoutingContext(params: {
   const configuredBindingSessionKey = bindingRoute.configuredRoute?.boundSessionKey ?? "";
   const route = bindingRoute.route;
   const threadKeys =
-    runtimeRoute.boundSessionKey || configuredBindingSessionKey
+    runtimeRoute.boundSessionKey ||
+    configuredBindingSessionKey ||
+    params.replyRootSessionKey === route.sessionKey
       ? { sessionKey: route.sessionKey, parentSessionKey: undefined }
       : resolveThreadSessionKeys({
           baseSessionKey: route.sessionKey,

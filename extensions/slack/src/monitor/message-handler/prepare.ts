@@ -533,6 +533,7 @@ export async function prepareSlackMessage(params: {
       chatType,
       channelConfig,
       seedTopLevelRoomThread,
+      replyRootSessionKey: opts.replyRootSessionKey,
       assistantThreadTs: assistantThreadContext?.threadTs,
       agentViewThreadTs,
       eventScope: opts.eventScope,

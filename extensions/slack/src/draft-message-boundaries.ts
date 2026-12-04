@@ -9,6 +9,7 @@ type ActiveSlackDraft = {
   messageTs?: string;
   latestHumanMessageTs?: string;
   onInterveningMessage: () => void;
+  onThreadReply?: () => string;
 };
 
 type SlackDraftMessageTracker = {
@@ -48,6 +49,7 @@ export function trackSlackDraftMessage(
   const activeDraft: ActiveSlackDraft = {
     messageTs: conversation.messageTs,
     onInterveningMessage: conversation.onInterveningMessage,
+    onThreadReply: conversation.onThreadReply,
   };
   for (const key of keys) {
     const drafts = activeDraftsByConversation.get(key) ?? new Set<ActiveSlackDraft>();
@@ -75,6 +77,20 @@ export function trackSlackDraftMessage(
       }
     },
   };
+}
+
+/** A reply under a top-level preview belongs to the turn that posted that exact root. */
+export function noteSlackDraftThreadReply({
+  threadTs,
+  ...channel
+}: SlackDraftConversation & { threadTs: string }): string | undefined {
+  const drafts = activeDraftsByConversation.get(conversationKey(channel));
+  for (const draft of drafts ?? []) {
+    if (draft.messageTs === threadTs) {
+      return draft.onThreadReply?.();
+    }
+  }
+  return undefined;
 }
 
 /** A later human message means subsequent assistant output belongs below it. */
