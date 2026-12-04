@@ -158,9 +158,11 @@ describe("SessionLinkTitler", () => {
     });
     const rows: GatewaySessionRow[] = [];
     const { titler } = createTitler(rows, request);
-    const links = Array.from({ length: 101 }, (_, index) =>
-      sessionAnchor(`agent:main:run-${index}`),
-    );
+    const updated = sessionAnchor("agent:main:updated");
+    const links = [
+      updated,
+      ...Array.from({ length: 100 }, (_, index) => sessionAnchor(`agent:main:run-${index}`)),
+    ];
     const removed = sessionAnchor("agent:main:removed");
     const local = sessionAnchor("agent:main:local");
     for (const link of links) {
@@ -178,7 +180,7 @@ describe("SessionLinkTitler", () => {
     await removedLookup;
     rows.push(
       row("Roster title", local.dataset.sessionKey),
-      row("Updated roster title", links[0].dataset.sessionKey),
+      row("Updated roster title", updated.dataset.sessionKey),
     );
     await refresh(titler);
     expectTitle(local, "Roster title");
@@ -193,7 +195,7 @@ describe("SessionLinkTitler", () => {
         links.map((link) => ["controlUi.sessionPreview", { sessionKey: link.dataset.sessionKey }]),
       ),
     );
-    expectTitle(links[0], "Updated roster title");
+    expectTitle(updated, "Updated roster title");
     for (const link of links.slice(1)) {
       expectTitle(link, `Title for ${link.dataset.sessionKey}`);
     }
@@ -205,13 +207,17 @@ describe("SessionLinkTitler", () => {
       [],
       vi.fn(() => gate.promise),
     );
-    const links = Array.from({ length: 6 }, (_, index) => sessionAnchor(`agent:main:old-${index}`));
+    const queued = sessionAnchor("agent:main:queued");
+    const links = [
+      ...Array.from({ length: 5 }, (_, index) => sessionAnchor(`agent:main:old-${index}`)),
+      queued,
+    ];
     for (const link of links) {
       titler.register(link, document.createElement("span"));
     }
     await vi.runAllTimersAsync();
     const retired = vi.fn();
-    const oldQueue = titler.decorate(links[5]).then(retired);
+    const oldQueue = titler.decorate(queued).then(retired);
     const replacement = vi.fn(async (_method: string, { sessionKey }: { sessionKey: string }) =>
       previewResponse({ sessionKey, title: "Current Gateway" }),
     );
