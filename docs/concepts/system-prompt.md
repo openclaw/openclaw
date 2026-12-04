@@ -51,9 +51,10 @@ The prompt is compact, with fixed sections:
 - **Messaging**: use OpenClaw routing for connected channel replies and actions, not shell or HTTP workarounds. This does not prohibit user-authorized CLI or API actions for other services, such as sending email; normal tool permissions and approvals still apply.
 - **Workspace**: working directory (`agents.defaults.workspace`).
 - **Documentation**: local docs/source path and when to read them.
-- **Workspace Files (injected)**: notes that bootstrap files are included below.
+- **Project Context**: the user-editable workspace files OpenClaw loads, each under its path.
 - **Sandbox** (when enabled): sandboxed runtime, sandbox paths, elevated-exec availability.
-- **Assistant Output Directives**: compact attachment, voice-note, and reply-tag syntax.
+- **Exec Approvals** (when `exec` is available): let policy decide, and ask for approval only after a result reports it pending.
+- **Assistant Output Directives**: compact attachment, voice-note, and reply-tag syntax. Reply rules sit together: **Messaging**, then these directives, **Silent Replies**, **Collapsible Details**, Control UI embeds, and **Reactions**.
 - **UI Presentation** (when presentation tools are available): compact widget, dashboard, and portal routing; verify the actual delivered surface.
 - **Collapsible Details** (when supported): teaches the model to keep optional depth in `<details>` disclosures while leaving the primary answer and required actions visible.
 - **Runtime**: host, OS, node, model, repo root (when detected), and session identity (one line). Git co-author trailers appear here only when a shared session has someone to credit. Active exec sessions travel in the Runtime Context carrier. Reasoning effort travels through provider controls; its Ultra orchestration guidance stays below the cache boundary. Use `/status` to inspect the selected effort.
