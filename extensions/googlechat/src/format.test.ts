@@ -24,6 +24,14 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText(input)).toBe(after);
   });
 
+  it.each([
+    ["use **`=-A!B1`** now", "use `=-A!B1` now"],
+    ["use *`x`* now", "use `x` now"],
+    ["**a `x` b**", "*a `x` b*"],
+  ])("keeps emphasis markers out of code: %j", (input, expected) => {
+    expect(formatGoogleChatText(input)).toBe(expected);
+  });
+
   it("keeps sanitizer safety while accepting model-authored HTML", () => {
     expect(formatGoogleChatText("<script>alert(1)</script> <b>safe</b>")).toBe("alert(1) *safe*");
     expect(

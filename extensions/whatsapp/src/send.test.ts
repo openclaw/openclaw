@@ -175,6 +175,17 @@ describe("web outbound", () => {
     expect(sendMessage).toHaveBeenCalledWith("+1555", "hi", undefined, undefined);
   });
 
+  it("sends bold inline code without bold markers inside the monospace text", async () => {
+    await sendText("Use **`=-Sheet!A1`** in the cell.");
+
+    expect(sendMessage).toHaveBeenCalledWith(
+      "+1555",
+      "Use ```=-Sheet!A1``` in the cell.",
+      undefined,
+      undefined,
+    );
+  });
+
   it("re-chunks after WhatsApp marker expansion", async () => {
     const onDeliveryResult = vi.fn();
     await sendText(Array.from({ length: 8 }, () => "`x`").join(" "), {
