@@ -35,6 +35,16 @@ const formatLaterDay = createMsFormatter({ month: "short", day: "numeric" });
 const sidebarGroups = ["attention", ...automationGroups] as const;
 type SidebarGroup = (typeof sidebarGroups)[number];
 
+function needsDeliveryAttention(job: CronCompactJob): boolean {
+  return (
+    job.enabled &&
+    job.lastRunStatus === "ok" &&
+    job.lastDeliveryStatus === "not-delivered" &&
+    job.deliverySuppressionReason === undefined &&
+    Boolean(job.lastDeliveryError?.trim())
+  );
+}
+
 /** When it runs next, then how often: "Today 5:05 PM · Every 20 minutes", "Nov 21 · Weekly",
     or the last run for an ended one-shot. */
 function automationByline(job: CronCompactJob, group: SidebarGroup): string {
@@ -54,7 +64,11 @@ function automationByline(job: CronCompactJob, group: SidebarGroup): string {
           ? t("cron.scheduleLabel.today", { time: formatTimeToday(nextMs) })
           : formatLaterDay(nextMs)
         : undefined;
-  return [next, cadence].filter(Boolean).join(" · ");
+  const delivery =
+    job.runningAtMs === undefined && needsDeliveryAttention(job)
+      ? t("cron.runs.deliveryNotDelivered")
+      : undefined;
+  return [delivery, next, cadence].filter(Boolean).join(" · ");
 }
 
 /** Every automation of one agent, or of all agents when unset, read live from the cron inventory. */
@@ -171,7 +185,9 @@ export function SidebarAutomations(props: {
           : direction * (leftMs - rightMs);
       });
   });
-  const failing = (job: CronCompactJob) => job.autoDisabled || job.lastRunStatus === "error";
+  const failedOrStopped = (job: CronCompactJob) =>
+    job.autoDisabled || job.lastRunStatus === "error";
+  const failing = (job: CronCompactJob) => failedOrStopped(job) || needsDeliveryAttention(job);
   const groups = createMemo(() => {
     const rows: Record<SidebarGroup, CronCompactJob[]> = {
       attention: [],
@@ -199,7 +215,7 @@ export function SidebarAutomations(props: {
     props.host.onNavigate?.("cron", { search: jobSearch(job) });
   // The dot on a group's heading opens the group's first failed automation.
   const groupFailureIndicator = (jobs: CronCompactJob[], open: () => void) => {
-    const job = jobs.find(failing);
+    const job = jobs.find(failedOrStopped);
     const label = job && `${t("common.failed")} · ${job.displayName ?? job.name}`;
     return job ? (
       <a
@@ -238,7 +254,7 @@ export function SidebarAutomations(props: {
           when={row.job.runningAtMs === undefined}
           fallback={<span class="session-run-spinner" aria-hidden="true" />}
         >
-          <Show when={failing(row.job)}>
+          <Show when={failedOrStopped(row.job)}>
             <span class="sidebar-automations__failed" role="img" aria-label={t("common.failed")} />
           </Show>
         </Show>

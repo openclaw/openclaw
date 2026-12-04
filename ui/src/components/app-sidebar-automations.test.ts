@@ -112,6 +112,11 @@ it("keeps its rows while the tab is hidden and reads again when it returns", asy
 
 it("groups failures under Needs attention and links ended one-shots from History", async () => {
   const pages = inventory.read.getMockImplementation()!;
+  const missedDelivery = {
+    lastRunStatus: "ok",
+    lastDeliveryStatus: "not-delivered",
+    lastDeliveryError: "Destination unavailable",
+  } as const;
   inventory.read.mockImplementation(async () => ({
     jobs: [
       {
@@ -121,7 +126,10 @@ it("groups failures under Needs attention and links ended one-shots from History
         oneShotEnded: true,
         updatedAtMs: 0,
         lastRunStatus: "ok",
+        lastDeliveryStatus: "not-delivered",
+        deliverySuppressionReason: "silent",
       },
+      { id: "missed", name: "Morning report", enabled: true, updatedAtMs: 0, ...missedDelivery },
       {
         id: "error",
         name: "Broken",
@@ -131,7 +139,7 @@ it("groups failures under Needs attention and links ended one-shots from History
         runningAtMs: 1,
       },
       { id: "stopped", name: "Stopped", enabled: false, updatedAtMs: 0, autoDisabled: true },
-      { id: "paused", name: "Resting", enabled: false, updatedAtMs: 0 },
+      { id: "paused", name: "Resting", enabled: false, updatedAtMs: 0, ...missedDelivery },
       {
         id: "ended",
         name: "Release check",
@@ -141,7 +149,7 @@ it("groups failures under Needs attention and links ended one-shots from History
         lastRunStatus: "error",
       },
     ],
-    total: 5,
+    total: 6,
     offset: 0,
     hasMore: false,
     nextOffset: null,
@@ -161,7 +169,12 @@ it("groups failures under Needs attention and links ended one-shots from History
       );
     const groupFailureIndicator = (label: string) =>
       group(label)?.querySelector<HTMLAnchorElement>("a.sidebar-session-group-status");
-    await waitForSolid(() => expect(groupNames("Needs attention")).toEqual(["Broken", "Stopped"]));
+    await waitForSolid(() =>
+      expect(groupNames("Needs attention")).toEqual(["Broken", "Morning report", "Stopped"]),
+    );
+    expect(
+      group("Needs attention")?.querySelector("a[href$='?job=missed']")?.textContent,
+    ).toContain("Not delivered");
     expect(groupNames("Active")).toEqual(["Healthy"]);
     const running = group("Needs attention")?.querySelector(".sidebar-automations__row");
     expect(running?.querySelector(".sidebar-automations__byline")?.textContent).toBe("Running");
