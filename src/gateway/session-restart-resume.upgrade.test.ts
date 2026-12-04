@@ -1,14 +1,19 @@
+// Keep host service effects isolated while exercising Doctor's real migration flow.
+import "../flows/doctor-health.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import * as doctorConfigFlow from "../commands/doctor-config-flow.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { runDoctorHealthFlow } from "../flows/doctor-health.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { getOpenClawAgentMigrationSchema } from "../state/openclaw-agent-schema-history.js";
 import { stateV22Schema } from "../state/openclaw-historical-imports.test-support.js";
@@ -16,6 +21,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { getOpenClawStatePredecessorSchema } from "../state/openclaw-state-schema-runtime.js";
 import { upgradeStateDirectory } from "../state/state-upgrade.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -23,6 +29,27 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { VERSION } from "../version.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
+
+const { mocks: doctorMocks, createDoctorRuntime } =
+  await import("../flows/doctor-health.test-support.js");
+
+type ReleasedYieldCase = {
+  source: "message" | "interrupted" | "shared-message";
+  writer: "released" | "current" | "versionless" | "current-agent";
+  requester:
+    | "none"
+    | "current"
+    | "revoked"
+    | "required-no-source"
+    | "wrong-run"
+    | "invalid"
+    | "conflicting-cohort"
+    | "conflicting-root";
+  recovered: boolean;
+  restartScope?: string;
+  journal?: "state" | "agent";
+  entry?: "doctor";
+};
 
 it.for([
   { source: "message", writer: "released", requester: "none", recovered: true },
@@ -39,14 +66,45 @@ it.for([
   { source: "interrupted", writer: "released", requester: "conflicting-cohort", recovered: false },
   { source: "interrupted", writer: "released", requester: "conflicting-root", recovered: false },
   { source: "interrupted", writer: "current", requester: "current", recovered: false },
+  {
+    source: "interrupted",
+    writer: "released",
+    requester: "none",
+    recovered: false,
+    restartScope: "successor-scope",
+  },
+  {
+    source: "interrupted",
+    writer: "released",
+    requester: "current",
+    recovered: true,
+    journal: "state",
+  },
+  {
+    source: "interrupted",
+    writer: "released",
+    requester: "current",
+    recovered: true,
+    journal: "agent",
+  },
+  {
+    source: "interrupted",
+    writer: "released",
+    requester: "current",
+    recovered: true,
+    entry: "doctor",
+  },
 ] as const)(
   "preserves only qualified released requester yields: %j",
-  ({ source, writer, requester, recovered }) =>
+  ({ source, writer, requester, recovered, restartScope, journal, entry }: ReleasedYieldCase) =>
     withOpenClawTestState(
       {
         scenario: "minimal",
         prepareProfileCatalog: false,
-        env: { OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1" },
+        env: {
+          OPENCLAW_TEST_READ_SUBAGENT_RUNS_FROM_SQLITE: "1",
+          OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE: restartScope,
+        },
       },
       async (state) => {
         const storePath =
@@ -291,18 +349,49 @@ it.for([
               );
           }
         }
-        const lock = await acquireGatewayLock({
-          env: state.env,
-          role: "sqlite-maintenance",
-          allowInTests: true,
-        });
-        try {
-          const result = await lock!.run(() =>
-            upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
+        if (journal) {
+          createHotSqliteRollbackJournal({
+            path: journal === "state" ? sharedPath : agentPath,
+            mutationSql: "UPDATE schema_meta SET app_version = 'uncommitted'",
+            env: state.env,
+          });
+        }
+        if (entry === "doctor") {
+          doctorMocks.packageRoot.mockReturnValue(undefined);
+          doctorMocks.runContributions.mockReset().mockResolvedValue(undefined);
+          doctorMocks.emulateNativeInstall = false;
+          const actual = await vi.importActual<typeof import("../commands/doctor-config-flow.js")>(
+            "../commands/doctor-config-flow.js",
           );
-          expect(result.status, JSON.stringify(result)).not.toBe("refused");
-        } finally {
-          await lock?.release();
+          const loadConfig = vi
+            .spyOn(doctorConfigFlow, "loadAndMaybeMigrateDoctorConfig")
+            .mockImplementation((params) => {
+              expect(getOpenClawDatabaseMaintenanceScope()).toBeDefined();
+              return actual.loadAndMaybeMigrateDoctorConfig(params);
+            });
+          const runtime = createDoctorRuntime();
+          try {
+            await runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true });
+            expect(runtime.exit, runtime.error.mock.calls.flat().join("\n")).not.toHaveBeenCalled();
+            expect(loadConfig).toHaveBeenCalledOnce();
+          } finally {
+            loadConfig.mockRestore();
+            doctorMocks.emulateNativeInstall = true;
+          }
+        } else {
+          const lock = await acquireGatewayLock({
+            env: state.env,
+            role: "sqlite-maintenance",
+            allowInTests: true,
+          });
+          try {
+            const result = await lock!.run(() =>
+              upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
+            );
+            expect(result.status, JSON.stringify(result)).not.toBe("refused");
+          } finally {
+            await lock?.release();
+          }
         }
         clearSubagentRunsReadCacheForTest();
         const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({

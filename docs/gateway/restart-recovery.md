@@ -129,8 +129,11 @@ agree across the cohort and with any retained root source, and decode under the
 current source contract. Its marker retains the original snapshot for current
 admission; removed access still refuses. A qualified released cohort that neither
 recorded a person nor required requester authority keeps the explicit legacy-marker
-policy. Startup materializes
-the run-bound marker under the existing exclusive migration and backup owner.
+policy. Gateway startup and `openclaw doctor --fix` capture this evidence before
+schema admission replaces the writer metadata, then materialize the run-bound
+marker under their existing exclusive migration and backup owners.
+The original run must also pass the supervisor's scope check; migration does not
+relabel older unscoped work with a successor's token.
 Missing source fields alone do not qualify.
 If this compatibility migration fails or is interrupted after the database version
 advances, a later start may refuse automatic continuation. The session and

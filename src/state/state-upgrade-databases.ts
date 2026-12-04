@@ -117,6 +117,43 @@ function readVersion(
   }
 }
 
+function needsPrivateSqliteInspection(pathname: string): boolean {
+  return (
+    isArtifactPreservingStateRead() ||
+    (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
+  );
+}
+
+/** Inspect stopped-state bytes without recovering a journal in the original file. */
+export async function inspectStateUpgradeSqliteDatabase<T>(
+  pathname: string,
+  inspect: (readable: string) => T,
+): Promise<T> {
+  try {
+    if (needsPrivateSqliteInspection(pathname)) {
+      const prepared = await prepareSqliteReadOnlyLocation(pathname, {
+        preserveSourceArtifacts: true,
+      });
+      try {
+        return inspect(prepared.location);
+      } finally {
+        await prepared.cleanupAsync();
+      }
+    }
+    return inspect(pathname);
+  } catch (error) {
+    // SQLite checks the header on first read. A raw header probe here would close a
+    // descriptor of a live database and release this process's POSIX locks on it.
+    if (isSqliteNotADatabaseError(error)) {
+      throw new Error(
+        `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
 export async function discoverDatabases(
   stateDir: string,
   config: OpenClawConfig,
@@ -172,34 +209,7 @@ export async function discoverDatabases(
             : undefined,
       };
     };
-    let image;
-    try {
-      if (
-        isArtifactPreservingStateRead() ||
-        (fs.statSync(`${pathname}-journal`, { throwIfNoEntry: false })?.size ?? 0) > 0
-      ) {
-        const prepared = await prepareSqliteReadOnlyLocation(pathname, {
-          preserveSourceArtifacts: true,
-        });
-        try {
-          image = inspect(prepared.location);
-        } finally {
-          await prepared.cleanupAsync();
-        }
-      } else {
-        image = inspect(pathname);
-      }
-    } catch (error) {
-      // SQLite checks the header on first read. A raw header probe here would close a
-      // descriptor of a live database and release this process's POSIX locks on it.
-      if (isSqliteNotADatabaseError(error)) {
-        throw new Error(
-          `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
-          { cause: error },
-        );
-      }
-      throw error;
-    }
+    const image = await inspectStateUpgradeSqliteDatabase(pathname, inspect);
     if (image.state) {
       metadataRows = image.state.metadataRows;
       stateAppVersion = image.state.appVersion;
@@ -368,7 +378,7 @@ export async function hasLegacyStateSources(
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
         if (source.status === "present" && source.size > 0) {
           const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
-            artifactPreservingReadOnly: isArtifactPreservingStateRead(),
+            artifactPreservingReadOnly: needsPrivateSqliteInspection(sourcePath),
           });
           if (rows.store || rows.state) {
             hasLegacySource = true;

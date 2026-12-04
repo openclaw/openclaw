@@ -76,7 +76,10 @@ import {
   stateUpgradeRefusal,
   type DatabaseTarget,
 } from "./state-upgrade-databases.js";
-import { planLegacyYieldRestartUpgrade } from "./state-upgrade-restart-yields.js";
+import {
+  planLegacyYieldRestartUpgrade,
+  RELEASED_YIELD_RESTART_UPGRADE_FAILURE_GUIDANCE,
+} from "./state-upgrade-restart-yields.js";
 import {
   beginStateUpgradeRestore,
   captureStateUpgradeConvergenceRestore,
@@ -120,16 +123,14 @@ export async function upgradeStateDirectory(params: {
   };
   let releasedYieldMigration: DoctorStartupMigration | undefined;
   try {
-    releasedYieldMigration = planLegacyYieldRestartUpgrade({
+    releasedYieldMigration = await planLegacyYieldRestartUpgrade({
       cfg: snapshot.config,
       env,
       inventory,
     });
   } catch (error) {
     warnMigration("released requester-yield migration planning", error);
-    log.warn(
-      "If a released requester yield cannot be preserved before its database version advances, automatic continuation may be refused. Its session and transcript remain available; send a fresh message to continue.",
-    );
+    log.warn(RELEASED_YIELD_RESTART_UPGRADE_FAILURE_GUIDANCE);
   }
   const planDataMigrations = async (cfg: typeof snapshot.config) => [
     ...(await planDoctorStartupMigrations({ cfg, env })),

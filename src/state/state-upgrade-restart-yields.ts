@@ -10,7 +10,11 @@ import type { DoctorStartupMigration } from "../commands/doctor-startup-migratio
 import { resolveStateDir } from "../config/paths.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.sqlite-projection.js";
 import { parseSqliteSessionEntryRecord } from "../config/sessions/session-entry-json.js";
-import { createRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
+import {
+  createRestartResumeMarker,
+  isRestartResumeEntryOutOfScope,
+  resolveRestartResumeScope,
+} from "../config/sessions/session-restart-resume-scope.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
@@ -22,9 +26,14 @@ import {
 } from "../gateway/operator-run-recovery-source.codec.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import type { StateUpgradeInventory } from "./state-upgrade-databases.js";
+import {
+  inspectStateUpgradeSqliteDatabase,
+  type StateUpgradeInventory,
+} from "./state-upgrade-databases.js";
 
 const LEGACY_WRITER = "2026.11.2";
+export const RELEASED_YIELD_RESTART_UPGRADE_FAILURE_GUIDANCE =
+  "If a released requester yield cannot be preserved before its database version advances, automatic continuation may be refused. Its session and transcript remain available; send a fresh message to continue.";
 
 function readReleasedOperatorSource(value: unknown) {
   try {
@@ -40,7 +49,12 @@ function readReleasedOperatorSource(value: unknown) {
 
 type YieldIdentity = Pick<
   InternalSessionEntry,
-  "sessionId" | "lifecycleRevision" | "lifecycleRunId" | "activeWriterRunId" | "endedAt"
+  | "sessionId"
+  | "lifecycleRevision"
+  | "lifecycleRunId"
+  | "activeWriterRunId"
+  | "lifecycleRestartScope"
+  | "endedAt"
 >;
 
 function yieldIdentity(entry: {
@@ -48,6 +62,7 @@ function yieldIdentity(entry: {
   lifecycleRevision?: unknown;
   lifecycleRunId?: unknown;
   activeWriterRunId?: unknown;
+  lifecycleRestartScope?: unknown;
   endedAt?: unknown;
   status?: unknown;
   archivedAt?: unknown;
@@ -62,6 +77,8 @@ function yieldIdentity(entry: {
     typeof entry.lifecycleRevision !== "string" ||
     typeof entry.lifecycleRunId !== "string" ||
     !entry.lifecycleRunId ||
+    (entry.lifecycleRestartScope !== undefined &&
+      (typeof entry.lifecycleRestartScope !== "string" || !entry.lifecycleRestartScope)) ||
     (entry.activeWriterRunId !== undefined && entry.activeWriterRunId !== entry.lifecycleRunId) ||
     typeof entry.endedAt !== "number" ||
     !Number.isFinite(entry.endedAt) ||
@@ -80,6 +97,9 @@ function yieldIdentity(entry: {
     lifecycleRevision: entry.lifecycleRevision,
     lifecycleRunId: entry.lifecycleRunId,
     ...(entry.activeWriterRunId ? { activeWriterRunId: entry.lifecycleRunId } : {}),
+    ...(entry.lifecycleRestartScope !== undefined
+      ? { lifecycleRestartScope: entry.lifecycleRestartScope }
+      : {}),
     endedAt: entry.endedAt,
   };
 }
@@ -89,11 +109,17 @@ function yieldIdentity(entry: {
  * own settled yield cohorts before schema admission replaces writer metadata.
  * Ordinary runtime readers must never infer this permission from absent fields.
  */
-export function planLegacyYieldRestartUpgrade(params: {
+export async function planLegacyYieldRestartUpgrade(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   inventory: StateUpgradeInventory;
-}): DoctorStartupMigration | undefined {
+}): Promise<DoctorStartupMigration | undefined> {
+  const restartScope = resolveRestartResumeScope(params.env);
+  const outOfScope = (identity: YieldIdentity) =>
+    isRestartResumeEntryOutOfScope(
+      { lifecycleRestartScope: identity.lifecycleRestartScope ?? "" },
+      restartScope ?? "",
+    );
   const shared = params.inventory.targets.find((target) => target.kind === "state");
   if (shared?.engine !== "sqlite" || shared.version !== 22 || shared.appVersion !== LEGACY_WRITER) {
     return undefined;
@@ -111,38 +137,40 @@ export function planLegacyYieldRestartUpgrade(params: {
   if (agents.size === 0) {
     return undefined;
   }
-  using state = openNodeSqliteDatabase(shared.path, { readOnly: true });
   // This is stopped-state migration inspection of the released storage format.
   const runs = new Map<string, SubagentRunRecord>();
   const sources = new Map<string, ReturnType<typeof readReleasedOperatorSource>>();
-  for (const value of state.prepare("SELECT * FROM subagent_runs").iterate()) {
-    // The shipped subagent_runs columns are unchanged; the codec admits the payload.
-    const row = value as SubagentRunSqliteRow;
-    const stored = safeParseJsonRecord(row.payload_json);
-    const payload = isRecord(stored?.parentCompletion) ? stored.parentCompletion : stored;
-    const source =
-      payload?.operatorRecoverySource === undefined
-        ? undefined
-        : readReleasedOperatorSource(payload.operatorRecoverySource);
-    if (
-      !source &&
-      (payload?.operatorRecoverySource !== undefined ||
-        payload?.completionAuthorityRequired === true)
-    ) {
-      // Released signed-in work could retain its authority requirement without a serializable
-      // source. That explicit refusal must never become source-less legacy permission.
-      continue;
+  await inspectStateUpgradeSqliteDatabase(shared.path, (readable) => {
+    using state = openNodeSqliteDatabase(readable, { readOnly: true });
+    for (const value of state.prepare("SELECT * FROM subagent_runs").iterate()) {
+      // The shipped subagent_runs columns are unchanged; the codec admits the payload.
+      const row = value as SubagentRunSqliteRow;
+      const stored = safeParseJsonRecord(row.payload_json);
+      const payload = isRecord(stored?.parentCompletion) ? stored.parentCompletion : stored;
+      const source =
+        payload?.operatorRecoverySource === undefined
+          ? undefined
+          : readReleasedOperatorSource(payload.operatorRecoverySource);
+      if (
+        !source &&
+        (payload?.operatorRecoverySource !== undefined ||
+          payload?.completionAuthorityRequired === true)
+      ) {
+        // Released signed-in work could retain its authority requirement without a serializable
+        // source. That explicit refusal must never become source-less legacy permission.
+        continue;
+      }
+      const run = rowToSubagentRunRecord(row);
+      if (
+        run?.requesterSettleWake?.requesterYieldBatch === true &&
+        run.requesterSettleWake.requesterRunId === undefined &&
+        run.requesterOperatorSource === undefined
+      ) {
+        runs.set(run.runId, run);
+        sources.set(run.runId, source);
+      }
     }
-    const run = rowToSubagentRunRecord(row);
-    if (
-      run?.requesterSettleWake?.requesterYieldBatch === true &&
-      run.requesterSettleWake.requesterRunId === undefined &&
-      run.requesterOperatorSource === undefined
-    ) {
-      runs.set(run.runId, run);
-      sources.set(run.runId, source);
-    }
-  }
+  });
   const candidates = new Map<
     string,
     {
@@ -222,15 +250,17 @@ export function planLegacyYieldRestartUpgrade(params: {
     ) {
       continue;
     }
-    using database = openNodeSqliteDatabase(storePath, { readOnly: true });
-    const row = database
-      .prepare(
-        "SELECT current_session_id, entry_json, updated_at FROM session_nodes WHERE session_key = ?",
-      )
-      .get(run.requesterSessionKey) as
-      | { current_session_id: string; entry_json: string; updated_at: number }
-      | undefined;
-    const entry = row && parseSqliteSessionEntryRecord(row);
+    const entry = await inspectStateUpgradeSqliteDatabase(storePath, (readable) => {
+      using database = openNodeSqliteDatabase(readable, { readOnly: true });
+      const row = database
+        .prepare(
+          "SELECT current_session_id, entry_json, updated_at FROM session_nodes WHERE session_key = ?",
+        )
+        .get(run.requesterSessionKey) as
+        | { current_session_id: string; entry_json: string; updated_at: number }
+        | undefined;
+      return row && parseSqliteSessionEntryRecord(row);
+    });
     const identity = entry && yieldIdentity(entry);
     const storedSource = entry?.restartRecoveryOperatorSource;
     if (
@@ -242,6 +272,7 @@ export function planLegacyYieldRestartUpgrade(params: {
     }
     if (
       identity &&
+      !outOfScope(identity) &&
       identity.sessionId === run.completionRequesterSessionId &&
       identity.lifecycleRevision === run.completionRequesterLifecycleRevision
     ) {
@@ -286,9 +317,12 @@ export function planLegacyYieldRestartUpgrade(params: {
             skipMaintenance: true,
             update: (entries) => {
               const current = entries.find(({ sessionKey }) => sessionKey === candidate.sessionKey);
+              const identity = current && yieldIdentity(current.entry);
               if (
                 !current ||
-                !isDeepStrictEqual(yieldIdentity(current.entry), candidate.identity)
+                !identity ||
+                !isDeepStrictEqual(identity, candidate.identity) ||
+                outOfScope(identity)
               ) {
                 return { result: 0 };
               }
@@ -299,12 +333,15 @@ export function planLegacyYieldRestartUpgrade(params: {
                     sessionKey: candidate.sessionKey,
                     entry: {
                       ...current.entry,
-                      resumeAfterRestart: createRestartResumeMarker({
-                        sourceRunId: candidate.identity.lifecycleRunId,
-                        ...(candidate.operatorSource
-                          ? { operatorSource: candidate.operatorSource }
-                          : {}),
-                      }),
+                      resumeAfterRestart: createRestartResumeMarker(
+                        {
+                          sourceRunId: candidate.identity.lifecycleRunId,
+                          ...(candidate.operatorSource
+                            ? { operatorSource: candidate.operatorSource }
+                            : {}),
+                        },
+                        candidate.identity.lifecycleRestartScope ?? "",
+                      ),
                     },
                   },
                 ],
