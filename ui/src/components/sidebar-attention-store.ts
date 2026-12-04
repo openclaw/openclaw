@@ -11,19 +11,24 @@ import type {
 import type { listChatOutboxAttention } from "../lib/chat/outbox-attention.ts";
 import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-registry.ts";
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
-import { resolveCronJobAttention } from "../lib/cron-status.ts";
-import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
+import { hasMissedCronDelivery, resolveCronJobAttention } from "../lib/cron-status.ts";
+import {
+  isCronInventoryInvalidation,
+  readCronRuntimeEvent,
+} from "../lib/cron/inventory-connection.ts";
 import { readCompactCronInventory } from "../lib/cron/inventory.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import { loadModelAuthStatus, nextModelAuthStatusRefreshAt } from "../lib/model-auth.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import {
+  automationResultSignature,
   deferredCronFailurePrefix,
   dismissSidebarAttention,
   hasDeferredCronFailure,
   isSidebarAttentionDismissed,
   loadDismissals,
+  markAutomationResultRead,
   reconcileSidebarAttentionDismissals,
   resolveSidebarAttentionKey,
   type SidebarAttentionDismissals,
@@ -49,6 +54,25 @@ type SidebarCronJob = Pick<CronCompactJob, "id" | "enabled"> & {
     "lastRunStatus" | "lastStatus" | "autoDisabled" | "lastMeaningfulResult"
   >;
 };
+
+type CronDelivery = Pick<
+  CronCompactJob,
+  "lastDeliveryStatus" | "deliverySuppressionReason" | "lastDeliveryError"
+>;
+
+/** When the automation's latest result arrived, unless its last run failed or its result was not
+    delivered: those need attention instead. */
+function automationResultAtMs(
+  enabled: boolean,
+  state: Pick<SidebarCronJob["state"], "lastRunStatus" | "autoDisabled" | "lastMeaningfulResult">,
+  delivery: CronDelivery | undefined,
+): number | undefined {
+  return state.autoDisabled ||
+    state.lastRunStatus === "error" ||
+    (enabled && hasMissedCronDelivery({ lastRunStatus: state.lastRunStatus, ...delivery }))
+    ? undefined
+    : state.lastMeaningfulResult?.atMs;
+}
 
 function isSidebarCronJob(job: unknown): job is SidebarCronJob {
   if (
@@ -90,6 +114,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
+  readonly #automationResults = new Map<string, number>();
+  readonly #cronDeliveries = new Map<string, CronDelivery>();
   #modelAuthStatus: ModelAuthStatusResult | null = null;
   #modelAuthAgentId: string | null = null;
   #modelAuthRefreshAt?: number;
@@ -183,6 +209,29 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     return this.#failedCronJobIds.size > 0;
   }
 
+  get newAutomationResults(): ReadonlySet<string> {
+    return new Set(
+      [...this.#automationResults]
+        .filter(([id, atMs]) => !this.isAutomationResultRead(id, atMs))
+        .map(([id]) => id),
+    );
+  }
+
+  isAutomationResultRead(jobId: string, atMs: number): boolean {
+    return isSidebarAttentionDismissed(this.#dismissed, {
+      kind: "automationResult",
+      signature: automationResultSignature(jobId, atMs),
+    });
+  }
+
+  markAutomationResultRead(jobId: string, atMs: number): void {
+    if (this.isAutomationResultRead(jobId, atMs)) {
+      return;
+    }
+    this.#dismissed = markAutomationResultRead(this.#dismissalKey, jobId, atMs);
+    this.onChange();
+  }
+
   #owner(): SidebarAttentionOwner {
     return {
       connectionRevision: this.sources.gateway.connectionRevision,
@@ -200,6 +249,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #clearCronJobs(): void {
     this.#healthyCronJobIds.clear();
     this.#failedCronJobIds.clear();
+    this.#automationResults.clear();
+    this.#cronDeliveries.clear();
   }
 
   #clearHealth(): void {
@@ -334,8 +385,24 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     if (!this.#failedCronJobIds.delete(job.id) && !this.#healthyCronJobIds.delete(job.id)) {
       return;
     }
-    if (payload.action !== "removed") {
+    this.#automationResults.delete(job.id);
+    if (payload.action === "removed") {
+      this.#cronDeliveries.delete(job.id);
+    } else {
       (resolveCronJobAttention(job) ? this.#failedCronJobIds : this.#healthyCronJobIds).add(job.id);
+      // Only a finished payload run reports delivery; other events keep the last one.
+      const delivery = readCronRuntimeEvent(payload)?.lastDelivery;
+      if (delivery) {
+        this.#cronDeliveries.set(job.id, delivery);
+      }
+      const resultAtMs = automationResultAtMs(
+        job.enabled,
+        { ...job.state, lastRunStatus: job.state.lastRunStatus ?? job.state.lastStatus },
+        this.#cronDeliveries.get(job.id),
+      );
+      if (resultAtMs !== undefined) {
+        this.#automationResults.set(job.id, resultAtMs);
+      }
     }
     this.onChange();
   }
@@ -402,6 +469,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                   lastRunStatus,
                   autoDisabled,
                   lastMeaningfulResult,
+                  lastDeliveryStatus,
+                  deliverySuppressionReason,
+                  lastDeliveryError,
                 } of inventory.jobs) {
                   const failed = resolveCronJobAttention({
                     enabled,
@@ -412,6 +482,24 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                     },
                   });
                   (failed ? this.#failedCronJobIds : this.#healthyCronJobIds).add(id);
+                  const delivery = {
+                    lastDeliveryStatus,
+                    deliverySuppressionReason,
+                    lastDeliveryError,
+                  };
+                  this.#cronDeliveries.set(id, delivery);
+                  const resultAtMs = automationResultAtMs(
+                    enabled,
+                    {
+                      lastRunStatus: lastRunStatus ?? undefined,
+                      autoDisabled,
+                      lastMeaningfulResult,
+                    },
+                    delivery,
+                  );
+                  if (resultAtMs !== undefined) {
+                    this.#automationResults.set(id, resultAtMs);
+                  }
                 }
               }
               this.#scheduleHealthRefresh();

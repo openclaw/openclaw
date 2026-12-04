@@ -235,7 +235,7 @@ disable OpenClaw's preload step:
         baseUrl: "http://localhost:1234/v1",
         api: "openai-completions",
         params: { preload: false },
-        models: [{ id: "qwen/qwen3.5-9b" }],
+        models: [{ id: "qwen/qwen3.5-9b", name: "Qwen 3.5 9B" }],
       },
     },
   },
@@ -255,7 +255,7 @@ loopback on that machine:
         baseUrl: "http://gpu-box.local:1234/v1",
         apiKey: "lmstudio",
         api: "openai-completions",
-        models: [{ id: "qwen/qwen3.5-9b" }],
+        models: [{ id: "qwen/qwen3.5-9b", name: "Qwen 3.5 9B" }],
       },
     },
   },
@@ -324,6 +324,13 @@ catalog authentication rejection. A refresh can keep the last successful invento
 connection and credentials still match. A successful empty response clears discovered models;
 explicitly configured models remain available without discovery. Restore the server connection
 or correct its credentials, then refresh the model list.
+
+### Server answers without an LM Studio model list
+
+If setup reports that the server answered without an LM Studio model list, check the base URL.
+It must point to an LM Studio server that serves its native `/api/v1/models` endpoint.
+An HTML sign-in page or an OpenAI-compatible `data` list is not an LM Studio model list.
+Correct the base URL, then re-run setup.
 
 ### LM Studio not detected
 

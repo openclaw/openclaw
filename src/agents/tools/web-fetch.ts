@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { extensionForMime, getFileExtension } from "@openclaw/media-core/mime";
 import {
   asPositiveFiniteNumber,
   resolveIntegerOption,
@@ -15,7 +16,12 @@ import { Type, type Static } from "typebox";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import type { GuardedFetchResult } from "../../infra/net/fetch-guard.js";
-import { SsrFBlockedError, type LookupFn } from "../../infra/net/ssrf.js";
+import {
+  assertHostnameAllowedWithPolicy,
+  resolveSsrFPolicyForUrl,
+  SsrFBlockedError,
+  type LookupFn,
+} from "../../infra/net/ssrf.js";
 import { logWarn } from "../../logger.js";
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
@@ -66,6 +72,7 @@ import type { CacheEntry } from "./web-shared.js";
 import { resolveWebToolRuntimeContext } from "./web-tool-runtime-context.js";
 
 const EXTRACT_MODES = ["markdown", "text"] as const;
+const DOCUMENT_EXTENSIONS = new Set([".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"]);
 
 const DEFAULT_FETCH_MAX_CHARS = 20_000;
 const DEFAULT_FETCH_MAX_RESPONSE_BYTES = 750_000;
@@ -165,6 +172,7 @@ const WebFetchOutputSchema = Type.Object(
 );
 
 type WebFetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["fetch"];
+const loadMediaFetch = createLazyPromise(() => import("../../media/fetch.js"));
 const loadWebFetchRuntime = createLazyPromise(() => import("../../web-fetch/runtime.js"));
 const loadWebGuardedFetch = createLazyPromise(() => import("./web-guarded-fetch.js"));
 
@@ -497,7 +505,7 @@ export function createWebFetchTool(options?: {
   const cacheScope = options?.sandboxed
     ? sha256Hex(JSON.stringify([options.agentSessionKey ?? randomUUID(), options.sandboxRoot]))
     : options?.spillOwner
-      ? sha256Hex(JSON.stringify([options.spillOwner.agentId, options.spillOwner.sessionKey]))
+      ? sha256Hex(JSON.stringify([options.spillOwner.agentId, options.spillOwner.sessionId]))
       : undefined;
   const tool: AnyAgentTool = {
     label: "Web Fetch",
@@ -605,6 +613,10 @@ export function createWebFetchTool(options?: {
           async function fetchProviderPayload(
             urlToFetch: string,
           ): Promise<Record<string, unknown> | null> {
+            // Providers follow redirects outside the guard, where a host policy cannot see each hop.
+            if (ssrfPolicy?.blockedHostnames?.length || hostnameAllowlist?.length) {
+              return null;
+            }
             const tookMs = Date.now() - start;
             const providerFallback = await resolveProviderFallback();
             throwIfFetchAborted(signal);
@@ -623,6 +635,16 @@ export function createWebFetchTool(options?: {
               throw error;
             }
             throwIfFetchAborted(signal);
+            const reportedFinalUrl = URL.parse(
+              normalizeProviderFinalUrl(isRecord(rawPayload) ? rawPayload.finalUrl : undefined) ??
+                "",
+            );
+            if (reportedFinalUrl) {
+              assertHostnameAllowedWithPolicy(
+                reportedFinalUrl.hostname,
+                resolveSsrFPolicyForUrl(reportedFinalUrl, ssrfPolicy),
+              );
+            }
             return await buildWebFetchPayload({
               providerId: providerFallback.provider.id,
               payload: rawPayload,
@@ -701,12 +723,38 @@ export function createWebFetchTool(options?: {
               throw new Error(`Web fetch failed (${res.status}): ${wrappedDetail.text}`);
             }
 
+            const contentType = normalizeContentType(res.headers.get("content-type"));
+            let extension = extensionForMime(contentType);
+            if (!contentType || contentType === "application/octet-stream") {
+              const disposition = res.headers.get("content-disposition");
+              const fileName = disposition
+                ? (await loadMediaFetch()).parseContentDispositionFileName(disposition)
+                : undefined;
+              extension = getFileExtension(fileName) ?? getFileExtension(finalUrl);
+            } else if (extension === ".xls") {
+              // CSV exports share this MIME type. BIFF and OLE workbook headers contain
+              // non-whitespace controls, even if the download is named .csv.
+              const { text } = await readResponseText(res.clone(), { maxBytes: 512 });
+              if (!containsAsciiControlCharacter(text.replace(/[\t\r\n]/g, ""))) {
+                extension = undefined;
+              }
+            }
+            if (extension && DOCUMENT_EXTENSIONS.has(extension)) {
+              const payload = await fetchProviderPayload(url);
+              if (payload) {
+                return payload;
+              }
+              throw new Error(
+                "Web fetch can't read this document without a service that extracts its text. " +
+                  "Learn more: https://docs.openclaw.ai/tools/web-fetch#firecrawl-fallback",
+              );
+            }
+
             const bodyResult = await readResponseText(res, { maxBytes: maxResponseBytes });
             throwIfFetchAborted(signal);
             const body = bodyResult.text;
             const normalizedContentType =
-              normalizeContentType(res.headers.get("content-type")) ??
-              (looksLikeHtml(body) ? "text/html" : "application/octet-stream");
+              contentType ?? (looksLikeHtml(body) ? "text/html" : "application/octet-stream");
             const responseTruncatedWarning = bodyResult.truncated
               ? `Response body incomplete after ${bodyResult.bytesRead} bytes.`
               : undefined;
@@ -830,7 +878,7 @@ export function createWebFetchTool(options?: {
           ].filter(Boolean);
           const cacheKey = normalizeCacheKey(
             [
-              `fetch:${parsedUrl.href}:${extractMode}:${fetchMaxChars}`,
+              `fetch:${parsedUrl.href}:${extractMode}:${fetchMaxChars}:${maxResponseBytes}`,
               ...cacheDiscriminators,
             ].join(":"),
           );

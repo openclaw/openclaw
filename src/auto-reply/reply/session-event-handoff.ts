@@ -58,6 +58,7 @@ import {
   hasSessionEventOriginatingCaller,
   readSessionEventTargetOperatorAuthority,
   readSessionEventTargetScheduledOrigin,
+  readSessionEventTargetProducingRunModel,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
 } from "./session-event-target.js";
@@ -484,9 +485,12 @@ export function enqueueSessionEventForHost(
               assertEffectCurrent();
             }
           : undefined,
+        // Only host-authored, unattributed events may borrow the session person's grant. A device
+        // event carries text its phone's third parties wrote, so it never acts as the owner.
         sessionPrincipalTurn:
           !options.scheduledAutomation &&
           !isCronSessionKey(sessionKey) &&
+          options.source !== "device" &&
           !hasSessionEventOriginatingCaller(target),
         scheduledAutomation: withScheduledSessionProviderAdmission(
           options.scheduledAutomation,
@@ -517,6 +521,7 @@ export function enqueueSessionEventForHost(
         },
         internalEventExecution: {
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
+          producingRunModel: readSessionEventTargetProducingRunModel(target),
           // The admitted source authorizes board writes, not a disconnected inline renderer.
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,

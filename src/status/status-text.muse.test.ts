@@ -3,7 +3,9 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import type { AgentRunAttemptTerminal } from "../agents/agent-run-terminal-outcome.js";
 import type { AgentHarnessAttemptParamsV2 } from "../agents/harness/types.js";
 import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
@@ -12,8 +14,13 @@ import * as preparedCatalog from "../agents/prepared-model-catalog.js";
 import { AuthStorage, ModelRegistry } from "../agents/sessions/index.js";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.js";
+import {
+  normalizeSupportDiagnosticErrorCode,
+  redactSupportDiagnosticLine,
+  type SupportRedactionContext,
+} from "../logging/diagnostic-support-redaction.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { disposePluginRegistryInstances } from "../plugins/runtime.js";
@@ -68,6 +75,85 @@ vi.mock(
     return { ...actual, META_MUSE_SPARK_1_3_MODEL_PROFILE: alternateProfile };
   },
 );
+
+function describeMuseFixtureError(error: unknown, redaction: SupportRedactionContext) {
+  if (typeof error === "string") {
+    return { message: redactSupportDiagnosticLine(error, redaction, 200) };
+  }
+  if (!isRecord(error)) {
+    return typeof error;
+  }
+  const { name, code, message } = error;
+  const knownName = ["Error", "AbortError", "TimeoutError", "MspError", "ProtocolError"].find(
+    (known) => known === name,
+  );
+  return {
+    name: knownName ?? "unknown",
+    code:
+      knownName === "MspError" && typeof code === "number" && Number.isSafeInteger(code)
+        ? code
+        : normalizeSupportDiagnosticErrorCode(typeof code === "string" ? code : undefined),
+    message:
+      typeof message === "string"
+        ? redactSupportDiagnosticLine(message, redaction, 200)
+        : undefined,
+  };
+}
+
+function describeMusePeerFrame(line: string): string {
+  let frame: unknown;
+  try {
+    frame = JSON.parse(line);
+  } catch {
+    return "invalid frame";
+  }
+  if (!isRecord(frame)) {
+    return "invalid frame";
+  }
+  if (frame.event === "spawn") {
+    return "spawn";
+  }
+  if (frame.event === "terminal") {
+    const outcome = ["completed", "cancelled", "failed"].find((known) => known === frame.terminal);
+    return `terminal:${outcome ?? "unknown"}`;
+  }
+  const method = [
+    "initialize",
+    "initialized",
+    "model/list",
+    "session/start",
+    "session/resume",
+    "turn/start",
+    "turn/interrupt",
+  ].find((known) => known === frame.method);
+  return method ?? "other frame";
+}
+
+async function describeMuseAttemptFailure(
+  terminal: Exclude<AgentRunAttemptTerminal, { kind: "ok" }> | undefined,
+  requestLog: string,
+  redaction: SupportRedactionContext,
+): Promise<string> {
+  const contents = await readFile(requestLog, "utf8").catch(() => undefined);
+  const peer =
+    contents === undefined
+      ? "log unavailable"
+      : contents.trimEnd().split("\n").filter(Boolean).slice(-16).map(describeMusePeerFrame);
+  const failure = terminal?.kind === "failed" ? terminal : terminal?.failure;
+  const error = failure?.error;
+  const cause = isRecord(error) ? error.cause : undefined;
+  return JSON.stringify({
+    worker: { node: process.versions.node, bun: process.versions.bun ?? null },
+    kind: terminal?.kind ?? "missing",
+    source: terminal?.source,
+    phase: terminal?.kind === "timeout" ? terminal.phase : undefined,
+    aborted: terminal && "aborted" in terminal ? terminal.aborted : undefined,
+    failureSource: failure?.source,
+    error: failure ? describeMuseFixtureError(error, redaction) : undefined,
+    cause: cause === undefined ? undefined : describeMuseFixtureError(cause, redaction),
+    peer,
+  });
+}
 
 it("uses the same accepted Muse profile default for status and the bound MSP session", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -155,7 +241,7 @@ it("uses the same accepted Muse profile default for status and the bound MSP ses
         sessionKey: "agent:main:muse-profile",
         storePath: state.statePath("sessions.sqlite"),
       };
-      replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
+      await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
       const authStorage = AuthStorage.inMemory();
       const modelRegistry = ModelRegistry.inMemory(authStorage);
       const run = (thinkLevel: ThinkLevel, prompt: string) =>
@@ -224,10 +310,15 @@ it("uses the same accepted Muse profile default for status and the bound MSP ses
       ] as const) {
         const result = await run(level, prompt);
         const terminal = "terminal" in result ? result.terminal : undefined;
-        expect(
-          terminal?.kind,
-          terminal?.kind === "failed" ? `${prompt}: ${String(terminal.error)}` : prompt,
-        ).toBe("ok");
+        let diagnostic: string | undefined;
+        if (terminal?.kind !== "ok") {
+          const detail = await describeMuseAttemptFailure(terminal, requestLog, {
+            env: state.env,
+            stateDir: state.stateDir,
+          });
+          diagnostic = `think=${level}: ${detail}`;
+        }
+        expect(terminal?.kind, diagnostic).toBe("ok");
       }
       const requests: Array<{
         method?: string;

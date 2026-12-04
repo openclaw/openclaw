@@ -462,9 +462,9 @@ extension OpenClawChatSQLiteTranscriptCache {
                     sql: """
                     INSERT INTO outbox_commands(
                         gateway_id, client_uuid, session_key, delivery_session_key,
-                        routing_contract, agent_id, text, thinking, queue_mode, expected_settings_json, created_at,
-                        status, attempt_version, branch_epoch, retry_count, last_error, attachment_bytes
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        routing_contract, agent_id, text, thinking, queue_mode, reply_to_id, expected_settings_json,
+                        created_at, status, attempt_version, branch_epoch, retry_count, last_error, attachment_bytes
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     arguments: [
                         gatewayID,
@@ -476,6 +476,7 @@ extension OpenClawChatSQLiteTranscriptCache {
                         command.text,
                         command.thinking,
                         command.queueMode?.rawValue,
+                        command.replyToId,
                         Self.encodeSessionSettingsExpectation(command.expectedSessionSettings),
                         command.createdAt,
                         command.status.rawValue,
@@ -1299,6 +1300,7 @@ extension OpenClawChatSQLiteTranscriptCache {
             attachments: attachments,
             thinking: row["thinking"],
             queueMode: queueMode,
+            replyToId: row["reply_to_id"],
             expectedSessionSettings: Self.decodeSessionSettingsExpectation(expectedSettingsJSON),
             createdAt: row["created_at"],
             status: status,

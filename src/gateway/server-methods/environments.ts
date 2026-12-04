@@ -45,6 +45,7 @@ import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-so
 import { summarizeWorkerEnvironment } from "../worker-environments/environment-summary.js";
 import { resolveWorkerPlacementCapabilities } from "../worker-environments/placement-capabilities.js";
 import type { WorkerEnvironmentServiceRecord } from "../worker-environments/service-contract.js";
+import { unreadableWorkerEnvironmentMessage } from "../worker-environments/store-errors.js";
 import { formatForLog } from "../ws-log.js";
 import {
   dispatchableWorkerProfileIds,
@@ -348,7 +349,7 @@ function summarizeNodeEnvironment(
 }
 export async function listGatewayEnvironments(
   context: GatewayRequestContext,
-  workers = readWorkerInventory(context, false).workers,
+  inventory = readWorkerInventory(context, false),
   runtimeId?: string,
   includeDesktopSetup = false,
 ): Promise<EnvironmentSummary[]> {
@@ -360,7 +361,7 @@ export async function listGatewayEnvironments(
   // Orphaned or failed rows that retain a node binding still own its pairing role.
   // Only destroyed proves enrollment retirement; teardown-failed rows clear nodeDeviceId.
   const managedCloudNodeIds = new Set(
-    workers.flatMap((environment) =>
+    inventory.workers.flatMap((environment) =>
       environment.providerId !== "device" &&
       environment.nodeDeviceId &&
       environment.state !== "destroyed"
@@ -385,7 +386,8 @@ export async function listGatewayEnvironments(
   return [
     gateway,
     ...nodes
-      .filter((node) => !managedCloudNodeIds.has(node.nodeId))
+      // Unknown worker ownership cannot advertise a node as a fresh placement target.
+      .filter((node) => !inventory.unreadable.length && !managedCloudNodeIds.has(node.nodeId))
       .map((node) =>
         summarizeNodeEnvironment(
           node,
@@ -398,11 +400,14 @@ export async function listGatewayEnvironments(
 }
 function readWorkerInventory(context: GatewayRequestContext, includePreparedDetails: boolean) {
   try {
+    const inventory = context.workerEnvironmentService?.listForDisplay();
     return {
-      workers: context.workerEnvironmentService?.list() ?? [],
-      preparedPool: includePreparedDetails
-        ? context.workerEnvironmentService?.readPreparedPoolSummary()
-        : undefined,
+      workers: inventory?.environments ?? [],
+      unreadable: inventory?.unreadable ?? [],
+      preparedPool:
+        includePreparedDetails && !inventory?.unreadable.length
+          ? context.workerEnvironmentService?.readPreparedPoolSummary()
+          : undefined,
     };
   } catch {
     throw new Error("environment inventory unavailable");
@@ -482,14 +487,21 @@ export const environmentsHandlers: GatewayRequestHandlers = {
     await respondUnavailableOnThrow(respond, async () => {
       let environments: EnvironmentSummary[] = [];
       let workers: WorkerEnvironmentServiceRecord[] = [];
+      let unreadable: EnvironmentSummary[] = [];
       let preparedPool: EnvironmentsListResult["preparedPool"];
       if (params.projection !== "profiles") {
         const inventory = readWorkerInventory(context, includePreparedDetails);
         workers = inventory.workers;
+        unreadable = inventory.unreadable.map((row) => ({
+          id: row.environmentId,
+          type: "worker",
+          status: "error",
+          label: unreadableWorkerEnvironmentMessage(row),
+        }));
         preparedPool = inventory.preparedPool;
         environments = await listGatewayEnvironments(
           context,
-          workers,
+          inventory,
           params.runtimeId,
           params.includeDesktopSetup,
         );
@@ -512,7 +524,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
       respond(
         true,
         {
-          environments,
+          environments: [...environments, ...unreadable],
           ...(profiles.length > 0 ? { dispatchableProfileIds } : {}),
           ...(suggestedProfile ? { suggestedProfile } : {}),
           ...(context.getRuntimeConfig().cloudWorkers?.requiredProfile

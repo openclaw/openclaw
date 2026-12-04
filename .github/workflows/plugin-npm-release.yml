@@ -2064,8 +2064,8 @@ jobs:
           # byte equality carries that proof forward without installing tooling.
           if [[ "$DEFER_VISIBILITY" == "true" ]]; then
             # The release parent owns the full readback window; defer early so
-            # its job budget is not spent waiting on this child.
-            export OPENCLAW_NPM_READBACK_TIMEOUT_MS=900000
+            # one slow package does not hold the parent's core-start quorum.
+            export OPENCLAW_NPM_READBACK_TIMEOUT_MS=120000
           fi
           node scripts/plugin-npm-prepared-release.mjs registry \
             --package-name "$PACKAGE_NAME" --version "$PACKAGE_VERSION" \
