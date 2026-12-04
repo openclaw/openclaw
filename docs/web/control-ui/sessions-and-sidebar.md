@@ -27,7 +27,7 @@ interactive content such as a 3D viewer or a code block.
 A deliberate edge swipe opens the full drawer while your finger is still down,
 rather than holding a partly clipped sidebar over the conversation. Short drags
 and vertical scrolling leave navigation closed. In the mobile browser, opening
-**Automations**, **Customize**, **Systems**, or **Workboard** from the rail or
+**Automations**, **ClawHub**, **Systems**, or **Workboard** from the rail or
 **Pages** keeps the drawer open so you can use that section's list. Tap outside
 the drawer to close it and see the page underneath.
 

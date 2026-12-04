@@ -903,6 +903,7 @@ const startupEnglish = {
   skillStatus: {},
   nav: {
     automationFailure: "An automation needs attention",
+    unreadAutomations: "{count} unread",
     gateway: {
       sectionLabel: "Gateway",
       primaryTag: "primary",
@@ -1028,7 +1029,7 @@ const startupEnglish = {
     cron: "Automations",
     skills: "Skills",
     plugins: "Plugins",
-    customize: "Customize",
+    clawhub: "ClawHub",
     skillWorkshop: "Skill workshop",
     devices: "Devices",
     templates: "Templates",
