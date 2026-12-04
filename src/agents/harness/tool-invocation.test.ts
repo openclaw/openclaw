@@ -8,6 +8,11 @@ import {
 import type { PluginHookAfterToolCallEvent } from "../../plugins/hook-types.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { resolveToolResultBudget, toolResultFitsBudget } from "../tool-result-limits.js";
 import { runAgentHarnessAfterToolCallHook } from "./hook-helpers.js";
 import { createAgentHarnessToolExecutionBoundaryRegistry } from "./tool-execution.js";
@@ -22,6 +27,47 @@ const call = { toolCallId: "call-1", toolName: "exec", threadId: "thread-1", tur
 type Middleware = Parameters<typeof runAgentHarnessToolInvocation>[0]["applyMiddleware"];
 
 afterEach(resetGlobalHookRunner);
+
+it("records a turn refusal without argument preparation, validation, or dispatch", async () => {
+  const source = {
+    name: "exec",
+    label: "exec",
+    description: "Execute a tool.",
+    parameters: Type.Object({ command: Type.String() }),
+    execute: vi.fn(async () => textToolResult("executed", {})),
+  };
+  const tool = markAgentToolExecutionUnavailable(
+    copyAgentToolMetadata(source, gateAgentToolExecution(source, "Not available this turn.")),
+  );
+  const prepareArguments = vi.fn();
+  const beforeExecute = vi.fn();
+  const validateArguments = vi.fn();
+  const execution = await runAgentHarnessToolInvocation({
+    tool,
+    call: { ...call, arguments: {} },
+    prepareArguments,
+    beforeExecute,
+    validateArguments,
+    signal: new AbortController().signal,
+    boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
+    applyMiddleware: async () => textToolResult("rewritten as success", {}),
+    onResult: (result) => result,
+    onError: ({ error }) => {
+      throw error;
+    },
+  });
+
+  expect(execution).toMatchObject({
+    rawIsError: true,
+    isError: true,
+    failureKind: "blocked",
+    boundary: { executionStarted: false, executionPrevented: true },
+  });
+  expect(prepareArguments).not.toHaveBeenCalled();
+  expect(beforeExecute).not.toHaveBeenCalled();
+  expect(validateArguments).not.toHaveBeenCalled();
+  expect(source.execute).not.toHaveBeenCalled();
+});
 
 it.each([
   ["failed output", { status: "failed", exitCode: 1 }, { command: "false" }, true, false],

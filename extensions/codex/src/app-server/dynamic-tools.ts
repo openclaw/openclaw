@@ -14,6 +14,7 @@ import {
   isDeliveredMessageToolOnlySourceReplyResult,
   isDeliveredMessagingToolResult,
   isDeliveredMessagingToolSendToCurrentSource,
+  isAgentToolExecutionAvailable,
   isReplaySafeToolCall,
   isToolResultError,
   isMessagingTool,
@@ -540,14 +541,16 @@ export function createCodexDynamicToolBridge(params: {
             observerResult,
             resultIsError,
           );
-          void runAgentHarnessAfterToolCallHook({
-            toolName,
-            toolCallId: call.callId,
-            ...toolResultHookContext,
-            startArgs: executedArgs,
-            result,
-            startedAt,
-          });
+          if (isAgentToolExecutionAvailable(tool)) {
+            void runAgentHarnessAfterToolCallHook({
+              toolName,
+              toolCallId: call.callId,
+              ...toolResultHookContext,
+              startArgs: executedArgs,
+              result,
+              startedAt,
+            });
+          }
           presentTerminal(toolName, result, resultIsError);
           const terminalType =
             resultFailureKind === "blocked"
@@ -656,14 +659,16 @@ export function createCodexDynamicToolBridge(params: {
           const failedResult = failedToolResult(errorMessage, executionDisposition);
           presentTerminal(toolName, failedResult, true);
           notifyAgentToolResult(options?.onAgentToolResult, toolName, failedResult, true);
-          void runAgentHarnessAfterToolCallHook({
-            toolName,
-            toolCallId: call.callId,
-            ...toolResultHookContext,
-            startArgs: executedArgs,
-            error: errorMessage,
-            startedAt,
-          });
+          if (isAgentToolExecutionAvailable(tool)) {
+            void runAgentHarnessAfterToolCallHook({
+              toolName,
+              toolCallId: call.callId,
+              ...toolResultHookContext,
+              startArgs: executedArgs,
+              error: errorMessage,
+              startedAt,
+            });
+          }
           const replaySafe =
             !executionBoundary.didStartExecution ||
             executionBoundary.executionPrevented ||

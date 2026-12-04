@@ -464,7 +464,10 @@ export function queueAgentHarnessMessage(
   );
   return true;
 }
-export { finalizeAgentToolAvailability } from "../agents/agent-tool-availability.js";
+export {
+  finalizeAgentToolAvailability,
+  isAgentToolExecutionAvailable,
+} from "../agents/agent-tool-availability.js";
 export { disposeRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 export {
   logAgentRuntimeToolDiagnostics,

@@ -335,6 +335,16 @@ This adapter does not implement remote Skill source install/update/remove or
 ClawHub lifecycle operations; those remain tracked in
 [Enterprise #242](https://github.com/openclaw/openclaw-enterprise/issues/242).
 
+## Agent tool execution availability
+
+Use `isAgentToolExecutionAvailable(tool)` from `openclaw/plugin-sdk/agent-harness-runtime`
+to check whether an assembled tool can execute on this turn. A listed tool can
+retain its definition while its executor returns a refusal. Don't infer execution
+permission from tool presence or remove refused definitions from the model's tool list.
+Both bridges skip tool-call hooks for refused calls and carry no execution or side-effect evidence.
+The MCP HTTP bridge returns refusal guidance with `isError: false` and reports
+`blocked` to observers. The Codex bridge returns `success: false`.
+
 ## Agent workspace context
 
 Native harnesses use `prepareAgentWorkspaceContext` from

@@ -18,6 +18,7 @@ import {
 } from "../infra/diagnostic-trace-context.js";
 import { captureDiagnosticToolProgress } from "../logging/diagnostic-run-activity.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { copyBeforeToolCallWrapperMetadata } from "./agent-tool-metadata.js";
 import {
   captureAgentToolExecutionBudget,
@@ -233,6 +234,9 @@ export function wrapToolWithBeforeToolCallHook(
   inputContext?: HookContext,
   options: Partial<BeforeToolCallDiagnosticOptions> = {},
 ): AnyAgentTool {
+  if (!isAgentToolExecutionAvailable(tool)) {
+    return tool;
+  }
   const execute = tool.execute;
   const assertGatewayToolPolicy = createGatewayToolPolicyAssertion(tool, inputContext?.config);
   const refresh = captureAgentPluginRuntimeRefresh();
@@ -660,6 +664,9 @@ export function rewrapToolWithBeforeToolCallHook(
   ctx?: HookContext,
   options: Partial<BeforeToolCallDiagnosticOptions> = {},
 ): AnyAgentTool {
+  if (!isAgentToolExecutionAvailable(tool)) {
+    return tool;
+  }
   const preservedContext = getBeforeToolCallHookContext(tool);
   const sourceTool = getBeforeToolCallSourceTool(tool) ?? tool;
   const preservedOptions = getBeforeToolCallDiagnosticOptions(tool);
