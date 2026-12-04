@@ -421,6 +421,14 @@ async function startAndWaitForLocalService(params: {
     return;
   }
   if (managed.process) {
+    // A caller can finish probing the previous child after its replacement starts serving.
+    if (
+      !managed.processStop &&
+      managed.process.issuedLeases > 0 &&
+      !hasLocalServiceProcessExited(managed.process.child)
+    ) {
+      return;
+    }
     log.info(`restarting unhealthy ${provider} local service`);
     await stopManagedProcess(managed, signal);
   }

@@ -502,6 +502,59 @@ describe("provider local service", () => {
     expect(starts).toEqual([String(firstPort), String(secondPort)].toSorted());
   });
 
+  it("keeps a leased replacement alive when its predecessor's failed probe arrives late", async ({
+    signal,
+  }) => {
+    const port = await fixture.claimPort();
+    const service = scriptService(
+      port,
+      [
+        "let healthy = true;",
+        'require("node:http").createServer((req, res) => {',
+        '  if (req.url === "/v1/unhealthy") healthy = false;',
+        "  res.writeHead(healthy ? 200 : 503).end(String(process.pid));",
+        `}).listen(${port}, "127.0.0.1");`,
+      ].join("\n"),
+      { idleStopMs: 0 },
+    );
+    const target = serviceTarget(port, "local-late-probe", service);
+    const acquire = async () =>
+      expectDefined(await ensureProviderLocalService(target, signal), "Expected service lease");
+    const pidAt = async (endpoint: string) =>
+      (await fetch(`${target.baseUrl}/${endpoint}`, { signal })).text();
+
+    (await acquire()).release();
+    const firstPid = await pidAt("unhealthy");
+    const probed = createDeferredCore<number>();
+    const deliver = createDeferredCore();
+    const realFetch = globalThis.fetch;
+    const probe = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (...args) => {
+      const response = await realFetch(...args);
+      probed.resolve(response.status);
+      await deliver.promise;
+      return response;
+    });
+
+    const late = acquire();
+    try {
+      expect(await withinTest(Promise.race([probed.promise, late]), signal)).toBe(503);
+      const inUse = await acquire();
+      try {
+        const replacementPid = await pidAt("unhealthy");
+        expect(replacementPid).not.toBe(firstPid);
+        deliver.resolve();
+        await late;
+        expect(await pidAt("models")).toBe(replacementPid);
+      } finally {
+        inUse.release();
+      }
+    } finally {
+      deliver.resolve();
+      probe.mockRestore();
+      (await late).release();
+    }
+  });
+
   it("restarts an OpenClaw-managed local service when its health endpoint is down", async () => {
     const port = await fixture.claimPort();
     const healthUrl = `http://127.0.0.1:${port}/v1/models`;
