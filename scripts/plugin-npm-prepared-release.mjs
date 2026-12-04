@@ -663,6 +663,7 @@ export async function consumePreparedNpmPackage(params) {
 // selectors. Auth deferrals stay qualified, not published.
 export async function selectUnpublishedPreparedNpmPackages(params) {
   const pending = [];
+  const awaitingVisibility = [];
   const deferrals = params.corePluginDeferrals ?? [];
   requireValue(
     deferrals.every((deferred) =>
@@ -705,23 +706,18 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
       deferrals.some((deferral) => deferral.packageName === entry.packageName);
     // The final roster runs after the plugin child completes. A missing version
     // here is pending readback, not discovery of unpublished work.
-    const requireVisible = params.requirePublished && !deferred;
+    if (params.requirePublished && !deferred) {
+      awaitingVisibility.push({ entry, tarballPath: qualified.tarballPath });
+      continue;
+    }
     const { alreadyPublished } = await verifyPreparedNpmRegistry({
       packageName: entry.packageName,
       version: entry.version,
       publishTags: [entry.publishTag],
       route: entry.route,
       tarballPath: qualified.tarballPath,
-      allowMissing: !requireVisible,
+      allowMissing: true,
       fetchImpl: params.fetchImpl,
-    }).catch((/** @type {unknown} */ error) => {
-      if (requireVisible && error instanceof NpmRegistryUnavailableError) {
-        throw new NpmRegistryUnavailableError(
-          `Plugin npm child completed; final roster readback for ${entry.packageName}@${entry.version}: ${error.message}`,
-          { cause: error },
-        );
-      }
-      throw error;
     });
     if (!alreadyPublished && !deferred) {
       pending.push(entry);
@@ -731,7 +727,72 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
       );
     }
   }
+  if (awaitingVisibility.length > 0) {
+    await awaitCoreStartVisibility(awaitingVisibility, params);
+  }
   return pending;
+}
+
+// npm has never dropped a publish it accepted, but its readback can lag for
+// over an hour. Once every package was accepted, core may start when 90% are
+// readable; the parent's postpublish verifier still requires every package
+// before the release completes. Authenticated ENEEDAUTH checkpoints and explicit
+// deferrals never reach this quorum, so every package here was accepted.
+export async function awaitCoreStartVisibility(packages, params) {
+  const minimumVisible = Math.ceil((packages.length * 9) / 10);
+  const deadlineMs = npmRegistryReadbackDeadline();
+  let waiting = packages;
+  for (;;) {
+    const visible = new Set();
+    let next = 0;
+    const probe = async () => {
+      while (next < waiting.length) {
+        const item = waiting[next++];
+        const { alreadyPublished } = await verifyPreparedNpmRegistry({
+          packageName: item.entry.packageName,
+          version: item.entry.version,
+          publishTags: [item.entry.publishTag],
+          route: item.entry.route,
+          tarballPath: item.tarballPath,
+          pollOnce: true,
+          fetchImpl: params.fetchImpl,
+        }).catch((/** @type {unknown} */ error) => {
+          // A lagging selector is pending; conflicting bytes or selectors still fail.
+          if (error instanceof NpmRegistryUnavailableError) {
+            return { alreadyPublished: false };
+          }
+          throw error;
+        });
+        if (alreadyPublished) {
+          visible.add(item);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, waiting.length) }, probe));
+    waiting = waiting.filter((item) => !visible.has(item));
+    const names = waiting.map(({ entry }) => `${entry.packageName}@${entry.version}`);
+    if (packages.length - waiting.length >= minimumVisible) {
+      if (waiting.length > 0) {
+        const message = `Starting core with ${packages.length - waiting.length}/${packages.length} accepted plugin publications readable; still propagating: ${names.join(", ")}. Release completion verifies every package. Do not republish.`;
+        console.warn(`::warning::${message}`);
+        if (process.env.GITHUB_STEP_SUMMARY) {
+          writeFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${message}\n`, { flag: "a" });
+        }
+      }
+      return;
+    }
+    const status = `${packages.length - waiting.length}/${packages.length} readable, core start needs ${minimumVisible}; pending ${names.join(", ")}`;
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) {
+      throw new NpmRegistryUnavailableError(
+        `Plugin npm child completed; final roster readback: ${status}. Retry readback, not publication.`,
+      );
+    }
+    console.error(`Waiting for plugin npm readback: ${status}`);
+    await new Promise((resolveDelay) => {
+      setTimeout(resolveDelay, Math.min(10_000, remainingMs));
+    });
+  }
 }
 
 export async function verifyPreparedNpmRegistry(params) {
@@ -784,7 +845,10 @@ async function verifyNpmRegistryPublication(params, tarball) {
     PACKAGE.test(params.packageName) && ROUTES.has(params.route),
     "Invalid prepared npm publication request.",
   );
-  const deadlineMs = params.allowMissing === true ? undefined : npmRegistryReadbackDeadline();
+  const deadlineMs =
+    params.allowMissing === true || params.pollOnce === true
+      ? undefined
+      : npmRegistryReadbackDeadline();
   const packageUrl = `https://registry.npmjs.org/${encodeURIComponent(params.packageName)}`;
   const pendingMessage = `${params.packageName}@${params.version}: exact version is not visible at ${packageUrl}; verification pending. Retry readback, not publication.`;
   let registry;
@@ -818,6 +882,10 @@ async function verifyNpmRegistryPublication(params, tarball) {
     version = registry.packument?.versions?.[params.version];
     if (version) {
       break;
+    }
+    // The caller owns polling; a packument 404 is still propagation after an accepted publish.
+    if (params.pollOnce === true) {
+      return { distTags: null };
     }
     if (params.allowMissing === true) {
       requireValue(
