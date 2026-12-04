@@ -132,7 +132,6 @@ function NativeNotificationSection(props: {
       showToast({
         severity: "error",
         message: errorText("notificationErrors.testFailed"),
-        durationMs: 7_000,
       });
     }
   };

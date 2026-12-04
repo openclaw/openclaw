@@ -363,7 +363,6 @@ export function createWebPushCapabilityRuntime(params: {
               ? "notificationErrors.testFailed"
               : "notificationErrors.changeUnconfirmed",
           ),
-          durationMs: 7_000,
         });
       });
       return completion;
