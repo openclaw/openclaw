@@ -446,7 +446,9 @@ async function resolveWorktreeName(
 ): Promise<string> {
   if (suppliedName !== undefined) {
     if (gitInventory.branches.has(`refs/heads/openclaw/${suppliedName}`)) {
-      throw new Error(`branch already exists: openclaw/${suppliedName}`);
+      throw new Error(
+        `branch already exists: openclaw/${suppliedName}. Choose an unused worktree name or omit the name to generate one.`,
+      );
     }
     return suppliedName;
   }
@@ -481,7 +483,9 @@ async function requireNewWorktreeBranch(repoRoot: string, branch: string): Promi
     `refs/heads/${branch}`,
   ]);
   if (existing.code === 0) {
-    throw new Error(`branch already exists: ${branch}`);
+    throw new Error(
+      "A Git branch already exists for a pending worktree. Inspect its Git registration and active Git processes before retrying.",
+    );
   }
   if (existing.code !== 1) {
     throw commandError("git show-ref --verify", existing);

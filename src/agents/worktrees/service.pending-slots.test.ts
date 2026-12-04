@@ -930,6 +930,16 @@ describe("managed worktree pending slots", () => {
     },
   );
 
+  it("suggests a different or generated name when the requested Git branch exists", async () => {
+    await requireGit(repoRoot, ["branch", "openclaw/occupied", "HEAD"]);
+    const tip = await requireGit(repoRoot, ["rev-parse", "openclaw/occupied"]);
+    await expect(service.create({ repoRoot, name: "occupied", baseRef: "HEAD" })).rejects.toThrow(
+      "branch already exists: openclaw/occupied. Choose an unused worktree name or omit the name to generate one.",
+    );
+    expect(await requireGit(repoRoot, ["rev-parse", "openclaw/occupied"])).toBe(tip);
+    expect(await readPendingWorktrees(env)).toEqual([]);
+  });
+
   it.each(["worker"] as const)(
     "reclaims a crashed owner's slot while retaining an uncertain %s checkout for recovery",
     async (kind) => {
@@ -955,6 +965,17 @@ describe("managed worktree pending slots", () => {
       const pending = await readPendingWorktrees(env);
       expect(pending).toHaveLength(1);
       const record = pending[0]!.record;
+      await expect(
+        service.create({ repoRoot, baseRef: "HEAD", ownerKind: "session", ownerId: "next" }),
+      ).rejects.toThrow(
+        new Error(
+          "A Git branch already exists for a pending worktree. Inspect its Git registration and active Git processes before retrying.",
+        ),
+      );
+      expect(await readPendingWorktrees(env)).toEqual(pending);
+      expect(await requireGit(record.path, ["symbolic-ref", "--short", "HEAD"])).toBe(
+        record.branch,
+      );
       expect(await fs.readFile(path.join(record.path, "partial.txt"), "utf8")).toBe(
         "uncertain native output\n",
       );
