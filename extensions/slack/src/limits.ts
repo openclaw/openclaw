@@ -12,3 +12,18 @@ export const SLACK_EDIT_TEXT_MAX_BYTES = 4_000;
 // Slack truncates chat.postMessage text above 40,000 characters.
 // https://api.slack.com/methods/chat.postMessage#truncating
 export const SLACK_MESSAGE_TEXT_HARD_LIMIT = 40_000;
+
+/** Refuses a Slack file whose reported size is above the download cap, naming the cap. */
+export function assertSlackFileWithinDownloadCap(
+  fileId: string,
+  size: number | undefined,
+  maxBytes: number,
+): void {
+  if (typeof size !== "number" || size <= maxBytes) {
+    return;
+  }
+  const toMb = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
+  throw new Error(
+    `Slack file ${fileId} is ${toMb(size)} MB, above the ${toMb(maxBytes)} MB download cap for this Slack account (raise channels.slack.mediaMaxMb to allow it).`,
+  );
+}
