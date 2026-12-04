@@ -24,7 +24,7 @@ import {
 } from "openclaw/plugin-sdk/error-runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import { inspectTlsCertificateError } from "openclaw/plugin-sdk/provider-http";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asBoolean, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { SLACK_APPROVAL_HEADER_BLOCK_ID } from "./approval-actions.js";
 import { runSlackApprovalMessageUpdate } from "./approval-message-updates.js";
 import {
@@ -62,9 +62,8 @@ function isDefinitelyRejectedApprovalSend(error: unknown): boolean {
       entry instanceof PlatformMessageNotDispatchedError ||
       entry instanceof WebAPIRateLimitedError ||
       (entry instanceof WebAPIPlatformError &&
-        // SDK errors also wrap malformed responses without ok; falsiness is not a rejection.
-        // oxlint-disable-next-line typescript/no-unnecessary-boolean-literal-compare
-        entry.data.ok === false &&
+        // The SDK also wraps incomplete responses that omit ok.
+        asBoolean(entry.data.ok) === false &&
         !SLACK_UNCERTAIN_API_ERRORS.has(entry.data.error ?? "")) ||
       (entry instanceof WebAPIHTTPError &&
         entry.statusCode >= 400 &&
