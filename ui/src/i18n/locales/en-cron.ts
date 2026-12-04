@@ -493,6 +493,7 @@ const enCron = {
       paused: "Paused",
       tasksTab: "Automations",
       runHistory: "All runs",
+      unread: "Unread",
     },
   },
 } satisfies TranslationMap;
