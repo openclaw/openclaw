@@ -236,6 +236,26 @@ it.each([
   },
 );
 
+it("changing a saved model's input preserves inherited provider settings on disk", async () => {
+  state = await createOpenClawTestState({ label: "wizard-model-input" });
+  const selected = modelDefinition("selected", { input: ["text", "image"] });
+  const peer = modelDefinition("peer");
+  await state.writeConfig(
+    providerConfig("example", {
+      baseUrl: "https://fixture.invalid/v1",
+      api: "openai-completions",
+      models: [selected, peer],
+    }),
+  );
+  const { runtimeConfig: base } = await readSetupConfigFileSnapshot();
+  const next = structuredClone(base);
+  next.models!.providers!.example!.models[0].input = ["text"];
+  await writeWizardConfigFile(next, { mergeBase: base });
+  expect(
+    (await readSetupConfigFileSnapshot()).sourceConfig.models?.providers?.example?.models,
+  ).toEqual([{ ...selected, input: ["text"] }, peer]);
+});
+
 it("wizard recovery restores serialized model defaults after provider canonicalization", async () => {
   state = await createOpenClawTestState({ label: "wizard-serialized-recovery" });
   const provider = {
