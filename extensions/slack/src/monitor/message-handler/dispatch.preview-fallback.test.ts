@@ -49,7 +49,6 @@ import {
   type TestDispatchSequenceEntry,
 } from "./dispatch.compact-progress.test-support.js";
 import {
-  createSlackPlatformError,
   createSlackPreparedMessageFactory,
   expectMockCallArgFields,
   requireRecord,
