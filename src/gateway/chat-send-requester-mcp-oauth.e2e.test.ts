@@ -282,7 +282,7 @@ async function startModel() {
       }
       if (tools.has(`${SERVER}__whoami`)) {
         writeToolCall(response, `${SERVER}__whoami`, {});
-      } else if (tools.has("dispatch_action") && tools.has("tool_search")) {
+      } else if (tools.has("tool_search")) {
         writeToolCall(response, "tool_search", { query: `${SERVER}__whoami`, limit: 1 });
       } else if (tools.has(`${SERVER}__connect`)) {
         writeToolCall(response, `${SERVER}__connect`, {});
