@@ -206,12 +206,6 @@ describe("searchSessionTranscripts", () => {
     expect(hits[0]!.snippet.length).toBeLessThanOrEqual(501);
   });
 
-  it("keeps the native word match inside the agent's shorter excerpt", async () => {
-    await appendUserMessage("trip", "agent:main:main", `cafeteria ${"x".repeat(320)} café.`);
-    const [hit] = search("cafe").hits;
-    expect(hit?.snippet.slice(0, 300)).toContain("café.");
-  });
-
   it("keeps the CJK match when its leading context boundary falls inside an emoji", async () => {
     const tail = `${"路".repeat(159)}青森站`;
     await appendUserMessage("rail", "agent:main:main", `${"İ".repeat(190)}🚉${tail}`);

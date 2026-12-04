@@ -27,10 +27,10 @@ import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sq
 import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
+  isTranscriptSearchSubstringTerm,
   SESSION_SEARCH_MATCH_MARKERS,
   SESSION_SEARCH_SNIPPET_MAX_CHARS,
   SESSION_SEARCH_SNIPPET_TOKENS,
-  SESSION_SEARCH_TOOL_SNIPPET_MAX_CHARS,
   sessionTranscriptSearchFtsQuery,
   sessionTranscriptSearchLimit,
   transcriptLineAt,
@@ -148,12 +148,6 @@ function* readSessionTranscriptSearch(
   }
   const textIndex = search.text.transcript!;
   const fullQuery = sessionTranscriptSearchFtsQuery(query, params.match);
-  // Exact-word hits also feed the shorter agent excerpt. Keep the native match
-  // in its window without shortening the Gateway's own preview budget.
-  const focusWidth =
-    params.match === "prefix" || params.includeMatchLines
-      ? SESSION_SEARCH_SNIPPET_MAX_CHARS
-      : SESSION_SEARCH_TOOL_SNIPPET_MAX_CHARS;
   const agentPrefix = toAgentStoreSessionKey({
     agentId: params.agentId,
     requestKey: "*",
@@ -336,7 +330,7 @@ function* readSessionTranscriptSearch(
               .when(
                 expression.fn<number>("octet_length", ["text"]),
                 ">",
-                focusWidth - 2 * " … ".length,
+                SESSION_SEARCH_SNIPPET_MAX_CHARS - 2 * " … ".length,
               )
               .then(nativeSnippet(SESSION_SEARCH_MATCH_MARKERS))
               .else(null)
@@ -400,7 +394,6 @@ function* readSessionTranscriptSearch(
         located?.snippet ?? row.snippet,
         typeof focus === "string" ? { markedSnippet: focus } : undefined,
         params.includeMatchLines ? (row.snippet_line ?? undefined) : undefined,
-        focusWidth,
       );
       if (located && located.firstLine !== null && located.lines.length) {
         // The SQL limit counts Unicode characters; the displayed preview is bounded in UTF-16.
@@ -416,12 +409,10 @@ function* readSessionTranscriptSearch(
       if (typeof row.substring_text === "string" && typeof row.substring_focus === "number") {
         // The first literal still centers the visible preview. It must not replace the
         // locations that satisfied the native phrase or any of the other substrings.
-        const literal = boundSessionTranscriptSearchSnippet(
-          row.substring_text,
-          { scalarPosition: row.substring_focus, term: substringTerms[0]! },
-          undefined,
-          focusWidth,
-        );
+        const literal = boundSessionTranscriptSearchSnippet(row.substring_text, {
+          scalarPosition: row.substring_focus,
+          term: substringTerms[0]!,
+        });
         const lines = new Set(preview.matchLines);
         if (typeof row.folded_text === "string") {
           const folded = row.folded_text;
@@ -562,9 +553,7 @@ function* readSessionTranscriptSearch(
     // the persisted tokenizer would rebuild every existing transcript index.
     substringTerms = fullQuery.clauses
       .map((clause) => clause.text)
-      .filter((term) =>
-        /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(term),
-      );
+      .filter(isTranscriptSearchSubstringTerm);
   } while (substringTerms.length > 0);
   return {
     found: true,

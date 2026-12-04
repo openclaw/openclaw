@@ -11,7 +11,6 @@ export const SESSION_SEARCH_SNIPPET_TOKENS = 48;
 // differ from the plain excerpt at the boundary, even if it contains these bytes.
 export const SESSION_SEARCH_MATCH_MARKERS = { start: "\u0001", end: "A" } as const;
 export const SESSION_SEARCH_SNIPPET_MAX_CHARS = 500;
-export const SESSION_SEARCH_TOOL_SNIPPET_MAX_CHARS = 300;
 const SEARCH_LIMIT_MAX = 25;
 const SEARCH_QUERY_MAX_CHARS = 4096;
 
@@ -44,6 +43,10 @@ export function sessionTranscriptSearchFtsQuery(
       prefix: match === "prefix" && index === tokens.length - 1,
     })),
   } satisfies TextQuery;
+}
+
+export function isTranscriptSearchSubstringTerm(term: string): boolean {
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(term);
 }
 
 export function sessionTranscriptSearchLimit(limit?: number): number {
@@ -104,7 +107,7 @@ export function boundSessionTranscriptSearchSnippet(
     | { markedSnippet: string }
     | { ranges: MatchRange[] },
   firstLine?: number,
-  focusWidth = SESSION_SEARCH_SNIPPET_MAX_CHARS,
+  maxChars = SESSION_SEARCH_SNIPPET_MAX_CHARS,
 ): Pick<SessionTranscriptSearchResult["hits"][number], "snippet" | "matchLines"> {
   const scalar = focus && "scalarPosition" in focus ? focus : undefined;
   let ranges: MatchRange[] = [];
@@ -122,24 +125,21 @@ export function boundSessionTranscriptSearchSnippet(
   } else if (
     focus &&
     "markedSnippet" in focus &&
-    (firstLine !== undefined || text.length > focusWidth)
+    (firstLine !== undefined || text.length > maxChars)
   ) {
     ranges = sqliteMatchRanges(text, focus.markedSnippet, firstLine !== undefined);
   } else if (focus && "ranges" in focus) {
     ranges = focus.ranges;
   }
   const first = ranges[0];
-  const prefix = first && first.end - first.start <= focusWidth - 2 ? "… " : "";
+  const prefix = first && first.end - first.start <= maxChars - 2 ? "… " : "";
   const start =
-    first && (scalar || first.end > focusWidth)
-      ? Math.min(
-          first.start,
-          Math.max(0, first.start - 160, first.end - focusWidth + prefix.length),
-        )
+    first && (scalar || first.end > maxChars)
+      ? Math.min(first.start, Math.max(0, first.start - 160, first.end - maxChars + prefix.length))
       : 0;
   const source = start > 0 ? sliceUtf16Safe(text, start) : text;
   const displayed = start > 0 ? prefix + source : source;
-  const visible = truncateUtf16Safe(displayed, SESSION_SEARCH_SNIPPET_MAX_CHARS);
+  const visible = truncateUtf16Safe(displayed, maxChars);
   const snippet = visible.length < displayed.length ? visible + "…" : visible;
   if (
     firstLine === undefined ||
