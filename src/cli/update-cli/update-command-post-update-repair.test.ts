@@ -224,7 +224,7 @@ describe("post-activation failure settlement without inference", () => {
     vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
   });
 
-  it("finishes with a manual start when the stopped login item still launches the updated package", async () => {
+  it.each(["terminal", "handoff"])("finishes a stopped login-item update: %s", async (owner) => {
     const params = fixture();
     const run = params.opts.run!;
     const root = dirs.make("startup-package-");
@@ -235,6 +235,10 @@ describe("post-activation failure settlement without inference", () => {
     await fs.writeFile(node, "fixture runtime");
     await fs.link(node, params.packageUpdateNodeRunner);
     params.result.root = params.root = root;
+    params.controlPlaneUpdateSentinelMeta = {
+      runId: run.runId,
+      ...(owner === "handoff" ? { handoffId: "managed-handoff", root } : {}),
+    };
     const env = { ...run.env, APPDATA: String.raw`C:\Users\test\AppData\Roaming` };
     const script = String.raw`C:\Users\test\.openclaw\gateway.cmd`;
     const programArguments = [
@@ -275,10 +279,17 @@ describe("post-activation failure settlement without inference", () => {
     mocks.readService.mockResolvedValue(state);
     mocks.revalidate.mockImplementation(revalidateManagedGatewayServiceAfterUpdate);
     recordUpdateRunStep(run.runId, { step: "service-stop", status: "completed" }, run);
-    await finishUpdate(params, { candidateRuntime: true, adoptedFinalization: true });
+    const finished = finishUpdate(params, { candidateRuntime: true, adoptedFinalization: true });
+    if (owner === "handoff") {
+      await expect(finished).rejects.toBeInstanceOf(UpdateCommandFailure);
+      expect(mocks.restart).toHaveBeenCalledOnce();
+      expect(getUpdateRun(run.runId, run)?.status).not.toBe("succeeded");
+      return;
+    }
+    await finished;
     const row = getUpdateRun(run.runId, run)!;
-    expect(row.status).toBe("succeeded");
-    expect(row.origin.nextAction).toContain("openclaw gateway start");
+    expect(row).toMatchObject({ status: "succeeded", phase: "finished" });
+    expect(row.origin.nextAction).toBe("To start the Gateway, run `openclaw gateway start`.");
     expect(row.verification.serviceRunning).toBe(false);
     expect(row.confirmedAtMs).toBeNull();
     expect(findUpdateGatewayStop([row])).toBeUndefined();

@@ -547,7 +547,8 @@ async function finishSettledUpdate(
       if (
         startup &&
         !deferPluginConvergence &&
-        !params.controlPlaneUpdateSentinelMeta &&
+        // CLI admission also sets the run ID; only a managed handoff has a handoff ID.
+        !params.controlPlaneUpdateSentinelMeta?.handoffId &&
         process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1" &&
         !currentServiceStop()?.windowsTaskAutoStartRecovery &&
         (await sameInstalledFile(
