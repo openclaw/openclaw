@@ -1,8 +1,4 @@
 import { expect, it } from "vitest";
-import {
-  formatLegacyGatewayExecAdvisory,
-  formatScheduledToolPolicyAdvisory,
-} from "./repair-plan.js";
 import { normalizeStoredCronJobs } from "./store-migration.js";
 
 const sessionKey = "agent:main:discord:group:ops";
@@ -11,13 +7,6 @@ const creator = { agentId: "main", sessionKey, accountId: "work" };
 const policy = { version: 1, mode: "account", ownerSessionKey: sessionKey, ownerAccountId: "work" };
 const shellPrompt = "Command to run:\n- command: python3 scripts/check_mail.py";
 const aliasTools = ["read", "gateway_exec"];
-
-function advisory(result: ReturnType<typeof normalizeStoredCronJobs>) {
-  return formatScheduledToolPolicyAdvisory({
-    legacyJobs: result.legacyScheduledToolPolicyJobs,
-    invalidJobs: result.invalidScheduledToolPolicyJobs,
-  });
-}
 
 function job(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -36,7 +25,7 @@ it.each([
 ] as const)("does not guess authority for %s", (_label, overrides) => {
   const raw = job({ owner: { ...creator, sessionKey: directSessionKey, ...overrides } });
   const result = normalizeStoredCronJobs([raw]);
-  expect(result.legacyScheduledToolPolicyJobs).toEqual(["Legacy"]);
+  expect(result.legacyScheduledToolPolicyJobs).toEqual([{ id: "legacy", enabled: true }]);
   expect(raw.scheduledToolPolicy).toBeUndefined();
 });
 
@@ -56,8 +45,10 @@ it("reports recoverable and ambiguous authority without granting tools to a capl
   expect(raw.scheduledToolPolicy).toBeUndefined();
   expect(result.issues).toMatchObject({ reconciledOwnerAccount: 1 });
   expect(result.issues.migratedScheduledToolPolicy).toBe(1);
-  expect(result.legacyScheduledToolPolicyJobs).toEqual(["Capless", "Ambiguous"]);
-  expect(advisory(result)).toContain("openclaw automations edit <id> --tools");
+  expect(result.legacyScheduledToolPolicyJobs).toEqual([
+    { id: "legacy", enabled: true },
+    { id: "ambiguous", enabled: true },
+  ]);
   expect(normalizeStoredCronJobs([raw]).issues).not.toHaveProperty("reconciledOwnerAccount");
 });
 
@@ -75,15 +66,12 @@ it.each([
     });
     const result = normalizeStoredCronJobs([raw]);
     expect(result).toMatchObject({
-      invalidScheduledToolPolicyJobs: invalid,
-      legacyGatewayExecJobs: ["Legacy"],
+      invalidScheduledToolPolicyJobs: invalid.map(() => ({ id: "legacy", enabled: true })),
+      legacyGatewayExecJobs: [{ id: "legacy", enabled: true }],
       unresolvedAgentTurnCommandPromptJobs: commands,
     });
     expect(raw.name).toBe("Legacy");
     expect(raw.payload).toEqual({ kind: "agentTurn", message, toolsAllow: aliasTools });
-    expect(formatLegacyGatewayExecAdvisory(result.legacyGatewayExecJobs)).toContain(
-      "will not convert this alias",
-    );
   },
 );
 
@@ -94,8 +82,9 @@ it("does not require tool authority for command payloads without a trigger", () 
     payload,
     scheduledToolPolicy: structuredClone(policy),
   });
-  const agent = job({ name: "Agent without authority", owner: undefined });
+  const agent = job({ id: "agent", name: "Agent without authority", owner: undefined });
   const triggered = job({
+    id: "trigger",
     name: "Trigger without authority",
     owner: undefined,
     payload: { ...payload, toolsAllow: ["read"] },
@@ -106,7 +95,10 @@ it("does not require tool authority for command payloads without a trigger", () 
 
   expect(result).toMatchObject({
     invalidScheduledToolPolicyJobs: [],
-    legacyScheduledToolPolicyJobs: ["Agent without authority", "Trigger without authority"],
+    legacyScheduledToolPolicyJobs: [
+      { id: "agent", enabled: true },
+      { id: "trigger", enabled: true },
+    ],
   });
   expect(command.scheduledToolPolicy).toEqual(policy);
   expect(command.payload).toEqual({ kind: "command", argv: ["sh", "-lc", "true"] });

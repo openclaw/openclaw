@@ -96,7 +96,9 @@ export function collectStoredCronCodexRuntimePolicyTargets(
   return [...targets.values()];
 }
 
-type NormalizeCronStoreJobsResult = {
+type LegacyCronAuthorityJob = { id: string | undefined; enabled: boolean };
+
+export type NormalizeCronStoreJobsResult = {
   codexRuntimePolicyTargets: CronCodexRuntimePolicyTarget[];
   issues: CronStoreIssues;
   unresolvedAgentTurnCommandPromptJobs: string[];
@@ -104,10 +106,10 @@ type NormalizeCronStoreJobsResult = {
   legacyTriggerScriptJobs: string[];
   unsupportedLegacyTriggerScriptJobs: string[];
   unsupportedDeliveryModeJobs: string[];
-  legacyScheduledToolPolicyJobs: string[];
-  invalidScheduledToolPolicyJobs: string[];
+  legacyScheduledToolPolicyJobs: LegacyCronAuthorityJob[];
+  invalidScheduledToolPolicyJobs: LegacyCronAuthorityJob[];
   pausedUnprovenHumanOwnerJobs: string[];
-  legacyGatewayExecJobs: string[];
+  legacyGatewayExecJobs: LegacyCronAuthorityJob[];
   jobs: Array<Record<string, unknown>>;
   mutated: boolean;
   removedJobs: Array<{ job: Record<string, unknown>; reason: string; sourceIndex: number }>;
@@ -171,9 +173,9 @@ export function normalizeStoredCronJobs(
   const legacyTriggerScriptJobs: string[] = [];
   const unsupportedLegacyTriggerScriptJobs: string[] = [];
   const unsupportedDeliveryModeJobs: string[] = [];
-  const legacyGatewayExecJobs: string[] = [];
-  const legacyScheduledToolPolicyJobs: string[] = [];
-  const invalidScheduledToolPolicyJobs: string[] = [];
+  const legacyGatewayExecJobs: LegacyCronAuthorityJob[] = [];
+  const legacyScheduledToolPolicyJobs: LegacyCronAuthorityJob[] = [];
+  const invalidScheduledToolPolicyJobs: LegacyCronAuthorityJob[] = [];
   const pausedUnprovenHumanOwnerJobs: string[] = [];
   const unresolvedAgentTurnPromptJobsByKind = {
     commandPromptWithoutShellAccess: unresolvedAgentTurnCommandPromptJobs,
@@ -209,6 +211,7 @@ export function normalizeStoredCronJobs(
       }
     };
 
+    const storedId = storedCronJobId(raw);
     const identityMutated = normalizeStoredCronJobIdentity(raw, trackIssue);
     mutated ||= identityMutated;
 
@@ -260,6 +263,8 @@ export function normalizeStoredCronJobs(
       setField(raw, "enabled", true);
     }
 
+    const authorityJob = { id: storedId, enabled: raw.enabled !== false };
+
     setField(
       raw,
       "wakeMode",
@@ -307,7 +312,7 @@ export function normalizeStoredCronJobs(
             typeof tool === "string" && normalizeOptionalLowercaseString(tool) === "gateway_exec",
         );
       if (hasLegacyGatewayExec && jobName) {
-        legacyGatewayExecJobs.push(jobName);
+        legacyGatewayExecJobs.push(authorityJob);
       }
       const hadLegacyPayloadProvider = Boolean(normalizeOptionalString(payloadRecord.provider));
       const legacyCodexModelRoutes = collectLegacyOpenAICodexCronModelRoutes(payloadRecord);
@@ -510,9 +515,9 @@ export function normalizeStoredCronJobs(
       trackIssue("reconciledOwnerAccount");
     }
     if (jobName && policyMigration.status === "legacy") {
-      legacyScheduledToolPolicyJobs.push(jobName);
+      legacyScheduledToolPolicyJobs.push(authorityJob);
     } else if (jobName && policyMigration.status === "invalid") {
-      invalidScheduledToolPolicyJobs.push(jobName);
+      invalidScheduledToolPolicyJobs.push(authorityJob);
     }
     mutated ||= policyMigration.mutated;
 

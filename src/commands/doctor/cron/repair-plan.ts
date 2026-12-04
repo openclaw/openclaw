@@ -5,6 +5,7 @@ import {
   IMAGE_INSPECTION_TOOL_NAME_MIGRATION,
   TASK_SUGGESTION_TOOL_NAME_MIGRATION,
 } from "../shared/legacy-tool-name-migration.js";
+import type { NormalizeCronStoreJobsResult } from "./store-migration.js";
 
 type CronLegacyIssueCounts = Partial<Record<string, number>>;
 
@@ -41,42 +42,62 @@ export function formatUnresolvedPromptAdvisory(
   ).join("\n");
 }
 
-/** Advisory for jobs whose scheduled authority cannot be recovered without a caller decision. */
-export function formatScheduledToolPolicyAdvisory(params: {
-  legacyJobs: string[];
-  invalidJobs: string[];
-}): string | null {
-  const lines: string[] = [];
-  if (params.legacyJobs.length > 0) {
-    lines.push(
-      `${pluralize(params.legacyJobs.length, "tool-bearing cron job")} ${params.legacyJobs.length === 1 ? "keeps" : "keep"} legacy sender-policy resolution because an explicit tool cap or provable stored account identity is missing${formatJobNameList(params.legacyJobs)}.`,
-    );
-  }
-  if (params.invalidJobs.length > 0) {
-    lines.push(
-      `${pluralize(params.invalidJobs.length, "tool-bearing cron job")} ${params.invalidJobs.length === 1 ? "has" : "have"} invalid or inconsistent scheduled authority provenance${formatJobNameList(params.invalidJobs)}.`,
-    );
-  }
-  if (lines.length === 0) {
-    return null;
-  }
-  lines.push(
-    "- These jobs continue through restrictive sender-policy resolution; doctor will not infer authority from delivery or current configuration.",
-    "- Recreate the job from a fresh authenticated creator turn, or reauthorize its complete tool cap from a trusted operator shell: `openclaw automations edit <id> --tools <tool,...>`.",
-  );
-  return lines.join("\n");
-}
-
-/** Advisory for alias-only jobs whose original exec authority cannot be proven from storage. */
-export function formatLegacyGatewayExecAdvisory(names: string[]): string | null {
-  if (names.length === 0) {
-    return null;
-  }
+/** Report saved authority debt without treating disabled definitions as live failures. */
+export function legacyCronAuthorityAdvisories(normalized: NormalizeCronStoreJobsResult) {
+  const reauthorize =
+    "Review the complete tool cap and explicitly reauthorize it from a trusted operator shell: `openclaw automations edit <id> --tools <tool,...>`, or recreate the job from a fresh authenticated creator turn.";
   return [
-    `${pluralize(names.length, "automation")} ${names.length === 1 ? "grants" : "grant"} the retired \`gateway_exec\` alias${formatJobNameList(names)}.`,
-    "- Doctor will not convert this alias to `exec` because the stored name does not prove its original producer or approval restrictions.",
-    "- Recreate the automation from a fresh authenticated creator turn, or explicitly reauthorize its complete tool cap from a trusted operator shell.",
-  ].join("\n");
+    {
+      jobs: normalized.legacyScheduledToolPolicyJobs,
+      requirement: "cron-scheduled-authority-reauthorization",
+      reason: "Legacy scheduled tool authority",
+      remedy: reauthorize,
+    },
+    {
+      jobs: normalized.invalidScheduledToolPolicyJobs,
+      requirement: "cron-scheduled-authority-valid",
+      reason: "Invalid scheduled tool authority provenance",
+      remedy: reauthorize,
+    },
+    {
+      jobs: normalized.legacyGatewayExecJobs,
+      requirement: "legacy-gateway-exec-recreation",
+      reason: "Retired `gateway_exec` alias",
+      remedy:
+        "Recreate the job from a fresh authenticated creator turn or explicitly reauthorize its complete tool cap from a trusted operator shell.",
+      explanation:
+        "Doctor will not convert this alias to `exec` because the stored name does not prove its original producer or approval restrictions.",
+    },
+  ].flatMap(({ jobs, requirement, reason, remedy, explanation }) => {
+    if (jobs.length === 0) {
+      return [];
+    }
+    const enabled = jobs.filter((job) => job.enabled).length;
+    const disabled = jobs.length - enabled;
+    const jobPreview = jobs
+      .slice(0, 5)
+      .map(
+        ({ id, enabled: jobEnabled }) =>
+          `${id === undefined ? "No saved ID" : JSON.stringify(id)} (${jobEnabled ? "enabled" : "disabled"})`,
+      );
+    const jobList = `${jobPreview.join(", ")}${jobs.length > 5 ? ` (+${jobs.length - 5} more; see Doctor lint JSON)` : ""}`;
+    return [
+      {
+        requirement,
+        message: `${reason}: ${enabled} enabled, ${disabled} disabled. Jobs: ${jobList}.`,
+        details: { jobs },
+        fixHint: [
+          "Review the jobs with `openclaw automations list --all`.",
+          disabled > 0 && "Leave disabled jobs unchanged unless needed again.",
+          explanation ??
+            "Doctor does not infer tool authority from delivery or current configuration.",
+          enabled > 0 ? remedy : `Before reusing an affected job: ${remedy}`,
+        ]
+          .filter(Boolean)
+          .join(" "),
+      },
+    ];
+  });
 }
 
 export function formatLegacyIssuePreview(issues: CronLegacyIssueCounts): string[] {

@@ -260,10 +260,11 @@ describe("collectLegacyCronStoreHealthFindings", () => {
     });
   });
 
-  it("reports alias-only Gateway exec jobs with recreation guidance", async () => {
+  it("reports disabled alias-only Gateway exec jobs without asking for immediate recreation", async () => {
     await writeCurrentCronStore([
       createCurrentCronJob({
         id: "legacy-gateway-exec",
+        enabled: false,
         name: "Legacy gateway shell",
         scheduledToolPolicy: { version: 1, mode: "trusted" },
         payload: { kind: "agentTurn", message: "run", toolsAllow: ["gateway_exec"] },
@@ -277,8 +278,9 @@ describe("collectLegacyCronStoreHealthFindings", () => {
     expect(findings).toContainEqual(
       expect.objectContaining({
         requirement: "legacy-gateway-exec-recreation",
-        message: expect.stringContaining("retired `gateway_exec` alias"),
-        fixHint: expect.stringContaining("fresh authenticated creator turn"),
+        message: expect.stringContaining("0 enabled, 1 disabled"),
+        details: { jobs: [{ id: "legacy-gateway-exec", enabled: false }] },
+        fixHint: expect.stringContaining("Leave disabled jobs unchanged unless needed again"),
       }),
     );
     expect((await readPersistedJobs())[0]?.payload).toMatchObject({ toolsAllow: ["gateway_exec"] });
@@ -303,8 +305,14 @@ describe("collectLegacyCronStoreHealthFindings", () => {
         ({ requirement }) => requirement === "cron-scheduled-authority-reauthorization",
       ),
     ).toMatchObject({
-      message: "2 tool-bearing automations require explicit scheduled authority reauthorization.",
-      fixHint: expect.stringContaining("openclaw automations list --all"),
+      message: expect.stringContaining("1 enabled, 1 disabled"),
+      details: {
+        jobs: expect.arrayContaining([
+          { id: "authority-true", enabled: true },
+          { id: "authority-false", enabled: false },
+        ]),
+      },
+      fixHint: expect.stringContaining("openclaw automations edit <id> --tools"),
     });
   });
 });
