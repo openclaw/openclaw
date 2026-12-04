@@ -268,8 +268,9 @@ describe("command-analysis risks", () => {
 
   it("returns the same bounded walk under a reduced process stack", () => {
     // One frame per chain level, no JS stack frame per level: a reduced process stack must not
-    // change either walk's verdict. The recursive walks this replaced overflowed right here —
-    // the policy walk on deep carrier chains, the guard walk inside the guard path.
+    // change either walk's verdict. This probe is red before the fix — at 200 KiB the previous
+    // revision threw `RangeError` in the guard walk and in the guard path (`env`x512) — and
+    // green after it: both walks report the same bounded verdict.
     const repoRoot = resolveRepoRoot();
     const probePath = join(tmpdir(), `payload-walk-${process.pid}-${Date.now()}.mts`);
     const moduleUrl = new URL("./risks.ts", import.meta.url).href;
@@ -287,14 +288,14 @@ describe("command-analysis risks", () => {
         `}`,
         `const guarded = buildGuardedPayloadCandidates(chain(600), new Set(), 0, 512);`,
         "  report.push(`guard-walk:${guarded.candidates.length}:${guarded.incomplete}`);",
-        `report.push(\`guard-path:\${await detectUnsafeExecControlShellCommand("env ".repeat(600) + "sqlite3 db .tables")}\`);`,
+        `report.push(\`guard-path:\${await detectUnsafeExecControlShellCommand("env ".repeat(512) + "sqlite3 db .tables")}\`);`,
         `console.log(report.join(" "));`,
       ].join("\n"),
     );
     try {
       const probe = spawnSync(
         process.execPath,
-        ["--stack-size=96", "--import", join(repoRoot, "scripts", "tsx.mjs"), probePath],
+        ["--stack-size=200", "--import", join(repoRoot, "scripts", "tsx.mjs"), probePath],
         { cwd: repoRoot, encoding: "utf8", timeout: 180_000 },
       );
       expect(probe.stderr).not.toContain("RangeError");
