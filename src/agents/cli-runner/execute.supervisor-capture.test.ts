@@ -39,6 +39,7 @@ import { createChildAdapter } from "../../process/supervisor/adapters/child.js";
 import type { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
 import { createStubChildAdapter } from "../../process/supervisor/supervisor.test-support.js";
+import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
@@ -879,7 +880,33 @@ it("composes plugin-owned JSONL parsing into the production executor", async () 
     provider: "acme-cli",
     parseJsonlEvent,
   });
+  context.params.timeoutMs = 20 * 60_000;
+  const watchdog = createSessionControllerWatchdog({
+    startedAtMs: Date.now(),
+    isCurrent: () => true,
+    readPhase: () => "active",
+    requestStop: () => "settled",
+    expireCleanup: () => "settled",
+  });
+  onTestFinished(() => watchdog.close());
+  context.params.diagnosticOwner = createDiagnosticEmbeddedRunOwner({
+    ...context.params,
+    watchdogAttempt: watchdog.attachAttempt({ assertCurrent() {} }),
+  });
+  const afterSevenQuietMinutes: string[] = [];
+  onTestFinished(
+    onAgentEvent(({ runId, stream, data }) => {
+      if (
+        runId === context.params.runId &&
+        stream === "tool" &&
+        (data.phase === "start" || data.phase === "result")
+      ) {
+        afterSevenQuietMinutes.push(watchdog.decide(Date.now() + 7 * 60_000).action);
+      }
+    }),
+  );
   const result = await executePreparedCliRun(context);
+  expect(afterSevenQuietMinutes).toEqual(["observe", "stop"]);
   expect(result).toMatchObject({
     text: "Hello world",
     sessionId: "custom-successor",
