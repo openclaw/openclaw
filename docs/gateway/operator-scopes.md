@@ -637,6 +637,19 @@ spawns, and inherited child checkouts. When the grant is the only reason a
 caller can use a project, the Gateway always creates an isolated managed
 worktree, even if the request asks for the current checkout. Grants do not
 extend folder browsing, `cwd`, `projectGitUrl`, or `projects.searchRemote`.
+A grant admits local checkouts and projects whose origin is not on GitHub as
+before. For a private GitHub repository, the grant admits only people whose own
+GitHub account can read it: the person needs a verified GitHub account on their
+profile, and the Gateway asks GitHub, with its GitHub service credential
+(`gateway.controlUi.github.token`, or `GH_TOKEN` / `GITHUB_TOKEN`), whether that
+account has at least read permission on the repository. That credential must be
+able to read the repository's collaborator permissions. No verified GitHub
+account, no repository permission, no credential, or no answer from GitHub
+(outage or rate limit) means no access through the grant. Verified accounts are
+github.com accounts, so with a GitHub Enterprise `gateway.github.host` a grant
+does not admit private repositories on that host. Answers are cached like
+visibility: listings may lag for up to 10 minutes, and every source handoff
+asks GitHub again.
 Unknown or removed project IDs are ignored. Grant edits apply to the next
 request without reconnecting clients or stopping runs: background runs read the
 driving person's current grant when they spawn or inherit a checkout. Removing a
@@ -1124,7 +1137,8 @@ dispatch so authorization failures have one standard structured response:
 - Callers without `operator.write` (for example the `guest` and `contributor`
   roles) only see and open agent-workspace projects, registry projects whose
   origin is a public GitHub repository on the configured host, and registry
-  projects granted by their current role's `projects` field (see
+  projects granted by their current role's `projects` field (private GitHub
+  repositories only when their verified GitHub account can read them; see
   [Project grants](#project-grants)). Other GitHub `private` and Enterprise
   `internal` repositories, non-GitHub origins, and failed or rate-limited
   visibility lookups are hidden. This applies to
