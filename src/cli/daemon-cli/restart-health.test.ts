@@ -1,4 +1,6 @@
 // Managed gateway restart inspection tests.
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayService } from "../../daemon/service.js";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
@@ -170,6 +172,39 @@ describe("restart health", () => {
       probeHosts: ["127.0.0.1"],
       knownRuntimePid: 7000,
     });
+  });
+
+  it("probes a Gateway listening below an intermediate launcher", async () => {
+    const launcher = spawn(
+      process.execPath,
+      [
+        "-e",
+        `
+        const listener = require("node:child_process").spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: "inherit" });
+        process.send(listener.pid);
+      `,
+      ],
+      { stdio: ["pipe", "ignore", "ignore", "ipc"] },
+    );
+    const closed = once(launcher, "close");
+    try {
+      const [pid] = await once(launcher, "message");
+      if (typeof pid !== "number") {
+        throw new Error("Launcher did not report its child PID");
+      }
+      inspectPortUsage.mockResolvedValue(portUsage([{ pid, ppid: launcher.pid }]));
+      callGateway.mockImplementation(gatewayHealthResponse());
+      const { inspectGatewayRestart } = await import("./restart-health.js");
+      const snapshot = await inspectGatewayRestart({
+        service: makeGatewayService({ status: "running", pid: process.pid }),
+        port: 18789,
+        requireOwnedListener: true,
+      });
+      expect(snapshot).toMatchObject({ healthy: true, staleGatewayPids: [] });
+    } finally {
+      launcher.stdin?.end();
+      await closed;
+    }
   });
 
   it.each([{ status: "running", pid: 10920 } as const])(

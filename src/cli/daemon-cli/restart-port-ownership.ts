@@ -1,3 +1,4 @@
+import { readProcessAncestry } from "@openclaw/proc-safe/identity";
 import type { PortUsage } from "../../infra/ports.js";
 
 export function hasListenerAttributionGap(portUsage: PortUsage): boolean {
@@ -11,11 +12,24 @@ export function hasListenerAttributionGap(portUsage: PortUsage): boolean {
   return portUsage.hints.some((hint) => hint.includes("process details are unavailable"));
 }
 
-export function listenerOwnedByRuntimePid(params: {
+export function listenerOwnedByRuntimePid({
+  listener: { pid, ppid },
+  runtimePid,
+}: {
   listener: PortUsage["listeners"][number];
   runtimePid: number;
 }): boolean {
-  return params.listener.pid === params.runtimePid || params.listener.ppid === params.runtimePid;
+  if (pid === runtimePid || ppid === runtimePid) {
+    return true;
+  }
+  if (pid === undefined) {
+    return false;
+  }
+  try {
+    return readProcessAncestry(pid, { throughPid: runtimePid })?.stoppedBy === "through-pid";
+  } catch {
+    return false;
+  }
 }
 
 export function allListenersOwnedByRuntimePid(
