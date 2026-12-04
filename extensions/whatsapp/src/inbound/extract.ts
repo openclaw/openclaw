@@ -119,11 +119,12 @@ function extractContextInfoFromMessage(message: proto.IMessage): proto.IContextI
         return candidateContext;
       }
     }
-    // FutureProofMessage wrapper: dig into .message to find contextInfo
+    // Search the normalized inner message directly. Re-projecting here repeats
+    // the same subtree search for every overlapping projected wrapper.
     if ("message" in value) {
-      const inner = (value as { message?: proto.IMessage }).message;
+      const inner = normalizeMessageContent((value as { message?: proto.IMessage }).message);
       if (inner) {
-        const innerCtx = extractContextInfo(inner);
+        const innerCtx = extractContextInfoFromMessage(inner);
         if (innerCtx) {
           return innerCtx;
         }
