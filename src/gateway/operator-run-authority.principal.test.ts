@@ -1,5 +1,7 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withinTest } from "../../test/helpers/promise.js";
+import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
@@ -8,11 +10,13 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
+import * as eventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import {
   configureEventState,
   openEventToolHost,
   runEventFixture,
+  startEmbeddedTurn,
 } from "../auto-reply/reply/session-event.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -21,7 +25,12 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { cronTestDeps } from "../cron/service.fixture-builders.test-support.js";
+import { CronService } from "../cron/service.js";
+import {
+  withPluginRuntimeGatewayContextResolver,
+  withPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { owe } from "../sessions/owed.js";
 import {
@@ -44,6 +53,10 @@ import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-s
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createFixture as createPrFixture } from "./control-ui-session-pr-access.test-support.js";
 import { createControlUiSessionPrRead } from "./control-ui-session-pr-read.js";
+import {
+  captureGatewayDeviceRevocation,
+  invalidateGatewayDeviceRevocation,
+} from "./device-revocation.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal.js";
 import {
@@ -58,6 +71,9 @@ import {
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
+import { cronWakeHandler } from "./server-methods/cron-wake.js";
+import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
@@ -374,6 +390,157 @@ it.for([
       });
       expect(spawn).toHaveBeenCalledTimes(2);
       expect(effects).toEqual(["spawned", "spawned"]);
+    });
+  },
+);
+
+it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
+  "retains only the manual wake writer’s authority: %s",
+  async (scenario, { onTestFinished, signal }) => {
+    await runEventFixture("manual-wake-writer", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, {
+        gateway: {
+          roles: {
+            default: "writer",
+            definitions: {
+              writer: { scopes: writerScopes, agents: "*", sessions: { others: "write" } },
+              reader: config.gateway.roles.definitions.reader,
+              chatOnly: {
+                scopes: ["operator.sessions.write"],
+                agents: "*",
+                sessions: { others: "write" },
+              },
+            },
+          },
+        },
+        tools: { profile: "coding", codeMode: false, toolSearch: false },
+      });
+      const { profile } = fixture(cfg);
+      const owner = ensureGatewayOwnerProfile("Gateway owner");
+      assignSessionOwner(scope, {
+        owner: { type: "human", id: owner.id },
+        assignedBy: { type: "system", id: "fixture" },
+      });
+      await prepareUserProfileCatalog();
+      const client = createOperatorClient({ profileId: profile.id, scopes: ["operator.write"] });
+      client.internal = { authenticatedOperator: true };
+      const contextParams = makeContextParams();
+      const context = createGatewayRequestContext(contextParams);
+      context.getRuntimeConfig = context.getCommittedRuntimeConfig = () => cfg;
+      const resolveGatewayContext = () => context;
+      const adapter = createGatewayCronTargetResolver(
+        state.env,
+        { warn: vi.fn() },
+        resolveGatewayContext,
+      );
+      contextParams.runtime.runtimeState.cronState.cron = new CronService(
+        cronTestDeps({
+          storePath: state.stateDir + "/jobs.json",
+          ...adapter,
+          resolveSessionEventTarget: adapter.resolveCronTarget,
+        }),
+      );
+      const connection = new AbortController();
+      const request = captureGatewayDeviceRevocation(
+        context,
+        { deviceId: "wake-writer", role: "operator" },
+        () => !connection.signal.aborted,
+        connection.signal,
+        scenario === "opaque" ? undefined : { isCurrent: () => true, subscribe: () => () => {} },
+      );
+      const firstStarted = Promise.withResolvers<void>();
+      const releaseFirst = Promise.withResolvers<void>();
+      const observed: unknown[] = [];
+      vi.mocked(runEmbeddedAgent)
+        .mockReset()
+        .mockImplementationOnce(async (params) => {
+          await startEmbeddedTurn(params, "hold destination");
+          firstStarted.resolve();
+          await releaseFirst.promise;
+          return { payloads: [{ text: "Handled first" }], meta: { durationMs: 1 } };
+        })
+        .mockImplementation(async (params) => {
+          const { admittedRunContext, tools, close } = await openEventToolHost(
+            params,
+            "manual wake",
+            { includeOpenClawTools: true },
+          );
+          try {
+            const auth = readAdmittedRunOperatorAuthority(admittedRunContext);
+            observed.push({
+              profileId: auth?.profileId,
+              scopes: auth?.scopes,
+              owner: params.senderIsOwner,
+            });
+            const roleChange = await tools
+              .find((t) => t.name === "gateway")!
+              .execute("restricted-wake-role", {
+                action: "users.setRole",
+                profileId: profile.id,
+                role: "reader",
+              });
+            expect(roleChange).toMatchObject({ details: { gated: true } });
+          } finally {
+            close();
+          }
+          return { payloads: [{ text: "Handled" }], meta: { durationMs: 1 } };
+        });
+      const first = enqueueSessionEventForHost("Hold this lane", {
+        ...scope,
+        source: "task",
+        abortSignal: signal,
+        deliver: false,
+      });
+      const params = { mode: "now", text: "inspect access", sessionKey: scope.sessionKey };
+      const respond = vi.fn();
+      const rpcScope = {
+        context,
+        client,
+        resolveGatewayContext,
+        hasCurrentClientAuthority: request.isCurrent,
+        isWebchatConnect: () => false,
+      };
+      using handoff = vi.spyOn(eventHandoff, "enqueueSessionEventForHost");
+      try {
+        await expect(first.accepted).resolves.toEqual({ ok: true });
+        await withinTest(firstStarted.promise, signal);
+        await withPluginRuntimeGatewayRequestScope(rpcScope, () =>
+          cronWakeHandler({
+            ...rpcScope,
+            req: { type: "req", id: "manual", method: "wake", params },
+            respond,
+            params,
+          }),
+        );
+        expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
+      } finally {
+        request.release();
+        connection.abort();
+        if (scenario === "revoked") {
+          invalidateGatewayDeviceRevocation(context, "wake-writer", "operator");
+        } else if (scenario === "narrowed") {
+          await setUserProfileRole(profile.id, "chatOnly");
+        }
+        releaseFirst.resolve();
+      }
+      await expect(withinTest(first.settled, signal)).resolves.toMatchObject({
+        status: "completed",
+      });
+      const handedOff = handoff.mock.results[0];
+      expect.assert(handedOff?.type === "return");
+      const receipt = handedOff.value;
+      const outcome = await withinTest(receipt.settled, signal);
+      if (scenario !== "disconnected") {
+        expect(outcome).toMatchObject({ status: "failed", executionStarted: false });
+        expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+        expect(observed).toEqual([]);
+        return;
+      }
+      expect(observed).toEqual([
+        { profileId: profile.id, scopes: ["operator.write"], owner: false },
+      ]);
+      expect(outcome).toMatchObject({ status: "completed", executionStarted: true });
+      expect(ensureProfileForEmail("resume-principal@example.test").role).not.toBe("reader");
     });
   },
 );

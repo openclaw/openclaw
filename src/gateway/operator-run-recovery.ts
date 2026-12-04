@@ -63,8 +63,14 @@ export async function restoreGatewayOperatorSource(params: {
  * A queued native launch reuses its original authenticated source, never profile attribution.
  * Chat-like starts need the grant a live chat.send needs: operator.sessions.write.
  */
-export async function restoreGatewayQueuedOperatorRecovery(params: QueuedRecoveryParams) {
-  return admitStart(params, "operator.sessions.write", "run your queued request");
+export async function restoreGatewayQueuedOperatorRecovery(
+  params: QueuedRecoveryParams & { requiredQueuedStartScope?: "operator.write" },
+) {
+  return admitStart(
+    params,
+    params.requiredQueuedStartScope ?? "operator.sessions.write",
+    "run your queued request",
+  );
 }
 
 /** A queued Talk consult starts on the grant that created it: operator.talk, or write. */
