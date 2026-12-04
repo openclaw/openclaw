@@ -264,6 +264,19 @@ describe("gateway auth", () => {
     expect(result).toEqual(expected);
   });
 
+  it("preserves none-mode WebSocket admission when Serve identity is enabled", async () => {
+    const whois = vi.fn(lookupTailscaleIdentity);
+    await expect(
+      authorizeWsControlUiGatewayConnect({
+        auth: { mode: "none", allowTailscale: true },
+        connectAuth: null,
+        req: createTailscaleForwardedReq(),
+        tailscaleWhois: whois,
+      }),
+    ).resolves.toEqual({ ok: true, method: "none" });
+    expect(whois).not.toHaveBeenCalled();
+  });
+
   it("reports missing password config even when a token is configured", async () => {
     const res = await authorizeHttpGatewayConnect({
       auth: { mode: "password", token: "secret", allowTailscale: false },
@@ -959,6 +972,43 @@ describe("trusted-proxy auth", () => {
           },
         }),
       ).resolves.toEqual({ ok: false, reason: `trusted_proxy_access_${reason}` });
+    });
+
+    it("preserves Cloudflare JWT verification with independent managed Serve enabled", async () => {
+      const mixedAuth = { ...withAccessJwt(), allowTailscale: true };
+      const authorizeBrowser = (assertion: string) =>
+        authorizeWsControlUiGatewayConnect({
+          auth: mixedAuth,
+          connectAuth: null,
+          trustedProxies: ["10.0.0.1"],
+          req: request(
+            {
+              host: "gateway.local",
+              "x-forwarded-for": "203.0.113.10",
+              ...identityHeaders,
+              "cf-access-jwt-assertion": assertion,
+            },
+            "10.0.0.1",
+          ),
+        });
+      await expect(authorizeBrowser(jwt(userClaims))).resolves.toEqual({
+        ok: true,
+        method: "trusted-proxy",
+        user: "nick@example.com",
+      });
+      await expect(authorizeBrowser(jwt(userClaims, attackerKey.privateKey))).resolves.toEqual({
+        ok: false,
+        reason: "trusted_proxy_access_invalid",
+      });
+      await expect(
+        authorizeWsControlUiGatewayConnect({
+          auth: mixedAuth,
+          connectAuth: null,
+          req: createTailscaleForwardedReq(),
+          trustedProxies: ["127.0.0.1"],
+          tailscaleWhois: lookupTailscaleIdentity,
+        }),
+      ).resolves.toMatchObject({ ok: true, method: "tailscale", user: "peter@github" });
     });
 
     it("admits a verified user and keeps service tokens and outages distinct", async () => {

@@ -555,6 +555,7 @@ async function authorizeGatewayConnectCore(
 
   const canAttemptTailscaleHeaderAuth =
     allowTailscaleHeaderAuth &&
+    auth.mode !== "none" &&
     auth.allowTailscale &&
     !localDirect &&
     ingressAttribution?.kind === "tailscale-serve" &&
