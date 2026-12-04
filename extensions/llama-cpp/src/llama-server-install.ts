@@ -21,6 +21,7 @@ import {
   cleanupLlamaCppRuntimeDownloads,
 } from "./download-cleanup.js";
 import {
+  CUSTOM_LLAMA_SERVER_GUIDE,
   LLAMA_SERVER_BUILD,
   LLAMA_SERVER_COMMIT,
   LLAMA_SERVER_RELEASE,
@@ -117,7 +118,7 @@ async function runExpand(command: string, args: string[], signal?: AbortSignal):
   });
 }
 
-const DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
+const DOWNLOAD_IDLE_TIMEOUT_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 15_000;
 // Version checks initialize backends and can trigger macOS security assessment.
 // Publication or a previous successful launch does not guarantee a warm runtime.
@@ -156,13 +157,13 @@ function assertSupportedLinuxRuntime(asset: LlamaServerAsset): void {
   const glibc = typeof header?.glibcVersionRuntime === "string" ? header.glibcVersionRuntime : "";
   if (!glibc) {
     throw new UnsupportedLlamaServerHostError(
-      "The verified Ubuntu llama-server build requires glibc and cannot run on musl/Alpine. Install llama-server manually for this host and configure its absolute path.",
+      `The verified Ubuntu llama-server build requires glibc and cannot run on musl/Alpine. To use a compatible build, follow ${CUSTOM_LLAMA_SERVER_GUIDE}`,
     );
   }
   const minimum = asset.arch === "arm64" ? "2.38" : "2.34";
   if (compareVersion(glibc, minimum) < 0) {
     throw new UnsupportedLlamaServerHostError(
-      `The verified llama-server build requires glibc ${minimum}+ on Linux ${asset.arch}; this host has ${glibc}. Install a compatible llama-server manually and configure its absolute path.`,
+      `The verified llama-server build requires glibc ${minimum}+ on Linux ${asset.arch}; this host has ${glibc}. To use a compatible build, follow ${CUSTOM_LLAMA_SERVER_GUIDE}`,
     );
   }
 }
@@ -189,7 +190,7 @@ async function assertSupportedMacosRuntime(
     return;
   }
   throw new UnsupportedLlamaServerHostError(
-    `The verified llama-server ${LLAMA_SERVER_RELEASE} build requires macOS ${MACOS_MINIMUM}+; this Mac runs macOS ${version}. Build llama-server for this Mac and set models.providers.llama-cpp.localService.command to its absolute path, or use a remote model or embedding provider.`,
+    `The verified llama-server ${LLAMA_SERVER_RELEASE} build requires macOS ${MACOS_MINIMUM}+; this Mac runs macOS ${version}. Use a remote model or embedding provider, or configure a compatible build for this Mac: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
     cause === undefined ? undefined : { cause },
   );
 }
@@ -273,10 +274,10 @@ export async function downloadVerifiedFile(params: {
   const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
     await import("openclaw/plugin-sdk/ssrf-runtime");
   try {
-    const { response, release } = await fetchWithSsrFGuard({
+    const { response, release, refreshTimeout } = await fetchWithSsrFGuard({
       url: params.url,
       signal: params.signal,
-      timeoutMs: DOWNLOAD_TIMEOUT_MS,
+      timeoutMs: DOWNLOAD_IDLE_TIMEOUT_MS,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.url),
       requireHttps: true,
       auditContext: "llama-cpp-download",
@@ -304,6 +305,7 @@ export async function downloadVerifiedFile(params: {
       try {
         // Unlock on every exit; the guard owns aborting an unfinished download.
         for await (const value of response.body.values({ preventCancel: true })) {
+          refreshTimeout?.();
           const chunk = Buffer.from(value);
           await handle.writeFile(chunk);
           hash.update(chunk);
@@ -456,7 +458,7 @@ async function downloadLlamaServerArchive(
     options.signal?.throwIfAborted();
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(
-      `Cannot download verified llama.cpp runtime artifact ${archive.name} from ${new URL(url).hostname}. If this source is unreachable, check the Gateway host's network/proxy access to this source and its download redirects, then retry setup; or install a compatible llama-server manually and set models.providers.llama-cpp.localService.command to its absolute path. Detail: ${detail}`,
+      `Cannot download verified llama.cpp runtime artifact ${archive.name} from ${new URL(url).hostname}. If this source is unreachable, check the Gateway host's network/proxy access to this source and its download redirects, then retry setup. To use a compatible build without the download, follow ${CUSTOM_LLAMA_SERVER_GUIDE} (download error: ${detail})`,
       { cause: error },
     );
   }

@@ -2813,7 +2813,7 @@ describe("chat model controls", () => {
       container.querySelectorAll<HTMLButtonElement>("[data-chat-model-provider-toggle]"),
     );
     expect(providerButtons.map((button) => button.getAttribute("aria-label"))).toEqual(
-      expect.arrayContaining(["Google", "OpenRouter"]),
+      expect.arrayContaining(["Google AI Studio", "OpenRouter"]),
     );
     selectModelProvider(container, "google");
     expect(
@@ -3557,6 +3557,7 @@ describe("right-click Reply", () => {
       },
       onClearReply,
     });
+    await vi.dynamicImportSettled();
     const preview = await waitForElement(container, ".chat-reply-preview__text");
     expect(preview.textContent).toBe(`${"x".repeat(119)}...`);
     container.querySelector<HTMLButtonElement>(".chat-reply-preview__dismiss")!.click();

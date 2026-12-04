@@ -204,22 +204,30 @@ backend. For CLI requests, pass `--openai-moderation low|auto` to either
 
 ## Supported providers
 
-| Provider          | Default model                           | Edit support                       | Auth                                                  |
-| ----------------- | --------------------------------------- | ---------------------------------- | ----------------------------------------------------- |
-| ComfyUI           | `workflow`                              | Yes (1 image, workflow-configured) | `COMFY_API_KEY` or `COMFY_CLOUD_API_KEY` for cloud    |
-| DeepInfra         | `black-forest-labs/FLUX-1-schnell`      | Yes (1 image)                      | `DEEPINFRA_API_KEY`                                   |
-| fal               | `fal-ai/flux/dev`                       | Yes (model-specific limits)        | `FAL_KEY`                                             |
-| Google            | `gemini-nano-banana-2.1`                | Yes (up to 14 images)              | `GEMINI_API_KEY` or `GOOGLE_API_KEY`                  |
-| LiteLLM           | `gpt-image-2`                           | Yes (up to 5 input images)         | `LITELLM_API_KEY`                                     |
-| Microsoft Foundry | `<deployment-name>`                     | Yes (MAI-Image-2.5 models only)    | `AZURE_OPENAI_API_KEY` or Entra ID (`az login`)       |
-| MiniMax           | `image-01`                              | Yes (subject reference)            | `MINIMAX_API_KEY` or MiniMax OAuth (`minimax-portal`) |
-| OpenAI            | `gpt-image-2`                           | Yes (up to 5 images)               | `OPENAI_API_KEY` or OpenAI ChatGPT/Codex OAuth        |
-| OpenRouter        | `google/gemini-3.1-flash-image-preview` | Yes (up to 5 input images)         | `OPENROUTER_API_KEY`                                  |
-| Vydra             | `grok-imagine`                          | No                                 | `VYDRA_API_KEY`                                       |
-| xAI               | `grok-imagine-image`                    | Yes (up to 3 images)               | `XAI_API_KEY`                                         |
+<!-- openclaw-plugin-inventory:image-start -->
 
-The table lists bundled plugins. Installed plugins can add providers;
-`openclaw capability image providers` lists the providers on this host.
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve image generation, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer image providers` to see providers on this host.
+
+| Provider id         | Plugin                                                    | Availability                                                    |
+| ------------------- | --------------------------------------------------------- | --------------------------------------------------------------- |
+| `clawrouter`        | [clawrouter](/plugins/reference/clawrouter)               | Included in OpenClaw                                            |
+| `comfy`             | [comfy](/plugins/reference/comfy)                         | [Install separately](/plugins/reference/comfy#distribution)     |
+| `deepinfra`         | [deepinfra](/plugins/reference/deepinfra)                 | [Install separately](/plugins/reference/deepinfra#distribution) |
+| `fal`               | [fal](/plugins/reference/fal)                             | Included in OpenClaw                                            |
+| `google`            | [google](/plugins/reference/google)                       | Included in OpenClaw                                            |
+| `litellm`           | [litellm](/plugins/reference/litellm)                     | Included in OpenClaw                                            |
+| `microsoft-foundry` | [microsoft-foundry](/plugins/reference/microsoft-foundry) | Included in OpenClaw                                            |
+| `minimax`           | [minimax](/plugins/reference/minimax)                     | Included in OpenClaw                                            |
+| `minimax-portal`    | [minimax](/plugins/reference/minimax)                     | Included in OpenClaw                                            |
+| `openai`            | [openai](/plugins/reference/openai)                       | Included in OpenClaw                                            |
+| `openrouter`        | [openrouter](/plugins/reference/openrouter)               | Included in OpenClaw                                            |
+| `vydra`             | [vydra](/plugins/reference/vydra)                         | [Install separately](/plugins/reference/vydra#distribution)     |
+| `xai`               | [xai](/plugins/reference/xai)                             | Included in OpenClaw                                            |
+
+<!-- openclaw-plugin-inventory:image-end -->
 
 Use `action: "list"` to inspect available providers and models at runtime. The
 models it prints are examples, not the provider's full catalog: any model id the
@@ -249,13 +257,8 @@ visually preserved. Inline image payloads are omitted from printable receipts.
 
 ## Provider capabilities
 
-| Capability            | ComfyUI            | DeepInfra | fal                                                         | Google         | Microsoft Foundry | MiniMax               | OpenAI         | Vydra | xAI            |
-| --------------------- | ------------------ | --------- | ----------------------------------------------------------- | -------------- | ----------------- | --------------------- | -------------- | ----- | -------------- |
-| Generate (max count)  | 1                  | 4         | 4                                                           | 4              | 1                 | 9                     | 4              | 1     | 4              |
-| Edit / reference      | 1 image (workflow) | 1 image   | Flux: 1; GPT: 10; GPT 2.5: 16; Krea style refs: 10; NB2: 14 | Up to 5 images | 1 image           | 1 image (subject ref) | Up to 5 images | -     | Up to 3 images |
-| Size control          | -                  | ✓         | ✓                                                           | ✓              | ✓                 | -                     | Up to 4K       | -     | -              |
-| Aspect ratio          | -                  | -         | ✓                                                           | ✓              | -                 | ✓                     | -              | -     | ✓              |
-| Resolution (1K/2K/4K) | -                  | -         | ✓                                                           | ✓              | -                 | -                     | -              | -     | 1K, 2K         |
+Reference-image limits and output controls depend on the selected provider and model.
+Use `image_generate action=list` to inspect runtime capabilities.
 
 ## Tool parameters
 

@@ -510,8 +510,10 @@ If Quick Chat says the conversation changed, open the original conversation in
 OpenClaw to stop its reply.
 
 If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps the
-partial text. If the same Gateway delivers the complete reply after reconnecting,
-it replaces the partial text without resending your message or changing your next draft.
+partial text. When Quick Chat reconnects to the same Gateway, it checks the saved
+conversation for the complete reply. A saved or newly delivered answer replaces
+the partial text without resending your message or changing your next draft. If
+Quick Chat cannot confirm the complete reply, the interruption notice stays visible.
 If the Gateway confirms that the turn finished silently, Quick Chat clears the
 warning without adding a reply.
 If the Gateway confirms that the reply was stopped, Quick Chat shows **Stopped**

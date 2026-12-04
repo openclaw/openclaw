@@ -362,7 +362,7 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
         session_id: threadId,
         ...(nativeChild ? { agent_id: nativeChild.threadId } : {}),
         turn_id: commandTurnId,
-        tool_name: "exec_command",
+        tool_name: "Bash",
         tool_use_id: itemId,
         tool_input: { command: "qualification-task-owned-process" },
       },

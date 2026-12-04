@@ -20,13 +20,14 @@ export function readSessionActorMemoryReplayGroups(
   window: SessionActorMemoryWindow,
   selection: SessionTranscriptReplaySelection,
   beforeRawSeq = Number.MAX_SAFE_INTEGER,
+  admittedEntryId?: string,
 ): SessionTranscriptReplayGroup[] {
   const maxBytes = validateSessionTranscriptReplaySelection(selection);
   const { active } = createSessionActorMemoryHistoryNavigation(window);
   const byId = new Map(active.map((row) => [row.node?.id, row]));
-  const operatorBoundary = active.findLastIndex(
-    (row) => row.rawSeq < beforeRawSeq && isSystemPromptUpdateBoundary(row.event),
-  );
+  const operatorBoundaryBefore = (bound: number) =>
+    active.findLastIndex((row) => row.rawSeq < bound && isSystemPromptUpdateBoundary(row.event));
+  const fencedOperatorBoundary = operatorBoundaryBefore(beforeRawSeq);
   let bytes = 0;
   const hydrate = (row: (typeof active)[number]) => {
     bytes += row.serializedBytes;
@@ -40,10 +41,15 @@ export function readSessionActorMemoryReplayGroups(
   };
   const groups: SessionTranscriptReplayGroup[] = [];
   for (const entryId of new Set(selection.entryIds)) {
+    // The fence hides the admitted turn from imports. A context engine that already holds it
+    // (for example after compacting mid-turn) may still request that one entry by ID.
+    const bound = entryId === admittedEntryId ? Number.MAX_SAFE_INTEGER : beforeRawSeq;
+    const operatorBoundary =
+      bound === beforeRawSeq ? fencedOperatorBoundary : operatorBoundaryBefore(bound);
     const row = byId.get(entryId);
     if (
       !row ||
-      row.rawSeq >= beforeRawSeq ||
+      row.rawSeq >= bound ||
       !isIndexedSessionEntry(row.event) ||
       row.event.type !== "message" ||
       row.event.message.role !== "user"
@@ -58,7 +64,7 @@ export function readSessionActorMemoryReplayGroups(
     // Skip bookkeeping, but never cross a model message or history boundary to borrow context.
     for (let position = row.activePosition + 1; position < active.length; position++) {
       const next = active[position]!;
-      if (!isIndexedSessionEntry(next.event) || next.rawSeq >= beforeRawSeq) {
+      if (!isIndexedSessionEntry(next.event) || next.rawSeq >= bound) {
         break;
       }
       if (

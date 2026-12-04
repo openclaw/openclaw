@@ -15,6 +15,7 @@ import { createSqliteWorkerLifecycle } from "./sqlite-worker-broker-lifecycle.js
 import { receiveSqliteWorkerReply, settleSqliteWorkerJob } from "./sqlite-worker-broker-reply.js";
 import type { Actor, Job, Slot } from "./sqlite-worker-broker.types.js";
 import { createSqliteWorkerClientActor } from "./sqlite-worker-client.test-support.js";
+import { createSqliteAdmissionDescriptors } from "./sqlite-worker-identity.js";
 import {
   requestSqliteWorkerOperationAdmission,
   withSqliteWorkerOperationAdmission,
@@ -369,7 +370,7 @@ it.each([
         identity,
         physicalIdentity: { key: `file:${identity}`, birthtime: "0" },
         location: `/state/${identity}.sqlite`,
-        descriptor: -1,
+        ...createSqliteAdmissionDescriptors(-1),
         descriptorOwner: 0,
         generationId: identity,
         generation: new SharedArrayBuffer(

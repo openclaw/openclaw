@@ -11,6 +11,7 @@ import type { AgentToolResult } from "./runtime/index.js";
 
 export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
   workdir: string;
+  title?: string;
   /** Released scratch-bound grants only; never sent to approval creation. */
   legacyScratchRequestedEnv?: Record<string, string>;
   secretEgressBindings?: readonly SecretEgressSentinelBinding[];
