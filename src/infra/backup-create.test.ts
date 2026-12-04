@@ -71,7 +71,7 @@ async function expectVerified(archive: string, runtime = createTestRuntime()) {
 async function extractArchive(state: OpenClawTestState, archive: BackupCreateResult) {
   const root = state.path("extract");
   await fs.mkdir(root, { recursive: true });
-  await tar.x({ file: archive.archivePath, gzip: true, cwd: root });
+  await tar.x({ file: archive.archivePath, cwd: root });
   return (entry: string) => path.join(root, entry);
 }
 

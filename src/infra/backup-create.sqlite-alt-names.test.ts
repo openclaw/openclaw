@@ -90,7 +90,7 @@ describe("createBackupArchive SQLite alternative filenames", () => {
               ).toBe(false);
             }
 
-            await tar.x({ file: result.archivePath, gzip: true, cwd: extractDir });
+            await tar.x({ file: result.archivePath, cwd: extractDir });
             const archivedDb = new sqlite.DatabaseSync(
               path.join(
                 extractDir,

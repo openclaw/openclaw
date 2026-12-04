@@ -5,8 +5,10 @@ import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createGunzip } from "node:zlib";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import * as tar from "tar/raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1313,26 +1315,33 @@ describe("package-openclaw-for-docker", () => {
 
       const entryModes = new Map<string, number>();
       const files: Array<{ path: string; size: number; mode: number }> = [];
-      const extendedAttributeHeaders: string[] = [];
-      const parser = new tar.Parser({
-        onReadEntry: (entry) => {
+      const bytes = fs.readFileSync(tarball);
+      // ReadEntry drops unknown PAX fields, so inspect the raw header keys. Scan
+      // the same streaming decompression pass that feeds the tar walk instead of
+      // materializing a second full-size decompressed copy.
+      const extendedAttributeHeaders = new Set<string>();
+      const xattrScanCarry = 4096;
+      let xattrCarry = "";
+      const decompressedTarball = (async function* () {
+        const source = Readable.from([bytes], { objectMode: false }).pipe(createGunzip());
+        for await (const chunk of source) {
+          const text = xattrCarry + (chunk as Buffer).toString("latin1");
+          for (const match of text.matchAll(/(?:LIBARCHIVE|SCHILY)\.xattr\.[^=\n]+(?==)/gu)) {
+            extendedAttributeHeaders.add(match[0]);
+          }
+          xattrCarry = text.slice(-xattrScanCarry);
+          yield chunk as Uint8Array;
+        }
+      })();
+      await tar.list({
+        input: decompressedTarball,
+        onEntry(entry) {
           const mode = (entry.mode ?? 0) & 0o777;
           entryModes.set(entry.path, mode);
           files.push({ path: entry.path.replace(/^package\//u, ""), size: entry.size, mode });
-          entry.resume();
         },
       });
-      // ReadEntry drops unknown PAX fields, so inspect the raw header keys.
-      parser.on("meta", (metadata: string) => {
-        extendedAttributeHeaders.push(
-          ...(metadata.match(/(?:LIBARCHIVE|SCHILY)\.xattr\.[^=\n]+(?==)/gu) ?? []),
-        );
-      });
-      const parsed = once(parser, "end");
-      const bytes = fs.readFileSync(tarball);
-      parser.end(bytes);
-      await parsed;
-      expect(extendedAttributeHeaders).toEqual([]);
+      expect([...extendedAttributeHeaders]).toEqual([]);
       expect(entryModes.get("package/dist/index.js")).toBe(0o644);
       expect(entryModes.get("package/openclaw.mjs")).toBe(0o755);
       expect(entryModes.get("package/package.json")).toBe(0o644);
