@@ -75,11 +75,13 @@ it("checks the target Git lock without resolving paths for 800 unrelated run lea
     return resolve(...segments);
   });
 
-  expect(await call("worktrees.remove", { id: target.id })).toMatchObject([
+  const reply = await call("worktrees.remove", { id: target.id });
+  expect(reply).toMatchObject([
     false,
     undefined,
     { message: expect.stringContaining("worktree has a foreign lock: operator custody") },
   ]);
+  expect(reply?.[2]?.message).not.toContain("Worktree removal was recorded.");
   expect(resolutions).toBeLessThanOrEqual(10);
   expect(getRegistryWorktree(env, target.id)?.removedAt).toBeUndefined();
   await expect(fs.stat(target.path)).resolves.toBeDefined();
@@ -90,6 +92,39 @@ async function call(method: keyof typeof worktreesHandlers, params: Record<strin
   await worktreesHandlers[method]?.({ params, respond } as never);
   return respond.mock.calls[0];
 }
+
+it("reports a recorded removal when the branch cannot be deleted", async () => {
+  setRuntimeConfigSnapshot({});
+  const root = tempDirs.make("openclaw-worktrees-removal-finalization-");
+  const repoRoot = await initializeManagedWorktreeTestRepository(root);
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
+  const service = new ManagedWorktreeService({ env });
+  vi.spyOn(managedWorktrees, "remove").mockImplementation(service.remove.bind(service));
+  const target = await service.create({ repoRoot, name: "locked-branch", ownerKind: "manual" });
+  await fs.writeFile(path.join(repoRoot, ".git", `refs/heads/${target.branch}.lock`), "", {
+    flag: "wx",
+  });
+
+  const reply = await call("worktrees.remove", { id: target.id });
+
+  expect(reply).toMatchObject([
+    false,
+    undefined,
+    {
+      code: "UNAVAILABLE",
+      retryable: false,
+      message: expect.stringMatching(
+        /Worktree removal was recorded\. Finalization reported an error\.[\s\S]*cannot lock ref/,
+      ),
+    },
+  ]);
+  expect(getRegistryWorktree(env, target.id)).toMatchObject({
+    removedAt: expect.any(Number),
+    snapshotRef: expect.any(String),
+  });
+  await expect(fs.stat(target.path)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await git(repoRoot, "branch", "--list", target.branch)).toContain(target.branch);
+});
 
 describe("worktrees.remove/restore padded ids on live registry", () => {
   it("removes and restores through real Git + registry when ids are padded", async () => {

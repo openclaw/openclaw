@@ -247,38 +247,51 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       return;
     }
     const id = normalizeOptionalString(params.id) ?? params.id;
-    const guard = commitGuard ? { commitGuard, signal: opts.signal } : {};
+    let recorded = false;
+    let readingCleanupStatus = false;
+    const guard = {
+      ...(commitGuard ? { commitGuard, signal: opts.signal } : {}),
+      onRemovalRecorded: () => {
+        recorded = true;
+      },
+    };
+    // Error replies that disclose a recorded removal need the same owner check as success.
+    const respondCurrent: typeof respond = (...args) => {
+      try {
+        commitGuard?.();
+      } catch (error) {
+        respondError(respond, ErrorCodes.UNAVAILABLE, String(error), { retryable: false });
+        return;
+      }
+      respond(...args);
+    };
+    let payload: Parameters<typeof respond>[1];
     try {
       if (params.ifLossless) {
         const removed = await managedWorktrees.removeIfLossless(id, guard);
+        readingCleanupStatus = true;
         const cleanup = (await managedWorktrees.listRegistryRecords()).find(
           (record) => record.id === id,
         )?.runEndCleanup;
-        commitGuard?.();
-        respond(true, { removed, ...(cleanup ? { cleanup } : {}) }, undefined);
-        return;
-      }
-      const result = await managedWorktrees.remove({
-        id,
-        reason: "manual-delete",
-        allowSnapshotLoss: params.force,
-        retryPreserved: params.retryPreserved,
-        ...(params.exactState ? { exactState: params.exactState } : {}),
-        ...guard,
-      });
-      commitGuard?.();
-      respond(
-        true,
-        params.expectedOwnerId
+        payload = { removed, ...(cleanup ? { cleanup } : {}) };
+      } else {
+        const result = await managedWorktrees.remove({
+          id,
+          reason: "manual-delete",
+          allowSnapshotLoss: params.force,
+          retryPreserved: params.retryPreserved,
+          ...(params.exactState ? { exactState: params.exactState } : {}),
+          ...guard,
+        });
+        payload = params.expectedOwnerId
           ? result
           : {
               removed: result.removed,
               ...(result.preserved ? { preserved: result.preserved } : {}),
               ...(result.snapshotRef ? { snapshotRef: result.snapshotRef } : {}),
               ...(result.snapshotError ? { snapshotError: result.snapshotError } : {}),
-            },
-        undefined,
-      );
+            };
+      }
     } catch (error) {
       // Snapshot failures are a structured outcome: clients decide whether
       // to retry with force instead of sniffing error strings.
@@ -286,13 +299,21 @@ export const worktreesHandlers: GatewayRequestHandlers = {
         respond(true, { removed: false, snapshotError: error.snapshotError }, undefined);
         return;
       }
-      respondError(respond, ErrorCodes.UNAVAILABLE, String(error), {
+      const context = readingCleanupStatus
+        ? "Cleanup status could not be read."
+        : "Finalization reported an error.";
+      const message = recorded
+        ? `Worktree removal was recorded. ${context} ${String(error)}`
+        : String(error);
+      respondError(recorded ? respondCurrent : respond, ErrorCodes.UNAVAILABLE, message, {
         ...(error instanceof WorktreeSnapshotError
           ? { details: { snapshotError: error.snapshotError } }
           : {}),
         retryable: false,
       });
+      return;
     }
+    respondCurrent(true, payload, undefined);
   }),
   "worktrees.restore": worktreeHandler(validateWorktreesRestoreParams, async (opts, params) => {
     const { respond } = opts;
