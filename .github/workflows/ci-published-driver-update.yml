@@ -9,6 +9,9 @@ on:
       candidate_sha256:
         required: true
         type: string
+      candidate_version:
+        description: Version from the pinned PR merge package
+        type: string
       candidate_run_id:
         description: Source workflow run (empty for current run)
         default: ""
@@ -89,6 +92,7 @@ jobs:
         timeout-minutes: 1
         env:
           TARGET_CONTEXT_REF: ${{ inputs.target_context_ref }}
+          CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           QUALIFICATION_BASELINES_JSON: ${{ inputs.qualification_baselines_json }}
           DRIVER_CACHE_MODE: ${{ github.repository == 'openclaw/openclaw' && github.ref == 'refs/heads/main' && contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event_name) && 'read-write' || 'restore' }}
         run: |
@@ -97,7 +101,7 @@ jobs:
           import { appendFileSync, readFileSync } from "node:fs";
           import { classifyReleaseTrain, compareReleaseVersions, parseReleaseVersion } from "./scripts/lib/release-version.mjs";
           const targetContextRef = (process.env.TARGET_CONTEXT_REF ?? "").replace(/^refs\/heads\//u, "");
-          const candidateVersion = JSON.parse(readFileSync("package.json", "utf8")).version;
+          const candidateVersion = process.env.CANDIDATE_VERSION || JSON.parse(readFileSync("package.json", "utf8")).version;
           const candidate = parseReleaseVersion(candidateVersion);
           // PR-head dispatch refs need not carry the candidate's release line.
           const frozenTarget = targetContextRef.startsWith("extended-stable/") ||

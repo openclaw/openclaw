@@ -296,10 +296,10 @@ it.each([
   ["release-prep/2026.10.33-final-notes", "2026.10.33", "2026.9.37", "false"],
   ["", "2026.10.33", "2026.9.37", "false"],
   ["main", "2026.11.4", "2026.11.5", "false"],
-  ["main", "2026.11.5", "2026.11.5", "true"],
+  ["main", "2026.11.5", "2026.11.5", "true", "2026.11.4"],
 ])(
   "resolves published upgrade coverage for context %j and candidate %s",
-  (targetContextRef, candidateVersion, driverVersion, postgres) => {
+  (targetContextRef, candidateVersion, driverVersion, postgres, callerVersion) => {
     const driver = readWorkflow(
       ".github/workflows/ci-published-driver-update.yml",
     ).jobs.update.steps.find((step: WorkflowStep) => step.id === "driver");
@@ -316,7 +316,10 @@ it.each([
     ]) {
       copyFileSync(`scripts/lib/${name}`, path.join(lib, name));
     }
-    writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: candidateVersion }));
+    writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ version: callerVersion ?? candidateVersion }),
+    );
     writeExecutable(path.join(bin, "npm"), ["#!/bin/sh", `echo '"2026.11.5"'`]);
     const result = runWorkflowShellScript(driver.run, {
       cwd: root,
@@ -326,6 +329,7 @@ it.each([
         BASH_ENV: "",
         ENV: "",
         TARGET_CONTEXT_REF: targetContextRef,
+        CANDIDATE_VERSION: callerVersion ? candidateVersion : "",
         QUALIFICATION_BASELINES_JSON: JSON.stringify({
           upgradeBaseline: "openclaw@2026.9.37",
           upgradeSurvivorBaselines: ["openclaw@2026.10.10", "openclaw@2026.9.37"],

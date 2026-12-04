@@ -13789,22 +13789,25 @@ describe("ci workflow guards", () => {
   });
 
   it.each([
-    { eventName: "pull_request", sameRevision: true, result: "success", exitCode: 0 },
-    { eventName: "schedule", sameRevision: true, result: "failure", exitCode: 1 },
-    { eventName: "pull_request", sameRevision: true, result: "skipped", exitCode: 1 },
-    { eventName: "workflow_dispatch", sameRevision: false, result: "skipped", exitCode: 0 },
+    { eventName: "pull_request", checkout: "head", result: "success", exitCode: 0 },
+    { eventName: "schedule", checkout: "head", result: "failure", exitCode: 1 },
+    { eventName: "pull_request", checkout: "head", result: "skipped", exitCode: 1 },
+    { eventName: "workflow_dispatch", checkout: "foreign", result: "skipped", exitCode: 0 },
+    { eventName: "workflow_dispatch", checkout: "merge", result: "skipped", exitCode: 1 },
   ] as const)(
-    "gates published-driver $eventName sameRevision=$sameRevision result=$result",
-    ({ eventName, sameRevision, result, exitCode }) => {
+    "gates published-driver $eventName checkout=$checkout result=$result",
+    ({ eventName, checkout, result, exitCode }) => {
       const revision = "a".repeat(40);
+      const merge = "b".repeat(40);
       const gate = runCiGateFixture(
         renderCiGateEnvironment(
           {
             eventName,
             sha: revision,
+            inputs: { pull_request_merge_sha: checkout === "merge" ? merge : "" },
             preflightOutputs: {
               run_published_driver_update: "true",
-              checkout_revision: sameRevision ? revision : "b".repeat(40),
+              checkout_revision: checkout === "head" ? revision : merge,
             },
           },
           { "published-driver-update": result },
