@@ -33,7 +33,9 @@ const forkAt = it.for(["reply", "compaction summary", "summary at reset"] as con
 forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTestFinished }) => {
   const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-fork-history-").make();
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
-  onTestFinished(() => vi.unstubAllEnvs());
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
   const { context } = await createExecution({
     config: {},
     resumeArgs: ["--resume", "{sessionId}"],

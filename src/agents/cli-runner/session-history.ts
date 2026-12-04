@@ -780,17 +780,16 @@ export async function loadCliSessionPromptContext(
       ...resume,
     };
   }
-  // This freshly loaded branch is reseed-owned; use persistence rather than provider timestamps.
-  for (const entry of entries) {
-    if (entry.type === "message") {
-      entry.message.timestamp = Date.parse(entry.timestamp);
-    }
-  }
-  // Keep reset anchors in the selection, but don't quote the fresh handoff twice.
   const historyMessages = [];
   for (const selected of iterateSessionContextEntries(entries)) {
-    if (copiedThrough >= 0 && handoff?.entries.has(selected.entry)) {
-      continue;
+    const { entry } = selected;
+    if (entry.type === "message") {
+      // Keep reset anchors in the selection, but don't quote the opening handoff twice.
+      if (copiedThrough >= 0 && handoff?.entries.has(entry)) {
+        continue;
+      }
+      // Reseed from the persistence timestamp, not the provider clock.
+      entry.message.timestamp = Date.parse(entry.timestamp);
     }
     const message = projectSessionContextMessage(selected);
     if (message) {
