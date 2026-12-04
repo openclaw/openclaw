@@ -181,27 +181,7 @@ export async function prepareUpdate(params: {
       }
       // Settle the recorded outcome before another update can replace its only receipt.
       await settleTrialHistory(trial, undefined, env);
-      for (;;) {
-        const unfinished = await listUpdateRunsAsync(
-          {
-            active: true,
-            limit: 100,
-            excludeRunIds: [params.runId],
-          },
-          { env },
-          { current: true },
-        );
-        if (unfinished.length === 0) {
-          break;
-        }
-        for (const run of unfinished) {
-          await finishUpdateRunAsync(
-            run.runId,
-            { status: "failed", reason: "interrupted" },
-            { env },
-          );
-        }
-      }
+      await finishInterruptedUpdateRuns(params.runId, env);
       const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
         timeoutMs: Math.min(10_000, remainingMs()),
       });
@@ -530,6 +510,27 @@ export async function prepareUpdate(params: {
       // Exceptions put the cause first; fail() retains command-output tails.
       sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
     );
+  }
+}
+
+/** Call under the preparation lock, after active trials are refused and terminal trials settle. */
+export async function finishInterruptedUpdateRuns(runId: string, env: NodeJS.ProcessEnv) {
+  for (;;) {
+    const unfinished = await listUpdateRunsAsync(
+      {
+        active: true,
+        limit: 100,
+        excludeRunIds: [runId],
+      },
+      { env },
+      { current: true },
+    );
+    if (unfinished.length === 0) {
+      break;
+    }
+    for (const run of unfinished) {
+      await finishUpdateRunAsync(run.runId, { status: "failed", reason: "interrupted" }, { env });
+    }
   }
 }
 
