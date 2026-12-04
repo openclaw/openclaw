@@ -748,6 +748,53 @@ test("wakes a reset conversation by its key", async ({ signal }) => {
   await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1));
 });
 
+test("notices a quiet background command once, and its exit still wakes the chat", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:quiet-waiter";
+  await seedOrigin(sessionKey);
+  const release = path.join(state.workspaceDir, "release-quiet-waiter");
+  // Read the command's quiet-output deadline before restoring setTimeout (restore clears calls).
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  let check: () => void;
+  let processId: string;
+  try {
+    processId = runningSession(
+      (await backgroundExec(sessionKey, { agentId: "main" })("quiet", waitForRelease(release)))
+        .details,
+    ).sessionId;
+    const [handler] = expectDefined(
+      timers.mock.calls.find(([, delay]) => delay === 15 * 60_000),
+      "quiet-output deadline",
+    );
+    check = handler as () => void;
+  } finally {
+    timers.mockRestore();
+  }
+  const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
+  const calls = wakes.mock.calls.length;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+  try {
+    // The deadline fires twice; the command is noticed once and never stopped.
+    check();
+    check();
+  } finally {
+    clock.mockRestore();
+  }
+  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1));
+  expect(String(wakes.mock.calls.at(-1)?.[0])).toMatch(
+    new RegExp(
+      `^Exec still running with no output for 1[56]m.*\\(${processId}, running .*\\nNo output yet\\.\\nNothing was stopped\\. Inspect: process poll ${processId}\\. Stop: process kill ${processId}\\.`,
+    ),
+  );
+  // The notice's turn settles first; the exit wake follows it in the same chat.
+  await completion(signal);
+  await fs.writeFile(release, "release");
+  await withinTest(waitForExecScope(sessionKey), signal);
+  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 2));
+  expect(String(wakes.mock.calls.at(-1)?.[0])).toMatch(/^Exec completed /);
+});
+
 test("does not promise a hidden subagent without sessions_yield an exit wake", async ({
   signal,
 }) => {
