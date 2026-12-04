@@ -162,7 +162,9 @@ describe("plugin authoring commands", () => {
     const demo = createDemoMetadata();
     const metadata = {
       ...demo,
-      tools: ["a_tool", "b_tool", "c_tool"].map((name) => ({ ...demo.tools[0]!, name })),
+      tools: ["a_tool", "b_tool", "c_tool"].map((name) =>
+        Object.assign({}, demo.tools[0], { name }),
+      ),
     };
     const manifest = buildToolPluginManifest({
       metadata,
