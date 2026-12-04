@@ -80,14 +80,16 @@ it.each(["2026.9.4", "2026.9.6", "2026.12.1"])(
     const config = path.join(root, "openclaw.json");
     writeJson(config, { agents: { ownership: "explicit", entries: { main: {}, ops: {} } } });
     if (version === "2026.12.1") {
+      const defaultJob = jobs.find((job) => job.name === "survivor-default-owner");
+      assert(defaultJob, "default-owner fixture missing");
       fs.mkdirSync(path.join(root, "state"));
       const db = new DatabaseSync(path.join(root, "state/openclaw.sqlite"));
       db.exec(
         "CREATE TABLE cron_jobs (job_id TEXT, agent_id TEXT, job_json TEXT, grant_definition_revision TEXT)",
       );
       db.prepare("INSERT INTO cron_jobs VALUES (?, NULL, ?, ?)").run(
-        jobs[0].id,
-        JSON.stringify({ id: jobs[0].id, name: jobs[0].name }),
+        defaultJob.id,
+        JSON.stringify({ id: defaultJob.id, name: defaultJob.name }),
         "baseline-definition",
       );
       db.close();
