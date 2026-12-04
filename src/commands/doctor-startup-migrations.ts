@@ -2,8 +2,6 @@ import { resolveNativeSharedAuthStorePath } from "../agents/auth-profiles/path-r
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { cronInferenceMigrationPayload } from "../cron/inference-binding.js";
-import { normalizeCronJobCreate } from "../cron/normalize.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { listAuthProfileRepairCandidates } from "./doctor-auth-legacy-paths.js";
 import { readCronStoreSelectionForDoctor } from "./doctor/cron/default-store-selection.js";
@@ -58,24 +56,9 @@ export async function planDoctorStartupMigrations(params: {
   // Payload recovery can make previously quarantined jobs eligible for binding.
   const inferencePending =
     payloadPending === "work" ||
-    inventory.jobs.some(({ definition, invalidReason }) => {
-      if (
-        !definition ||
-        invalidReason ||
-        definition.inferenceBinding !== undefined ||
-        definition.runtimeAuthority !== undefined ||
-        definition.runtimeAuthorityRecoveryRequired
-      ) {
-        return false;
-      }
-      try {
-        const job = normalizeCronJobCreate(definition);
-        return job && cronInferenceMigrationPayload(job);
-      } catch {
-        // Keep the repair owner's per-job warning for malformed legacy input.
-        return true;
-      }
-    });
+    inventory.jobs.some(
+      ({ definition }) => definition && definition.inferenceBinding === undefined,
+    );
   return [
     {
       id: "cron-payloads",
