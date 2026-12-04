@@ -173,6 +173,8 @@ export async function handleChatSendWithStorage(
     client,
     inputProvenance: systemInputProvenance,
     grant: admission.operatorAuthority?.grant,
+    operatorAuthority: admission.operatorAuthority,
+    sessionEntry: entry,
     hasExplicitOrigin: request.explicitOrigin !== undefined,
     hasRestoredCronContinuation: entry?.cronRunContinuation !== undefined,
     isIncognitoEntry: entry?.incognito === true,

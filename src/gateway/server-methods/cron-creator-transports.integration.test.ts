@@ -189,6 +189,231 @@ function addJob(tools: CreatorTransportTools, name: string, overrides: Record<st
   });
 }
 
+it("creates and edits personal automations across owned and created conversations", async () => {
+  const alice = ensureProfileForEmail("automation-alice@example.test").id;
+  const bob = ensureProfileForEmail("automation-bob@example.test").id;
+  const first = { sessionKey: "agent:main:dashboard:first", sessionId: "first" };
+  const second = { sessionKey: "agent:main:subagent:second", sessionId: "second" };
+  const shared = { sessionKey: "agent:main:dashboard:shared", sessionId: "shared" };
+  const sessionRow = (session: typeof first, creator: string, owner: string) => {
+    const entry = {
+      sessionId: session.sessionId,
+      updatedAt: 1,
+      lifecycleRevision: "1",
+      spawnedBy: session === second ? first.sessionKey : undefined,
+      createdActor: { type: "human", source: "profile", id: creator } as const,
+      owner: { actor: { type: "human", id: owner } as const },
+    };
+    replaceSessionEntrySync({ sessionKey: session.sessionKey }, entry);
+    return { ...session, entry };
+  };
+  const byAlice = sessionRow(first, alice, bob);
+  const assignedAlice = sessionRow(second, bob, alice);
+  const byBob = sessionRow(shared, bob, bob);
+  let sequence = 0;
+  const turn = async (
+    profileId: string,
+    session: typeof byAlice,
+    work: (tools: CreatorTransportTools) => Promise<void>,
+  ) => {
+    const client = createOperatorClient({ profileId, scopes: ["operator.write"] });
+    client.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+    client.authPolicy = captureGatewayAuthPolicy(config, { role: "operator", authMethod: "token" });
+    const source = expectDefined(
+      await prepareGatewayOperatorRunAuthority({
+        client,
+        context: fixture.context,
+        sourceAuthority: null,
+      }),
+      "signed-in operator",
+    );
+    const runId = "personal-" + ++sequence;
+    const options = {
+      runId,
+      resolvedSessionKey: session.sessionKey,
+      client,
+      grant: source.authority.grant,
+      operatorAuthority: source.authority,
+      sessionEntry: session.entry,
+      spawnedBy: session.entry.spawnedBy,
+      hasExplicitOrigin: false,
+      hasRestoredCronContinuation: false,
+      isIncognito: false,
+      isSystemGenerated: false,
+      turnKind: "main" as const,
+      isDirectExternalUser: true,
+    };
+    const admitted = expectDefined(
+      resolveGatewayChatCronCreatorAuthorityAdmission(options),
+      "chat admission",
+    );
+    try {
+      await withPluginRuntimeGatewayRequestScope(
+        { client, context: fixture.context, isWebchatConnect: () => false },
+        () =>
+          inRun(
+            runId,
+            admitted,
+            boundTo(fixture, async (_identity, run, creator) => {
+              const tools = await createCreatorTransportTools({
+                transport: "embedded",
+                config,
+                admitted: run,
+                creator,
+                senderIsOwner: false,
+                session,
+              });
+              await work(tools);
+            }),
+            source.authority,
+            { sessionKey: session.sessionKey, operatorProfileId: profileId },
+            session,
+          ),
+      );
+    } finally {
+      source.release();
+    }
+  };
+  const save = (tools: CreatorTransportTools, name: string) =>
+    addJob(tools, name, { enabled: false, payload: { ...timedPayload, toolsAllow: [] } });
+  await turn(alice, byAlice, async (tools) => {
+    await save(tools, "Alice watch");
+  });
+  const original = expectDefined(
+    (await fixture.read()).find((j) => j.name === "Alice watch"),
+    "watch on disk",
+  );
+  await turn(alice, assignedAlice, async (tools) => {
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: original.id,
+      job: { payload: { kind: "agentTurn", message: "Updated from second chat" } },
+    });
+    await save(tools, "Second watch");
+    expect(
+      await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "list", includeDisabled: true }),
+    ).toMatchObject({
+      details: { jobs: expect.arrayContaining([expect.objectContaining({ id: original.id })]) },
+    });
+  });
+  const saved = await fixture.read();
+  expect(saved.find((j) => j.id === original.id)).toMatchObject({
+    ownerProfileId: alice,
+    owner: original.owner,
+    scheduledToolPolicy: original.scheduledToolPolicy,
+    sourceConversation: original.sourceConversation,
+    enabled: false,
+    payload: { message: "Updated from second chat", toolsAllow: [] },
+  });
+  expect(saved.find((j) => j.name === "Second watch")?.ownerProfileId).toBe(alice);
+  const updated = expectDefined(
+    saved.find((j) => j.id === original.id),
+    "updated watch",
+  );
+  expect(original.operatorSource?.source.snapshot.profileId).toBe(alice);
+  expect(updated.operatorSource?.source.snapshot.profileId).toBe(alice);
+  for (const [who, session] of [
+    [bob, byBob],
+    [alice, byBob],
+  ] as const) {
+    await turn(who, session, async (tools) => {
+      await expect(
+        tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "get", jobId: original.id }),
+      ).rejects.toThrow(/not found/i);
+      await expect(
+        tools.invoke(AUTOMATIONS_TOOL_NAME, {
+          action: "update",
+          jobId: original.id,
+          job: { name: "Not authorized" },
+        }),
+      ).rejects.toThrow(/not found/i);
+    });
+  }
+  expect(await fixture.read()).toEqual(saved);
+  // A pre-existing UI job has an independent human owner and may lack a conversation owner.
+  const uiJob = await cronService.add(
+    {
+      name: "Dashboard watch",
+      enabled: false,
+      agentId: "main",
+      schedule: { kind: "every", everyMs: 60000 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload: { kind: "agentTurn", message: "Original", toolsAllow: [] },
+      delivery: { mode: "none" },
+    },
+    {
+      createdActor: { type: "human", source: "profile", id: alice },
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+    },
+  );
+  await turn(alice, assignedAlice, async (tools) => {
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: uiJob.id,
+      job: { payload: { kind: "agentTurn", message: "Edited dashboard watch", toolsAllow: [] } },
+    });
+    await expect(
+      tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "run", jobId: uiJob.id }),
+    ).rejects.toThrow();
+  });
+  expect((await fixture.read()).find((j) => j.id === uiJob.id)).toMatchObject({
+    ownerProfileId: alice,
+    scheduledToolPolicy: { mode: "account", ownerSessionKey: second.sessionKey },
+    payload: { message: "Edited dashboard watch" },
+  });
+  // A transfer does not erase the creator or lend the new owner's credentials.
+  await cronService.update(original.id, { ownerProfileId: bob });
+  await turn(bob, byBob, async (tools) => {
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: original.id,
+      job: {
+        enabled: true,
+        payload: { kind: "agentTurn", model: "openai/gpt-4.1@openai:automation-test" },
+      },
+    });
+  });
+  const active = expectDefined(
+    (await fixture.read()).find((j) => j.id === original.id),
+    "reauthorized watch",
+  );
+  expect(active.enabled).toBe(true);
+  expect(active.ownerTransferPending).toBeUndefined();
+  expect(active.operatorSource?.source.snapshot.profileId).toBe(bob);
+  await turn(alice, byAlice, async (tools) => {
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: original.id,
+      job: { schedule: { kind: "every", everyMs: 7200000 } },
+    });
+  });
+  const rescheduled = expectDefined(
+    (await fixture.read()).find((j) => j.id === original.id),
+    "rescheduled watch",
+  );
+  expect(rescheduled).toMatchObject({
+    enabled: true,
+    schedule: { everyMs: 7200000 },
+    ownerProfileId: bob,
+  });
+  expect(rescheduled.operatorSource?.source).toEqual(active.operatorSource?.source);
+  expect(rescheduled.inferenceBinding).toEqual(active.inferenceBinding);
+  await turn(alice, assignedAlice, async (tools) => {
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: original.id,
+      job: { payload: { kind: "agentTurn", message: "Creator edited after transfer" } },
+    });
+  });
+  expect((await fixture.read()).find((j) => j.id === original.id)).toMatchObject({
+    enabled: false,
+    ownerProfileId: bob,
+    ownerTransferPending: true,
+    payload: { message: "Creator edited after transfer" },
+  });
+});
+
 it.each([
   { scope: "operator.cron", ocid: false, target: "current" },
   { scope: "operator.write", ocid: false, target: "current" },

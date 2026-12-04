@@ -38,6 +38,7 @@ const externalAuthorityAdmission: ChatSendExternalAuthorityAdmission = {
           authority.isCurrent,
           undefined,
           authority.callerScopedCreation,
+          authority.personalProfileId,
         )
       : undefined;
   },

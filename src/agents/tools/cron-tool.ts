@@ -14,15 +14,16 @@ import {
 import type { CronDelivery, CronJob } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
-import { CRON_MANAGEMENT_METHODS } from "../../gateway/cron-creator-authority-grant.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
-import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { isRecord } from "../../utils.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import {
   bindCronManagementGrant,
   bindCronRequesterGrant,
+  readPersonalCronGrant,
 } from "../cron-creator-authority-context.js";
 import { CRON_TOOL_DISPLAY_SUMMARY } from "../tool-description-presets.js";
 import { setToolTerminalPresentation } from "../tool-terminal-presentation.js";
@@ -135,7 +136,11 @@ function assertCronSelfRemoveScope(
 export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const config = opts?.config ?? getRuntimeConfigSnapshot() ?? undefined;
   const assertStreamConfigCurrent = captureCronStreamPolicyConfigCurrentness(opts);
-  const managementAuthority = bindCronManagementGrant(opts?.runId, config);
+  const personalTask =
+    isSubagentSessionKey(opts?.agentSessionKey) && Boolean(readPersonalCronGrant(opts?.runId));
+  const managementAuthority = personalTask
+    ? undefined
+    : bindCronManagementGrant(opts?.runId, config);
   const requesterAuthority = bindCronRequesterGrant(opts?.runId);
   const allowCommandJobs = config?.tools?.gatewayPolicy?.automations?.allowCommandJobs !== false;
   const automation = createCronAutomationActions(opts);
@@ -179,10 +184,12 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       let streamExecutionApproval: CronStreamExecApprovalReceipt | undefined;
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
-      if (
-        managementAuthority?.managementOnly &&
-        !CRON_MANAGEMENT_METHODS.some((method) => method === `cron.${action}`)
-      ) {
+      if (personalTask && !["list", "get", "plan", "add", "update"].includes(action)) {
+        throw new Error(
+          operatorRefusalText("tool-policy-denies", `run the automation ${action} action`),
+        );
+      }
+      if (managementAuthority && !managementAuthority.allowsMethod(`cron.${action}`)) {
         throw new Error(
           "This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.",
         );

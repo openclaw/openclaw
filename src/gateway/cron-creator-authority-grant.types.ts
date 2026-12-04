@@ -24,7 +24,9 @@ export type CronCreatorAuthorityRunScope = {
   readonly signal: AbortSignal;
   readonly grantTokens: Set<string>;
   readonly managementEntitlement?: CronManagementEntitlement;
-  /** Fresh admission only; never transferred with a management continuation. */
+  /** Verified human owner or creator of the requesting session, bound at admission. */
+  readonly personalProfileId?: string;
+  /** Caller-scoped creation, never a grant of host or MCP authority. */
   readonly callerScopedCreation?: true;
   readonly isCurrent?: () => boolean;
   active: boolean;

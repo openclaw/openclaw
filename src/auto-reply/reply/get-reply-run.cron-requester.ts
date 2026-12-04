@@ -39,6 +39,7 @@ export function createReplyCronAuthorityFactory(
   context: object,
   params: Parameters<typeof resolveReplyCronChannelRequester>[1] & {
     channel: string;
+    personalProfileId?: string;
   },
 ) {
   const authority = getCommandOwnerAuthority(context);
@@ -46,7 +47,19 @@ export function createReplyCronAuthorityFactory(
   // A linked owner manages by its profile's grant; an asserted owner has no grant (owner list).
   const grant = authority?.operatorAuthority?.grant;
   if (!authority || !requester || (grant && grant.automations !== "manage")) {
-    return undefined;
+    const personalProfileId = params.personalProfileId;
+    return personalProfileId
+      ? (runId: string) =>
+          createCronCreatorAuthorityCapability(
+            runId,
+            { kind: "external", channel: params.channel },
+            undefined,
+            undefined,
+            undefined,
+            true,
+            personalProfileId,
+          )
+      : undefined;
   }
   return (runId: string, isCurrentOwner = () => authority.isCurrent()) =>
     isCurrentOwner()
@@ -56,6 +69,8 @@ export function createReplyCronAuthorityFactory(
           { source: "channel-owner" },
           undefined,
           requester,
+          undefined,
+          params.personalProfileId,
         )
       : undefined;
 }

@@ -232,6 +232,7 @@ export function dispatchAgentRunFromGateway(params: {
         params.cronCreatorAuthority.isCurrent,
         undefined,
         params.cronCreatorAuthority.callerScopedCreation,
+        params.cronCreatorAuthority.personalProfileId,
       ))
     : undefined;
   if (cronCreatorAuthorityCapability && !params.cronCreatorAuthority?.boundRunScope) {

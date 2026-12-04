@@ -25,6 +25,7 @@ import { copyChildSessionPublication } from "../../channels/message-access/child
 import type { OpenClawConfig } from "../../config/config.js";
 import { conversationIdentityFromMsgContext } from "../../config/sessions/conversation-identity-inbound.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
+import { resolvePersonalCronProfileId } from "../../cron/personal-management.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
@@ -208,12 +209,22 @@ export async function executePreparedReplyRun(
     provider: ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider,
   });
   const inputProvenance = ctx.InputProvenance ?? sessionCtx.InputProvenance;
+  const nativeRequester = getRequesterProfile(ctx);
+  const ownedSessionProfile =
+    !opts?.scheduledAutomation &&
+    nativeRequester?.id &&
+    nativeRequester.id === opts?.operatorAuthority?.canonicalIdentity?.profileId
+      ? resolvePersonalCronProfileId({
+          operatorAuthority: opts.operatorAuthority,
+          sessionEntry: preparedSessionState.sessionEntry,
+        })
+      : undefined;
   const freshChannelCronAuthorityTurn = isFreshChannelCronAuthorityTurn({
     messageProvider,
     senderId: sessionCtx.SenderId,
     isRoomEvent,
     inputProvenance,
-    spawnedBy: preparedSessionState.sessionEntry?.spawnedBy,
+    spawnedBy: ownedSessionProfile ? undefined : preparedSessionState.sessionEntry?.spawnedBy,
     suppressNextUserMessagePersistence: opts?.suppressNextUserMessagePersistence,
   });
   if (freshChannelCronAuthorityTurn && sessionKey) {
@@ -407,13 +418,14 @@ export async function executePreparedReplyRun(
   const channelOwnerAuthority = getCommandOwnerAuthority(ctx);
   const { senderIsOwner } = command;
   const authorityRunId =
-    freshChannelCronAuthorityTurn && command.senderIsOwner
+    freshChannelCronAuthorityTurn && (command.senderIsOwner || ownedSessionProfile)
       ? (opts?.runId ?? crypto.randomUUID())
       : undefined;
   const inheritedCronCreatorAuthorityCapability = opts?.cronCreatorAuthorityCapability;
   const createChannelCronAuthority =
     !inheritedCronCreatorAuthorityCapability && freshChannelCronAuthorityTurn && messageProvider
       ? createReplyCronAuthorityFactory(sessionCtx, {
+          personalProfileId: ownedSessionProfile,
           channel: messageProvider,
           senderId: sessionCtx.SenderId,
           accountId: ctx.AccountId ?? sessionCtx.AccountId,

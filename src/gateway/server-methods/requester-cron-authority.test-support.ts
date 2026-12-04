@@ -123,6 +123,7 @@ export async function inRun<T>(
   run: RequesterRun<T>,
   operatorAuthority?: runContext.AdmittedRunOperatorAuthority,
   requesterOrigin?: RequesterOrigin,
+  session = { sessionKey: SESSION, sessionId: SESSION_ID },
 ) {
   const runAdmission = prepareAdmission(runId, "requester-cron-test", {
     cfg: runtimeConfig.getRuntimeConfig(),
@@ -135,10 +136,10 @@ export async function inRun<T>(
       runContext.getAdmittedRunDelegatedAuthority(admittedRun),
       "admitted run",
     );
-    registerAgentRunContext(runId, { agentId: "main", sessionKey: SESSION, sessionId: SESSION_ID });
+    registerAgentRunContext(runId, { agentId: "main", ...session });
     const caller = {
       agentId: "main",
-      sessionKey: SESSION,
+      sessionKey: session.sessionKey,
       operationalRunInstance,
       requesterOrigin,
     };
@@ -162,6 +163,7 @@ export async function inRun<T>(
         admitted.isCurrent,
         undefined,
         admitted.callerScopedCreation,
+        admitted.personalProfileId,
       ),
       "admitted cron capability",
     );
@@ -208,6 +210,7 @@ export type CreatorTransportTools = {
 };
 
 export async function createCreatorTransportTools(params: {
+  session?: { sessionKey: string; sessionId: string };
   transport: "cli" | "embedded";
   requesterOrigin?: RequesterOrigin;
   config: OpenClawConfig;
@@ -226,7 +229,7 @@ export async function createCreatorTransportTools(params: {
   const workspaceDir = params.workspaceDir ?? stateDir;
   const { runId } = admitted.operationalRunInstance;
   const toolsAllow = expectDefined(config.tools?.allow, "fixture tool allowlist");
-  const session = { sessionKey: SESSION, sessionId: SESSION_ID };
+  const session = params.session ?? { sessionKey: SESSION, sessionId: SESSION_ID };
   const toolContext = { ...session, runId, workspaceDir, agentAccountId: "default", senderIsOwner };
   const expectedTools = expect.arrayContaining(
     toolsAllow.map((name) => expect.objectContaining({ name })),

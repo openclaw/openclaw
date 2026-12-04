@@ -355,6 +355,8 @@ export async function captureCronCreatorSession(
   callerScope: CronCallerScope | undefined,
   caller: InferenceCaller & {
     onOperatorAuthority?: (authority: AdmittedRunOperatorAuthority) => void;
+    /** Keep the saved job parent when its human edits from another conversation. */
+    executionParent?: CronStoredJob["owner"];
   },
   cfg: OpenClawConfig,
   hasRuntimeAuthority = false,
@@ -368,8 +370,10 @@ export async function captureCronCreatorSession(
       job.payload.kind === "script" ||
       job.payload.kind === "command");
   const sessionKey =
-    callerScope?.sessionKey ?? (hasConversationResult ? job.sessionKey : undefined);
-  const agentId = callerScope?.agentId ?? job.agentId;
+    caller.executionParent?.sessionKey ??
+    callerScope?.sessionKey ??
+    (hasConversationResult ? job.sessionKey : undefined);
+  const agentId = caller.executionParent?.agentId ?? callerScope?.agentId ?? job.agentId;
   const loaded = sessionKey
     ? await loadGatewaySessionEntryReadOnlyInWorker({ cfg, key: sessionKey, agentId })
     : undefined;

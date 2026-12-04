@@ -1,10 +1,18 @@
 import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
-import { createCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
+import {
+  createCronCreatorAuthorityCapability,
+  readPersonalCronGrant,
+} from "../../agents/cron-creator-authority-context.js";
 import {
   consumeRequesterCronAuthorityAdmission,
   revokeRequesterCronAuthority,
 } from "../../agents/subagents/requester-cron-authority.js";
+import {
+  resolvePersonalCronProfileId,
+  type PersonalCronSource,
+} from "../../cron/personal-management.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { revokeCronCreatorAuthorityRunScope } from "../cron-creator-authority-grant.js";
 import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
 import type { AgentRunRequest } from "./agent-request-types.js";
@@ -14,7 +22,8 @@ export type GatewayCronCreatorAuthorityAdmission = Readonly<{
   runId: string;
   callerOrigin: { kind: "local" } | { kind: "unknown" };
   managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
-  /** Fresh remote user input may create under its existing caller restrictions. */
+  personalProfileId?: string;
+  /** Create under the caller’s existing restrictions, without fresh host authority. */
   callerScopedCreation?: true;
   isCurrent?: () => boolean;
   bindRunScope?: (scope: CronCreatorAuthorityCapability) => void;
@@ -24,7 +33,7 @@ export type GatewayCronCreatorAuthorityAdmission = Readonly<{
   release?: () => void;
 }>;
 
-type DirectOperatorAuthorityParams = {
+type DirectOperatorAuthorityParams = PersonalCronSource & {
   runId: string;
   resolvedSessionKey?: string;
   spawnedBy?: string;
@@ -67,13 +76,30 @@ function resolveDirectOperatorAuthority(
   params: DirectOperatorAuthorityParams,
   callerScopedOnly = false,
 ): GatewayCronCreatorAuthorityAdmission | undefined {
+  const sessionProfileId = resolvePersonalCronProfileId(params);
+  // A child inherits the original personal grant; a human name on its row is not a grant.
+  const parentRunId = params.client?.internal?.agentRuntimeIdentity?.operationalRunInstance.runId;
+  const personalProfileId =
+    !params.child || (parentRunId && readPersonalCronGrant(parentRunId) === sessionProfileId)
+      ? sessionProfileId
+      : undefined;
   const isDirectTurn = isDirectGatewayUserTurn(params);
-  if (isDirectTurn && params.resolvedSessionKey) {
+  const personalFollowup =
+    !isDirectTurn &&
+    Boolean(
+      personalProfileId &&
+      params.spawnedBy &&
+      isDirectGatewayUserTurn({ ...params, spawnedBy: undefined }),
+    );
+  if ((isDirectTurn || personalFollowup) && params.resolvedSessionKey) {
     // A new user admission replaces pending task authority, including for a non-admin caller.
     revokeRequesterCronAuthority(params.resolvedSessionKey);
   }
-  const automations = ((isDirectTurn || params.child) && params.grant?.automations) || "none";
-  const manage = !callerScopedOnly && automations === "manage";
+  const automations =
+    ((isDirectTurn || personalFollowup || params.child) && params.grant?.automations) || "none";
+  const personalTask = personalProfileId && isSubagentSessionKey(params.resolvedSessionKey);
+  const manage =
+    !callerScopedOnly && !personalFollowup && !personalTask && automations === "manage";
   // Local-host provenance is recorded on the jobs this turn creates; it grants nothing more.
   const local = manage && !params.child && params.client?.internal?.isLocalClient === true;
   return automations !== "none"
@@ -82,22 +108,25 @@ function resolveDirectOperatorAuthority(
         callerOrigin: local ? { kind: "local" as const } : { kind: "unknown" as const },
         ...(manage ? { managementEntitlement: { source: "operator" as const } } : {}),
         ...(!local ? { callerScopedCreation: true as const } : {}),
+        ...(personalProfileId ? { personalProfileId } : {}),
       })
     : undefined;
 }
 
 /** The turn's admitted grant decides its automations; this only checks the turn's shape. */
-export function resolveGatewayCronCreatorAuthorityAdmission(params: {
-  runId: string;
-  resolvedSessionKey?: string;
-  sessionId?: string;
-  spawnedBy?: string;
-  client?: GatewayClient | null;
-  request: AgentRunRequest;
-  inputProvenance?: InputProvenance;
-  grant?: TurnGrant;
-  isOneShotModelRun: boolean;
-}): GatewayCronCreatorAuthorityAdmission | undefined {
+export function resolveGatewayCronCreatorAuthorityAdmission(
+  params: PersonalCronSource & {
+    runId: string;
+    resolvedSessionKey?: string;
+    sessionId?: string;
+    spawnedBy?: string;
+    client?: GatewayClient | null;
+    request: AgentRunRequest;
+    inputProvenance?: InputProvenance;
+    grant?: TurnGrant;
+    isOneShotModelRun: boolean;
+  },
+): GatewayCronCreatorAuthorityAdmission | undefined {
   const request = params.request;
   if (params.client?.internal?.syntheticClient === true && !params.isOneShotModelRun) {
     const continuation = consumeRequesterCronAuthorityAdmission({
@@ -165,6 +194,7 @@ export function prepareGatewayCronCreatorAuthorityAdmission(
       authority.isCurrent,
       undefined,
       authority.callerScopedCreation,
+      authority.personalProfileId,
     );
     if (!boundRunScope) {
       throw new Error("Requester continuation run scope could not be created");
@@ -179,7 +209,7 @@ export function prepareGatewayCronCreatorAuthorityAdmission(
   }
 }
 
-type GatewayChatUserTurn = {
+type GatewayChatUserTurn = PersonalCronSource & {
   isUncontrolledDashboardChild?: boolean;
   runId: string;
   resolvedSessionKey?: string;
