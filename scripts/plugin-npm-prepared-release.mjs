@@ -722,6 +722,7 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
     if (!alreadyPublished && !deferred) {
       pending.push(entry);
     } else if (!alreadyPublished && checkpoint) {
+      params.authDeferred?.push(entry.packageName);
       console.log(
         `${entry.packageName}@${entry.version}: deferred after npm ENEEDAUTH (child checkpoint artifact ${checkpoint.metadata.id}); publication is not asserted.`,
       );
@@ -1217,6 +1218,8 @@ async function runPreparedNpmCommand(argv) {
       });
       corePluginDeferrals = receipt.corePluginDeferrals ?? [];
     }
+    /** @type {string[]} */
+    const authDeferred = [];
     const matrix =
       prunePublished || requirePublished
         ? await selectUnpublishedPreparedNpmPackages({
@@ -1228,6 +1231,7 @@ async function runPreparedNpmCommand(argv) {
             outputDir: options["--output-dir"],
             requirePublished,
             corePluginDeferrals,
+            authDeferred,
             childPublication:
               requirePublished &&
               options["--core-deferral-parent"] === "true" &&
@@ -1260,6 +1264,7 @@ async function runPreparedNpmCommand(argv) {
       matrix: JSON.stringify(matrix),
       all_matrix: JSON.stringify(selectedPackages),
       core_deferrals: JSON.stringify(corePluginDeferrals),
+      ...(authDeferred.length > 0 ? { auth_deferred_plugins: JSON.stringify(authDeferred) } : {}),
       evidence_attempt: writeEvidenceOutput ? process.env.GITHUB_RUN_ATTEMPT : "",
     });
   } else if (command === "consume") {
