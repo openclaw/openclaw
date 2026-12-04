@@ -236,12 +236,6 @@ function buildAggregate(rows: readonly TokenEfficiencyRow[]) {
 
 function liveEvidenceFailures(row: TokenEfficiencyRow): string[] {
   const failures: string[] = [];
-  if (row.openclaw.totalTokens <= 0) {
-    failures.push(`${row.scenarioId} openclaw live usage totalTokens=${row.openclaw.totalTokens}`);
-  }
-  if (row.codex.totalTokens <= 0) {
-    failures.push(`${row.scenarioId} codex live usage totalTokens=${row.codex.totalTokens}`);
-  }
   for (const runtime of ["openclaw", "codex"] as const) {
     if (row[runtime].processedTokenEvidence === "unavailable") {
       failures.push(
@@ -252,12 +246,24 @@ function liveEvidenceFailures(row: TokenEfficiencyRow): string[] {
   return failures;
 }
 
-function liveUsageShapeFailures(
+function liveCaptureFailures(
   scenarioId: string,
   runtime: RuntimeId,
-  usage: RuntimeParityCell["usage"],
+  { usage, runtimeSelection, usageRuntimes }: RuntimeParityCell,
 ): string[] {
   const failures: string[] = [];
+  if (usage.totalTokens === 0) {
+    failures.push(`${scenarioId} ${runtime} live usage totalTokens=0`);
+  }
+  if (
+    runtimeSelection !== "configured" ||
+    usageRuntimes?.length !== 1 ||
+    usageRuntimes[0] !== runtime
+  ) {
+    failures.push(
+      `${scenarioId} ${runtime}: expected configured ${runtime} usage, selection=${runtimeSelection ?? "unknown"}, observed=${usageRuntimes?.join(",") || "unknown"}`,
+    );
+  }
   for (const key of ["inputTokens", "outputTokens", "totalTokens"] as const) {
     const value: unknown = usage[key];
     if (
@@ -331,16 +337,9 @@ export function buildTokenEfficiencyReport(params: {
     if (!liveUsage) {
       return true;
     }
-    const failures = runtimePair.flatMap((runtime) => {
-      const { runtimeSelection, usageRuntimes } = result.cells[runtime];
-      return runtimeSelection === "configured" &&
-        usageRuntimes?.length === 1 &&
-        usageRuntimes[0] === runtime
-        ? []
-        : [
-            `${result.scenarioId} ${runtime}: expected configured ${runtime} usage, selection=${runtimeSelection ?? "unknown"}, observed=${usageRuntimes?.join(",") || "unknown"}`,
-          ];
-    });
+    const failures = runtimePair.flatMap((runtime) =>
+      liveCaptureFailures(result.scenarioId, runtime, result.cells[runtime]),
+    );
     if (!failures.length && !hasCompleteCodexYieldUsage(result.cells.codex)) {
       const captured = buildRow({ result, usageSource });
       failures.push(
@@ -357,16 +356,8 @@ export function buildTokenEfficiencyReport(params: {
     }),
   );
   const aggregate = rows.length ? buildAggregate(rows) : ZERO_AGGREGATE;
-  const failures = rows.flatMap((row, index) => {
-    const result = measuredResults[index];
-    const rowFailures =
-      liveUsage && result
-        ? [
-            ...liveUsageShapeFailures(row.scenarioId, "openclaw", result.cells.openclaw.usage),
-            ...liveUsageShapeFailures(row.scenarioId, "codex", result.cells.codex.usage),
-            ...liveEvidenceFailures(row),
-          ]
-        : [];
+  const failures = rows.flatMap((row) => {
+    const rowFailures = liveUsage ? liveEvidenceFailures(row) : [];
     if (row.flagged) {
       rowFailures.push(
         `${row.scenarioId} token delta=${formatPercent(row.deltaPercent)} exceeds ${DEFAULT_THRESHOLD_PERCENT.toFixed(1)}% Codex increase threshold`,

@@ -206,6 +206,8 @@ describe("token efficiency report", () => {
       usage(0),
       ["openclaw live usage totalTokens=0", "codex live usage totalTokens=0"],
     ],
+    ["missing-codex", usage(100), usage(0), ["codex live usage totalTokens=0"]],
+    ["missing-openclaw", usage(0), usage(100), ["openclaw live usage totalTokens=0"]],
     [
       "fractional",
       usage(100.5),
@@ -218,6 +220,11 @@ describe("token efficiency report", () => {
   ] as const)("rejects %s live token usage", (name, openclaw, codex, failures) => {
     const report = liveReport(name, makeCell(openclaw), makeCell(codex));
     expect(report.pass).toBe(false);
+    expect(report.rows).toEqual([]);
+    expect(report.aggregate).toMatchObject({
+      openclaw: { totalTokens: 0 },
+      codex: { totalTokens: 0 },
+    });
     expect(report.failures).toEqual(failures.map((failure) => `${name} ${failure}`));
   });
 

@@ -752,7 +752,7 @@ export function hasCompleteCodexYieldUsage(cell: RuntimeParityCell): boolean {
   const billedTurns = new Set<string>();
   const yieldedTurns: string[] = [];
   for (const message of readQaTranscriptMessages(cell.transcriptBytes ?? "")) {
-    const metadata = asOptionalRecord(message.__openclaw);
+    const metadata = asOptionalRecord(message["__openclaw"]);
     if (message.role !== "assistant" || metadata?.mirrorOrigin !== "codex-app-server") {
       continue;
     }
