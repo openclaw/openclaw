@@ -487,6 +487,14 @@ async function verifyAndActivateCandidate(
         runtime: params.runtime,
       });
     } catch (error) {
+      // A native harness check can still observe a superseded publication; never show its text.
+      if (isSetupInferenceSuperseded(error)) {
+        return {
+          ok: false as const,
+          status: "unavailable" as const,
+          error: SETUP_INFERENCE_SUPERSEDED_ERROR,
+        };
+      }
       return { ok: false as const, ...describeSetupInferenceError(error, route) };
     }
   }).finally(() => {

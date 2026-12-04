@@ -36,6 +36,7 @@ import { captureAsyncWorkTracker } from "../shared/async-work-scope.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { SystemAgentConfiguredRoute } from "./inference-route.js";
+import { SETUP_INFERENCE_SUPERSESSION_RETRIES } from "./setup-inference-core.js";
 import {
   loadSetupInferencePluginGeneration,
   revalidateStableSetupInferenceOwner,
@@ -659,7 +660,7 @@ describe("setup inference supersession", () => {
       expect(result.error).not.toContain(route.agentDir);
     }
     // One attempt plus the bounded supersession retries; never an unbounded loop.
-    expect(run).toHaveBeenCalledTimes(3);
+    expect(run).toHaveBeenCalledTimes(1 + SETUP_INFERENCE_SUPERSESSION_RETRIES);
   });
 
   it("keeps every other probe failure terminal", async () => {

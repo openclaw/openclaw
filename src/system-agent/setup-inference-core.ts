@@ -255,8 +255,9 @@ export type ActivateSetupInferenceParams = {
  * A credential or config change can replace the agent's prepared model runtime while setup still
  * holds the previous publication. That race is transient, so setup retries it against the current
  * generation instead of reporting the runtime's internal message as a terminal setup failure.
- * Only this class is retryable, and it spends the same budget the auth-publication owner spends on
- * a fresh-generation retry.
+ * Only this class is retryable, and it spends the same two-retry budget the prepared-runtime
+ * auth-publication owner spends on a superseded publication
+ * (src/agents/prepared-model-runtime-auth-publication.ts).
  */
 export const SETUP_INFERENCE_SUPERSESSION_RETRIES = 2;
 

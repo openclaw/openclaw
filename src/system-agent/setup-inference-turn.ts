@@ -16,7 +16,6 @@ import {
   requiresAgentHarnessPluginSelection,
   type AgentHarnessPluginSelection,
 } from "../agents/harness/runtime-plugin-load-plan.js";
-import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
 import { SessionManager } from "../agents/sessions/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -98,14 +97,9 @@ export async function runSetupInferenceTurn(params: {
 }): Promise<SetupTurnSuccess | SetupTurnFailure> {
   for (let retries = 0; ; retries += 1) {
     try {
-      // A retry re-prepares against the current generation the same way the prepared-runtime
-      // owners do: outside any inherited prepared-model-runtime plugin generation scope, so
-      // admission binds to the successor publication instead of the superseded one.
-      return await (retries === 0
-        ? runSetupInferenceTurnAttempt(params)
-        : runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-            runSetupInferenceTurnAttempt(params),
-          ));
+      // Every attempt prepares its own admission and read-only lease, so a retry re-prepares
+      // against the current publication instead of the superseded one.
+      return await runSetupInferenceTurnAttempt(params);
     } catch (error) {
       if (!isSetupInferenceSuperseded(error)) {
         throw error;
@@ -679,6 +673,7 @@ export async function verifySetupInferenceConfig(
         }),
       );
     } catch (error) {
+      // Binding does not hold a publication today; keep its text out of setup if that changes.
       if (isSetupInferenceSuperseded(error)) {
         return { ok: false, status: "unavailable", error: SETUP_INFERENCE_SUPERSEDED_ERROR };
       }
