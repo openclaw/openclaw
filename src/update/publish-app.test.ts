@@ -121,7 +121,12 @@ it.each([true, false])(
       });
       expect(output).toHaveBeenCalledExactlyOnceWith(trial, 0);
     }
-    expect(mocks.check).toHaveBeenCalledExactlyOnceWith(release, process.execPath, process.env);
+    expect(mocks.check).toHaveBeenCalledExactlyOnceWith(
+      release,
+      process.execPath,
+      process.env,
+      45 * 60_000,
+    );
     expect(await fs.readlink(path.join(prefix, "openclaw"))).toBe(previous);
   },
 );
