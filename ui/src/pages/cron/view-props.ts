@@ -143,6 +143,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     runsError: page.cron().cronRunsError,
     highlightedRunId: page.cron().cronRunsRunId,
     runsHasMore: page.cron().cronRunsHasMore,
+    scriptComparison: page.cron().cronRunsScriptComparison,
     runsLoadingMore: page.cron().cronRunsLoadingMore,
     runsStatuses: page.cron().cronRunsStatuses,
     runsDeliveryStatuses: page.cron().cronRunsDeliveryStatuses,

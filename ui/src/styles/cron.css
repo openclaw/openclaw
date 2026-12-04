@@ -1361,6 +1361,48 @@
   }
 }
 
+.cron-script-offer {
+  display: grid;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--ok);
+  border-radius: var(--radius-md);
+  background: var(--card);
+}
+
+.cron-script-offer__title {
+  font-weight: 600;
+}
+
+.cron-script-offer__body {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.cron-script-offer__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.cron-run-entry__script {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.cron-run-entry__script svg {
+  width: 13px;
+  height: 13px;
+  color: var(--ok);
+}
+
 @media (max-width: 560px) {
   .cron-admin-note {
     align-self: flex-start;

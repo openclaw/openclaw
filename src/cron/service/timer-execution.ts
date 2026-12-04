@@ -24,7 +24,6 @@ import { appendCronPayloadText } from "../stream-schedule.js";
 import type {
   CronJobExecutionResult,
   CronStoredJob,
-  CronNextCheckProposal,
   CronRunOutcome,
   CronRunTelemetry,
   CronRunDeliveryResult,
@@ -496,7 +495,10 @@ async function executeDetachedCronJob(
   abortSignal: AbortSignal | undefined,
   options?: ExecuteJobCoreOptions,
 ): Promise<
-  CronRunOutcome & CronRunTelemetry & CronRunDeliveryResult & { nextCheck?: CronNextCheckProposal }
+  CronRunOutcome &
+    CronRunTelemetry &
+    CronRunDeliveryResult &
+    Pick<CronJobExecutionResult, "nextCheck" | "readings">
 > {
   const interrupted = () => {
     const error = abortErrorMessage(abortSignal);
@@ -621,5 +623,6 @@ async function executeDetachedCronJob(
     model: res.model,
     provider: res.provider,
     usage: res.usage,
+    readings: res.readings,
   };
 }

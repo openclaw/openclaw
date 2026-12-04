@@ -204,6 +204,8 @@ Once a successful one-shot consumes its scheduled occurrence, its finished event
 
 Control UI run history shows `OK · Error` or `OK · Unknown` when execution succeeded but whole-run completion failed or remains unknown. Its status filter still selects the execution status.
 
+Each isolated agent-turn run records the numbers its `exec` commands printed (up to four commands and 24 numbers each, not the output text). When a job's newest 20 runs show both quiet runs and alerts that one number from one command separates, the job's run history gives each run a line saying what a script would have done, judged only from the runs before it. Once at least four such runs agree and none lacks the reading, the history offers **Run this automation as a script?** with the average tokens a run used. **Switch to script** replaces the agent turn with a [script payload](/automation/cron-jobs/payloads#script-payloads) that runs the same command, compares the number with the learned limit, and sends the agent's latest alert wording with the new number; schedule and delivery stay as they were, and the script may use only `exec`. Gateway clients read the same comparison as `scriptComparison` on a `cron.runs` response for one job.
+
 A scheduled run can use the automations tool with `action: "runs"`, its own
 `jobId`, and optional `limit`, `offset`, or `runId` to read its job's recorded
 outcomes. This includes `deliveryStatus`, the recorded channel and target, and

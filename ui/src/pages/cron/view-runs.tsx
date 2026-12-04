@@ -2,7 +2,12 @@ import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdow
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
 import type {
+  CronScriptComparison,
+  CronScriptRunCheck,
+} from "../../../../src/cron/script-offer.js";
+import type {
   CronCompactJob,
+  CronJob,
   CronRunLogEntry,
   CronDeliveryStatus,
   CronRunsStatusValue,
@@ -47,6 +52,7 @@ type CronRunsSectionProps = Pick<
   /** Runs still in progress have no history entry until they finish. */
   runsInProgress?: Array<Pick<CronCompactJob, "id" | "name" | "displayName" | "runningAtMs">>;
   emptyHint?: string;
+  scriptComparison?: CronScriptComparison | null;
   conditionActivity?: {
     checkCount: number;
     lastCheckedAtMs?: number;
@@ -215,13 +221,75 @@ function hasActiveRunFilters(filters: CronRunsSectionProps) {
   );
 }
 /** A titled run list whose filters sit behind one button beside the heading. */
+/** Offers the script a job's history matched; the history below shows each run's check. */
+function ScriptOffer(props: {
+  offer: NonNullable<CronScriptComparison["offer"]>;
+  busy: boolean;
+  onSwitch: () => void;
+}) {
+  const [dismissed, setDismissed] = createSignal(false);
+  return (
+    <Show when={!dismissed()}>
+      <div class="cron-script-offer" data-test-id="cron-script-offer">
+        <div class="cron-script-offer__title">{t("cron.script.offerTitle")}</div>
+        <p class="cron-script-offer__body">
+          {t("cron.script.offerBody")}
+          <Show when={props.offer.tokensPerRun}>
+            {(tokens) => (
+              <> {t("cron.script.offerSavings", { count: formatCompactTokenCount(tokens()) })}</>
+            )}
+          </Show>
+        </p>
+        <div class="cron-script-offer__actions">
+          <button type="button" class="btn btn--sm" onClick={() => setDismissed(true)}>
+            {t("cron.script.notNow")}
+          </button>
+          <button
+            type="button"
+            class="btn btn--sm primary"
+            disabled={props.busy}
+            onClick={() => props.onSwitch()}
+          >
+            {t("cron.script.switch")}
+          </button>
+        </div>
+      </div>
+    </Show>
+  );
+}
+function scriptCheckLabel(check: CronScriptRunCheck): string {
+  if (check.verdict === "unknown") {
+    return t("cron.script.unknown");
+  }
+  const same = check.verdict === "same";
+  return t(
+    check.choice === "alert"
+      ? same
+        ? "cron.script.sameAlert"
+        : "cron.script.differentAlert"
+      : same
+        ? "cron.script.sameQuiet"
+        : "cron.script.differentQuiet",
+  );
+}
 export function RunHistory(
   props: CronRunsSectionProps & {
     title: string;
     showJobName?: boolean;
+    job?: CronJob;
+    busy?: boolean;
+    canManageJob?: (job: CronJob) => boolean;
+    onSwitchToScript?: (job: CronJob, script: string) => void;
   },
 ) {
   const filtersId = createUniqueId();
+  const offer = () => {
+    const job = props.job;
+    const matched = props.scriptComparison?.offer;
+    return job && matched && props.onSwitchToScript && props.canManageJob?.(job) !== false
+      ? { job, offer: matched }
+      : undefined;
+  };
   // Filters already narrowing the list stay in view; otherwise the heading carries one button.
   const [filtersOpen, setFiltersOpen] = createSignal(hasActiveRunFilters(props));
   return (
@@ -243,6 +311,15 @@ export function RunHistory(
           </button>
         }
       />
+      <Show when={offer()}>
+        {(current) => (
+          <ScriptOffer
+            offer={current().offer}
+            busy={props.busy === true}
+            onSwitch={() => props.onSwitchToScript?.(current().job, current().offer.script)}
+          />
+        )}
+      </Show>
       <RunsSection {...props} filtersId={filtersId} filtersOpen={filtersOpen()} />
     </section>
   );
@@ -449,6 +526,7 @@ export function RunsSection(
             {(entry) => (
               <Run
                 entry={entry()}
+                scriptCheck={props.scriptComparison?.runs[entry().runId ?? String(entry().ts)]}
                 formatTimestamp={formatTimestamp()}
                 highlightedRunId={props.highlightedRunId}
                 showJobName={props.showJobName}
@@ -545,6 +623,7 @@ function isInteractiveTarget(target: EventTarget | null) {
 }
 function Run(props: {
   entry: CronRunLogEntry;
+  scriptCheck?: CronScriptRunCheck;
   formatTimestamp: ReturnType<typeof createCompactMsFormatter>;
   highlightedRunId?: string | null;
   showJobName?: boolean;
@@ -682,6 +761,19 @@ function Run(props: {
         {(message) => (
           <div class="cron-run-entry__body">
             <RunError error={message()} />
+          </div>
+        )}
+      </Show>
+      <Show when={props.scriptCheck}>
+        {(check) => (
+          <div
+            class="cron-run-entry__body cron-run-entry__script"
+            data-test-id="cron-run-script-check"
+          >
+            <Show when={check().verdict === "same"}>
+              <Icon name="check" />
+            </Show>
+            {scriptCheckLabel(check())}
           </div>
         )}
       </Show>

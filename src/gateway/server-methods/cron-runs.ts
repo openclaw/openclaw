@@ -1,10 +1,19 @@
 import { validateCronRunsParams } from "../../../packages/gateway-protocol/src/index.js";
 import {
+  cronRunRecordToReadings,
+  cronRunRecordToRunLogEntry,
+} from "../../cron/run-history-detail.js";
+import {
   isInvalidCronRunJobIdError,
   projectCronRunHistoryPage,
   selectCronRunHistoryPage,
   type ReadCronRunHistoryPageOptions,
 } from "../../cron/run-history.js";
+import {
+  compareCronJobWithScript,
+  MAX_COMPARED_RUNS,
+  type CronScriptComparison,
+} from "../../cron/script-offer.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import {
   readCronRunHistoryCandidates,
@@ -166,8 +175,50 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         runId: undefined,
       },
     ).entries;
+    // The comparison reads the job's newest runs whatever the page filters show.
+    const job = scope === "all" ? undefined : context.cron.getJob(jobId!);
+    let scriptComparison: CronScriptComparison | undefined;
+    if (job?.payload.kind === "agentTurn") {
+      const visible = pageOptions.entryFilter;
+      const recent = selectCronRunHistoryPage(records, {
+        storeKey,
+        jobId,
+        limit: MAX_COMPARED_RUNS,
+        // A run whose session can no longer be resolved stays out of the comparison.
+        entryFilter: visible
+          ? (entry) => {
+              try {
+                return visible(entry);
+              } catch {
+                return false;
+              }
+            }
+          : undefined,
+      }).records;
+      const byId = new Map(
+        (
+          await readCronRunHistoryRecords(
+            storeKey,
+            recent.map((row) => row.id),
+          )
+        ).map((row) => [row.id, row]),
+      );
+      assertCurrent(storeKey);
+      scriptComparison = compareCronJobWithScript(
+        job,
+        recent.flatMap((row) => {
+          const record = byId.get(row.id);
+          const entry = record && cronRunRecordToRunLogEntry(record);
+          return entry ? [{ entry, readings: cronRunRecordToReadings(record) }] : [];
+        }),
+      );
+    }
     // A concurrently removed run or revoked session can shorten this page; refresh fills it.
-    respond(true, { ...selection.page, entries }, undefined);
+    respond(
+      true,
+      { ...selection.page, entries, ...(scriptComparison ? { scriptComparison } : {}) },
+      undefined,
+    );
   } catch (error) {
     if (!isInvalidCronRunJobIdError(error)) {
       throw error;

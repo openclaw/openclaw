@@ -413,6 +413,18 @@ const enCron = {
       hideDetails: "Hide details",
       next: "Next {rel}",
     },
+    script: {
+      offerTitle: "Run this automation as a script?",
+      offerBody: "A script made the same choice on every run it could check.",
+      offerSavings: "Saves about {count} tokens per run.",
+      notNow: "Not now",
+      switch: "Switch to script",
+      sameAlert: "Script would also send the alert",
+      sameQuiet: "Script would also stay quiet",
+      differentAlert: "Script would have sent the alert",
+      differentQuiet: "Script would have stayed quiet",
+      unknown: "Script couldn’t check this run: no number was recorded",
+    },
     events: {
       label: "Event",
       server: "MCP server",

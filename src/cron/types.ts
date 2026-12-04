@@ -29,6 +29,7 @@ import type {
   CronToolsAllowExecTarget,
   CronToolsAllowExecTargetRequirement,
 } from "./scheduled-tool-policy.js";
+import type { CronRunReading } from "./script-offer.js";
 import type { CronStreamSandboxTarget } from "./stream-sandbox-target.js";
 import type { CronActiveHours, CronJobBase, CronPacing } from "./types-shared.js";
 
@@ -278,6 +279,8 @@ export type CronJobExecutionResult = CronRunOutcome &
     scriptStateChanged?: boolean;
     scriptState?: unknown;
     triggerEval?: CronTriggerEvalOutcome;
+    /** Numbers an agent turn's commands printed, kept for the script comparison. */
+    readings?: CronRunReading[];
   };
 
 /** One run's requested delay before the same paced job or one-shot continuation runs again. */

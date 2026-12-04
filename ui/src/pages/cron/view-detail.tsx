@@ -122,6 +122,7 @@ export function DetailView(
                   </Show>
                   <RunHistory
                     {...props}
+                    job={job()}
                     runsInProgress={
                       isCronJobRunning(job())
                         ? [{ ...job(), runningAtMs: job().state.runningAtMs }]

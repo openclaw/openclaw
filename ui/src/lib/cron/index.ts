@@ -422,6 +422,16 @@ export async function toggleCronJob(
   return updated;
 }
 
+/** Replaces the agent turn with the script its history matched; schedule and delivery stay. */
+export async function switchCronJobToScript(state: CronState, job: CronJob, script: string) {
+  await withCronBusy(state, job, async (client, _reportFeedback, isCurrent) => {
+    const patch = { payload: { kind: "script", script, toolsAllow: ["exec"] } };
+    if (await updateCronJobDefinition(state, client, job, patch, "save", isCurrent)) {
+      await Promise.all([reloadCronJobsSnapshot(state), loadCronRuns(state)]);
+    }
+  });
+}
+
 export async function runCronJob(state: CronState, jobId: string) {
   const job =
     state.cronEditingJob?.id === jobId

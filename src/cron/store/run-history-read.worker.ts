@@ -41,7 +41,7 @@ const RESPONSE_KEYS = [
   "provider",
   "usage",
 ];
-const TRACE_KEYS = ["diagnostics", "delivery", "failureNotificationDelivery"];
+const TRACE_KEYS = ["diagnostics", "delivery", "failureNotificationDelivery", "readings"];
 const CANDIDATE_BATCH_SIZE = 512;
 
 function historyQuery(db: EngineConnection, keys: string[], search: boolean) {

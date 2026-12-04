@@ -17,6 +17,7 @@ import { parseAutomationResult } from "./automation-result.js";
 import { resolveCronCompletionStatus } from "./completion-status.js";
 import { isCronTimeoutErrorText } from "./execution-error-constants.js";
 import { normalizeCronRunDiagnosticsCore } from "./run-diagnostics-normalize.js";
+import { parseCronRunReadings, type CronRunReading } from "./script-offer.js";
 import type { CronJsonValue as JsonValue, CronRunRecord } from "./store/run-history.types.js";
 
 type CronRunLogEntry = import("./run-log-types.js").CronRunLogEntry;
@@ -142,6 +143,7 @@ export function cronRunLogEntryToDetail(
     storeKey: string;
     triggerEval?: { fired: boolean; stateChanged: boolean; state?: unknown };
     scriptResult?: { scriptStateChanged?: boolean; scriptState?: unknown };
+    readings?: CronRunReading[];
   },
 ): JsonValue {
   const detail = toJsonValue({
@@ -181,6 +183,7 @@ export function cronRunLogEntryToDetail(
     model: entry.model,
     provider: entry.provider,
     usage: entry.usage,
+    readings: options.readings,
   });
   return detail ?? { kind: CRON_RUN_DETAIL_KIND };
 }
@@ -255,6 +258,13 @@ export function cronRunRecordToScriptRunResult(
       ? { scriptState: record.detail.scriptState }
       : {}),
   };
+}
+
+/** Reads the numbers a run's commands printed without exposing them in run history. */
+export function cronRunRecordToReadings(
+  record: Pick<CronRunRecord, "detail">,
+): CronRunReading[] | undefined {
+  return isJsonObject(record.detail) ? parseCronRunReadings(record.detail.readings) : undefined;
 }
 
 /** Preserves the released history row status vocabulary. */
