@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi, type Mock, type MockInstance } from "vitest";
 import type { runEmbeddedAgent as executeEmbeddedAgent } from "../agents/embedded-agent.js";
@@ -12,9 +13,11 @@ import {
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import * as sessionIdentity from "../config/sessions/session-accessor.sqlite-identity.js";
+import type { SessionGoal } from "../config/sessions/types.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { initializeGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import { sessionGoalStateKey } from "../shared/session-goal-display.js";
 import type { RespondFn } from "./server-methods/types.js";
 import { prepareGatewayReplyRuntimeForTest, writeSessionStore } from "./test-helpers.js";
 import { getTestPluginRegistry } from "./test-helpers.plugin-registry.js";
@@ -46,6 +49,73 @@ export function readGoalChatUserMessages(scope: GoalChatScope) {
     }
     return event.message.role === "user" ? [event.message] : [];
   });
+}
+
+export async function expectGuardedCodexResumeRefusals(fixture: {
+  scope: GoalChatScope;
+  goal: SessionGoal;
+  request: Record<string, unknown>;
+  update: (params: Record<string, unknown>) => Promise<Mock<RespondFn>>;
+  waitForDispatchEnd: () => Promise<void>;
+  runEmbeddedAgent: MockInstance<typeof executeEmbeddedAgent>;
+  infer: () => void;
+}): Promise<void> {
+  const { scope, goal, request, update, waitForDispatchEnd, runEmbeddedAgent, infer } = fixture;
+  const expectRebound = (response: Mock<RespondFn>) => {
+    const [ok, , error] = response.mock.calls[0] ?? [];
+    expect(ok).toBe(false);
+    expect(error).toMatchObject({
+      code: "INVALID_REQUEST",
+      details: { code: "GOAL_OPERATION_REJECTED", reason: "goal-rebound" },
+    });
+    expect(error?.retryable).toBeUndefined();
+    expect(infer).not.toHaveBeenCalled();
+    expect(readGoalChatUserMessages(scope)).toHaveLength(1);
+  };
+
+  const active = { ...goal, status: "active" as const, completedAt: undefined };
+  await patchSessionEntryCore(scope, () => ({ goal: active }));
+  const edit = await update({
+    sessionKey: scope.sessionKey,
+    sessionId: scope.sessionId,
+    goalId: goal.id,
+    action: "edit",
+    objective: "Edited checklist",
+    operationId: randomUUID(),
+    issuedAtMs: Date.now(),
+  });
+  expect(edit.mock.calls[0]?.[0]).toBe(true);
+  const edited = loadSessionEntry(scope)!;
+  expect(edited.goal).toMatchObject({
+    id: goal.id,
+    objective: "Edited checklist",
+    status: "active",
+  });
+
+  expectRebound(
+    await update({
+      ...request,
+      operationId: randomUUID(),
+      expectedGoalStateHash: sha256Hex(sessionGoalStateKey(active)),
+    }),
+  );
+  expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+  expect(loadSessionEntry(scope)?.goal).toEqual(edited.goal);
+  expect(loadSessionEntry(scope)?.lastRunId).toBe(edited.lastRunId);
+
+  // A second change after admission exercises the transactional rejection and Goal ACK.
+  await patchSessionEntryCore(scope, () => ({ goal }));
+  const later = { ...active, objective: "Checklist changed during runtime admission" };
+  runEmbeddedAgent.mockImplementationOnce(async (params) => {
+    await patchSessionEntryCore(scope, () => ({ goal: later }));
+    await params.userTurnTranscriptRecorder?.persistApproved();
+    throw new Error("Guarded Goal persistence unexpectedly returned");
+  });
+  expectRebound(await update({ ...request, operationId: randomUUID() }));
+  await waitForDispatchEnd();
+  expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
+  expect(loadSessionEntry(scope)?.goal).toEqual(later);
+  await patchSessionEntryCore(scope, () => ({ goal }));
 }
 
 export function expectGoalChatRetryResponses(

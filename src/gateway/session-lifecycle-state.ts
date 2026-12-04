@@ -36,6 +36,7 @@ type GatewaySessionLifecycleEventParams = {
   agentId?: string;
   clientRunId?: string;
   event: LifecycleEventLike & { preserveSessionActivity?: true };
+  goalResumeRefused?: boolean;
   assertCommitAllowed?: () => void;
   onFailureNoticeRecorded?: () => void;
   expectedWriter?: {
@@ -201,6 +202,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         gatewayShutdown: resumeOnShutdown,
         visibleActivityAt,
         expectedWriter: params.expectedWriter,
+        goalResumeRefused: params.goalResumeRefused,
         providerReview: providerReview
           ? {
               target: providerReview.target,

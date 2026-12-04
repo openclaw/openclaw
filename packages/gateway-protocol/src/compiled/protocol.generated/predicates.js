@@ -1446,7 +1446,7 @@ var External = [
     /(^send$|^receive$)/u,
     /(^sessionKey$|^agentId$|^sessionId$|^goalId$|^operationId$|^issuedAtMs$|^action$|^objective$|^expectedGoalUpdatedAt$|^expectedRunId$)/u,
     /(^sessionKey$|^agentId$|^sessionId$|^goalId$|^operationId$|^issuedAtMs$|^action$|^objective$)/u,
-    /(^sessionKey$|^agentId$|^sessionId$|^goalId$|^operationId$|^issuedAtMs$|^action$|^note$)/u,
+    /(^sessionKey$|^agentId$|^sessionId$|^goalId$|^operationId$|^issuedAtMs$|^action$|^note$|^expectedGoalStateHash$)/u,
     /(^sessionKey$|^agentId$|^sessionId$|^goalId$|^operationId$|^issuedAtMs$)/u,
     /(^sessionKey$|^agentId$|^sessionId$|^reviewId$|^idempotencyKey$)/u,
     /(^targets$|^patch$)/u,
@@ -16573,7 +16573,10 @@ var External = [
     check_23(value.operationId) &&
     check_8(value.issuedAtMs) &&
     check_2471(value.action) &&
-    (value.note === void 0 || !("note" in value) || check_2472(value.note)),
+    (value.note === void 0 || !("note" in value) || check_2472(value.note)) &&
+    (value.expectedGoalStateHash === void 0 ||
+      !("expectedGoalStateHash" in value) ||
+      check_230(value.expectedGoalStateHash)),
   check_2471 = (value) =>
     check_376(value) || check_377(value) || check_378(value) || check_379(value),
   check_2472 = (value) =>

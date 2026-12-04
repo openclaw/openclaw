@@ -8,6 +8,7 @@ import {
   resolvePreparedSessionEntryResetFreshness,
   resolveSessionEntryResetFreshness,
 } from "../../config/sessions/entry-freshness.js";
+import { assertSessionGoalState } from "../../config/sessions/goals-operation-policy.js";
 import type { SessionTranscriptTurnMutation } from "../../config/sessions/goals-operations.types.js";
 import type { SessionLifecycleTimestamps } from "../../config/sessions/lifecycle.types.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -48,6 +49,12 @@ export function resolveRuntimeGoalAdmission(
   acpMeta: SessionEntry["acp"] | null,
 ): "local" | "worker" | undefined {
   const { session, request, context, client } = params;
+  const { goalOperation } = request;
+  if (goalOperation?.action === "resume" && goalOperation.expectedGoalStateHash !== undefined) {
+    // Don't start a runtime whose failure would pause an already-edited Goal.
+    // The writer repeats the check at commit.
+    assertSessionGoalState(current.entry?.goal, goalOperation);
+  }
   const cfg = context.getRuntimeConfig();
   const local = !placement || placement.state === "local";
   if (

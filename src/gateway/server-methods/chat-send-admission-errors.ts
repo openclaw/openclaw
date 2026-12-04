@@ -68,7 +68,10 @@ export function respondChatSendAdmissionError(
   }
   if (error instanceof SessionGoalOperationError) {
     return respondError(respond, ErrorCodes.INVALID_REQUEST, error.message, {
-      details: { reason: `goal-${error.code}` },
+      details:
+        error.code === "goal-rebound"
+          ? { code: "GOAL_OPERATION_REJECTED", reason: error.code }
+          : { reason: `goal-${error.code}` },
     });
   }
   const reason = error instanceof Error ? error.message : undefined;

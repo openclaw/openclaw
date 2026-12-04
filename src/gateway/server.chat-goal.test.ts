@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -32,6 +33,7 @@ import {
   rpcSourceTesting,
 } from "../sessions/session-lifecycle-admission.test-support.js";
 import { listSessionStateEventsSince } from "../sessions/session-state-events.js";
+import { sessionGoalStateKey } from "../shared/session-goal-display.js";
 import * as skillLibrarySelection from "../skills/library/selection.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
@@ -51,6 +53,7 @@ import { registerGoalReplacementCases } from "./server.chat-goal-replacement.tes
 import { registerWorkerGoalChatCases } from "./server.chat-goal-workers.test-support.js";
 import {
   goalAgentResult,
+  expectGuardedCodexResumeRefusals,
   createGoalChatStartRequest,
   expectGoalChatRetryResponses,
   installReplyDispatchHook,
@@ -60,6 +63,7 @@ import {
   registerGoalChatSpawnCases,
 } from "./server.chat-goal.test-support.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
+import { createSessionGoalFixture } from "./session-goal.test-support.js";
 import { seedDeletedSessionTranscript } from "./session-history-fixture.test-support.js";
 import {
   bindSessionRowProjection,
@@ -801,6 +805,40 @@ describe("Goal chat admission and continuation", () => {
     }
   });
 
+  it("rejects stale Goal resume after another client edits the paused objective", async () => {
+    const goal = createSessionGoalFixture(randomUUID(), "Original checklist", { status: "paused" });
+    await patchSessionEntryCore(scope(), () => ({ goal }));
+    const target = { sessionKey, sessionId, goalId: goal.id, issuedAtMs: Date.now() };
+    const delayed = {
+      ...target,
+      operationId: randomUUID(),
+      action: "resume",
+      expectedGoalStateHash: sha256Hex(sessionGoalStateKey(goal)),
+    };
+    const edited = await rpc(
+      "sessions.goal.update",
+      { ...target, operationId: randomUUID(), action: "edit", objective: "Edited checklist" },
+      undefined,
+      { ...client, connId: "goal-chat-other-ui" },
+    );
+    expect(edited.mock.calls[0]?.[0]).toBe(true);
+    // Two revisions can share one millisecond.
+    await patchSessionEntryCore(scope(), (entry) => ({
+      goal: { ...entry.goal!, updatedAt: goal.updatedAt },
+    }));
+    const rejected = await rpc("sessions.goal.update", delayed);
+    expect(rejected.mock.calls[0]?.[0]).toBe(false);
+    expect(rejected.mock.calls[0]?.[2]).toMatchObject({
+      details: { code: "GOAL_OPERATION_REJECTED", reason: "goal-rebound" },
+    });
+    expect(loadSessionEntry(scope())?.goal).toMatchObject({
+      id: goal.id,
+      objective: "Edited checklist",
+      status: "paused",
+    });
+    await expectNoDispatch();
+  });
+
   it.each(["openclaw", "codex", "codex-unrecorded"] as const)(
     "resumes the same completed Goal once with %s",
     async (harnessId) => {
@@ -827,6 +865,7 @@ describe("Goal chat admission and continuation", () => {
       const goal = loadSessionEntry(scope())?.goal;
       expect(goal).toBeDefined();
       const runtimeSpies: Array<{ mockRestore(): void }> = [];
+      const infer = vi.fn(() => modelStarted.resolve(undefined));
       if (harnessId !== "openclaw") {
         registerAgentHarness({
           id: "codex",
@@ -865,7 +904,7 @@ describe("Goal chat admission and continuation", () => {
             objective,
             status: "active",
           });
-          modelStarted.resolve(undefined);
+          infer();
           return goalAgentResult(params.sessionId, "Goal work continued.");
         });
       }
@@ -879,18 +918,33 @@ describe("Goal chat admission and continuation", () => {
             ? { ...entry.goal, status: "complete", completedAt: Date.now() }
             : undefined,
         }));
-        expect(loadSessionEntry(scope())?.agentHarnessId).toBe(
-          harnessId === "codex-unrecorded" ? undefined : harnessId,
-        );
+        const saved = loadSessionEntry(scope())!;
+        expect(saved.agentHarnessId).toBe(harnessId === "codex-unrecorded" ? undefined : harnessId);
+        const before = saved.goal!;
         const request = {
           sessionKey,
           sessionId,
           goalId: goal?.id,
           action: "resume",
+          ...(harnessId === "codex-unrecorded"
+            ? {}
+            : { expectedGoalStateHash: sha256Hex(sessionGoalStateKey(before)) }),
           note: "Prioritize the changelog; keep /stop as quoted text.",
           operationId: randomUUID(),
           issuedAtMs: Date.now(),
         };
+        const expectedRuns = harnessId === "codex" ? 3 : 2;
+        if (harnessId === "codex") {
+          await expectGuardedCodexResumeRefusals({
+            scope: scope(),
+            goal: before,
+            request,
+            update: (params) => rpc("sessions.goal.update", params, undefined, requestClient),
+            waitForDispatchEnd,
+            runEmbeddedAgent,
+            infer,
+          });
+        }
         modelStarted = createDeferred();
         const emit = sessionChangeEvents.emitSessionsChanged;
         const notification = vi
@@ -931,7 +985,7 @@ describe("Goal chat admission and continuation", () => {
           id: goal?.id,
           status: "active",
         });
-        await waitForModelRun(2);
+        await waitForModelRun(expectedRuns);
         await waitForDispatchEnd();
         expect(loadSessionEntry(scope())?.goal).toMatchObject({
           id: goal?.id,
@@ -951,8 +1005,8 @@ describe("Goal chat admission and continuation", () => {
             objective,
           );
         }
-        expect(runEmbeddedAgent.mock.calls[1]?.[0].prompt).toContain(request.note);
-        expect(runEmbeddedAgent.mock.calls[1]?.[0].prompt).toContain("call get_goal");
+        expect(runEmbeddedAgent.mock.lastCall?.[0].prompt).toContain(request.note);
+        expect(runEmbeddedAgent.mock.lastCall?.[0].prompt).toContain("call get_goal");
         const history = await rpc("chat.history", { sessionKey });
         expect(history.mock.calls[0]?.[0]).toBe(true);
         const result = history.mock.calls[0]?.[1] as {
@@ -966,7 +1020,7 @@ describe("Goal chat admission and continuation", () => {
           replayed: true,
           runId: request.operationId,
         });
-        expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
+        expect(runEmbeddedAgent).toHaveBeenCalledTimes(expectedRuns);
         expect(userMessages()).toHaveLength(2);
       } finally {
         for (const spy of runtimeSpies) {

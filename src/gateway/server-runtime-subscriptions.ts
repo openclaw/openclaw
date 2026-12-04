@@ -434,6 +434,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           : {};
         const prepareLifecyclePersistence = (sessionKey: string, agentId = sessionAgentId) => {
           const persistence = sessionLifecyclePersistence.observe({
+            goalResumeRefused: terminal && trackedEntry?.adapter.goalResumeRefused?.(),
             sessionKey,
             ...(agentId ? { agentId } : {}),
             event: evt,

@@ -6,6 +6,7 @@ import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { normalizeMessageClientSources } from "../../chat/message-client-source.js";
+import { SessionGoalOperationError } from "../../config/sessions/goals-operations.types.js";
 import { hasSessionActiveAutoModelFallback } from "../../config/sessions/model-override-provenance.js";
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import {
@@ -18,6 +19,7 @@ import {
   measureDiagnosticsTimelineSpan,
   observeDiagnosticsTimelinePhases,
 } from "../../infra/diagnostics-timeline.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
 import type {
@@ -60,6 +62,7 @@ type GatewayChatUserTurnController = {
   persistBestEffort: GatewayChatUserTurnPersist;
   recorder: UserTurnTranscriptRecorder;
   replyContextFieldsPromise?: Promise<ChatSendReplyContextFields>;
+  getGoalPersistenceRejection: () => SessionGoalOperationError | undefined;
   getSessionInitializationOptions: () => Pick<
     InternalGetReplyOptions,
     | "requestedSessionId"
@@ -191,8 +194,23 @@ export function createGatewayChatUserTurnController(params: {
     : Promise.resolve(baseInput);
   let contextFreeCommand = false;
   let mentionCommit: Promise<void> | undefined;
-  const onPersistenceError = (error: unknown) =>
+  let goalPersistenceRejection: SessionGoalOperationError | undefined;
+  let goalPersistenceOutcomeUnknown = false;
+  const onPersistenceError = (error: unknown) => {
+    if (admission.runtimeGoal && !goalPersistenceOutcomeUnknown) {
+      if (
+        hasSqliteWorkerOutcomeUnknown(error) ||
+        (error instanceof SessionGoalOperationError && error.code === "receipt-invalid")
+      ) {
+        // A missing or unreadable settlement can hide a committed operation.
+        goalPersistenceOutcomeUnknown = true;
+        goalPersistenceRejection = undefined;
+      } else if (error instanceof SessionGoalOperationError) {
+        goalPersistenceRejection = error;
+      }
+    }
     params.warn(`gateway user transcript persistence failed: ${formatForLog(error)}`);
+  };
   const captureWorkerGoalSource = () =>
     captureWorkerTurnInputSource({
       agentId: session.agentId,
@@ -440,6 +458,14 @@ export function createGatewayChatUserTurnController(params: {
         }
       : {}),
   });
+  if (
+    admission.runtimeGoal &&
+    request.goalOperation?.action === "resume" &&
+    request.goalOperation.expectedGoalStateHash !== undefined
+  ) {
+    admission.activeRunAbort.entry.adapter.goalResumeRefused = () =>
+      goalPersistenceRejection?.code === "goal-rebound" && !recorder.hasPersisted();
+  }
   bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: admission.acquireInputActor });
   const persist: GatewayChatUserTurnController["persist"] = async (options) => {
     if (options?.contextFreeCommand === true && !recorder.hasPersisted()) {
@@ -471,6 +497,7 @@ export function createGatewayChatUserTurnController(params: {
     },
     recorder,
     replyContextFieldsPromise,
+    getGoalPersistenceRejection: () => goalPersistenceRejection,
     getSessionInitializationOptions: () => ({
       requestedSessionId: session.requestedSessionId,
       resumeRequestedSession: request.reconnectResumeRequested,

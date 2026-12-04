@@ -32,6 +32,7 @@ export type SessionLifecyclePatchInput = {
   lifecycleRevision?: string;
   exactCronRun: boolean;
   gatewayShutdown?: true;
+  goalResumeRefused?: boolean;
   providerReview?: SessionLifecycleProviderReview;
   /** When the newest visible assistant row in the transcript arrived; drives unread at run end. */
   visibleActivityAt?: number;
@@ -471,6 +472,8 @@ export function projectSessionLifecyclePatch(
       (terminal?.reason === "cancelled" && terminal.stopReason !== "restart"));
   if (
     (patch.status === "failed" || patch.status === "timeout" || stopped) &&
+    // A refused Resume still settles its run, but cannot pause the edited Goal.
+    !params.goalResumeRefused &&
     entry.goal?.status === "active" &&
     entry.goal.updatedAt <= endedAt
   ) {

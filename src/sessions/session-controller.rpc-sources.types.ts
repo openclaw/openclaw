@@ -38,6 +38,8 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   projectSessionTerminalPersisted?: boolean;
   /** The producer observed its terminal outcome; raw cleanup may still be settling. */
   terminalOutcomeObserved?: boolean;
+  /** This source's guarded Resume was refused before its input committed. */
+  goalResumeRefused?: () => boolean;
   /** Native lifecycle delegates the source's chat error response to detached dispatch. */
   chatErrorDispatchOwned?: true;
   /** A terminal lifecycle event was observed and is awaiting persistence. */

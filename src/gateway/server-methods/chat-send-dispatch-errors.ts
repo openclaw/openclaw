@@ -536,6 +536,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
       await persistGatewaySessionLifecycleEvent({
         sessionKey,
         ...(agentId ? { agentId } : {}),
+        goalResumeRefused: activeRunAbort.entry.adapter.goalResumeRefused?.(),
         expectedWriter: {
           ...(dispatchError.allowUnstartedFailure ? { allowUnstartedFailure: true } : {}),
           runId: clientRunId,

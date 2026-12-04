@@ -222,6 +222,12 @@ async function handleSessionGoalMutation(
       });
       return;
     }
+    const statusOptions = {
+      ...("note" in request && request.note ? { note: request.note } : {}),
+      ...("expectedGoalStateHash" in request
+        ? { expectedGoalStateHash: request.expectedGoalStateHash }
+        : {}),
+    };
     if (request.action === "resume") {
       const { handleSessionGoalResumeChat } = await import("./chat-send-handler.js");
       const message =
@@ -239,18 +245,14 @@ async function handleSessionGoalMutation(
             deliver: false,
           },
         },
-        { ...identity, action: "resume", ...(request.note ? { note: request.note } : {}) },
+        { ...identity, action: "resume", ...statusOptions },
       );
       return;
     }
     const operation = (
       request.action === "edit"
         ? { ...identity, action: "edit", objective: request.objective }
-        : {
-            ...identity,
-            action: request.action,
-            ...("note" in request && request.note ? { note: request.note } : {}),
-          }
+        : { ...identity, action: request.action, ...statusOptions }
     ) satisfies SessionGoalOperation;
     const committed = await runSessionMutation({
       target: captureSessionTarget({

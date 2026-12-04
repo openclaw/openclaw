@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { sessionGoalStateKey } from "../../shared/session-goal-display.js";
 import {
   SessionGoalOperationError,
   type SessionGoalOperation,
@@ -56,6 +57,28 @@ export function operationFingerprint(operation: SessionGoalOperation): string {
   );
 }
 
+/** Check that an operation still targets the Goal and, when supplied, its reviewed state. */
+export function assertSessionGoalState(
+  goal: SessionGoal | undefined,
+  { goalId, expectedGoalStateHash }: { goalId: string; expectedGoalStateHash?: string },
+): asserts goal is SessionGoal {
+  if (!goal || goal.id !== goalId) {
+    throw new SessionGoalOperationError(
+      "goal-rebound",
+      "Goal changed or was cleared; refresh before trying again.",
+    );
+  }
+  if (
+    expectedGoalStateHash !== undefined &&
+    sha256Hex(sessionGoalStateKey(goal)) !== expectedGoalStateHash
+  ) {
+    throw new SessionGoalOperationError(
+      "goal-rebound",
+      "Goal changed; review its current state before trying again.",
+    );
+  }
+}
+
 /** Apply the same policy used by text commands to the fresh row inside the commit section. */
 export function applySessionGoalOperation(
   entry: SessionEntry,
@@ -66,12 +89,7 @@ export function applySessionGoalOperation(
     if (operation.action === "start") {
       return buildCreatedSessionGoal(entry, operation, now);
     }
-    if (!entry.goal || entry.goal.id !== operation.goalId) {
-      throw new SessionGoalOperationError(
-        "goal-rebound",
-        "Goal changed or was cleared; refresh before trying again.",
-      );
-    }
+    assertSessionGoalState(entry.goal, operation);
     if (operation.action === "replace") {
       if (
         (entry.lifecycleRunId ?? entry.lastRunId) !== operation.expectedRunId ||

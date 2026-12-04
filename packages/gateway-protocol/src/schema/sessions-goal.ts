@@ -61,6 +61,7 @@ export const SessionsGoalUpdateParamsSchema = Type.Union([
     ...GoalOperationIdentity,
     action: stringLiteralUnion(["pause", "resume", "complete", "block"]),
     note: Type.Optional(Type.String({ maxLength: 2_000 })),
+    expectedGoalStateHash: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
   }),
 ]);
 export const SessionsGoalClearParamsSchema = closedObject(GoalOperationIdentity);

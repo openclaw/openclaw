@@ -100,6 +100,7 @@ export function createSessionLifecyclePersistenceOwner() {
         sessionKey: params.sessionKey,
         ...(params.agentId ? { agentId: params.agentId } : {}),
         event: params.event,
+        goalResumeRefused: params.goalResumeRefused,
         ...(params.clientRunId ? { clientRunId: params.clientRunId } : {}),
         ...(authority || params.writeContext
           ? {

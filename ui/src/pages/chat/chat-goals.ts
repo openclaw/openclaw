@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   SessionsGoalClearParams,
@@ -8,6 +10,7 @@ import {
   splitCommandAction,
 } from "../../../../src/auto-reply/reply/commands-slash-parse.js";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
+import { sessionGoalStateKey } from "../../../../src/shared/session-goal-display.js";
 import type { GatewaySessionRow, SessionGoal } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
@@ -300,7 +303,7 @@ export function bindChatGoalActions(
   isCurrentAgent: () => boolean,
 ): ChatGoalActionHandler {
   const { sessionKey, currentSessionId } = host;
-  const expectedResumeStatus = goal?.status;
+  const expectedResume = goal ? { ...goal } : undefined;
   const presentedId = goal?.id;
   return (goalId, action, note) => {
     if (
@@ -311,7 +314,7 @@ export function bindChatGoalActions(
     ) {
       void mutateChatGoal(host, {
         goalId,
-        expectedResumeStatus,
+        expectedResume,
         ...(action === "resume" ? { action, note } : { action }),
       });
     }
@@ -428,7 +431,7 @@ export async function submitChatGoalDraft(
 
 export async function mutateChatGoal(
   host: ChatHost,
-  action?: ChatGoalMutationAction & { expectedResumeStatus?: SessionGoal["status"] },
+  action?: ChatGoalMutationAction & { expectedResume?: SessionGoal },
   expectedOperation?: GoalOperation,
 ): Promise<boolean> {
   const client = host.client;
@@ -499,17 +502,24 @@ export async function mutateChatGoal(
     if (!sessionId || isInitialChatHistoryUnavailable(host)) {
       return rejectGoalOperation(host, t("chat.thread.loading"));
     }
+    let expectedGoalStateHash: string | undefined;
     if (action.action === "resume") {
       const row = currentChatGoalSession(host);
       const goal = row?.goal;
-      const { expectedResumeStatus } = action;
+      const { expectedResume } = action;
       const goalChanged = row
         ? goal?.id !== action.goalId ||
-          (expectedResumeStatus !== undefined && goal.status !== expectedResumeStatus)
-        : expectedResumeStatus === "active";
-      if (goalChanged) {
+          (expectedResume !== undefined &&
+            (goal.status !== expectedResume.status ||
+              sessionGoalStateKey(goal) !== sessionGoalStateKey(expectedResume)))
+        : expectedResume?.status === "active";
+      const presented = expectedResume ?? goal;
+      if (goalChanged || !presented || presented.id !== action.goalId) {
         return rejectGoalOperation(host, t("chat.goals.sessionChanged"));
       }
+      expectedGoalStateHash = bytesToHex(
+        sha256(new TextEncoder().encode(sessionGoalStateKey(presented))),
+      );
       if (goal?.status === "active") {
         const hold = chatSendHoldReason(host, sessionKey, false, agentId);
         if (hold) {
@@ -543,7 +553,12 @@ export async function mutateChatGoal(
               }
             : action.action === "edit"
               ? { ...identity, action: "edit", objective: action.objective }
-              : { ...identity, action: action.action, ...(note ? { note } : {}) },
+              : {
+                  ...identity,
+                  action: action.action,
+                  ...(note ? { note } : {}),
+                  ...(expectedGoalStateHash ? { expectedGoalStateHash } : {}),
+                },
       pending: false,
     };
     const validate =
