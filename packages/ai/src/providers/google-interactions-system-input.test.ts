@@ -20,7 +20,7 @@ describe("Google Interactions turn instructions", () => {
       const body = buildGoogleInteractionsParams(
         { ...model, id },
         {
-          messages: [runtime("The current project is amber."), user("Which project is current?")],
+          messages: [user("Which project is current?"), runtime("The current project is amber.")],
         },
       );
       expect(body.input).toEqual([
@@ -36,7 +36,7 @@ describe("Google Interactions turn instructions", () => {
   it("keeps historical instructions byte-stable across tool results and later facts", () => {
     const context: Context = {
       systemPrompt: "Keep the session instructions unchanged.",
-      messages: [runtime("The current project is amber."), user("Read its status.")],
+      messages: [user("Read its status."), runtime("The current project is amber.")],
     };
     const first = buildGoogleInteractionsParams(model, context);
     context.messages.push(
@@ -70,8 +70,8 @@ describe("Google Interactions turn instructions", () => {
         timestamp: 5,
         content: [{ type: "text", text: "The project is ready." }],
       },
-      runtime("The current project is cobalt, not amber."),
       user("Which project is current now?"),
+      runtime("The current project is cobalt, not amber."),
     );
     const next = buildGoogleInteractionsParams(model, context);
     expect(JSON.stringify(next.input.slice(0, continuation.input.length))).toBe(
@@ -93,12 +93,12 @@ describe("Google Interactions turn instructions", () => {
       const body = buildGoogleInteractionsParams(
         { ...model, id },
         {
-          messages: [runtime("The current project is amber."), user("Which project is current?")],
+          messages: [user("Which project is current?"), runtime("The current project is amber.")],
         },
       );
       expect(body.input).toEqual([
-        { type: "user_input", content: [{ type: "text", text: "The current project is amber." }] },
         { type: "user_input", content: [{ type: "text", text: "Which project is current?" }] },
+        { type: "user_input", content: [{ type: "text", text: "The current project is amber." }] },
       ]);
     },
   );
@@ -115,10 +115,10 @@ describe("Google Interactions turn instructions", () => {
 
   it("does not emit an empty, non-text, or standalone system step", () => {
     expect(
-      buildGoogleInteractionsParams(model, { messages: [runtime(" "), user("Hello.")] }).input,
+      buildGoogleInteractionsParams(model, { messages: [user("Hello."), runtime(" ")] }).input,
     ).toEqual([
-      { type: "user_input", content: [{ type: "text", text: " " }] },
       { type: "user_input", content: [{ type: "text", text: "Hello." }] },
+      { type: "user_input", content: [{ type: "text", text: " " }] },
     ]);
     expect(
       buildGoogleInteractionsParams(model, { messages: [runtime("A runtime event.")] }).input,
@@ -128,15 +128,15 @@ describe("Google Interactions turn instructions", () => {
       buildGoogleInteractionsParams(
         { ...model, input: ["text", "image"] },
         {
-          messages: [runtime([image]), user("Describe the image.")],
+          messages: [user("Describe the image."), runtime([image])],
         },
       ).input,
     ).toEqual([
+      { type: "user_input", content: [{ type: "text", text: "Describe the image." }] },
       {
         type: "user_input",
         content: [{ type: "image", mime_type: "image/png", data: "synthetic-image" }],
       },
-      { type: "user_input", content: [{ type: "text", text: "Describe the image." }] },
     ]);
   });
 });

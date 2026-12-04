@@ -126,20 +126,23 @@ function convertMessages<T extends GoogleApiType>(
 
   const systemInput = supportsGoogleInteractionsSystemInput(model.api, model.id);
   let nextIndex = 0;
-  for (const message of messages) {
+  const iterator = messages.values();
+  for (const message of iterator) {
     nextIndex++;
     if (message.role === "user") {
       const next = messages[nextIndex];
       if (
         systemInput &&
-        isRuntimeContextMessage(message) &&
-        next?.role === "user" &&
-        !isRuntimeContextMessage(next)
+        !isRuntimeContextMessage(message) &&
+        next &&
+        isRuntimeContextMessage(next)
       ) {
-        const text = sanitizeSurrogates(runtimeContextContentToText(message.content));
+        const text = sanitizeSurrogates(runtimeContextContentToText(next.content));
         if (text.trim()) {
           steps.push({ type: "system_input", content: [{ type: "text", text }] });
-          continue;
+          // Retained context follows its user in the transcript; only the wire pair is reordered.
+          iterator.next();
+          nextIndex++;
         }
       }
       const sourceContent = message.content;
