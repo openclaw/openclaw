@@ -380,6 +380,19 @@ extension ChatViewModelOutboxTests {
         #expect(vm.replyTarget?.sourceMessageID == "a-1")
     }
 
+    @Test @MainActor func `a reply pill in the composer holds a queued message back`() async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        #expect(await store.enqueueCommand(queuedCommand(id: "queued", text: "queued text")))
+        let editor = try await loadedModel(store)
+        defer { editor.detachTransport() }
+        let messageID = try outboxMessageID(editor, text: "queued text")
+        editor.setReplyTarget(messageID: UUID(), text: "b", senderLabel: "Assistant", sourceMessageID: "b-1")
+        #expect(!editor.canEditOutboxMessage(messageID))
+        editor.clearReplyTarget()
+        #expect(editor.canEditOutboxMessage(messageID))
+    }
+
     @Test @MainActor func `edit after canonical proof confirms and leaves the composer alone`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }

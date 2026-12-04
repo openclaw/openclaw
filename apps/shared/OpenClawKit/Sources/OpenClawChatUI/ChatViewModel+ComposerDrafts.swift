@@ -240,7 +240,7 @@ extension OpenClawChatViewModel {
                 }
                 self.composerDraftSync.insertingAttachmentIDs.subtract(movedIDs)
                 if case let .moved(stored) = result {
-                    if self.replyTarget == nil, let replyToId = command.replyToId {
+                    if let replyToId = command.replyToId {
                         if let original = self.messages.first(where: { $0.transcriptMessageID == replyToId }) {
                             self.setReplyTarget(original, assistantName: self.selectedAgent?.displayName)
                         } else {

@@ -370,7 +370,9 @@ extension OpenClawChatViewModel {
     /// change (that park may follow an accepted attempt). It needs a bound
     /// durable draft to move into.
     public func canEditOutboxMessage(_ messageID: UUID) -> Bool {
-        guard self.composerDraftKey != nil, let state = self.outboxStatesByMessageID[messageID] else { return false }
+        // A reply pill in the composer would claim the moved text; cancel it to edit.
+        guard self.composerDraftKey != nil, self.replyTarget == nil,
+              let state = self.outboxStatesByMessageID[messageID] else { return false }
         guard state.isFailed else { return state == .queued }
         guard let lastError = self.outboxFailuresByMessageID[messageID]?.version.lastError else { return true }
         return lastError != OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError &&
@@ -432,7 +434,7 @@ extension OpenClawChatViewModel {
     private var canRestoreOutboxMessageIntoComposer: Bool {
         self.outboxRestoreEvidence.isComposerPresentationActive && !self.usesWebConversation &&
             !self.isTransportDetached && self.composerDraftKey != nil && self.input.isEmpty &&
-            self.attachments.isEmpty
+            self.attachments.isEmpty && self.replyTarget == nil
     }
 
     /// The proof page belongs to the visible session's delivery target; a row
