@@ -65,6 +65,31 @@ describe("managed template rejection diagnostics", () => {
     service = new ManagedWorktreeService({ env, getConfig: () => ({}) });
   });
 
+  it.each([false, true])(
+    "admits an unrelated checkout only after settled failure (unknown: %s)",
+    async (unknown) => {
+      service = new ManagedWorktreeService({
+        env,
+        getConfig: () => ({ worktreeMaxCount: 1 }),
+      });
+      const create = (name: string) => service.create({ repoRoot: repo, baseRef: "HEAD", name });
+      const error = unknown
+        ? new SqliteWorkerError("release failed", "outcome-unknown")
+        : new Error("release failed");
+      vi.spyOn(templateRegistry, "releaseTemplateReaderAsync").mockRejectedValueOnce(error);
+      await expect(create("interrupted")).rejects.toThrow("release failed");
+      if (unknown) {
+        await expect(create("unrelated")).rejects.toThrow(/worktree cap 1 reached/i);
+      } else {
+        const next = await create("unrelated");
+        expect(await git(next.path, "branch", "--show-current")).toBe("openclaw/unrelated");
+      }
+      expect(await git(repo, "worktree", "list", "--porcelain")).toContain(
+        "branch refs/heads/openclaw/interrupted",
+      );
+    },
+  );
+
   it.each(["locked", "constraint", "unknown"] as const)(
     "reports the checkout outcome when template reader release is %s",
     async (settlement) => {

@@ -518,6 +518,8 @@ export function createDesktopPanel(
         credentials,
         viewOnly: !pending.observed.control,
         canResize: pending.observed.canResize,
+        platform: environments.find((e) => e.id === pending.environmentId)?.platform,
+        onClipboardChange: notify,
         sizingMode,
         target,
         onConnect: () => {
@@ -652,6 +654,7 @@ export function createDesktopPanel(
         {
           host,
           surfaceRef: lifecycle.surfaceRef,
+          clipboardText: keyboardTarget()?.clipboardText,
           environments,
           currentId,
           phase,

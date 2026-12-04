@@ -15,9 +15,13 @@ import type { TextIndex, TextQuery } from "./text-contract.js";
 
 type SearchText = (text: RawBuilder<unknown> | string) => RawBuilder<unknown>;
 /** Query text parses through the same separator split as the stored vector. */
-function searchTextFor(textSearchVersion: 1 | 2 | undefined): SearchText {
-  const separators = postgresSearchTokenSeparators;
-  return textSearchVersion === 2
+function searchTextFor(version: 1 | 2 | undefined, index: TextIndex): SearchText {
+  // The transcript column uses C collation; extension indexes keep their native collation.
+  const separators =
+    index.table === "session_transcript_fts" && index.fields[0] === "text"
+      ? sql`${postgresSearchTokenSeparators}::text COLLATE "C"`
+      : postgresSearchTokenSeparators;
+  return version === 2
     ? (text) =>
         /* kysely-allow-raw: The constant class and bound text feed the native parser. */ sql`regexp_replace(${text}, ${separators}, ' ', 'g')`
     : (text) => sql`${text}`;
@@ -75,7 +79,6 @@ export function bindPostgresSearch(
   const config = `${pgSearchName(getPostgresPhysicalFacts(db)!.namespace)}.${pgSearchName(searchConfig)}`;
   const extension = pgSearchName(schema.extensionSchema ?? "public");
   const textSearchVersion = getAdmittedPostgresSchema(db)?.postgresTextSearchVersion;
-  const searchText = searchTextFor(textSearchVersion);
   const store = {};
   const text = Object.fromEntries(
     Object.entries(schema.text ?? {}).map(([name, index]) => [name, { ...index, store }]),
@@ -91,11 +94,11 @@ export function bindPostgresSearch(
       `${index.alias ?? index.table}.${field}`,
     );
   };
-  const requireQuery = (query?: TextQuery) => {
+  const requireQuery = (index: TextIndex, query?: TextQuery) => {
     if (!query) {
       throw new Error("PostgreSQL rank and snippet require the literal search query");
     }
-    return tsquery(query, config, searchText);
+    return tsquery(query, config, searchTextFor(textSearchVersion, index));
   };
   // In v2 punctuation has already been split: no compound tokens overlap and each
   // parser token can be fed back to the admitted dictionaries independently. Parse
@@ -104,6 +107,7 @@ export function bindPostgresSearch(
   // from a rejected dictionary output (one position apart from adjacency).
   const lexemeStream = (
     input: RawBuilder<unknown>,
+    searchText: SearchText,
   ) => /* kysely-allow-raw: Native parsing keeps order, multiplicity and dictionary gaps without the vector's position caps. */ sql`(
       WITH tokens AS MATERIALIZED (
         SELECT token COLLATE "C" AS token, n FROM ts_parse('pg_catalog.default', ${searchText(input)})
@@ -118,8 +122,9 @@ export function bindPostgresSearch(
     vector: RawBuilder<unknown>,
     source: RawBuilder<unknown>,
     query: TextQuery,
+    searchText: SearchText,
   ) => {
-    const indexed = /* kysely-allow-raw: Native positional predicate. */ sql<boolean>`${vector} @@ ${requireQuery(query)}`;
+    const indexed = /* kysely-allow-raw: Native positional predicate. */ sql<boolean>`${vector} @@ ${tsquery(query, config, searchText)}`;
     if (
       textSearchVersion !== 2 ||
       (query.kind !== "all" && query.kind !== "any") ||
@@ -135,16 +140,14 @@ export function bindPostgresSearch(
     const clauses = query.kind === "all" ? positional : query.clauses;
     const candidate = tsquery(query, config, searchText, sql`plainto_tsquery`);
     const aggregate = query.kind === "all" ? sql`bool_and` : sql`bool_or`;
-    // Only the transcript source has C collation. Parse query atoms with the
-    // admitted configuration so their punctuation follows the database locale.
     const document = sql`CASE WHEN ${source} COLLATE "C" !~ '[^a-z0-9[:space:][:punct:]]|[a-z][0-9]|[0-9][a-z]|[a-z0-9]{128}' THEN
         -- The simple dictionary leaves short lowercase ASCII words and integers unchanged.
         -- Hex 20 is a space and cannot straddle two ASCII letter or digit encodings.
         replace(encode(convert_to(btrim(regexp_replace(${source} COLLATE "C", '[^a-z0-9]+', ' ', 'g')), 'UTF8'), 'hex'), '20', ':')
-      ELSE ${lexemeStream(source)} END`;
+      ELSE ${lexemeStream(source, searchText)} END`;
     // Compile the bounded query patterns independently of the row. Hex keeps
     // literal dictionary output distinct from a position boundary (:) or gap (?).
-    const patterns = sql`ARRAY(SELECT ':' || nullif(btrim(${lexemeStream(sql`atom.text`)}, ':?'), '') ||
+    const patterns = sql`ARRAY(SELECT ':' || nullif(btrim(${lexemeStream(sql`atom.text`, searchText)}, ':?'), '') ||
         CASE WHEN atom.prefix THEN '' ELSE ':' END FROM (
           SELECT * FROM json_to_recordset(${JSON.stringify(clauses)}::json) AS a(text text, prefix boolean)
           LIMIT ${sql.lit(clauses.length)}
@@ -173,6 +176,7 @@ export function bindPostgresSearch(
       ? {
           match(index, query) {
             const column = relation(index, query.kind === "contains" ? index.fields[0] : undefined);
+            const searchText = searchTextFor(textSearchVersion, index);
             // Long intent prompts can exceed PostgreSQL's tsquery tree limit.
             // Ordinary queries keep the indexable single-tsquery predicate.
             if (
@@ -194,7 +198,12 @@ export function bindPostgresSearch(
               return /* kysely-allow-raw: PostgreSQL's literal trigram predicate returns boolean. */ sql<boolean>`${column} ILIKE ${pattern} ESCAPE '\\'`;
             }
             if (index === text.transcript) {
-              return completePhraseMatch(column, relation(index, index.fields[0]), query);
+              return completePhraseMatch(
+                column,
+                relation(index, index.fields[0]),
+                query,
+                searchText,
+              );
             }
             return /* kysely-allow-raw: PostgreSQL's tsvector predicate returns boolean. */ sql<boolean>`${column} @@ ${tsquery(query, config, searchText)}`;
           },
@@ -213,7 +222,7 @@ export function bindPostgresSearch(
             const rankFunction =
               options?.postgres?.rank === "frequency" ? sql`ts_rank` : sql`ts_rank_cd`;
             return {
-              value: /* kysely-allow-raw: The closed rank choice selects a native numeric function. */ sql<number>`${rankFunction}(${column}, ${requireQuery(query)}, ${options?.postgres?.normalization ?? 2})`,
+              value: /* kysely-allow-raw: The closed rank choice selects a native numeric function. */ sql<number>`${rankFunction}(${column}, ${requireQuery(index, query)}, ${options?.postgres?.normalization ?? 2})`,
               order: "desc",
               toRank: (raw) => raw,
             };
@@ -230,7 +239,7 @@ export function bindPostgresSearch(
             const chars = Math.max(1, Math.min(500, Math.trunc(maxChars)));
             const column = relation(index, field);
             if (textSearchVersion !== 2) {
-              return /* kysely-allow-raw: The native headline is bounded text from the admitted field. */ sql<string>`left(ts_headline(${sql.lit(config)}::regconfig, ${column}, ${requireQuery(query)}, ${options}), ${chars})`;
+              return /* kysely-allow-raw: The native headline is bounded text from the admitted field. */ sql<string>`left(ts_headline(${sql.lit(config)}::regconfig, ${column}, ${requireQuery(index, query)}, ${options}), ${chars})`;
             }
             // Version 2 queries split punctuation-joined words, so the headline must parse the
             // same split to find the matching passage. Replacing each punctuation character with
@@ -238,13 +247,14 @@ export function bindPostgresSearch(
             // original field and keeps its displayed punctuation. Both OFFSET 0 fences prevent
             // subquery pull-up from repeating the normalization and headline at each use.
             const split = sql`regexp_replace(${column}, '[[:punct:]]', ' ', 'g')`;
-            return /* kysely-allow-raw: The native headline locates bounded text inside the admitted field. */ sql<string>`(SELECT left(substr(${column}, strpos(normalized, headline), length(headline)), ${chars}) FROM (SELECT normalized, ts_headline(${sql.lit(config)}::regconfig, normalized, ${requireQuery(query)}, ${options}) AS headline FROM (SELECT ${split} AS normalized OFFSET 0) AS headline_input OFFSET 0) AS headline_result)`;
+            return /* kysely-allow-raw: The native headline locates bounded text inside the admitted field. */ sql<string>`(SELECT left(substr(${column}, strpos(normalized, headline), length(headline)), ${chars}) FROM (SELECT normalized, ts_headline(${sql.lit(config)}::regconfig, normalized, ${requireQuery(index, query)}, ${options}) AS headline FROM (SELECT ${split} AS normalized OFFSET 0) AS headline_input OFFSET 0) AS headline_result)`;
           },
           postgresLocatedSnippet(index, excerpt, lineQuery, maxLines) {
             // ts_headline can mark lexemes outside a matching phrase. Test the complete
             // source lines overlapping its excerpt instead: slicing through a filename or
             // token before parsing could itself create a match that the index never saw.
             const column = relation(index, index.fields[0]);
+            const searchText = searchTextFor(textSearchVersion, index);
             const lineVector = sql`to_tsvector(${sql.lit(config)}::regconfig, ${searchText(sql`line.body`)})`;
             return /* kysely-allow-raw: One bounded native excerpt per selected hit; only its matching line ordinals leave the database. */ sql<string>`(
               WITH excerpt AS MATERIALIZED (SELECT ${excerpt} AS snippet),
@@ -261,7 +271,7 @@ export function bindPostgresSearch(
                   split_part(preceding, chr(10), -1) || snippet || tail, chr(10)
                 ) WITH ORDINALITY AS line(body, n)
                 CROSS JOIN LATERAL (SELECT ${lineVector} AS vector OFFSET 0) AS parsed_line
-                WHERE ${completePhraseMatch(sql`parsed_line.vector`, sql`line.body`, lineQuery)}
+                WHERE ${completePhraseMatch(sql`parsed_line.vector`, sql`line.body`, lineQuery, searchText)}
                 ORDER BY line.n LIMIT ${maxLines})
               )::text FROM passage)`;
           },

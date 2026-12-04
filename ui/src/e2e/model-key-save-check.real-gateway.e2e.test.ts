@@ -243,7 +243,7 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         const row = await expandProvider(page, "fixture");
         const enterKey = async (key: string) => {
-          const button = row.getByRole("button", { name: "Replace API key: Fixture", exact: true });
+          const button = row.getByRole("button", { name: "Replace API key: fixture", exact: true });
           if ((await button.count()) > 0) {
             await button.click();
           }
