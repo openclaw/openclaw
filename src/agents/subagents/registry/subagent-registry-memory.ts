@@ -287,6 +287,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     source: SubagentCompletionCustody["authority"],
     requesterRunInstance?: OperationalRunInstanceRef,
     requesterCompletion?: SubagentCompletionCustody["requesterCompletion"],
+    producingRunModel?: SubagentCompletionCustody["producingRunModel"],
   ) {
     const entry = this.currentValue(row);
     const key = getSubagentRunRuntimeKey(entry);
@@ -305,6 +306,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
       entry,
       requesterRunInstance,
       requesterCompletion,
+      producingRunModel,
       stop: () => source.signal.removeEventListener("abort", revoked),
     };
     const revoked = () => this.releaseCompletionAuthority(custody.entry);
@@ -335,6 +337,27 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     return isSameSubagentRunOwner(this.get(entry.runId), entry)
       ? this.completionAuthorities.get(getSubagentRunRuntimeKey(entry))?.requesterCompletion
       : undefined;
+  }
+
+  getProducingRunModel(entry: SubagentRunRecord) {
+    return isSameSubagentRunOwner(this.get(entry.runId), entry)
+      ? this.completionAuthorities.get(getSubagentRunRuntimeKey(entry))?.producingRunModel
+      : undefined;
+  }
+
+  /**
+   * The spawning run's model for a completion turn in the requester session. Only a child this
+   * session spawned counts: the turn's completion events name the child, never the model.
+   */
+  getCompletionProducingRunModel(requesterSessionKey: string, childSessionKey: string) {
+    for (const child of getSubagentRunsForRequesterSession(requesterSessionKey)) {
+      const model =
+        child.childSessionKey === childSessionKey ? this.getProducingRunModel(child) : undefined;
+      if (model) {
+        return model;
+      }
+    }
+    return undefined;
   }
 
   /** Retain the accepted terminal postimage before a later turn replaces the session row. */

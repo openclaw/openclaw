@@ -228,7 +228,8 @@ When a result is longer than the limit:
   agent can read the file in parts with `read` (`offset`, `limit`, and `cursor`
   within a long line), also after a Gateway restart and with
   `tools.fs.workspaceOnly`. Only that conversation's `read` can open it.
-- The OS temp-directory cleanup removes the file. A tool that already saved its
+- Deleting the conversation with its transcript removes the folder (`/reset` keeps it); the OS temp-directory cleanup
+  removes any file left behind. A tool that already saved its
   own output file, such as `exec` or `web_fetch`, keeps that file in the same
   folder, and the notice names it.
 
