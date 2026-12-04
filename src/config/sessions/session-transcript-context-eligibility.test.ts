@@ -35,7 +35,10 @@ import {
   finalizePreparedSessionTranscriptProjectionInTransaction as finalizeProjection,
   type PreparedSessionTranscriptProjection,
 } from "./session-transcript-projection-rebuild.js";
-import { waitForSessionTranscriptIndexReconcile as reconcile } from "./session-transcript-reconcile.js";
+import {
+  reconcileSessionTranscriptIndexes,
+  waitForSessionTranscriptIndexReconcile as reconcile,
+} from "./session-transcript-reconcile.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 
 function prepareProjection(...args: Parameters<typeof prepareStreamingProjection>) {
@@ -212,6 +215,30 @@ it("converges an older current-watermark rebuild and a following append without 
     expect(projectionRows(db).slice(0, expectedRows.length)).toEqual(expectedRows);
     expect(readStats(scope).eventCount).toBe(3);
     expect(readMessagePage(scope, { offset: 0, maxMessages: 10 }).totalMessages).toBe(4);
+  }));
+
+it("rebuilds a clean-watermark projection whose oldest rows are gone", () =>
+  withState({ label: "transcript-leading-gap" }, async (state) => {
+    const { scope, db: open, indexState } = projectionFixture(state.env);
+    runOpenClawAgentWriteTransaction((database) => {
+      expect(appendEvents(database, scope, entries)).toBe(entries.length);
+    }, scope);
+    const db = open();
+    const expectedRows = projectionRows(db);
+
+    // Cascaded event deletes removed leading rows and left the counters in place.
+    db.prepare(
+      "DELETE FROM session_transcript_active_events WHERE session_id = ? AND active_position < 2",
+    ).run(sessionId);
+    expect(indexState("needs_rebuild, indexed_seq")).toEqual({ needs_rebuild: 0, indexed_seq: 3 });
+    expect(needsReconcile(db, sessionId)).toBe(true);
+    expect(listSessionsNeedingTranscriptIndexReconcile(db)).toContain(sessionId);
+    // No write marks this session dirty; the maintenance pass must find it on its own.
+    await reconcileSessionTranscriptIndexes(scope);
+
+    expect(needsReconcile(db, sessionId)).toBe(false);
+    expect(projectionRows(db)).toEqual(expectedRows);
+    expect(readMessagePage(scope, { offset: 0, maxMessages: 10 }).totalMessages).toBe(3);
   }));
 
 it("reclassifies exact rewrites in both directions and deletes eligibility with the transcript", () =>
