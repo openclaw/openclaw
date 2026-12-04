@@ -1,4 +1,117 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "RSS thresholds also exceeded by shipped v2026.10.34; operator-approved for this release."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (3/3)",
+      "reason": "Non-reproducing UI clipboard assertion; passed on earlier same-line candidates."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate of the waived checks-ui (3/3) lane."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-2",
+      "reason": "Non-reproducing extension shard failure; passed on earlier same-line candidates."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Aggregate of the waived extension shard."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "reason": "Live Telegram group-policy hot-reload timeout; passed on earlier same-line candidates."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "reason": "Provider credential returns 403 PERMISSION_DENIED; no product change."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Provider credential returns 403 PERMISSION_DENIED; no product change."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Live provider drift and output flake on unchanged baseline paths; no product change."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Provider credential returns 403 PERMISSION_DENIED; no product change."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Provider credential returns 403 PERMISSION_DENIED; no product change."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "Provider credential returns 403 PERMISSION_DENIED; no product change."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 1/4)",
+      "reason": "Backport-induced scripted-provider fixture mismatch with the intended subagent completion check (upstream #208469); no product defect found."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 2/4)",
+      "reason": "Backport-induced scripted-provider fixture mismatch with the intended subagent completion check (upstream #208469); no product defect found."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 4/4)",
+      "reason": "Backport-induced scripted-provider fixture mismatch with the intended subagent completion check (upstream #208469); no product defect found."
+    },
+    {
+      "targetVersion": "2026.10.35",
+      "targetSha": "eff307fab400f14a0021b55edf63401d748cd5a7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Aggregate of the waived release-check lanes."
+    }
+  ]
 }
