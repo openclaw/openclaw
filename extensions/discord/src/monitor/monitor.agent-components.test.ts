@@ -196,7 +196,12 @@ it("starts a tapped turn under the sender's ingress decision bound to it", async
       });
 
       const turn = dispatchReplyMock.mock.calls[0]?.[0].ctx;
-      expect(turn).toMatchObject({ ChatType: "direct", ConversationRoutePeerId: "123456789" });
+      expect(turn).toMatchObject({
+        ChatType: "direct",
+        ConversationRoutePeerId: "123456789",
+        MessageSid: "interaction-1",
+        ReplyThreading: { implicitCurrentMessage: "deny" },
+      });
       // Without it the host never attaches the sender's linked profile or role to the turn.
       expect(
         consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(turn!)),
