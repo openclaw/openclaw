@@ -13,9 +13,13 @@ import { getPluginMetadataSnapshotCache, withPluginCache } from "./plugin-cache.
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 
 /** The shared operator OAuth connection that Settings may inspect and sign in. */
-function resolveOperatorMcpOAuthConfig(serverName: string, server: unknown) {
+export function resolveOperatorMcpOAuthConfig(
+  serverName: string,
+  server: unknown,
+  enabled?: boolean,
+) {
   const raw = asOptionalObjectRecord(server);
-  if (!raw || raw.enabled === false) {
+  if (!raw || (enabled ?? raw.enabled) === false) {
     return undefined;
   }
   const config = resolveMcpTransportConfig(serverName, raw, { logWarnings: false });
@@ -77,16 +81,24 @@ export function resolveOperatorMcpOAuthConnection(params: {
   config: OpenClawConfig;
   metadata?: PluginMetadataSnapshot;
   serverName: string;
+  /** The originating session's explicit override; Settings and CLI use the global default. */
+  serverEnabled?: boolean;
 }) {
   // Overrides remain live during an OAuth attempt. Caching their normalized
   // copies would hide edits or deletion from the final authorization check.
   const server = params.metadata
     ? mergeConfiguredBundleMcpServers(
         resolvePluginMcpAuthDeclarations(params.config, params.metadata).bundled,
-        { cfg: params.config },
+        {
+          cfg: params.config,
+          toolOverrides:
+            params.serverEnabled === undefined
+              ? undefined
+              : { mcpServers: { [params.serverName]: params.serverEnabled } },
+        },
       ).config.mcpServers[params.serverName]
     : params.config.mcp?.servers?.[params.serverName];
-  const config = resolveOperatorMcpOAuthConfig(params.serverName, server);
+  const config = resolveOperatorMcpOAuthConfig(params.serverName, server, params.serverEnabled);
   return config && server ? { config, server } : undefined;
 }
 

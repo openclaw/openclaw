@@ -3,6 +3,7 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import type { Command } from "commander";
 import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src/schema/wizard.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveMcpOAuthClientSecret } from "../agents/mcp-oauth-client-secret.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import {
   McpOAuthClientConfigError,
@@ -15,17 +16,14 @@ import {
 } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveCanonicalConfiguredSecretInputString } from "../gateway/resolve-configured-secret-input-string.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   startOAuthLoopbackCallbackServer,
   waitForOAuthRedirect,
   type OAuthLoopbackCallbackServer,
 } from "../infra/oauth-loopback-callback.js";
-import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { parseOAuthAuthorizationInput } from "../plugin-sdk/provider-oauth-runtime.js";
 import { defaultRuntime } from "../runtime.js";
-import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { formatCliCommand } from "./command-format.js";
 import { shouldShowDebugDetails } from "./failure-output.js";
@@ -41,30 +39,6 @@ type McpOAuthCommandDeps = {
   ) => Promise<{ config: OpenClawConfig; server: Record<string, unknown> }>;
   fail: (message: string) => never;
 };
-
-export async function resolveMcpOAuthClientSecretLocally(
-  config: OpenClawConfig,
-  name: string,
-  server: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  const oauth = asRecord(server.oauth);
-  if (oauth?.clientSecret === undefined) {
-    return server;
-  }
-  const path = `${appendConfigPathSegment("mcp.servers", name)}.oauth.clientSecret`;
-  const { value: clientSecret, unresolvedRefReason } =
-    await resolveCanonicalConfiguredSecretInputString({
-      config,
-      env: process.env,
-      path,
-      value: oauth.clientSecret,
-    });
-  if (!clientSecret) {
-    throw new McpOAuthClientConfigError(unresolvedRefReason ?? `${path} is empty.`);
-  }
-  registerSecretValueForRedaction(clientSecret);
-  return { ...server, oauth: { ...oauth, clientSecret } };
-}
 
 /** A running Gateway owns shared sign-in; the local flows serve only a stopped Gateway. */
 export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: McpOAuthCommandDeps) {
@@ -117,7 +91,7 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
           }
           const { config, server } = await loadServer(name);
           try {
-            const resolved = await resolveMcpOAuthClientSecretLocally(config, name, server);
+            const resolved = await resolveMcpOAuthClientSecret(config, name, server);
             await loginMcpServer({ ...opts, name, server: resolved, owner, fail });
           } catch (error) {
             if (error instanceof McpOAuthClientConfigError && !shouldShowDebugDetails()) {

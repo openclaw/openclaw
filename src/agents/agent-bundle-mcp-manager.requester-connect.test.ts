@@ -97,11 +97,12 @@ describe("requester MCP connect runtime", () => {
     await resetCodeModeTestState();
   });
 
-  it("offers a stable shared connect tool to the owner without a SenderId", async () => {
+  it("offers the selected session's stable shared connect tool to the owner without a SenderId", async () => {
     const cfg = {
       mcp: {
         servers: {
           calendar: {
+            enabled: false,
             url: "https://mcp.example/rpc",
             transport: "streamable-http" as const,
             auth: "oauth" as const,
@@ -109,12 +110,14 @@ describe("requester MCP connect runtime", () => {
         },
       },
     };
-    const input = { sessionId: "shared-connect", workspaceDir: "/workspace", cfg };
+    const toolOverrides = { mcpServers: { calendar: true } };
+    const input = { sessionId: "shared-connect", workspaceDir: "/workspace", cfg, toolOverrides };
     const acquire = () => manager.acquire(input);
     const metadata = createEmptyPluginMetadataSnapshot();
     const operatorConnect = {
       cfg,
       metadata,
+      toolOverrides,
       senderIsOwner: true,
       chatType: "direct",
     };
@@ -136,6 +139,7 @@ describe("requester MCP connect runtime", () => {
     });
     expect(startOperatorLink).toHaveBeenCalledWith(
       expect.objectContaining({ cfg, metadata, serverName: "calendar" }),
+      { config: expect.objectContaining({ url: cfg.mcp.servers.calendar.url }) },
     );
     const surface = toolSurface(first.tools);
     await first.dispose();
@@ -146,12 +150,10 @@ describe("requester MCP connect runtime", () => {
     expect(completed.content[0]).toMatchObject({
       text: expect.stringContaining('"calendar" is connected'),
     });
-    expect(completeOperatorLink).toHaveBeenCalledExactlyOnceWith({
-      cfg,
-      metadata,
-      serverName: "calendar",
-      callbackUrl,
-    });
+    expect(completeOperatorLink).toHaveBeenCalledExactlyOnceWith(
+      { cfg, metadata, serverName: "calendar", callbackUrl },
+      { config: expect.objectContaining({ url: cfg.mcp.servers.calendar.url }) },
+    );
     expect(startOperatorLink).toHaveBeenCalledTimes(1);
     completeOperatorLink.mockResolvedValueOnce("expired");
     expect(await next.tools[0]!.execute("expired-redirect", { callbackUrl })).toMatchObject({

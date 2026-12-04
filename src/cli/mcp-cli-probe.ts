@@ -3,11 +3,11 @@ import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coer
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { McpToolCatalogDiagnostic } from "../agents/agent-bundle-mcp-catalog.types.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
+import { resolveMcpOAuthClientSecret } from "../agents/mcp-oauth-client-secret.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
 import { createLazyRuntimeMethod } from "../shared/lazy-runtime.js";
-import { resolveMcpOAuthClientSecretLocally } from "./mcp-cli-oauth.js";
 import { exitCliAfterOutput } from "./one-shot-exit.js";
 
 const createSessionMcpRuntime = createLazyRuntimeMethod(
@@ -84,9 +84,7 @@ export async function probeMcpServers(
   for (const [name, server] of Object.entries(servers)) {
     try {
       resolvedServers[name] =
-        server.enabled === false
-          ? server
-          : await resolveMcpOAuthClientSecretLocally(config, name, server);
+        server.enabled === false ? server : await resolveMcpOAuthClientSecret(config, name, server);
     } catch (err) {
       secretDiagnostics.push({
         serverName: name,

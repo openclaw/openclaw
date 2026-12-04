@@ -3,6 +3,7 @@ import { resolveGatewayPort } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { resolveSessionMcpOAuthTransport } from "./mcp-oauth-client-secret.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { configuredMcpOAuthClient, McpOAuthClientConfigError } from "./mcp-oauth-provider.js";
 import { isMcpOAuthStoreBoundToClient } from "./mcp-oauth-status.js";
@@ -34,6 +35,7 @@ type ConnectionParams = {
   cfg: OpenClawConfig;
   metadata?: PluginMetadataSnapshot;
   serverName: string;
+  serverEnabled?: boolean;
 };
 
 type SharedConnection = { config: ResolvedHttpMcpTransportConfig };
@@ -46,6 +48,7 @@ function resolveConnection(params: ConnectionParams, resolved?: SharedConnection
         config: params.cfg,
         metadata: params.metadata,
         serverName: params.serverName,
+        serverEnabled: params.serverEnabled,
       });
     if (connection) {
       return {
@@ -84,7 +87,11 @@ export async function startOperatorMcpOAuthLink(
     const result =
       pending && stored.lastAuthorizationUrl
         ? { status: "redirect" as const, authorizationUrl: stored.lastAuthorizationUrl }
-        : await startMcpOAuthAuthorization(identity, config, { redirectUrl });
+        : await startMcpOAuthAuthorization(
+            identity,
+            await resolveSessionMcpOAuthTransport(params.cfg, params.serverName, config),
+            { redirectUrl },
+          );
     params.assertCurrent?.();
     return result.status === "authorized"
       ? { status: "authorized", serverName: params.serverName }
@@ -140,11 +147,15 @@ export async function completeOperatorMcpOAuthLink(
       return "expired";
     }
     const iss = callback.searchParams.get("iss");
-    return await completeOAuthCallback(identity, config, {
-      code,
-      state,
-      ...(iss === null ? {} : { iss }),
-    });
+    return await completeOAuthCallback(
+      identity,
+      await resolveSessionMcpOAuthTransport(params.cfg, params.serverName, config),
+      {
+        code,
+        state,
+        ...(iss === null ? {} : { iss }),
+      },
+    );
   } catch {
     throw new Error("MCP sign-in could not be completed. Try connecting again.");
   }

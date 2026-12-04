@@ -41,6 +41,7 @@ export function readCurrentUserInputProvenance(
 export function captureHarnessToolConstructionFacts(attempt: Partial<EmbeddedRunAttemptParams>) {
   return {
     githubPublicationAvailable: attempt.githubPublicationAvailable,
+    sessionMcpServers: attempt.toolOverrides?.mcpServers && { ...attempt.toolOverrides.mcpServers },
     sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
     recordedInputProvenance: attempt.inputProvenance
       ? undefined
