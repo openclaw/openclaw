@@ -1,6 +1,7 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import type { QueueMode } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { collectTextContentBlocks } from "../../agents/content-blocks.js";
 import type { ExecPolicyOverrides } from "../../agents/exec-defaults.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
@@ -351,7 +352,10 @@ export async function handleInlineActions(
         },
       });
 
-      const tool = authorizedTools.find((candidate) => candidate.name === dispatch.toolName);
+      const tool = authorizedTools.find(
+        (candidate) =>
+          candidate.name === dispatch.toolName && isAgentToolExecutionAvailable(candidate),
+      );
       if (!tool) {
         return finishCommand({ text: `❌ Tool not available: ${dispatch.toolName}` });
       }

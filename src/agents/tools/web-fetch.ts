@@ -731,6 +731,13 @@ export function createWebFetchTool(options?: {
                 ? (await loadMediaFetch()).parseContentDispositionFileName(disposition)
                 : undefined;
               extension = getFileExtension(fileName) ?? getFileExtension(finalUrl);
+            } else if (extension === ".xls") {
+              // CSV exports share this MIME type. BIFF and OLE workbook headers contain
+              // non-whitespace controls, even if the download is named .csv.
+              const { text } = await readResponseText(res.clone(), { maxBytes: 512 });
+              if (!containsAsciiControlCharacter(text.replace(/[\t\r\n]/g, ""))) {
+                extension = undefined;
+              }
             }
             if (extension && DOCUMENT_EXTENSIONS.has(extension)) {
               const payload = await fetchProviderPayload(url);

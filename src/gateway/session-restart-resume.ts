@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
+import {
+  resolveSessionYieldedRequesterRunId,
+  resolveSessionYieldWait,
+} from "../agents/subagents/registry/subagent-registry-read.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
 import {
   captureSessionEventTargetForHost,
@@ -17,6 +20,7 @@ import {
   createLiveRestartResumeMarker,
   restartResumeMarkerMatchesRun,
   selectPendingRestartShellCalls,
+  selectRestartResumeOperatorSource,
 } from "../config/sessions/session-restart-resume-scope.js";
 import {
   derivePersistedSessionLifecyclePatch,
@@ -34,6 +38,7 @@ import { completeGatewayAgentRestartRecovery } from "../infra/gateway-boot-lifec
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
 import {
@@ -157,17 +162,36 @@ async function persistRunningSessions(
               );
               continue;
             }
+            // Preparing a child completion can clear endedAt before its own lifecycle starts.
+            // The retained lifecycle still belongs to the earlier requester in that interval.
+            const retainedRequesterRunId = session.completionInput
+              ? entry.lifecycleRunId
+              : resolveSessionYieldedRequesterRunId(entry);
+            const ownsCurrentRequester =
+              session.interruptedOperation &&
+              (!session.completionInput ||
+                (retainedRequesterRunId &&
+                  findSessionControllerOperationByRunId(retainedRequesterRunId) ===
+                    session.interruptedOperation));
+            const recoverRetainedRequester = retainedRequesterRunId && !ownsCurrentRequester;
+            // A watched steer can yield while the child retains its original completion
+            // requester. Only the root's exact saved marker may recover that later yield.
             const marker = createLiveRestartResumeMarker(entry, {
-              sourceRunId: session.sourceRunId,
+              sourceRunId: recoverRetainedRequester
+                ? entry.resumeAfterRestart?.sourceRunId
+                : session.sourceRunId,
               ...(directChat ? { directChat: true } : {}),
-              operatorSource: session.operatorSource,
+              operatorSource: recoverRetainedRequester
+                ? { kind: "unavailable", reason: "no-source" }
+                : session.operatorSource,
             });
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             // The callback belongs to the uniquely selected live run, never to a stored route.
             const notice =
               params.collectNotice &&
               session.sourceRunId &&
-              restartResumeMarkerMatchesRun(marker, session.sourceRunId)
+              restartResumeMarkerMatchesRun(marker, session.sourceRunId) &&
+              selectRestartResumeOperatorSource(entry, marker).kind !== "unavailable"
                 ? getAgentRunContext(session.sourceRunId)?.onRestartResumeSaved
                 : undefined;
             preserve.push({ session, preserve: queued.preserve, notice });
@@ -516,7 +540,7 @@ async function resumeRestartStore(
               sessionKey,
               sessionId: entry.sessionId,
               preserveRecordedSource: true,
-              operatorSource: marker.operatorSource ?? pendingShell?.notice?.operatorSource,
+              operatorSource: selectRestartResumeOperatorSource(entry, marker),
               assertCurrent: () => signal.throwIfAborted(),
             });
             requesterSignal = authority?.authority.signal;
