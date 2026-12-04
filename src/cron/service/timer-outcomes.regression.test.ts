@@ -300,6 +300,43 @@ it.each([
   expect(deferredNotifications.map((notice) => notice.kind)).toContain("failure-alert");
 });
 
+// Production: an every-minute job stayed three days out after a forced run succeeded.
+it.each([
+  ["every", { kind: "every", everyMs: 60 * 60_000, anchorMs: startedAt }],
+  ["cron", { kind: "cron", expr: "0 6,10,14,18 * * 1-5", tz: "UTC" }],
+] as const)("a forced success returns a parked %s job to its cadence", (_, jobSchedule) => {
+  const resetAt = startedAt + 6 * 24 * 60 * 60 * 1000 + 30 * 60_000;
+  const { job, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    { schedule: jobSchedule, failureAlert: { after: 1, cooldownMs: 0 } },
+    { resolveUserTimezone: () => "UTC" },
+  );
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    rateLimitResetAt: resetAt,
+  });
+  const parkedAtMs = job.state.nextRunAtMs;
+  expect(parkedAtMs).toBeGreaterThan(resetAt);
+  const alert = deferredNotifications.find((notice) => notice.kind === "failure-alert");
+  expect(alert?.kind === "failure-alert" && alert.payload.text).toContain(
+    jobSchedule.kind === "every" ? "Next run: 2026-10-11 01:00 UTC" : "Next run: 2026-10-12 ",
+  );
+
+  const forcedAt = startedAt + 65 * 60_000;
+  apply(
+    { status: "ok", startedAt: forcedAt, endedAt: forcedAt + 10 },
+    { scheduleMode: "preserve" },
+  );
+  const nextRunAtMs = computeJobNextRunAtMs(job, forcedAt + 10, { preserveEveryAnchor: true });
+  expect(nextRunAtMs).toBeLessThan(startedAt + 24 * 60 * 60 * 1000);
+  expect(job.state.nextRunAtMs).toBe(nextRunAtMs);
+  expect(job.state.forcePreservedNextRunAtMs).toBeUndefined();
+  expect(needsCronTimerMaintenance(job, forcedAt + 20)).toBe(false);
+  expect(isRunnableJob({ job, nowMs: nextRunAtMs! })).toBe(true);
+});
+
 it.each([
   { resetMs: undefined, retryMs: 30_010, alert: false },
   { resetMs: -1, retryMs: 30_010, alert: false },
