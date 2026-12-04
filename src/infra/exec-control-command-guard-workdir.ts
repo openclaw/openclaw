@@ -258,17 +258,95 @@ function resolveEvalCdWorkdirReadings(argv: string[]): WorkdirReading[] | null {
 }
 
 // Whether a shell string changes the caller's directory: a `cd` command word at the payload's
-// own subshell level, outside quoting.
+// own subshell level, outside quoting and outside a `#` comment (`eval "true; # cd state"` only
+// runs `true`).
 function payloadChangesCallerDirectory(payload: string): boolean {
-  const scanner = createScopeScanner(payload);
+  const text = maskShellComments(payload);
+  const scanner = createScopeScanner(text);
   const commandPattern = /(?:^|[\s;&|()])cd(?=[\s;&|)]|$)/gu;
-  for (const match of payload.matchAll(commandPattern)) {
+  for (const match of text.matchAll(commandPattern)) {
     const at = match.index + match[0].length - 2;
     if (scanner.stackAt(at).length === 0) {
       return true;
     }
   }
   return false;
+}
+
+// Replace `#` comments with spaces, keeping the offsets: a `#` at a command start opens a
+// comment until the end of its line, and a `#` inside quoting or behind a backslash does not.
+function maskShellComments(text: string): string {
+  let masked = "";
+  let index = 0;
+  let atCommandStart = true;
+  while (index < text.length) {
+    const ch = text.charAt(index);
+    if (ch === "\\") {
+      masked += text.slice(index, index + 2);
+      index += 2;
+      atCommandStart = false;
+      continue;
+    }
+    if (ch === "#" && atCommandStart) {
+      const newline = text.indexOf("\n", index);
+      const stop = newline < 0 ? text.length : newline;
+      masked += " ".repeat(stop - index);
+      index = stop;
+      atCommandStart = true;
+      continue;
+    }
+    if (ch === "'" || (ch === "$" && text.charAt(index + 1) === "'")) {
+      const open = ch === "$" ? index + 1 : index;
+      const ansi = ch === "$";
+      let scan = open + 1;
+      while (scan < text.length) {
+        const inner = text.charAt(scan);
+        if (inner === "\\" && ansi) {
+          scan += 2;
+          continue;
+        }
+        if (inner === "'") {
+          scan += 1;
+          break;
+        }
+        scan += 1;
+      }
+      masked += text.slice(index, scan);
+      index = scan;
+      atCommandStart = false;
+      continue;
+    }
+    if (ch === '"') {
+      let scan = index + 1;
+      while (scan < text.length) {
+        const inner = text.charAt(scan);
+        if (inner === "\\") {
+          scan += 2;
+          continue;
+        }
+        if (inner === '"') {
+          scan += 1;
+          break;
+        }
+        scan += 1;
+      }
+      masked += text.slice(index, scan);
+      index = scan;
+      atCommandStart = false;
+      continue;
+    }
+    masked += ch;
+    index += 1;
+    atCommandStart =
+      ch === " " ||
+      ch === "\t" ||
+      ch === ";" ||
+      ch === "|" ||
+      ch === "&" ||
+      ch === "(" ||
+      ch === "<";
+  }
+  return masked;
 }
 
 // Operators that make a step conditional: the step runs only when the shell keeps going past
@@ -454,6 +532,7 @@ export function guardStepWorkdirReadings(
   operators: readonly CommandOperator[] = [],
   shapes: readonly CommandShape[] = [],
   source = "",
+  definedFunctionNames: readonly string[] = [],
 ): readonly WorkdirReading[][] {
   const order = steps.map((step, index) => ({ index, startIndex: step.span.startIndex }));
   order.sort((left, right) => left.startIndex - right.startIndex);
@@ -468,6 +547,14 @@ export function guardStepWorkdirReadings(
   const scopes = new Map<string, WorkdirScope>();
   const byIndex: WorkdirReading[][] = steps.map(() => [...base]);
   const conditionalLine = shapes.some((shape) => CONDITIONAL_BLOCK_SHAPES.has(shape));
+  // Whether a defined function of this line is called somewhere in it: only then can its body
+  // have moved the caller's directory.
+  const executableNames = new Set(
+    steps.map((step) => normalizeCommandBaseName(step.argv[0])).filter((name) => name.length > 0),
+  );
+  const functionBodyCanRun = definedFunctionNames.some((name) =>
+    executableNames.has(normalizeCommandBaseName(name)),
+  );
   // Whether the step's `cd` is guaranteed to run: its predecessor must not gate it through a
   // fallible operator, unless that predecessor is itself a pinned `cd` (a `cd` that gates the
   // step must have succeeded for the step to run at all, so the chain holds).
@@ -529,6 +616,22 @@ export function guardStepWorkdirReadings(
           ]);
         }
         scope.chain = chained;
+      }
+      // A function body runs in the caller's shell once the function is called, so a `cd` in it
+      // can move the enclosing scope. The guard cannot see the call graph, so when a defined
+      // function of this line is called, the enclosing reading becomes unknown instead of
+      // staying pinned; a function that is never called keeps its body out of the answer.
+      if (key.startsWith("function-definition:") && functionBodyCanRun) {
+        const enclosingKey = parentKey ?? "top:-1";
+        let enclosing = scopes.get(enclosingKey);
+        if (!enclosing) {
+          // The definition may stand before any step of its enclosing scope, so seed it here.
+          enclosing = { base: [...base], chain: null, branches: null };
+          scopes.set(enclosingKey, enclosing);
+        }
+        enclosing.base = withUnknownReading(scopeReadings(enclosing));
+        enclosing.chain = null;
+        enclosing.branches = null;
       }
     }
     byIndex[index] = scopeReadings(scope);

@@ -549,6 +549,7 @@ async function collectGuardShellLine(
       explanation.operators,
       explanation.shapes,
       line,
+      definedFunctionNames(explanation),
     );
     for (const [index, step] of steps.entries()) {
       await collectGuardedCandidates(step.argv, sink, shellDepth, stepReadings[index] ?? readings);
@@ -557,6 +558,14 @@ async function collectGuardShellLine(
   }
   // A payload that will not parse still decides nothing on its own; the raw rule does.
   sink.markIncomplete();
+}
+
+// The names of the functions a line defines. A body runs in the caller's shell when the
+// function is called, which the guard cannot see per call site.
+function definedFunctionNames(explanation: CommandExplanation): string[] {
+  return (explanation.risks ?? [])
+    .filter((risk) => risk.kind === "function-definition")
+    .map((risk) => (risk as { name: string }).name);
 }
 
 export async function detectUnsafeExecControlShellCommand(
@@ -597,6 +606,7 @@ export async function detectUnsafeExecControlShellCommand(
       explanation.operators,
       explanation.shapes,
       rawCommand,
+      definedFunctionNames(explanation),
     );
     for (const [index, step] of steps.entries()) {
       await collectGuardedCandidates(

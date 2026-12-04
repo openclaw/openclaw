@@ -591,6 +591,82 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       command: `(echo $'a\\''; cd state); sqlite3 state/openclaw.sqlite .tables`,
       expected: "live-state-sqlite",
     },
+    // Review round 5: a `cd` inside a `#` comment of an eval payload is not a directory change,
+    // and the compound-body forms are pinned with their counter-controls.
+    {
+      name: "eval: a cd inside a comment of the payload is not a change",
+      command: `eval "true; # cd state"; sqlite3 offline.sqlite .tables`,
+      expected: null,
+    },
+    {
+      name: "eval: a cd behind && in the payload is still a change",
+      command: `eval "true && cd state"; sqlite3 offline.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "body: a nested if chain resolves link by link",
+      command:
+        "if true; then if true; then cd other; cd ../state; fi; fi; sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "body: a while chain resolves link by link",
+      command: "while true; do cd other; cd ../state; break; done; sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "body: a case chain resolves link by link",
+      command: "case x in x) cd other; cd ../state;; esac; sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "body: a mixed || && chain resolves link by link",
+      command: "false || cd other && cd ../state; sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "body: a harmless nested if stays allowed",
+      command: "if true; then if true; then cd /tmp; fi; fi; sqlite3 offline.sqlite .tables",
+      expected: null,
+    },
+    {
+      name: "body: a harmless while stays allowed",
+      command: "while true; do cd /tmp; break; done; sqlite3 offline.sqlite .tables",
+      expected: null,
+    },
+    {
+      name: "body: a subshell around an if stays allowed",
+      command: "( if true; then cd other; cd ../state; fi ); sqlite3 openclaw.sqlite .tables",
+      expected: null,
+    },
+    {
+      name: "body: an until chain resolves link by link",
+      command:
+        "until false; do cd other; cd ../state; break; done; sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "body: a brace group chain resolves link by link",
+      command: "{ cd other; cd ../state; }; sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "body: a nested subshell body stays allowed",
+      command: "( ( cd other; cd ../state ) ); sqlite3 openclaw.sqlite .tables",
+      expected: null,
+    },
+    // A function body runs in the caller's shell once the function is called, so a `cd` in a
+    // called function cannot be pinned. A body that is never called stays out of the answer.
+    {
+      name: "body: a called function body that changes the directory",
+      command: `f() { cd state; }; f; sqlite3 openclaw.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "body: a function body that is never called stays allowed",
+      command: `f() { cd state; }; sqlite3 openclaw.sqlite .tables`,
+      expected: null,
+    },
   ];
 
   it("holds the ruled verdict on every cd-chain row", async () => {

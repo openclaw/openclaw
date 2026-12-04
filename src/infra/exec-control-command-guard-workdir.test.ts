@@ -47,6 +47,9 @@ async function readingsOf(command: string): Promise<Set<string>> {
     explanation?.operators ?? [],
     explanation?.shapes ?? [],
     command,
+    (explanation?.risks ?? [])
+      .filter((risk) => risk.kind === "function-definition")
+      .map((risk) => (risk as { name: string }).name),
   );
   const last = steps.at(-1);
   const readings = last ? (byStep[steps.lastIndexOf(last)] ?? []) : [];
@@ -147,6 +150,21 @@ describe("exec control command guard workdir readings", () => {
     ).toEqual(new Set(["<WORKDIR>", "?"]));
     // A `cd` inside a subshell of the payload stays in that child scope.
     expect(await readingsOf("eval '(cd state)'; sqlite3 openclaw.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>"]),
+    );
+    // A `cd` inside a `#` comment is not a command at all.
+    expect(await readingsOf('eval "true; # cd state"; sqlite3 offline.sqlite .tables')).toEqual(
+      new Set(["<WORKDIR>"]),
+    );
+  });
+
+  it("cannot pin a cd inside a called function body", async () => {
+    // A body runs in the caller's shell once the function is called, so its reading is unknown;
+    // a body that is never called stays out of the answer.
+    expect(await readingsOf("f() { cd state; }; f; sqlite3 x.sqlite .tables")).toEqual(
+      new Set(["<WORKDIR>", "?"]),
+    );
+    expect(await readingsOf("f() { cd state; }; sqlite3 x.sqlite .tables")).toEqual(
       new Set(["<WORKDIR>"]),
     );
   });
