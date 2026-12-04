@@ -85,8 +85,6 @@ type ReplayPage = {
   nextOffset?: number;
 };
 
-type ReplayWindow = { cursor?: string; offset?: number };
-
 function replayPageContents(page: ReplayPage) {
   return [
     page.messages,
@@ -99,7 +97,7 @@ function replayPageContents(page: ReplayPage) {
 }
 
 export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey: string) {
-  const readPage = (window: ReplayWindow = {}) =>
+  const readPage = (window: { cursor?: string; offset?: number } = {}) =>
     gateway.request<ReplayPage>("chat.history", { sessionKey, maxChars: 500_000, ...window });
   const first = await readPage();
   const confirmOffsets = first.hasMore && !first.olderCursor && !first.deltaCursor;
@@ -113,8 +111,6 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     }
     return result;
   };
-  const readOlder = (window: ReplayWindow) =>
-    readForReplay(() => readPage(window), replayPageContents);
   const pages: ReplayChunk[][] = [];
   let page = first;
   let offset = 0;
@@ -162,12 +158,14 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
       chunks.push(...extractReplayChunks(message));
     }
     pages.push(chunks);
-    if (page.olderCursor && page.olderCursor !== cursor) {
+    const nextOffset = page.nextOffset;
+    // Cursor pages cannot continue across an ID-less boundary. Stay on offsets once used.
+    if (offset === 0 && page.olderCursor && page.olderCursor !== cursor) {
       cursor = page.olderCursor;
-      page = await readOlder({ cursor });
-    } else if (page.hasMore && page.nextOffset !== undefined && page.nextOffset > offset) {
-      offset = page.nextOffset;
-      page = await readOlder({ offset });
+      page = await readPage({ cursor });
+    } else if (page.hasMore && nextOffset !== undefined && nextOffset > offset) {
+      offset = nextOffset;
+      page = await readForReplay(() => readPage({ offset: nextOffset }), replayPageContents);
     } else if (page.hasMore || page.olderCursor) {
       throw new Error("Gateway history did not advance during replay");
     } else {
