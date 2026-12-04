@@ -28,6 +28,26 @@ it.each(["HTTPS_PROXY", "https_proxy"])("retains the inherited %s for guarded re
   expect(resolveEnvHttpProxyUrl("https", env)).toBe(upstream);
 });
 
+it.each([false, true])(
+  "restores distinct upstreams unless the handoff is malformed (%s)",
+  (malformed) => {
+    const http = "http://plain.example.test:8080";
+    const https = "http://secure.example.test:8081";
+    const wrapped = applyDebugProxyEnv(
+      { HTTP_PROXY: http, HTTPS_PROXY: https },
+      { proxyUrl: "http://127.0.0.1:7799", sessionId: "proxy-run", certDir: "/fixture/certs" },
+    );
+    const env = readDebugProxyChildUpstreamEnv({
+      ...wrapped,
+      OPENCLAW_DEBUG_PROXY_URL: "http://openclaw-capture:fixture@127.0.0.1:7799/",
+      ...(malformed ? { OPENCLAW_DEBUG_PROXY_UPSTREAM: "[" } : {}),
+    });
+    expect(env).toBeDefined();
+    expect(resolveEnvHttpProxyUrl("http", env)).toBe(malformed ? undefined : http);
+    expect(resolveEnvHttpProxyUrl("https", env)).toBe(malformed ? undefined : https);
+  },
+);
+
 it.each([
   ["127.0.0.1", undefined, undefined],
   ["127.0.0.2", "http://127.0.0.2:7799", undefined],

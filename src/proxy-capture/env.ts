@@ -24,8 +24,7 @@ const OPENCLAW_DEBUG_PROXY_URL = "OPENCLAW_DEBUG_PROXY_URL";
 const OPENCLAW_DEBUG_PROXY_CERT_DIR = "OPENCLAW_DEBUG_PROXY_CERT_DIR";
 const OPENCLAW_DEBUG_PROXY_SESSION_ID = "OPENCLAW_DEBUG_PROXY_SESSION_ID";
 const OPENCLAW_DEBUG_PROXY_REQUIRE = "OPENCLAW_DEBUG_PROXY_REQUIRE";
-const OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTP_PROXY = "OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTP_PROXY";
-const OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTPS_PROXY = "OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTPS_PROXY";
+const OPENCLAW_DEBUG_PROXY_UPSTREAM = "OPENCLAW_DEBUG_PROXY_UPSTREAM";
 export const DEBUG_PROXY_CHILD_CAPTURE_USERNAME = "openclaw-capture";
 
 export function readDebugProxyChildEndpoint(env: NodeJS.ProcessEnv = process.env): URL | undefined {
@@ -60,8 +59,24 @@ export function readDebugProxyChildUpstreamEnv(
     // A fixed listener port can also appear in the inherited environment.
     return isListener(original) ? undefined : original;
   };
-  const originalHttp = env[OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTP_PROXY];
-  const originalHttps = env[OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTPS_PROXY];
+  // The private handoff is [HTTP_PROXY, HTTPS_PROXY]. Missing or malformed
+  // data must not make the capture listener an upstream proxy.
+  let originalHttp: string | undefined;
+  let originalHttps: string | undefined;
+  try {
+    const upstream: unknown = JSON.parse(env[OPENCLAW_DEBUG_PROXY_UPSTREAM] ?? "null");
+    if (
+      Array.isArray(upstream) &&
+      upstream.length === 2 &&
+      typeof upstream[0] === "string" &&
+      typeof upstream[1] === "string"
+    ) {
+      originalHttp = upstream[0];
+      originalHttps = upstream[1];
+    }
+  } catch {
+    // Keep the defaults: restore() will strip the listener without a replacement.
+  }
   return {
     HTTP_PROXY: restore(env.HTTP_PROXY, originalHttp),
     HTTPS_PROXY: restore(env.HTTPS_PROXY, originalHttps),
@@ -142,8 +157,7 @@ export function applyDebugProxyEnv(
     [OPENCLAW_DEBUG_PROXY_URL]: params.proxyUrl,
     [OPENCLAW_DEBUG_PROXY_CERT_DIR]: params.certDir ?? resolveDebugProxyCertDir(env),
     [OPENCLAW_DEBUG_PROXY_SESSION_ID]: params.sessionId,
-    [OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTP_PROXY]: env.HTTP_PROXY ?? "",
-    [OPENCLAW_DEBUG_PROXY_ORIGINAL_HTTPS_PROXY]: env.HTTPS_PROXY ?? "",
+    [OPENCLAW_DEBUG_PROXY_UPSTREAM]: JSON.stringify([env.HTTP_PROXY ?? "", env.HTTPS_PROXY ?? ""]),
     HTTP_PROXY: params.proxyUrl,
     HTTPS_PROXY: params.proxyUrl,
     ALL_PROXY: params.proxyUrl,
