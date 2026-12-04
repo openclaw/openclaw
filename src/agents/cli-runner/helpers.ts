@@ -359,6 +359,26 @@ export async function loadCliPromptImages(params: CliPromptImageInput): Promise<
   return imageResult?.images ?? params.images ?? [];
 }
 
+/** Reserve the task and its own images before fitting requester images in Claude's replay receipt. */
+export function selectCliForkImages(
+  prompt: string,
+  current: ImageContent[],
+  requester: ImageContent[],
+) {
+  let remaining = 6 * 1024 * 1024 - JSON.stringify(prompt).length;
+  for (const image of current) {
+    remaining -= image.data.length + 128;
+  }
+  return requester.filter(({ data }) => {
+    const chars = data.length + 128;
+    if (chars > remaining) {
+      return false;
+    }
+    remaining -= chars;
+    return true;
+  });
+}
+
 export async function prepareCliPromptImagePayload(
   params: CliPromptImageInput & {
     backend: CliBackendConfig;
