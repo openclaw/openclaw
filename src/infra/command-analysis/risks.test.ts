@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   buildCommandPayloadArgvCandidates,
@@ -21,11 +26,23 @@ function expectNoInlineEval(argv: string[]) {
 }
 
 function expectPayloads(argv: string[], expected: string[][]) {
-  expect(buildCommandPayloadArgvCandidates(argv)).toEqual(expected);
+  expect(buildCommandPayloadArgvCandidates(argv).candidates).toEqual(expected);
 }
 
 function expectGuardCandidates(argv: string[], expectedPayloadArgv: string[]): void {
   expect(buildGuardedPayloadCandidates(argv).candidates).toContainEqual(expectedPayloadArgv);
+}
+
+// The reduced-stack probe below runs the repo's own tsx loader (this repo resolves `.js`
+// specifiers to `.ts`), so it needs the checkout root next to the test file:
+// `src/infra/command-analysis` → three levels up. There is no cwd fallback: without the loader
+// the probe cannot run at all, so a missing root fails the test instead of choosing another.
+function resolveRepoRoot(): string {
+  const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+  if (!existsSync(join(repoRoot, "scripts", "tsx.mjs"))) {
+    throw new Error(`command-analysis reduced-stack probe needs the checkout root: ${repoRoot}`);
+  }
+  return repoRoot;
 }
 
 function expectGuarded(
@@ -249,6 +266,91 @@ describe("command-analysis risks", () => {
     expect(buildGuardedPayloadCandidates(["eval", "echo 'unterminated"]).incomplete).toBe(true);
   });
 
+  it("returns the same bounded walk under a reduced process stack", () => {
+    // One frame per chain level, no JS stack frame per level: a reduced process stack must not
+    // change either walk's verdict. This probe is red before the fix — at 200 KiB the previous
+    // revision threw `RangeError` in the guard walk and in the guard path (`env`x512) — and
+    // green after it: both walks report the same bounded verdict.
+    const repoRoot = resolveRepoRoot();
+    const probePath = join(tmpdir(), `payload-walk-${process.pid}-${Date.now()}.mts`);
+    const moduleUrl = new URL("./risks.ts", import.meta.url).href;
+    const guardModuleUrl = new URL("../exec-control-command-guard.ts", import.meta.url).href;
+    writeFileSync(
+      probePath,
+      [
+        `const { buildCommandPayloadArgvCandidates, buildGuardedPayloadCandidates } = await import(${JSON.stringify(moduleUrl)});`,
+        `const { detectUnsafeExecControlShellCommand } = await import(${JSON.stringify(guardModuleUrl)});`,
+        `const chain = (count) => [...Array(count).fill("env"), "sqlite3", "db"];`,
+        `const report = [];`,
+        `for (const count of [512, 513, 2000, 16384]) {`,
+        `  const walk = buildCommandPayloadArgvCandidates(chain(count));`,
+        "  report.push(`${count}:${walk.candidates.length}:${walk.incomplete}`);",
+        `}`,
+        `const guarded = buildGuardedPayloadCandidates(chain(600), new Set(), 0, 512);`,
+        "  report.push(`guard-walk:${guarded.candidates.length}:${guarded.incomplete}`);",
+        `report.push(\`guard-path:\${await detectUnsafeExecControlShellCommand("env ".repeat(512) + "sqlite3 db .tables")}\`);`,
+        `console.log(report.join(" "));`,
+      ].join("\n"),
+    );
+    try {
+      const probe = spawnSync(
+        process.execPath,
+        ["--stack-size=200", "--import", join(repoRoot, "scripts", "tsx.mjs"), probePath],
+        { cwd: repoRoot, encoding: "utf8", timeout: 180_000 },
+      );
+      expect(probe.stderr).not.toContain("RangeError");
+      expect(probe.stdout.trim()).toBe(
+        "512:512:false 513:513:true 2000:513:true 16384:513:true guard-walk:514:true guard-path:null",
+      );
+      expect(probe.status).toBe(0);
+    } finally {
+      rmSync(probePath, { force: true });
+    }
+  }, 300_000);
+
+  it("pins the exact depth boundary of the policy walk", () => {
+    const chain = (count: number): string[] => [
+      ...Array<string>(count).fill("env"),
+      "sqlite3",
+      "db",
+    ];
+    // Up to the limit the walk stays complete and names the innermost payload.
+    for (const count of [511, 512]) {
+      const walk = buildCommandPayloadArgvCandidates(chain(count));
+      expect(walk.incomplete).toBe(false);
+      expect(walk.candidates.length).toBe(count);
+      expect(walk.candidates).toContainEqual(["sqlite3", "db"]);
+    }
+    // Past it the walk saturates at the limit and reports itself incomplete, on every input
+    // size instead of overflowing the stack on the large ones.
+    for (const count of [513, 514, 600, 2_000, 16_384]) {
+      const walk = buildCommandPayloadArgvCandidates(chain(count));
+      expect(walk.incomplete).toBe(true);
+      expect(walk.candidates.length).toBe(513);
+    }
+  });
+
+  it("leaves shallow and un-nested payload shapes unchanged", () => {
+    // A flat command keeps its single candidate.
+    expect(buildCommandPayloadArgvCandidates(["sqlite3", "db"])).toEqual({
+      candidates: [["sqlite3", "db"]],
+      incomplete: false,
+    });
+    // A carrier still yields the carried payload.
+    expect(
+      buildCommandPayloadArgvCandidates(["sudo", "python3", "-c", "print(1)"]).candidates,
+    ).toContainEqual(["python3", "-c", "print(1)"]);
+    // A path target is unchanged.
+    expect(
+      buildCommandPayloadArgvCandidates(["sqlite3", "/abs/openclaw.sqlite"]).candidates,
+    ).toContainEqual(["sqlite3", "/abs/openclaw.sqlite"]);
+    // The policy walk keeps its wrapper-free semantics: the guard-scoped wrapper stays visible
+    // as one command instead of being unwrapped here.
+    expect(
+      buildCommandPayloadArgvCandidates(["nice", "-n", "5", "sqlite3", "db"]).candidates,
+    ).toContainEqual(["nice", "-n", "5", "sqlite3", "db"]);
+  });
+
   it("checks both effective and original argv for segment inline eval", () => {
     const argv = ["sudo", "python3", "-c", "print(1)"];
     const executable = {
@@ -289,6 +391,15 @@ describe("opaque interpreter programs", () => {
 
   it("returns a fact with no refusal member", () => {
     expectTypeOf(detectOpaqueInterpreterProgram).returns.toEqualTypeOf<{ opaque: boolean }>();
+  });
+
+  it("reads a payload walk that hit its depth limit as opaque, never as absent", () => {
+    const deep = [...Array<string>(600).fill("env"), "python3", "script.py"];
+    const command = `echo hi; ${deep.join(" ")}`;
+    const segments = [segment("echo hi"), segment(command, deep)];
+    expect(() => detectOpaqueInterpreterProgram(command, segments)).not.toThrow();
+    // The hidden interpreter is not ruled out, so the program is not identified.
+    expect(detectOpaqueInterpreterProgram(command, segments).opaque).toBe(true);
   });
 
   it("leaves the approval-policy verdict unchanged behind transparent wrappers", () => {
