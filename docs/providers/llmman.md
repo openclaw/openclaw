@@ -868,7 +868,15 @@ container, or service account.
     }
     ```
 
-    With this declaration, `openclaw agent --agent main --model llmman/qwen3.8 --thinking off --message "Reply with exactly: pong"`, `/think off`, and `openclaw infer model run --local --model llmman/qwen3.8 --thinking off --prompt "Reply with exactly: pong" --json` map the thinking setting to `chat_template_kwargs.enable_thinking`. Without it, the generic proxy defaults do not send this control or `reasoning_effort`.
+    With this declaration, `--thinking off` on an agent turn, `/think off`, and `openclaw infer model run --local --model llmman/qwen3.8 --thinking off --prompt "Reply with exactly: pong" --json` map the thinking setting to `chat_template_kwargs.enable_thinking`. Without it, the generic proxy defaults do not send this control or `reasoning_effort`.
+
+    Run `openclaw agents list` and use your agent's ID in place of the example
+    `main`. The separate `thinking-demo` session leaves your normal session's
+    saved thinking level unchanged.
+
+    ```bash
+    openclaw agent --agent main --session-key thinking-demo --model llmman/qwen3.8 --thinking off --message "Reply with exactly: pong"
+    ```
 
     The lean `infer model run` path does not read the agent-level `params` recipe above; use the compatibility declaration and `--thinking off` for that check. Do not combine a fixed `enable_thinking` agent param with per-run control, since the fixed param overrides the generated value. Apply Qwen-specific controls to a hybrid ref only if both its local and hosted backends accept them.
 
