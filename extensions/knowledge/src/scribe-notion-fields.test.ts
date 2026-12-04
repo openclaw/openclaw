@@ -48,7 +48,7 @@ it("names the shared connection and both choices, and follows them in the prompt
   const text = dialog.textContent;
   for (const sentence of [
     "Notion connected. This scribe reads through the Notion plugin.",
-    "Read through the Notion plugin’s connection, which is one connection for the whole Gateway. The scribe only reads: it never changes anything in Notion.",
+    "Reads through the Notion plugin’s connection, which belongs to the Gateway: every agent reads Notion as the account that signed in. The scribe only reads: it never changes anything in Notion.",
     "Which pages",
     "Pages you edited",
     "Needs a Notion Business or Enterprise plan. On another plan the run stops and tells you to choose the option below.",
