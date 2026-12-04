@@ -329,9 +329,10 @@ it.skipIf(process.platform === "win32")(
   async () => {
     vi.useFakeTimers();
     const disappearsAt = Date.now() + 1_000;
-    vi.spyOn(process, "kill").mockImplementation(() => {
+    vi.spyOn(process, "kill").mockImplementation((pid) => {
       throw Object.assign(new Error("synthetic group probe"), {
-        code: Date.now() < disappearsAt ? "EPERM" : "ESRCH",
+        // The impossible canary group gets ESRCH, so EPERM means a live group.
+        code: pid !== -4_194_305 && Date.now() < disappearsAt ? "EPERM" : "ESRCH",
       });
     });
     const fixture = commandFixture();

@@ -97,11 +97,10 @@ describe.skipIf(process.platform === "win32")("command process-group settlement"
     async ({ probeError, needsGrace }) => {
       vi.useFakeTimers();
       vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockReturnValue(123);
-      const kill = vi.spyOn(process, "kill").mockImplementation(() => {
-        if (probeError) {
-          throw Object.assign(new Error(probeError), { code: probeError });
-        }
-        return true;
+      const kill = vi.spyOn(process, "kill").mockImplementation((pid) => {
+        // The impossible canary group gets ESRCH, so EPERM means a live group.
+        const code = pid === -4_194_305 ? "ESRCH" : probeError;
+        throw Object.assign(new Error(code), { code });
       });
       const { child, kill: killChild } = mockTerminatingChild(7);
       const cancelController = new AbortController();
@@ -144,7 +143,11 @@ describe.skipIf(process.platform === "win32")("command process-group settlement"
         expect(settled).toBe(!needsGrace);
         await vi.advanceTimersByTimeAsync(1);
         await expect(completion).resolves.toBe(needsGrace ? "uncertain" : "normal");
-        expect(kill.mock.calls.every(([pid]) => pid === -4242)).toBe(true);
+        expect(
+          kill.mock.calls.every(([pid, signal]) =>
+            pid === -4_194_305 ? signal === 0 : pid === -4242,
+          ),
+        ).toBe(true);
         expect(killChild).not.toHaveBeenCalled();
         expect(cancelController.signal.aborted).toBe(false);
       } finally {
@@ -158,10 +161,9 @@ describe.skipIf(process.platform === "win32")("command process-group settlement"
     vi.useFakeTimers();
     vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockReturnValue(123);
     let gone = false;
-    const kill = vi.spyOn(process, "kill").mockImplementation(() => {
-      throw Object.assign(new Error(gone ? "group gone" : "group denied"), {
-        code: gone ? "ESRCH" : "EPERM",
-      });
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid) => {
+      const code = gone || pid === -4_194_305 ? "ESRCH" : "EPERM";
+      throw Object.assign(new Error(code), { code });
     });
     const { child } = mockTerminatingChild();
     const owner = createCommandTerminationController({
