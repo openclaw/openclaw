@@ -667,6 +667,23 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       command: `f() { cd state; }; sqlite3 openclaw.sqlite .tables`,
       expected: null,
     },
+    {
+      name: "body: a function called through a variable keeps the caller unknown",
+      command: `f() { cd state; }; $f; sqlite3 openclaw.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "body: a function called indirectly through another function",
+      command: `g() { f; }; f() { cd state; }; g; sqlite3 openclaw.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "body: a called function with a foreign target stays unsafe (conservative)",
+      // The body's own chain is not evaluated for the caller, so a called function with a
+      // foreign target is a deliberate over-block: real `/tmp` would put `x.sqlite` outside.
+      command: `f() { cd /tmp; }; f; sqlite3 x.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
   ];
 
   it("holds the ruled verdict on every cd-chain row", async () => {

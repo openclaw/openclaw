@@ -533,6 +533,7 @@ export function guardStepWorkdirReadings(
   shapes: readonly CommandShape[] = [],
   source = "",
   definedFunctionNames: readonly string[] = [],
+  dynamicExecutable = false,
 ): readonly WorkdirReading[][] {
   const order = steps.map((step, index) => ({ index, startIndex: step.span.startIndex }));
   order.sort((left, right) => left.startIndex - right.startIndex);
@@ -552,9 +553,9 @@ export function guardStepWorkdirReadings(
   const executableNames = new Set(
     steps.map((step) => normalizeCommandBaseName(step.argv[0])).filter((name) => name.length > 0),
   );
-  const functionBodyCanRun = definedFunctionNames.some((name) =>
-    executableNames.has(normalizeCommandBaseName(name)),
-  );
+  const functionBodyCanRun =
+    dynamicExecutable ||
+    definedFunctionNames.some((name) => executableNames.has(normalizeCommandBaseName(name)));
   // Whether the step's `cd` is guaranteed to run: its predecessor must not gate it through a
   // fallible operator, unless that predecessor is itself a pinned `cd` (a `cd` that gates the
   // step must have succeeded for the step to run at all, so the chain holds).
@@ -618,9 +619,10 @@ export function guardStepWorkdirReadings(
         scope.chain = chained;
       }
       // A function body runs in the caller's shell once the function is called, so a `cd` in it
-      // can move the enclosing scope. The guard cannot see the call graph, so when a defined
-      // function of this line is called, the enclosing reading becomes unknown instead of
-      // staying pinned; a function that is never called keeps its body out of the answer.
+      // can move the enclosing scope. The guard cannot see the call graph — a call through a
+      // variable only shows as a dynamic executable — so when a defined function of this line
+      // can be reached, the enclosing reading becomes unknown instead of staying pinned; a
+      // function that is never called keeps its body out of the answer.
       if (key.startsWith("function-definition:") && functionBodyCanRun) {
         const enclosingKey = parentKey ?? "top:-1";
         let enclosing = scopes.get(enclosingKey);

@@ -550,6 +550,7 @@ async function collectGuardShellLine(
       explanation.shapes,
       line,
       definedFunctionNames(explanation),
+      lineHasDynamicExecutable(explanation),
     );
     for (const [index, step] of steps.entries()) {
       await collectGuardedCandidates(step.argv, sink, shellDepth, stepReadings[index] ?? readings);
@@ -566,6 +567,12 @@ function definedFunctionNames(explanation: CommandExplanation): string[] {
   return (explanation.risks ?? [])
     .filter((risk) => risk.kind === "function-definition")
     .map((risk) => (risk as { name: string }).name);
+}
+
+// Whether the line names a command the parser cannot pin (a variable command word), which can
+// be any of the defined functions.
+function lineHasDynamicExecutable(explanation: CommandExplanation): boolean {
+  return (explanation.risks ?? []).some((risk) => risk.kind === "dynamic-executable");
 }
 
 export async function detectUnsafeExecControlShellCommand(
@@ -607,6 +614,7 @@ export async function detectUnsafeExecControlShellCommand(
       explanation.shapes,
       rawCommand,
       definedFunctionNames(explanation),
+      lineHasDynamicExecutable(explanation),
     );
     for (const [index, step] of steps.entries()) {
       await collectGuardedCandidates(
