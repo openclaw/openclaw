@@ -533,15 +533,19 @@ it("advances and restores only SQLite metadata for PostgreSQL transcript search"
       );
     },
   });
-  await withFixture("transcript-search.sqlite", async ({ database: db, migrate, restore }) => {
-    await migrate("rollback");
-    expectVersion(db, 45);
-    await restore(() => readRow(db, "SELECT * FROM schema_meta"));
-    expectVersion(db, 45);
-    await migrate();
-    expectVersion(db, 46);
-    expect(readExistingAgentSchemaMeta(db)?.minReader).toBe(45);
-  });
+  await withFixture(
+    "transcript-search.sqlite",
+    async ({ database: db, migrate, restore }) => {
+      await migrate("rollback");
+      expectVersion(db, 45);
+      await restore(() => readRow(db, "SELECT * FROM schema_meta"));
+      expectVersion(db, 45);
+      await migrate();
+      expectVersion(db, 46);
+      expect(readExistingAgentSchemaMeta(db)?.minReader).toBe(45);
+    },
+    "state",
+  );
 });
 
 it("restores the pre-upgrade session rows and v44 shape without reverting unrelated writes", async () => {
