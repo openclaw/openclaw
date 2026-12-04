@@ -259,7 +259,7 @@ internal class WearSendAttemptTracker(
   }
 
   fun markSucceeded(attempt: WearSendAttempt) {
-    if (isCurrent(attempt)) ambiguousAttempt = null
+    if (isCurrent(attempt)) reset()
   }
 
   fun retire(

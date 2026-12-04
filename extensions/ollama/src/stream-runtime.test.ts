@@ -73,6 +73,7 @@ const modelInfo = { api: "ollama", provider: "ollama", id: "qwen3:32b" };
 afterEach(() => {
   guardedFetch.mockReset();
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe("createConfiguredOllamaCompatStreamWrapper", () => {
@@ -350,6 +351,64 @@ const collectEvents = async (params: Parameters<typeof openStream>[0] = {}) =>
   Array.fromAsync(await openStream(params));
 const collectManaged = async (params: Parameters<typeof openManaged>[0]) =>
   Array.fromAsync(await openManaged(params));
+
+it("attributes only a pre-header refusal by the original unmanaged local daemon", async () => {
+  const url = "http://127.0.0.1:12001";
+  vi.stubEnv("http_proxy", url);
+  vi.stubEnv("no_proxy", "");
+  for (const scenario of [
+    "direct",
+    "wrong port",
+    "wrong peer",
+    "proxy",
+    "redirect",
+    "remote host",
+    "remote model",
+    "other provider",
+    "cancel",
+    "timeout",
+  ]) {
+    const abort = new AbortController();
+    vi.stubEnv("OPENCLAW_PROXY_ACTIVE", scenario === "proxy" ? "1" : "0");
+    guardedFetch.mockImplementation(async (request: GuardedFetchCall) => {
+      if (scenario === "redirect") {
+        request.onResponse?.(302);
+      }
+      if (scenario === "cancel") {
+        abort.abort();
+      }
+      throw new TypeError(scenario === "timeout" ? "request timed out" : "fetch failed", {
+        cause: Object.assign(new Error("connect failed"), {
+          code: scenario === "timeout" ? "ETIMEDOUT" : "ECONNREFUSED",
+          syscall: "connect",
+          address: scenario === "wrong peer" ? "127.0.0.2" : "127.0.0.1",
+          port: scenario === "wrong port" ? 11434 : 12001,
+        }),
+      });
+    });
+    const [event] = await collectEvents({
+      baseUrl: scenario === "remote host" ? "http://ollama-host:12001" : url,
+      model: {
+        provider: scenario === "other provider" ? "custom" : "ollama",
+        remote: scenario === "remote model",
+      },
+      options: { signal: abort.signal },
+    });
+    assert(event?.type === "error");
+    expect(event.reason, scenario).toBe(scenario === "cancel" ? "aborted" : "error");
+    expect(event.error.errorType, scenario).toBe(
+      scenario === "direct" ? "local_daemon_connection_refused" : undefined,
+    );
+    if (scenario === "timeout") {
+      const [remote] = await collectEvents({ model: { provider: "ollama" } });
+      assert(remote?.type === "error");
+      expect(event.error.errorMessage).toBe("request timed out");
+      expect(event.error.errorCode).toBe(remote.error.errorCode);
+    } else {
+      expect(event.error.errorCode, scenario).toBe("ECONNREFUSED");
+    }
+  }
+});
 
 function rejectWhenAborted(signal: AbortSignal): Promise<never> {
   return new Promise((_, reject) => {
@@ -1084,10 +1143,19 @@ describe("createConfiguredOllamaStreamFn", () => {
       const guardRelease = failure === "empty body" ? mockResponse(null) : undefined;
       if (failure === "fetch rejection") {
         guardedFetch.mockRejectedValue(
-          Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" }),
+          Object.assign(new Error("connect failed"), {
+            code: "ECONNREFUSED",
+            syscall: "connect",
+            address: "127.0.0.1",
+            port: 11434,
+          }),
         );
       }
-      const events = await collectManaged({ acquire });
+      const events = await collectManaged({
+        acquire,
+        providerId: "ollama",
+        baseUrl: "http://127.0.0.1:11434",
+      });
       expect(acquire).toHaveBeenCalledOnce();
       expect(leaseRelease).toHaveBeenCalledOnce();
       expect(events).toMatchObject([{ type: "error" }]);

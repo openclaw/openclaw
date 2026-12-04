@@ -182,8 +182,22 @@ export class AcpTranslatorPromptStream {
             .map((block) => block[field] ?? "")
             .join("\n")
             .trimEnd();
-          const sent = pending[sentField] ?? "";
-          if (!fullText || fullText.length <= sent.length || !fullText.startsWith(sent)) {
+          if (!fullText) {
+            continue;
+          }
+          let sent = pending[sentField] ?? "";
+          const boundary = pending.textLengthBeforeTool;
+          if (
+            state === "final" &&
+            blockType === "text" &&
+            boundary !== undefined &&
+            boundary <= sent.length &&
+            !fullText.startsWith(sent)
+          ) {
+            // Native live text includes narration and a paragraph break; the final may be answer-only.
+            sent = sent.slice(boundary).replace(/^\n{1,2}/u, "");
+          }
+          if (fullText.length <= sent.length || !fullText.startsWith(sent)) {
             continue;
           }
           pending[sentField] = fullText;
