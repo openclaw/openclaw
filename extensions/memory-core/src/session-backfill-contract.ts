@@ -1,4 +1,14 @@
-import type { MemorySessionBackfillOptions } from "./session-backfill.js";
+export type MemorySessionBackfillOptions = {
+  agent?: string;
+  from?: string;
+  to?: string;
+  limitDays?: number;
+  rem?: boolean;
+  apply?: boolean;
+  rollback?: boolean;
+  archiveFiles?: string[];
+  json?: boolean;
+};
 
 export function assertSessionBackfillRollbackOptions(
   opts: Pick<
