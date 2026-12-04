@@ -364,14 +364,17 @@ export function AgentFiles(
                           </button>
                           <AgentPanelAction
                             label={t("common.reset")}
-                            disabled={!params.canWrite || !hasBase() || !isDirty()}
+                            disabled={!params.canWrite || loading() || !hasBase() || !isDirty()}
                             onClick={() => params.onFileReset(entry().name)}
                           />
                           <button
                             class="btn btn--sm primary"
                             ref={(element) => (saveButton = element)}
                             disabled={
-                              !params.canWrite || !hasContent() || (!saving() && !isDirty())
+                              !params.canWrite ||
+                              loading() ||
+                              !hasContent() ||
+                              (!saving() && !isDirty())
                             }
                             aria-disabled={saving() ? "true" : undefined}
                             tabindex={saving() ? -1 : undefined}
