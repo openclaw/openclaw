@@ -122,6 +122,9 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
           waitForCatalogRefresh: true,
           params: { agentId, provider: choice.providerId, refresh: true },
         });
+        if (resolveNativeModelPrimary(context.getRuntimeConfig(), agentId)) {
+          return undefined;
+        }
         const usable = models
           .filter(
             (model) =>
@@ -260,15 +263,16 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
               const profileId = result.profiles[0]?.profileId;
               const activation =
                 params.selectModel === true && profileId
-                  ? await racePromiseWithAbortSignal(
-                      () => resolveFirstModel(profileId, result.defaultModel),
-                      signal,
-                    )
+                  ? await racePromiseWithAbortSignal(() => {
+                      // The credential save is complete; model discovery is safe to cancel.
+                      runner.finishPreparation();
+                      return resolveFirstModel(profileId, result.defaultModel);
+                    }, signal)
                   : undefined;
               if (activation) {
                 try {
                   await runSetupActivation({
-                    activation,
+                    activation: { ...activation, requireUnconfiguredPrimary: true },
                     isLocalClient: client.internal?.isLocalClient === true,
                     prompter,
                     signal,
