@@ -360,13 +360,14 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadComposerDraft(key: draftKey)?.attachments.isEmpty == true)
     }
 
-    @Test @MainActor func `a rejected reply returns to the composer still linked to the original`() async throws {
+    @Test(arguments: [true, false]) @MainActor
+    func `a rejected reply returns to the composer still linked to the original`(originalLoaded: Bool) async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         let transport = OutboxTestTransport(healthy: false)
         await transport.state.update { $0.staleHistoryRows = [AnyCodable([
             "role": "assistant", "content": [["type": "text", "text": "1. Seed"]], "timestamp": 400.0,
-            "__openclaw": ["id": "a-1"],
+            "__openclaw": ["id": originalLoaded ? "a-1" : "a-2"],
         ] as [String: Any])] }
         let vm = try await loadedModel(store, transport: transport)
         defer { vm.detachTransport() }

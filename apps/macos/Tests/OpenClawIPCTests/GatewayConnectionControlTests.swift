@@ -1,9 +1,9 @@
 import ConcurrencyExtras
 import Foundation
-import OpenClawChatUI
 import OpenClawProtocol
 import Testing
 @testable import OpenClaw
+@testable import OpenClawChatUI
 @testable import OpenClawKit
 @testable import OpenClawMacCLI
 
@@ -1878,6 +1878,41 @@ extension GatewayConnectionControlTests {
         }
         Issue.record("expected connect request")
         return nil
+    }
+
+    @Test func `a queued chat reply is sent linked to the original`() async throws {
+        let (connection, recorder) = makeRecordingGatewayConnection(
+            capabilities: [GatewayServerCapability.chatSendRoutingContract.rawValue])
+        { id in
+            Data(#"""
+            {"type":"res","id":"\#(id)","ok":true,"payload":{"runId":"chat-1","status":"ok",
+            "defaultId":"main","mainKey":"main","scope":"per-sender","agents":[{"id":"main"}]}}
+            """#.utf8)
+        }
+        _ = try await connection.request(method: "health", params: nil, retryTransportFailures: false)
+        let transport = MacGatewayChatTransport(connection: connection, outboxGatewayID: "gw-a")
+        guard case let .available(lease) = await transport.acquireOutboxRouteLease() else {
+            Issue.record("outbox route lease unavailable")
+            return
+        }
+        var target = OpenClawChatSendTarget(
+            agentID: nil, expectedSessionRoutingContract: lease.sessionRoutingContract, expectedSessionSettings: nil)
+        target.replyToId = "msg-1"
+        _ = try await lease.sendMessage(
+            sessionKey: "agent:main:main",
+            target: target,
+            message: "On it",
+            thinking: "off",
+            idempotencyKey: "queued-reply-1",
+            attachments: [])
+        await connection.shutdown()
+        let request = try #require(recorder.snapshot().first {
+            GatewayWebSocketTestSupport.requestMethod(from: $0) == "chat.send"
+        })
+        let data = try #require(Self.messageData(request))
+        let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let params = try #require(frame["params"] as? [String: Any])
+        #expect(params["replyToId"] as? String == "msg-1")
     }
 
     private static func chatSendOkResponseData(id: String) -> Data {

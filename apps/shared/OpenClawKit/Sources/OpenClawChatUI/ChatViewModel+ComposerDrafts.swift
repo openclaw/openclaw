@@ -240,10 +240,15 @@ extension OpenClawChatViewModel {
                 }
                 self.composerDraftSync.insertingAttachmentIDs.subtract(movedIDs)
                 if case let .moved(stored) = result {
-                    if self.replyTarget == nil, let replyToId = command.replyToId,
-                       let original = self.messages.first(where: { $0.transcriptMessageID == replyToId })
-                    {
-                        self.setReplyTarget(original, assistantName: self.selectedAgent?.displayName)
+                    if self.replyTarget == nil, let replyToId = command.replyToId {
+                        if let original = self.messages.first(where: { $0.transcriptMessageID == replyToId }) {
+                            self.setReplyTarget(original, assistantName: self.selectedAgent?.displayName)
+                        } else {
+                            // The original is outside the loaded history; keep the link under a generic label.
+                            let label = String(localized: "an earlier message")
+                            self.setReplyTarget(
+                                messageID: UUID(), text: label, senderLabel: label, sourceMessageID: replyToId)
+                        }
                     }
                     for (attachment, row) in zip(moved, stored) {
                         if self.attachments.contains(where: { $0.id == attachment.id }) {
