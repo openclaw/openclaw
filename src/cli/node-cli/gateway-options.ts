@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { requireTlsFingerprint } from "../../../packages/gateway-client/src/client-address-utils.js";
+import { formatHostForUrl } from "../../infra/net/hostname.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
 import type { NodeHostConfig, NodeHostGatewayConfig } from "../../node-host/config.js";
 import {
@@ -62,7 +63,9 @@ export function resolveNodeGatewayOptions(
   const baselinePort = pair?.port ?? config?.gateway?.port ?? 18789;
   const host = normalizeOptionalString(options.host) || baselineHost;
   const port = options.port === undefined ? baselinePort : parseTcpPort(options.port);
-  const endpointChanged = host !== baselineHost || (port !== null && port !== baselinePort);
+  const endpointChanged =
+    formatHostForUrl(host) !== formatHostForUrl(baselineHost) ||
+    (port !== null && port !== baselinePort);
   const baselineTlsFingerprint = pair?.tlsFingerprint ?? config?.gateway?.tlsFingerprint;
   // Empty CLI values must not discard the saved endpoint's certificate pin.
   const selectedTlsFingerprint =

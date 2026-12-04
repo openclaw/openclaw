@@ -62,6 +62,16 @@ describe("node gateway options", () => {
     });
   });
 
+  it("keeps the saved pin for the same IPv6 address without brackets", () => {
+    const saved = {
+      version: 1,
+      nodeId: "paired",
+      gateway: { host: "[::1]", tls: true, tlsFingerprint: TLS_FINGERPRINT },
+    } as const;
+    expect(resolveNodeGatewayOptions({ host: "::1" }, saved).tlsFingerprint).toBe(TLS_FINGERPRINT);
+    expect(resolveNodeGatewayOptions({ host: "::2" }, saved).tlsFingerprint).toBeUndefined();
+  });
+
   it("canonicalizes explicit TLS pins and rejects invalid values", () => {
     const colonFingerprint = (TLS_FINGERPRINT.match(/.{2}/gu)?.join(":") ?? "").toUpperCase();
     expect(
