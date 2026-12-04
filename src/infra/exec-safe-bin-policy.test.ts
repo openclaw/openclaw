@@ -138,9 +138,9 @@ describe("exec safe bin policy optional-value flags", () => {
       uniq: { allowedOptionalValueFlags: ["--group"], deniedFlags: [] },
     } as unknown as SafeBinProfileFixtures;
     const normalized = normalizeSafeBinProfileFixtures(customFixtures);
-    expect(
-      "allowedOptionalValueFlags" in expectDefined(normalized.uniq, "normalized uniq"),
-    ).toBe(false);
+    expect("allowedOptionalValueFlags" in expectDefined(normalized.uniq, "normalized uniq")).toBe(
+      false,
+    );
     const profile = expectDefined(resolveSafeBinProfiles(normalized).uniq, "resolved uniq");
     expect(profile.allowedOptionalValueFlags?.size ?? 0).toBe(0);
     expect(validateSafeBinArgv(["--group"], profile)).toBe(false);

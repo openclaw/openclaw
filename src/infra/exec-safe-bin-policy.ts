@@ -221,14 +221,7 @@ const SAFE_BIN_PROFILE_FIXTURES: Record<string, BuiltinSafeBinProfileFixture> = 
   },
   uniq: {
     maxPositional: 0,
-    allowedValueFlags: [
-      "--skip-fields",
-      "--skip-chars",
-      "--check-chars",
-      "-f",
-      "-s",
-      "-w",
-    ],
+    allowedValueFlags: ["--skip-fields", "--skip-chars", "--check-chars", "-f", "-s", "-w"],
     allowedOptionalValueFlags: ["--group"],
     allowedBooleanFlags: [
       "--count",
