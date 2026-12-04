@@ -212,6 +212,28 @@ describe("node execution target resolution", () => {
       resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "node-a" }),
     ).resolves.toMatchObject({ nodeId: "node-a" });
   });
+
+  it.each([
+    [
+      "missing credentials",
+      new Error(
+        "gateway node.list requires credentials before opening a websocket\nFix: configure gateway.auth token/password, pair this device, or pass --token/--password.",
+      ),
+    ],
+    [
+      "refused connection",
+      Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18789"), { code: "ECONNREFUSED" }),
+    ],
+  ])("refuses with both next steps when node.list fails on %s", async (_name, error) => {
+    callGatewayToolMock.mockRejectedValueOnce(error);
+    // Exact text: no credential advice or transport detail when no Gateway answers.
+    await expect(
+      resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "unknown" }),
+    ).rejects.toMatchObject({
+      message:
+        "exec host=node needs a reachable Gateway to list paired nodes, and this run cannot reach one. Omit node and host to run the command on this machine, or tell the user to start the Gateway and pair a node.",
+    });
+  });
 });
 
 type DirectNodeRun = Parameters<typeof dispatchNodeSystemRun>[0];

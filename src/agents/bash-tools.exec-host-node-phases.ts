@@ -119,7 +119,12 @@ function extractPreparedNodeShellPayload(argv: readonly string[]): string | null
 export async function resolveNodeExecutionTarget(
   params: ExecuteNodeHostCommandParams,
 ): Promise<NodeExecutionTarget> {
-  const nodes = await listNodes({});
+  // Any node.list failure (missing credentials, refused, timeout) leaves no node to run on.
+  const nodes = await listNodes({}).catch(() => {
+    throw new Error(
+      "exec host=node needs a reachable Gateway to list paired nodes, and this run cannot reach one. Omit node and host to run the command on this machine, or tell the user to start the Gateway and pair a node.",
+    );
+  });
   if (nodes.length === 0) {
     throw new Error(
       "exec host=node requires a paired node (none available). This lasts until the operator pairs a companion app or node host, so retrying will not help. Run the command on another exec host if the task allows it, or tell the user a node must be paired.",
