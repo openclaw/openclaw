@@ -71,6 +71,8 @@ suite.define(() => {
     { width: 390, scenario: "rejected" },
     { width: 1174, scenario: "cancel-after-unconfirmed" },
     { width: 1174, scenario: "cancel-recovery-error" },
+    { width: 1174, scenario: "save-recovery-error" },
+    { width: 1174, scenario: "save-recovery-not-restored" },
     { width: 1174, scenario: "deferred" },
     { width: 1174, scenario: "queued-rejected" },
     { width: 1174, scenario: "queued-deferred" },
@@ -275,6 +277,59 @@ suite.define(() => {
           const uncertainWrite = await gateway.waitForRequest("config.set", {
             after: writesBeforeFailure,
           });
+          const notRestored = scenario === "save-recovery-not-restored";
+          const recoveryReason = notRestored
+            ? "Settings could not be restored"
+            : "Settings restoration could not be confirmed";
+          const awaitRecovery = async () => {
+            const recovery = page.locator(".settings-save-indicator__reason");
+            await expect.poll(() => recovery.textContent()).toContain(recoveryReason);
+            await save.waitFor();
+          };
+          const verifyRecoveryExit = async () => {
+            expect(await identifier.inputValue()).toBe("/search/failed");
+            expect(await toast.count()).toBe(0);
+            await expect
+              .poll(() => alert.evaluateAll((nodes) => nodes[0]?.textContent ?? ""))
+              .toContain("Settings recovery is required");
+            expect(await alert.textContent()).not.toContain("/synthetic/openclaw.json");
+            expect(await save.isEnabled()).toBe(false);
+            const close = dialog.locator("openclaw-modal-actions").getByRole("button", {
+              name: "Close",
+              exact: true,
+            });
+            await close.click();
+            await dialog.waitFor({ state: "hidden" });
+            const sharedRecovery = page.locator(".settings-save-indicator--failure");
+            expect(
+              await sharedRecovery.locator(".settings-save-indicator__reason").textContent(),
+            ).toContain(recoveryReason);
+            expect(
+              await sharedRecovery.getByRole("button", { name: "Discard changes" }).isEnabled(),
+            ).toBe(true);
+            expect(
+              await sharedRecovery.getByRole("button", { name: "Retry", exact: true }).count(),
+            ).toBe(0);
+            await reference.click();
+            expect(await identifier.inputValue()).toBe("/search/failed");
+            await close.click();
+            expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeFailure + 1);
+          };
+          const writeError = {
+            code: "UNAVAILABLE",
+            message: "Fixture recovery pending",
+            details: {
+              publication: "partial",
+              rollbackStatus: notRestored ? "not-restored" : "unknown",
+              configPath: "/synthetic/openclaw.json",
+            },
+          };
+          if (scenario.startsWith("save-recovery-")) {
+            await gateway.rejectDeferred("config.set", writeError);
+            await awaitRecovery();
+            await verifyRecoveryExit();
+            return;
+          }
           if (queued) {
             expect(JSON.parse(String(asRecord(uncertainWrite.params).raw))).toEqual(
               configWithSearch({
@@ -379,28 +434,10 @@ suite.define(() => {
                 ...configMocks["config.get"],
                 exists: true,
                 valid: false,
-                writeError: {
-                  code: "UNAVAILABLE",
-                  message: "Fixture recovery pending",
-                  details: {
-                    publication: "partial",
-                    rollbackStatus: "unknown",
-                    configPath: "/synthetic/openclaw.json",
-                  },
-                },
+                writeError,
               });
-              const recovery = page.locator(".settings-save-indicator__reason");
-              await expect
-                .poll(() => recovery.textContent())
-                .toContain("Settings restoration could not be confirmed");
-              await expect
-                .poll(() => alert.evaluateAll((nodes) => nodes[0]?.textContent ?? ""))
-                .toContain("OpenClaw couldn’t reload the configuration");
-              expect(await toast.count()).toBe(0);
-              expect(await dialog.isVisible()).toBe(true);
-              expect(await identifier.inputValue()).toBe("/search/failed");
-              expect(await alert.textContent()).not.toContain("/synthetic/openclaw.json");
-              expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeFailure + 1);
+              await awaitRecovery();
+              await verifyRecoveryExit();
               return;
             }
 

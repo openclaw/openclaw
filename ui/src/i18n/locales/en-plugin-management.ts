@@ -279,6 +279,8 @@ const enPluginManagement = {
         "The Gateway rejected the save. Your draft is still here. Check the reference settings or cancel.",
       referenceSaveDeferred:
         "The reference was saved. The Gateway will apply it after the plugin’s current work finishes.",
+      referenceRecoveryBlocked:
+        "Settings recovery is required before you can save or discard this reference. Close this dialog to review the recovery instructions in Settings.",
       referenceDiscardReadFailed:
         "OpenClaw couldn’t reload the configuration. Your draft is still here. Try Cancel again.",
     },

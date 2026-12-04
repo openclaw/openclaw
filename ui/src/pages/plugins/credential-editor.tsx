@@ -80,6 +80,7 @@ type CredentialOperation = {
 const dialogFailureCopy = {
   rejected: "pluginsPage.credentials.referenceSaveRejected",
   deferred: "pluginsPage.credentials.referenceSaveDeferred",
+  recovery: "pluginsPage.credentials.referenceRecoveryBlocked",
   "discard-read-failed": "pluginsPage.credentials.referenceDiscardReadFailed",
 } as const;
 
@@ -111,6 +112,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
   const [revisionError, setRevisionError] = createSignal("");
   const [dialogOpen, setDialogOpen] = createSignal(false);
   const [dialogFailure, setDialogFailure] = createSignal<keyof typeof dialogFailureCopy>();
+  const recoveryBlocked = () => props.context.configState.configRecoveryError !== null;
   const [reference, setReference] = createStore<SecretRef>({
     source: "env",
     provider: "default",
@@ -260,10 +262,13 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     referenceSubmitted = false;
     setDialogFailure(undefined);
     const value = inspection();
+    const draft = recoveryBlocked() ? props.field.value : undefined;
     setReference(() =>
-      value?.kind === "reference"
-        ? { ...value.ref }
-        : { source: "env", provider: secretProviders().env.defaultAlias, id: "" },
+      isSecretRef(draft)
+        ? { ...draft }
+        : value?.kind === "reference"
+          ? { ...value.ref }
+          : { source: "env", provider: secretProviders().env.defaultAlias, id: "" },
     );
     setDialogOpen(true);
   }
@@ -287,11 +292,13 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
     return commitOrDiscardReference(value);
   }
 
-  async function cancelReference() {
+  async function dismissReference() {
     if (pending) {
       return;
     }
-    if (!referenceSubmitted) {
+    if (!referenceSubmitted || recoveryBlocked()) {
+      // Recovery belongs to Settings. Closing exposes its recovery notice without discarding.
+      referenceSubmitted = false;
       setDialogOpen(false);
       return;
     }
@@ -396,6 +403,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
   };
   const blocked = () =>
     props.field.disabled ||
+    recoveryBlocked() ||
     !props.context.gateway.connected ||
     !props.context.canInspect ||
     loading() ||
@@ -601,7 +609,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
             label={`${t("pluginsPage.credentials.referenceTitle")}: ${props.descriptor.label}`}
             onModal-cancel={(event: Event) => {
               event.preventDefault();
-              void cancelReference();
+              void dismissReference();
             }}
           >
             <section class="oc-dialog plugin-credential__dialog">
@@ -615,7 +623,7 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
                   </p>
                 }
                 closeDisabled={saving() || cancelling()}
-                onClose={() => void cancelReference()}
+                onClose={() => void dismissReference()}
               />
               <div class="oc-dialog__body">
                 {environment() ? null : (
@@ -685,7 +693,9 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
                   </>
                 )}
                 <Show
-                  when={!saving() && !cancelling() && dialogFailure()}
+                  when={
+                    !saving() && !cancelling() && (recoveryBlocked() ? "recovery" : dialogFailure())
+                  }
                   fallback={<InspectionFeedback dialog />}
                   keyed
                 >
@@ -701,11 +711,11 @@ export function PluginCredentialEditor(props: PluginCredentialEditorProps) {
                   <button
                     class="btn"
                     disabled={saving() || cancelling()}
-                    onClick={() => void cancelReference()}
+                    onClick={() => void dismissReference()}
                   >
-                    {t("common.cancel")}
+                    {t(recoveryBlocked() ? "common.close" : "common.cancel")}
                   </button>
-                  {!inspection() && !loading() ? (
+                  {!recoveryBlocked() && !inspection() && !loading() ? (
                     <button class="btn" onClick={() => void inspect()}>
                       {t("common.retry")}
                     </button>

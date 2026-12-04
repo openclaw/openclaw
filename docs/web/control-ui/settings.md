@@ -438,9 +438,11 @@ cannot be dismissed while that write is pending. If OpenClaw cannot confirm a
 credential save, it keeps the draft and shows one notification. **Reload** in the
 save indicator checks the saved configuration without resending the draft.
 **Discard changes** remains available for intentionally removing all unsaved
-configuration edits. An invalid stored credential is explained beside its field,
-and stale revisions require a fresh read. Read-only config permits inspection but
-disables changes.
+configuration edits. If Settings recovery blocks saving or discarding the
+reference, **Close** keeps the configuration draft and returns you to the
+recovery instructions in Settings. An invalid stored credential is explained
+beside its field, and stale revisions require a fresh read. Read-only config
+permits inspection but disables changes.
 Environment fallback is inspect-only:
 change the variable at its source. Saving a reference does not rotate a secret or
 verify a provider connection. Fields without declared credential metadata retain
