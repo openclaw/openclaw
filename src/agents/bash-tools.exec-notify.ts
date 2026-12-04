@@ -239,7 +239,7 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
       formatDurationCompact(Date.now() - session.startedAt) ?? "15m"
     }): ${session.title ?? session.command.slice(0, 140)}`,
     lastLine ? `Last output: ${lastLine}` : "No output yet.",
-    `Nothing was stopped. Inspect: process poll ${session.id}. Stop: process kill ${session.id}. This notice is sent once per command; its exit still wakes this chat.`,
+    `Nothing was stopped. Inspect: process poll ${session.id}. Stop: process kill ${session.id}. This notice is sent once per command.`,
   ].join("\n");
   const id = `exec-stall:${processSessionInstanceId(session)}`;
   try {
