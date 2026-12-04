@@ -55,6 +55,7 @@ import {
   type OllamaPluginConfig,
 } from "./src/discovery-shared.js";
 import { ollamaMediaUnderstandingProvider } from "./src/media-understanding-provider.js";
+import { formatOllamaModelPullHint } from "./src/model-errors.js";
 import {
   createLazyOllamaNodeHostCommands,
   createLazyOllamaNodeInferenceTool,
@@ -610,6 +611,25 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
       matchesOllamaContextOverflowError(errorMessage),
     classifyFailoverReason: ({ errorMessage }) =>
       errorMessage.trim() === OLLAMA_INCOMPLETE_STREAM_ERROR ? "server_error" : undefined,
+    formatUserFacingError: ({ provider, modelId, status, errorMessage }) => {
+      if (
+        status !== 404 ||
+        !modelId ||
+        !/model.*not found/i.test(errorMessage) ||
+        provider === OLLAMA_CLOUD_PROVIDER_ID ||
+        isHostedOllamaCloud(
+          readProviderBaseUrl(
+            resolveConfiguredOllamaProviderConfig({
+              config: api.config,
+              providerId: provider ?? OLLAMA_PROVIDER_ID,
+            }),
+          ),
+        )
+      ) {
+        return undefined;
+      }
+      return `Ollama model "${modelId}" was not found. ${formatOllamaModelPullHint(modelId)} Choose another model in the OpenClaw app instead.`;
+    },
   }) satisfies Partial<ProviderPlugin>;
 
 export default definePluginEntry({
