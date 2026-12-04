@@ -1082,17 +1082,19 @@ const enSettings = {
     errors: {
       title: "Profile needs attention",
       profileId:
-        "Use a profile ID that starts with a letter or number and contains only letters, numbers, hyphens, or underscores.",
-      profileExists: "Choose another profile ID; this one already exists.",
+        "Start the profile ID with a letter or digit. Use up to 64 characters: A–Z, a–z, 0–9, hyphens, or underscores.",
+      profileExists: "This profile ID is already in use. Enter a different ID.",
       profileMissing: "This profile changed or was removed. Reload the page and try again.",
       backend: "Enter a Crabbox backend, such as aws, azure, or hetzner.",
       target:
         "Use an operating system ID of up to 64 characters without surrounding spaces, or choose Provider default.",
-      warmImage: "Warm images require Linux. Choose Linux, Auto, or Off before saving.",
-      machineClass: "Enter a machine class of 1 to 128 characters.",
-      ttl: "Enter a positive Go duration for max lifetime, such as 8h or 90m.",
-      idleTimeout: "Enter a positive Go duration for idle stop, such as 45m.",
-      binary: "Enter an absolute Crabbox binary path or leave the field empty.",
+      warmImage:
+        "Warm images require Linux. To keep this operating system, set Warm images to Auto or Off.",
+      machineClass: "Enter 1 to 128 characters for Device class.",
+      ttl: "For Max lifetime, enter a time greater than zero with a unit, such as 8h or 90m.",
+      idleTimeout:
+        "For Idle stop, enter a time greater than zero with a unit, such as 45m for 45 minutes.",
+      binary: "Enter the full path to the Crabbox executable, or leave Crabbox binary empty.",
       setupEnv:
         "Enter at most 16 unique POSIX environment variable names. CRABBOX_ENV_ALLOW is reserved.",
       repository: "Enter a valid repository identity, such as github.com/acme/app.",
@@ -1102,9 +1104,9 @@ const enSettings = {
       setupEnvRequiresSetup: "Enter a setup command or clear the setup environment names.",
       readyWorkers: "Enter a whole number of zero or more, or leave ready cloud devices empty.",
       suspendAfter:
-        "Enter a duration of at least 1m, such as 45m or 2h, or leave suspend after empty.",
+        "Enter at least 1 minute for Suspend after, using a unit as in 45m or 2h. Or leave it empty.",
       saveFailed: "Couldn’t save the profile. Reload the config and try again.",
-      deleteFailed: "Couldn’t delete the profile. Reload the config and try again.",
+      deleteFailed: "Couldn’t delete the profile. Reload the page and try again.",
     },
   },
   modelProviders: {

@@ -181,6 +181,15 @@ suite.define(() => {
       sessionId: transcript,
       snippet: "Travel budget approved",
     };
+    const anchor = { messageId: matched.messageId, sessionId: transcript };
+    const preview =
+      transcript === previousId
+        ? {
+            ...original,
+            content: "Travel budget approved: …",
+            __openclaw: { ...original["__openclaw"], truncated: true, reason: "display-cap" },
+          }
+        : original;
     const current = {
       messages:
         transcript === sessionId ? later : [entry(matched.messageId, 1, "New budget"), ...later],
@@ -195,11 +204,14 @@ suite.define(() => {
         "chat.history": {
           cases: [
             {
-              match: { messageId: matched.messageId, sessionId: transcript },
-              response: { messages: [original], sessionId: transcript, sessionInfo: row },
+              match: anchor,
+              response: { messages: [preview], sessionId: transcript, sessionInfo: row },
             },
             { response: current },
           ],
+        },
+        "chat.message.get": {
+          cases: [{ match: anchor, response: { ok: true, message: original } }],
         },
       },
     });

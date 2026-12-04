@@ -79,6 +79,7 @@ import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-pers
 import { sessionObserverScopeKey } from "./session-observer-model.js";
 import { createSessionObserver } from "./session-observer.js";
 import {
+  tryResolveRunLookupAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
   resolveSessionEventAgentScope,
 } from "./session-request-agent.js";
@@ -415,6 +416,17 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           evt.sessionKey ??
           trackedIdentity?.sessionKey ??
           runContext?.sessionKey;
+        // A terminal without a run or a lookup owner has no session to persist or notify.
+        if (
+          terminal &&
+          !knownSessionKey &&
+          !sessionAgentId &&
+          !runContext &&
+          !trackedEntry &&
+          !tryResolveRunLookupAgentId(getRuntimeConfig())
+        ) {
+          return;
+        }
         const trackedLifecycleGeneration = trackedEntry
           ? getRpcSourceLifecycleGeneration(trackedEntry)
           : undefined;

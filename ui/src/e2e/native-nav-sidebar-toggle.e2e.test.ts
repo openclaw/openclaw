@@ -738,7 +738,7 @@ suite.define(() => {
     await trigger.click();
     const inbox = navigation.locator(".sidebar-issues-button");
     await inbox.click();
-    const attentionDialog = page.getByRole("dialog", { name: "Inbox" });
+    const attentionDialog = page.getByRole("dialog", { name: "Notifications" });
     await attentionDialog.waitFor();
     await attr(attentionDialog, "aria-modal", "true");
     const attentionControls = attentionDialog.locator("button, a[href], summary");
