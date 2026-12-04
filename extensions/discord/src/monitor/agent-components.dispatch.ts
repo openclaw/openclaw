@@ -61,6 +61,25 @@ function buildDiscordComponentConversationLabel(
   });
 }
 
+export async function resolveDiscordComponentEventRoute({
+  ctx,
+  interaction,
+  interactionCtx,
+  channelCtx,
+}: Pick<
+  Parameters<typeof dispatchDiscordComponentEvent>[0],
+  "ctx" | "interaction" | "interactionCtx" | "channelCtx"
+>) {
+  const { effectiveRoute } = await resolveDiscordPreflightRoute({
+    preflight: { cfg: ctx.cfg, accountId: ctx.accountId, data: interaction.rawData },
+    ...interactionCtx,
+    author: interactionCtx.user,
+    messageChannelId: interactionCtx.channelId,
+    earlyThreadParentId: channelCtx.parentId,
+  });
+  return effectiveRoute;
+}
+
 export async function dispatchDiscordComponentEvent(params: {
   ctx: AgentComponentContext;
   interaction: AgentComponentInteraction;
@@ -73,19 +92,12 @@ export async function dispatchDiscordComponentEvent(params: {
   eventText: string;
   commandSource?: "native";
   replyToId?: string;
-  onRouted?: () => Promise<void>;
+  route?: Awaited<ReturnType<typeof resolveDiscordPreflightRoute>>["effectiveRoute"];
   routeOverrides?: { sessionKey?: string; agentId?: string; accountId?: string };
 }): Promise<void> {
   const { ctx, interaction, interactionCtx, channelCtx, guildInfo, eventText } = params;
   const { channelConfig, commandAuthorized, member } = params;
-  const { effectiveRoute: route } = await resolveDiscordPreflightRoute({
-    preflight: { cfg: ctx.cfg, accountId: ctx.accountId, data: interaction.rawData },
-    ...interactionCtx,
-    author: interactionCtx.user,
-    messageChannelId: interactionCtx.channelId,
-    earlyThreadParentId: channelCtx.parentId,
-  });
-  await params.onRouted?.();
+  const route = params.route ?? (await resolveDiscordComponentEventRoute(params));
   const sessionKey = params.routeOverrides?.sessionKey ?? route.sessionKey;
   const agentId = params.routeOverrides?.agentId ?? route.agentId;
   const accountId = params.routeOverrides?.accountId ?? route.accountId;

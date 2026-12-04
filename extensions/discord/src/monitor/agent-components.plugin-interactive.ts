@@ -30,11 +30,12 @@ export async function dispatchPluginDiscordInteractiveEvent(params: {
   fields?: Array<{ id: string; name: string; values: string[] }>;
   messageId?: string;
   answerTap?: () => Promise<void>;
-}): Promise<"handled" | "unmatched"> {
+}): Promise<"handled" | "unmatched" | "replaced-controls"> {
   const normalizedConversationId =
     params.interactionCtx.rawGuildId || params.channelCtx.channelType === ChannelType.GroupDM
       ? `channel:${params.interactionCtx.channelId}`
       : `user:${params.interactionCtx.userId}`;
+  let replacedControls = false;
   let responded = false;
   let acknowledged = false;
   const updateOriginalMessage = async (input: {
@@ -85,13 +86,12 @@ export async function dispatchPluginDiscordInteractiveEvent(params: {
         text,
         components: components as TopLevelComponents[] | undefined,
       });
+      replacedControls ||= components !== undefined;
     },
     clearComponents: async (input?: { text?: string }) => {
       responded = true;
-      await updateOriginalMessage({
-        text: input?.text,
-        components: [],
-      });
+      await updateOriginalMessage({ text: input?.text, components: [] });
+      replacedControls = true;
     },
   };
   const acknowledgeSilently = async () => {
@@ -170,5 +170,5 @@ export async function dispatchPluginDiscordInteractiveEvent(params: {
     }
     return "handled";
   }
-  return "unmatched";
+  return replacedControls ? "replaced-controls" : "unmatched";
 }

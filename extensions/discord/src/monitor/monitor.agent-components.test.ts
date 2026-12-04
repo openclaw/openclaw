@@ -113,6 +113,7 @@ async function tap(params: {
   ctx?: AgentComponentContext;
   thread?: { id: string; parentId: string; guildId: string };
   update?: ReturnType<typeof vi.fn>;
+  editReply?: ReturnType<typeof vi.fn>;
 }) {
   const ctx = params.ctx ?? context(params.allowFrom);
   const registered: BaseMessageInteractiveComponent[] = [
@@ -139,6 +140,7 @@ async function tap(params: {
     } as unknown as BaseComponentInteraction["rawData"],
     channel: params.thread ? { ...params.thread, type: ChannelType.PublicThread } : undefined,
     values: params.values ?? [],
+    editReply: params.editReply,
     update,
     acknowledge,
   } as unknown as Partial<BaseComponentInteraction>);
@@ -223,6 +225,7 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
     },
   ]);
   const update = vi.fn().mockResolvedValue(undefined);
+  const editReply = vi.fn().mockResolvedValue(undefined);
   const click = () =>
     tap({
       ctx: { ...context(), cfg, discordConfig: cfg.channels?.discord },
@@ -231,6 +234,7 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
       customId: controlIds(components)[0]!,
       type: ComponentType.Button,
       update,
+      editReply,
     });
   registerSessionBindingAdapter(adapter);
   try {
@@ -257,6 +261,15 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
   update.mockClear();
   await expect(click()).rejects.toMatchObject({ code: "AGENT_SELECTION_REQUIRED" });
   expect(update).not.toHaveBeenCalled();
+  dispatchPluginInteractiveHandlerMock.mockImplementationOnce(async (input) => {
+    const { onMatched } = input as Parameters<
+      typeof import("../interactive-dispatch.js").dispatchDiscordPluginInteractiveHandler
+    >[0];
+    await onMatched?.();
+    return { matched: true, handled: false, duplicate: false };
+  });
+  await expect(click()).rejects.toMatchObject({ code: "AGENT_SELECTION_REQUIRED" });
+  expect(editReply).toHaveBeenCalledWith({ components });
 });
 
 it("starts a tapped turn under the sender's ingress decision bound to it", async () => {

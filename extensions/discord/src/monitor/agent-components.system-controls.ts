@@ -17,7 +17,10 @@ import type {
 import { replyUnavailableComponentInteraction } from "./agent-components-context.js";
 import { resolveInteractionCustomId } from "./agent-components-data.js";
 import { resolveAuthorizedComponentInteraction } from "./agent-components-guild-auth.js";
-import { dispatchDiscordComponentEvent } from "./agent-components.dispatch.js";
+import {
+  dispatchDiscordComponentEvent,
+  resolveDiscordComponentEventRoute,
+} from "./agent-components.dispatch.js";
 import { dispatchPluginDiscordInteractiveEvent } from "./agent-components.plugin-interactive.js";
 import type {
   AgentComponentContext,
@@ -103,6 +106,7 @@ async function runAgentControlInteraction(params: {
   const messageId = interaction.message?.id;
   const components = interaction.rawData.message?.components ?? [];
   // Answer once, after a plugin claims the tap or the conversation route resolves.
+  let disabled = false;
   const answerTap = async () => {
     if (interaction.acknowledged) {
       return;
@@ -110,6 +114,7 @@ async function runAgentControlInteraction(params: {
     if (!params.reusable) {
       try {
         await interaction.update({ components: withAgentControlsDisabled(components) });
+        disabled = true;
         return;
       } catch (err) {
         logError(`${label}: failed to consume the controls: ${String(err)}`);
@@ -142,11 +147,19 @@ async function runAgentControlInteraction(params: {
     return;
   }
   // The conversation's session owns the tap, as if the user had typed the value.
+  const input = { ...authorized, interaction };
+  const route = await resolveDiscordComponentEventRoute(input).catch(async (error: unknown) => {
+    // A matched plugin can decline. Release only our provisional disable, not the plugin's replacement.
+    if (disabled && pluginDispatch !== "replaced-controls") {
+      await interaction.editReply({ components });
+    }
+    throw error;
+  });
+  await answerTap();
   await dispatchDiscordComponentEvent({
-    ...authorized,
-    interaction,
+    ...input,
     eventText,
-    onRouted: answerTap,
+    route,
     replyToId: messageId,
   });
 }
