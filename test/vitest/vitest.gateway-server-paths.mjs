@@ -692,6 +692,8 @@ export const gatewayMethodsTestInclude = [
 export const gatewayServerIsolatedTestFiles = [
   "src/gateway/operator-admission.table.test.ts",
   "src/gateway/cli-context-usage.gateway.integration.test.ts",
+  "src/gateway/cli-agent-end-transcript.proof.test.ts",
+  // Real provider and subagent lifecycle registrations must survive the whole scenario.
   "src/gateway/gateway.prompt-cache.test.ts",
   "src/gateway/gateway-plugin-notice.prompt-cache.test.ts",
   "src/gateway/server.subagent-prompt-recent.gateway.test.ts",
