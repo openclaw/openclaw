@@ -17,11 +17,9 @@ const LOCAL_SERVICE_OUTPUT_TAIL_MAX_BYTES = 8 * 1024;
 const LOCAL_SERVICE_OUTPUT_TAIL_MAX_LINES = 64;
 const LOCAL_SERVICE_EXIT_OBSERVATION_MS = 250;
 
-type LocalServiceExit = { code: number | null; signal: NodeJS.Signals | null };
-
 export type LocalServiceDiagnostics = {
-  providerId: string;
-  exit?: LocalServiceExit;
+  serverName: string;
+  exit?: { code: number | null; signal: NodeJS.Signals | null };
   waitForExit?: (signal: AbortSignal) => Promise<unknown>;
   healthUrl: string;
   pid?: number;
@@ -125,7 +123,8 @@ export function getLocalServiceDiagnosticTail(
   lease: ProviderLocalServiceLease | undefined,
 ): string {
   const owned = lease && leaseDiagnostics.get(lease);
-  return owned ? formatLocalServiceDiagnosticTail(owned.diagnostics, owned.headers) : "";
+  const stderr = owned && readLocalServiceStderr(owned.diagnostics, owned.headers);
+  return stderr ? `; stderr: ${stderr}` : "";
 }
 
 export async function attachLocalServiceDiagnostics(
@@ -165,12 +164,7 @@ export async function attachLocalServiceDiagnostics(
         }
       }
       if (diagnostics.exit) {
-        return createLocalServiceError(
-          diagnostics,
-          `exited with ${formatLocalServiceExit(diagnostics.exit)}`,
-          error,
-          owned?.headers,
-        );
+        return createLocalServiceError(diagnostics, "stopped", error, owned?.headers);
       }
     }
     const tail = getLocalServiceDiagnosticTail(lease);
@@ -192,9 +186,14 @@ export function createLocalServiceError(
   cause?: unknown,
   headers?: HeadersInit,
 ): Error {
-  const tail = formatLocalServiceDiagnosticTail(diagnostics, headers);
+  const stderr = readLocalServiceStderr(diagnostics, headers).trimEnd();
+  const name = diagnostics.serverName.replace(/\s+/gu, " ").trim().replace(/^the /iu, "");
+  const server = /\bserver$/iu.test(name) ? name : `${name} server`;
+  const exit = diagnostics.exit;
+  const reason = exit?.signal ?? (exit?.code != null ? `exit code ${exit.code}` : undefined);
+  const summary = `The ${server} ${detail}${reason ? ` (${reason})` : ""}.`;
   return Object.assign(
-    new Error(`${diagnostics.providerId} local service ${detail}${tail}`, { cause }),
+    new Error(stderr ? `${summary}\nServer output: ${stderr}` : summary, { cause }),
     {
       name: "LocalServiceError",
       code: Symbol.for(LOCAL_SERVICE_ERROR_CODE),
@@ -202,7 +201,7 @@ export function createLocalServiceError(
   );
 }
 
-function formatLocalServiceDiagnosticTail(
+function readLocalServiceStderr(
   diagnostics: LocalServiceDiagnostics,
   headers?: HeadersInit,
 ): string {
@@ -210,9 +209,5 @@ function formatLocalServiceDiagnosticTail(
   const tail = headers
     ? redactProviderResponseErrorText(rawTail, headers, { sourceTruncated: true })
     : rawTail;
-  return tail ? `; stderr: ${truncateUtf8Suffix(tail, LOCAL_SERVICE_OUTPUT_TAIL_MAX_BYTES)}` : "";
-}
-
-export function formatLocalServiceExit(exit: LocalServiceExit): string {
-  return exit.signal ? `signal ${exit.signal}` : `code ${exit.code ?? 0}`;
+  return truncateUtf8Suffix(tail, LOCAL_SERVICE_OUTPUT_TAIL_MAX_BYTES);
 }

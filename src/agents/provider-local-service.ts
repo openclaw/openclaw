@@ -33,7 +33,6 @@ import {
   captureLocalServiceOutput,
   createLocalServiceError,
   createLocalServiceLease,
-  formatLocalServiceExit,
   type LocalServiceDiagnostics,
 } from "./provider-local-service-diagnostics.js";
 import {
@@ -62,7 +61,7 @@ const PROBE_INTERVAL_MS = 250;
 const MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL = Symbol.for("openclaw.modelProviderLocalService");
 
 type ModelWithProviderLocalService = {
-  [MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL]?: ModelProviderLocalServiceConfig;
+  [MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL]?: ProviderLocalServiceTarget["service"];
 };
 
 type ManagedLocalService = {
@@ -92,7 +91,7 @@ export function createConfiguredProviderLocalServiceAcquirer(
 /** Attach local-service startup metadata to a model without mutating the original object. */
 export function attachModelProviderLocalService<TModel extends object>(
   model: TModel,
-  service: ModelProviderLocalServiceConfig | undefined,
+  service: ProviderLocalServiceTarget["service"],
 ): TModel {
   if (!service) {
     return model;
@@ -100,9 +99,7 @@ export function attachModelProviderLocalService<TModel extends object>(
   return { ...model, [MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL]: service };
 }
 
-export function getModelProviderLocalService(
-  model: object,
-): ModelProviderLocalServiceConfig | undefined {
+export function getModelProviderLocalService(model: object): ProviderLocalServiceTarget["service"] {
   return (model as ModelWithProviderLocalService)[MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL];
 }
 
@@ -397,7 +394,7 @@ async function probeHealth(
 async function startAndWaitForLocalService(params: {
   key: string;
   provider: string;
-  service: ModelProviderLocalServiceConfig;
+  service: NonNullable<ProviderLocalServiceTarget["service"]>;
   healthUrl: string;
   healthHeaders: HeadersInit | undefined;
   managed: ManagedLocalService;
@@ -418,7 +415,9 @@ async function startAndWaitForLocalService(params: {
 
   const startedAt = Date.now();
   const diagnostics: LocalServiceDiagnostics = {
-    providerId: provider,
+    serverName:
+      service.providerName ??
+      provider.replace(/[-_]+/gu, " ").replace(/^local(?: server)?$/iu, "local model"),
     healthUrl,
     stderrTail: "",
   };
@@ -456,7 +455,7 @@ async function startAndWaitForLocalService(params: {
   if (spawnError) {
     throw createLocalServiceError(
       diagnostics,
-      `failed to start: ${spawnError.message}`,
+      `could not start (${spawnError.message})`,
       spawnError,
     );
   }
@@ -482,13 +481,10 @@ async function startAndWaitForLocalService(params: {
       return;
     }
     if (diagnostics.exit) {
-      throw createLocalServiceError(
-        diagnostics,
-        `exited before readiness with ${formatLocalServiceExit(diagnostics.exit)}`,
-      );
+      throw createLocalServiceError(diagnostics, "stopped during startup");
     }
     if (monotonicNow() >= deadline) {
-      throw createLocalServiceError(diagnostics, `did not become ready at ${healthUrl}`);
+      throw createLocalServiceError(diagnostics, "did not become ready in time");
     }
     await sleepWithAbort(PROBE_INTERVAL_MS, signal, { ref: false });
   }

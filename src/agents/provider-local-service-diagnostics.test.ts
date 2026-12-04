@@ -12,7 +12,7 @@ describe("local service diagnostic egress", () => {
     "redacts reused leases and preserves %s identity across replacement",
     async (kind) => {
       const first = {
-        providerId: "local-demo",
+        serverName: "local demo",
         healthUrl: "http://127.0.0.1/health",
         stderrTail: "",
       };
@@ -36,7 +36,7 @@ describe("local service diagnostic egress", () => {
       expect(error.message).toContain("old-child");
       expect(error.message).not.toContain("synthetic-second");
 
-      const second = { providerId: "local-demo", healthUrl: first.healthUrl, stderrTail: "" };
+      const second = { ...first, stderrTail: "" };
       const replacementStderr = new PassThrough();
       captureLocalServiceOutput(
         { stderr: replacementStderr },
@@ -58,7 +58,7 @@ describe("local service diagnostic egress", () => {
 
   it("redacts retained lines of a multiline secret after the line limit", () => {
     const diagnostics = {
-      providerId: "local-demo",
+      serverName: "local demo",
       healthUrl: "http://127.0.0.1/health",
       stderrTail: "",
     };
