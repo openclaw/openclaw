@@ -771,11 +771,21 @@ function Run(props: {
       <Show when={props.scriptCheck}>
         {(check) => (
           <div
-            class="cron-run-entry__body cron-run-entry__script muted"
+            class="cron-run-entry__body muted"
+            style={{ "font-size": "12.5px" }}
             data-test-id="cron-run-script-check"
           >
             <Show when={check().verdict === "same"}>
-              <Icon name="check" />
+              <Icon
+                name="check"
+                style={{
+                  width: "13px",
+                  height: "13px",
+                  "margin-right": "6px",
+                  "vertical-align": "-2px",
+                  color: "var(--ok)",
+                }}
+              />
             </Show>
             {scriptCheckLabel(check())}
           </div>

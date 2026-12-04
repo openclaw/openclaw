@@ -1361,18 +1361,6 @@
   }
 }
 
-.cron-run-entry__script {
-  font-size: 12.5px;
-}
-
-.cron-run-entry__script svg {
-  width: 13px;
-  height: 13px;
-  margin-right: 6px;
-  vertical-align: -2px;
-  color: var(--ok);
-}
-
 @media (max-width: 560px) {
   .cron-admin-note {
     align-self: flex-start;
