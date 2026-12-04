@@ -159,10 +159,10 @@ it("reports a recorded removal only to its current owner and preserves uncertain
 
   expect(await failure()).toBe(String(uncertain));
   expect(await failure()).toBe(
-    `Worktree removal was recorded. Finalization reported an error. ${String(uncertain)}`,
+    `Worktree removal was recorded. Finalization reported an error. ${String(uncertain)}\nIf you need recovery, use openclaw worktrees list --json to look for a retained snapshot.`,
   );
   expect(await failure(true)).toBe(
-    "Worktree removal was recorded. Cleanup status could not be read. Error: status read failed",
+    "Worktree removal was recorded. Cleanup status could not be read. Error: status read failed\nIf you need recovery, use openclaw worktrees list --json to look for a retained snapshot.",
   );
 
   checkOwner.mockImplementation(() => {

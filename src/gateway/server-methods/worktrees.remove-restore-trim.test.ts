@@ -101,8 +101,14 @@ it("reports a recorded removal when the branch cannot be deleted", async () => {
   const service = new ManagedWorktreeService({ env });
   vi.spyOn(managedWorktrees, "remove").mockImplementation(service.remove.bind(service));
   const target = await service.create({ repoRoot, name: "locked-branch", ownerKind: "manual" });
-  await fs.writeFile(path.join(repoRoot, ".git", `refs/heads/${target.branch}.lock`), "", {
-    flag: "wx",
+  const requireGit = worktreeGit.requireGit;
+  vi.spyOn(worktreeGit, "requireGit").mockImplementation(async (cwd, args, options) => {
+    if (args[0] === "branch" && args[1] === "-d" && args.at(-1) === target.branch) {
+      await fs.writeFile(path.join(repoRoot, ".git", `refs/heads/${target.branch}.lock`), "", {
+        flag: "wx",
+      });
+    }
+    return await requireGit(cwd, args, options);
   });
 
   const reply = await call("worktrees.remove", { id: target.id });
