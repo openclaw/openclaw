@@ -33,7 +33,16 @@ export function resolveNpmCommand(args: readonly string[]): [string, ...string[]
   return process.versions.bun ? resolveBundledNpmCommand(args) : ["npm", ...args];
 }
 
-/** The npm that ships with this Node, as the package updater uses it. */
-export function npmBesideNode(node: string): string {
-  return path.join(path.dirname(node), process.platform === "win32" ? "npm.cmd" : "npm");
+/**
+ * Windows' bare npm alias may bind to the calling Node instead of the selected
+ * one. Keep the explicit sibling shim when present on Windows.
+ */
+export function resolveUpdateNpmCommand(node: string): [string, ...string[]] {
+  if (!process.versions.bun && process.platform === "win32") {
+    const sibling = path.win32.join(path.win32.dirname(node), "npm.cmd");
+    if (fs.existsSync(sibling)) {
+      return [sibling];
+    }
+  }
+  return resolveNpmCommand([]);
 }

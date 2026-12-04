@@ -12,11 +12,10 @@ import {
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
-import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
-import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
+import { resolveUpdateNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
@@ -337,10 +336,7 @@ export async function prepareUpdate(params: {
               spec: target.spec,
               archivePath: target.archivePath,
               staging: staging.path,
-              npm:
-                isBunRuntime(node) || (node === process.execPath && process.versions.bun)
-                  ? resolveNpmCommand([])
-                  : [npmBesideNode(node)],
+              npm: resolveUpdateNpmCommand(node),
               node,
               timeoutMs: remainingMs(),
               env,

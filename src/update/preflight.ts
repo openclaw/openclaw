@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { satisfies } from "semver";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import {
   captureTargetDatabaseSchemaContext,
   checkTargetDatabaseSchemasForContexts,
@@ -16,7 +17,7 @@ import { resolveServiceAccountName } from "../daemon/systemd-service-account-com
 import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-files.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { resolveNpmCommand } from "../infra/npm-command.js";
+import { resolveUpdateNpmCommand } from "../infra/npm-command.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -93,10 +94,12 @@ export async function preflight(params: {
     await fs.access(ancestor, constants.W_OK);
     reason = "missing-tool";
     // Git releases provision the target's pinned pnpm during preparation.
+    const node = params.node ?? process.execPath;
     const tool = params.target.kind === "git" ? "git" : "npm";
+    const toolEnv = tool === "npm" ? withNodeRuntimePath(env, node) : env;
     const result = await runCommandWithTimeout(
-      tool === "npm" ? resolveNpmCommand(["--version"]) : [tool, "--version"],
-      { env, timeoutMs: 10_000, killProcessTree: true },
+      tool === "npm" ? [...resolveUpdateNpmCommand(node), "--version"] : [tool, "--version"],
+      { baseEnv: toolEnv, timeoutMs: 10_000, killProcessTree: true },
     );
     if (result.code !== 0) {
       return refuse(
@@ -140,8 +143,8 @@ export async function preflight(params: {
       const metadata = await runCommandWithTimeout(
         params.target.kind === "git"
           ? ["git", "-C", params.target.checkout, "show", `${params.target.sha}:package.json`]
-          : resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
-        { env, timeoutMs: 30_000, killProcessTree: true },
+          : [...resolveUpdateNpmCommand(node), "view", params.target.spec, "engines", "--json"],
+        { baseEnv: toolEnv, timeoutMs: 30_000, killProcessTree: true },
       );
       if (metadata.code !== 0) {
         return refuse(
@@ -157,7 +160,6 @@ export async function preflight(params: {
         schemaVersions = parsePackageOpenClawSchemaVersions(parsed);
       }
     }
-    const node = params.node ?? process.execPath;
     if (isBunRuntime(node) || (node === process.execPath && process.versions.bun)) {
       reason = "bun-runtime-unsupported";
       const runtime = await resolveBunRuntimeInfo(node, env);
@@ -209,10 +211,9 @@ export async function preflight(params: {
       params.target.kind === "package" &&
       hasErrnoCode(error, "ENOENT")
     ) {
-      const bin = path.dirname(params.node ?? process.execPath);
       return refuse(
         reason,
-        `The updater could not start npm. Install npm alongside Node.js in ${bin} and retry the update. The Gateway service may have a different PATH than your shell.`,
+        "The updater could not start npm. Make npm available on the Gateway service PATH or alongside its Node.js executable, then retry. The service may have a different PATH than your shell.",
       );
     }
     if (

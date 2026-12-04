@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { satisfies } from "semver";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -36,10 +37,7 @@ export async function preparePackage(params: {
   const bun =
     isBunRuntime(params.node) ||
     (params.node === process.execPath && Boolean(process.versions.bun));
-  const env: NodeJS.ProcessEnv = {
-    ...baseEnv,
-    PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
-  };
+  const env = withNodeRuntimePath(baseEnv, params.node);
   // The old updater's marker makes Windows postinstall enter its migration path.
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
   const run = async (argv: string[], cwd: string) => {

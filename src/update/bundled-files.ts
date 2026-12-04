@@ -3,10 +3,11 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH } from "../../scripts/lib/package-dist-inventory-contract.mts";
 import { extractArchive } from "../infra/archive.js";
 import { isMissingPathError } from "../infra/errno.js";
-import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
+import { resolveUpdateNpmCommand } from "../infra/npm-command.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 
 type BundledFile = { path: string; sha256: string };
@@ -64,14 +65,19 @@ export async function restoreBundledFiles(params: {
   try {
     const packed = await runCommandWithTimeout(
       [
-        ...(process.versions.bun ? resolveNpmCommand([]) : [npmBesideNode(process.execPath)]),
+        ...resolveUpdateNpmCommand(process.execPath),
         "pack",
         spec,
         "--prefer-offline",
         "--ignore-scripts",
         "--quiet",
       ],
-      { cwd: work, baseEnv: env, timeoutMs: params.timeoutMs, killProcessTree: true },
+      {
+        cwd: work,
+        baseEnv: withNodeRuntimePath(env, process.execPath),
+        timeoutMs: params.timeoutMs,
+        killProcessTree: true,
+      },
     );
     if (packed.code !== 0 || packed.killed || packed.signal) {
       throw new Error(

@@ -16,10 +16,7 @@ afterEach(() => {
 
 it("explains how to retry when the updater cannot find npm on PATH", async () => {
   await withOpenClawTestState({ label: "update-preflight-missing-npm" }, async (state) => {
-    vi.spyOn(npmCommand, "resolveNpmCommand").mockImplementation((args) => [
-      path.join(state.root, "npm"),
-      ...args,
-    ]);
+    vi.spyOn(npmCommand, "resolveUpdateNpmCommand").mockReturnValue([path.join(state.root, "npm")]);
     const result = await preflight({
       runningRoot: state.root,
       target: { kind: "package", spec: "openclaw@latest", version: "2026.11.21" },
@@ -28,9 +25,7 @@ it("explains how to retry when the updater cannot find npm on PATH", async () =>
     expect(result).toMatchObject({
       ok: false,
       reason: "missing-tool",
-      message: expect.stringContaining(
-        `Install npm alongside Node.js in ${path.dirname(process.execPath)}`,
-      ),
+      message: expect.stringContaining("Make npm available on the Gateway service PATH"),
     });
   });
 });
