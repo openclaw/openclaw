@@ -280,7 +280,10 @@ export async function projectUsageCostQuartersInWorker(params: {
               const checked = new Map<string, number>();
               const states =
                 local.size > 0 && !isPostgresSqlConnection(db)
-                  ? readSessionUsageSourceStatesInDatabase(db, operation.pricingFingerprint)
+                  ? readSessionUsageSourceStatesInDatabase(db, {
+                      pricingFingerprint: operation.pricingFingerprint,
+                      requested: local.size,
+                    })
                   : undefined;
               if (states) {
                 const months = readUsageCostQuarterMonthsInDatabase(db, operation);

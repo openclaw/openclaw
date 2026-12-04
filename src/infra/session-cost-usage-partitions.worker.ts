@@ -268,11 +268,13 @@ export type SessionUsageSourceState = {
  * current rollup update, in one statement that binds no session list: the rollup row pairs
  * by `updated_at`, pricing must match, and the session window and rewrite watermark decide
  * freshness as `evaluateInstance` does. Sources without current fact columns are left out;
- * readers take the rollup envelope path for them. Undefined before the fact columns exist.
+ * readers take the rollup envelope path for them. Undefined before the fact columns exist,
+ * and when `requested` sources are a small share of the store: key probes read those
+ * cheaper than a scan of every source and month.
  */
 export function readSessionUsageSourceStatesInDatabase(
   db: EngineConnection,
-  pricingFingerprint: string,
+  params: { pricingFingerprint: string; requested: number },
 ): SessionUsageSourceState[] | undefined {
   if (
     !hasSessionUsageTables(db) ||
@@ -283,6 +285,15 @@ export function readSessionUsageSourceStatesInDatabase(
   const kysely = getNodeSqliteKysely<
     UsageTablesDatabase & Pick<DB, "session_windows" | "transcript_rewrite_watermarks">
   >(db);
+  const stored = executeSqliteQuerySync(
+    db,
+    kysely.selectFrom("session_usage_sources").select((eb) => eb.fn.countAll<number>().as("count")),
+  ).rows[0]?.count;
+  // Same share as the rollup snapshot's scan choice.
+  if (params.requested * 4 < (stored ?? 0)) {
+    return undefined;
+  }
+  const { pricingFingerprint } = params;
   const query = kysely
     .selectFrom("session_usage_sources as source")
     .innerJoin("cache_entries as rollup", (join) =>
