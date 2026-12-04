@@ -193,6 +193,21 @@ export function resolveOllamaConfiguredThink(
   return think !== undefined && shouldForwardNativeOllamaThink(model, think) ? think : undefined;
 }
 
+/**
+ * Maps an explicit per-run thinking level to the native Ollama `think` value.
+ * Direct completions skip the agent compat wrapper, so they need the same
+ * level mapping and forwarding gate here; otherwise non-off levels silently
+ * disappear from the wire request.
+ */
+export function resolveOllamaRuntimeThink(
+  level: unknown,
+  nativeMax: boolean,
+  model: ProviderRuntimeModel,
+): OllamaThinkValue | undefined {
+  const think = normalizeOllamaThinkValue(level, nativeMax, model);
+  return think !== undefined && shouldForwardNativeOllamaThink(model, think) ? think : undefined;
+}
+
 export function resolveOllamaConfiguredNumCtx(model: ProviderRuntimeModel): number | undefined {
   const raw = model.params?.num_ctx;
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {

@@ -60,6 +60,7 @@ import {
   type OllamaThinkValue,
   resolveOllamaConfiguredNumCtx,
   resolveOllamaConfiguredThink,
+  resolveOllamaRuntimeThink,
   supportsNativeOllamaMax,
 } from "./stream-compat.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR, resolveOllamaStopReason } from "./stream-contract.js";
@@ -482,10 +483,14 @@ function createRawOllamaStreamFn(
                 baseUrl,
                 modelId: model.id,
               }) ?? model.params?.format);
-        // Direct completions skip the agent wrapper; configured thinking still wins over off.
+        // Direct completions skip the agent wrapper: configured thinking still
+        // wins, otherwise map the one-shot reasoning level with the same
+        // level mapping and forward gate the agent wrapper uses, so levels
+        // other than "off" are no longer dropped from the wire request.
+        const nativeMax = supportsNativeOllamaMax(model, baseUrl);
         const think =
-          resolveOllamaConfiguredThink(model, supportsNativeOllamaMax(model, baseUrl)) ??
-          (options?.reasoning === "off" ? false : undefined);
+          resolveOllamaConfiguredThink(model, nativeMax) ??
+          resolveOllamaRuntimeThink(options?.reasoning, nativeMax, model);
         const requestParams = {
           // OpenClaw owns history compaction. Ask local servers to reject overflow
           // instead of silently discarding messages or shifting the context window.

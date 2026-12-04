@@ -1051,6 +1051,24 @@ describe("createOllamaStreamFn", () => {
     },
   );
 
+  // Direct completions (infer model run --local) bypass the agent compat
+  // wrapper, so each requested thinking level must be mapped to the native
+  // think value here. Regression for levels silently dropped except "off".
+  it.each([
+    ["off", false],
+    ["low", "low"],
+    ["medium", "medium"],
+    ["high", "high"],
+    ["max", "high"],
+    ["minimal", "low"],
+    ["xhigh", "high"],
+  ] as const)("maps direct-completion reasoning %s to native think", async (level, expected) => {
+    const { body } = await successfulOllamaRequest({
+      options: { reasoning: level },
+    });
+    expect(body).toMatchObject({ think: expected });
+  });
+
   it("uses the default loopback policy when baseUrl is empty", async () => {
     const { request } = await successfulOllamaRequest({ baseUrl: "" });
     expect(request.url).toBe("http://127.0.0.1:11434/api/chat");
