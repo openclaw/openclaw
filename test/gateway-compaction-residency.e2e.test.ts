@@ -162,7 +162,17 @@ if (gateway) {
     },
   };
   Object.assign(globalThis, { [Symbol.for("compaction-residency")]: observe });
+  const workerDeclaration = pathToFileURL(
+    path.join(root, "src/infra/runtime-process-entrypoints.ts"),
+  ).href;
+  const preparedDeclaration = process.env.COMPACTION_RESIDENCY_WORKERS;
   registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const resolved = nextResolve(specifier, context);
+      return preparedDeclaration && resolved.url === workerDeclaration
+        ? { ...resolved, url: preparedDeclaration }
+        : resolved;
+    },
     load(url, context, nextLoad) {
       const loaded = nextLoad(url, context);
       const owner = observers.find(
@@ -291,6 +301,18 @@ if (gateway) {
           sizes[1]! > sizes[0]!,
       );
       const sourceFingerprint = fingerprint();
+      // Keep source observers on the Gateway, but let it launch Vitest's already-compiled workers.
+      let preparedDeclaration: string | undefined;
+      if (process.env.VITEST && !process.env.COMPACTION_RESIDENCY_ROOT) {
+        const { runtimeProcessEntrypoints } =
+          await import("../src/infra/runtime-process-entrypoints.js");
+        const { resolveRuntimeWorkerUrl } = await import("../src/infra/runtime-worker-url.js");
+        preparedDeclaration = resolveRuntimeWorkerUrl({
+          currentModuleUrl: runtimeProcessEntrypoints.workerThreadLoader.currentModuleUrl,
+          sourceWorkerName: "runtime-process-entrypoints",
+          distWorkerPath: "infra/runtime-process-entrypoints.js",
+        }).href;
+      }
       const results = [];
       for (const size of sizes) {
         const held = Promise.withResolvers<void>();
@@ -401,6 +423,7 @@ if (gateway) {
           caseEnv: {
             OPENCLAW_STATE_DIR: instance.stateDir,
             COMPACTION_RESIDENCY_ROOT: root,
+            ...(preparedDeclaration ? { COMPACTION_RESIDENCY_WORKERS: preparedDeclaration } : {}),
             OPENCLAW_SKIP_CHANNELS: "1",
             OPENCLAW_SKIP_CRON: "1",
             OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
