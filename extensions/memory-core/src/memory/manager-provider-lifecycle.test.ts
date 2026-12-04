@@ -204,15 +204,15 @@ describe("memory index", () => {
 
   it("reports unknown semantic readiness when fallback initialization fails during reindex", async () => {
     const manager = await getFreshManager(
-      createCfg({ provider: "local", fallback: "openai" }),
+      createCfg({ provider: "local", fallback: "fallback-provider" }),
       "cli",
     );
     await expect(manager.probeVectorAvailability()).resolves.toBe(true);
     providerFixture.embedBatchPermanentFailure = providerFixture.createLocalWorkerExitError();
-    providerFixture.providerCreationFailure = "openai";
+    providerFixture.providerCreationFailure = "fallback-provider";
 
     await expect(manager.sync({ reason: "cli" })).rejects.toThrow(
-      "provider creation failed: openai",
+      "provider creation failed: fallback-provider",
     );
     expect(await manager.statusAsync()).toMatchObject({
       custom: { providerState: { mode: "pending" } },
