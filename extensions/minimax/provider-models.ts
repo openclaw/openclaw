@@ -1,5 +1,6 @@
 import { matchesExactOrPrefix } from "openclaw/plugin-sdk/provider-model-shared";
 import {
+  MINIMAX_EFFORT_LEVELS,
   MINIMAX_M31_MODEL_ID,
   MINIMAX_M31_PREVIEW_MODEL_ID,
   MINIMAX_M4_MODEL_ID,
@@ -26,6 +27,12 @@ export const MINIMAX_TEXT_MODEL_CATALOG = {
   [MINIMAX_M4_MODEL_ID]: {
     name: "MiniMax M4",
     ...MINIMAX_MULTIMODAL_PROFILE,
+    maxTokens: 262_144,
+    compat: {
+      ...MINIMAX_MULTIMODAL_PROFILE.compat,
+      thinkingLevels: MINIMAX_EFFORT_LEVELS.slice(),
+      defaultThinkingLevel: "max",
+    },
   },
   [MINIMAX_M31_MODEL_ID]: {
     name: "MiniMax M3.1 Flash",

@@ -257,6 +257,11 @@ export async function resolveModelCostConfig(
   const localIndex = getModelsJsonCostIndex(modelsProviders);
   const source = params.config ? projectConfigOntoRuntimeSourceSnapshot(params.config) : undefined;
   const authoredIndex = getProviderCostIndex(source?.models?.providers);
+  if (params.runtimeCost?.unpriced?.length) {
+    // Route-bound partial rates cannot borrow an ID-only price from a different endpoint.
+    // Keep explicit per-model overrides, including zero, scoped to this exact model.
+    return mergeModelCost(params.runtimeCost, localIndex.get(key) ?? authoredIndex.get(key));
+  }
   if (
     params.runtimeCost &&
     hasKnownPricing(params.runtimeCost) &&

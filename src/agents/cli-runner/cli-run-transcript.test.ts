@@ -118,6 +118,25 @@ it.each([
   },
 );
 
+it("keeps a CLI turn's known subtotal without reporting it as the full cost", async () => {
+  const modelId = "partial-cli-test";
+  const provider = "claude-cli";
+  const config = sourcePricing(provider, modelId, {
+    input: 2,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    unpriced: ["cacheWrite"],
+  });
+  const result = await buildCliAssistantTranscriptUsage({
+    runParams: { provider, config },
+    modelId,
+    usage: { input: 1_000_000, cacheWrite: 10 },
+  });
+  expect(result.usage.cost).toMatchObject({ input: 2, total: 2, totalOrigin: "unpriced" });
+  expect(result.costUsd).toBeUndefined();
+});
+
 it.each([false, true])("persists CLI usage with separate turn total=%s", async (turnTotal) => {
   const { target, runParams, persist } = await transcriptFixture("usage");
   const rates = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };

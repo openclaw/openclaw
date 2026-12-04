@@ -12,6 +12,7 @@ import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
 } from "../plugins/provider-auth-authority.js";
+import type { ProviderPreparedRuntimeAuth } from "../plugins/provider-runtime.types.js";
 import { TLS_SECRET_FIELDS } from "../secrets/provider-request-secret-fields.js";
 import {
   type ProviderRequestCapabilities,
@@ -357,10 +358,19 @@ function sanitizeRuntimeProviderRequestOverrides(
   };
 }
 
+function hasCredentialHeader(headers: ModelRequestHeaders | undefined): boolean {
+  return Object.entries(headers ?? {}).some(
+    ([name, value]) =>
+      value != null && ["authorization", "api-key", "x-api-key"].includes(name.toLowerCase()),
+  );
+}
+
 /** Applies provider-prepared runtime auth overrides to a resolved model. */
 export function applyPreparedRuntimeAuthToModel<
   T extends {
     provider: string;
+    id?: string;
+    cost?: ModelDefinitionConfig["cost"];
     api?: RequestApi;
     baseUrl?: string;
     headers?: ModelRequestHeaders;
@@ -368,10 +378,47 @@ export function applyPreparedRuntimeAuthToModel<
 >(
   model: T,
   preparedAuth:
-    | { baseUrl?: string; request?: ModelProviderRequestTransportOverrides }
+    | Pick<ProviderPreparedRuntimeAuth, "baseUrl" | "request" | "fallbackPricing">
     | null
     | undefined,
 ): T {
+  const pricing = preparedAuth?.fallbackPricing;
+  const missing = model.cost?.unpriced;
+  if (
+    pricing &&
+    missing?.length &&
+    model.cost &&
+    model.provider === pricing.provider &&
+    model.id === pricing.modelId &&
+    (preparedAuth?.baseUrl ?? model.baseUrl) === pricing.baseUrl
+  ) {
+    const overrides = getModelProviderRequestTransport(model);
+    const authOverridden =
+      [overrides, preparedAuth?.request].some(
+        (request) =>
+          (request?.auth && request.auth.mode !== "provider-default") ||
+          hasCredentialHeader(request?.headers),
+      ) || hasCredentialHeader(model.headers);
+    if (!authOverridden) {
+      const cost = { ...model.cost };
+      const unpriced = missing.filter((bucket) => {
+        const rate = pricing.rates[bucket];
+        if (rate === undefined || !Number.isFinite(rate) || rate < 0) {
+          return true;
+        }
+        cost[bucket] = rate;
+        return false;
+      });
+      if (unpriced.length !== missing.length) {
+        if (unpriced.length) {
+          cost.unpriced = unpriced;
+        } else {
+          delete cost.unpriced;
+        }
+        model = { ...model, cost };
+      }
+    }
+  }
   if (!preparedAuth?.baseUrl && !preparedAuth?.request) {
     return attachProviderAuthAuthority(model, getProviderAuthAuthority(preparedAuth));
   }

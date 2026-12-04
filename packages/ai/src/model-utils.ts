@@ -14,7 +14,14 @@ import type { Api, Model, ModelThinkingLevel, Usage } from "./types.js";
 
 /** Calculates and stores model cost fields from token usage and per-million pricing. */
 export function calculateCost<TApi extends Api>(model: Model<TApi>, usage: Usage): Usage["cost"] {
-  Object.assign(usage.cost, calculateUsageCost(usage, model.cost));
+  if (usage.cost.totalOrigin === "provider-billed") {
+    return usage.cost;
+  }
+  const estimated = calculateUsageCost(usage, model.cost);
+  if (usage.cost.totalOrigin === "unpriced" && !estimated.totalOrigin) {
+    delete usage.cost.totalOrigin;
+  }
+  Object.assign(usage.cost, estimated);
   return usage.cost;
 }
 

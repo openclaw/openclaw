@@ -40,11 +40,15 @@ Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://p
 
 Model refs follow the auth path: `minimax/<model>` for API-key setups, `minimax-portal/<model>` for OAuth setups.
 
+`MiniMax-M4` is available as `minimax/MiniMax-M4` or `minimax-portal/MiniMax-M4`. OpenClaw supports text and image input with a 1,000,000-token context window. MiniMax [recommends 131,072 output tokens and accepts up to 262,144](https://platform.minimax.io/docs/api-reference/text-chat-anthropic); smaller limits or disabled capabilities reported by the account take precedence.
+
+For international pay-as-you-go requests, OpenClaw estimates M4 usage at [MiniMax's published USD rates](https://platform.minimax.io/docs/pricing/overview): $0.80 input, $3.10 output, and $0.05 cache read per million tokens. A separate cache-write rate is not published. Unknown buckets and routes (including China and subscription credentials) retain token counts without implying a zero-dollar charge.
+
 `MiniMax-M3.1-Flash` supports text and image input with a 1,000,000-token context window. It is available with pay-as-you-go API keys as well as Token Plan and MiniMax Code. Its bundled cost fields use MiniMax's published per-token pricing: $0.15 input, $0.60 output, and $0.015 cache read per 1M tokens. `MiniMax-M3` remains the default model.
 
 `MiniMax-M3.1-Flash-Preview` remains recognized for saved configurations, with the same M3.1 capabilities and effort handling. Its legacy Token Plan cost fields remain zero because no per-token Preview pricing was published; this does not mean the service is free. Provider-side availability of the Preview id can change; select `MiniMax-M3.1-Flash` for new configurations.
 
-MiniMax M3 and M3.1 Flash are preferred [Code Mode](/tools/code-mode) models on both API-key and OAuth routes. With no global Code Mode setting, the automatic tier can engage it; explicit agent or model settings still take precedence.
+MiniMax M4, M3.1 Flash, and M3 are preferred [Code Mode](/tools/code-mode) models on both API-key and OAuth routes. With no global Code Mode setting, the automatic tier can engage it; explicit agent or model settings still take precedence.
 
 ## Getting started
 

@@ -6,7 +6,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadCostUsageSummary, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import { DEFAULT_AGENT_ID, isUnscopedSessionKeySentinel } from "../../routing/session-key.js";
 import { formatTokenCount } from "../../utils/token-format.js";
-import { formatCostUsageCachePrefix, formatUsd } from "../../utils/usage-format.js";
+import { formatCostUsageCachePrefix, formatUsageCostTotal } from "../../utils/usage-format.js";
 
 type SessionCostTarget = {
   cfg: OpenClawConfig;
@@ -59,16 +59,11 @@ export async function formatSessionUsageCostSummary(params: SessionCostTarget): 
   const sessionSummary = await loadCurrentSessionCostSummary(params);
   const summary = await loadCostUsageSummary({ config: params.cfg, agentId });
 
-  const sessionCost = formatUsd(sessionSummary?.totalCost);
+  const sessionCost = formatUsageCostTotal(sessionSummary);
   const sessionTokens = sessionSummary?.totalTokens
     ? formatTokenCount(sessionSummary.totalTokens)
     : undefined;
-  const sessionSuffix =
-    sessionSummary?.staleSince !== undefined
-      ? " (stale)"
-      : (sessionSummary?.missingCostEntries ?? 0) > 0
-        ? " (partial)"
-        : "";
+  const sessionSuffix = sessionSummary?.staleSince !== undefined ? " (stale)" : "";
   const sessionLine =
     sessionCost || sessionTokens
       ? `Session ${sessionCost ?? "n/a"}${sessionSuffix}${sessionTokens ? ` · ${sessionTokens} tokens` : ""}`
@@ -76,13 +71,9 @@ export async function formatSessionUsageCostSummary(params: SessionCostTarget): 
 
   const todayKey = new Date().toLocaleDateString("en-CA");
   const todayEntry = summary.daily.find((entry) => entry.date === todayKey);
-  const todayCost = formatUsd(todayEntry?.totalCost);
-  const todaySuffix = (todayEntry?.missingCostEntries ?? 0) > 0 ? " (partial)" : "";
-  const todayLine = `Today ${todayCost ?? "n/a"}${todaySuffix}`;
+  const todayLine = `Today ${formatUsageCostTotal(todayEntry) ?? "n/a"}`;
 
-  const last30Cost = formatUsd(summary.totals.totalCost);
-  const last30Suffix = summary.totals.missingCostEntries > 0 ? " (partial)" : "";
-  const last30Line = `Last 30d ${last30Cost ?? "n/a"}${last30Suffix}`;
+  const last30Line = `Last 30d ${formatUsageCostTotal(summary.totals) ?? "n/a"}`;
 
   // Only the date-range rows use aggregate freshness; the session total is loaded separately.
   const cachePrefix = formatCostUsageCachePrefix(summary.cacheStatus);

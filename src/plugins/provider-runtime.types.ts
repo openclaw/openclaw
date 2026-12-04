@@ -125,6 +125,15 @@ export type ProviderPreparedRuntimeAuth = {
   apiKey: string;
   baseUrl?: string;
   request?: ModelProviderRequestTransportOverrides;
+  /** USD per million for explicitly unpriced buckets on this credential's exact request route. */
+  fallbackPricing?: {
+    provider: string;
+    modelId: string;
+    baseUrl: string;
+    rates: Partial<
+      Pick<ProviderRuntimeModel["cost"], "input" | "output" | "cacheRead" | "cacheWrite">
+    >;
+  };
   expiresAt?: number;
 };
 

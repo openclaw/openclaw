@@ -1,0 +1,211 @@
+import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
+import { createAnthropicMessagesTransportStreamFn } from "@openclaw/ai/transports";
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+  runProviderCatalog,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { MINIMAX_OAUTH_MARKER } from "openclaw/plugin-sdk/provider-auth";
+import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import minimax from "../../extensions/minimax/index.js";
+import {
+  buildInlineProviderModels,
+  completeInlineProviderModel,
+} from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
+import { applyPreparedRuntimeAuthToModel } from "../../src/agents/provider-request-config.js";
+import {
+  resolveThinkingProfile,
+  resolveThinkingSelectionForModel,
+} from "../../src/auto-reply/thinking.js";
+import type { ProviderRuntimeModel } from "../../src/plugins/provider-runtime-model.types.js";
+
+let apiProvider: ProviderPlugin;
+let portalProvider: ProviderPlugin;
+beforeAll(async () => {
+  const { providers } = await registerProviderPlugin({
+    plugin: minimax,
+    id: "minimax",
+    name: "MiniMax",
+  });
+  apiProvider = requireRegisteredProvider(providers, "minimax");
+  portalProvider = requireRegisteredProvider(providers, "minimax-portal");
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  clearLiveCatalogCacheForTests();
+});
+
+const id = "MiniMax-M4";
+const key = "sk-api-fixture";
+async function discoverM4(provider: ProviderPlugin, rows: object[]) {
+  const portal = provider.id === "minimax-portal";
+  const apiKey = portal ? "fixture-oauth" : key;
+  const catalogFetch = vi.fn<typeof fetch>(async () => Response.json({ data: rows }));
+  vi.stubGlobal("fetch", catalogFetch);
+  const catalog = await runProviderCatalog({
+    provider,
+    config: {},
+    env: {},
+    resolveProviderApiKey: () => ({ apiKey: portal ? undefined : key }),
+    resolveProviderAuth: () => ({
+      apiKey: MINIMAX_OAUTH_MARKER,
+      discoveryApiKey: apiKey,
+      mode: "oauth",
+      source: "profile",
+    }),
+  });
+  const route = catalog && "provider" in catalog ? catalog.provider : undefined;
+  if (!route) {
+    throw new Error("Missing authenticated model listing");
+  }
+  const call = catalogFetch.mock.calls[0];
+  expect(call).toBeDefined();
+  const headers = new Headers(call?.[1]?.headers);
+  expect([headers.get("x-api-key"), headers.get("authorization")]).toEqual(
+    portal ? [null, "Bearer fixture-oauth"] : [key, null],
+  );
+  const rowsForModel = buildInlineProviderModels({ [provider.id]: route }).filter(
+    (row) => row.id === id,
+  );
+  expect(rowsForModel).toHaveLength(1);
+  const selected = completeInlineProviderModel(rowsForModel[0]!, route);
+  const auth = await provider.prepareRuntimeAuthV2?.({
+    capability: "chat",
+    provider: provider.id,
+    modelId: id,
+    model: selected,
+    apiKey,
+    authMode: portal ? "oauth" : "api-key",
+    env: {},
+  });
+  const model = applyPreparedRuntimeAuthToModel(selected, auth);
+  expect(model.cost).toEqual(
+    portal
+      ? {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          unpriced: ["input", "output", "cacheRead", "cacheWrite"],
+        }
+      : { input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: 0, unpriced: ["cacheWrite"] },
+  );
+  const query = {
+    provider: provider.id,
+    model: id,
+    catalog: [model],
+    providerPolicySource: { providers: [{ provider }] },
+  };
+  return {
+    model,
+    profile: resolveThinkingProfile(query),
+    select: (level?: "off" | "low" | "medium" | "high" | "xhigh" | "max") =>
+      resolveThinkingSelectionForModel({ ...query, level }),
+  };
+}
+
+async function captureM4Request(
+  provider: ProviderPlugin,
+  model: ProviderRuntimeModel,
+  level?: "low" | "medium" | "high" | "xhigh" | "max" | "off",
+  maxTokens?: number,
+) {
+  const wrapped = provider.wrapStreamFn?.({
+    provider: provider.id,
+    modelId: model.id,
+    thinkingLevel: level,
+    streamFn: createAnthropicMessagesTransportStreamFn(),
+  });
+  if (!wrapped) {
+    throw new Error("Missing registered stream wrapper");
+  }
+  let body: unknown;
+  const http: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    expect(new URL(request.url).pathname).toBe("/anthropic/v1/messages");
+    body = await request.json();
+    return Response.json(
+      { type: "error", error: { type: "invalid_request_error", message: "captured" } },
+      { status: 400 },
+    );
+  };
+  await runWithAiTransportHost(createAiTransportHost({ buildModelFetch: () => http }), async () => {
+    const stream = await wrapped(
+      model,
+      { messages: [{ role: "user", content: "Hi", timestamp: 0 }] },
+      {
+        apiKey: provider.id === "minimax" ? key : "fixture-oauth",
+        reasoning: level === "max" || level === "xhigh" ? "high" : level,
+        maxTokens,
+      },
+    );
+    expect((await stream.result()).stopReason).toBe("error");
+  });
+  expect(body).toBeDefined();
+  return body;
+}
+
+it.each(["minimax", "minimax-portal"])("sends the discovered M4 profile on %s", async (id) => {
+  const provider = id === "minimax" ? apiProvider : portalProvider;
+  const { model, profile, select } = await discoverM4(provider, [{ id: "MiniMax-M4" }]);
+  const efforts = ["low", "medium", "high", "xhigh", "max"] as const;
+  expect(model).toMatchObject({
+    reasoning: true,
+    contextWindow: 1_000_000,
+    maxTokens: 262_144,
+    input: ["text", "image"],
+    compat: { defaultThinkingLevel: "max", thinkingLevels: efforts },
+  });
+  expect(profile.levels.map(({ id }) => id)).toEqual(efforts);
+  expect(profile.defaultLevel).toBe("max");
+  expect(select("off").supported).toBe(false);
+  expect(select().level).toBe("max");
+  expect(await captureM4Request(provider, model)).toMatchObject({
+    thinking: { type: "adaptive" },
+    output_config: { effort: "max" },
+    max_tokens: 131_072,
+  });
+  for (const level of efforts) {
+    expect(select(level)).toMatchObject({ level, supported: true });
+    expect(await captureM4Request(provider, model, level, 300_000)).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: level },
+      max_tokens: 262_144,
+    });
+  }
+});
+
+it.each([
+  ["minimax", false],
+  ["minimax", true],
+  ["minimax-portal", false],
+  ["minimax-portal", true],
+] as const)("keeps M4 account restrictions on %s (reversed: %s)", async (id, reverse) => {
+  const provider = id === "minimax" ? apiProvider : portalProvider;
+  const rows = [
+    { id: "MiniMax-M4", context_length: 65_536, max_input_tokens: 32_768 },
+    {
+      id: "MiniMax-M4",
+      max_tokens: 2_048,
+      capabilities: { thinking: { supported: false }, image_input: { supported: false } },
+    },
+    { id: "MiniMax-M4", reasoning: true, input_modalities: ["text", "image"] },
+    { id: "MiniMax-M4", archived: true, max_input_tokens: 1, max_tokens: 1 },
+  ];
+  const { model, profile } = await discoverM4(provider, reverse ? rows.toReversed() : rows);
+  expect(model).toMatchObject({
+    reasoning: false,
+    input: ["text"],
+    contextWindow: 65_536,
+    contextTokens: 32_768,
+    maxTokens: 2_048,
+  });
+  expect(profile.levels.map(({ id }) => id)).toEqual(["off"]);
+  expect(profile.defaultLevel).toBe("off");
+  const body = await captureM4Request(provider, model, "high", 300_000);
+  expect(body).toMatchObject({ max_tokens: 2_048 });
+  expect(body).not.toHaveProperty("thinking");
+  expect(body).not.toHaveProperty("output_config.effort");
+});

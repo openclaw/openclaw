@@ -129,6 +129,21 @@ describe("handleUsageCommand", () => {
     });
   });
 
+  it("shows tokens for an unpriced session and a lower bound for mixed days", async () => {
+    loadSessionCostSummaryMock.mockResolvedValue(
+      buildCostTotals({ totalTokens: 120, missingCostEntries: 1 }),
+    );
+    loadCostUsageSummaryMock.mockResolvedValue({
+      updatedAt: 0,
+      days: 30,
+      daily: [],
+      totals: buildCostTotals({ totalCost: 1.23, missingCostEntries: 1 }),
+    });
+    const result = await handleUsageCommand(buildUsageParams(), true);
+    expect(result?.reply?.text).toContain("Session Unpriced · 120 tokens");
+    expect(result?.reply?.text).toContain("Last 30d ≥ $1.23 (partial)");
+  });
+
   it("uses the canonical target session agent for /usage cost", async () => {
     const result = await handleUsageCommand(buildUsageParams(), true);
 

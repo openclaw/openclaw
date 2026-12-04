@@ -220,7 +220,12 @@ export async function buildCliAssistantTranscriptUsage(params: {
     agentDir: params.agentDir,
   });
   const cost = rates ? estimateTranscriptUsageCost(counters, rates) : undefined;
-  return cost ? { usage: { ...counters, cost }, costUsd: cost.total } : { usage: counters };
+  return cost
+    ? {
+        usage: { ...counters, cost },
+        ...(cost.totalOrigin === "unpriced" ? {} : { costUsd: cost.total }),
+      }
+    : { usage: counters };
 }
 
 function buildCliTranscriptCounters(

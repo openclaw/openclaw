@@ -8,6 +8,7 @@ import { normalizeUsage } from "../agents/usage.js";
 import {
   formatCostUsageCachePrefix,
   formatUsd,
+  formatUsageCostTotal,
   estimateAggregateUsageCost,
   estimateUsageCost,
   type ModelCostConfig,
@@ -24,6 +25,12 @@ function accumulate(...usages: Parameters<typeof mergeUsageIntoAccumulator>[1][]
 const inputRates = (input: number) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0 });
 
 describe("usage-format", () => {
+  it("distinguishes measured zero, unpriced usage and a partial subtotal", () => {
+    expect(formatUsageCostTotal({ totalCost: 0, missingCostEntries: 0 })).toBe("$0.0000");
+    expect(formatUsageCostTotal({ totalCost: 0, missingCostEntries: 1 })).toBe("Unpriced");
+    expect(formatUsageCostTotal({ totalCost: 1, missingCostEntries: 1 })).toBe("≥ $1.00 (partial)");
+  });
+
   it("formats USD values", () => {
     expect([1.234, 0.5, 0.0042].map(formatUsd)).toEqual(["$1.23", "$0.50", "$0.0042"]);
   });

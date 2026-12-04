@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { clampThinkingLevel, getSupportedThinkingLevels } from "./model-utils.js";
+import {
+  applyProviderReportedUsageCost,
+  calculateCost,
+  clampThinkingLevel,
+  getSupportedThinkingLevels,
+} from "./model-utils.js";
 import { makeProviderModel } from "./providers/provider-model.test-support.js";
-import type { Model } from "./types.js";
+import type { Model, Usage } from "./types.js";
+import { createZeroUsage } from "./utils/usage.js";
 
 function makeModel(
   thinkingLevelMap: Model["thinkingLevelMap"],
@@ -15,6 +21,21 @@ function makeModel(
     ...overrides,
   });
 }
+
+it("keeps a reported zero when a partially priced stream recalculates its estimate", () => {
+  const model = makeModel(undefined, {
+    cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, unpriced: ["cacheWrite"] },
+  });
+  const usage: Usage = createZeroUsage();
+  usage.input = 1000;
+  usage.cacheWrite = 3;
+  expect(calculateCost(model, usage).totalOrigin).toBe("unpriced");
+  usage.cacheWrite = 0;
+  expect(calculateCost(model, usage)).toMatchObject({ total: 0.001 });
+  expect(usage.cost.totalOrigin).toBeUndefined();
+  applyProviderReportedUsageCost(usage, 0);
+  expect(calculateCost(model, usage)).toMatchObject({ total: 0, totalOrigin: "provider-billed" });
+});
 
 describe("clampThinkingLevel", () => {
   it("honors a mapped logical Max opt-out on the transport alias", () => {
