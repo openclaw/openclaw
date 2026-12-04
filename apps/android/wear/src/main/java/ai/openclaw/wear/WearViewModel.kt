@@ -29,6 +29,7 @@ internal data class WearPendingReply(
   val runId: String,
   val retryable: Boolean = false,
   val terminalAwaitingHistory: WearReplyTerminal? = null,
+  val stopRequested: Boolean = false,
 )
 
 internal data class WearDraftTarget(
@@ -890,7 +891,15 @@ internal class WearViewModel(
     viewModelScope.launch {
       if (!routed && !ownsVisibleReply()) return@launch
       try {
-        val outcome = repository.send(attempt)
+        val outcome =
+          try {
+            repository.send(attempt)
+          } catch (err: WearProxyException) {
+            // Stop can return aborted:false before the replay confirms the queued input was cancelled.
+            val stopped = state.value.pendingReply?.takeIf { ownsVisibleReply() && it.runId == attempt.idempotencyKey }?.stopRequested == true
+            if (!err.cancelledInput || !stopped) throw err
+            WearReplyOutcome.Canceled
+          }
         settleDraft(target, attempt.idempotencyKey, accepted = true)
         if (session == null || target != state.value.draftTarget) noticeForDraft(WearDraftNotice.Sent)
         if (session == null || !ownsVisibleReply()) return@launch
@@ -919,9 +928,9 @@ internal class WearViewModel(
         val visible = ownsVisibleReply()
         val ownsAttempt = if (routed) drafts.value[target]?.attempt === attempt else visible
         if (!ownsAttempt) return@launch
-        val cancelled = err is WearProxyException && err.code == "chat-input-cancelled"
+        val cancelled = err is WearProxyException && err.cancelledInput
         if (cancelled || (!retryingUncertainDelivery && err is WearProxyException && err.definitelyRejectedSend)) {
-          val retryCancelled = cancelled && retryingUncertainDelivery && tracker.isCurrent(attempt) && state.value.replyAbort?.replyRunId != attempt.idempotencyKey
+          val retryCancelled = cancelled && retryingUncertainDelivery && (session == null || visible)
           val prior = originalsOfPendingCopies[attempt]
           val unconfirmed = original?.takeIf { prior?.retryable == true }
           if (unconfirmed == null) {
@@ -999,7 +1008,11 @@ internal class WearViewModel(
     if (pendingAbort?.awaitingAck == true && (pendingAbort.replyRunId == replyRunId || (runId != null && pendingAbort.rpcRunId == runId))) return
     val activity = eventSequenceTracker.beginReadOnlyResponseRequest()
     val abort = replyRunId?.let { WearReplyAbort(rpcRunId = runId, replyRunId = it) }
-    if (abort != null) mutableState.update { it.copy(replyAbort = abort) }
+    if (abort != null) {
+      mutableState.update { state ->
+        state.copy(replyAbort = abort, pendingReply = state.pendingReply?.let { if (it.runId == replyRunId) it.copy(stopRequested = true) else it })
+      }
+    }
     viewModelScope.launch {
       if (!isCurrentSessionAction(session, routeGeneration)) return@launch
       try {
