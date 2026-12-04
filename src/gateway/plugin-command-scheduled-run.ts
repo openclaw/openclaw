@@ -4,6 +4,8 @@ import {
   bindOperatorModelExecution,
   type PreparedAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { resolveAgentDir } from "../agents/agent-scope.js";
+import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles/store-runtime.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -31,6 +33,7 @@ import type { CronStoredJob } from "../cron/types.js";
 import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import { logWarn } from "../logger.js";
 import { getPluginInstanceCodeIdentity } from "../plugins/plugin-code-identity.js";
 import { pluginCommandSupportsChannel } from "../plugins/plugin-command-metadata.js";
 import { listRegisteredPluginCommands } from "../plugins/plugin-command-registry.js";
@@ -297,9 +300,26 @@ export async function runPluginCommandScheduledTurn(params: {
       const model = resolveSessionModelRef(cfg, entry, schedule.parent.agentId);
       modelLease = bindOperatorModelExecution(operatorAuthority, model);
       assertCurrent();
-      const authProfileId = model
+      const legacyProfileId = model
         ? resolveCronLegacyPinnedProfileId(job, model.provider)
         : undefined;
+      // An account an older release recorded applies only while its profile exists.
+      const authProfileId =
+        legacyProfileId &&
+        (
+          await ensureAuthProfileStoreAsync(resolveAgentDir(cfg, schedule.parent.agentId), {
+            allowKeychainPrompt: false,
+            profileId: legacyProfileId,
+          })
+        ).profiles[legacyProfileId]
+          ? legacyProfileId
+          : undefined;
+      if (legacyProfileId && !authProfileId) {
+        logWarn(
+          `[cron:${job.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,
+        );
+      }
+      assertCurrent();
       const signals = [request.abortSignal, operatorAuthority.signal, modelLease?.signal].filter(
         (signal): signal is AbortSignal => Boolean(signal),
       );

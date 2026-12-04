@@ -213,22 +213,28 @@ it("runs on the recorded account after it was signed in again", async () => {
 });
 
 it.each(["removed", "signed out"] as const)(
-  "refuses a pinned account that was %s without using another provider",
+  "ignores an older recorded account that was %s and selects like a chat turn",
   async (change) => {
     await withFallbackFixture(async ({ cfg, hits, reload, run, setPrimary }) => {
-      const job = await reload(legacyPinnedJob(`primary-${change}`));
+      // Only the recorded binding names the account; the job has no `model@profile` of its own.
+      const job = await reload(legacyPinnedJob(`primary-${change}`, {}));
       expect(await removeAuthProfilesAcrossOwnerStores({ profileIds: ["openai:primary"] })).toBe(
         true,
       );
       if (change === "signed out") {
-        // Logout also drops the profile from config; the persisted pin still refuses the run.
+        // Logout also drops the profile from config.
         delete cfg.auth!.profiles!["openai:primary"];
-        setRuntimeConfigSnapshot(cfg);
       }
+      await persistAuthProfileBatch({
+        profiles: [apiKeyProfile("openai:secondary", "key-secondary")],
+      });
+      cfg.auth!.profiles!["openai:secondary"] = { provider: "openai", mode: "api_key" };
+      setRuntimeConfigSnapshot(cfg);
+      clearRuntimeAuthProfileStoreSnapshots();
       setPrimary("ok");
-      // The run stops before inference; the scheduler records the refusal as the run's error.
-      await expect(run(job)).rejects.toMatchObject({ refusal: "automation-account-missing" });
-      expect(hits.primary).toEqual([]);
+      const result = await run(job);
+      expect(result.status, result.error).toBe("ok");
+      expect(hits.primary).toEqual(["Bearer key-secondary"]);
       expect(hits.backup).toEqual([]);
     });
   },

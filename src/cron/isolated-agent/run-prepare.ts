@@ -31,7 +31,7 @@ import {
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { cronExecutionActor } from "../human-owner.js";
 import {
-  isMissingCronPinnedAccount,
+  isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
 } from "../inference-binding.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
@@ -575,28 +575,41 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             : undefined;
         // The job's own pin (`model@profile`, or an older explicit selection) outranks a
         // configured default account, as `/model provider/model@profile` does in chat.
-        const configuredProfileId =
-          (resolvedModelSelection.modelSource === "payload" ? selectedProfileId : undefined) ??
-          resolveCronLegacyPinnedProfileId(input.job, provider) ??
-          selectedProfileId;
+        const payloadProfileId =
+          resolvedModelSelection.modelSource === "payload" ? selectedProfileId : undefined;
+        const legacyProfileId = payloadProfileId
+          ? undefined
+          : resolveCronLegacyPinnedProfileId(input.job, provider);
+        const selectAuth = (configuredProfileId: string | undefined) =>
+          resolveCronAuthSelection({
+            agentId,
+            cfg: admittedConfig,
+            provider,
+            modelId: model,
+            agentRuntime: effectiveAgentRuntime,
+            ...(configuredProfileId ? { configuredProfileId } : {}),
+            agentDir,
+            cronSession,
+            sessionKey: agentSessionKey,
+            isNewSession: cronSession.isNewSession && input.job.sessionTarget !== "isolated",
+          });
+        // A missing `model@profile` profile refuses once. A missing profile that an older release
+        // recorded is dropped for this run, which then selects its account like a chat turn.
         const authSelection = input.job.runtimeAuthority
           ? undefined
-          : await resolveCronAuthSelection({
-              agentId,
-              cfg: admittedConfig,
-              provider,
-              modelId: model,
-              agentRuntime: effectiveAgentRuntime,
-              ...(configuredProfileId ? { configuredProfileId } : {}),
-              agentDir,
-              cronSession,
-              sessionKey: agentSessionKey,
-              isNewSession: cronSession.isNewSession && input.job.sessionTarget !== "isolated",
-            }).catch((error: unknown) => {
-              throw isMissingCronPinnedAccount(input.job, error)
-                ? refuseMissingCronPinnedAccount(error)
-                : error;
-            });
+          : await selectAuth(payloadProfileId ?? legacyProfileId ?? selectedProfileId).catch(
+              (error: unknown) => {
+                if (isMissingCronPinnedProfile(error, legacyProfileId)) {
+                  logWarn(
+                    `[cron:${input.job.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,
+                  );
+                  return selectAuth(selectedProfileId);
+                }
+                throw isMissingCronPinnedProfile(error, payloadProfileId)
+                  ? refuseMissingCronPinnedAccount(error)
+                  : error;
+              },
+            );
         const authProfileId = authSelection?.profileId;
         const liveSelection: LiveSessionModelSelection = {
           provider,

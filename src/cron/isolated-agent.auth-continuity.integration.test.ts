@@ -386,11 +386,11 @@ it.each(accountCases)("handles %s before provider HTTP through the real runner",
     expect(reloaded.inferenceBinding).toEqual(job.inferenceBinding);
     try {
       if (kind === "revocation") {
-        // The pinned account is gone: the run stops before inference with the next step.
-        await expect(runStoredTurn(cfg, reloaded)).rejects.toMatchObject({
-          refusal: "automation-account-missing",
-        });
-        expect(requests).toEqual([]);
+        // An account an older release recorded is gone: the run ignores it and selects like a
+        // chat turn; with no OpenAI credential left, the configured fallback serves it.
+        const result = await runStoredTurn(cfg, reloaded);
+        expect(result.status, result.error).toBe("ok");
+        expect(requests.map(({ url }) => url)).toEqual(["http://127.0.0.1:11434/v1/responses"]);
         return;
       }
       const result = await runStoredTurn(cfg, reloaded);

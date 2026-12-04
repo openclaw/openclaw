@@ -14,12 +14,13 @@ import {
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import {
-  isMissingCronPinnedAccount,
+  isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
 } from "../../cron/inference-binding.js";
 import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
+import { logWarn } from "../../logger.js";
 import { replyRunInterruptTargetOperation } from "../../sessions/session-controller.contracts.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
@@ -404,10 +405,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     const payloadPin = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
     // The job's own pin (`model@profile`, or an older explicit selection) outranks a configured
     // default account, as in an isolated run.
-    const configuredProfileId =
-      (payloadPin === params.configuredProfileId ? payloadPin : undefined) ??
-      resolveCronLegacyPinnedProfileId(job, provider) ??
-      params.configuredProfileId;
+    const jobPin = payloadPin === params.configuredProfileId ? payloadPin : undefined;
+    const legacyProfileId = jobPin ? undefined : resolveCronLegacyPinnedProfileId(job, provider);
+    const configuredProfileId = jobPin ?? legacyProfileId ?? params.configuredProfileId;
     if (
       useFastReplyRuntime &&
       !configuredProfileId &&
@@ -440,28 +440,38 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     if (authSessionStore && authSessionEntry && authSessionKey !== undefined) {
       authSessionStore[authSessionKey] = authSessionEntry;
     }
-    const selection = await resolveSessionAuthSelection({
-      cfg,
-      provider,
-      modelId: model,
-      agentId,
-      configuredProfileId,
-      agentDir,
-      reader:
-        providedReplyOperation?.key === authSessionKey
-          ? getReplyOperationSessionReader(providedReplyOperation)
-          : undefined,
-      sessionEntry: authSessionEntry,
-      sessionStore: authSessionStore,
-      sessionKey: authSessionKey,
-      storePath: shouldUseEphemeralSession ? undefined : storePath,
-      isNewSession,
-      assertCommitAllowed: assertPreparationActive,
-      // Only an authenticated Gateway profile establishes a person-linked pin;
-      // channel senders read as observations and resolve to undefined here.
-      requesterProfileId: readSessionInputProfileId(ctx),
-    }).catch((error: unknown) => {
-      throw job && isMissingCronPinnedAccount(job, error)
+    const selectAuth = (selectedProfileId: string | undefined) =>
+      resolveSessionAuthSelection({
+        cfg,
+        provider,
+        modelId: model,
+        agentId,
+        configuredProfileId: selectedProfileId,
+        agentDir,
+        reader:
+          providedReplyOperation?.key === authSessionKey
+            ? getReplyOperationSessionReader(providedReplyOperation)
+            : undefined,
+        sessionEntry: authSessionEntry,
+        sessionStore: authSessionStore,
+        sessionKey: authSessionKey,
+        storePath: shouldUseEphemeralSession ? undefined : storePath,
+        isNewSession,
+        assertCommitAllowed: assertPreparationActive,
+        // Only an authenticated Gateway profile establishes a person-linked pin;
+        // channel senders read as observations and resolve to undefined here.
+        requesterProfileId: readSessionInputProfileId(ctx),
+      });
+    // A missing `model@profile` profile refuses once. A missing profile that an older release
+    // recorded is dropped for this run, which then selects its account like a chat turn.
+    const selection = await selectAuth(configuredProfileId).catch((error: unknown) => {
+      if (isMissingCronPinnedProfile(error, legacyProfileId)) {
+        logWarn(
+          `[cron:${job?.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,
+        );
+        return selectAuth(params.configuredProfileId);
+      }
+      throw isMissingCronPinnedProfile(error, jobPin)
         ? refuseMissingCronPinnedAccount(error)
         : error;
     });

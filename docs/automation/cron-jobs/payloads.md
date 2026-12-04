@@ -269,8 +269,9 @@ Main-session system events use the main session's model, not the scheduled subag
 To pin an agent-turn automation to an account, include `model@profile` in its model selection,
 for example `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"`.
 To list accounts while the Gateway runs, use `openclaw gateway call models.authStatus`.
-Older explicit user-selected account bindings remain pins. Older automatically recorded bindings are ignored and left unchanged in storage.
-A pinned run uses only that account. If the pinned account no longer exists, the run stops before inference and says so; pick another account with `--model <provider/model>@<profile>` or remove the pin with `--model <provider/model>`.
+Older explicit user-selected account bindings remain pins while their profile exists. Older automatically recorded bindings are ignored and left unchanged in storage.
+A pinned run uses only that account. If a `model@profile` pin names a profile that no longer exists, the run stops before inference and says so; pick another account with `--model <provider/model>@<profile>` or remove the pin with `--model <provider/model>`.
+If an older recorded binding names a profile that no longer exists (for example after Doctor renamed the account), the run ignores it, logs a warning with the job and profile id, and selects the account like an interactive turn.
 Changing the model or agent of an automation removes an older account binding.
 
 If no account on the selected provider can run the automation, the run fails with the provider's sign-in error.
