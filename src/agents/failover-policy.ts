@@ -29,7 +29,6 @@ export function shouldPreserveTransientCooldownProbeSlot(
 ): boolean {
   return (
     reason === "model_not_found" ||
-    reason === "model_load_failed" ||
     reason === "route_unavailable" ||
     reason === "format" ||
     reason === "auth" ||

@@ -39,6 +39,7 @@ import {
   makeAssistantFailureInput,
   type AssistantFailureInput,
 } from "./assistant-failure.test-support.js";
+import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 const providerRuntimeMocks = vi.hoisted(() => ({
@@ -331,6 +332,68 @@ describe("handleEmbeddedAssistantFailure", () => {
       ).text,
     ).toBe("Ollama isn’t responding. Check that it’s running.");
   });
+
+  it.each([false, true])(
+    "surfaces model memory failure or falls back without rotating or cooling credentials (fallback=%s)",
+    async (fallbackConfigured) => {
+      const input = makeAssistantFailureInput(
+        {
+          provider: "ollama",
+          model: "local-test",
+          content: [],
+          errorMessage: "500 Internal Server Error",
+          errorBody: JSON.stringify({
+            error: "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+            private: "PRIVATE_MEMORY_CANARY",
+          }),
+        },
+        { fallbackConfigured, profileId: "ollama:primary" },
+      );
+      // Exercise the real credential-health policy, not the fixture's null stub.
+      input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
+        resolveAuthProfileFailureReason({ failoverReason, ...options });
+      input.failover.advanceAuthProfile = vi.fn(async () => true);
+      const candidates: string[] = [];
+      const result = await runWithModelFallback({
+        cfg: {},
+        provider: "ollama",
+        model: "local-test",
+        fallbacksOverride: fallbackConfigured ? ["fallback/small"] : [],
+        skipAuthProfileRuntime: true,
+        run: async (provider, model) => {
+          candidates.push(`${provider}/${model}`);
+          if (provider === "fallback") {
+            return "Fallback answered";
+          }
+          await handleEmbeddedAssistantFailure(input);
+          throw new Error("Expected memory failure to leave the current model immediately");
+        },
+      }).catch((error: unknown) => error);
+      expect(input.failover.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+      expect(candidates).toEqual(
+        fallbackConfigured ? ["ollama/local-test", "fallback/small"] : ["ollama/local-test"],
+      );
+      if (fallbackConfigured) {
+        expect(result).toMatchObject({
+          outcome: "completed",
+          provider: "fallback",
+          model: "small",
+          result: "Fallback answered",
+        });
+        return;
+      }
+      expect(result).toBeInstanceOf(FailoverError);
+      if (!(result instanceof FailoverError)) {
+        throw new Error("Expected a classified failure");
+      }
+      expect(result.reason).toBe("route_unavailable");
+      const reply = buildExternalRunFailureReply({ message: result.message, error: result });
+      expect(reply.text).toContain("ran out of memory");
+      expect(reply.text).toContain("smaller model");
+      expect(reply.text).not.toMatch(/10\.2|5\.1|PRIVATE_MEMORY_CANARY|Internal Server Error/);
+    },
+  );
 
   it("surfaces storage failure without replaying the run or rotating credentials", async () => {
     const fixture = makeExhaustedCredentialFailureInput();

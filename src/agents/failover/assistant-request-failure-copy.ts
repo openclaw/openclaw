@@ -18,6 +18,7 @@ import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
 import {
+  isModelLoadMemoryErrorMessage,
   isServerErrorMessage,
   isSessionTranscriptValidationErrorMessage,
   isUnsupportedReasoningEffortParameterError,
@@ -81,6 +82,8 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
 export const API_KEY_EXPIRED_ERROR_CODE = "api_key_expired";
 const API_KEY_EXPIRED_USER_TEXT =
   "This API key has expired. Create a new API key in your provider's console and replace it in OpenClaw or its secret store. Signing in again will not renew this key.";
+const MODEL_MEMORY_FAILURE_COPY =
+  "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
 const ITEM_CONFLICT_USER_TEXT =
   "⚠️ The AI service could not recover saved conversation state (item_conflict). Retry this turn. If it still fails, run /compact or choose another model, and share the Gateway logs with the operator.";
 
@@ -99,8 +102,6 @@ const ASSISTANT_REQUEST_FAILURE_COPY = {
     "The request took too long. Check the conversation for any completed work before trying again.",
   tls_certificate: `Couldn't connect securely to the AI service. ${ERROR_DETAILS_HINT}`,
   context_overflow: CONTEXT_OVERFLOW_ERROR_MESSAGE,
-  model_load_failed:
-    "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.",
   model_not_found:
     "This model was not found. Choose another model in the OpenClaw app or run `openclaw configure`.",
   session_expired:
@@ -141,12 +142,7 @@ export function renderAssistantRequestFailureCopy(
     facts.reason === "timeout" && typeof facts.status === "number" && facts.status >= 500
       ? "server_error"
       : facts.reason;
-  const copy =
-    reason === "model_load_failed"
-      ? renderModelLoadFailureCopy({ reason })
-      : reason
-        ? ASSISTANT_REQUEST_FAILURE_COPY[reason]
-        : undefined;
+  const copy = reason ? ASSISTANT_REQUEST_FAILURE_COPY[reason] : undefined;
   if (copy) {
     return `⚠️ ${copy}`;
   }
@@ -291,14 +287,22 @@ export function renderAssistantFormatFailureCopy(
 }
 
 /** Render loading facts without trusting provider diagnostics or recovery instructions. */
-export function renderModelLoadFailureCopy(message: {
-  reason?: FailoverReason;
-  model?: unknown;
-  errorCode?: unknown;
-  errorBody?: unknown;
-}): string | undefined {
-  if (message.reason === "model_load_failed") {
-    return ASSISTANT_REQUEST_FAILURE_COPY.model_load_failed;
+export function renderModelLoadFailureCopy(
+  message: {
+    model?: unknown;
+    errorCode?: unknown;
+    errorBody?: unknown;
+    errorMessage?: unknown;
+  },
+  reason?: FailoverReason | null,
+): string | undefined {
+  if (
+    reason === "route_unavailable" &&
+    extractFailoverSignalDetails(message.errorMessage, message.errorBody)?.some(
+      isModelLoadMemoryErrorMessage,
+    )
+  ) {
+    return `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
   }
   if (
     message.errorCode !== "model_load_failed" ||
@@ -331,7 +335,22 @@ export function renderRecordedAssistantFailureCopy(
   },
   options?: FailureCopyOptions,
 ): string | undefined {
-  const modelLoadCopy = renderModelLoadFailureCopy(message);
+  const raw = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
+  const info = parseApiErrorInfo(raw);
+  const code = typeof message.errorCode === "string" ? message.errorCode : info?.code;
+  const status = extractErrorHttpStatus(raw)?.code;
+  const classification = classifyFailoverSignalCore({
+    message: raw,
+    code,
+    errorType: typeof message.errorType === "string" ? message.errorType : info?.type,
+    status,
+    details: extractFailoverSignalDetails(message.errorBody),
+  });
+  const storageFailure = classifyGatewayStorageFailure(message);
+  const modelLoadCopy = renderModelLoadFailureCopy(
+    message,
+    !storageFailure && classification?.kind === "reason" ? classification.reason : undefined,
+  );
   if (modelLoadCopy) {
     return modelLoadCopy;
   }
@@ -341,11 +360,11 @@ export function renderRecordedAssistantFailureCopy(
   if (approvalMessage) {
     return `⚠️ ${approvalMessage}`;
   }
-  const raw = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
   // Terminal lifecycle errors can already contain our safe copy without the original failure facts.
   for (const copy of [
     MODEL_REQUEST_POLICY_DENIED_TEXT,
     API_KEY_EXPIRED_USER_TEXT,
+    MODEL_MEMORY_FAILURE_COPY,
     ...Object.values(ASSISTANT_REQUEST_FAILURE_COPY),
   ]) {
     if (copy && (raw === copy || raw === `⚠️ ${copy}`)) {
@@ -361,16 +380,7 @@ export function renderRecordedAssistantFailureCopy(
   ) {
     return "The worker could not preserve the model's continuation data. Stop or reclaim the worker, then retry on the Gateway. Earlier actions may have completed; verify their results before continuing.";
   }
-  const info = parseApiErrorInfo(raw);
-  const code = typeof message.errorCode === "string" ? message.errorCode : info?.code;
-  const status = extractErrorHttpStatus(raw)?.code;
-  const classification = classifyFailoverSignalCore({
-    message: raw,
-    code,
-    errorType: typeof message.errorType === "string" ? message.errorType : info?.type,
-    status,
-    details: extractFailoverSignalDetails(message.errorBody),
-  });
+
   if (
     classification?.kind === "context_overflow" ||
     [message.errorCode, message.errorType, raw].some(
@@ -390,7 +400,7 @@ export function renderRecordedAssistantFailureCopy(
     return formatCopy;
   }
   const classifiedCopy = renderAssistantRequestFailureCopy({
-    storageFailure: classifyGatewayStorageFailure(message),
+    storageFailure,
     code,
     status,
     // The legacy timeout retry bucket also includes explicit server failures.

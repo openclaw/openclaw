@@ -80,7 +80,7 @@ const PRIORITY_MESSAGE_CLASSIFIERS: ReadonlyArray<
   [isSessionTranscriptValidationErrorMessage, "format"],
   [isCliSessionExpiredErrorMessage, "session_expired"],
   [isModelNotFoundErrorMessage, "model_not_found"],
-  [isModelLoadMemoryErrorMessage, "model_load_failed"],
+  [isModelLoadMemoryErrorMessage, "route_unavailable"],
   [(raw) => /\bworkers_ai\b.*\bquota limit exceeded\b/i.test(raw), "rate_limit"],
   [(raw) => /\bmodelnotreadyexception\b/i.test(raw), "overloaded"],
   // Groq does not currently ship a bundled provider hook.
@@ -199,7 +199,7 @@ function mergeMessageAndDetailClassification(
   }
   return detailClassification.kind === "context_overflow" ||
     (detailClassification.reason === "billing" && messageClassification.reason === "rate_limit") ||
-    (detailClassification.reason === "model_load_failed" &&
+    (detailClassification.reason === "route_unavailable" &&
       (messageClassification.reason === "server_error" ||
         messageClassification.reason === "timeout")) ||
     messageClassification.reason === "format"

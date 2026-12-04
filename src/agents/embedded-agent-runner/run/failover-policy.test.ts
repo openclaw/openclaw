@@ -32,23 +32,6 @@ const timeout = (
 ) => ({ kind: "timeout", phase, source, aborted: true }) as const;
 
 describe("resolveRunFailoverDecision", () => {
-  it.each([false, true])(
-    "does not rotate credentials for model memory failure (fallback=%s)",
-    (fallbackConfigured) => {
-      const failure = {
-        failoverFailure: true,
-        failoverReason: "model_load_failed" as const,
-        fallbackConfigured,
-        profileRotated: false,
-      };
-      const expected = fallbackConfigured
-        ? fallback("model_load_failed")
-        : surface("model_load_failed");
-      expect(resolveAssistantDecision(failure)).toEqual(expected);
-      expect(resolveRunFailoverDecision({ ...promptFailure, ...failure })).toEqual(expected);
-    },
-  );
-
   it.each([
     ["model_not_found", fallback("model_not_found")],
     ["timeout", { action: "return_error_payload" }],

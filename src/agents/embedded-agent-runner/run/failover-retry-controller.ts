@@ -359,7 +359,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
         recordDecision("rejected", "connection_retry_disabled");
         return false;
       }
-      // Deterministic model-load failures cannot recover by repeating the request.
       if (
         retry.reason !== "rate_limit" &&
         retry.reason !== "overloaded" &&

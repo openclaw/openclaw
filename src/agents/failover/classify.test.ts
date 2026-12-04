@@ -48,8 +48,8 @@ describe("failover classification", () => {
   ])("does not replay a model memory failure even with HTTP 500: %s", (message) => {
     const signal = { status: 500, message, provider: "ollama" };
     const classification = classifyFailoverSignal(signal, noPlugin);
-    expect(classification).toEqual({ kind: "reason", reason: "model_load_failed" });
-    expect(classifyFailoverReason(message, noPlugin)).toBe("model_load_failed");
+    expect(classification).toEqual({ kind: "reason", reason: "route_unavailable" });
+    expect(classifyFailoverReason(message, noPlugin)).toBe("route_unavailable");
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
   });
 
@@ -63,7 +63,7 @@ describe("failover classification", () => {
         },
         noPlugin,
       ),
-    ).toEqual({ kind: "reason", reason: "model_load_failed" });
+    ).toEqual({ kind: "reason", reason: "route_unavailable" });
   });
 
   it.each([

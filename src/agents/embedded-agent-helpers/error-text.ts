@@ -332,7 +332,7 @@ function isRawAssistantErrorPassthrough(params: {
 export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
-): { text: string; providerAuthored?: true } {
+): { text: string; providerAuthored?: true; modelLoadFailure?: true } {
   const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
   if (localFailure?.error?.message) {
     // Display the bounded host diagnostic, never provider prose under a lookalike code.
@@ -353,16 +353,19 @@ export function formatUserFacingAssistantError(
           : TOOL_REPEAT_LIMIT_FALLBACK,
     };
   }
-  const modelLoadCopy = renderModelLoadFailureCopy(msg);
+  const facts = classifyAssistantErrorFacts(msg, opts);
+  const modelLoadCopy = renderModelLoadFailureCopy(
+    msg,
+    facts.storageFailure ? undefined : facts.reason,
+  );
   if (modelLoadCopy) {
-    return { text: modelLoadCopy };
+    return { text: modelLoadCopy, modelLoadFailure: true };
   }
   const rawError = msg.errorMessage?.trim();
   const approvalMessage = resolveExecutionApprovalFailureMessage(rawError);
   if (approvalMessage) {
     return { text: `⚠️ ${approvalMessage}` };
   }
-  const facts = classifyAssistantErrorFacts(msg, opts);
   // Name the daemon, not the operator's display alias or raw transport error.
   const names: Readonly<Record<string, string>> = bundledProviderNames;
   if (

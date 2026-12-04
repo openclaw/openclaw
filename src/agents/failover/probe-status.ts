@@ -13,7 +13,6 @@ export const FAILOVER_PROBE_STATUS = {
   tls_certificate: "unknown",
   context_overflow: "unknown",
   model_not_found: "format",
-  model_load_failed: "unknown",
   session_expired: "unknown",
   empty_response: "unknown",
   no_error_details: "unknown",

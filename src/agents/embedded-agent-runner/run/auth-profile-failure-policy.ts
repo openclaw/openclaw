@@ -32,7 +32,6 @@ export function resolveAuthProfileFailureReason(params: {
       params.failoverReason === "rate_limit" &&
       params.transientRateLimit === true) ||
     params.failoverReason === "server_error" ||
-    params.failoverReason === "model_load_failed" ||
     params.failoverReason === "route_unavailable" ||
     params.failoverReason === "tls_certificate" ||
     params.failoverReason === "empty_response" ||

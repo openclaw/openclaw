@@ -256,7 +256,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       provider: "ollama",
       model: "qwen3:8b",
       rawError: "500 model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
-      reason: "model_load_failed",
+      reason: "route_unavailable",
       message:
         "ollama/qwen3:8b ended with a provider error: 500 model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
     },

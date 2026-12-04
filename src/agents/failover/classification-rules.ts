@@ -284,7 +284,6 @@ export function classifyFailoverClassificationFromHttpStatus(
       messageReason === "overloaded" ||
       messageReason === "server_error" ||
       messageReason === "route_unavailable" ||
-      messageReason === "model_load_failed" ||
       (status >= 500 && messageReason === "format")
     ) {
       return messageClassification;
