@@ -68,7 +68,10 @@ export function presentSessionRowTranscriptFields(
  * Optional transcript facts are published by the resident row owner. Every read stops once the
  * Gateway drains or closes, so work that ends during shutdown cannot reopen a sealed store.
  */
-export async function backfillSessionRowTranscriptFields(params: BackfillParams) {
+export async function backfillSessionRowTranscriptFields(
+  params: BackfillParams,
+  priority: "foreground" | "background" = "background",
+) {
   const signal = AbortSignal.any([
     getGatewayRestartDrainSignal(),
     getGatewayShutdownCleanupSignal(),
@@ -104,7 +107,7 @@ export async function backfillSessionRowTranscriptFields(params: BackfillParams)
       },
       undefined,
       signal,
-      "background",
+      priority === "background" ? priority : undefined,
     );
     return fields ? presentSessionRowTranscriptFields(params, fields) : undefined;
   } finally {
@@ -121,7 +124,9 @@ export async function backfillSessionRowTranscriptFields(params: BackfillParams)
  * optional; on failure the run end leaves unread unchanged.
  */
 export async function readVisibleSessionActivityAt(params: BackfillParams) {
-  const fields = await backfillSessionRowTranscriptFields(params).catch(() => undefined);
+  const fields = await backfillSessionRowTranscriptFields(params, "foreground").catch(
+    () => undefined,
+  );
   const timestamp = fields?.lastAssistantMessage?.timestamp;
   // Transcript timestamps can carry sub-millisecond precision; session rows cannot.
   return timestamp === undefined ? undefined : Math.trunc(timestamp);
