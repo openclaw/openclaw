@@ -122,53 +122,68 @@ describe("pw-session getPageForTargetId", () => {
   it("reuses page identities across selections but still enforces quarantine", async () => {
     const { pages } = installBrowser([{ targetId: "A" }, { targetId: "B" }]);
     const attach = vi.spyOn(pages[0]!.context(), "newCDPSession");
-    await expect(getPageForTargetId({ cdpUrl, targetId: "A" })).resolves.toBe(pages[0]);
+    await expect(getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: "A" })).resolves.toBe(
+      pages[0],
+    );
     const initialReads = attach.mock.calls.length;
     for (let index = 0; index < 5; index++) {
-      await expect(getPageForTargetId({ cdpUrl, targetId: "B" })).resolves.toBe(pages[1]);
-      await expect(getPageForTargetId({ cdpUrl, targetId: "A" })).resolves.toBe(pages[0]);
+      await expect(getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: "B" })).resolves.toBe(
+        pages[1],
+      );
+      await expect(getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: "A" })).resolves.toBe(
+        pages[0],
+      );
     }
     expect(attach.mock.calls.length).toBe(initialReads);
     markTargetBlocked(cdpUrl, "A");
-    await expect(getPageForTargetId({ cdpUrl, targetId: "A" })).rejects.toThrow(
+    await expect(getPageForTargetId({ cdpPolicy: {}, cdpUrl, targetId: "A" })).rejects.toThrow(
       "Browser target is unavailable",
     );
-    await expect(getPageForTargetId({ cdpUrl })).resolves.toBe(pages[1]);
+    await expect(getPageForTargetId({ cdpPolicy: {}, cdpUrl })).resolves.toBe(pages[1]);
   });
 
   it("namespaces reused Lightpanda target IDs and refuses stale IDs without reconnecting", async () => {
     const endpoint = "ws://127.0.0.1:9222/";
     const first = installBrowser([{ targetId: "reused-target" }]);
-    const [oldTab] = await listPagesViaPlaywright({ cdpUrl: endpoint, engine: "lightpanda" });
+    const [oldTab] = await listPagesViaPlaywright({
+      cdpPolicy: {},
+      cdpUrl: endpoint,
+      engine: "lightpanda",
+    });
     if (!oldTab) {
       throw new Error("Missing first Lightpanda tab");
     }
     expect(oldTab.targetId).toMatch(/^connection:[^:]+:reused-target$/);
     expect(
-      (await listPagesViaPlaywright({ cdpUrl: endpoint, engine: "lightpanda" }))[0]?.targetId,
+      (await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl: endpoint, engine: "lightpanda" }))[0]
+        ?.targetId,
     ).toBe(oldTab.targetId);
-    await expect(getPageForTargetId({ cdpUrl: endpoint, targetId: oldTab.targetId })).resolves.toBe(
-      first.pages[0],
-    );
+    await expect(
+      getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint, targetId: oldTab.targetId }),
+    ).resolves.toBe(first.pages[0]);
 
     await closePlaywrightBrowserConnection({ cdpUrl: endpoint });
     await expect(
-      getPageForTargetId({ cdpUrl: endpoint, targetId: oldTab.targetId }),
+      getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint, targetId: oldTab.targetId }),
     ).rejects.toThrow("Browser session was lost");
     expect(connectOverCdpSpy).toHaveBeenCalledOnce();
 
     const replacement = installBrowser([{ targetId: "reused-target" }]);
-    const [newTab] = await listPagesViaPlaywright({ cdpUrl: endpoint, engine: "lightpanda" });
+    const [newTab] = await listPagesViaPlaywright({
+      cdpPolicy: {},
+      cdpUrl: endpoint,
+      engine: "lightpanda",
+    });
     if (!newTab) {
       throw new Error("Missing replacement Lightpanda tab");
     }
     expect(newTab.targetId).not.toBe(oldTab.targetId);
     await expect(
-      getPageForTargetId({ cdpUrl: endpoint, targetId: oldTab.targetId }),
+      getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint, targetId: oldTab.targetId }),
     ).rejects.toBeInstanceOf(BrowserTabNotFoundError);
-    await expect(getPageForTargetId({ cdpUrl: endpoint, targetId: newTab.targetId })).resolves.toBe(
-      replacement.pages[0],
-    );
+    await expect(
+      getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint, targetId: newTab.targetId }),
+    ).resolves.toBe(replacement.pages[0]);
     expect(connectOverCdpSpy).toHaveBeenCalledTimes(2);
   });
 
@@ -177,8 +192,12 @@ describe("pw-session getPageForTargetId", () => {
     async (engine) => {
       const endpoint = "ws://127.0.0.1:9222/";
       const bundle = installBrowser([{ targetId: "first" }, { targetId: "second" }]);
-      const tabs = await listPagesViaPlaywright({ cdpUrl: endpoint, engine });
-      await closePageByTargetIdViaPlaywright({ cdpUrl: endpoint, targetId: tabs[0]!.targetId });
+      const tabs = await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl: endpoint, engine });
+      await closePageByTargetIdViaPlaywright({
+        cdpPolicy: {},
+        cdpUrl: endpoint,
+        targetId: tabs[0]!.targetId,
+      });
       if (engine === "lightpanda") {
         expect(bundle.browserClose).toHaveBeenCalledOnce();
         expect(bundle.pageActions[0]!.close).not.toHaveBeenCalled();
@@ -187,7 +206,7 @@ describe("pw-session getPageForTargetId", () => {
         expect(bundle.pageActions[0]!.close).toHaveBeenCalledOnce();
         expect(bundle.pageActions[1]!.close).not.toHaveBeenCalled();
         await expect(
-          getPageForTargetId({ cdpUrl: endpoint, targetId: tabs[1]!.targetId }),
+          getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint, targetId: tabs[1]!.targetId }),
         ).resolves.toBe(bundle.pages[1]);
       }
     },
@@ -196,10 +215,14 @@ describe("pw-session getPageForTargetId", () => {
   it("stale Lightpanda page cleanup closes its captured browser, not the same-URL successor", async () => {
     const endpoint = "ws://127.0.0.1:9222/";
     const first = installBrowser([{ targetId: "reused-target" }]);
-    await listPagesViaPlaywright({ cdpUrl: endpoint, engine: "lightpanda" });
+    await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl: endpoint, engine: "lightpanda" });
     const retired = retirePlaywrightBrowserConnectionExact({ cdpUrl: endpoint });
     const replacement = installBrowser([{ targetId: "reused-target" }]);
-    const [newTab] = await listPagesViaPlaywright({ cdpUrl: endpoint, engine: "lightpanda" });
+    const [newTab] = await listPagesViaPlaywright({
+      cdpPolicy: {},
+      cdpUrl: endpoint,
+      engine: "lightpanda",
+    });
     if (!newTab) {
       throw new Error("Missing replacement Lightpanda tab");
     }
@@ -208,9 +231,9 @@ describe("pw-session getPageForTargetId", () => {
 
     expect(first.browserClose).toHaveBeenCalledOnce();
     expect(replacement.browserClose).not.toHaveBeenCalled();
-    await expect(getPageForTargetId({ cdpUrl: endpoint, targetId: newTab.targetId })).resolves.toBe(
-      replacement.pages[0],
-    );
+    await expect(
+      getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint, targetId: newTab.targetId }),
+    ).resolves.toBe(replacement.pages[0]);
     expect(connectOverCdpSpy).toHaveBeenCalledTimes(2);
     await retired.close();
   });
@@ -218,7 +241,7 @@ describe("pw-session getPageForTargetId", () => {
   it("keeps no-target selection when Playwright cannot resolve target ids", async () => {
     const { pages } = installBrowser([{ targetLookupError: "Not allowed" }]);
 
-    await expect(getPageForTargetId({ cdpUrl })).resolves.toBe(pages[0]);
+    await expect(getPageForTargetId({ cdpPolicy: {}, cdpUrl })).resolves.toBe(pages[0]);
   });
 
   it("does not infer target identity from duplicate URL ordering", async () => {
@@ -239,6 +262,7 @@ describe("pw-session getPageForTargetId", () => {
     try {
       await expect(
         getPageForTargetId({
+          cdpPolicy: {},
           cdpUrl,
           targetId: "TARGET_B",
         }),
@@ -260,6 +284,7 @@ describe("pw-session getPageForTargetId", () => {
     ]);
     let resolved: import("playwright-core").Page | undefined;
     const selection = getPageForTargetId({
+      cdpPolicy: {},
       cdpUrl,
       targetId: "HEALTHY",
     }).then((page) => {
@@ -283,10 +308,12 @@ describe("pw-session getPageForTargetId", () => {
     const [pageA, pageB] = pageActions;
 
     await focusPageByTargetIdViaPlaywright({
+      cdpPolicy: {},
       cdpUrl,
       targetId: "TARGET_B",
     });
     await closePageByTargetIdViaPlaywright({
+      cdpPolicy: {},
       cdpUrl,
       targetId: "TARGET_B",
     });
@@ -305,19 +332,23 @@ describe("pw-session getPageForTargetId", () => {
     const stale = makeBrowser([stalePage]);
     const fresh = makeBrowser([{ targetId: "TARGET_OK" }]);
     connectOverCdpSpy.mockResolvedValueOnce(stale.browser).mockResolvedValue(fresh.browser);
-    await getPageForTargetId({ cdpUrl: endpoint });
+    await getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint });
 
     stalePage.targetLookupError = undefined;
     stalePage.beforeTargetLookup = () => {
       lookupStarted.resolve();
       return finishLookup.promise;
     };
-    const selection = getPageForTargetId({ cdpUrl: endpoint, targetId: "TARGET_OK" });
+    const selection = getPageForTargetId({
+      cdpPolicy: {},
+      cdpUrl: endpoint,
+      targetId: "TARGET_OK",
+    });
     await lookupStarted.promise;
     await closePlaywrightBrowserConnection({ cdpUrl: endpoint });
-    await expect(getPageForTargetId({ cdpUrl: endpoint, targetId: "TARGET_OK" })).resolves.toBe(
-      fresh.pages[0],
-    );
+    await expect(
+      getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint, targetId: "TARGET_OK" }),
+    ).resolves.toBe(fresh.pages[0]);
     finishLookup.resolve();
 
     await expect(selection).resolves.toBe(fresh.pages[0]);
@@ -330,20 +361,24 @@ describe("pw-session getPageForTargetId", () => {
     const stale = makeBrowser([{ targetId: "OLD_TARGET" }]);
     const fresh = makeBrowser([{ targetId: "BLOCKED" }, { targetId: "HEALTHY" }]);
     connectOverCdpSpy.mockResolvedValueOnce(stale.browser).mockResolvedValue(fresh.browser);
-    await getPageForTargetId({ cdpUrl: endpoint });
+    await getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint });
     markTargetBlocked(endpoint, "BLOCKED");
 
-    await expect(getPageForTargetId({ cdpUrl: endpoint, targetId: "HEALTHY" })).resolves.toBe(
+    await expect(
+      getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint, targetId: "HEALTHY" }),
+    ).resolves.toBe(fresh.pages[1]);
+    await expect(getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint })).resolves.toBe(
       fresh.pages[1],
     );
-    await expect(getPageForTargetId({ cdpUrl: endpoint })).resolves.toBe(fresh.pages[1]);
-    await expect(getPageForTargetId({ cdpUrl: endpoint, targetId: "BLOCKED" })).rejects.toThrow(
-      "Browser target is unavailable after SSRF policy blocked its navigation.",
-    );
+    await expect(
+      getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint, targetId: "BLOCKED" }),
+    ).rejects.toThrow("Browser target is unavailable after SSRF policy blocked its navigation.");
     expect(connectOverCdpSpy).toHaveBeenCalledTimes(2);
     await expect(
-      getPageForTargetId({ cdpUrl: endpoint, targetId: "MISSING_TARGET" }),
+      getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint, targetId: "MISSING_TARGET" }),
     ).rejects.toBeInstanceOf(BrowserTabNotFoundError);
-    await expect(getPageForTargetId({ cdpUrl: endpoint })).resolves.toBe(fresh.pages[1]);
+    await expect(getPageForTargetId({ cdpPolicy: {}, cdpUrl: endpoint })).resolves.toBe(
+      fresh.pages[1],
+    );
   });
 });

@@ -247,6 +247,44 @@ it("rejects Chrome MCP explicit CDP URL profiles after default CDP scoping", () 
   );
 });
 
+it("fetches remote CDP discovery under the strict default when the caller has no policy", async () => {
+  const release = mockVersion("ws://203.0.113.5:9222/devtools/browser/BROWSER-1");
+  await fetchJson("http://203.0.113.5:9222/json/version");
+  // The guard follows discovery redirects only where this policy allows.
+  expect(mocks.fetch.mock.calls.at(-1)?.[0]?.policy).toStrictEqual({});
+  expect(release).toHaveBeenCalledOnce();
+});
+
+it("refuses a discovered endpoint outside the configured authority when the caller has no policy", async () => {
+  await expect(
+    assertCdpEndpointAllowed("ws://127.0.0.1:19690/devtools/browser/BROWSER-1", undefined, {
+      source: "discovered",
+      configuredUrl: "http://203.0.113.5:9222",
+    }),
+  ).rejects.toBeInstanceOf(BrowserCdpEndpointBlockedError);
+});
+
+it("keeps a mapped local CDP port reachable whatever the page policy blocks", async () => {
+  const profile = createProfile({
+    ...localCdp,
+    cdpUrl: "http://127.0.0.1:32768",
+    attachOnly: true,
+  });
+  const policy = resolveCdpReachabilityPolicy(profile, {
+    dangerouslyAllowPrivateNetwork: false,
+    blockedHostnames: ["127.0.0.1"],
+  });
+  await expect(assertCdpEndpointAllowed(profile.cdpUrl, policy)).resolves.toMatchObject({
+    hostname: "127.0.0.1",
+  });
+  await expect(
+    assertCdpEndpointAllowed("ws://127.0.0.1:9222/devtools/browser/BROWSER-1", policy, {
+      source: "discovered",
+      configuredUrl: profile.cdpUrl,
+    }),
+  ).resolves.toMatchObject({ hostname: "127.0.0.1" });
+});
+
 const ownershipParams = { cdpUrl: "https://browser.example" };
 
 it("ignores rotated endpoint credentials", async () => {

@@ -63,7 +63,7 @@ describe("pw-session connection scoping", () => {
         return fixture.browser;
       });
       if (phase === "cached") {
-        await listPagesViaPlaywright({ cdpUrl });
+        await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
         vi.spyOn(fixture.browser.contexts()[0]!, "newCDPSession").mockImplementation(
           async () =>
             ({
@@ -77,9 +77,9 @@ describe("pw-session connection scoping", () => {
         );
       }
       const controller = new AbortController();
-      const canceled = listPagesViaPlaywright({ cdpUrl, signal: controller.signal });
+      const canceled = listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl, signal: controller.signal });
       const rejected = expect(canceled).rejects.toThrow("cancel one waiter");
-      const sibling = listPagesViaPlaywright({ cdpUrl }).then(
+      const sibling = listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl }).then(
         (value) => value,
         (error: unknown) => error,
       );
@@ -111,14 +111,16 @@ describe("pw-session connection scoping", () => {
       .mockImplementationOnce(async () => {
         started.resolve();
         await gate.promise;
-        return undefined;
+        return { hostname: "127.0.0.1", addresses: ["127.0.0.1"], lookup: vi.fn() as never };
       });
     const browser = makeBrowser("A", "https://a.example/");
     connectOverCdpSpy.mockResolvedValue(browser.browser);
-    const first = listPagesViaPlaywright({ cdpUrl });
+    const first = listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
     try {
       await started.promise;
-      await expect(listPagesViaPlaywright({ cdpUrl })).resolves.toMatchObject([{ targetId: "A" }]);
+      await expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).resolves.toMatchObject([
+        { targetId: "A" },
+      ]);
       gate.resolve();
       await first;
 
@@ -153,7 +155,7 @@ describe("pw-session connection scoping", () => {
         return browser.browser;
       });
 
-    await expect(listPagesViaPlaywright({ cdpUrl: endpoint })).resolves.toEqual([
+    await expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl: endpoint })).resolves.toEqual([
       expect.objectContaining({ targetId: "A" }),
     ]);
 
@@ -179,7 +181,7 @@ describe("pw-session connection scoping", () => {
         return null;
       });
 
-      const message = listPagesViaPlaywright({ cdpUrl: endpoint }).then(
+      const message = listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl: endpoint }).then(
         () => "",
         (err: unknown) => String(err),
       );
@@ -221,7 +223,7 @@ describe("pw-session connection scoping", () => {
       });
 
       await Promise.all([
-        expect(listPagesViaPlaywright({ cdpUrl: endpoint })).rejects.toThrow(
+        expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl: endpoint })).rejects.toThrow(
           "Authenticated CDP HTTP endpoint did not expose a usable WebSocket URL.",
         ),
         discoveryStarted.promise.then(() => vi.runAllTimersAsync()),
@@ -252,7 +254,7 @@ describe("pw-session connection scoping", () => {
           throw discoveryError;
         });
 
-        const connection = listPagesViaPlaywright({ cdpUrl: endpoint, ssrfPolicy });
+        const connection = listPagesViaPlaywright({ cdpUrl: endpoint, cdpPolicy: ssrfPolicy });
         await Promise.all([
           expect(connection).rejects.toThrow(
             "Guarded CDP endpoint did not expose a usable WebSocket URL.",
@@ -281,7 +283,7 @@ describe("pw-session connection scoping", () => {
 
     const page = await getPageForTargetId({
       cdpUrl,
-      ssrfPolicy,
+      cdpPolicy: ssrfPolicy,
     });
 
     expect(page.url()).toBe("https://example.com");
@@ -300,9 +302,9 @@ describe("pw-session connection scoping", () => {
       .mockImplementationOnce(() => pendingBrowser.promise)
       .mockResolvedValueOnce(browserB.browser);
 
-    const pendingA = listPagesViaPlaywright({ cdpUrl });
+    const pendingA = listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
     await Promise.resolve();
-    const pendingB = listPagesViaPlaywright({ cdpUrl: "http://127.0.0.1:9333" });
+    const pendingB = listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl: "http://127.0.0.1:9333" });
 
     await vi.waitFor(() => {
       expect(connectOverCdpSpy).toHaveBeenCalledTimes(2);
@@ -327,7 +329,7 @@ describe("pw-session connection scoping", () => {
     const pendingBrowser = createDeferred<import("playwright-core").Browser>();
     connectOverCdpSpy.mockImplementationOnce(() => pendingBrowser.promise);
 
-    const listing = listPagesViaPlaywright({ cdpUrl });
+    const listing = listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
     await vi.waitFor(() => expect(connectOverCdpSpy).toHaveBeenCalledOnce());
     let closeSettled = false;
     const closing = closePlaywrightBrowserConnection({ cdpUrl }).finally(() => {
@@ -348,12 +350,12 @@ describe("pw-session connection scoping", () => {
     first.browserClose.mockReturnValue(closeGate.promise);
     const successor = makeBrowser("B", "https://b.example");
     connectOverCdpSpy.mockResolvedValueOnce(first.browser).mockResolvedValueOnce(successor.browser);
-    await listPagesViaPlaywright({ cdpUrl });
+    await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
 
     const retirement = retirePlaywrightBrowserConnectionExact({
       cdpUrl,
     });
-    await expect(listPagesViaPlaywright({ cdpUrl })).resolves.toEqual([
+    await expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).resolves.toEqual([
       expect.objectContaining({ targetId: "B" }),
     ]);
     expect(retirement.retired).toBe(true);
@@ -369,12 +371,12 @@ describe("pw-session connection scoping", () => {
     const first = makeBrowser("A", "https://a.example");
     const late = makeBrowser("B", "https://b.example");
     connectOverCdpSpy.mockResolvedValueOnce(first.browser).mockResolvedValueOnce(late.browser);
-    await listPagesViaPlaywright({ cdpUrl });
+    await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
 
     const retirement = retirePlaywrightBrowserConnectionExact({
       cdpUrl,
     });
-    await expect(listPagesViaPlaywright({ cdpUrl })).resolves.toEqual([
+    await expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).resolves.toEqual([
       expect.objectContaining({ targetId: "B" }),
     ]);
     expect(late.browserClose).not.toHaveBeenCalled();
@@ -391,7 +393,7 @@ describe("pw-session connection scoping", () => {
     const closeGate = createDeferred<void>();
     browser.browserClose.mockReturnValue(closeGate.promise);
     connectOverCdpSpy.mockResolvedValue(browser.browser);
-    await listPagesViaPlaywright({ cdpUrl });
+    await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
 
     const closing = closePlaywrightBrowserConnection({ cdpUrl });
     const closingExpectation = expect(closing).rejects.toThrow("disconnect timed out");
@@ -420,11 +422,14 @@ describe("pw-session connection scoping", () => {
       throw new Error(`unexpected endpoint: ${endpointText}`);
     }) as never);
 
-    await listPagesViaPlaywright({ cdpUrl });
-    await listPagesViaPlaywright({ cdpUrl: "http://127.0.0.1:9333" });
+    await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl });
+    await listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl: "http://127.0.0.1:9333" });
 
-    const recoveredA = await getPageForTargetId({ cdpUrl });
-    const stillCachedB = await getPageForTargetId({ cdpUrl: "http://127.0.0.1:9333" });
+    const recoveredA = await getPageForTargetId({ cdpPolicy: {}, cdpUrl });
+    const stillCachedB = await getPageForTargetId({
+      cdpPolicy: {},
+      cdpUrl: "http://127.0.0.1:9333",
+    });
 
     expect(recoveredA.url()).toBe("https://a.example/recovered");
     expect(stillCachedB.url()).toBe("https://b.example");
@@ -443,13 +448,14 @@ describe("pw-session connection scoping", () => {
       .mockImplementationOnce(() => pendingLate.promise)
       .mockImplementation(() => pendingRefreshed.promise);
 
-    await expect(listPagesViaPlaywright({ cdpUrl, timeoutMs: 20 })).rejects.toThrow(
+    await expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl, timeoutMs: 20 })).rejects.toThrow(
       /Playwright page enumeration timed out after 20ms/,
     );
 
     retirePlaywrightBrowserConnectionExact({ cdpUrl });
 
     const successor = listPagesViaPlaywright({
+      cdpPolicy: {},
       cdpUrl,
       timeoutMs: 1000,
     });
@@ -459,6 +465,7 @@ describe("pw-session connection scoping", () => {
     await vi.waitFor(() => expect(late.browserClose).toHaveBeenCalledTimes(1));
 
     const sharedSuccessor = listPagesViaPlaywright({
+      cdpPolicy: {},
       cdpUrl,
       timeoutMs: 1000,
     });
@@ -477,13 +484,14 @@ describe("pw-session connection scoping", () => {
     const refreshed = makeBrowser("A", "https://a.example/recovered");
     connectOverCdpSpy.mockResolvedValueOnce(stuck.browser).mockResolvedValue(refreshed.browser);
 
-    await expect(listPagesViaPlaywright({ cdpUrl, timeoutMs: 20 })).rejects.toThrow(
+    await expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl, timeoutMs: 20 })).rejects.toThrow(
       /Playwright page enumeration timed out after 20ms/,
     );
 
     retirePlaywrightBrowserConnectionExact({ cdpUrl });
 
     const recovered = await listPagesViaPlaywright({
+      cdpPolicy: {},
       cdpUrl,
       timeoutMs: 1000,
     });
@@ -495,6 +503,7 @@ describe("pw-session connection scoping", () => {
     });
 
     const stillCached = await listPagesViaPlaywright({
+      cdpPolicy: {},
       cdpUrl,
       timeoutMs: 1000,
     });
@@ -508,17 +517,21 @@ describe("pw-session connection scoping", () => {
     const refreshed = makeBrowser("A", "https://a.example/recovered");
     connectOverCdpSpy.mockResolvedValueOnce(stuck.browser).mockResolvedValue(refreshed.browser);
     const controller = new AbortController();
-    const listing = listPagesViaPlaywright({ cdpUrl, signal: controller.signal });
+    const listing = listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl, signal: controller.signal });
     const rejected = expect(listing).rejects.toThrow("cancelled obsolete enumeration");
     await vi.waitFor(() => expect(stuck.newCDPSession).toHaveBeenCalledOnce());
 
     await closePlaywrightBrowserConnection({ cdpUrl });
-    await expect(listPagesViaPlaywright({ cdpUrl })).resolves.toMatchObject([{ targetId: "A" }]);
+    await expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).resolves.toMatchObject([
+      { targetId: "A" },
+    ]);
     controller.abort(new Error("cancelled obsolete enumeration"));
     await rejected;
 
     expect(refreshed.browserClose).not.toHaveBeenCalled();
-    await expect(listPagesViaPlaywright({ cdpUrl })).resolves.toMatchObject([{ targetId: "A" }]);
+    await expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl })).resolves.toMatchObject([
+      { targetId: "A" },
+    ]);
     expect(connectOverCdpSpy).toHaveBeenCalledTimes(2);
     stuck.rejectTargetRead(new Error("Target page, context or browser has been closed"));
   });
@@ -539,6 +552,7 @@ describe("pw-session connection scoping", () => {
 
     await expect(
       createPageViaPlaywright({
+        cdpPolicy: {},
         cdpUrl,
         url: "about:blank",
       }),
@@ -612,7 +626,12 @@ describe("Playwright created-page ownership", () => {
     f = installBrowserMocks();
   });
   function create(opts: Partial<Parameters<typeof createPageViaPlaywright>[0]> = {}) {
-    return createPageViaPlaywright({ cdpUrl: creationCdpUrl, url: "about:blank", ...opts });
+    return createPageViaPlaywright({
+      cdpPolicy: {},
+      cdpUrl: creationCdpUrl,
+      url: "about:blank",
+      ...opts,
+    });
   }
   function pauseAtBoundary() {
     const entered = Promise.withResolvers<void>();
@@ -740,6 +759,7 @@ describe("Playwright created-page ownership", () => {
       expect(expired).toBe(false);
     });
     await pwAi.focusPageByTargetIdViaPlaywright({
+      cdpPolicy: {},
       cdpUrl: creationCdpUrl,
       targetId: "TARGET_1",
       assertCurrent: () => {
