@@ -569,7 +569,7 @@ describe("bundled channel ingress runtime ownership", () => {
     expectIngress(registeredRuntime!.turn, ingress, "present", { channelId: "deferred-channel" });
   });
 
-  it.each(["accepted", "mismatched", "builder failure"] as const)(
+  it.each(["accepted", "builder failure"] as const)(
     "consumes the handoff after its first %s attempt",
     async (outcome) => {
       const bundled = bundledRuntime();
@@ -585,11 +585,7 @@ describe("bundled channel ingress runtime ownership", () => {
           }),
         ).toThrow("context failed");
       } else {
-        if (outcome === "mismatched") {
-          input.conversation = { kind: "group", id: "other-room" };
-        }
-        const state = outcome === "accepted" ? "present" : "unknown";
-        expectIngressState(bundled.buildContext(input), state);
+        expectIngressState(bundled.buildContext(input), "present");
       }
       expectIngress(bundled, ingress, "unknown");
     },
@@ -598,46 +594,77 @@ describe("bundled channel ingress runtime ownership", () => {
   it.each<
     [
       string,
-      Partial<ContextParams>?,
+      Partial<ContextParams>,
+      Record<string, unknown>,
       Parameters<typeof resolveIngressForRuntime>[2]?,
-      ("event" | "accessor")?,
     ]
   >([
-    ["agent", { route: route({ agentId: "other-agent" }) }],
-    ["session", { route: route({ routeSessionKey: "agent:main:channel-owner:dm:other" }) }],
-    ["message", { messageId: "message-2" }],
-    ["event kind", { inboundEventKind: "room_event" }],
-    ["conversation kind and id", { conversation: { kind: "group", id: "room-2" } }],
+    ["agent", { route: route({ agentId: "other-agent" }) }, { AgentId: "main" }],
+    [
+      "session",
+      { route: route({ routeSessionKey: "agent:main:channel-owner:dm:other" }) },
+      { SessionKey: sessionKey },
+    ],
+    ["message", { messageId: "message-2" }, { MessageSid: "message-1" }],
+    ["event kind", { inboundEventKind: "room_event" }, { InboundEventKind: "user_request" }],
+    [
+      "conversation kind and id",
+      { conversation: { kind: "group", id: "room-2" } },
+      { ChatType: "direct", ChatId: "dm-1" },
+    ],
     [
       "thread",
       { conversation: group({ threadId: "thread-2" }) },
+      { MessageThreadId: "thread-1" },
       { conversation: group({ threadId: "thread-1" }) },
     ],
-    ["parent", { conversation: group({ parentId: "parent-2" }) }, { conversation: group() }],
-    ["native channel", { conversation: { kind: "direct", id: "dm-1", nativeChannelId: "other" } }],
-    ["routing account owner", { route: route({ accountId: "other-account" }) }],
-    ["participant", { senderId: "person-b" }],
+    [
+      "parent",
+      { conversation: group({ parentId: "parent-2" }) },
+      { ThreadParentId: "parent-1" },
+      { conversation: group() },
+    ],
+    [
+      "native channel",
+      { conversation: { kind: "direct", id: "dm-1", nativeChannelId: "other" } },
+      { NativeChannelId: undefined },
+    ],
+    ["routing account", { route: route({ accountId: "other-account" }) }, { AccountId: "default" }],
+    ["participant", { senderId: "person-b" }, { SenderId: "person-a" }],
     [
       "omitted native conversation",
-      undefined,
+      {},
+      { NativeChannelId: "native-dm-1" },
       { contextBinding: { ...ingressBinding, nativeChannelId: "native-dm-1" } },
     ],
-    ["mutated event", undefined, undefined, "event"],
-    ["accessor-bearing event", undefined, undefined, "accessor"],
-  ])("rejects first-use %s substitution", async (_name, context, overrides, mutation) => {
-    const bundled = bundledRuntime();
-    const ingress = await bundled.resolveIngress("person-a", overrides);
-    const getter = vi.fn(() => {
-      throw new Error("must not run");
-    });
-    if (mutation === "event") {
-      ingress.state.event.kind = "reaction";
-    } else if (mutation === "accessor") {
-      Object.defineProperty(ingress.state, "event", { configurable: true, get: getter });
-    }
-    expectIngress(bundled, ingress, "unknown", context);
-    expect(getter).not.toHaveBeenCalled();
-  });
+  ])(
+    "builds the context in the admitted scope when the plugin's %s differs",
+    async (_name, context, expected, overrides) => {
+      const bundled = bundledRuntime();
+      const ingress = await bundled.resolveIngress("person-a", overrides);
+      const built = bundled.buildContext(contextParams({ ingress, ...context }));
+      expectIngressState(built, "present");
+      expect(built).toMatchObject(expected);
+    },
+  );
+
+  it.each(["event", "accessor"] as const)(
+    "rejects a first-use %s substitution on the ingress result",
+    async (mutation) => {
+      const bundled = bundledRuntime();
+      const ingress = await bundled.resolveIngress("person-a");
+      const getter = vi.fn(() => {
+        throw new Error("must not run");
+      });
+      if (mutation === "event") {
+        ingress.state.event.kind = "reaction";
+      } else {
+        Object.defineProperty(ingress.state, "event", { configurable: true, get: getter });
+      }
+      expectIngress(bundled, ingress, "unknown");
+      expect(getter).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ["bundled", "shared-owner", "shared-owner"],
