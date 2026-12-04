@@ -416,11 +416,10 @@ it("requires and authenticates the plugin npm run before an extended-stable core
   );
 });
 
-it("reads stable carry notes from the pinned publisher with the frozen candidate as fallback", () => {
+it("binds stable carry notes to the exact pinned publisher commit", () => {
   const provenance = publishingStep("Verify prepared tarball provenance");
-  expect(provenance.run).toContain(
-    '"$current_selector_ref" trusted-workflow trusted-workflow "$GITHUB_WORKSPACE"',
-  );
+  expect(provenance.env?.WORKFLOW_SHA).toBe("${{ github.workflow_sha }}");
+  expect(provenance.run).toContain('"$current_selector_ref" "$WORKFLOW_SHA" trusted-workflow');
 });
 
 it("publishes only the tarball path verified from the preflight manifest", () => {

@@ -85,8 +85,10 @@ Classify a failure before changing Git state:
 
 - Product defect: repair the release branch, freeze a new Code SHA, replace
   downstream evidence; after npm publication use a new beta/version.
-- Changelog-only defect: replace Release SHA and reuse Code SHA evidence only
-  after proving the exact changelog delta.
+- Defect in a candidate-owned changelog that must be shipped in the artifact:
+  replace the Release SHA and reuse Code SHA evidence only after proving the
+  exact changelog delta. This is not the repair for stale regular stable
+  publication notes.
 - Qualification harness/contract defect: a tooling-only repair can preserve C
   and select an explicit reviewed exact Q through a new admission and
   successful parent. Missing contracts need a deliberate Q repair or candidate
