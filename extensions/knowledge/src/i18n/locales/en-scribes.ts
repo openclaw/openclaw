@@ -172,6 +172,14 @@ export default {
         dialogTitle: "Import from Memory",
         submit: "Start import",
       },
+      notion: {
+        blurb:
+          "Reads the Notion pages you edited, or the ones you created, through the Notion plugin and saves their decisions, commitments and project state, keeping the people and projects in them up to date. It never changes anything in Notion. Run it once, or keep it learning as pages change.",
+        cadence: "Once or ongoing",
+        start: "Set up…",
+        dialogTitle: "Learn from Notion",
+        submit: "Start",
+      },
       slack: {
         blurb:
           "Reads the Slack channels your Slack bot is in and saves decisions, commitments, and project news. Run it once or keep it learning as new messages arrive.",
