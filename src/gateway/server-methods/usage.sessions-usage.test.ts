@@ -553,7 +553,7 @@ it("rejects all-agent scope with a specific agent or key", async () => {
   expect(discoverAllSessions).not.toHaveBeenCalled();
 });
 
-it("rejects oversized usage selections before loading summaries", async () => {
+it("rejects oversized usage detail selections before loading summaries", async () => {
   discovery.mockResolvedValueOnce(discoveredRows("budget", 20_001));
   const respond = await runSessionsUsage(BASE_USAGE_RANGE);
   expect(respond).toHaveBeenCalledExactlyOnceWith(
@@ -561,10 +561,24 @@ it("rejects oversized usage selections before loading summaries", async () => {
     undefined,
     expect.objectContaining({
       code: "INVALID_REQUEST",
-      message: expect.stringContaining("20,000"),
+      message: expect.stringContaining("narrow the date range or open a session"),
     }),
   );
   expect(loadSessionCostSummariesFromCache).not.toHaveBeenCalled();
+});
+
+it("reports the overview of more than 20,000 session instances", async () => {
+  discovery.mockResolvedValueOnce(discoveredRows("overview-large", 20_001));
+  const originalLoad = summaryLoader.getMockImplementation();
+  summaryLoader.mockImplementation(async ({ sessions }) => tokenBatch(sessions.length, 3));
+  try {
+    const result = await readSessionsUsage({ projection: "overview" });
+    expect(result.totals.totalTokens).toBe(60_003);
+    expect(result.overview).toMatchObject({ total: 20_001 });
+    expect(result.partial).toBeUndefined();
+  } finally {
+    summaryLoader.mockImplementation(originalLoad!);
+  }
 });
 
 it("applies the usage size budget to the selected creator", async () => {
