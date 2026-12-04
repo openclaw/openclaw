@@ -259,7 +259,7 @@ internal class WearSendAttemptTracker(
   }
 
   fun markSucceeded(attempt: WearSendAttempt) {
-    if (isCurrent(attempt)) ambiguousAttempt = null
+    if (isCurrent(attempt)) reset()
   }
 
   fun retire(
@@ -510,8 +510,10 @@ internal class WearGatewayRepository(
     val ack = response.payload as? JsonObject ?: return null
     // Phone projectAck forwards the stop result as {aborted: false/true}; it
     // omits Gateway ok/runIds. Missing runId alone (including legacy {}) is not proof.
+    val matchesRun = ack.string("runId") == attempt.idempotencyKey
     return when {
-      ack.string("runId") == attempt.idempotencyKey && ack.string("status") == "ok" -> WearReplyOutcome.Final
+      matchesRun && ack.string("status") == "ok" -> WearReplyOutcome.Final
+      matchesRun && ack.string("status") == "timeout" -> WearReplyOutcome.Aborted
       "runId" !in ack && "status" !in ack && ack.boolean("aborted") != null -> WearReplyOutcome.Canceled
       else -> null
     }

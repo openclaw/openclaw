@@ -2972,7 +2972,7 @@ describe("buildLiveGatewayAuthProfileStore", () => {
       await withEnvAsync(
         { OPENCLAW_LIVE_TEST: "1", OPENCLAW_LIVE_USE_REAL_HOME: undefined },
         async () => {
-          const testEnv = installTestEnv({ loadProfileEnv: false });
+          const testEnv = await installTestEnv({ loadProfileEnv: false });
           try {
             const leaveDiscoveryState = await enterIsolatedGatewayLiveDiscoveryState({
               config: {},

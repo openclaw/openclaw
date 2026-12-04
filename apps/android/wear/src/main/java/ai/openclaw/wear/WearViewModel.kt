@@ -894,8 +894,8 @@ internal class WearViewModel(
         settleDraft(target, attempt.idempotencyKey, accepted = true)
         if (session == null || target != state.value.draftTarget) noticeForDraft(WearDraftNotice.Sent)
         if (session == null || !ownsVisibleReply()) return@launch
+        tracker.markSucceeded(attempt)
         if (outcome != null) {
-          tracker.retire(session.key, session.phoneNodeId, attempt.idempotencyKey)
           mutableState.update { state ->
             state.copy(
               sending = false,
@@ -908,7 +908,7 @@ internal class WearViewModel(
             )
           }
         } else {
-          tracker.markSucceeded(attempt)
+          mutableState.update { it.copy(sending = false) }
         }
         val observedOriginal = originalsOfPendingCopies[attempt]?.terminalAwaitingHistory?.message
         reloadHistoryIfSelected(session, generation, observedOriginal)
