@@ -29,6 +29,22 @@ openclaw pairing list feishu
 openclaw pairing approve feishu <CODE>
 ```
 
+### Linked Gateway profiles
+
+An administrator can link a Feishu sender to an existing Gateway profile with
+`users.linkChannelIdentity`, using `channelId: "feishu"`, the configured account
+ID, and the sender's `open_id` for this bot app. Feishu supplies that `open_id`
+on events delivered over the authenticated WebSocket connection or the
+signature-verified webhook, so OpenClaw treats it as a verified sender ID. A
+`user_id`, `union_id`, display name, or `allowFrom` entry does not establish the
+link, and an event without an `open_id` is not treated as a verified sender.
+
+Messages from a linked sender carry that profile as the host-verified requester
+and record it as a session participant. A linked profile whose role includes
+`operator.admin` also receives channel-owner authority, as on other channels.
+Unlinked senders keep their existing channel identity and access. See
+[Channel identity links](/concepts/user-model#channel-identity-links).
+
 ### Group chats
 
 **Group policy** (`channels.feishu.groupPolicy`, default: `allowlist`):
