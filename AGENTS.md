@@ -41,6 +41,7 @@ Edit the owning guide, without competing rules here. [Skill setup](.agents/skill
 - Create files only for stated deliverable/tool/proof/recovery needs. Follow [closeout](.agents/skills/openclaw-pr-maintainer/SKILL.md#finalize-and-clean-up).
 - Read relevant docs before behavior changes (`pnpm docs:list`). Tool swaps need approval.
 - Use **OpenClaw** (product), `openclaw` (CLI/package/config), **plugins** (user-facing integrations), American English. Edit canonical `AGENTS.md` files directly.
+- Learned lessons go in memory, not here: session detail in the day's memory note, durable conclusions in `MEMORY.md` ([where lessons live](.agents/skills/openclaw-writing/references/agent-instructions.md#where-lessons-live)).
 
 ## Execution discipline
 

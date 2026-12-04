@@ -19,6 +19,15 @@ These are the repository's rules for adding a rule.
 - Read the root and the nearest scoped `AGENTS.md` before editing either, and write down any instruction that conflicts with yours.
 - Name real commands and real paths, and confirm that each one exists.
 
+## Where lessons live
+
+A lesson is something the run taught you that the next run would otherwise relearn the hard way: a trap, a wrong assumption, a step that only works in one order. It is not a rule, because it belongs to one task, and it is not an incident, because it is not yet worth changing behaviour for everyone.
+
+- Write it in memory, never in this file. This file holds what every task must do; memory holds what this run found out. A lesson appended here grows the always-loaded prompt and buries the rules it sits next to.
+- Session detail (what happened, the command, the wrong result) goes in the day memory note. Only the conclusion that survives the day gets promoted to `MEMORY.md`, where it loads with the workspace.
+- A lesson that has held across unrelated tasks, and that a senior engineer would otherwise get wrong, has become a rule: promote it to the owning `AGENTS.md` or skill, cite the motivating PR or issue, and drop the memory copy if memory still carries it.
+- Keep the lesson short and cite what it came from, so the next reader can check it instead of trusting it.
+
 ## Pointers
 
 A pointer is a line the agent always has in context that names material it does not: a skill's description, or an `AGENTS.md` line that links a guide. Its wording decides when the agent reads the material.
