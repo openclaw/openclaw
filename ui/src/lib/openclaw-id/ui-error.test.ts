@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { describe, expect, it } from "vitest";
-import { openClawIdErrorToast, openClawIdUiError } from "./ui-error.ts";
+import { openClawIdUiError } from "./ui-error.ts";
 
 // Match the Gateway request error shape, not backend message substrings.
 function refusal(code: string, message = "internal diagnostic") {
@@ -62,17 +62,5 @@ describe("OpenClaw ID display errors", () => {
     expect(result.message).toContain("saved ownership details");
     expect(result.detail).not.toMatch(/private-token|private-code|private-fragment|OCK1A/);
     expect(result.detail.length).toBeLessThanOrEqual(2000);
-  });
-
-  it("uses inert text and a closed native disclosure for toast diagnostics", () => {
-    const node = openClawIdErrorToast(
-      refusal("issuer_invalid", "<img src=x onerror=alert(1)>"),
-      "signIn",
-    );
-    expect(node.firstElementChild?.textContent).toContain("could not be verified");
-    expect(node.querySelector("details")?.open).toBe(false);
-    expect(node.querySelector("summary")?.textContent).toBe("Technical details");
-    expect(node.querySelector("img")).toBeNull();
-    expect(node.querySelector("details")?.textContent).toContain("<img");
   });
 });

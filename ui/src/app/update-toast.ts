@@ -4,12 +4,12 @@ import { showToast, type ToastSeverity } from "../lib/toast.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { isNativeMobileHost } from "./native-web-chrome.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
+import { resolveKnownUpdateGuidance } from "./update-overlay-helpers.ts";
 
 /** The overlay owner reconciles the ledger on reconnect; the toast only presents its receipt. */
 export function bindUpdateToast(
   gateway: ApplicationGateway,
   overlays: ApplicationOverlays,
-  openDetails: () => void,
 ): () => void {
   if (isNativeMobileHost()) {
     return () => {};
@@ -30,10 +30,13 @@ export function bindUpdateToast(
     const message = reconnecting ? t("updates.dialog.reconnecting") : t(`updates.run.toast.${key}`);
     const description = reconnecting
       ? t("updates.run.reconnecting")
-      : running && !waiting
-        ? t(`updates.run.phase.${run.phase}`)
-        : undefined;
-    const actionLabel = running ? undefined : t("updates.run.toast.details");
+      : running
+        ? waiting
+          ? undefined
+          : t(`updates.run.phase.${run.phase}`)
+        : run.status === "succeeded"
+          ? undefined
+          : (resolveKnownUpdateGuidance(run.reason) ?? t("updates.run.toast.reviewOutcome"));
     const severity: ToastSeverity = running
       ? "progress"
       : run.status === "succeeded"
@@ -41,7 +44,7 @@ export function bindUpdateToast(
         : run.status === "failed"
           ? "error"
           : "warning";
-    const copyKey = JSON.stringify([message, description, actionLabel, severity]);
+    const copyKey = JSON.stringify([message, description, severity]);
     if (current?.runId !== run.runId) {
       current?.controller.abort();
       current = { runId: run.runId, controller: new AbortController(), copyKey: "" };
@@ -55,8 +58,6 @@ export function bindUpdateToast(
       message,
       description,
       severity,
-      actionLabel,
-      onAction: actionLabel ? openDetails : undefined,
       placement: "top-right",
       durationMs: null,
       dismissible: !running,
@@ -67,7 +68,7 @@ export function bindUpdateToast(
           !running &&
           !receipt.controller.signal.aborted &&
           current === receipt &&
-          (reason === "dismiss" || reason === "action")
+          reason === "dismiss"
         ) {
           overlays.acknowledgeUpdateRun();
         }

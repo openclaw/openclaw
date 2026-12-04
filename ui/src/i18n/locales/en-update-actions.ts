@@ -30,6 +30,7 @@ const enUpdateActions = {
         skipped: "OpenClaw update skipped",
         "rolled-back": "OpenClaw update rolled back",
         details: "View update details",
+        reviewOutcome: "Open Settings → Updates to review the result.",
       },
       phases: "Update phases",
       steps: "Installation steps",

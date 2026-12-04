@@ -483,6 +483,8 @@ version and restart the Gateway.
 Update notices in **Notifications** and the account menu appear only for the
 `stable` and `beta` channels. The `dev` channel can still check and start updates
 here manually, and active update progress and recovery messages remain visible.
+Update toasts show the outcome and any recovery guidance. Open **Settings → Updates**
+for the full report.
 Expand a recorded update in **Notifications → System** and choose **View update details**
 to open its report without starting another update.
 

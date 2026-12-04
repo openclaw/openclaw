@@ -138,7 +138,9 @@ suite.define(() => {
           ...running,
           phase: "finished",
           status: "failed",
-          reason: "preflight-no-good-commit",
+          reason: "deps-install-failed",
+          origin: { ...running.origin, nextAction: "Synthetic unstructured next action" },
+          steps: [{ step: "staging", status: "failed", detail: "Synthetic installer output" }],
           updatedAtMs: running.updatedAtMs + 1,
         } as const;
         await gateway.setMethodResponse("update.runs.get", { run: failed });
@@ -149,17 +151,20 @@ suite.define(() => {
           path: path.join(suite.artifactDir, "update-toast-failed.png"),
           animations: "disabled",
         });
+        expect(await toast.locator(".app-toast__description").textContent()).toBe(
+          "Couldn’t install dependencies. Fix the install error and retry.",
+        );
+        expect(await toast.locator(".app-toast__action, details, summary").count()).toBe(0);
+        expect(await toast.textContent()).not.toMatch(/Synthetic|deps-install-failed/);
         await page.clock.install();
         await page.clock.fastForward(60_000);
         await toast.getByText("OpenClaw update failed").waitFor();
         await toast.getByRole("button", { name: "Dismiss" }).click();
         await toast.waitFor({ state: "detached" });
         await page.goto(`${suite.server.baseUrl}settings/updates`);
-        await page
-          .locator(".updates-timeline > .updates-event")
-          .first()
-          .getByText("Couldn’t update to", { exact: false })
-          .waitFor();
+        const report = page.locator(".updates-timeline > .updates-event").first();
+        await report.getByText("Couldn’t update to", { exact: false }).waitFor();
+        await report.getByText("Couldn’t install dependencies", { exact: false }).waitFor();
         expect(await toast.count()).toBe(0);
       },
     );
