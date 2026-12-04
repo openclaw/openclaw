@@ -81,7 +81,7 @@ describe("worker bundle archive", () => {
     expect(manifest).toEqual([
       {
         path: "dist/worker.js",
-        mode: 0o600,
+        mode: process.platform === "win32" ? 0o700 : 0o600,
         size: Buffer.byteLength(worker),
         sha256: createHash("sha256").update(worker).digest("hex"),
       },

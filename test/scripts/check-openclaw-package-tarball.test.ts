@@ -565,22 +565,20 @@ syncBuiltinESMExports();
     checkCraftedTarball(entries, error);
   });
 
-  it("matches tar 8's Windows extraction mapping for portable path keys", () => {
-    const reservedNames = [
-      "package/reserved|pipe.txt",
-      "package/reserved<less.txt",
-      "package/reserved>greater.txt",
-      "package/reserved?question.txt",
-      "package/reserved:colon.txt",
-      "package/café.txt",
-      "package/café.txt",
-    ];
+  // Keep the two Unicode spellings in separate extraction roots because some
+  // filesystems treat them as the same file.
+  it.each([
+    "package/reserved|pipe.txt",
+    "package/reserved<less.txt",
+    "package/reserved>greater.txt",
+    "package/reserved?question.txt",
+    "package/reserved:colon.txt",
+    "package/caf\u00e9.txt",
+    "package/cafe\u0301.txt",
+  ])("matches tar 8's Windows extraction mapping for %s", (name) => {
     const root = tempDirs.make("openclaw-package-tarball-winchars-");
     const tarball = join(root, "crafted.tgz");
-    writeCraftedTarball(tarball, [
-      { path: "package/package.json", type: "File", body: "{}\n" },
-      ...reservedNames.map((path) => ({ path, type: "File" as const, body: "x" })),
-    ]);
+    writeCraftedTarball(tarball, [{ path: name, type: "File", body: "x" }]);
     const extractedRoot = join(root, "extracted");
     mkdirSync(extractedRoot);
     extractSync({ file: tarball, cwd: extractedRoot, platform: "win32" });
@@ -589,10 +587,7 @@ syncBuiltinESMExports();
     const extractedKeys = listFilesRecursively(extractedRoot).map((file) =>
       file.normalize("NFC").toLowerCase(),
     );
-    expect(extractedKeys).toHaveLength(reservedNames.length + 1);
-    for (const name of reservedNames) {
-      expect(extractedKeys).toContain(portableExtractionPathKey(name));
-    }
+    expect(extractedKeys).toEqual([portableExtractionPathKey(name)]);
   });
 
   it("rejects private QA inventory entries omitted from package tarballs", () => {
