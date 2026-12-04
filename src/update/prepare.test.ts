@@ -499,9 +499,22 @@ if (args[0] === 'pack') {
 });
 
 describe("package release conversion", () => {
-  it.each([true, false])("admits a Git target with release support %s", async (releaseAware) => {
+  const gitTargets = [true, false, "unreadable"] as const;
+  it.each(gitTargets)("admits a Git target with release support %s", async (releaseAware) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-    const target = await repository(false, ">=1", releaseAware);
+    const target = await repository(false, ">=1", releaseAware !== false);
+    if (releaseAware === "unreadable") {
+      const { stdout } = await exec("git", [
+        "-C",
+        target.checkout,
+        "rev-parse",
+        "HEAD:src/update/check-release.ts",
+      ]);
+      const blob = stdout.trim();
+      await fs.unlink(
+        path.join(target.checkout, ".git", "objects", blob.slice(0, 2), blob.slice(2)),
+      );
+    }
     vi.stubEnv("HOME", root);
     try {
       openOpenClawStateDatabase({ env: process.env });
@@ -513,8 +526,8 @@ describe("package release conversion", () => {
         channel: "dev",
         node,
       });
-      expect(outcome.status).toBe(releaseAware ? "pending" : "failed");
-      if (releaseAware) {
+      expect(outcome.status).toBe(releaseAware === true ? "pending" : "failed");
+      if (releaseAware === true) {
         expect(await readTrial()).toMatchObject({ phase: "pending", runId: run.runId });
         if (outcome.status !== "pending") {
           throw new Error("Expected a published release");
@@ -543,10 +556,17 @@ describe("package release conversion", () => {
             "Another update is switching releases; if no Gateway is starting, it is waiting for one. Restart the service with `openclaw gateway restart`, or if you run it yourself, stop it if it is running, then start it with `openclaw gateway run`; then update again.",
         });
       } else {
-        expect(outcome).toMatchObject({
-          reason: "release-updates-unsupported",
-          message: expect.stringContaining(`git checkout ${target.sha}`),
-        });
+        expect(outcome).toMatchObject(
+          releaseAware === "unreadable"
+            ? {
+                reason: "git-target-lookup-failed",
+                message: expect.not.stringContaining("git checkout"),
+              }
+            : {
+                reason: "release-updates-unsupported",
+                message: expect.stringContaining(`git checkout ${target.sha}`),
+              },
+        );
         if (outcome.status !== "failed") {
           throw new Error("Expected unsupported-target refusal");
         }

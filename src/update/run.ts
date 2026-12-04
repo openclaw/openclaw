@@ -301,18 +301,31 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      const releaseAwareGit =
-        target.kind !== "git" ||
-        (await gitTargetSupportsReleaseUpdates(target.checkout, target.sha, remainingMs()));
       const checked = await preflight({ target, runningRoot, prefix, node, env });
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
-      if (target.kind === "git" && !releaseAwareGit) {
-        return await fail(
-          "release-updates-unsupported",
-          `This commit predates release updates. In your OpenClaw Git checkout, run: git checkout ${target.sha} && pnpm install --frozen-lockfile && pnpm build && pnpm ui:build. The current version is still running.`,
-        );
+      if (target.kind === "git") {
+        let supported: boolean;
+        try {
+          supported = await gitTargetSupportsReleaseUpdates(
+            target.checkout,
+            target.sha,
+            remainingMs(),
+          );
+        } catch (error) {
+          return await fail(
+            "git-target-lookup-failed",
+            "Git could not read the selected version to check whether it supports updates. The current version is still running. Check that your checkout is complete, then retry the update.",
+            formatErrorMessage(error),
+          );
+        }
+        if (!supported) {
+          return await fail(
+            "release-updates-unsupported",
+            `This commit predates release updates. In your OpenClaw Git checkout, run: git checkout ${target.sha} && pnpm install --frozen-lockfile && pnpm build && pnpm ui:build. The current version is still running.`,
+          );
+        }
       }
       const onStep = async (name: string, status: "in_progress" | "completed") => {
         await recordStep({
