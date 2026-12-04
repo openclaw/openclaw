@@ -1,6 +1,6 @@
 import { once } from "node:events";
+import { WebSocket, WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocket, WebSocketServer } from "ws";
 import { createDiscordGatewayPlugin } from "./gateway-plugin.js";
 
 let server: WebSocketServer | undefined;
