@@ -401,10 +401,15 @@ describe("web_fetch", () => {
   it.each([
     ["download", "application/pdf", "%PDF-1.6"],
     ["report.docx?download=1", "application/octet-stream", "PK\x03\x04"],
-  ])("reads document %s through a provider or reports that it cannot", async (path, type, body) => {
-    global.fetch = withFetchPreconnect(
-      vi.fn(async () => new Response(body, { headers: { "content-type": type } })),
-    );
+    [
+      "asset-id",
+      "application/octet-stream",
+      "%PDF-1.6",
+      { "content-disposition": "attachment; filename=report.pdf" },
+    ],
+  ])("reads document %s", async (path, type, body, extra?: Record<string, string>) => {
+    const headers = { "content-type": type, ...extra };
+    global.fetch = withFetchPreconnect(vi.fn(async () => new Response(body, { headers })));
     const tool = fallbackTool({ cacheTtlMinutes: 0 });
     await expect(execute(tool, path)).rejects.toThrow(/document/i);
     setProvider(async () => ({ text: "Quarterly revenue: 42" }));

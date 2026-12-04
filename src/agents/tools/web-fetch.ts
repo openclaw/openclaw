@@ -167,6 +167,7 @@ const WebFetchOutputSchema = Type.Object(
 );
 
 type WebFetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["fetch"];
+const loadMediaFetch = createLazyPromise(() => import("../../media/fetch.js"));
 const loadWebFetchRuntime = createLazyPromise(() => import("../../web-fetch/runtime.js"));
 const loadWebGuardedFetch = createLazyPromise(() => import("./web-guarded-fetch.js"));
 
@@ -704,10 +705,14 @@ export function createWebFetchTool(options?: {
             }
 
             const contentType = normalizeContentType(res.headers.get("content-type"));
-            const extension =
-              !contentType || contentType === "application/octet-stream"
-                ? getFileExtension(finalUrl)
-                : extensionForMime(contentType);
+            let extension = extensionForMime(contentType);
+            if (!contentType || contentType === "application/octet-stream") {
+              const disposition = res.headers.get("content-disposition");
+              const fileName = disposition
+                ? (await loadMediaFetch()).parseContentDispositionFileName(disposition)
+                : undefined;
+              extension = getFileExtension(fileName) ?? getFileExtension(finalUrl);
+            }
             if (extension && DOCUMENT_EXTENSIONS.has(extension)) {
               const payload = await fetchProviderPayload(url);
               if (payload) {
