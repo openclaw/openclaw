@@ -867,15 +867,6 @@ update failures retain the final consistency reason code and attempt count in
 must contain this diagnostic change. Snapshot checks and retry limits are unchanged;
 the reason identifies the failed check, not the writer or underlying cause.
 
-Candidate Doctor preserves same-conversation automation continuations when adopting
-a stored inference account. It carries forward the original authenticated source
-only when its old executable revision still matches, then binds that source and
-existing standing-grant references to the restricted definition. It also records
-a determinable host-managed account and its explicitly selected Codex runtime;
-native-owned and model-locked sessions remain unchanged. Stale captures
-stay stale; runtime authorization, conversation identity and revocation checks
-remain required. The candidate must contain this repair.
-
 An external supervisor's accepted native update (`update migrate`, then
 `update finish`) is recorded in update history as a succeeded run that started
 at migration. A later recorded update therefore lets `openclaw update cleanup`

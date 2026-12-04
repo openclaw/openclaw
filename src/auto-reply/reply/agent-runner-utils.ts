@@ -32,7 +32,6 @@ import {
 import { resolveMessageSecretScope } from "../../cli/message-secret-scope.js";
 import { selectLiveRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import { followsSessionInferenceAccount } from "../../cron/inference-binding.js";
 import {
   isTrustedMessageActionTurnIngress,
   mintMessageActionTurnCapability,
@@ -533,7 +532,10 @@ export async function buildEmbeddedRunExecutionParams(params: {
     ...(job
       ? {
           jobId: job.id,
-          scheduledLiveProviderAuth: followsSessionInferenceAccount(job) || undefined,
+          // An explicit account pin on a scheduled run never rotates onto another account.
+          ...(authProfile.authProfileIdSource === "user"
+            ? { allowAuthProfileFallback: false }
+            : {}),
           scheduledRuntimeAuthority: job.runtimeAuthority,
           scheduledRuntimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired === true,
         }

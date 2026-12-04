@@ -26,7 +26,6 @@ import {
 } from "../../agents/model-catalog-lookup.js";
 import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
-import { createUnrecordedScheduledAccountRefusal } from "../../agents/scheduled-unrecorded-account.js";
 import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-placement-admission.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
@@ -43,7 +42,6 @@ import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
-import { prepareCronRunInference } from "../run-inference.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
 import {
@@ -158,17 +156,6 @@ export function createCronPromptExecutor(
 
   return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
-    using inferenceLease = new DisposableStack();
-    const binding = job.inferenceBinding;
-    const inference = await prepareCronRunInference({
-      job,
-      binding,
-      cfg: params.cfgWithAgentDefaults,
-      agentDir: params.agentDir,
-    });
-    if (inference) {
-      inferenceLease.defer(inference.dispose);
-    }
     let canReusePreparedSession = preparedSessionAvailable;
     preparedSessionAvailable = false;
     // A retry can fail during preparation, before any backend start callback.
@@ -358,7 +345,6 @@ export function createCronPromptExecutor(
           catalog: thinkingCatalog,
           agentRuntime: candidateRuntime,
         });
-        inference?.assertCandidate(providerOverride, cliExecution, candidateRuntime);
         assertCronRuntimeAuthorityCandidate({
           authority: params.job.runtimeAuthority,
           candidateRuntime,
@@ -521,48 +507,22 @@ export function createCronPromptExecutor(
                 const cliSessionBinding = params.cronSession.isNewSession
                   ? undefined
                   : await getCliSessionBinding(params.cronSession.sessionEntry, executionProvider);
-                const resolveForwardedProfile = (
-                  selected: Parameters<typeof resolveCliExecutionAuthProfileId>[0]["selected"],
-                ) =>
-                  allowCliAuthProfileForwarding
-                    ? resolveCliExecutionAuthProfileId({
-                        cliExecutionProvider: executionProvider,
-                        authProfileProvider: providerOverride,
-                        config: params.cfgWithAgentDefaults,
-                        agentDir: params.agentDir,
-                        sessionBinding: cliSessionBinding,
-                        selected,
-                      })
-                    : Promise.resolve(undefined);
-                const resolveLiveProfile = () =>
-                  resolveForwardedProfile(
-                    params.liveSelection.authProfileId
-                      ? {
-                          authProfileId: params.liveSelection.authProfileId,
-                          authProfileIdSource:
-                            params.liveSelection.authProfileIdSource === "user" ? "user" : "auto",
-                        }
-                      : undefined,
-                  );
-                // The recorded provider runs only when this backend forwards exactly its account;
-                // other providers select their account live.
-                const authProfileId = inference
-                  ? await inference.resolveCliAuthProfile(
-                      providerOverride,
-                      resolveForwardedProfile,
-                      () =>
-                        // A bound job's selection names its recorded account; others select live.
-                        resolveForwardedProfile(undefined),
-                    )
-                  : await resolveLiveProfile();
-                if (trigger === "cron" && !binding && authProfileId) {
-                  throw createUnrecordedScheduledAccountRefusal({
-                    jobId: params.job.id,
-                    runtime: executionProvider,
-                    modelRef: `${providerOverride}/${modelOverride}`,
-                    profileId: authProfileId,
-                  });
-                }
+                const authProfileId = allowCliAuthProfileForwarding
+                  ? await resolveCliExecutionAuthProfileId({
+                      cliExecutionProvider: executionProvider,
+                      authProfileProvider: providerOverride,
+                      config: params.cfgWithAgentDefaults,
+                      agentDir: params.agentDir,
+                      sessionBinding: cliSessionBinding,
+                      selected: params.liveSelection.authProfileId
+                        ? {
+                            authProfileId: params.liveSelection.authProfileId,
+                            authProfileIdSource:
+                              params.liveSelection.authProfileIdSource === "user" ? "user" : "auto",
+                          }
+                        : undefined,
+                    })
+                  : undefined;
                 const guardedCliSessionBinding =
                   cliSessionBinding && hasCliSessionReuseMetadata(cliSessionBinding)
                     ? cliSessionBinding
@@ -584,14 +544,6 @@ export function createCronPromptExecutor(
                   ),
                   provider: executionProvider,
                   authProfileId,
-                  // Keep the recorded credential lifetime live through CLI preparation and launch.
-                  assertCurrent: inference
-                    ? () => {
-                        assertSettlementCurrent();
-                        inference.assertCurrent(providerOverride);
-                      }
-                    : undefined,
-                  nativeAuthOnly: trigger === "cron" && !binding ? true : undefined,
                   cliSessionId: cliSessionBinding?.sessionId,
                   cliSessionBinding: guardedCliSessionBinding,
                   cliSessionBindingFacts: params.cliSessionBindingFacts,
@@ -670,7 +622,10 @@ export function createCronPromptExecutor(
           authProfileIdSource: runOptions.authProfileId
             ? "user"
             : params.liveSelection.authProfileIdSource,
-          ...inference?.runParams(providerOverride),
+          // An explicit account pin on a scheduled run never rotates onto another account.
+          ...(runOptions.authProfileId || params.liveSelection.authProfileIdSource === "user"
+            ? { allowAuthProfileFallback: false }
+            : {}),
           // Cron keeps overload failures local while sharing real credential failures.
           authProfileFailurePolicy: runOptions.authProfileFailurePolicy ?? "local_transient",
           verboseLevel: params.resolvedVerboseLevel,

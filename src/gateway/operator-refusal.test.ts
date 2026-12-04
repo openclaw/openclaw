@@ -47,8 +47,8 @@ const SENTENCES = {
     "I did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
   "automation-agent-admin-only":
     "I did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
-  "automation-account-unrecorded":
-    "I did not start this request. It has no recorded inference account, so OpenClaw refused the selected credentials. Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
+  "automation-account-missing":
+    "I did not start this request. Its pinned inference account no longer exists. Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   "automation-owner-unrecorded":
     "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   "automation-edit-chat-unrecorded":

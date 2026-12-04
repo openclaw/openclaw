@@ -550,12 +550,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     ),
     resolvedApiKey: resolvedAttemptApiKey,
     authProfileId: runtime.lastProfileId,
-    authProfileIdSource: params.authProfileBinding
-      ? params.authProfileIdSource
-      : explicitAuthProfile
-        ? "user"
-        : "auto",
-    authProfileBinding: params.authProfileBinding,
+    authProfileIdSource: explicitAuthProfile ? "user" : "auto",
     initialReplayState: input.replayState,
     authStorage,
     authProfileStore,

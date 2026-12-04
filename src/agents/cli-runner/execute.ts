@@ -369,7 +369,6 @@ export async function executePreparedCliRun(
       const preparedBackendEnv = context.preparedBackend.env ?? {};
       const { env, selectedClaudeClearEnv } = resolveCliChildEnv(
         context.preparedBackend,
-        params,
         { ...mcpCaptureAttempt.env, ...localProcessEnv },
         !nodePlacement
           ? await prepareAgentExecScratch(
@@ -383,7 +382,7 @@ export async function executePreparedCliRun(
       const nodeEnv = nodePlacement
         ? {
             ...Object.fromEntries(nodeEnvEntries),
-            ...(params.nativeAuthOnly ? {} : resolveNodeClaudeAuthEnv(context)),
+            ...resolveNodeClaudeAuthEnv(context),
           }
         : undefined;
       const nodeRuntimeClearEnv = nodePlacement

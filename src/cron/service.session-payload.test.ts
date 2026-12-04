@@ -116,25 +116,6 @@ describe("ordinary session agent turns", () => {
       await cron.update(job.id, { name: "Still awaiting reauthorization" });
       await cron.run(job.id, "force");
       expect(run).not.toHaveBeenCalled();
-      await cron.update(
-        job.id,
-        {},
-        {
-          inferenceBinding: {
-            version: 1,
-            provider: "openai",
-            profileId: "synthetic-owner-account",
-            authorizationId: "a".repeat(64),
-            authRequirement: "api-key",
-            source: "user",
-          },
-        },
-      );
-      await cron.run(job.id, "force");
-      expect(run).toHaveBeenCalledOnce();
-      expect(
-        (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
-      ).not.toHaveProperty("ownerTransferPending");
     },
   );
 

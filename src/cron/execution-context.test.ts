@@ -450,19 +450,7 @@ describe("buildScheduledExecutionContext scopes", () => {
     ).toEqual(["parent-row"]);
   });
 
-  it("records the inference account the job stored", () => {
-    const binding = {
-      version: 1,
-      provider: "openai",
-      profileId: "openai:p",
-      authorizationId: "auth",
-      authRequirement: "api-key",
-      source: "auto",
-    } as const;
-    expect(ready(parentLinked({ inferenceBinding: binding }), facts()).inference).toEqual({
-      kind: "bound",
-      binding,
-    });
+  it("records the job's runtime authority state", () => {
     expect(
       ready(parentLinked({ runtimeAuthorityRecoveryRequired: true }), facts()).inference,
     ).toEqual({ kind: "runtime-recovery-required" });

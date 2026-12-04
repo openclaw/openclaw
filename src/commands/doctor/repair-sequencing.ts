@@ -96,7 +96,6 @@ export async function runDoctorRepairSequence(params: {
   modelRetirementRepairRan: boolean;
   modelRetirementBlockers: string[];
   openAICodexAuthProfileIdMap?: ReadonlyMap<string, string>;
-  cronBindingRenameProofs?: import("./cron/inference-binding-rename.js").CronBindingRenameProofs;
   retiredModelRefConfig?: Pick<OpenClawConfig, "agents" | "models">;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   installedPluginIdRecovery: InstalledPluginIdRecovery;
@@ -377,7 +376,6 @@ export async function runDoctorRepairSequence(params: {
   });
   appendNotes(changeNotes, authRepair.storeChanges);
   openAICodexAuthProfileIdMap = authRepair.profileIdMap;
-  const cronBindingRenameProofs = authRepair.cronBindingRenameProofs;
   params.reportFindings?.(authRepair.findings, [
     ...new Set([...authFieldRepair.warnings, ...authRepair.warnings]),
   ]);
@@ -471,7 +469,6 @@ export async function runDoctorRepairSequence(params: {
     installedPluginIdRecovery: installedPluginRecovery.recovery,
     ...(retiredModelRefConfig ? { retiredModelRefConfig } : {}),
     openAICodexAuthProfileIdMap,
-    cronBindingRenameProofs,
     ...(pluginMetadataSnapshotState.current
       ? { pluginMetadataSnapshot: pluginMetadataSnapshotState.current }
       : {}),

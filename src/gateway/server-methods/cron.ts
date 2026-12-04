@@ -6,6 +6,7 @@ import {
   validateCronStatusParams,
   validateCronUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
 import { bindCronSelfRemovalCommitGuard } from "../../cron/active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
@@ -32,6 +33,7 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { retainCronControlSource } from "../cron-operator-source.js";
+import type { UserModelAccountSelection } from "../model-account-authority.js";
 import type { OperatorRunRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
@@ -58,13 +60,8 @@ import {
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
-  captureCronUpdatedInferenceBinding,
-  resolveCronReminderAccountEdit,
-} from "./cron-inference-account.js";
-import {
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
-  captureCronPromptInference,
   normalizeCronUpdateRequest,
 } from "./cron-input-validation.js";
 import {
@@ -89,6 +86,7 @@ import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import { cronWakeHandler } from "./cron-wake.js";
 import type { GatewayReadErrorHandler } from "./prepared-read.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
+import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { assertValidParams } from "./validation.js";
 
 export const cronHandlers: GatewayRequestHandlers = {
@@ -170,16 +168,30 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
-    const { accountOnly, convertsUnboundReminder } = resolveCronReminderAccountEdit(
-      currentJob,
-      patch,
-    );
+    // Released clients choose a reminder's account with a model-only agent-turn patch. A system
+    // event uses its main session's model and account, so that patch only removes an older pin.
+    const accountOnly =
+      currentJob.payload.kind === "systemEvent" &&
+      patch.payload?.kind === "agentTurn" &&
+      typeof patch.payload.model === "string" &&
+      Object.keys(patch).length === 1 &&
+      Object.keys(patch.payload).length === 2;
+    if (
+      accountOnly &&
+      patch.payload?.kind === "agentTurn" &&
+      splitTrailingAuthProfile(patch.payload.model ?? "").profile
+    ) {
+      respondInvalidCronParams(
+        respond,
+        "cron.update",
+        "A system event uses its main session’s model and account. Choose the account in that session with /model <provider/model>@<account>.",
+      );
+      return;
+    }
     const definitionPatch = accountOnly ? {} : patch;
     const expectedRevision =
       p.expectedConfigRevision ??
-      (accountOnly || convertsUnboundReminder
-        ? resolveCronJobConfigRevision(currentJob)
-        : undefined);
+      (accountOnly ? resolveCronJobConfigRevision(currentJob) : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
     try {
       assertOwnerSelectionCurrent = await prepareCronOwnerChange(client, currentJob, patch);
@@ -195,7 +207,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         ? undefined
         : callerScope && { ...callerScope, manageAll: undefined };
     let capture: ReturnType<typeof resolveCronCreatorAuthorityCapture>;
-    let inference: Awaited<ReturnType<typeof captureCronUpdatedInferenceBinding>>;
+    let personalSelection: UserModelAccountSelection | undefined;
     let operatorCapture:
       | (Awaited<ReturnType<typeof captureCronCreatorSession>> & {
           assertOperatorSourceCurrent?: () => void;
@@ -326,7 +338,6 @@ export const cronHandlers: GatewayRequestHandlers = {
           creatorScope,
           { client, context, signal, hasCurrentClientAuthority },
           cfg,
-          true,
         );
         processSource = operatorCapture.operatorSource?.snapshot;
         operatorCapture = retainCronControlSource({
@@ -336,22 +347,10 @@ export const cronHandlers: GatewayRequestHandlers = {
           context,
         });
       }
-      if (
-        accountOnly &&
-        (runtimeAuthority || nextJob.runtimeAuthority || nextJob.runtimeAuthorityRecoveryRequired)
-      ) {
-        throw new TypeError(
-          "This automation’s runtime owns its account; a host account cannot replace it.",
-        );
-      }
-      if (!runtimeAuthority) {
-        const caller = { client, context, signal };
-        inference = convertsUnboundReminder
-          ? await captureCronPromptInference(nextJob, cfg, caller, {
-              editingScope: creatorScope,
-            })
-          : await captureCronUpdatedInferenceBinding(nextJob, patch, cfg, caller);
-      }
+      personalSelection = await preparePersonalModelSelection(
+        { client, context, signal },
+        patch.payload?.kind === "agentTurn" ? patch.payload.model : undefined,
+      );
     } catch (err) {
       operatorCapture?.disposeOperatorSource?.();
       targetAccess?.release();
@@ -368,7 +367,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           assertOwnerSelectionCurrent?.();
           targetAccess?.assertCurrent();
           capture?.assertCurrent();
-          inference?.assertInferenceSelectionCurrent();
+          personalSelection?.assertCurrent();
           operatorCapture?.assertOperatorSourceCurrent?.();
         },
         hasCurrentClientAuthority,
@@ -388,9 +387,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             toolsAllowExecTarget: callerScope?.toolsAllowExecTarget,
           }
         : {}),
-      ...(inference?.inferenceBinding !== undefined
-        ? { inferenceBinding: inference.inferenceBinding }
-        : {}),
+      ...(accountOnly ? { inferenceBinding: null } : {}),
       commitGuard,
       ...(capture ? { captureRuntimeAuthority: capture.captureRuntimeAuthority } : {}),
     };
@@ -538,7 +535,6 @@ export const cronHandlers: GatewayRequestHandlers = {
     } finally {
       operatorCapture?.disposeOperatorSource?.();
       targetAccess?.release();
-      inference?.disposeInferenceAuthorization();
     }
     context.logGateway.info("cron: job updated", { jobId });
     respond(

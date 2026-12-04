@@ -50,13 +50,9 @@ export function stripCliNativeAuthEnv(
  * The environment a local CLI child starts from: the Gateway process, minus the backend's
  * clearEnv, plus backend and prepared overrides. Preparation and execution both call this,
  * so what a history owner is derived from is the environment the child actually receives.
- * Per-attempt MCP capture and installation variables are overlaid before native auth is stripped.
  */
 export function resolveCliChildEnv(
   preparedBackend: ChildEnvBackend,
-  params: Pick<ProviderEnvVarLookupParams, "config" | "workspaceDir"> & {
-    nativeAuthOnly?: true;
-  } = {},
   overrides?: Record<string, string>,
   defaults?: Record<string, string>,
 ): {
@@ -67,9 +63,8 @@ export function resolveCliChildEnv(
   const clearEnv = [...(backend.clearEnv ?? []), ...(preparedBackend.resetEnv ?? [])];
   const preparedBackendEnv = preparedBackend.env ?? {};
   const hasSelectedClaudeAuth =
-    !params.nativeAuthOnly &&
-    (Boolean(preparedBackend.secretInput) ||
-      [...CLAUDE_SELECTED_AUTH_ENV_KEYS].some((key) => Object.hasOwn(preparedBackendEnv, key)));
+    Boolean(preparedBackend.secretInput) ||
+    [...CLAUDE_SELECTED_AUTH_ENV_KEYS].some((key) => Object.hasOwn(preparedBackendEnv, key));
   const selectedClaudeClearEnv = hasSelectedClaudeAuth ? new Set(clearEnv) : undefined;
   const configuredBackendEnv = Object.fromEntries(
     Object.entries(backend.env ?? {}).filter(([key]) => !selectedClaudeClearEnv?.has(key)),
@@ -96,9 +91,6 @@ export function resolveCliChildEnv(
     );
   }
   Object.assign(env, overrides);
-  if (params.nativeAuthOnly) {
-    stripCliNativeAuthEnv(env, params, backend.clearEnv);
-  }
   // Claude's native login must never enter the separate host-managed usage tier.
   delete env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST;
   return { env, selectedClaudeClearEnv };

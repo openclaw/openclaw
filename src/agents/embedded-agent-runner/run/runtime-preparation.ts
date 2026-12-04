@@ -391,7 +391,6 @@ export async function prepareEmbeddedRunTransport(input: {
     authStorage,
     profileCandidates,
     lockedProfileId,
-    authProfileBinding: params.authProfileBinding,
     initialThinkLevel,
     attemptedThinking,
     fallbackConfigured: input.fallbackConfigured,

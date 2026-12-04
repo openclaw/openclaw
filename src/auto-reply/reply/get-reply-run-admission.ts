@@ -12,6 +12,10 @@ import {
 } from "../../config/sessions/paths.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import {
+  refuseMissingCronPinnedAccount,
+  resolveCronLegacyPinnedProfileId,
+} from "../../cron/inference-binding.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { replyRunInterruptTargetOperation } from "../../sessions/session-controller.contracts.js";
@@ -393,13 +397,13 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         )
       : undefined;
   const resolveRuntimeAuthProfile = async () => {
-    const binding = opts?.scheduledAutomation?.job.inferenceBinding;
-    if (binding) {
-      return { authProfileId: binding.profileId, authProfileIdSource: binding.source };
-    }
+    // A scheduled run's explicit pin: its `model@profile`, or a selection an older release recorded.
+    const configuredProfileId =
+      params.configuredProfileId ??
+      resolveCronLegacyPinnedProfileId(opts?.scheduledAutomation?.job, provider);
     if (
       useFastReplyRuntime &&
-      !params.configuredProfileId &&
+      !configuredProfileId &&
       !modelState.operatorModelOverride &&
       !opts?.scheduledAutomation
     ) {
@@ -412,7 +416,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     }
     const shouldUseEphemeralSession =
       params.autoFallbackPrimaryProbe !== undefined ||
-      params.configuredProfileId !== undefined ||
+      configuredProfileId !== undefined ||
       opts?.scheduledAutomation !== undefined ||
       modelState.operatorModelOverride === true;
     const authSessionKey = shouldUseEphemeralSession ? (sessionKey ?? sessionIdFinal) : sessionKey;
@@ -434,7 +438,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       provider,
       modelId: model,
       agentId,
-      configuredProfileId: params.configuredProfileId,
+      configuredProfileId,
       agentDir,
       reader:
         providedReplyOperation?.key === authSessionKey
@@ -449,6 +453,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       // Only an authenticated Gateway profile establishes a person-linked pin;
       // channel senders read as observations and resolve to undefined here.
       requesterProfileId: readSessionInputProfileId(ctx),
+    }).catch((error: unknown) => {
+      const job = opts?.scheduledAutomation?.job;
+      throw job ? refuseMissingCronPinnedAccount(job, error) : error;
     });
     return {
       authProfileId: selection?.profileId,

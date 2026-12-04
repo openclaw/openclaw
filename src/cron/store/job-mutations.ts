@@ -318,10 +318,13 @@ export function planCronJobMutation(
       next.jobs = next.jobs.map((job) => (job.id === nextJob.id ? nextJob : job));
       return plan;
     }
-    // Declarative re-registration is not a fresh authorization of an existing account.
-    if (options.inferenceBinding && (!previousJob || mutation.kind === "update")) {
-      nextJob.inferenceBinding = options.inferenceBinding;
-    } else if (mutation.kind === "update" && options.inferenceBinding === null) {
+    // An explicit model or agent choice, or a cleared reminder account, replaces an older pin.
+    if (
+      mutation.kind === "update" &&
+      (options.inferenceBinding === null ||
+        Object.hasOwn(mutation.patch, "agentId") ||
+        (mutation.patch.payload && Object.hasOwn(mutation.patch.payload, "model")))
+    ) {
       delete nextJob.inferenceBinding;
     }
     const explicitlyMutatesToolsAllow =
@@ -335,12 +338,7 @@ export function planCronJobMutation(
       runtimeAuthority: options.runtimeAuthority,
       explicitlyMutatesToolsAllow,
     });
-    // Neither an ordinary edit nor an app-only recovery flag proves fresh inference consent.
-    // Capture is admitted and rechecked by the caller's existing mutation commit guard.
-    if (
-      mutation.kind === "update" &&
-      (options.runtimeAuthority || options.inferenceBinding !== undefined)
-    ) {
+    if (mutation.kind === "update" && (options.runtimeAuthority || options.operatorSource)) {
       delete nextJob.ownerTransferPending;
     }
     if (nextJob.runtimeAuthority) {
@@ -349,7 +347,6 @@ export function planCronJobMutation(
     }
     if (
       nextJob.payload.kind !== "systemEvent" ||
-      nextJob.inferenceBinding ||
       nextJob.runtimeAuthority ||
       nextJob.runtimeAuthorityRecoveryRequired
     ) {

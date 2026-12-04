@@ -14,7 +14,6 @@ import {
   type RestartRecoveryOperatorSource,
 } from "../gateway/operator-run-recovery-source.codec.js";
 import { hasTransferredCronOwner } from "./human-owner.js";
-import type { CronInferenceBinding } from "./inference-binding.js";
 import { resolveCronRunAdmissionSource } from "./run-authority.js";
 import type { CronRuntimeAuthority } from "./runtime-authority.js";
 import {
@@ -116,7 +115,6 @@ type ScheduledResourceScopes = Readonly<{
 }>;
 
 type ScheduledInferenceAccount =
-  | Readonly<{ kind: "bound"; binding: CronInferenceBinding }>
   | Readonly<{ kind: "runtime"; authority: CronRuntimeAuthority }>
   | Readonly<{ kind: "runtime-recovery-required" }>
   | Readonly<{ kind: "none" }>;
@@ -193,7 +191,6 @@ type BuilderJob = Pick<
   | "createdActor"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
-  | "inferenceBinding"
   | "runtimeAuthority"
   | "runtimeAuthorityRecoveryRequired"
 >;
@@ -368,9 +365,6 @@ function resolveAutomationsScope(
 }
 
 function resolveInference(job: BuilderJob): ScheduledInferenceAccount {
-  if (job.inferenceBinding) {
-    return { kind: "bound", binding: job.inferenceBinding };
-  }
   if (job.runtimeAuthority) {
     return { kind: "runtime", authority: job.runtimeAuthority };
   }

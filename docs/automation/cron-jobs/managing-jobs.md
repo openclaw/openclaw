@@ -22,8 +22,8 @@ transfers and tool restrictions.
 
 A deleted owner stops the next scheduled run or watcher launch. An administrator
 can open the affected job on **Automations**, select an existing **Owner**, and
-save. Transfer pauses the job. Review its permissions and reauthorize its
-inference account if required, then run `openclaw automations enable <jobId>`.
+save. Transfer pauses the job. Review its permissions and runtime authority,
+then run `openclaw automations enable <jobId>`.
 To verify the repair when it is safe to run the job, use
 `openclaw automations run <jobId> --wait` with the same ID.
 

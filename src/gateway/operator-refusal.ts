@@ -103,10 +103,10 @@ const refusalCauses = {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
   },
-  "automation-account-unrecorded": {
-    why: "It has no recorded inference account, so OpenClaw refused the selected credentials.",
+  "automation-account-missing": {
+    why: "Its pinned inference account no longer exists.",
     nextStep:
-      "Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
+      "Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
   },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",

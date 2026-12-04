@@ -24,7 +24,6 @@ import type {
   PreparedAgentRuntimeAuth,
   PreparedAgentRuntimeAuthAttempt,
 } from "../../runtime-plan/types.js";
-import { createUnrecordedScheduledAccountRefusal } from "../../scheduled-unrecorded-account.js";
 import { resolveModelAsync } from "../model.js";
 import type { PreparedNativeSessionRuntime } from "./model-setup.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
@@ -61,7 +60,6 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   ) => AgentHarness;
 }) {
   const runParams = params.runParams;
-  runParams.authProfileBinding?.assertCurrent();
   const usesOpenAIAuthRouting = params.provider === OPENAI_PROVIDER_ID;
   const initialHarness = params.getAgentHarness();
   const initialPluginHarnessOwnsTransport = initialHarness.id !== "openclaw";
@@ -121,9 +119,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       )));
 
   const requestedProfileId = runParams.authProfileId?.trim() || undefined;
-  const lockedProfileId =
-    runParams.authProfileBinding?.profileId ??
-    (runParams.authProfileIdSource === "user" ? requestedProfileId : undefined);
+  const lockedProfileId = runParams.authProfileIdSource === "user" ? requestedProfileId : undefined;
   const preferredProfileId =
     externalCliAuthScope.ignoreAutoPreferredProfile && !lockedProfileId
       ? undefined
@@ -131,11 +127,6 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
     if (params.nativeSessionRuntime?.auth === "native") {
-      if (runParams.authProfileBinding) {
-        throw new Error(
-          "A native connection cannot replace the automation’s recorded inference account.",
-        );
-      }
       // Only the binding-owned connection bypasses host credentials and routes;
       // preserving a native model alone still uses the normal auth planner below.
       const plan = buildAgentRuntimeAuthPlan({
@@ -165,18 +156,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       authProfileStore: attemptAuthProfileStore,
       sessionAuthProfileId: preferredProfileId,
       sessionAuthProfileSource: runParams.authProfileIdSource,
-      requiredAuthProfileId: runParams.authProfileBinding?.profileId,
-      ...(runParams.authProfileBinding
-        ? {
-            routeIntent: {
-              authRequirement: runParams.authProfileBinding.authRequirement,
-              source: "explicit" as const,
-            },
-          }
-        : {}),
-      allowAuthProfileFallback: runParams.authProfileBinding
-        ? false
-        : runParams.allowAuthProfileFallback,
+      allowAuthProfileFallback: runParams.allowAuthProfileFallback,
       harnessId: harness.id,
       harnessRuntime: harness.id,
       harnessAuthBootstrap: harness.authBootstrap,
@@ -214,29 +194,6 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       throw new Error(
         "Connection recovery requires configured direct auth or a local no-auth transport.",
       );
-    }
-    // Legacy jobs have no trustworthy account history. Their env or provider-config key is
-    // the only one they can use, so it keeps running; an eligible stored account needs adoption.
-    const unrecorded =
-      runParams.trigger === "cron" &&
-      !runParams.authProfileBinding &&
-      !runParams.scheduledLiveProviderAuth &&
-      !runParams.scheduledRuntimeAuthority
-        ? prepared.attempts.find(({ plan }) => {
-            const source = plan.credentialSource;
-            return (
-              source?.kind === "profile" ||
-              (source?.kind === "direct" && !isConfiguredKeyAuthSource(source))
-            );
-          })
-        : undefined;
-    if (unrecorded) {
-      throw createUnrecordedScheduledAccountRefusal({
-        jobId: runParams.inputProvenance?.jobId,
-        runtime: harness.id,
-        modelRef: `${params.provider}/${params.modelId}`,
-        profileId: unrecorded.kind === "profile" ? unrecorded.profileId : undefined,
-      });
     }
     return prepared;
   };

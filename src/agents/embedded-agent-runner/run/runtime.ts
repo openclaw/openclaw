@@ -134,7 +134,6 @@ export async function prepareEmbeddedRunRuntime(
           initialSnapshot.pluginHarnessOwnsTransport ||
           initial.nativeModelOwned ||
           params.preparedModelRuntimeMode === "isolated-read-only" ||
-          params.authProfileBinding ||
           params.authProfileId ||
           resolveRequestStreamTransportOverrides(params.streamParams) ||
           initial.profileCandidates.some((profileId) => profileId !== undefined) ||

@@ -21,7 +21,6 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
-import { captureCronInferenceBinding } from "./inference-binding.runtime.js";
 import { runCronIsolatedAgentTurn } from "./isolated-agent/run.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
@@ -202,11 +201,10 @@ afterEach(async () => {
   configureAiTransportHost(originalTransportHost);
 });
 
-it.each(["API key", "OAuth", "scheduled-model OAuth"] as const)(
-  "keeps the selected %s account across fresh runs and default changes",
+it.each(["API key", "OAuth"] as const)(
+  "keeps an explicit legacy %s account pin across fresh runs and default changes",
   async (mode) => {
     const isApiKey = mode === "API key";
-    const scheduledModel = mode === "scheduled-model OAuth";
     const profileId = isApiKey ? platformId : subscriptionId;
     const credential = isApiKey ? platformKey : subscriptionToken;
     const api = isApiKey ? "openai-responses" : "openai-chatgpt-responses";
@@ -255,10 +253,7 @@ it.each(["API key", "OAuth", "scheduled-model OAuth"] as const)(
         return configure(
           state,
           {
-            model: scheduledModel
-              ? `openai/gpt-4.1@${other}`
-              : `openai/${model}${selected ? `@${selected}` : ""}`,
-            ...(scheduledModel ? { subagents: { model: `openai/${model}@${preferred}` } } : {}),
+            model: `openai/${model}${selected ? `@${selected}` : ""}`,
             models: runtimeModels("openai/gpt-4.1", "openai/gpt-4o"),
           },
           { openai: provider(baseUrl, api, modelIds) },
@@ -285,19 +280,7 @@ it.each(["API key", "OAuth", "scheduled-model OAuth"] as const)(
       });
       const originalConfig = config("gpt-4.1");
       await writeConfig(state, originalConfig);
-      const binding = await captureCronInferenceBinding({
-        cfg: originalConfig,
-        agentId: "main",
-        sessionEntry: {
-          sessionId: "creator",
-          updatedAt: 1,
-          modelProvider: "openai",
-          model: "gpt-4.1",
-          authProfileOverride: scheduledModel ? other : profileId,
-          authProfileOverrideSource: "auto",
-        },
-      });
-      expect(binding).toMatchObject({ profileId, source: scheduledModel ? "user" : "auto" });
+      const binding = { source: "user", provider: "openai", profileId };
       const job: CronStoredJob = {
         ...storedJob("real-auth-continuity"),
         inferenceBinding: binding ?? undefined,
@@ -351,15 +334,8 @@ it.each(["API key", "OAuth", "scheduled-model OAuth"] as const)(
   },
 );
 
-it.each([
-  ["configured key", undefined],
-  [
-    "unadopted stored account",
-    "Automation has no recorded inference account. Runtime openclaw would run openai/gpt-4.1 with stored account openai:platform. Record the account with openclaw automations edit legacy-account --model openai/gpt-4.1@openai:platform. For eligible host-managed accounts, openclaw doctor --fix can record it without pinning the model.",
-  ],
-  ["replacement", undefined],
-  ["revocation", undefined],
-] as const)("handles %s before provider HTTP through the real runner", async (kind, error) => {
+const accountCases = ["configured key", "stored account", "replacement", "revocation"] as const;
+it.each(accountCases)("handles %s before provider HTTP through the real runner", async (kind) => {
   await withAuthState("cron-legacy-account", async (state) => {
     const openaiUrl = "https://api.openai.com/v1";
     const requests: Array<{ url: string; authorization: string | null }> = [];
@@ -394,13 +370,7 @@ it.each([
     await writeConfig(state, cfg);
     const job = storedJob("legacy-account");
     if (kind === "replacement" || kind === "revocation") {
-      job.inferenceBinding =
-        (await captureCronInferenceBinding({
-          cfg,
-          agentId: "main",
-          model: `openai/gpt-4.1@${platformId}`,
-        })) ?? undefined;
-      expect(job.inferenceBinding).toMatchObject({ profileId: platformId, source: "user" });
+      job.inferenceBinding = { source: "user", provider: "openai", profileId: platformId };
     }
     const storePath = state.statePath("cron", "jobs.json");
     await saveCronJobsStore(storePath, { version: 1, jobs: [job] });
@@ -415,6 +385,14 @@ it.each([
     const reloaded = (await loadCronJobsStore(storePath)).jobs[0]!;
     expect(reloaded.inferenceBinding).toEqual(job.inferenceBinding);
     try {
+      if (kind === "revocation") {
+        // The pinned account is gone: the run stops before inference with the next step.
+        await expect(runStoredTurn(cfg, reloaded)).rejects.toMatchObject({
+          refusal: "automation-account-missing",
+        });
+        expect(requests).toEqual([]);
+        return;
+      }
       const result = await runStoredTurn(cfg, reloaded);
       if (kind === "replacement") {
         // Signed in again: the provider selects its account live, as a chat turn does.
@@ -423,19 +401,14 @@ it.each([
           url: `${openaiUrl}/responses`,
           authorization: "Bearer synthetic-replacement-key",
         });
-      } else if (kind === "revocation") {
-        // No account left on this provider: the configured local fallback serves the run.
-        expect(result.status, result.error).toBe("ok");
-        expect(requests.some(({ url }) => url.startsWith(openaiUrl))).toBe(false);
-        expect(requests.length).toBeGreaterThan(0);
-      } else if (error) {
-        expect(result.status).toBe("error");
-        expect(result.error).toContain(error);
-        expect(requests).toEqual([]);
       } else {
         expect(result.status, result.error).toBe("ok");
         expect(requests).toEqual([
-          { url: `${openaiUrl}/responses`, authorization: "Bearer synthetic-config-key" },
+          {
+            url: `${openaiUrl}/responses`,
+            authorization:
+              kind === "configured key" ? "Bearer synthetic-config-key" : `Bearer ${platformKey}`,
+          },
         ]);
       }
     } finally {
@@ -589,9 +562,8 @@ it.each([
         await closeOpenClawStateDatabaseAsync();
         cron = makeCron();
         const [reloaded] = (await loadCronJobsStore(storePath)).jobs;
-        expect(reloaded?.inferenceBinding).toMatchObject({
-          profileId: subscriptionId,
-          source: "user",
+        expect(reloaded?.payload).toMatchObject({
+          model: `openai/gpt-4.1@${subscriptionId}`,
         });
         await expect(cron.run(before!.id, "force")).resolves.toEqual({ ok: true, ran: true });
         expect(finished).toHaveLength(1);
