@@ -498,7 +498,7 @@ async function executeDetachedCronJob(
   CronRunOutcome &
     CronRunTelemetry &
     CronRunDeliveryResult &
-    Pick<CronJobExecutionResult, "nextCheck" | "readings">
+    Pick<CronJobExecutionResult, "nextCheck" | "scriptEvidence">
 > {
   const interrupted = () => {
     const error = abortErrorMessage(abortSignal);
@@ -623,6 +623,6 @@ async function executeDetachedCronJob(
     model: res.model,
     provider: res.provider,
     usage: res.usage,
-    readings: res.readings,
+    scriptEvidence: res.scriptEvidence,
   };
 }

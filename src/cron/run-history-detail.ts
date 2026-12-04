@@ -17,12 +17,12 @@ import { parseAutomationResult } from "./automation-result.js";
 import { resolveCronCompletionStatus } from "./completion-status.js";
 import { isCronTimeoutErrorText } from "./execution-error-constants.js";
 import { normalizeCronRunDiagnosticsCore } from "./run-diagnostics-normalize.js";
-import { parseCronRunReadings, type CronRunReading } from "./script-offer.js";
 import type { CronJsonValue as JsonValue, CronRunRecord } from "./store/run-history.types.js";
 
 type CronRunLogEntry = import("./run-log-types.js").CronRunLogEntry;
 type CronDeliveryStatus = import("./types.js").CronDeliveryStatus;
 type CronRunStatus = import("./types.js").CronRunStatus;
+type CronScriptEvidence = import("./types.js").CronScriptEvidence;
 
 const CRON_RUN_DETAIL_KIND = "cron-run";
 /** Native JSON parsing keeps released scalar/null and numeric-overflow semantics. */
@@ -143,7 +143,7 @@ export function cronRunLogEntryToDetail(
     storeKey: string;
     triggerEval?: { fired: boolean; stateChanged: boolean; state?: unknown };
     scriptResult?: { scriptStateChanged?: boolean; scriptState?: unknown };
-    readings?: CronRunReading[];
+    scriptEvidence?: CronScriptEvidence;
   },
 ): JsonValue {
   const detail = toJsonValue({
@@ -183,7 +183,7 @@ export function cronRunLogEntryToDetail(
     model: entry.model,
     provider: entry.provider,
     usage: entry.usage,
-    readings: options.readings,
+    scriptEvidence: options.scriptEvidence,
   });
   return detail ?? { kind: CRON_RUN_DETAIL_KIND };
 }
@@ -260,11 +260,25 @@ export function cronRunRecordToScriptRunResult(
   };
 }
 
-/** Reads the numbers a run's commands printed without exposing them in run history. */
-export function cronRunRecordToReadings(
+/** Reads a run's script-comparison evidence without exposing it in run history. */
+export function cronRunRecordToScriptEvidence(
   record: Pick<CronRunRecord, "detail">,
-): CronRunReading[] | undefined {
-  return isJsonObject(record.detail) ? parseCronRunReadings(record.detail.readings) : undefined;
+): CronScriptEvidence | undefined {
+  const stored = isJsonObject(record.detail) ? record.detail.scriptEvidence : undefined;
+  if (!isJsonObject(stored) || typeof stored.definition !== "string") {
+    return undefined;
+  }
+  const reading = stored.reading;
+  if (!isJsonObject(reading) || !isJsonObject(reading.args) || !isJsonObject(reading.values)) {
+    return { definition: stored.definition };
+  }
+  const values = Object.fromEntries(
+    Object.entries(reading.values).filter(
+      (entry): entry is [string, number] =>
+        typeof entry[1] === "number" && Number.isFinite(entry[1]),
+    ),
+  );
+  return { definition: stored.definition, reading: { args: reading.args, values } };
 }
 
 /** Preserves the released history row status vocabulary. */

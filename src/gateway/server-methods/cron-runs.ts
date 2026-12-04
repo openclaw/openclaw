@@ -1,6 +1,6 @@
 import { validateCronRunsParams } from "../../../packages/gateway-protocol/src/index.js";
 import {
-  cronRunRecordToReadings,
+  cronRunRecordToScriptEvidence,
   cronRunRecordToRunLogEntry,
 } from "../../cron/run-history-detail.js";
 import {
@@ -205,11 +205,16 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
       );
       assertCurrent(storeKey);
       scriptComparison = compareCronJobWithScript(
-        job,
+        {
+          name: job.name,
+          sessionTarget: job.sessionTarget,
+          message: job.payload.message,
+          toolsAllow: job.payload.toolsAllow,
+        },
         recent.flatMap((row) => {
           const record = byId.get(row.id);
           const entry = record && cronRunRecordToRunLogEntry(record);
-          return entry ? [{ entry, readings: cronRunRecordToReadings(record) }] : [];
+          return entry ? [{ entry, evidence: cronRunRecordToScriptEvidence(record) }] : [];
         }),
       );
     }

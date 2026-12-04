@@ -1,14 +1,13 @@
 /**
  * Compares a scheduled agent job's recorded choices with the one-command script that could
- * replace it. Runs record the numbers their `exec` reads printed; history reads replay a
- * threshold over them. Nothing here calls a tool or the model.
+ * replace it. A run whose whole tool use was one `exec` records that call and the numbers it
+ * printed; history reads check the limit the job's instructions name against them. Nothing here
+ * calls a tool or the model.
  */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { hashCronJobDefinition } from "./definition-hash.js";
 import type { CronRunLogEntry } from "./run-log-types.js";
-import type { CronJob } from "./types.js";
-
-/** Numbers one `exec` call printed, keyed by where they sit in the output. */
-export type CronRunReading = { command: string; values: Record<string, number> };
+import type { CronScriptEvidence } from "./types.js";
 
 export type CronScriptRunCheck =
   | { verdict: "same" | "different"; choice: "alert" | "quiet" }
@@ -19,13 +18,39 @@ export type CronScriptComparison = {
   runs: Record<string, CronScriptRunCheck>;
 };
 
-const MAX_READINGS = 4;
+type CronScriptReading = NonNullable<CronScriptEvidence["reading"]>;
+
 const MAX_VALUES = 24;
 const MAX_COMMAND_CHARS = 500;
 const MIN_CHECKED_RUNS = 4;
 /** Newest runs a comparison reads; older ones no longer describe the job. */
 export const MAX_COMPARED_RUNS = 20;
 const NUMBER_PATTERN = /-?\d+(?:\.\d+)?/g;
+/** Exec arguments a script repeats; any other argument changes placement or approval. */
+const REPLAYED_EXEC_ARGS = new Set(["command", "workdir", "env", "timeoutSeconds"]);
+/** Scripts always wait for the command, so a yield window changes nothing. */
+const IGNORED_EXEC_ARGS = new Set(["yieldMs"]);
+/** Longer phrases first, so "at or above" never reads as "above". */
+const LIMIT_PATTERN =
+  /\b(at or above|at least|at or below|at most|greater than|more than|higher than|exceeds?|above|over|less than|lower than|below|under)\s+(-?\d+(?:\.\d+)?)/gi;
+const LIMIT_OPERATORS: Record<string, ">" | ">=" | "<" | "<="> = {
+  "at or above": ">=",
+  "at least": ">=",
+  "at or below": "<=",
+  "at most": "<=",
+  "less than": "<",
+  "lower than": "<",
+  below: "<",
+  under: "<",
+};
+
+/** Ties a run's evidence to the instructions and tools it ran with. */
+export function scriptEvidenceDefinition(payload: { message: string; toolsAllow?: string[] }) {
+  return hashCronJobDefinition({
+    message: payload.message,
+    toolsAllow: payload.toolsAllow ?? null,
+  });
+}
 
 function collectJsonNumbers(value: unknown, path: string[], out: Record<string, number>): void {
   if (Object.keys(out).length >= MAX_VALUES) {
@@ -76,56 +101,56 @@ function toolOutputText(result: unknown): string | undefined {
     : undefined;
 }
 
-/** Bounded readings from one run's `exec` calls, in call order. */
-export function createCronRunReadingCollector() {
-  const commands = new Map<string, string>();
-  const readings: CronRunReading[] = [];
+/**
+ * Records one run's evidence. A reading counts only when the run's whole tool use was a single
+ * replayable `exec`; reporting the outcome through `automations` is not part of the task.
+ */
+export function createCronScriptEvidenceCollector(definition: string) {
+  let toolCalls = 0;
+  let pending: { toolCallId: string; args: Record<string, unknown> } | undefined;
+  let reading: CronScriptReading | undefined;
   return {
     started(toolCallId: string, name: string, args: unknown) {
-      const command = isRecord(args) ? args.command : undefined;
-      if (name === "exec" && typeof command === "string" && command.length <= MAX_COMMAND_CHARS) {
-        commands.set(toolCallId, command);
+      if (name === "automations") {
+        return;
+      }
+      toolCalls++;
+      if (
+        name === "exec" &&
+        isRecord(args) &&
+        typeof args.command === "string" &&
+        args.command.length <= MAX_COMMAND_CHARS &&
+        Object.keys(args).every((key) => REPLAYED_EXEC_ARGS.has(key) || IGNORED_EXEC_ARGS.has(key))
+      ) {
+        pending = {
+          toolCallId,
+          args: Object.fromEntries(
+            Object.entries(args).filter(([key]) => REPLAYED_EXEC_ARGS.has(key)),
+          ),
+        };
       }
     },
     finished(toolCallId: string, result: unknown) {
-      const command = commands.get(toolCallId);
-      commands.delete(toolCallId);
-      const output = command === undefined ? undefined : toolOutputText(result);
-      if (command === undefined || output === undefined || readings.length >= MAX_READINGS) {
+      if (pending?.toolCallId !== toolCallId) {
         return;
       }
-      const values = readOutputNumbers(output);
+      const output = toolOutputText(result);
+      const values = output === undefined ? {} : readOutputNumbers(output);
       if (Object.keys(values).length > 0) {
-        readings.push({ command, values });
+        reading = { args: pending.args, values };
       }
     },
-    readings: () => (readings.length > 0 ? readings : undefined),
+    evidence: (): CronScriptEvidence => ({
+      definition,
+      ...(toolCalls === 1 && reading ? { reading } : {}),
+    }),
   };
-}
-
-export function parseCronRunReadings(value: unknown): CronRunReading[] | undefined {
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-  const readings = value.flatMap((reading): CronRunReading[] => {
-    if (!isRecord(reading) || typeof reading.command !== "string" || !isRecord(reading.values)) {
-      return [];
-    }
-    const values = Object.fromEntries(
-      Object.entries(reading.values).filter(
-        (entry): entry is [string, number] =>
-          typeof entry[1] === "number" && Number.isFinite(entry[1]),
-      ),
-    );
-    return [{ command: reading.command, values }];
-  });
-  return readings.length > 0 ? readings : undefined;
 }
 
 type RunFacts = {
   key: string;
   choice: "alert" | "quiet";
-  readings?: CronRunReading[];
+  reading?: CronScriptReading;
   summary?: string;
   tokens?: number;
 };
@@ -141,33 +166,43 @@ function runChoice(entry: CronRunLogEntry): "alert" | "quiet" | undefined {
   return entry.summary?.trim() && !entry.deliverySuppressionReason ? "alert" : "quiet";
 }
 
-type Rule = { command: string; key: string; threshold: number; above: boolean };
+type Limit = { operator: ">" | ">=" | "<" | "<="; value: number };
+type Rule = { args: Record<string, unknown>; key: string; limit: Limit };
 
-function readValue(run: RunFacts, rule: Pick<Rule, "command" | "key">): number | undefined {
-  return run.readings?.find((reading) => reading.command === rule.command)?.values[rule.key];
+/** Limits the instructions state with their comparison, such as "above 85" or "at least 3". */
+function namedLimits(message: string): Limit[] {
+  return [...message.matchAll(LIMIT_PATTERN)].map((match) => ({
+    operator: LIMIT_OPERATORS[match[1]!.toLowerCase()] ?? ">",
+    value: Number(match[2]),
+  }));
 }
 
-function decide(rule: Rule, value: number): "alert" | "quiet" {
-  return (rule.above ? value > rule.threshold : value < rule.threshold) ? "alert" : "quiet";
+function readValue(run: RunFacts, rule: Pick<Rule, "args" | "key">): number | undefined {
+  return run.reading && JSON.stringify(run.reading.args) === JSON.stringify(rule.args)
+    ? run.reading.values[rule.key]
+    : undefined;
 }
 
-/** Prefer a limit the job's own instructions name over a midpoint the history happens to allow. */
-function chooseThreshold(low: number, high: number, above: boolean, message: string): number {
-  const named = [...message.matchAll(NUMBER_PATTERN)]
-    .map((match) => Number(match[0]))
-    .find((value) => (above ? value >= low && value < high : value > low && value <= high));
-  return named ?? (low + high) / 2;
+function decide(limit: Limit, value: number): "alert" | "quiet" {
+  const { operator, value: bound } = limit;
+  const alert =
+    operator === ">"
+      ? value > bound
+      : operator === ">="
+        ? value >= bound
+        : operator === "<"
+          ? value < bound
+          : value <= bound;
+  return alert ? "alert" : "quiet";
 }
 
-/** The separating rule over the most runs, or none when every run made the same choice. */
-function fitRule(runs: RunFacts[], message: string): Rule | undefined {
+/** The reading a named limit explains over the most runs, once quiet runs and alerts both appear. */
+function fitRule(runs: RunFacts[], limits: Limit[]): Rule | undefined {
   let best: { rule: Rule; points: number } | undefined;
-  const candidates = new Map<string, Pick<Rule, "command" | "key">>();
-  for (const run of runs) {
-    for (const reading of run.readings ?? []) {
-      for (const key of Object.keys(reading.values)) {
-        candidates.set(JSON.stringify([reading.command, key]), { command: reading.command, key });
-      }
+  const candidates = new Map<string, Pick<Rule, "args" | "key">>();
+  for (const { reading } of runs) {
+    for (const key of Object.keys(reading?.values ?? {})) {
+      candidates.set(JSON.stringify([reading!.args, key]), { args: reading!.args, key });
     }
   }
   for (const candidate of candidates.values()) {
@@ -175,20 +210,15 @@ function fitRule(runs: RunFacts[], message: string): Rule | undefined {
       const value = readValue(run, candidate);
       return value === undefined ? [] : [{ value, choice: run.choice }];
     });
-    const alerts = points.filter((point) => point.choice === "alert").map((point) => point.value);
-    const quiets = points.filter((point) => point.choice === "quiet").map((point) => point.value);
-    if (alerts.length === 0 || quiets.length === 0 || points.length <= (best?.points ?? 0)) {
+    const choices = new Set(points.map((point) => point.choice));
+    if (choices.size < 2 || points.length <= (best?.points ?? 0)) {
       continue;
     }
-    const above = Math.max(...quiets) < Math.min(...alerts);
-    const below = Math.max(...alerts) < Math.min(...quiets);
-    if (above || below) {
-      const low = above ? Math.max(...quiets) : Math.max(...alerts);
-      const high = above ? Math.min(...alerts) : Math.min(...quiets);
-      best = {
-        rule: { ...candidate, above, threshold: chooseThreshold(low, high, above, message) },
-        points: points.length,
-      };
+    const limit = limits.find((named) =>
+      points.every((point) => decide(named, point.value) === point.choice),
+    );
+    if (limit) {
+      best = { rule: { ...candidate, limit }, points: points.length };
     }
   }
   return best?.rule;
@@ -196,19 +226,22 @@ function fitRule(runs: RunFacts[], message: string): Rule | undefined {
 
 function extractionCode(key: string): string {
   if (key.startsWith("json:")) {
-    const path = JSON.parse(key.slice("json:".length)) as string[];
-    return `JSON.parse(output)${path.map((segment) => `[${JSON.stringify(segment)}]`).join("")}`;
+    const path: unknown = JSON.parse(key.slice("json:".length));
+    const segments = Array.isArray(path) ? path.map(String) : [];
+    return `JSON.parse(output)${segments.map((segment) => `[${JSON.stringify(segment)}]`).join("")}`;
   }
-  return `(output.match(/${NUMBER_PATTERN.source}/g) ?? [])[${Number(key.slice("text:".length))}]`;
+  return `Number((output.match(/${NUMBER_PATTERN.source}/g) ?? [])[${Number(key.slice("text:".length))}])`;
 }
 
-/** Reuses the agent's latest alert wording with the new reading in place of the old one. */
+/** Reuses the agent's latest alert wording when it shows the reading as a number of its own. */
 function alertTemplate(runs: RunFacts[], rule: Rule, jobName: string): string {
   for (const run of runs) {
     const value = readValue(run, rule);
     const summary = run.summary?.trim();
     if (run.choice === "alert" && value !== undefined && summary) {
-      const parts = summary.split(String(value));
+      const parts = summary.split(
+        new RegExp(`(?<![\\d.])${String(value).replace(".", "\\.")}(?![\\d.])`),
+      );
       if (parts.length === 2) {
         return `${JSON.stringify(parts[0])} + value + ${JSON.stringify(parts[1])}`;
       }
@@ -218,18 +251,17 @@ function alertTemplate(runs: RunFacts[], rule: Rule, jobName: string): string {
 }
 
 function buildScript(rule: Rule, runs: RunFacts[], jobName: string): string {
-  const comparison = `value ${rule.above ? ">" : "<"} ${rule.threshold}`;
   return [
-    `const result = await exec({ command: ${JSON.stringify(rule.command)} });`,
+    `const result = await exec(${JSON.stringify(rule.args)});`,
     `if (result.status !== "completed" || result.exitCode !== 0) {`,
     `  throw new Error("The check command failed: " + String(result.aggregated ?? "").slice(-200));`,
     `}`,
     `const output = String(result.aggregated ?? "");`,
-    `const value = Number(${extractionCode(rule.key)});`,
-    `if (!Number.isFinite(value)) {`,
+    `const value = ${extractionCode(rule.key)};`,
+    `if (typeof value !== "number" || !Number.isFinite(value)) {`,
     `  throw new Error("The check command didn’t print the number this automation compares.");`,
     `}`,
-    `return ${comparison} ? { notify: ${alertTemplate(runs, rule, jobName)} } : {};`,
+    `return value ${rule.limit.operator} ${rule.limit.value} ? { notify: ${alertTemplate(runs, rule, jobName)} } : {};`,
   ].join("\n");
 }
 
@@ -245,38 +277,37 @@ function runTokens(entry: CronRunLogEntry): number | undefined {
 
 /** Newest-first history in, per-run script verdicts and an offer when every checkable run agrees. */
 export function compareCronJobWithScript(
-  job: Pick<CronJob, "name" | "payload" | "sessionTarget">,
-  history: Array<{ entry: CronRunLogEntry; readings?: CronRunReading[] }>,
+  job: { name: string; sessionTarget: string; message: string; toolsAllow?: string[] },
+  history: Array<{ entry: CronRunLogEntry; evidence?: CronScriptEvidence }>,
 ): CronScriptComparison | undefined {
-  if (job.payload.kind !== "agentTurn") {
-    return undefined;
-  }
-  const runs = history.flatMap(({ entry, readings }): RunFacts[] => {
+  const definition = scriptEvidenceDefinition(job);
+  const limits = namedLimits(job.message);
+  // Runs from an earlier version of the instructions or tools describe a different task.
+  const runs = history.flatMap(({ entry, evidence }): RunFacts[] => {
     const choice = runChoice(entry);
-    return choice
+    return choice && evidence?.definition === definition
       ? [
           {
             key: entry.runId ?? String(entry.ts),
             choice,
-            readings,
+            reading: evidence.reading,
             summary: entry.result?.summary ?? entry.summary,
             tokens: runTokens(entry),
           },
         ]
       : [];
   });
-  const message = job.payload.message;
   // Each run is judged only by what the runs before it showed, so agreement is never the
   // rule restating the history it was fitted on.
   const checks: Record<string, CronScriptRunCheck> = {};
   const checked: RunFacts[] = [];
   for (const [index, run] of runs.entries()) {
-    const rule = fitRule(runs.slice(index + 1), message);
+    const rule = fitRule(runs.slice(index + 1), limits);
     if (!rule) {
       continue;
     }
     const value = readValue(run, rule);
-    const choice = value === undefined ? undefined : decide(rule, value);
+    const choice = value === undefined ? undefined : decide(rule.limit, value);
     checks[run.key] = choice
       ? { verdict: choice === run.choice ? "same" : "different", choice }
       : { verdict: "unknown" };
@@ -285,7 +316,7 @@ export function compareCronJobWithScript(
   if (checked.length === 0) {
     return undefined;
   }
-  const rule = fitRule(runs, message);
+  const rule = fitRule(runs, limits);
   const agrees = checked.every((run) => checks[run.key]?.verdict === "same");
   const tokens = checked.flatMap((run) => (run.tokens === undefined ? [] : [run.tokens]));
   return {

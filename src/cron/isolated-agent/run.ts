@@ -61,7 +61,7 @@ import {
   resolveCronAgentErrorClassification,
   resolveCronAgentTerminalOutcome,
 } from "../run-error-reason.js";
-import { createCronRunReadingCollector } from "../script-offer.js";
+import { createCronScriptEvidenceCollector, scriptEvidenceDefinition } from "../script-offer.js";
 import {
   normalizeCronRunErrorText,
   resolveCronAbortReasonText,
@@ -488,22 +488,25 @@ async function runCronIsolatedAgentTurnInTrace(
                   executionIdentity: params.executionIdentity,
                   admissionSource: params.admissionSource,
                 });
-              const readings = createCronRunReadingCollector();
-              const stopReadings = onAgentEventForRun(runId, ({ stream, data }) => {
+              const evidence =
+                params.job.payload.kind === "agentTurn"
+                  ? createCronScriptEvidenceCollector(scriptEvidenceDefinition(params.job.payload))
+                  : undefined;
+              const stopEvidence = onAgentEventForRun(runId, ({ stream, data }) => {
                 if (stream !== "tool" || typeof data.toolCallId !== "string") {
                   return;
                 }
                 if (data.phase === "start" && typeof data.name === "string") {
-                  readings.started(data.toolCallId, data.name, data.args);
+                  evidence?.started(data.toolCallId, data.name, data.args);
                 } else if (data.phase === "result" && data.isError !== true) {
-                  readings.finished(data.toolCallId, data.result);
+                  evidence?.finished(data.toolCallId, data.result);
                 }
               });
               const execution = await prepared.context.sessionPreparationEffect
                 .run(() =>
                   withAgentRunLifecycleGeneration(runLifecycleGeneration, executeAdmittedCronRun),
                 )
-                .finally(stopReadings);
+                .finally(stopEvidence);
               if (ownReplyOperation) {
                 // No retry can start another backend now. Finalization may await child results.
                 finishReplyOperationBackend(ownReplyOperation);
@@ -560,10 +563,10 @@ async function runCronIsolatedAgentTurnInTrace(
                 }
               }
               const delayMs = consumeCronNextCheckProposal(runId, params.job.id);
-              const withReadings = { ...finalized, readings: readings.readings() };
+              const withEvidence = { ...finalized, scriptEvidence: evidence?.evidence() };
               return finalized.status !== "ok" || delayMs === undefined
-                ? withReadings
-                : { ...withReadings, nextCheck: { delayMs } };
+                ? withEvidence
+                : { ...withEvidence, nextCheck: { delayMs } };
             } catch (err) {
               terminalOutcome ??= resolveCronAgentTerminalOutcome({
                 phase: "error",

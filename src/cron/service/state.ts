@@ -21,7 +21,6 @@ import { toPublicCronJob } from "../public-job.js";
 import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronJobScratchState } from "../scratch-contract.js";
-import type { CronRunReading } from "../script-offer.js";
 import { cronStoreKey } from "../store/key.js";
 import { resolveCronStoreKeyAsync, resolveDefaultCronStorePath } from "../store/paths.js";
 import type { QuarantinedCronConfigJob } from "../types-shared.js";
@@ -35,6 +34,7 @@ import type {
   CronEvent,
   CronJob,
   CronNextCheckProposal,
+  CronScriptEvidence,
   CronJobCreate,
   CronJobPatch,
   CronRunDeliveryResult,
@@ -264,7 +264,7 @@ export type CronServiceDeps = {
         /** Last non-empty agent text output (not truncated). */
         outputText?: string;
         nextCheck?: CronNextCheckProposal;
-        readings?: CronRunReading[];
+        scriptEvidence?: CronScriptEvidence;
       }
   >;
   /** Shared-conversation work settles through the session controller's ordinary turn owner. */

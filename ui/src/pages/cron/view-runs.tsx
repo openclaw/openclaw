@@ -230,30 +230,34 @@ function ScriptOffer(props: {
   const [dismissed, setDismissed] = createSignal(false);
   return (
     <Show when={!dismissed()}>
-      <div class="cron-script-offer" data-test-id="cron-script-offer">
-        <div class="cron-script-offer__title">{t("cron.script.offerTitle")}</div>
-        <p class="cron-script-offer__body">
-          {t("cron.script.offerBody")}
-          <Show when={props.offer.tokensPerRun}>
-            {(tokens) => (
-              <> {t("cron.script.offerSavings", { count: formatCompactTokenCount(tokens()) })}</>
-            )}
-          </Show>
-        </p>
-        <div class="cron-script-offer__actions">
-          <button type="button" class="btn btn--sm" onClick={() => setDismissed(true)}>
-            {t("cron.script.notNow")}
-          </button>
-          <button
-            type="button"
-            class="btn btn--sm primary"
-            disabled={props.busy}
-            onClick={() => props.onSwitch()}
-          >
-            {t("cron.script.switch")}
-          </button>
-        </div>
-      </div>
+      <InlineAlert
+        tone="success"
+        role="none"
+        data-test-id="cron-script-offer"
+        title={t("cron.script.offerTitle")}
+        action={
+          <>
+            <button type="button" class="btn btn--sm" onClick={() => setDismissed(true)}>
+              {t("cron.script.notNow")}
+            </button>
+            <button
+              type="button"
+              class="btn btn--sm primary"
+              disabled={props.busy}
+              onClick={() => props.onSwitch()}
+            >
+              {t("cron.script.switch")}
+            </button>
+          </>
+        }
+      >
+        {t("cron.script.offerBody")}
+        <Show when={props.offer.tokensPerRun}>
+          {(tokens) => (
+            <> {t("cron.script.offerSavings", { count: formatCompactTokenCount(tokens()) })}</>
+          )}
+        </Show>
+      </InlineAlert>
     </Show>
   );
 }
@@ -767,7 +771,7 @@ function Run(props: {
       <Show when={props.scriptCheck}>
         {(check) => (
           <div
-            class="cron-run-entry__body cron-run-entry__script"
+            class="cron-run-entry__body cron-run-entry__script muted"
             data-test-id="cron-run-script-check"
           >
             <Show when={check().verdict === "same"}>

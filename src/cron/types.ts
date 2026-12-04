@@ -29,7 +29,6 @@ import type {
   CronToolsAllowExecTarget,
   CronToolsAllowExecTargetRequirement,
 } from "./scheduled-tool-policy.js";
-import type { CronRunReading } from "./script-offer.js";
 import type { CronStreamSandboxTarget } from "./stream-sandbox-target.js";
 import type { CronActiveHours, CronJobBase, CronPacing } from "./types-shared.js";
 
@@ -279,9 +278,17 @@ export type CronJobExecutionResult = CronRunOutcome &
     scriptStateChanged?: boolean;
     scriptState?: unknown;
     triggerEval?: CronTriggerEvalOutcome;
-    /** Numbers an agent turn's commands printed, kept for the script comparison. */
-    readings?: CronRunReading[];
+    scriptEvidence?: CronScriptEvidence;
   };
+
+/**
+ * What one agent run showed the script comparison: the instructions and tools it ran with and,
+ * when its whole tool use was one `exec`, that call's arguments and the numbers it printed.
+ */
+export type CronScriptEvidence = {
+  definition: string;
+  reading?: { args: Record<string, unknown>; values: Record<string, number> };
+};
 
 /** One run's requested delay before the same paced job or one-shot continuation runs again. */
 export type CronNextCheckProposal = {

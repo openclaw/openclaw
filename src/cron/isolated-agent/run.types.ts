@@ -1,12 +1,12 @@
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { NormalizeReplySkipReason } from "../../auto-reply/reply/normalize-reply-skip-reason.js";
-import type { CronRunReading } from "../script-offer.js";
 /** Execution and result contracts for isolated cron agent runs. */
 import type {
   CronDeliveryTrace,
   CronResolvedDeliveryState,
   CronNextCheckProposal,
+  CronScriptEvidence,
   CronRunOutcome,
   CronRunTelemetry,
 } from "../types.js";
@@ -47,7 +47,7 @@ export type RunCronAgentTurnResult = {
   deliverySuppressionReason?: NormalizeReplySkipReason;
   delivery?: CronDeliveryTrace;
   nextCheck?: CronNextCheckProposal;
-  readings?: CronRunReading[];
+  scriptEvidence?: CronScriptEvidence;
 } & CronRunOutcome &
   CronRunTelemetry;
 
