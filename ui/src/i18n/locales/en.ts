@@ -1028,7 +1028,7 @@ const startupEnglish = {
     cron: "Automations",
     skills: "Skills",
     plugins: "Plugins",
-    customize: "Customize",
+    clawhub: "ClawHub",
     skillWorkshop: "Skill workshop",
     devices: "Devices",
     templates: "Templates",
