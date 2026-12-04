@@ -38,11 +38,13 @@ export async function snapshotRoleViaPlaywright(opts: {
   maxChars?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
+  cdpPolicy: SsrFPolicy;
   ssrfPolicy?: SsrFPolicy;
   delta?: { mode: RoleSnapshotIdentityMode; previousKeys?: ReadonlySet<string> };
 }): Promise<RoleSnapshotResult> {
   const page = await prepareSnapshotPageViaPlaywright({
     cdpUrl: opts.cdpUrl,
+    cdpPolicy: opts.cdpPolicy,
     targetId: opts.targetId,
     ssrfPolicy: opts.ssrfPolicy,
   });

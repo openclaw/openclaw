@@ -115,6 +115,21 @@ export function admitOperatorSessionTarget(
   }
 }
 
+/**
+ * The turn's model must be one its role allows: no permitted model, or a locked model the role
+ * denies, is a decision about the person, not a transient failure. Refuse the turn once so the
+ * channel settles it.
+ */
+export function admitOperatorTurnModel<Model extends { provider: string; model: string }>(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  selection: Model | undefined,
+): asserts selection is Model {
+  const policy = authority?.modelPolicy;
+  if (!selection || (policy && !policy.allows(selection))) {
+    throw new OperatorRefusalError("role-denies");
+  }
+}
+
 type Facts = (
   | Extract<QueuedOperatorRecoverySource, { kind: "gateway" }>
   | Extract<QueuedOperatorRecoverySource, { kind: "channel" }>
@@ -193,13 +208,14 @@ export async function prepareOperatorAdmission(
           })
         : undefined;
     const channelIdentity = native?.linked.identity;
-    const channel =
+    const link =
       native && channelIdentity
         ? await prepareChannelOperatorAuthority(readConfig(), {
             identity: channelIdentity,
             prepared: native,
           })
         : undefined;
+    const channel = link?.state === "linked" ? link : undefined;
     if (facts.kind !== "live" || facts.authority.canonicalIdentity) {
       if (readResidentUserProfileRevision(snapshot.profileId, profileCatalogPath({}))) {
         captureResidentUserProfileAccess(snapshot.profileId).assertCurrent();

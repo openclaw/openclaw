@@ -9,6 +9,8 @@ import { unwrapGatewayMethodDispatchResponse } from "./server-in-process-dispatc
 const SENTENCES = {
   "access-ended":
     "I did not start this request. Your access to this Gateway has ended. Ask a Gateway admin to restore it.",
+  "access-check-unavailable":
+    "I did not start this request. Your access to this Gateway cannot be checked right now. Try again in a moment.",
   "sign-in-ended":
     "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again.",
   "role-denies":
@@ -29,6 +31,8 @@ const SENTENCES = {
     "I did not start this request. Your channel account is no longer listed as a Gateway owner. Ask the Gateway owner to add it back to commands.ownerAllowFrom, then send a new message.",
   "requester-access-ended":
     "I did not start this request. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.",
+  "requester-source-unavailable":
+    "I did not start this request. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
   "invitation-ended":
     "I did not start this request. The invitation you joined this session with has ended. Ask the session owner to invite you again.",
   "github-not-linked":
@@ -41,10 +45,16 @@ const SENTENCES = {
     "I did not start this request. This script runs outside a chat and cannot use the restricted environment your session requires. Use a conversation automation that supports these restrictions instead.",
   "automation-channel-settings":
     "I did not start this request. An agent created this automation in a conversation, so it cannot change channel settings. Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
+  "automation-command-admin-only":
+    "I did not start this request. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.",
+  "automation-agent-admin-only":
+    "I did not start this request. Only a Control UI administrator or the configured channel owner can assign an automation to another agent. Ask one of them in chat, or use the Automations page.",
   "automation-account-unrecorded":
     "I did not start this request. It has no recorded inference account, so OpenClaw refused the selected credentials. Select an authorized stored account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or use a configured provider key. For eligible host-managed accounts, `openclaw doctor --fix` can record the account.",
   "automation-owner-unrecorded":
     "I did not start this request. The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  "automation-edit-chat-unrecorded":
+    "I did not start this request. This automation isn’t linked to a chat for editing. To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   "automation-owner-catalog-unavailable":
     "I did not start this request. The automation's human owner could not be checked because the profile catalog is not ready. Retry when the Gateway is ready.",
   "automation-owner-removed":

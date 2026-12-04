@@ -64,6 +64,8 @@ beside **Filter & sort**, and opens New session for the selected agent; in team 
 choose an agent from its menu first. Command-palette search sits below the three view buttons.
 Search failures show **Couldn’t search sessions. Try again.**, rather than an empty result.
 Choose a message excerpt in **Search chats** or the command palette to open its original message, even outside the current chat window. If the match is in a hidden progress update, chat temporarily shows that update without changing **Keep commentary**. A match that spans two updates can reveal both. If search can identify only the message, chat shows the whole entry instead of guessing which update matched. Choosing a chat by title still opens its preferred view.
+
+If you cleared the chat after the message was sent, its text opens in the **Review** panel. It is not added back to the conversation.
 If message search is unavailable, the palette still shows matching session titles and details.
 Message matches in the command palette and in **Sessions** show the chat's name
 when available. Without a name, the command palette uses its usual chat label.
@@ -77,7 +79,7 @@ also keep clicks immediate. While the list is hidden, none of the three view
 buttons is selected; click any view to open its list. Selecting a different view
 while the list is open switches directly to that view. Clicking Sessions or Users again
 keeps its list open.
-Home, Inbox, and your account controls stay together at the bottom of the rail.
+Home, Notifications, and your account controls stay together at the bottom of the rail.
 When gateway switching is available, the account menu shows one current-gateway row.
 Open it to switch gateways or open **Gateway settings**; **Set as primary** appears
 when the current gateway supports it. In the Mac app, Command-click or Control-click
@@ -86,7 +88,7 @@ but is omitted in the Mac app.
 Open your account menu and choose **Updates** to go directly to **Settings → Updates**.
 This opens the update settings page without starting an update. For the `stable` and
 `beta` update channels, an **Available** badge appears beside **Updates** when a new
-release is ready. The Inbox also shows an update notice; dismissing it does not hide
+release is ready. **Notifications** also shows an update notice; dismissing it does not hide
 the account-menu badge. The `dev` channel never shows new-update notifications.
 Home toggles the Home panel. The button shows an activity ring while Home or a child session it tracks is running. Otherwise, it shows an unread dot if Home is unread. Queued work, drafts, and unsent-message warnings do not appear on this button.
 Home navigation and agent switching remain available before a Home session has loaded.
@@ -522,7 +524,7 @@ from Settings leaves menus closed under a stationary pointer.
 
 Drag rail shortcuts, including plugin-provided destinations, to reorder them
 together. The personal order survives reloads. A temporarily unavailable plugin
-keeps its saved position for when it returns. Home, Inbox, and the account controls
+keeps its saved position for when it returns. Home, Notifications, and the account controls
 stay fixed at the bottom; unpinning a destination does not remove it from Pages.
 
 When you reload a conversation, saved pin labels remain visible while the selected

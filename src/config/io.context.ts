@@ -217,17 +217,17 @@ export function createConfigIoContext(
         originalEnv,
         deps.lowerPrecedenceEnv,
       );
-      const prepareValidation = () => {
-        const pending = options.deferredPluginMigrations;
-        const authoredCandidate = transformRecoveryCandidate
-          ? transformRecoveryCandidate({
-              candidate,
-              configPath,
-              includeProvenance,
-              resolvedConfig: originalResolution.resolvedConfigRaw,
-              deferredPluginMigrations: pending ?? [],
-            })
-          : candidate.parsed;
+      const pending = options.deferredPluginMigrations;
+      const transformParams = transformRecoveryCandidate
+        ? {
+            candidate,
+            configPath,
+            includeProvenance,
+            resolvedConfig: originalResolution.resolvedConfigRaw,
+            deferredPluginMigrations: pending ?? [],
+          }
+        : undefined;
+      const prepareValidation = (authoredCandidate: unknown) => {
         const candidateEnv = cloneEnvWithPlatformSemantics(deps.env);
         const resolved = resolveConfigIncludesForRead(authoredCandidate, configPath, {
           ...deps,
@@ -254,7 +254,11 @@ export function createConfigIoContext(
       const { authoredCandidate: preparedRawConfig, validated } = yield* resolveConfigIoEffect({
         sync: () =>
           withSynchronousArtifactPreservingStateSnapshot(() => {
-            const prepared = prepareValidation();
+            const prepared = prepareValidation(
+              transformParams && transformRecoveryCandidate
+                ? transformRecoveryCandidate(transformParams)
+                : candidate.parsed,
+            );
             return {
               authoredCandidate: prepared.authoredCandidate,
               validated: validateConfigObjectWithPlugins(prepared.effectiveConfigRaw, {
@@ -264,7 +268,11 @@ export function createConfigIoContext(
             };
           }),
         async: async () => {
-          const prepared = prepareValidation();
+          const prepared = prepareValidation(
+            transformParams && transformRecoveryCandidate
+              ? await transformRecoveryCandidate(transformParams)
+              : candidate.parsed,
+          );
           return {
             authoredCandidate: prepared.authoredCandidate,
             validated: await validateConfigObjectWithPluginsAsync(prepared.effectiveConfigRaw, {

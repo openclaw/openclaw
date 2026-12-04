@@ -87,7 +87,7 @@ openclaw tui --local
 - Model picker: list the selected agent's published models and set the session override. Unavailable choices stay visible with their reason. Selecting one shows guidance without changing the session. Choices with unknown availability remain selectable. Gateways predating published catalogs retain their existing selection behavior.
 - Agent picker: choose a different agent.
 - Session picker: shows up to 50 sessions for the current agent updated in the last 7 days. Use `/session <key>` to jump to an older known session.
-- Settings (`/settings`): toggle tool output expansion and thinking visibility. This panel does not control delivery.
+- Settings (`/settings`): toggle tool output expansion and thinking visibility. Showing or hiding thinking keeps a visible `/btw` answer on screen. This panel does not control delivery.
 
 Esc or Ctrl+C closes a picker. You can dismiss the agent or session picker while its list loads without stopping a running reply. In the session picker, the first press clears a nonempty filter. Press again to close it.
 
@@ -142,7 +142,7 @@ prompt, never in the composer.
 - Ctrl+G: agent picker
 - Ctrl+P: session picker
 - Ctrl+O: toggle tool output expansion
-- Ctrl+T: toggle thinking visibility (reloads history)
+- Ctrl+T: show or hide thinking without dismissing a visible `/btw` answer
 
 ## Slash commands
 

@@ -42,6 +42,8 @@ type BodyStreamOptions = {
   cleanup: () => Promise<void> | void;
   refreshTimeout?: () => void;
   signal?: AbortSignal;
+  /** Adds request-owner diagnostics before releasing the failed body's resources. */
+  mapError?: (error: unknown) => Promise<unknown>;
 };
 
 function wrapBodyStream(
@@ -93,12 +95,13 @@ function wrapBodyStream(
             if (finalized) {
               return;
             }
+            const failure = params.mapError ? await params.mapError(error) : error;
             // The SDK response contract exposes release failures; guarded streams
             // report the source failure immediately and release resources best-effort.
             if (errorSource === "release") {
               await finalize();
             }
-            controller.error(error);
+            controller.error(failure);
             await finalize();
           };
           onChunk = (chunk) => {

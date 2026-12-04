@@ -2,7 +2,9 @@ import type { ModelCostConfig } from "@openclaw/llm-core";
 import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-worker-error.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import type { UsageOverviewBatch } from "./session-cost-usage-overview-batch.js";
+import type { SessionUsageRowsWrite } from "./session-cost-usage-partitions.worker.js";
 import type { UsageCostQuarterBackfillRow } from "./session-cost-usage-quarters.worker.js";
+import type { SessionUsageRows } from "./session-cost-usage-rows.js";
 import type {
   CostUsageSummary,
   SessionCostSummary,
@@ -167,6 +169,7 @@ type UsageCostPreparedRollup = {
   partitions?: import("./session-cost-usage-partitions.js").UsageCostPartition[];
   removedDates?: string[];
   replacePartitions?: boolean;
+  usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
 };
 
 type UsageCostPruneRow = {
@@ -183,7 +186,13 @@ export type UsageCostWorkerHostEffects = {
   };
   "prune-rows": { input: UsageCostPruneRow[]; output: void };
   write: { input: UsageCostPreparedRollup[]; output: boolean };
-  "write-quarters": { input: UsageCostQuarterBackfillRow[]; output: boolean };
+  "write-quarters": {
+    input: {
+      quarters: UsageCostQuarterBackfillRow[];
+      usage: SessionUsageRowsWrite[];
+    };
+    output: boolean;
+  };
 };
 
 export type UsageCostWorkerHostRequest = {

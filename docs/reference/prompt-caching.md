@@ -78,12 +78,11 @@ With Tool Search on (`tools.toolSearch` enabled in `mode: "tools"` without
   disconnects, or changes its tools later reaches the model as an appended
   prompt update.
 
-These exceptions keep the earlier behavior, where `message`, `toolsAllow`, and
-sender policy filter the list: Tool Search off (`tools.toolSearch: false`) or
-disabled for a run (Code Mode, memory flush, and runs that disable Tool Search),
-`include` or `exclude` selections, and `mode: "directory"`. On these opt-out
-surfaces a later turn can still add a tool to the pinned list mid-session, for
-example `skills_read` or `skills_search`, by design.
+With Tool Search off (including Code Mode), selectors, or `mode: "directory"`,
+`message`, `toolsAllow`, and sender policy still filter the list. Later turns can
+add tools such as `skills_read`. A memory flush reuses matching session prompts
+and tools without widening what it can execute; overflow recovery and flushes
+without a usable pin keep their smaller request.
 
 A tool already in the pinned list keeps its pinned definition on every surface,
 including these. A turn that builds it with a different description or schema
@@ -106,13 +105,18 @@ run on the internal channel, yet their system prompt still describes the
 session's own conversation, and the turn's routing arrives in its runtime context.
 Scheduled turns inside an existing conversation retain its full automations
 definition; job-scoped execution still rejects actions outside the current job.
-After an owner turn lists automation management fields, a relay in the same
-conversation keeps those fields without inheriting the owner's grant. An explicitly
-management-only turn still lists only its six management actions. Caller-only
-conversations keep their narrower schema. The Gateway remembers this presentation
-for the 512 most recently used full management listings; after eviction or restart,
-the next full management turn restores it. Delegated setup lists both approval routes;
-the requesting turn still decides where the approval goes.
+The automations definition depends only on config and session facts:
+`tools.gatewayPolicy.automations.scope`, `allowCommandJobs`, `cron.triggers.enabled`
+and whether the session is a job-scoped automation session. Every turn of a
+conversation lists the same full shape, including agent reassignment, command
+payloads and on-exit schedules, whatever authority the turn holds, so a Gateway
+restart, a relay, a provider-review continuation or a goal resume keeps the same
+tool definitions. Each call is then checked against the turn's own authority:
+a turn without automation management cannot use those fields, and a
+management-only turn can only list, get, update, run, remove or bind
+automations. Caller-only configurations (`scope: "caller"`) keep the narrower
+schema for every turn. Delegated setup lists both approval routes; the
+requesting turn still decides where the approval goes.
 
 Restart and scheduled-turn orphan recovery use the same bounded model-history
 selection as session startup. Transcript-only metadata does not replace that

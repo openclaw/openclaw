@@ -13,6 +13,17 @@ A command ladder and the common failure shapes for scheduled jobs. Part of the [
 
 ## Troubleshooting
 
+### Editing an automation from chat
+
+The **Owner** field controls who can manage the automation on the **Automations**
+page. Setting it doesn't give that person's chats permission to edit the automation.
+
+If chat says the automation isn't linked to a chat for editing, open
+**Automations**, select the automation, and choose **Edit**. If you can't edit
+it there, ask someone who manages the automation to make the change. To set up a
+separate automation that you can edit from this chat, ask the assistant to create
+it here instead.
+
 ### Command ladder
 
 ```bash
@@ -36,6 +47,7 @@ openclaw doctor
     - `Default cron partition selection is unresolved` means older state was moved before its default partition was recorded. The Gateway continues running, but cron waits for an explicit choice. Run `openclaw doctor --fix` interactively, review the partition inventory, choose **Select the default cron partition**, then restart the Gateway. `--yes` and noninteractive runs leave the choice unresolved. Upgraded state retains its recorded partition when moved or restored to another directory.
     - Check the `cron.enabled` config setting and `OPENCLAW_SKIP_CRON` in the Gateway's launch environment. Either can disable automatic runs; clear both disable settings and restart the Gateway to enable scheduling.
     - Confirm the Gateway is running continuously.
+    - If you delete an automation before its queued run starts, the run is skipped without sending a retry message to its chat.
     - `cron: queue drain delayed` after Gateway resume means a queued run could not be activated, for example because a storage write failed. The Gateway stays running and the request remains queued; inspect the accompanying error and repair the storage problem. A manual run still reports its storage error to the caller.
     - Use `openclaw automations list --all` to find disabled jobs and `openclaw doctor` to inspect recorded auto-disable reasons. A failed run never disables a job; only repeated schedule errors do. Fix the cause before running `openclaw automations enable <jobId>`. Operator cancellations and restart interruptions remain visible in run history, but do not increase consecutive failures or trigger failure alerts or automatic repair. A job failure completed before webhook delivery was interrupted still counts. Enabled, unchanged time-scheduled agent-turn jobs interrupted before delivery retry once through cron, including one-shots. Other interrupted one-shots stay disabled to avoid replaying uncertain work; inspect their history before continuing manually.
     - A job disabled without an auto-disable reason may have paused because the conversation that created it was removed or archived, or lost its worktree. Its run history shows the skip reason and names the conversation. Restore the conversation, or accept running without it, before running `openclaw automations enable <jobId>`.

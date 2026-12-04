@@ -528,7 +528,7 @@ export function SkillsPage(props: SkillsPageProps) {
   }
 
   function loadNextPage() {
-    const cursor = search.nextCursor();
+    const cursor = search.nextPage()?.cursor;
     if (cursor) {
       performSearch({
         query: local.clawhubSearchQuery,
@@ -612,7 +612,7 @@ export function SkillsPage(props: SkillsPageProps) {
             readCategories={() => categoryDirectory()()}
             onRetryCategories={() => void refresh(categoryDirectory())}
             onCategoryChange={selectCategory}
-            hasNextPage={Boolean(search.nextCursor())}
+            nextPage={search.nextPage()}
             onLoadMore={loadNextPage}
             clawhubSearchEpoch={gateway.epoch}
             surface={surface()}
