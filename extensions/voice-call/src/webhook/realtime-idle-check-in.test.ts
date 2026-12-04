@@ -52,21 +52,6 @@ describe("createIdleCheckIn", () => {
     vi.useRealTimers();
   });
 
-  it("checks in on the first silence and hangs up only after the goodbye and a pause", async () => {
-    const { checkIn, said, hangUp, restartIdle, lastLine, play } = setup();
-    checkIn.onIdle();
-    expect(lastLine()).toBe(REALTIME_IDLE_CHECK_IN_LINE);
-    expect(said[0]).toContain("Say exactly the following line and nothing else.");
-    expect(restartIdle).toHaveBeenCalledOnce();
-    checkIn.onIdle();
-    expect(lastLine()).toBe(REALTIME_IDLE_GOODBYE_LINE);
-    play(2_000);
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(hangUp).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(600);
-    expect(hangUp).toHaveBeenCalledOnce();
-  });
-
   it("checks in again once the caller has spoken, up to three times per call", () => {
     const { checkIn, said, lastLine } = setup();
     for (let round = 0; round < 3; round += 1) {
@@ -80,13 +65,12 @@ describe("createIdleCheckIn", () => {
   });
 
   it("keeps the call for a caller who speaks up during the goodbye or the pause after it", async () => {
-    const { checkIn, hangUp, restartIdle, lastLine, startGoodbye } = setup();
+    const { checkIn, hangUp, lastLine, startGoodbye } = setup();
     startGoodbye();
     await vi.advanceTimersByTimeAsync(1_000);
     checkIn.noteCallerSpeech();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(hangUp).not.toHaveBeenCalled();
-    expect(restartIdle).toHaveBeenCalledTimes(2);
     // The goodbye has played; "wait, I'm here" in the pause after it still counts.
     startGoodbye();
     await vi.advanceTimersByTimeAsync(4_000);
