@@ -27,8 +27,7 @@ const BROWSER_TARGET_ID = "openclaw-extension-relay";
 /** Playwright requires every attached page target to identify its browser context. */
 const BROWSER_CONTEXT_ID = "openclaw-extension-context";
 
-type BridgeSocket = {
-  send: (data: string) => void;
+type BridgeSocket = RelaySessionClient["socket"] & {
   close: (code?: number, reason?: string) => void;
 };
 
