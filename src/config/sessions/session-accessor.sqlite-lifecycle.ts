@@ -628,23 +628,23 @@ export async function deleteSessionEntryLifecycle(
 }
 
 /**
- * Full tool outputs belong to the chat's transcript: they go only when this deletion removed
- * that transcript, as the archive it reports shows. A transcript another row still references
- * (a cron continuation shares its session id with the stable row) stays, and so do its files.
- * Deletions that remove a transcript without archiving it leave the files to the OS temp cleanup.
+ * Full tool outputs belong to a transcript: each transcript this deletion archived (removed),
+ * current or historical, takes its folder with it. A transcript another row still references
+ * (a cron continuation shares its session id with the stable row) is not archived, so its files
+ * stay. Deletions that remove a transcript without archiving it leave the files to the OS temp
+ * cleanup.
  */
 async function removeDeletedSessionSpillFiles(
   params: DeleteSessionEntryLifecycleParams,
   result: DeleteSessionEntryLifecycleResult,
 ): Promise<DeleteSessionEntryLifecycleResult> {
   const agentId = parseAgentSessionKey(params.target.canonicalKey)?.agentId ?? params.agentId;
-  const sessionId = result.deletedSessionId;
-  if (
-    result.deleted &&
-    sessionId &&
-    agentId &&
-    result.archivedTranscripts.some((archived) => archived.sessionId === sessionId)
-  ) {
+  if (!result.deleted || !agentId) {
+    return result;
+  }
+  for (const sessionId of new Set(
+    result.archivedTranscripts.map((archived) => archived.sessionId),
+  )) {
     await removeSpillFiles({ agentId, sessionId }).catch((error: unknown) =>
       createSubsystemLogger("session-sqlite").warn(
         `tool output cleanup failed for a deleted session: ${String(error)}`,

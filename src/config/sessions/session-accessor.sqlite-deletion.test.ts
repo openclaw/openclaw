@@ -244,6 +244,26 @@ describe("session deletion and native owner state", () => {
     await fs.rm(path.dirname(file), { recursive: true, force: true });
   });
 
+  // A reset leaves the older transcript and its files; deleting the chat removes both generations.
+  it("removes spill files of historical transcripts the deletion removes", async () => {
+    const historicalId = "historical-spill-session";
+    await replaceSessionEntry({ sessionKey, storePath }, { sessionId: historicalId, updatedAt: 1 });
+    replaceTranscriptEventsSync({ sessionKey, sessionId: historicalId, storePath }, [
+      { type: "session", id: historicalId },
+    ]);
+    await seed(sessionKey, null);
+    replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+      { type: "session", id: sessionId },
+    ]);
+    const historicalFile = await writeSpill(historicalId);
+    const currentFile = await writeSpill(sessionId);
+
+    await removeWithTranscript();
+
+    await expect(fs.stat(path.dirname(historicalFile))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(path.dirname(currentFile))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("cleans repository state in the explicit environment and preserves the ambient same-key session", async () => {
     const ambientEnv = { ...process.env };
     const ambientRepositories = createSessionRepositoryWorkspaceStore({ env: ambientEnv });
