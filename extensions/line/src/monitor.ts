@@ -1,7 +1,6 @@
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import type { ChannelAccountSnapshot } from "openclaw/plugin-sdk/channel-contract";
 import { hasFinalInboundReplyDispatch } from "openclaw/plugin-sdk/channel-inbound";
-import type { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveChannelStreamingBlockEnabled } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { channelReadyPatch, channelStoppedPatch } from "openclaw/plugin-sdk/gateway-runtime";
@@ -37,7 +36,6 @@ interface MonitorLineProviderOptions {
   accountId?: string;
   config: OpenClawConfig;
   runtime: RuntimeEnv;
-  buildContext: typeof buildChannelInboundEventContext;
   abortSignal?: AbortSignal;
   webhookPath?: string;
   statusSink?: (patch: Omit<ChannelAccountSnapshot, "accountId">) => void;
@@ -62,7 +60,6 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
     accountId,
     config,
     runtime,
-    buildContext,
     abortSignal,
     webhookPath,
     statusSink,
@@ -81,7 +78,6 @@ export async function monitorLineProvider(opts: MonitorLineProviderOptions) {
   const bot = createLineBot({
     accountId,
     runtime,
-    buildContext,
     config,
     onMessage: async (ctx, deliveryControl) => {
       const { ctxPayload, replyToken, route } = ctx;

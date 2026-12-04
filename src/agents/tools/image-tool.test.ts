@@ -57,6 +57,7 @@ import {
   type ToolTextResult,
 } from "./image-tool.test-support.js";
 import { resolveMediaToolInboundRoots } from "./media-tool-shared.js";
+import { createPdfTool } from "./pdf-tool.js";
 
 const buildProviderRegistry = buildMediaUnderstandingRegistry;
 const readProvider = getMediaUnderstandingProvider;
@@ -829,6 +830,50 @@ describe("image tool implicit imageModel config", () => {
       });
     });
   });
+
+  it.each([
+    { provider: "acme", model: "vision-1", prefixed: false, checkTool: true },
+    { provider: "kimchi", model: "vision-1", prefixed: true, checkTool: false },
+  ])(
+    "pairs configured image model $provider/$model",
+    async ({ provider, model, prefixed, checkTool }) => {
+      await withTempAgentDir(async (agentDir) => {
+        await writeAuthProfiles(
+          agentDir,
+          createAuthProfileStoreFixture({
+            [`${provider}:default`]: { type: "api_key", provider, key: "sk-test" },
+          }),
+        );
+        const cfg: OpenClawConfig = {
+          agents: { defaults: { model: { primary: `${provider}/text-1` } } },
+          models: {
+            providers: {
+              [provider]: {
+                baseUrl: "https://example.com",
+                models: [
+                  makeModelDefinition(prefixed ? `${provider}/text-1` : "text-1", ["text"]),
+                  makeModelDefinition(prefixed ? `${provider}/${model}` : model, ["text", "image"]),
+                ],
+              },
+            },
+          },
+        };
+        const { requests } = await executeImplicitImageTool({
+          config: cfg,
+          agentDir,
+          authProfileStore: createAuthProfileStoreFixture({
+            [`${provider}:default`]: { type: "api_key", provider, key: "sk-test" },
+          }),
+        });
+        expect(requests).toEqual([`${provider}/${prefixed ? `${provider}/${model}` : model}`]);
+        if (checkTool) {
+          // Direct image factories retain their shipped directory-backed auth contract.
+          expect(typeof createImageTool({ config: cfg, agentDir })?.execute).toBe("function");
+          expect(typeof createPdfTool({ config: cfg, agentDir })?.execute).toBe("function");
+        }
+      });
+    },
+  );
 
   it("does not pair provider aliases through core normalization", async () => {
     await withTempAgentDir(async (agentDir) => {

@@ -2,17 +2,12 @@ import { json } from "node:stream/consumers";
 import { expect, it } from "vitest";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
-  createApiKeyCredential,
-  createAuthProfileStoreFixture,
-} from "../auth-profiles/credential-fixtures.test-support.js";
-import {
   completionChunk,
   completionConfig,
   completionModelDefinition,
   startCompletionServer,
 } from "../simple-completion.test-support.js";
 import { createRequiredImageTool, ONE_PIXEL_PNG_B64 } from "./image-tool.test-support.js";
-import { createPdfTool } from "./pdf-tool.js";
 
 it.each([
   { provider: "acme", textModel: "text-1", imageModel: "vision-1" },
@@ -32,6 +27,7 @@ it.each([
         {
           api: "openai-completions",
           baseUrl: server.baseUrl,
+          apiKey: "test-key",
           request: { allowPrivateNetwork: true },
           models: [
             completionModelDefinition({ id: textModel }),
@@ -44,18 +40,12 @@ it.each([
         },
       );
       await state.writeConfig(config);
-      await state.writeAuthProfiles(
-        createAuthProfileStoreFixture({
-          [`${provider}:default`]: createApiKeyCredential(provider, "test-key"),
-        }),
-      );
       const options = { config, agentDir: state.agentDir(), workspaceDir: state.workspaceDir };
       const result = await createRequiredImageTool(options).execute("pair", {
         path: `data:image/png;base64,${ONE_PIXEL_PNG_B64}`,
       });
       expect(await Promise.all(requests)).toMatchObject([{ model: imageModel }]);
       expect(result.content).toContainEqual({ type: "text", text: "inspected" });
-      expect(typeof createPdfTool(options)?.execute).toBe("function");
     });
   },
 );
