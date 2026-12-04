@@ -20,6 +20,9 @@ openclaw gateway restart
 openclaw gateway uninstall
 ```
 
+On Windows, if you use `gateway install --force --port` to move a Scheduled Task Gateway
+to a port already in use, the install returns an error and leaves the existing Gateway running.
+
 When `openclaw gateway install` runs from `npx`, `pnpm dlx`, or another
 temporary copy, the service runs the same OpenClaw version from the `npm` folder
 of the state directory (`~/.openclaw/npm` by default) instead, because the
