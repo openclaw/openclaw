@@ -7,15 +7,20 @@ import CoreText
 import UIKit
 #endif
 
-enum OpenClawChatTypography {
+public enum OpenClawChatTypography {
+    /// Initials and overflow counts are artwork inside fixed-size discs, not Dynamic Type labels.
+    public static func avatarMark(diameter: CGFloat, fraction: CGFloat = 0.4) -> Font {
+        .system(size: diameter * fraction, weight: .semibold)
+    }
+
     static let composerGlyph = Font.system(size: 15, weight: .medium)
+    /// The composer microphone symbols are drawn so this size and weight give the outline mic its
+    /// intended 1.7 pt stroke; Stop shares the regular weight and keeps its square beside it.
+    static let composerMicGlyph = Font.system(size: 15, weight: .regular)
+    static let composerStopGlyph = Font.system(size: 16, weight: .regular)
     static let composerChevronGlyph = Font.system(size: 8, weight: .medium)
     static let composerAttachmentGlyph = Font.system(size: 17, weight: .medium)
     static let composerPrimaryGlyph = Font.system(size: 17, weight: .semibold)
-    /// Composer menu labels read close to the draft's size in a medium weight, as in the Control UI.
-    static var composerControlLabel: Font {
-        body(size: 16, weight: .medium, relativeTo: .callout)
-    }
 
     /// Chat text reads at the system text styles, like Messages: body is 17 pt at the default Dynamic
     /// Type size and follows every setting, up and down. Each role names its style; `readable` keeps a
@@ -61,7 +66,7 @@ enum OpenClawChatTypography {
     }
     #endif
 
-    static var headline: Font {
+    public static var headline: Font {
         display(size: 17, weight: .semibold, relativeTo: .headline)
     }
 
@@ -118,7 +123,7 @@ enum OpenClawChatTypography {
         body(size: 13, weight: .semibold, relativeTo: .footnote)
     }
 
-    static var caption: Font {
+    public static var caption: Font {
         body(size: 12, weight: .regular, relativeTo: .caption)
     }
 

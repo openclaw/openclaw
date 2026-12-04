@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { webhook } from "@line/bot-sdk";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   getSessionBindingService,
@@ -72,6 +73,7 @@ describe("buildLineMessageContext", () => {
     overrides: Partial<Omit<Parameters<typeof buildLineMessageContext>[0], "event">> = {},
   ) =>
     buildLineMessageContext({
+      buildContext: buildChannelInboundEventContext,
       event,
       allMedia: [],
       cfg,
@@ -85,6 +87,7 @@ describe("buildLineMessageContext", () => {
     overrides: Partial<Omit<Parameters<typeof buildLinePostbackContext>[0], "event">> = {},
   ) =>
     buildLinePostbackContext({
+      buildContext: buildChannelInboundEventContext,
       event,
       cfg,
       account,
@@ -526,27 +529,47 @@ describe("buildLineMessageContext", () => {
   });
 
   it.each<{
+    name: string;
     text: string;
     spans: [number, number][];
     expected: string;
     mention?: webhook.TextMessageContent["mention"];
   }>([
+    ...Array.from({ length: 8 }, (_, mask) => mask).flatMap((mask) =>
+      ["", "😂", "e\u0301🇯🇵"].flatMap((prefix, prefixIndex) =>
+        [false, true].map((reverse) => {
+          let text = `${prefix}call foo()`;
+          let expected = text;
+          const spans: [number, number][] = [];
+          for (let slot = 0; slot < 3; slot += 1) {
+            if (slot === 2) {
+              text += " tail ";
+              expected += " tail ";
+            }
+            const empty = (mask & (1 << slot)) !== 0;
+            const alternative = empty ? "()" : "(hello)";
+            spans.push([text.length, alternative.length]);
+            text += alternative;
+            expected += empty ? "[emoji]" : alternative;
+          }
+          return {
+            name: `generated mask=${mask} prefix=${prefixIndex} ${reverse ? "reverse" : "forward"}`,
+            text,
+            spans: reverse ? spans.toReversed() : spans,
+            expected,
+          };
+        }),
+      ),
+    ),
     {
-      text: "😂() (hello)",
-      spans: [
-        [2, 2],
-        [5, 7],
-      ],
-      expected: "😂[emoji] (hello)",
-    },
-    {
+      name: "mention",
       text: "@openclaw3 ()",
       spans: [[11, 2]],
       expected: "@openclaw3 [emoji]",
       mention: { mentionees: [{ type: "user" as const, index: 0, length: 10, isSelf: true }] },
     },
   ])(
-    "projects LINE emoji metadata without losing text: $text",
+    "projects LINE emoji metadata without losing text: $name",
     async ({ text, spans, expected, mention }) => {
       const context = await buildMessageContext(
         createMessageEvent(

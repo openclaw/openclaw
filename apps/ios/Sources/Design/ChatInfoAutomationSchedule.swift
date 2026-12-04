@@ -1,27 +1,36 @@
 import Foundation
 
-/// Renders the approved five-field subset, not a second cron grammar. Everything outside it stays verbatim.
+/// Renders the approved five-field subset, not a second cron grammar.
+/// Anything outside it reads as "Custom schedule"; a row never shows a raw expression.
 struct ChatInfoAutomationSchedule {
     var locale: Locale = .autoupdatingCurrent
     var timeZone: TimeZone = .autoupdatingCurrent
     var now = Date.now
+
+    static var customSchedule: String {
+        String(localized: "Custom schedule")
+    }
 
     func cron(_ expression: String) -> String {
         let fields = expression.split(whereSeparator: \.isWhitespace).map(String.init)
         guard fields.count == 5, fields[3] == "*", fields[2] == "*" || fields[4] == "*",
               let minutes = Self.clockField(fields[0], limit: 60, allowsStep: true),
               let hours = Self.clockField(fields[1], limit: 24, allowsStep: Self.number(fields[0], range: 0...59) == 0)
-        else { return expression }
+        else { return Self.customSchedule }
         let day: String
         if fields[2] != "*" {
             let tokens = fields[2].components(separatedBy: ",")
             let days = tokens.compactMap { Self.number($0, range: 1...31) }
-            guard days.count == tokens.count else { return expression }
+            guard days.count == tokens.count else { return Self.customSchedule }
             day = String(
                 format: String(localized: "Days %@ of the month"),
                 self.list(Set(days).sorted().map(String.init)))
+        } else if let nth = Self.nthWeekday(fields[4]) {
+            // "FRI#2": one weekday of one week each month, at one time.
+            guard hours.count == 1, minutes.count == 1 else { return Self.customSchedule }
+            day = Self.ordinal(nth.week, self.calendar(in: .gmt).weekdaySymbols[nth.weekday])
         } else if fields[4] != "*" {
-            guard let days = Self.weekdays(fields[4]) else { return expression }
+            guard let days = Self.weekdays(fields[4]) else { return Self.customSchedule }
             let calendar = self.calendar(in: .gmt)
             day = days == [1, 2, 3, 4, 5] ? String(localized: "Weekdays") : self
                 .list(days.map { calendar.weekdaySymbols[$0] })
@@ -118,6 +127,24 @@ struct ChatInfoAutomationSchedule {
             return Array(stride(from: 0, to: limit, by: step))
         }
         return self.number(token, range: 0...limit - 1).map { [$0] }
+    }
+
+    private static func nthWeekday(_ value: String) -> (weekday: Int, week: Int)? {
+        let parts = value.components(separatedBy: "#")
+        guard parts.count == 2, let week = self.number(parts[1], range: 1...5),
+              let days = self.weekdays(parts[0]), days.count == 1, !parts[0].contains(where: { $0 == "-" || $0 == "," })
+        else { return nil }
+        return (days[0], week)
+    }
+
+    private static func ordinal(_ week: Int, _ weekday: String) -> String {
+        switch week {
+        case 1: String(format: String(localized: "First %@"), weekday)
+        case 2: String(format: String(localized: "Second %@"), weekday)
+        case 3: String(format: String(localized: "Third %@"), weekday)
+        case 4: String(format: String(localized: "Fourth %@"), weekday)
+        default: String(format: String(localized: "Fifth %@"), weekday)
+        }
     }
 
     private static func weekdays(_ value: String) -> [Int]? {

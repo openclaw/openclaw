@@ -25,6 +25,8 @@ import {
   assertSupportedStateSchemaVersion,
   CONTENT_VERSION_KEY,
   readStateSchemaContentVersion,
+  readStateSchemaContentVersionRow,
+  readStateSchemaVersionMetadata,
 } from "./openclaw-state-db-schema-version.js";
 import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { reconcileOpenClawStateSchemaPublicationAsync } from "./openclaw-state-schema-publication.async.js";
@@ -78,6 +80,32 @@ const read = (database: DatabaseSync, published?: number) =>
   runSqliteReadOperationSync(database, () => readStateSchemaContentVersion(database, published));
 
 describe("shared-state content version facts", () => {
+  it.each(["absent table", "absent row", "present row"] as const)(
+    "reads the previous writer with content metadata (%s) without caching row values",
+    (content) => {
+      const database = openDatabase(content === "present row" ? { marker: 11 } : {});
+      if (content === "absent table") {
+        database.exec("DROP TABLE config_machine_state");
+      }
+      database.exec(`
+        CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, app_version TEXT);
+        INSERT INTO schema_meta VALUES ('primary', '2026.11.6');
+      `);
+      const beforeAdmission = readStateSchemaVersionMetadata(database);
+      expect(beforeAdmission?.app_version).toBe("2026.11.6");
+      if (content === "present row") {
+        expect(readStateSchemaContentVersionRow(database)?.value_json).toBe("11");
+      } else if (content === "absent row") {
+        expect(readStateSchemaContentVersionRow(database)).toBeUndefined();
+      } else {
+        expect(() => readStateSchemaContentVersionRow(database)).toThrow(/no such table/);
+      }
+      database.exec("UPDATE schema_meta SET app_version = '2026.11.13'");
+      expect(readStateSchemaVersionMetadata(database)?.app_version).toBe("2026.11.13");
+      expect(beforeAdmission?.app_version).toBe("2026.11.6");
+    },
+  );
+
   it.each([
     { marker: undefined, expected: [13, 7, 5] },
     { marker: 11, expected: [13, 11, 11] },

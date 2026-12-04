@@ -28,10 +28,8 @@ import {
   resolveAgentWorkspaceDir,
   tryResolveSoleAgentId,
 } from "../agents/agent-scope.js";
-import {
-  prepareSharedAuthStoreOwnership,
-  resolveSharedAuthStorePath,
-} from "../agents/auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
+import { resolveSharedAuthStorePath } from "../agents/auth-profiles/path-resolve.js";
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import {
   prepareLegacyWorkspaceStateReset,
@@ -175,18 +173,22 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
     return;
   }
 
+  // A retired agent is no longer in config; only its completed deletion records its paths.
+  let recorded: typeof existingJournal;
   if (configured || retired) {
     existingJournal = await readAgentDeletionJournalAsync(agentId);
     if (existingJournal?.cleanupCompleted) {
+      recorded = retired ? existingJournal : undefined;
       existingJournal = undefined;
     }
   }
-  const agentDir = existingJournal?.agentDir ?? currentAgentDir;
+  const paths = existingJournal ?? recorded;
+  const agentDir = paths?.agentDir ?? currentAgentDir;
   if (!agentDir) {
     throw new Error(`Agent "${agentId}" deletion has no state directory.`);
   }
-  const workspaceDir = existingJournal?.workspaceDir ?? resolveAgentWorkspaceDir(cfg, agentId);
-  const sessionsDir = existingJournal?.sessionsDir ?? resolveSessionTranscriptsDirForAgent(agentId);
+  const workspaceDir = paths?.workspaceDir ?? resolveAgentWorkspaceDir(cfg, agentId);
+  const sessionsDir = paths?.sessionsDir ?? resolveSessionTranscriptsDirForAgent(agentId);
   // Doctor holds these stores back after deletion history was lost; its restore-first
   // guidance is shown before the user confirms, and printed when --force skips the prompt.
   const heldGuidance = await describeHeldAgentStores(cfg, agentId, process.env);
@@ -387,7 +389,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
       throw error;
     }
 
-    // Purge session store entries for this agent so orphaned sessions cannot be targeted (#65524).
+    // Purge session store entries for this agent so orphaned sessions cannot be targeted.
     const purgeFailed = await purgeAgentSessionStoreEntries(cfg, agentId, {
       runDatabaseCleanup: deletion.runDatabaseCleanup,
     });
@@ -405,7 +407,7 @@ export async function agentsDeleteCommand(opts: AgentsDeleteOptions) {
     const workspaceRetained = sharedWithSurvivor(workspaceDir);
 
     const quietRuntime = opts.json ? { ...runtime, log: () => {} } : runtime;
-    // Only trash the workspace if no other agent can depend on that path (#70890).
+    // Only trash the workspace if no other agent can depend on that path.
     let workspaceCleanupError: Error | undefined;
     const removed: AgentDeleteRemovedPath[] = [];
     const failed: AgentDeleteFailedPath[] = [];

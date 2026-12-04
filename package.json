@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.11.10",
+  "version": "2026.12.2",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -82,7 +82,7 @@
     "THIRD_PARTY_NOTICES.md",
     "dist/",
     "!dist/**/.source-module-urls/**",
-    "!dist/worker/**",
+    "!dist/worker",
     "dist/worker-artifacts/*.tar.gz",
     ".openclaw-lifecycle-pending",
     "!dist/.buildstamp",
@@ -344,7 +344,6 @@
     "!dist/extensions/firecrawl/**",
     "!dist/extensions/fireworks/**",
     "!dist/extensions/fish-audio-speech/**",
-    "!dist/extensions/gbrain/**",
     "!dist/extensions/google-meet/**",
     "!dist/extensions/googlechat/**",
     "!dist/extensions/gmi/**",
@@ -513,7 +512,9 @@
     "!dist/plugin-sdk/skill-authoring-runtime.d.ts",
     "!dist/plugin-sdk/skill-workshop-host-runtime.d.ts",
     "!dist/plugin-sdk/skill-workshop-host-cli.d.ts",
-    "!dist/plugin-sdk/meeting-plugin-entry.d.ts"
+    "!dist/plugin-sdk/meeting-plugin-entry.d.ts",
+    "!dist/plugin-sdk/agent-control-runtime.d.ts",
+    "!dist/plugin-sdk/status-page.d.ts"
   ],
   "type": "module",
   "main": "dist/index.js",
@@ -752,6 +753,9 @@
       "types": "./dist/plugin-sdk/interactive-runtime.d.ts",
       "default": "./dist/plugin-sdk/interactive-runtime.js"
     },
+    "./plugin-sdk/agent-control-runtime": {
+      "default": "./dist/plugin-sdk/agent-control-runtime.js"
+    },
     "./plugin-sdk/outbound-media": {
       "default": "./dist/plugin-sdk/outbound-media.js"
     },
@@ -861,6 +865,10 @@
     },
     "./plugin-sdk/embedding-providers": {
       "default": "./dist/plugin-sdk/embedding-providers.js"
+    },
+    "./plugin-sdk/embedding-native-runtime": {
+      "types": "./dist/plugin-sdk/embedding-native-runtime.d.ts",
+      "default": "./dist/plugin-sdk/embedding-native-runtime.js"
     },
     "./plugin-sdk/embedding-provider-runtime-contract": {
       "types": "./dist/plugin-sdk/embedding-provider-runtime-contract.d.ts",
@@ -1717,6 +1725,9 @@
       "types": "./dist/plugin-sdk/status-helpers.d.ts",
       "default": "./dist/plugin-sdk/status-helpers.js"
     },
+    "./plugin-sdk/status-page": {
+      "default": "./dist/plugin-sdk/status-page.js"
+    },
     "./plugin-sdk/speech": {
       "default": "./dist/plugin-sdk/speech.js"
     },
@@ -1859,6 +1870,7 @@
     "check:changelog-attributions": "node --import ./scripts/tsx.mjs scripts/check-changelog-attributions.mts",
     "check:coercion-helpers": "node --import ./scripts/tsx.mjs scripts/check-coercion-helper-declarations.mts",
     "check:control-ui-controllers": "node --import ./scripts/tsx.mjs scripts/check-control-ui-controllers.mts",
+    "check:control-ui-setting-ids": "node --import ./scripts/tsx.mjs scripts/check-control-ui-setting-ids.mts",
     "check:database-first-legacy-stores": "node --import ./scripts/tsx.mjs scripts/check-database-first-legacy-stores.mts",
     "check:database-dialect-ratchet": "node --import ./scripts/tsx.mjs scripts/check-database-dialect-ratchet.mts",
     "check:database-worker-ratchet": "node --max-old-space-size=4096 --import ./scripts/tsx.mjs scripts/check-database-worker-ratchet.mts",
@@ -1870,13 +1882,12 @@
     "changelog:check": "node scripts/release-changelog.mjs check && node scripts/render-release-changelog.mjs --check",
     "changelog:split": "node scripts/release-changelog.mjs split",
     "changelog:from-docs": "node scripts/render-release-changelog.mjs",
-    "check:env-var-count": "node --import ./scripts/tsx.mjs scripts/check-env-var-count.mts",
+    "check:env-var-count": "node scripts/check-env-var-count.mts",
     "check:browser-inspect-script:swift": "node --import ./scripts/tsx.mjs scripts/generate-browser-inspect-script-swift.mts --check",
     "check:host-env-policy:swift": "node --import ./scripts/tsx.mjs scripts/generate-host-env-security-policy-swift.mts --check",
     "check:import-cycles": "node --import ./scripts/tsx.mjs scripts/check-import-cycles.ts",
-    "check:line-cap-ratchet": "node scripts/check-line-cap-ratchet.mjs",
-    "check:max-lines-ratchet": "node --import ./scripts/tsx.mjs scripts/check-max-lines-ratchet.mts",
     "check:madge-import-cycles": "node --import ./scripts/tsx.mjs scripts/check-madge-import-cycles.ts",
+    "check:lint-disables": "node --import ./scripts/tsx.mjs scripts/check-lint-disables.mts",
     "check:media-download-helpers": "node --import ./scripts/tsx.mjs scripts/check-media-download-helper-roundtrip.mts",
     "check:no-conflict-markers": "node scripts/check-no-conflict-markers.mjs",
     "check:no-runtime-action-load-config": "node --import ./scripts/tsx.mjs scripts/check-no-runtime-action-load-config.mts",
@@ -1888,11 +1899,11 @@
     "runtime:scripts:gen": "node --import ./scripts/tsx.mjs scripts/generate-runtime-script-assets.mjs",
     "runtime:scripts:check": "node --import ./scripts/tsx.mjs scripts/generate-runtime-script-assets.mjs --check",
     "check:script-erasability": "node --disable-warning=ExperimentalWarning scripts/check-script-erasability.mjs",
+    "check:schema-reader-floor": "node --import ./scripts/tsx.mjs scripts/check-schema-reader-floor.mts",
     "check:session-identity-ratchet": "node --import ./scripts/tsx.mjs scripts/check-session-identity-ratchet.mts",
     "check:static-import-sccs": "pnpm check:madge-import-cycles",
     "check:temp-path-guardrails": "node --import ./scripts/tsx.mjs scripts/check-temp-path-guardrails.ts",
     "check:wrapper-shadowing": "node --import ./scripts/tsx.mjs scripts/check-wrapper-shadowing.mts",
-    "check:test-lines-ratchet": "node --import ./scripts/tsx.mjs scripts/check-test-lines-ratchet.mts",
     "check:test-mock-exports": "node --import ./scripts/tsx.mjs scripts/check-test-mock-exports.mts",
     "check:test-timeout-race-ratchet": "node --import ./scripts/tsx.mjs scripts/check-test-timeout-race-ratchet.mts",
     "check:test-types": "pnpm tsgo:test",
@@ -1905,7 +1916,7 @@
     "ci:git-owner:gen": "node scripts/generate-ci-git-owner.mts",
     "frv": "node scripts/frv.mjs",
     "ci:timings": "node scripts/ci-run-timings.mjs --latest-main",
-    "ci:timings:refit": "node --import ./scripts/tsx.mjs scripts/ci-refit-test-timings.mts",
+    "ci:timings:refit": "node scripts/ci-refit-test-timings.mjs",
     "ci:timings:recent": "node scripts/ci-run-timings.mjs --recent 10",
     "ci:timings:trend": "node scripts/ci-run-timings.mjs --trend-hours 72 --compare-hours 12",
     "clean:dist": "node -e \"require('fs').rmSync('dist', {recursive: true, force: true})\"",
@@ -2190,7 +2201,6 @@
     "test:docker:container-image-upgrade": "bash scripts/e2e/container-image-upgrade-docker.sh",
     "test:docker:e2e-build": "bash scripts/e2e/build-image.sh",
     "test:docker:gateway-network": "bash scripts/e2e/gateway-network-docker.sh",
-    "test:docker:gbrain": "bash scripts/e2e/gbrain-docker.sh",
     "test:docker:kitchen-sink-plugin": "bash scripts/e2e/kitchen-sink-plugin-docker.sh",
     "test:docker:kitchen-sink-rpc": "bash scripts/e2e/kitchen-sink-rpc-docker.sh",
     "test:docker:live-acp-bind": "bash scripts/test-live-acp-bind-docker.sh",
@@ -2255,9 +2265,6 @@
     "test:docker:published-driver-linked-root": "env OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT=1 bash scripts/e2e/published-driver-update-docker.sh",
     "test:docker:published-driver-plugin-publication": "env OPENCLAW_PUBLISHED_DRIVER_PLUGIN_PUBLICATION=1 bash scripts/e2e/published-driver-update-docker.sh '' '' 2026.11.5",
     "test:docker:published-driver-release-adoption": "env OPENCLAW_PUBLISHED_DRIVER_OWNED_PREFIX=1 OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP=switch bash scripts/e2e/published-driver-update-docker.sh",
-    "test:docker:published-driver-release-in-place": "env OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT=1 OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP=in-place bash scripts/e2e/published-driver-update-docker.sh '' '' 2026.10.9",
-    "test:docker:published-driver-release-launcher": "env OPENCLAW_PUBLISHED_DRIVER_OWNED_PREFIX=1 OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP=launcher bash scripts/e2e/published-driver-update-docker.sh",
-    "test:docker:published-driver-release-rebind": "env OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT=1 OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP=rebind bash scripts/e2e/published-driver-update-docker.sh '' '' 2026.10.9",
     "test:docker:published-driver-release-rollback": "env OPENCLAW_PUBLISHED_DRIVER_OWNED_PREFIX=1 OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP=rollback bash scripts/e2e/published-driver-update-docker.sh",
     "test:docker:published-driver-scoped-restore": "env OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE=1 bash scripts/e2e/published-driver-update-docker.sh",
     "test:docker:published-driver-update": "bash scripts/e2e/published-driver-update-docker.sh",
@@ -2287,6 +2294,7 @@
     "test:e2e:gateway": "node scripts/run-vitest.mjs run --config test/vitest/vitest.e2e.config.ts",
     "test:e2e:node-auto-update": "node scripts/e2e/lib/node-auto-update/scenario.mjs",
     "test:e2e:openshell": "node --import ./scripts/tsx.mjs scripts/run-with-env.mts OPENCLAW_E2E_OPENSHELL=1 -- node scripts/run-vitest.mjs run --config test/vitest/vitest.e2e.config.ts extensions/openshell/src/backend.e2e.test.ts",
+    "test:e2e:system-event-account": "node scripts/e2e/lib/upgrade-survivor/system-event-account.mjs",
     "test:extension": "node --import ./scripts/tsx.mjs scripts/test-extension.mts",
     "test:extensions": "node scripts/test-projects.mts extensions",
     "test:extensions:batch": "node scripts/test-extension-batch.mts",
@@ -2362,7 +2370,7 @@
     "test:sessions:write-hold": "node --import ./scripts/tsx.mjs scripts/bench-session-manager-write-hold.ts",
     "test:startup:memory": "node --import ./scripts/tsx.mjs scripts/ensure-cli-startup-build.mts && node scripts/check-cli-startup-memory.mjs",
     "test:ui": "pnpm lint:ui:no-raw-window-open && node --import ./scripts/tsx.mjs scripts/ensure-playwright-chromium.mts && pnpm --dir ui test",
-    "test:ui:e2e": "node --import ./scripts/tsx.mjs scripts/ensure-playwright-chromium.mts && node scripts/run-vitest.mjs run --config test/vitest/vitest.ui-e2e.config.ts --configLoader runner",
+    "test:ui:e2e": "node scripts/run-vitest.mjs run --config test/vitest/vitest.ui-e2e.config.ts --configLoader runner",
     "test:unit": "pnpm test:unit:fast && node scripts/run-vitest.mjs run --config test/vitest/vitest.unit.config.ts",
     "test:unit:fast": "node scripts/run-vitest.mjs run --config test/vitest/vitest.unit-fast.config.ts",
     "test:unit:fast:audit": "node --import ./scripts/tsx.mjs scripts/test-unit-fast-audit.mts",
@@ -2404,6 +2412,8 @@
     "ui:solid:inventory": "node --import ./scripts/tsx.mjs scripts/control-ui-solid-inventory.mts",
     "ui:build": "node scripts/ui.js build",
     "ui:parity": "node --import ./scripts/tsx.mjs scripts/control-ui-parity/index.mts",
+    "providers:names:check": "node scripts/generate-provider-display-names.mts --check",
+    "providers:names:gen": "node scripts/generate-provider-display-names.mts",
     "ui:validators:gen": "node --import ./scripts/tsx.mjs scripts/generate-control-ui-validators.mts",
     "ui:validators:check": "node --import ./scripts/tsx.mjs scripts/generate-control-ui-validators.mts --check",
     "ui:check-performance": "node --import ./scripts/tsx.mjs scripts/check-control-ui-performance.mts",
@@ -2474,6 +2484,7 @@
     "@trycua/cua-driver": "0.37.0",
     "@types/pg": "8.23.1",
     "acorn": "8.19.0",
+    "agentprofiles": "0.2.0",
     "chalk": "6.0.1",
     "chrome-devtools-mcp": "1.12.0",
     "clawpdf": "0.3.2",
@@ -2512,7 +2523,6 @@
     "qrcode": "1.5.4",
     "rastermill": "0.4.1",
     "semver": "7.8.5",
-    "tar": "7.5.22",
     "tslog": "5.4.0",
     "typebox": "1.4.3",
     "undici": "8.12.4",
@@ -2574,6 +2584,7 @@
     "string-width": "8.3.0",
     "stylelint": "17.16.0",
     "stylelint-config-recommended": "18.0.0",
+    "tar": "7.5.22",
     "tinyglobby": "0.2.17",
     "tree-sitter-bash": "0.25.1",
     "tsdown": "0.23.4",

@@ -4,8 +4,13 @@ import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-c
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
 import { normalizeGoogleModelId } from "./model-id.js";
+import { formatGoogleOauthApiKey } from "./oauth-token-shared.js";
 import { GOOGLE_GEMINI_DEFAULT_MODEL, applyGoogleGeminiModelDefault } from "./onboard.js";
+import { classifyGooglePlanError, formatGooglePlanError } from "./plan-errors.js";
+import { GOOGLE_PLAN_MODEL_IDS } from "./plan-models.js";
+import { googlePlanAuthMethod, refreshGooglePlanCredential } from "./plan-oauth.js";
 import { loadGoogleLiveCatalog } from "./provider-catalog-runtime.js";
+import { buildGoogleStaticCatalogProvider } from "./provider-catalog.js";
 import googleProviderDiscovery from "./provider-discovery.js";
 import { GOOGLE_GEMINI_PROVIDER_HOOKS } from "./provider-hooks.js";
 import {
@@ -13,6 +18,7 @@ import {
   isModernGoogleModel,
   resolveGoogleGeminiForwardCompatModel,
   resolveGoogleModelApi,
+  splitGoogleThinkingLevelModelId,
 } from "./provider-models.js";
 import {
   isOfficialGoogleAiStudioBaseUrl,
@@ -41,6 +47,7 @@ export function buildGoogleProvider(): ProviderPlugin {
     hookAliases: ["google-antigravity", "google-vertex", "google-interactions"],
     envVars: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     auth: [
+      googlePlanAuthMethod,
       createProviderApiKeyAuthMethod({
         providerId: "google",
         methodId: "api-key",
@@ -58,7 +65,7 @@ export function buildGoogleProvider(): ProviderPlugin {
           choiceLabel: "Gemini API key",
           groupId: "google",
           groupLabel: "Google",
-          groupHint: "Supported API-key setup",
+          groupHint: "Sign in with Google to use Gemini models",
         },
       }),
     ],
@@ -75,6 +82,26 @@ export function buildGoogleProvider(): ProviderPlugin {
         const auth = ctx.resolveProviderApiKey("google");
         if (!auth.apiKey) {
           return null;
+        }
+        // Plan tokens cannot call models.list; Google publishes the plan's fixed model list.
+        if (auth.mode === "oauth") {
+          const catalog = buildGoogleStaticCatalogProvider();
+          return {
+            providers: {
+              google: {
+                ...catalog,
+                models: catalog.models.filter((model) => GOOGLE_PLAN_MODEL_IDS.has(model.id)),
+              },
+            },
+            outcomes: [
+              {
+                provider: "google",
+                ...(auth.profileId ? { profileId: auth.profileId } : {}),
+                status: "ready" as const,
+                listedModelIds: [...GOOGLE_PLAN_MODEL_IDS],
+              },
+            ],
+          };
         }
         return await runLiveProviderCatalog({
           providerId: "google",
@@ -129,6 +156,12 @@ export function buildGoogleProvider(): ProviderPlugin {
         providerId: ctx.provider,
         ctx,
       }),
+    buildUnknownModelHint: ({ provider, modelId }) => {
+      const suffixed = provider === "google" ? splitGoogleThinkingLevelModelId(modelId) : undefined;
+      return suffixed
+        ? `Thinking level is a separate setting, not part of the model id. Use google/${suffixed.baseModelId} and set thinking to ${suffixed.thinkingLevel} (for example \`/think ${suffixed.thinkingLevel}\`).`
+        : undefined;
+    },
     createStreamFn: ({ model }) => {
       if (
         model.api === "google-vertex" ||
@@ -146,6 +179,14 @@ export function buildGoogleProvider(): ProviderPlugin {
       return undefined;
     },
     ...GOOGLE_GEMINI_PROVIDER_HOOKS,
+    // Google AI Ultra plan sign-in: an OAuth credential always runs on the plan route.
+    formatApiKey: formatGoogleOauthApiKey,
+    refreshOAuth: refreshGooglePlanCredential,
+    // Google publishes no usage endpoint for either the plan or API keys.
+    resolveUsageAuth: ({ provider }) => (provider === "google" ? { handled: true } : undefined),
+    classifyFailoverReason: (ctx) =>
+      classifyGooglePlanError(ctx) ?? GOOGLE_GEMINI_PROVIDER_HOOKS.classifyFailoverReason(ctx),
+    formatUserFacingError: formatGooglePlanError,
     resolveFastModeSupport: resolveGoogleFastModeSupport,
     // Gemini 2.5+ delivers reasoning via native thinkingParts (thinkingConfig.includeThoughts).
     // Tagged mode simultaneously injects <think>/<final> which the model opens before a tool

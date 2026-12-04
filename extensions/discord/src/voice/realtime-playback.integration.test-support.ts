@@ -76,7 +76,6 @@ export function createRealtimePlaybackFixture(
       matchedBy: "default",
     },
     audio,
-    playbackQueue: Promise.resolve(),
     processingQueue: Promise.resolve(),
     conversations: new DiscordVoiceConversationQueue(),
     readAudioInputBudget: () => ({ enabled: false }),

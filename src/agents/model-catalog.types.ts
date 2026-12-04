@@ -8,6 +8,7 @@ import type { ModelApi } from "../config/model-config-vocabulary.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import type { ThinkingLevelMap } from "../llm/types.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog-outcome.js";
+import type { ModelServingContextLimit } from "./model-serving-context.js";
 
 export type ModelInputType = "text" | "image" | "audio" | "video" | "document";
 
@@ -29,6 +30,8 @@ export type ModelCatalogEntry = {
   contextWindows?: ModelCatalogContextWindowOption[];
   contextWindowDefault?: string;
   contextTokens?: number;
+  /** Private same-route acquisition fact; never projected to clients. */
+  servingContextLimit?: ModelServingContextLimit;
   /** Provider/catalog-declared total parameter count. */
   parameterCount?: number;
   /** Provider/catalog-declared developer lineage for this exact route; never inferred from ids. */

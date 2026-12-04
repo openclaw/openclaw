@@ -494,16 +494,16 @@ describe("createImageGenerateTool", () => {
     expect(createImageGenerateTool({ config: {} })).toBeNull();
   });
 
-  it("tells agents how to request transparent OpenAI backgrounds", () => {
+  it("describes reference images and transparent OpenAI backgrounds", () => {
     vi.stubEnv("OPENAI_API_KEY", "openai-key");
     stubImageGenerationProviders();
 
     const tool = requireImageGenerateTool(createImageGenerateTool({ config: {} }));
 
-    expect(tool.description).toContain("outputFormat png|webp");
-    expect(tool.description).toContain('background="transparent"');
-    expect(tool.description).toContain("openai.background");
-    expect(tool.description).toContain("gpt-image-1.5");
+    expect(tool.description).toContain("Use image for one reference or images for multiple");
+    expect(tool.description).toContain(
+      'Transparent: outputFormat png|webp + background="transparent"; OpenAI also openai.background, default gpt-image-1.5.',
+    );
     expect(JSON.stringify(tool.parameters)).toContain("openai/gpt-image-1.5");
   });
 
@@ -2060,8 +2060,14 @@ describe("createImageGenerateTool", () => {
     const text = resultText(result);
 
     expect(text).toContain("google (default gemini-3.1-flash-image-preview)");
-    expect(text).toContain("gemini-3.1-flash-image-preview");
-    expect(text).toContain("gemini-3-pro-image-preview");
+    // A hand-written provider list is a sample, never the provider's full catalog.
+    expect(text).toContain(
+      "  examples: gemini-3.1-flash-image-preview, gemini-3-pro-image-preview",
+    );
+    expect(text).toContain(
+      "  not a full list: any model id google serves is accepted as google/<model id>",
+    );
+    expect(text).not.toMatch(/^\s+models:/m);
     expect(text).toContain("auth: set GEMINI_API_KEY / GOOGLE_API_KEY to use google/*");
     expect(text).toContain(
       "auth: set OPENAI_API_KEY or configure an OpenClaw Codex login OAuth profile (not SIWC) for openai/gpt-image-2",
@@ -2108,6 +2114,74 @@ describe("createImageGenerateTool", () => {
     const result = await tool.execute("call-list-model-limits", { action: "list" });
 
     expect(resultText(result)).toContain("editing up to 14 refs depending on model");
+  });
+
+  it("surfaces capabilitiesByModel overrides in list summary and catalog entries", async () => {
+    const baseCapabilities: ImageGenerationProvider["capabilities"] = {
+      generate: {
+        maxCount: 9,
+        supportsSize: false,
+        supportsAspectRatio: true,
+        supportsResolution: false,
+      },
+      edit: {
+        enabled: true,
+        maxCount: 9,
+        maxInputImages: 1,
+        supportsSize: false,
+        supportsAspectRatio: true,
+        supportsResolution: false,
+      },
+      geometry: { aspectRatios: ["1:1", "16:9"] },
+    };
+    const h3Capabilities: ImageGenerationProvider["capabilities"] = {
+      generate: {
+        maxCount: 10,
+        supportsSize: true,
+        supportsAspectRatio: true,
+        supportsResolution: true,
+      },
+      edit: {
+        enabled: true,
+        maxCount: 10,
+        maxInputImages: 16,
+        supportsSize: true,
+        supportsAspectRatio: true,
+        supportsResolution: true,
+      },
+      geometry: { aspectRatios: ["1:1", "16:9"], resolutions: ["1K", "2K", "4K"] },
+      output: { formats: ["png", "jpeg", "webp"] },
+    };
+    vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+      {
+        id: "minimax",
+        label: "MiniMax",
+        defaultModel: "image-01",
+        models: ["image-01", "MiniMax-H3-Image"],
+        capabilities: baseCapabilities,
+        capabilitiesByModel: { "MiniMax-H3-Image": h3Capabilities },
+        generateImage: vi.fn(async () => {
+          throw new Error("not used");
+        }),
+      },
+    ]);
+    const tool = createToolWithPrimaryImageModel("minimax/image-01");
+
+    const result = await tool.execute("call-list-capabilities-by-model", { action: "list" });
+    const text = resultText(result);
+
+    expect(text).toContain("editing up to 16 refs depending on model");
+    expect(text).toContain(
+      "model MiniMax-H3-Image: modes=generate/edit, editing up to 16 refs; resolutions 1K/2K/4K; aspect ratios 1:1, 16:9; formats png/jpeg/webp",
+    );
+    const details = resultDetails(result);
+    const providers = details.providers as Array<Record<string, unknown>>;
+    const minimax = providers[0] as Record<string, unknown>;
+    expect(minimax.capabilitiesByModel).toEqual({ "MiniMax-H3-Image": h3Capabilities });
+    const catalog = minimax.catalog as Array<Record<string, unknown>>;
+    expect(catalog.find((entry) => entry.model === "MiniMax-H3-Image")?.capabilities).toEqual(
+      h3Capabilities,
+    );
   });
 
   it("skips auth hints for prototype-like provider ids", async () => {
@@ -2200,4 +2274,3 @@ describe("createImageGenerateTool", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

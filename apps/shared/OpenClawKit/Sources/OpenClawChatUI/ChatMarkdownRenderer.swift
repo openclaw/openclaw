@@ -52,6 +52,10 @@ struct ChatMarkdownRenderer: View {
             return self == .thinking ? OpenClawChatTypography.callout.italic() : OpenClawChatTypography.body
         }
 
+        func tableCellFont(isHeader: Bool) -> Font {
+            isHeader ? self.proseFont.weight(.semibold) : self.proseFont
+        }
+
         var inlineMath: InlineMathTypography {
             if self.usesTranscriptSize {
                 return .init(size: OpenClawChatTypography.transcriptBodySize, relativeTo: .body)
@@ -95,6 +99,9 @@ struct ChatMarkdownRenderer: View {
     @ScaledMetric(relativeTo: .body) private var quoteGap: CGFloat = 7
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var parentOpenURL
+    #if os(iOS)
+    @Environment(\.openClawChatPullRequestLink) private var pullRequestLink
+    #endif
     @Environment(\.openClawToastPresenter) private var toastPresenter
     /// macOS only: the iPhone confirms through its toast instead.
     @State private var copiedFilePath: String?
@@ -205,6 +212,11 @@ struct ChatMarkdownRenderer: View {
         }
         .environment(\.openClawChatMarkdownFileLabels, fileLabels)
         .environment(\.openURL, OpenURLAction { url in
+            // A mention names someone in the chat; there is nowhere to go.
+            if ChatHumanMentions.profileID(url) != nil { return .handled }
+            #if os(iOS)
+            if let pullRequestLink, pullRequestLink(url) { return .handled }
+            #endif
             guard let file = ChatMarkdownInlineChips.fileTarget(from: url) else {
                 self.parentOpenURL(url)
                 return .handled
@@ -246,7 +258,8 @@ struct ChatMarkdownRenderer: View {
             self.preparation.snapshot(
                 text: text,
                 isComplete: isComplete,
-                defaultDisclosureSummary: String(localized: "Details"))
+                defaultDisclosureSummary: String(localized: "Details"),
+                completed: self.environment.openClawCompletedMarkdownCache)
         case let .snapshot(snapshot):
             snapshot
         }
@@ -326,7 +339,14 @@ struct ChatMarkdownRenderer: View {
     }
 
     func tableView(_ table: ChatMarkdownTable) -> ChatMarkdownTableView {
-        ChatMarkdownTableView(table: table, typography: self.typography)
+        #if os(iOS)
+        // Only the transcript guarantees the reading column's width ceiling.
+        let alwaysScrolls = self.readingPosition != nil && ChatMarkdownTableView.overflowsReplyWidth(
+            cardWidth: ChatColumnLayout.maxColumnWidth, columns: table.header.count)
+        #else
+        let alwaysScrolls = false
+        #endif
+        return ChatMarkdownTableView(table: table, typography: self.typography, alwaysScrolls: alwaysScrolls)
     }
 
     func listView(_ list: ChatMarkdownList) -> ChatMarkdownListView {
@@ -339,11 +359,28 @@ struct ChatMarkdownRenderer: View {
             isStreaming: !self.snapshot.isComplete)
     }
 
+    @ViewBuilder
     private func proseText(
-        _ prose: ChatMarkdownProse, index: Int, fileLabels: [String: String]?, font: Font) -> SwiftUI.Text
+        _ prose: ChatMarkdownProse, index: Int, fileLabels: [String: String]?, font: Font) -> some View
     {
-        guard let reveal = self.reveal, reveal.blockIndex == index else {
-            return prose.renderedText(
+        if let reveal = self.reveal, reveal.blockIndex == index {
+            #if os(iOS)
+            if #available(iOS 18.0, *), prose.supportsDrawnReveal {
+                // The attributed text changes with a displayed append, not with the animation clock.
+                let text = prose.revealLayoutText()
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                    text.textRenderer(ChatStreamingTailRenderer(frame: revealedOpacities(
+                        state: reveal.state,
+                        now: timeline.date.timeIntervalSinceReferenceDate)))
+                }
+            } else {
+                self.attributedReveal(prose, state: reveal.state)
+            }
+            #else
+            self.attributedReveal(prose, state: reveal.state)
+            #endif
+        } else {
+            prose.renderedText(
                 fontSize: self.inlineMathFontSize,
                 font: font,
                 environment: self.environment,
@@ -351,9 +388,14 @@ struct ChatMarkdownRenderer: View {
                 colorScheme: self.colorScheme,
                 fileLabels: fileLabels)
         }
-        return prose.revealedText(
-            frame: revealedOpacities(state: reveal.state, now: reveal.now),
-            textColor: self.textColor)
+    }
+
+    private func attributedReveal(_ prose: ChatMarkdownProse, state: ChatStreamingRevealState) -> some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+            prose.revealedText(
+                frame: revealedOpacities(state: state, now: timeline.date.timeIntervalSinceReferenceDate),
+                textColor: self.textColor)
+        }
     }
 
     /// File chips only in message bodies' response text (web `fileLinks`); the outermost renderer
@@ -374,41 +416,6 @@ struct ChatMarkdownRenderer: View {
 struct ChatMarkdownProseReveal {
     let blockIndex: Int
     let state: ChatStreamingRevealState
-    let now: TimeInterval
-}
-
-/// One mounted renderer owns one prepared source, not a history of Markdown prefixes.
-/// This is intentionally not observable: preparation derives synchronously from the
-/// view's current input and must not schedule another render or show stale content.
-@MainActor
-final class ChatMarkdownPreparation {
-    private struct Input: Equatable {
-        let text: String
-        let isComplete: Bool
-        let defaultDisclosureSummary: String
-    }
-
-    private var prepared: (input: Input, snapshot: ChatMarkdownRenderSnapshot)?
-
-    func snapshot(
-        text: String,
-        isComplete: Bool,
-        defaultDisclosureSummary: String) -> ChatMarkdownRenderSnapshot
-    {
-        let input = Input(
-            text: text,
-            isComplete: isComplete,
-            defaultDisclosureSummary: defaultDisclosureSummary)
-        if let prepared = self.prepared, prepared.input == input {
-            return prepared.snapshot
-        }
-        let snapshot = ChatMarkdownRenderSnapshot(
-            text: text,
-            isComplete: isComplete,
-            defaultDisclosureSummary: defaultDisclosureSummary)
-        self.prepared = (input, snapshot)
-        return snapshot
-    }
 }
 
 @MainActor
@@ -743,6 +750,25 @@ struct ChatMarkdownProse {
         }
     }
 
+    var supportsDrawnReveal: Bool {
+        // The attributed reveal overrides the ink of fading words. Drawing opacity alone
+        // cannot reproduce that override for an explicitly colored word or a tinted link.
+        !self.attributed.runs.contains { $0.link != nil } && !self.tail.contains { piece in
+            piece.wordRange != nil && piece.attributed.runs.contains { $0.foregroundColor != nil }
+        }
+    }
+
+    #if os(iOS)
+    @available(iOS 18.0, *)
+    func revealLayoutText() -> SwiftUI.Text {
+        self.tail.reduce(SwiftUI.Text(self.prefix)) { text, piece in
+            let part = SwiftUI.Text(piece.attributed)
+            guard let range = piece.wordRange else { return text + part }
+            return text + part.customAttribute(ChatStreamingTailWord(range: range))
+        }
+    }
+    #endif
+
     func revealedText(frame: ChatStreamingRevealFrame, textColor: Color) -> SwiftUI.Text {
         self.tail.reduce(SwiftUI.Text(self.prefix)) { text, piece in
             var attributed = piece.attributed
@@ -919,6 +945,41 @@ struct ChatMarkdownProse {
         return AttributedString(attributed[lower..<upper])
     }
 }
+
+#if os(iOS)
+@available(iOS 18.0, *)
+private struct ChatStreamingTailWord: TextAttribute {
+    let range: Range<Int>
+}
+
+@available(iOS 18.0, *)
+private struct ChatStreamingTailRenderer: TextRenderer {
+    let frame: ChatStreamingRevealFrame
+
+    func draw(layout: SwiftUI.Text.Layout, in context: inout GraphicsContext) {
+        func fade(for run: SwiftUI.Text.Layout.Run) -> Double? {
+            guard let word = run[ChatStreamingTailWord.self] else { return nil }
+            return self.frame.fading.first { $0.characterRange == word.range }?.opacity
+        }
+        for line in layout {
+            guard line.contains(where: { fade(for: $0) != nil }) else {
+                context.draw(line)
+                continue
+            }
+            for run in line {
+                if let opacity = fade(for: run) {
+                    guard opacity > 0 else { continue }
+                    var faded = context
+                    faded.opacity *= opacity
+                    faded.draw(run)
+                } else {
+                    context.draw(run)
+                }
+            }
+        }
+    }
+}
+#endif
 
 private struct ChatInlineMathAccessibilityModifier: ViewModifier {
     let label: String?

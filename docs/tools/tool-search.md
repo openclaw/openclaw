@@ -43,9 +43,12 @@ directory of the available trusted tool names, plus the structured
 lists names only: `tool_search` returns input signatures and `tool_describe`
 full schemas on demand, so descriptions are not repeated on every request.
 Setting `tools.toolSearch: true` or an object without a mode selects this
-structured surface. Direct-only tools remain visible alongside the controls, and so
-do OpenClaw tools that poll by design (such as `agents_wait` and `subagents`), so
-the tool repeat guard sees their own repeat exemption. On
+structured surface. Direct-only tools remain visible alongside the controls.
+Tools that poll by design (such as `agents_wait` and `subagents`) stay deferred:
+`dispatch_action` carries their repeat exemption, so polling them through it is
+not flagged as a repeat. A tool family is shown or deferred as one unit: the
+delegation family (`sessions_spawn`, `subagents`, `agents_wait`) is visible only
+together, so the model never takes some members for the whole capability. On
 the default OpenClaw runner, an admitted `progress_card` also appears with its
 full schema in the first model request, so the agent can update the card
 without searching.
@@ -108,9 +111,9 @@ run:
 3. List eligible MCP tools through the session MCP runtime.
 4. Add eligible client tools supplied for the current run.
 5. Apply optional include/exclude selectors to the eligible catalog. Keep
-   unselected and excluded tools, core coding primitives, polling tools and
-   direct-only tools model-visible; index compact descriptors for selected
-   eligible tools.
+   unselected and excluded tools, core coding primitives and direct-only tools
+   model-visible, with the rest of their tool family; index compact descriptors
+   for selected eligible tools.
 6. Add a size-limited capability directory filtered by policy to the cache-stable
    system-prompt prefix. Selection uses fixed rules unless the usage-ranked
    tool index lab is enabled.
@@ -122,14 +125,17 @@ run:
 At execution time every real tool call returns to OpenClaw, where the normal
 policy, approval, hook, logging, and result handling still apply.
 
-Network-backed results use the active model's normal tool-result budget, including
-the external-content wrapper and sanitization overhead. Tool Search does not
-apply a separate 20,000-character ceiling.
+`dispatch_action` shows the model the target tool's own content blocks, the same
+text a direct call returns; network text blocks are framed as external content.
+A page sized for a direct call therefore fits a dispatched call. Each structured
+control call carries the network provenance of its own result or error.
 
-If a complete network result cannot fit, Tool Search omits the payload rather than
-showing a partial page with a misleading continuation cursor. For a read-only
-operation, request a smaller page from the same starting position. The original
-operation has already run; do not repeat a mutation just to recover its output.
+If a result cannot fit, it is bounded like any other tool result: the model gets
+the sanitized start and end of the result inline, and the full text goes to a
+private file named in a `Full output:` footer that the agent can read with `read`
+or search. The notice says the inline text is incomplete, so a continuation
+cursor in it must not be followed. A reader that cannot open Gateway files (for
+example a sandboxed or remote agent) gets the same notice without a path.
 
 ## Modes
 
@@ -445,8 +451,8 @@ description, including `outputSchema`, for runtime consumers.
 ### Call
 
 `dispatch_action` accepts a tool `id` and its target `args`, calls the selected tool
-through OpenClaw, and returns the `{ tool, result }` envelope. The model-facing
-`result` contains the target's content and model-relevant status fields.
+through OpenClaw, and returns the target's own content blocks to the model. The
+tool-call details keep the `{ tool, result }` record with the full target result.
 OpenClaw validates a trusted core or plugin tool's declared input schema before
 execution. Missing required arguments, incorrect types, and forbidden
 properties return actionable tool errors instead of executing the tool;

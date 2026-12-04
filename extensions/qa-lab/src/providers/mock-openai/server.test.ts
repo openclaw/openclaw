@@ -18,7 +18,6 @@ import {
   respondOpenAi,
   readResponse,
   responseOpenAi,
-  streamOpenAi,
   streamOpenAiText,
   streamResponse,
   streamText,
@@ -682,13 +681,7 @@ describe("qa mock openai server", () => {
           ],
         },
         "tool search qa check target=fake_plugin_tool_17. Call exactly that tool once and then summarize.",
-        toolResult(
-          "call_tool_call_1",
-          JSON.stringify({
-            tool: { name: "fake_plugin_tool_17" },
-            result: { content: [{ type: "text", text: "FAKE_PLUGIN_OK fake_plugin_tool_17" }] },
-          }),
-        ),
+        toolResult("call_tool_call_1", "FAKE_PLUGIN_OK fake_plugin_tool_17"),
       ),
       "FAKE_PLUGIN_OK fake_plugin_tool_17",
     ],
@@ -1241,27 +1234,33 @@ describe("qa mock openai server", () => {
     });
   });
 
-  it("keeps compaction retry planning across continuation prompts", async () => {
+  it("finishes the compaction write across a continuation and releases it for the next task", async () => {
     const server = await startMockServer();
-
-    const writePlan = await streamOpenAi(
-      server,
-      userInputs(compactionPrompt, "Continue after compaction."),
-    );
-    expect(await writePlan.text()).toContain('"name":"write"');
-
-    expect(
-      await openAiReply(
-        server,
-        userInputs(
-          compactionPrompt,
-          makeToolOutput("Successfully wrote 41 bytes to compaction-retry-summary.txt"),
-          "Continue after compaction.",
-        ),
+    const input = userInputs(compactionPrompt, "Continue after compaction.");
+    const write = findToolCall(await respondOpenAi(server, input), "write");
+    const written = [
+      ...input,
+      write,
+      toolResult(
+        callIdOf(write, "write"),
+        "Successfully wrote 41 bytes to compaction-retry-summary.txt",
       ),
-    ).toContain("replay unsafe after write");
+    ];
+    const final = await respondOpenAi(server, userInputs(...written, "Continue after compaction."));
+    expect(outputText(final)).toContain("replay unsafe after write");
+    const next = await respondOpenAi(
+      server,
+      userInputs(
+        ...written,
+        ...outputItems(final),
+        "/tool image_generate action=generate prompt=lighthouse",
+      ),
+      { tools: [IMAGE_GENERATE_TOOL] },
+    );
+    expect(outputItems(next)).toContainEqual(
+      expect.objectContaining({ type: "function_call", name: "image_generate" }),
+    );
   });
-
   it.each([
     {
       name: "historical direct-fallback completion",
@@ -1338,17 +1337,7 @@ describe("qa mock openai server", () => {
     expect(
       await reply(
         server,
-        userInputs(
-          prompt,
-          call,
-          toolResult(
-            String(call.call_id),
-            JSON.stringify({
-              tool: { id: "write", name: "write", source: "core" },
-              result: { content: [{ type: "text", text: "Wrote 40 bytes" }] },
-            }),
-          ),
-        ),
+        userInputs(prompt, call, toolResult(String(call.call_id), "Wrote 40 bytes")),
         { tools },
       ),
     ).toContain("QA-SUBAGENT-TERMINAL-INTERNAL-MUST-NOT-LEAK");
@@ -2633,7 +2622,6 @@ describe("qa mock openai server", () => {
       }
     }
   });
-  /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
   function expectTextOnly(response: unknown, text: string) {
     expect(outputText(response)).toBe(text);
     expectNoTool(response);

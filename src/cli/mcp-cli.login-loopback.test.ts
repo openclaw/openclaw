@@ -2,7 +2,9 @@ import { createServer } from "node:net";
 import type { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTempHome } from "../config/home-env.test-harness.js";
+import * as loopback from "../infra/oauth-loopback-callback.js";
 import { getFreePort } from "../test-utils/ports.js";
+import type { WizardPrompter } from "../wizard/prompts.js";
 import {
   cleanupMcpCliTestState,
   createMcpProgram,
@@ -10,6 +12,13 @@ import {
   mcpCliMocks as mocks,
   resetMcpCliTestState,
 } from "./mcp-cli.test-harness.js";
+
+const stdinTtyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+const pasteText = vi.hoisted(() => vi.fn<WizardPrompter["text"]>());
+vi.mock("../wizard/clack-prompter.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../wizard/clack-prompter.js")>()),
+  createClackPrompter: () => ({ text: pasteText }),
+}));
 
 let program: Command;
 
@@ -63,9 +72,18 @@ describe("mcp login loopback callback", () => {
     vi.spyOn(mocks.runtime, "log").mockReset();
     vi.spyOn(mocks.runtime, "writeJson").mockImplementation(() => {});
     program = createMcpProgram();
+    Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+    pasteText.mockReset();
   });
 
-  afterEach(cleanupMcpCliTestState);
+  afterEach(async () => {
+    if (stdinTtyDescriptor) {
+      Object.defineProperty(process.stdin, "isTTY", stdinTtyDescriptor);
+    } else {
+      Reflect.deleteProperty(process.stdin, "isTTY");
+    }
+    await cleanupMcpCliTestState();
+  });
 
   it("binds the final redirect before printing it and exchanges the captured code", async () => {
     await withServer(async () => {
@@ -107,6 +125,61 @@ describe("mcp login loopback callback", () => {
       expect(mocks.runtime.log).toHaveBeenCalledWith('MCP OAuth credentials saved for "docs".');
       expect(mocks.completeMcpOAuthAuthorization).not.toHaveBeenCalled();
       expect(mocks.runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("Open this URL"));
+    });
+  });
+
+  it("completes a local TTY login from paste without a loopback request", async () => {
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    const redirectUrl = "http://127.0.0.1:34567/oauth/callback";
+    const close = vi.fn(async () => undefined);
+    vi.spyOn(loopback, "startOAuthLoopbackCallbackServer").mockResolvedValue({
+      redirectUrl,
+      waitForCallback: () => Promise.withResolvers<never>().promise,
+      complete: vi.fn(),
+      close,
+    });
+    pasteText.mockImplementation(async ({ validate }) => {
+      const input = `${redirectUrl}?code=pasted&state=state-1234567890&iss=https%3A%2F%2Fauth.example.com`;
+      expect(validate?.(input)).toBeUndefined();
+      expect(validate?.(`${redirectUrl}?code=wrong&state=wrong`)).toEqual(expect.any(String));
+      return input;
+    });
+    await withServer(async () => {
+      mockRedirectFlow(redirectUrl);
+      await login();
+      expect(pasteText).toHaveBeenCalledOnce();
+      expect(mocks.completeMcpOAuthAuthorization.mock.calls[0]?.[2]).toEqual({
+        code: "pasted",
+        iss: "https://auth.example.com",
+      });
+      expect(close).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("aborts the open TTY paste prompt when the listener completes", async () => {
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    const redirectUrl = "http://127.0.0.1:34567/oauth/callback";
+    const callback = Promise.withResolvers<loopback.OAuthLoopbackCallbackResult>();
+    vi.spyOn(loopback, "startOAuthLoopbackCallbackServer").mockResolvedValue({
+      redirectUrl,
+      waitForCallback: () => callback.promise,
+      complete: vi.fn(),
+      close: vi.fn(async () => undefined),
+    });
+    pasteText.mockImplementation(async () => {
+      callback.resolve({
+        type: "authorization_code",
+        code: "browser",
+        state: "state-1234567890",
+        parameters: new URLSearchParams(),
+      });
+      return await Promise.withResolvers<string>().promise;
+    });
+    await withServer(async () => {
+      mockRedirectFlow(redirectUrl);
+      await login();
+      expect(pasteText.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+      expect(mocks.completeMcpOAuthAuthorization.mock.calls[0]?.[2]).toEqual({ code: "browser" });
     });
   });
 

@@ -8,9 +8,11 @@ import type {
 import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
-import type { OperatorAdmissionContext } from "../gateway/operator-admission.js";
+import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
 import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
+import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
+import { prepareSessionPrincipalRunAuthority } from "../gateway/session-sharing-authorization-async.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
@@ -26,7 +28,7 @@ import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-re
 import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
-import { owe, readPendingOwed, withhold, type Owed } from "../sessions/owed.js";
+import { owe, readPendingOwed, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
 import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
@@ -40,6 +42,7 @@ import {
 import {
   appendExecTimeoutRetryGuidance,
   hasExitWake,
+  renderExecDroppedOutputNote,
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
@@ -71,6 +74,7 @@ export function prepareExecExitNotification(
   }
   return captureSessionEventTarget(owner, targetKey, {
     operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
+    retainScheduledOrigin: true,
     // The completion continues the requester's own command, not a new sender's request.
     retainRequesterOwner: true,
   }).then(
@@ -224,7 +228,6 @@ function prepareExecExitWake(
   if (session.exitReason === "manual-cancel" && session.finalizationFailed !== true) {
     return undefined;
   }
-  // The retained tail (last 2,000 chars) lets the woken turn act; the output file has the rest.
   const tail = session.tail;
   const output = tail.trim();
   if (
@@ -238,28 +241,26 @@ function prepareExecExitWake(
   const header = `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${
     formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s"
   })`;
-  const file = session.outputFile;
-  const summary = !output
-    ? `${header} with no output.`
-    : session.totalOutputChars <= tail.length
-      ? `${header}:\n${output}`
-      : file
-        ? `${header}, last ${tail.length} of ${session.totalOutputChars} output chars:\n${output}\n${renderExecOutputFile(file)}`
-        : // Sandbox, node and durable commands keep no host output file.
-          `${header}, last ${tail.length} of ${session.totalOutputChars} output chars (${
-            session.totalOutputChars > session.aggregated.length
-              ? `process log keeps the last ${session.aggregated.length}; earlier output was discarded`
-              : "process log has the rest"
-          }):\n${output}`;
+  let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
+  if (output && session.totalOutputChars > tail.length) {
+    const preview = `${header}, last ${tail.length} of ${session.totalOutputChars} output chars`;
+    if (session.outputFile) {
+      summary = `${preview}:\n${output}\n${renderExecOutputFile(session.outputFile)}`;
+    } else {
+      const note = renderExecDroppedOutputNote(session);
+      summary = note
+        ? `${preview}:\n${note}${output}`
+        : `${preview} (process log has the rest):\n${output}`;
+    }
+  }
   return appendExecTimeoutRetryGuidance(summary, session.exitReason);
 }
 
-/** The requester whose turn started the command, as a saved source; none when unavailable. */
+/** Preserve unavailable custody: it must never turn into a session-principal fallback. */
 export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
-  const source = captureQueuedOperatorRecoverySource(
+  return captureQueuedOperatorRecoverySource(
     target && readSessionEventTargetOperatorAuthority(target),
   );
-  return source?.kind === "unavailable" ? undefined : source;
 }
 
 /**
@@ -269,7 +270,7 @@ export function captureExecRequesterSource(target: SessionEventTarget | undefine
 export async function captureOwedRequesterTarget(
   to: ChatRef,
   source: unknown,
-  context: OperatorAdmissionContext | undefined,
+  context: GatewayRequestContext | undefined,
   assertCurrent: () => void,
 ): Promise<{ target: SessionEventTarget; release: () => void }> {
   if (!context) {
@@ -281,16 +282,34 @@ export async function captureOwedRequesterTarget(
     source,
     assertCurrent,
   });
+  let assertAuthorized = () => {};
+  let target: SessionEventTarget;
   try {
-    const target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
+    target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
       operatorAuthority: admitted.authority,
-      assertCurrent,
+      assertCurrent: () => {
+        assertCurrent();
+        assertAuthorized();
+      },
     });
-    return { target, release: admitted.release };
   } catch (error) {
     admitted.release();
     throw error;
   }
+  // The session-run owner takes custody of the source and verifies the physical destination,
+  // selected agent, session incarnation, sharing permission, and required sandbox together.
+  const authorized = await prepareSessionPrincipalRunAuthority({
+    ...to,
+    sessionId: target.sessionId,
+    profileId: admitted.authority.profileId,
+    preserveRecordedSource: true,
+    participationCeiling: admitted.authority.participationCeiling,
+    restored: admitted,
+    context,
+    assertCurrent,
+  });
+  assertAuthorized = authorized.assertCurrent;
+  return { target, release: authorized.release };
 }
 
 /**
@@ -397,7 +416,13 @@ async function notifyOnExit(
     }
     try {
       // A restored process carries its saved requester; a live one has it on the captured target.
-      const operatorSource = session.operatorSource ?? captureExecRequesterSource(target);
+      const operatorSource =
+        session.operatorSource ??
+        captureExecRequesterSource(target) ??
+        ({
+          kind: "unavailable",
+          reason: "no-source",
+        } as const);
       // The result is stored before any delivery: a Goal check or restart sees it from here on.
       const owed: Owed = {
         id: `exec:${processSessionInstanceId(session)}`,
@@ -405,7 +430,7 @@ async function notifyOnExit(
         kind: "exec",
         text: eventText,
         // Restart recovery replays the requester through admission, not the session principal.
-        ...(operatorSource ? { originFacts: { operatorSource } } : {}),
+        originFacts: { operatorSource },
       };
       // The completion outlives the turn that started the command, so it stores and wakes under
       // its own session actor and work scope: an incognito turn's actor and signal end with it.
@@ -422,6 +447,14 @@ async function notifyOnExit(
               return false;
             },
           );
+          if (
+            stored &&
+            session.operatorSource &&
+            isMissingOwedExecRequester(session.operatorSource)
+          ) {
+            await retireOwedOutput(owed, target.sessionId, () => target.assertCurrent?.());
+            return;
+          }
           let admitted: { target: SessionEventTarget; release: () => void } | undefined;
           if (session.operatorSource) {
             // A restored process wakes as its requester, admitted again now. If their access

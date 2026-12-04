@@ -150,7 +150,7 @@ describe("Codex subagent native tool policy", () => {
     expect(policy.toolPolicyRestricted).toBe(false);
     const config = threadConfig(policy);
     expect(config["features.code_mode"]).toBe(true);
-    expect(config["agents.enabled"]).toBeUndefined();
+    expect(config).not.toHaveProperty(["agents.enabled"]);
   });
 
   it("restricts the whole native surface for an unaudited denial", async () => {
@@ -192,18 +192,16 @@ describe("Codex subagent native tool policy", () => {
       sessionId: "policy-child",
       config: { ...testCase.config, session: { store } },
     });
-    // Direct OpenClaw denial and native restriction must agree on the denied effect.
+    // The named OpenClaw tools stay denied without restricting Codex-native tools.
     for (const tool of ["gateway", "openclaw", "sessions_send", "conversations_turn"]) {
       expect(isToolAllowedByPolicies(tool, policy.runtimePolicies), tool).toBe(false);
     }
-    // Session and conversation denies keep the native shell and file surface,
-    // and are enforced by disabling native delegation (the native tools that
-    // can address other threads).
+    // The child's depth policy, not these tool denies, owns native delegation.
     expect(policy.toolPolicyRestricted).toBe(false);
     const config = threadConfig(policy);
     expect(config["features.code_mode"]).toBe(true);
     for (const key of ["agents.enabled", "features.multi_agent", "features.multi_agent_v2"]) {
-      expect(config[key], key).toBe(false);
+      expect(config).not.toHaveProperty([key]);
     }
   });
 

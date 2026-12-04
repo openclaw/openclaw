@@ -8,9 +8,14 @@ import UniformTypeIdentifiers
 enum ChatInfoRead<Value: Sendable>: Sendable {
     case loading, loaded(Value), failed
 
-    /// A failed re-read (the page reappears after the gallery) keeps what is already on screen.
+    /// Only a complete reply replaces known content, including a known empty catalog.
     func replaced(by next: Self) -> Self {
-        if case .loaded = self, case .failed = next { return self }
+        if case .loaded = self {
+            switch next {
+            case .loading, .failed: return self
+            case .loaded: break
+            }
+        }
         return next
     }
 }
@@ -40,29 +45,18 @@ extension ChatInfoVisit {
             if case let .loaded(items) = read { return .loaded(Self.newestFirst(items)) }
             return read
         }
-        guard let gatewayID = self.catalogGatewayID,
-              let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID),
-              let bytes = try? JSONEncoder().encode(Self.mediaQuery(for: self.catalogTarget)), let json = String(
-                  bytes: bytes,
-                  encoding: .utf8),
-              let data = try? await app.operatorSession.request(
-                  method: "artifacts.list",
-                  paramsJSON: json,
-                  ifCurrentRoute: route),
-              let list = try? await GatewayPayloadDecoding.decode(ArtifactsListResult.self, from: data),
-              list.nextcursor == nil, list.omittedoversized != true else { return .failed }
+        guard app.isOperatorGatewayConnected, let gatewayID = self.catalogGatewayID,
+              let route = await app.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return .loading }
+        guard let bytes = try? JSONEncoder().encode(Self.mediaQuery(for: self.catalogTarget)), let json = String(
+            bytes: bytes,
+            encoding: .utf8),
+            let data = try? await app.operatorSession.request(
+                method: "artifacts.list",
+                paramsJSON: json,
+                ifCurrentRoute: route),
+            let list = try? await GatewayPayloadDecoding.decode(ArtifactsListResult.self, from: data),
+            list.nextcursor == nil, list.omittedoversized != true else { return .failed }
         return .loaded(Self.newestFirst(list.artifacts))
-    }
-
-    /// Everything that changes a tile's picture. Size guards transcript ids, which repeat by position after a reset.
-    @MainActor func thumbnailKey(for item: ArtifactSummary, in app: NodeAppModel) -> String? {
-        guard let gatewayID = app.isLocalChatFixtureEnabled ? ScreenshotFixtureMode.gatewayID : self.catalogGatewayID
-        else { return nil }
-        let target = self.catalogTarget
-        return [
-            gatewayID, target.agentID ?? "", target.sessionKey, item.id, String(item.sizebytes ?? -1),
-            String(IOSMediaArtifactLoader.tilePreviewWidth),
-        ].joined(separator: "\n")
     }
 
     @MainActor func readArtifact(_ item: ArtifactSummary, thumbnail: Bool, in app: NodeAppModel) async throws -> Data {
@@ -106,8 +100,14 @@ extension ChatInfoVisit {
 struct ChatInfoMedia: View {
     let visit: ChatInfoVisit
     @Environment(NodeAppModel.self) private var app
-    @State private var media: ChatInfoRead<[ArtifactSummary]> = .loading
-    @State private var attempt = 0
+    @Environment(ChatInfoCatalog.self) private var catalog
+    @State private var failed = false
+
+    private var media: ChatInfoRead<[ArtifactSummary]> {
+        self.catalog.media.replaced(by: self.failed ? .failed : .loading)
+    }
+
+    @State private var attempt: UInt64 = 0
     @State private var stripVisible = false
     @State private var requestedID: String?
     @State private var showsGallery = false
@@ -133,13 +133,20 @@ struct ChatInfoMedia: View {
         } content: {
             self.card
         }
-        .task(id: self.attempt) {
+        .task(id: [self.app.operatorAuthorityGeneration, self.attempt]) {
+            self.failed = false
             let media = await self.visit.loadMedia(in: self.app)
-            if !Task.isCancelled { self.media = self.media.replaced(by: media) }
+            guard !Task.isCancelled else { return }
+            switch media {
+            case .loaded: self.catalog.media = media
+            case .failed: self.failed = true
+            case .loading: break
+            }
         }
         .modifier(ChatInfoArtifactViewer(visit: self.visit, items: self.items, requestedID: self.$requestedID))
         .navigationDestination(isPresented: self.$showsGallery) {
             ChatInfoGallery(visit: self.visit, items: self.items)
+                .environment(self.catalog)
         }
     }
 
@@ -165,7 +172,8 @@ struct ChatInfoMedia: View {
                             visit: self.visit,
                             item: item,
                             stripVisible: self.stripVisible,
-                            requestedID: self.$requestedID)
+                            isOpening: self.requestedID != nil,
+                            open: { self.requestedID = item.id })
                             .frame(width: 72, height: 72).clipShape(.rect(cornerRadius: 10))
                     }
                     if items.count > ChatInfoVisit.stripLimit {
@@ -198,7 +206,7 @@ struct ChatInfoMedia: View {
             failure: String(localized: "Couldn’t load media and files"),
             state: state)
         {
-            self.media = .loading
+            self.failed = false
             self.attempt += 1
         }
     }
@@ -223,27 +231,31 @@ struct ChatInfoMediaButton: View {
     let visit: ChatInfoVisit
     let item: ArtifactSummary
     let stripVisible: Bool
-    @Binding var requestedID: String?
+    let isOpening: Bool
+    let open: () -> Void
+    @Environment(ChatInfoCatalog.self) private var catalog
     @Environment(NodeAppModel.self) private var app
 
     var body: some View {
         let supported = self.item.download["mode"]?.value as? String != "unsupported"
-        let key = self.visit.thumbnailKey(for: self.item, in: self.app)
-        Button { self.requestedID = self.item.id } label: {
+        // The catalog identity includes the viewer and physical session (artifact IDs can repeat after Reset).
+        let width = IOSMediaArtifactLoader.tilePreviewWidth
+        let key = "\(self.catalog.id):\(self.item.id):\(self.item.sizebytes ?? -1):\(width)"
+        Button(action: self.open) {
             ChatInfoMediaTile(
                 symbol: ChatInfoMedia.symbol(for: self.item),
                 isImage: supported && self.item.type == "image",
                 stripVisible: self.stripVisible,
-                cached: key.flatMap(ChatInfoThumbnails.image(for:)))
+                cached: ChatInfoThumbnails.image(for: key))
             {
                 let data = try await self.visit.readArtifact(self.item, thumbnail: true, in: self.app)
                 guard let image = UIImage(data: data) else { throw URLError(.cannotDecodeContentData) }
-                if let key { ChatInfoThumbnails.store(image, for: key) }
+                ChatInfoThumbnails.store(image, for: key)
                 return image
             }
         }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: self.item.title))
             .accessibilityIdentifier("chat-info-media-" + self.item.id)
-            .disabled(!supported || self.requestedID != nil)
+            .disabled(!supported || self.isOpening)
     }
 }
 
@@ -285,7 +297,7 @@ struct ChatInfoArtifactViewer: ViewModifier {
 }
 
 /// Tile thumbnails for the life of the app, so the gallery and a reopened page draw what a tile already fetched.
-/// Memory only, like the transcript's images; keys come from `ChatInfoVisit.thumbnailKey`.
+/// Memory only, like the transcript's images; keys are scoped to a retained catalog.
 @MainActor
 enum ChatInfoThumbnails {
     private static let images: NSCache<NSString, UIImage> = {

@@ -443,7 +443,7 @@ suite.define(() => {
       await expectDetailRequests(gateway);
     }));
 
-  it("keeps a toggled desktop filter disclosure open while the route settles", () =>
+  it("searches on Enter and keeps other filters behind one desktop button", () =>
     suite.withPage(
       { viewport: { width: 1440, height: 900 }, locale: "en-US" },
       async ({ page }) => {
@@ -453,15 +453,19 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}meetings`);
         const view = page.locator("openclaw-meetings-page");
         await view.getByRole("link", { name: /Design review/ }).waitFor();
-        const disclosure = view.locator(".transcripts-filters details");
-        await disclosure.locator("summary").click();
+        await expectAbsent(view.locator(".transcripts-filters details"));
         const search = view.getByRole("searchbox", { name: "Search meetings", exact: true });
         await search.fill("design");
         await search.press("Enter");
         await page.waitForURL(/query=design/u);
-        await view.getByRole("link", { name: /Design review/ }).waitFor();
-        await page.waitForTimeout(500);
-        expect(await disclosure.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(
+        const trigger = view.getByRole("button", { name: "Filters", exact: true });
+        await trigger.click();
+        const provider = page.getByRole("searchbox", { name: "Provider", exact: true });
+        await provider.fill("discord-voice");
+        await page.getByRole("button", { name: "Filter", exact: true }).click();
+        await page.waitForURL(/providerId=discord-voice/u);
+        expect(new URL(page.url()).searchParams.get("query")).toBe("design");
+        expect(await trigger.evaluate((element) => element.classList.contains("active"))).toBe(
           true,
         );
       },
@@ -496,6 +500,15 @@ suite.define(() => {
 
       await trigger.click();
       await panel.waitFor();
+      // The modal backdrop must also intercept taps at the outer edge of its trigger.
+      await expect
+        .poll(() =>
+          trigger.evaluate((button) => {
+            const { right, top, height } = button.getBoundingClientRect();
+            return document.elementFromPoint(right - 1, top + height / 2)?.className;
+          }),
+        )
+        .toContain("oc-sheet__backdrop");
       await panel.getByRole("searchbox", { name: "Provider", exact: true }).fill("discord-voice");
       await panel.getByLabel("Started on or after", { exact: true }).fill("2026-08-01");
       await panel.getByRole("button", { name: "Filter", exact: true }).click();

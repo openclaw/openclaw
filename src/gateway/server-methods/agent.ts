@@ -28,31 +28,18 @@ export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
   const gatewayClient = client ?? null;
   const prepared = prepareExactAgentTurnWait(context, params);
   let profiles: ReturnType<typeof prepareSessionSharingProfiles> | undefined;
-  const canReadRun = async (
+  // The caller can read the run's session as it was when the run ended: the same session row
+  // (not a replacement at the same key) and the session read check that history uses.
+  const readsRunSession = async (
     run: Readonly<AgentJobSession> | undefined,
-    options: { restored?: boolean; publish?: () => void },
+    publish?: () => void,
   ) => {
-    if (!gatewayClient?.authenticatedUserProfile || isGatewayAdmin(gatewayClient)) {
-      options.publish?.();
-      return true;
-    }
-    const preparedProfiles = await (profiles ??= prepareSessionSharingProfiles(gatewayClient));
-    const cfg = context.getRuntimeConfig();
-    const sharing = prepareProjectedSessionSharing({
-      client: gatewayClient,
-      cfg,
-      profiles: preparedProfiles,
-      isMember: () => false,
-    });
-    if (!options.restored && sharing.sessionCap !== "none" && sharing.sessionCap !== "invited") {
-      options.publish?.();
-      return true;
-    }
     if (!run?.sessionKey) {
       return false;
     }
+    const preparedProfiles = await (profiles ??= prepareSessionSharingProfiles(gatewayClient));
     return withSessionSharingTarget(
-      { cfg, sessionKey: run.sessionKey, agentId: run.agentId },
+      { cfg: context.getRuntimeConfig(), sessionKey: run.sessionKey, agentId: run.agentId },
       ({ target, members, assertCurrent }) => {
         assertCurrent();
         const currentSharing = prepareProjectedSessionSharing({
@@ -69,15 +56,45 @@ export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
         ) {
           return false;
         }
-        options.publish?.();
+        publish?.();
         return true;
       },
     );
   };
+  const canReadRun = async (
+    run: Readonly<AgentJobSession> | undefined,
+    options: { restored?: boolean; publish?: () => void },
+  ) => {
+    if (!gatewayClient?.authenticatedUserProfile || isGatewayAdmin(gatewayClient)) {
+      options.publish?.();
+      return true;
+    }
+    const preparedProfiles = await (profiles ??= prepareSessionSharingProfiles(gatewayClient));
+    const sharing = prepareProjectedSessionSharing({
+      client: gatewayClient,
+      cfg: context.getRuntimeConfig(),
+      profiles: preparedProfiles,
+      isMember: () => false,
+    });
+    if (!options.restored && sharing.sessionCap !== "none" && sharing.sessionCap !== "invited") {
+      options.publish?.();
+      return true;
+    }
+    return readsRunSession(run, options.publish);
+  };
   const observation = await prepared.wait((session) => canReadRun(session, { restored: true }));
-  if (
-    !(await canReadRun(observation.session, { publish: () => respond(true, observation.result) }))
-  ) {
+  const full = observation.result;
+  // A completed run's `payloads` are session content. Callers admitted above by run id keep the
+  // status and the capped reply preview; the payloads need the session read. An omitted
+  // (undefined) field is absent on the wire.
+  const result =
+    !("payloads" in full) ||
+    full.payloads === undefined ||
+    !gatewayClient ||
+    (await readsRunSession(observation.session))
+      ? full
+      : { ...full, payloads: undefined };
+  if (!(await canReadRun(observation.session, { publish: () => respond(true, result) }))) {
     respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "agent run was not found"));
   }
 };

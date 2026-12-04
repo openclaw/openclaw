@@ -1,5 +1,6 @@
 import type { messagingApi, webhook } from "@line/bot-sdk";
 import { expectDefined } from "@openclaw/normalization-core";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
@@ -73,6 +74,7 @@ async function runEvent(event: webhook.Event, config: LineAccountConfig = {}) {
     channels: { line: { accounts: { work } } },
   };
   const context = {
+    buildContext: buildChannelInboundEventContext,
     cfg,
     account: resolveLineAccount({ cfg, accountId: "work" }),
     runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },

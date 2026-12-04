@@ -9,9 +9,9 @@ struct SettingsHubScreen: View {
     @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(GatewayConnectionController.self) private var gatewayController
     @AppStorage("screen.preventSleep") private var preventSleep = true
+    @AppStorage(LiveActivityPreference.key) private var liveActivitiesEnabled = false
     @State private var showApprovalNotificationSettings = false
     @State private var embedCompatibility = DashboardEmbedCompatibility()
-    @State private var account = SettingsAccount.cached
     @Binding var navigationPath: [SettingsRoute]
     var headerSidebarAction: OpenClawSidebarHeaderAction?
     var onRouteChange: ((SettingsRoute?) -> Void)?
@@ -58,12 +58,13 @@ struct SettingsHubScreen: View {
                 self.appearance
                 NativeNotificationSettingsRow()
                 self.link("Voice & Talk", icon: "mic", route: .voiceAndTalk)
+                self.liveActivitiesRow
                 self.link("Permissions", icon: "checkmark.shield", route: .permissions)
                 self.link("Accessories", icon: "applewatch", route: .accessories)
                 Toggle(isOn: self.$preventSleep) {
                     self.label("Keep screen awake", icon: "display")
                 }
-                .tint(OpenClawBrand.ok)
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("SettingsHub.KeepAwake")
                 self.link("Storage", icon: "internaldrive", route: .storage)
                     .accessibilityIdentifier("SettingsHub.Storage")
@@ -74,8 +75,8 @@ struct SettingsHubScreen: View {
             Section {
                 NativePersonalSettingsRow(agentID: self.agentID, agentName: self.appModel.chatAgentName)
                 self.link("Chat", icon: "bubble.left", route: .chatPreferences)
+                self.link("Coding", icon: "chevron.left.forwardslash.chevron.right", route: .coding)
                 self.link("Sidebar", icon: "sidebar.left", route: .sidebarPages)
-                self.link("About", icon: "info.circle", route: .about)
             } header: {
                 SettingsSectionTitle("App")
             }
@@ -103,6 +104,30 @@ struct SettingsHubScreen: View {
             } header: {
                 SettingsSectionTitle("OpenClaw")
             }
+
+            Section {
+                self.link("About", icon: "info.circle", route: .about)
+            }
+
+            Section {
+                EmptyView()
+            } footer: {
+                let metadata = DeviceInfoHelper.buildMetadata()
+                VStack(alignment: .leading, spacing: 2) {
+                    SettingsFootnote(verbatim: String(format: String(localized: "Version %@"), metadata.versionDisplay))
+                    let details = [
+                        metadata.shortCommit.map { String(format: String(localized: "Commit %@"), $0) },
+                        metadata.builtAt.map { date in
+                            String(
+                                format: String(localized: "Built %@"),
+                                date.formatted(.relative(presentation: .numeric)))
+                        },
+                    ].compactMap(\.self)
+                    if !details.isEmpty {
+                        SettingsFootnote(verbatim: details.joined(separator: " · "))
+                    }
+                }
+            }
         }
         .listStyle(.insetGrouped)
         .task(id: self.accountRequest) { await self.refreshAccount(self.accountRequest) }
@@ -127,7 +152,8 @@ struct SettingsHubScreen: View {
         SettingsAccount.Request(
             ownerID: self.appModel.chatViewModelOwnerID,
             authorityGeneration: self.appModel.operatorAuthorityGeneration,
-            gatewayID: self.appModel.connectedGatewayID,
+            gatewayID: self.appModel.chatTranscriptCacheGatewayID,
+            profileID: self.appModel.connection.operator.connectedInfo?.profileID,
             isConnected: self.appModel.isOperatorGatewayConnected &&
                 !self.appModel.isLocalGatewayFixtureEnabled && !self.appModel.isAppleReviewDemoModeEnabled)
     }
@@ -136,21 +162,36 @@ struct SettingsHubScreen: View {
     /// profile shows at once; an unknown one reserves the header's height with a still placeholder,
     /// unless this Gateway's last answer had nothing to show. While the app is still reaching its
     /// active Gateway (right after launch, the connection state flickers) the slot holds too; with
-    /// no active Gateway, a connection problem, the fixture or demo mode there is no slot.
+    /// no active Gateway, the fixture or demo mode there is no slot.
     private var accountSlot: (profile: SettingsAccount.Profile?, reservesDetail: Bool)? {
         let request = self.accountRequest
         if !request.isConnected {
-            guard request.gatewayID != nil, self.appModel.lastGatewayProblem == nil,
+            guard request.gatewayID != nil,
                   !self.appModel.isLocalGatewayFixtureEnabled, !self.appModel.isAppleReviewDemoModeEnabled
             else { return nil }
-        } else if let account, account.request == request {
-            return account.profile.map { ($0, false) }
         }
+        if let live = self.appModel.liveSettingsAccount, live.request == request {
+            return live.profile.map { ($0, false) }
+        }
+        if let profile = self.knownProfile(for: request) { return (profile, false) }
+        if !request.isConnected, self.appModel.lastGatewayProblem != nil { return nil }
         switch SettingsAccount.lastShape(gatewayID: request.gatewayID) {
         case .empty: return nil
         case .nameAndDetail: return (nil, true)
         case .name, nil: return (nil, false)
         }
+    }
+
+    private func knownProfile(for request: SettingsAccount.Request) -> SettingsAccount.Profile? {
+        if let live = self.appModel.liveSettingsAccount, live.request == request { return live.profile }
+        if let memo = self.appModel.settingsAccountDiskMemo, memo.request == request { return memo.profile }
+        // When connected, a missing viewer is not evidence that the last signed-in user is still here.
+        guard !request.isConnected || request.profileID != nil else { return nil }
+        let profile: SettingsAccount.Profile? = self.appModel.sidebarCredentialBinding.flatMap { binding in
+            try? self.appModel.makeChatOfflineStore()?.settingsProfile(binding: binding, profileID: request.profileID)
+        }
+        self.appModel.settingsAccountDiskMemo = SettingsAccount(request: request, profile: profile)
+        return profile
     }
 
     /// Identity is scoped to the admitted operator connection, including same-host account changes.
@@ -160,12 +201,31 @@ struct SettingsHubScreen: View {
         guard let route = await gateway.currentRoute() else { return }
         let data = try? await gateway.request(method: "users.self", params: [:], ifCurrentRoute: route)
         guard !Task.isCancelled, await gateway.currentRoute() == route, request == self.accountRequest else { return }
-        // A failed read shows no header this time but leaves the saved hint alone.
         let answer = data.map(SettingsAccount.Answer.init(selfProfile:)) ?? .unreadable
-        let account = SettingsAccount(request: request, profile: answer.profile)
-        self.account = account
-        SettingsAccount.cached = account
+        let known = self.knownProfile(for: request)
+        guard answer != .unreadable else {
+            if known == nil { self.appModel.liveSettingsAccount = SettingsAccount(request: request, profile: nil) }
+            return
+        }
+        var profile = answer.profile
+        if let current = profile, current.id == known?.id, current.avatarRevision == known?.avatarRevision {
+            profile?.avatar = known?.avatar
+        }
+        let binding = self.appModel.sidebarCredentialBinding
+        let store = self.appModel.makeChatOfflineStore()
+        self.appModel.liveSettingsAccount = SettingsAccount(request: request, profile: profile)
         SettingsAccount.remember(answer, gatewayID: request.gatewayID)
+        if let binding, profile != known || profile == nil {
+            try? await store?.storeSettingsProfile(profile, binding: binding)
+        }
+        guard let current = profile, answer.shouldLoadAvatar(cached: current.avatar),
+              let revision = current.avatarRevision, !Task.isCancelled, request == self.accountRequest else { return }
+        let loader = IOSSourceResourceLoader(gateway: gateway, connectionProvider: self.appModel.chatMediaConnection)
+        guard let data = await loader.settingsAvatar(profileID: current.id, revision: revision, route: route),
+              !Task.isCancelled, request == self.accountRequest, data != current.avatar else { return }
+        profile?.avatar = data
+        self.appModel.liveSettingsAccount = SettingsAccount(request: request, profile: profile)
+        if let binding { try? await store?.storeSettingsProfile(profile, binding: binding) }
     }
 
     /// The connection row names the host and stays quiet while everything works; only an
@@ -221,6 +281,20 @@ struct SettingsHubScreen: View {
         .accessibilityIdentifier("SettingsHub.Appearance")
     }
 
+    /// Like Notifications, the row stays quiet once the feature is on and says Off until then.
+    private var liveActivitiesRow: some View {
+        NavigationLink(value: SettingsRoute.liveActivities) {
+            HStack {
+                self.label("Live Activities", icon: "platter.filled.top.iphone")
+                if !self.liveActivitiesEnabled {
+                    Spacer(minLength: 8)
+                    SettingsValueText("Off")
+                }
+            }
+        }
+        .accessibilityIdentifier("SettingsHub.LiveActivities")
+    }
+
     private func label(_ title: LocalizedStringKey, icon: String) -> some View {
         Label {
             Text(title).font(SettingsType.label)
@@ -240,6 +314,8 @@ struct SettingsHubScreen: View {
             LocalDeviceSettingsScreen(layout: .voiceAndTalk)
                 .navigationTitle("Voice & Talk")
                 .navigationBarTitleDisplayMode(.inline)
+        case .liveActivities:
+            LiveActivitySettingsScreen()
         case .permissions:
             LocalDeviceSettingsScreen(layout: .permissions)
                 .navigationTitle("Permissions")
@@ -260,6 +336,8 @@ struct SettingsHubScreen: View {
             .navigationBarTitleDisplayMode(.inline)
         case .chatPreferences:
             NativeChatSettingsScreen()
+        case .coding:
+            NativeCodingSettingsScreen()
         case .storage:
             NativeStorageSettingsScreen()
         case .sidebarPages:
@@ -660,26 +738,15 @@ struct SettingsAccount: Equatable {
         let ownerID: String
         let authorityGeneration: UInt64
         let gatewayID: String?
+        let profileID: String?
         let isConnected: Bool
     }
 
-    struct Profile: Equatable {
-        let name: String
-        let detail: String?
-
-        var initials: String {
-            self.name.split(whereSeparator: \.isWhitespace)
-                .prefix(2)
-                .compactMap(\.first)
-                .map(String.init)
-                .joined()
-                .uppercased()
-        }
-    }
+    typealias Profile = OpenClawCachedSettingsProfile
 
     /// What one `users.self` read gave.
     enum Answer: Equatable {
-        case profile(Profile)
+        case profile(Profile, hasUploadedAvatar: Bool = false)
         /// The profile has no name, login or email (a token-only owner).
         case empty
         case unreadable
@@ -695,12 +762,24 @@ struct SettingsAccount: Equatable {
                 self = .empty
                 return
             }
-            self = .profile(Profile(name: name, detail: email == name ? nil : email))
+            self = .profile(
+                Profile(
+                    id: profile.id,
+                    name: name,
+                    detail: email == name ? nil : email,
+                    avatarRevision: profile.updatedAt),
+                hasUploadedAvatar: profile.hasAvatar == true)
         }
 
         var profile: Profile? {
-            guard case let .profile(profile) = self else { return nil }
+            guard case let .profile(profile, _) = self else { return nil }
             return profile
+        }
+
+        func shouldLoadAvatar(cached: Data?) -> Bool {
+            guard case let .profile(_, hasUploadedAvatar) = self else { return false }
+            // The profile revision covers uploads, not portraits resolved from an external provider.
+            return cached == nil || !hasUploadedAvatar
         }
     }
 
@@ -717,6 +796,9 @@ struct SettingsAccount: Equatable {
                 let login: String
             }
 
+            let id: String
+            let updatedAt: Int?
+            let hasAvatar: Bool?
             let displayName: String?
             let emails: [String]?
             let githubIdentity: GitHubIdentity?
@@ -724,9 +806,6 @@ struct SettingsAccount: Equatable {
 
         let profile: Profile
     }
-
-    /// Last answer for a request, so reopening Settings draws the header on its first frame.
-    @MainActor static var cached: SettingsAccount?
 
     let request: Request
     let profile: Profile?
@@ -746,7 +825,7 @@ struct SettingsAccount: Equatable {
         switch answer {
         case .unreadable: return
         case .empty: shape = .empty
-        case let .profile(profile): shape = profile.detail == nil ? .name : .nameAndDetail
+        case let .profile(profile, _): shape = profile.detail == nil ? .name : .nameAndDetail
         }
         defaults.set(shape.rawValue, forKey: self.shapeKey(gatewayID))
     }
@@ -790,12 +869,19 @@ private struct SettingsAccountHeader: View {
 
     private func content(_ profile: SettingsAccount.Profile) -> some View {
         self.layout {
-            Text(verbatim: profile.initials)
-                .font(OpenClawType.avatar(size: 24))
-                .foregroundStyle(.white)
-                .frame(width: self.avatarSize, height: self.avatarSize)
-                .background(Color(uiColor: .systemGray).gradient, in: Circle())
-                .accessibilityHidden(true)
+            Group {
+                if let bytes = profile.avatar, let image = UIImage(data: bytes) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    Text(verbatim: AgentIdentityPresentation.initialsBadge(for: profile.name))
+                        .font(OpenClawType.avatar(size: 24))
+                        .foregroundStyle(.white)
+                }
+            }
+            .frame(width: self.avatarSize, height: self.avatarSize)
+            .background(Color(uiColor: .systemGray).gradient)
+            .clipShape(Circle())
+            .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: profile.name)
                     .font(OpenClawType.title3SemiBold)

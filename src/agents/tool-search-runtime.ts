@@ -3,6 +3,7 @@ import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import {
   attachInternalToolResultContentSource,
   copyInternalToolResultState,
+  getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { sortAndLimitBy } from "../shared/sort-and-limit.js";
@@ -17,7 +18,6 @@ import {
 } from "./agent-tools.execution-validation.js";
 import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
-import { TOOL_IMAGE_CHARS } from "./embedded-agent-runner/tool-result-char-estimator.js";
 import { resolveAgentHarnessToolResultPresentation } from "./harness/tool-result-facts.js";
 import { createAgentToolResultMiddlewareApplier } from "./harness/tool-result-middleware.js";
 import { setMcpCodeModeGuestResultFromAgentResult } from "./mcp-content.js";
@@ -62,8 +62,9 @@ import type {
   UnknownToolErrorOptions,
 } from "./tool-search-protocol.js";
 import { scoreLexical, tokenizeQuery } from "./tool-search-ranking.js";
+import { completedCatalogReadResults } from "./tool-search-read-receipts.js";
 import {
-  formatCatalogInputError,
+  createCatalogInputError,
   formatCatalogOutputError,
   formatUnknownToolIdError,
   type ToolLookupErrorOptions,
@@ -76,15 +77,11 @@ import type {
   ToolSearchCatalogEntry,
   ToolSearchCatalogSession,
   ToolSearchCatalogToolExecutor,
+  ToolSearchExactCallOptions,
   ToolSearchToolContext,
 } from "./tool-search-types.js";
 import { ToolSourceReplyCell } from "./tool-source-reply-completion.js";
-import { textResult, ToolInputError } from "./tools/common.js";
-
-type ToolSearchExactCallOptions = Pick<
-  ToolSearchCallOptions,
-  "parentToolCallId" | "signal" | "onUpdate" | "recoverySurface" | "mcpNamespaceGuest"
->;
+import { ToolInputError } from "./tools/common.js";
 
 function findEntry(
   catalog: ToolSearchCatalogSession,
@@ -174,10 +171,7 @@ async function assertCatalogInputMatchesSchema(
 ): Promise<void> {
   const validation = await validateCatalogSchemaValue(entry, "inputSchema", value);
   if (validation && !validation.ok) {
-    throw markToolContractFailure(
-      new ToolInputError(formatCatalogInputError(entry, validation.errors, value, recoverySurface)),
-      "input_contract",
-    );
+    throw createCatalogInputError(entry, validation.errors, value, recoverySurface);
   }
 }
 
@@ -230,8 +224,10 @@ export class ToolSearchRuntime {
   readonly resultBudget: ToolResultBudget | undefined;
   private readonly pluginRuntimeRefresh = captureAgentPluginRuntimeRefresh();
   private readonly applyToolResultMiddleware;
+  completedReadCalls = 0;
   private callSequence = 0;
   private readonly terminalTargetBatchByParent = new Map<string, boolean>();
+  private readonly recalledMemory = new Set<string>();
   private readonly networkInvocations = new Map<string, { active: number; observed: boolean }>();
 
   constructor(
@@ -336,15 +332,15 @@ export class ToolSearchRuntime {
     await this.callEntry(id, input, options);
 
   callExactId = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) =>
-    await this.callEntry(id, input, options, false, "exact-id");
+    await this.callEntry(id, input, options, "direct", "exact-id");
 
   callValue = async (id: string, input?: unknown, options?: ToolSearchCallOptions) => {
-    return projectToolResultValue((await this.callEntry(id, input, options, true)).result);
+    return projectToolResultValue((await this.callEntry(id, input, options, "value")).result);
   };
 
   callExactValue = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) => {
     return projectToolResultValue(
-      (await this.callEntry(id, input, options, true, "exact-id")).result,
+      (await this.callEntry(id, input, options, "value", "exact-id")).result,
     );
   };
 
@@ -360,6 +356,17 @@ export class ToolSearchRuntime {
       : this.networkInvocations.size > 0;
   }
 
+  hasRecalledMemory(id?: string): boolean {
+    return id ? this.recalledMemory.has(id) : this.recalledMemory.size > 0;
+  }
+
+  /** Structured controls settle in one reply. Code Mode can still resume a cell. */
+  clearControlInvocation(parentToolCallId: string): void {
+    this.networkInvocations.delete(parentToolCallId);
+    this.recalledMemory.delete(parentToolCallId);
+    this.terminalTargetBatchByParent.delete(parentToolCallId);
+  }
+
   takeTerminalTargetBatch(parentToolCallId?: string): boolean {
     const parent =
       parentToolCallId ??
@@ -370,33 +377,11 @@ export class ToolSearchRuntime {
     return this.terminalTargetBatchByParent.delete(parent) && terminal;
   }
 
-  isReplaySafeExactId = (id: string): boolean => {
-    let entry: ToolSearchCatalogEntry;
-    try {
-      entry = findEntry(resolveCatalog(this.ctx), id, undefined, "exact-id");
-    } catch {
-      return false;
-    }
-    if (entry.source !== "openclaw") {
-      return false;
-    }
-    const pluginMeta = getPluginToolMeta(entry.tool as Parameters<typeof getPluginToolMeta>[0]);
-    if (pluginMeta) {
-      return pluginMeta.mcp
-        ? false
-        : pluginMeta.replaySafe === true && pluginMeta.sideEffecting !== true;
-    }
-    if (getChannelAgentToolMeta(entry.tool as never)) {
-      return false;
-    }
-    return isAgentToolReplaySafe(entry.tool);
-  };
-
   private readonly callEntry = (
     id: string,
     input?: unknown,
     options?: ToolSearchCallOptions,
-    fullValue = false,
+    delivery: "dispatch" | "direct" | "value" = "dispatch",
     match: "id-or-name" | "exact-id" = "id-or-name",
   ) => {
     const entry = findEntry(
@@ -420,8 +405,12 @@ export class ToolSearchRuntime {
       entry,
       signal: options?.signal,
       execute: (currentEntry, signal) =>
-        runWithToolResultDelivery(fullValue, () =>
-          this.executeEntry(resolveCatalog(this.ctx), currentEntry, input, { ...options, signal }),
+        this.executeEntry(
+          resolveCatalog(this.ctx),
+          currentEntry,
+          input,
+          { ...options, signal },
+          delivery,
         ),
     });
   };
@@ -429,8 +418,9 @@ export class ToolSearchRuntime {
   private readonly executeEntry = async (
     catalog: ToolSearchCatalogSession,
     entry: ToolSearchCatalogEntry,
-    input?: unknown,
-    options?: ToolSearchExactCallOptions,
+    input: unknown,
+    options: ToolSearchExactCallOptions,
+    delivery: "direct" | "dispatch" | "value",
   ) => {
     this.pluginRuntimeRefresh.assertCurrent();
     catalog.callCount += 1;
@@ -470,17 +460,22 @@ export class ToolSearchRuntime {
         );
         return await params.acceptResultBeforeProjection(result);
       });
-    let preExecutionRefused = false;
+    const parentToolCallId = options?.parentToolCallId ?? toolCallId;
+    let excludeNetworkContent = false;
     // Reuse only this call's accepted snapshot; outer schema validation must still run.
     let acceptedSnapshot: AgentToolResult<unknown> | undefined;
     const acceptResultBeforeProjection = async (rawResult: AgentToolResult<unknown>) => {
+      const source = getInternalToolResultContentSource(rawResult);
+      if (source === "network") {
+        this.observeNetworkContent(parentToolCallId);
+      } else if (source === "untrusted-memory") {
+        this.recalledMemory.add(parentToolCallId);
+      }
       let candidate = rawResult;
       // Projection failure cannot revoke delivery already committed by the producer.
       this.sourceReplyCell.observe(candidate);
       const refusal = readToolExecutionRefusal(candidate);
-      if (refusal) {
-        preExecutionRefused = true;
-      }
+      excludeNetworkContent ||= Boolean(refusal);
       if (refusal?.kind === "blocked") {
         if (entry.source === "mcp") {
           const operation = entry.mcp?.operation ?? "tool";
@@ -529,51 +524,51 @@ export class ToolSearchRuntime {
       ...this.options,
       validateInput: validateExecution,
     });
+    const signal = options?.signal ?? this.ctx.abortSignal;
+    const pluginMeta = entry.source === "openclaw" ? getPluginToolMeta(entry.tool) : undefined;
+    const replaySafe = pluginMeta
+      ? !pluginMeta.mcp && pluginMeta.replaySafe === true && pluginMeta.sideEffecting !== true
+      : entry.source === "openclaw" &&
+        !getChannelAgentToolMeta(entry.tool as never) &&
+        isAgentToolReplaySafe(entry.tool);
+    const invocation = Object.freeze({
+      tool: executionTool,
+      toolId: entry.id,
+      toolName: entry.name,
+      source: entry.source,
+      sourceName: entry.sourceName,
+      toolCallId,
+      parentToolCallId: options?.parentToolCallId,
+      replaySafe,
+      input: normalizedInput,
+      signal,
+      onUpdate: options?.onUpdate,
+      acceptResultBeforeProjection,
+    });
     const runExecution = async () => {
       this.pluginRuntimeRefresh.assertCurrent();
-      const parentToolCallId = options?.parentToolCallId ?? toolCallId;
-      const signal = options?.signal ?? this.ctx.abortSignal;
-      const networkInvocation =
-        entry.tool.resultContentSource === "network"
-          ? (this.networkInvocations.get(parentToolCallId) ?? { active: 0, observed: false })
-          : undefined;
-      if (networkInvocation) {
-        networkInvocation.active += 1;
-        this.networkInvocations.set(parentToolCallId, networkInvocation);
+      const execute = () =>
+        runWithToolResultDelivery(delivery === "value" ? "value" : "direct", () =>
+          executeTool(invocation),
+        );
+      if (entry.tool.resultContentSource !== "network") {
+        return await execute();
       }
+      const state = this.networkInvocations.get(parentToolCallId) ?? { active: 0, observed: false };
+      state.active++;
+      this.networkInvocations.set(parentToolCallId, state);
       try {
-        const result = await executeTool({
-          tool: executionTool,
-          toolId: entry.id,
-          toolName: entry.name,
-          source: entry.source,
-          sourceName: entry.sourceName,
-          toolCallId,
-          parentToolCallId: options?.parentToolCallId,
-          replaySafe: this.isReplaySafeExactId(entry.id),
-          input: normalizedInput,
-          signal,
-          onUpdate: options?.onUpdate,
-          acceptResultBeforeProjection,
-        });
-        if (networkInvocation && !preExecutionRefused) {
-          networkInvocation.observed = true;
-        }
-        return result;
+        return await execute();
       } catch (error) {
-        if (
-          networkInvocation &&
-          !preExecutionRefused &&
-          getBeforeToolCallFailureDisposition(error) === undefined &&
-          !isTrustedToolExecutionPreflightError(error) &&
-          !(signal?.aborted && error === signal.reason)
-        ) {
-          // Guest code can catch page-controlled errors and return their text.
-          networkInvocation.observed = true;
-        }
+        // Guest code can catch page-controlled errors and return their text.
+        excludeNetworkContent ||=
+          getBeforeToolCallFailureDisposition(error) !== undefined ||
+          isTrustedToolExecutionPreflightError(error) ||
+          (signal?.aborted && error === signal.reason) === true;
         throw error;
       } finally {
-        if (networkInvocation && --networkInvocation.active === 0 && !networkInvocation.observed) {
+        state.observed ||= !excludeNetworkContent;
+        if (--state.active === 0 && !state.observed) {
           this.networkInvocations.delete(parentToolCallId);
         }
       }
@@ -600,6 +595,14 @@ export class ToolSearchRuntime {
           )
         : await runExecution();
       acceptedResult = await acceptResultBeforeProjection(result);
+      if (
+        result === acceptedResult &&
+        completedCatalogReadResults.get(invocation) === acceptedResult &&
+        // Retrying the whole attempt also requires the direct tool's blind-retry classification.
+        isAgentToolReplaySafe(entry.tool)
+      ) {
+        this.completedReadCalls++;
+      }
       if (options?.parentToolCallId) {
         this.terminalTargetBatchByParent.set(
           options.parentToolCallId,
@@ -607,7 +610,13 @@ export class ToolSearchRuntime {
             acceptedResult.terminate === true,
         );
       }
-      return { tool: compactToolSearchCatalogEntry(entry), result: acceptedResult };
+      return {
+        tool: compactToolSearchCatalogEntry(entry),
+        result: acceptedResult,
+        ...(delivery === "dispatch" && pluginMeta?.sideEffecting
+          ? { sideEffectPluginId: pluginMeta.pluginId }
+          : {}),
+      };
     } finally {
       // Nested executors can reject after raw success; only outer acceptance owns the summary.
       finalizeToolTerminalPresentation({
@@ -633,37 +642,32 @@ export function formatToolSearchControlResult<T>(
     terminalBatchStatus?: "waiting" | "completed" | "failed";
     /** Model-facing projection of payload; details keep the full payload. */
     modelPayload?: unknown;
-    /** Discovery metadata may retain a schema prefix; execution results must stay whole. */
-    allowPartial?: boolean;
-    images?: Extract<AgentToolResult<unknown>["content"][number], { type: "image" }>[];
+    /** A target's own blocks, shown in place of the serialized payload. */
+    modelContent?: AgentToolResult<unknown>["content"];
   } = {},
 ): AgentToolResult<T> {
-  const serialized = serializeToolSearchControlResult(
-    "modelPayload" in options ? options.modelPayload : payload,
-  );
   const networkContent = runtime?.hasNetworkContent(options.parentToolCallId) ?? false;
-  const budget = runtime?.resultBudget;
-  const textBudget =
-    budget && options.images?.length
-      ? {
-          ...budget,
-          maxContextChars: Math.max(
-            0,
-            budget.maxContextChars - options.images.length * TOOL_IMAGE_CHARS,
+  const render = (text: string) => renderToolSearchControlText(text, networkContent).text;
+  const result: AgentToolResult<T> = {
+    content: options.modelContent?.map((block) =>
+      block.type === "text" ? { ...block, text: render(block.text) } : block,
+    ) ?? [
+      {
+        type: "text",
+        text: render(
+          serializeToolSearchControlResult(
+            "modelPayload" in options ? options.modelPayload : payload,
           ),
-        }
-      : budget;
-  const { text } = renderToolSearchControlText(serialized, networkContent, {
-    budget: textBudget,
-    allowPartial: options.allowPartial,
-  });
-  const result = textResult(text, payload);
+        ),
+      },
+    ],
+    details: payload,
+  };
   if (networkContent) {
     // The control tool has no static source; finalization reads this per-call fact.
     attachInternalToolResultContentSource(result, "network");
-  }
-  if (options.images?.length) {
-    result.content.push(...options.images);
+  } else if (runtime?.hasRecalledMemory(options.parentToolCallId)) {
+    attachInternalToolResultContentSource(result, "untrusted-memory");
   }
   const terminal =
     options.terminalBatchStatus !== "waiting" &&

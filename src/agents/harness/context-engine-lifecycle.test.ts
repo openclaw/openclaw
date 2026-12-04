@@ -540,7 +540,7 @@ describe("harness context engine lifecycle", () => {
     }
   });
 
-  // #75541: malformed plugin results must fail before poisoning activeSession.messages.
+  // Malformed plugin results must fail before poisoning activeSession.messages.
   it.each([
     { result: undefined, error: /context engine "broken-engine"[\s\S]*messages/ },
     { result: { messages: null, estimatedTokens: 0 }, error: /messages of type null/ },

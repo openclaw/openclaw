@@ -297,7 +297,7 @@ export const toolResultWarningDedupe = {
   sessionRecovery: createDedupeCache({ ttlMs: 0, maxSize: TOOL_RESULT_WARNING_DEDUPE_LIMIT }),
 };
 
-type ToolResultTruncationOptions = {
+export type ToolResultTruncationOptions = {
   suffix?: (truncatedChars: number) => string;
   minKeepChars?: number;
   minimumRawWeight?: number;
@@ -1161,4 +1161,3 @@ export function sessionLikelyHasOversizedToolResults(params: {
   const estimate = estimateToolResultReductionPotential(params);
   return estimate.oversizedCount > 0 || estimate.aggregateReducibleChars > 0;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

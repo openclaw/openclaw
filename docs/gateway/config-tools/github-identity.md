@@ -28,6 +28,17 @@ still require approval of the exact target, account, and text. The tool cannot
 select another repository. Success returns the comment URL; check the thread
 before retrying an unconfirmed result.
 
+## Add a pull request assignee
+
+With full operator write access, inspect the open pull request first, then call
+`github_publish` with `action: "add_assignee"`, the same `pullRequestUrl`,
+its observed `expectedHeadCommit`, and one GitHub login in `assignee`. The
+Gateway uses its configured GitHub identity. Existing assignees are preserved,
+and an already assigned login does not trigger another write. A successful
+result confirms the login on the pull request. If GitHub does not confirm the
+assignment, check the PR and the managed identity’s repository permissions
+before retrying.
+
 ## Session GitHub App reader
 
 A configured `tools.github` (or complete agent override) with
@@ -145,7 +156,7 @@ OpenClaw sandboxes exclude the Gateway's managed GitHub credentials by default; 
 
 The default sandbox tool policy also allows `github_publish` in managed Gateway conversations, including their first turn. The tool uses the same Gateway publisher and does not require `allowInSandbox`, a managed GitHub profile mount, or GitHub credentials inside the sandbox. Explicit tool denies and restrictive custom allowlists still apply. Offering the tool permits a publication request, not publication from an unbound workspace or an unavailable GitHub account: the Gateway checks the current workspace, caller, and selected credential when the tool is invoked. Missing or invalid credentials return the existing retry or reconnect guidance without falling back to another account.
 
-Publication may wait until the requesting turn finishes and its workspace is accepted. Its result is appended to the session transcript; this does not start another agent turn. When the authorized task also includes review, CI repair, or landing, the agent must arrange a separate continuation before ending the requesting turn. A draft PR or publication receipt does not complete a landing request.
+Publication may wait until the requesting turn finishes and its workspace is accepted. When the Gateway appends the result to the session transcript, clients subscribed to session messages receive a `session.message` event. This does not start another agent turn. When the authorized task also includes review, CI repair, or landing, the agent must arrange a separate continuation before ending the requesting turn. A draft PR or publication receipt does not complete a landing request.
 
 A publication that creates a PR uses the request's `title` and `body`. The first commit the branch adds to its base supplies each omitted field. For example, **Publish** in the Control UI supplies neither field. The PR body omits the commit's trailers. A branch with no commit of its own, such as a repository checkpoint publication, is titled `Publish <branch>`. The publication commit keeps the requested title, or `Publish <branch>`, as its subject.
 
@@ -493,16 +504,15 @@ retry the same request from the original signed-in account. New requests still
 require the exact authoritative disk to be attached for capture; a stored mirror
 cannot replace an unknown disk owner.
 
-An explicit retry with the same idempotency key and unchanged content can reopen
-an unavailable shared request before any publication commit or external write.
-The original requester, selected publisher, and current session authority are
-checked again. A branch rejection can also reconcile a later managed publication
-of the exact saved input by the same requester and account: the recorded commit,
-remote head, and original open PR must match. Recovery extends that commit without
-force-pushing or changing the existing PR metadata. Other branch changes remain
-rejected, and recorded or uncertain effects retain their reconciliation rules.
-API failures report bounded exit, signal, timeout, and HTTP status facts without
-command output.
+Retry an unavailable shared request with unchanged content and idempotency key before
+any publication commit or external write. Reopening rechecks the original requester,
+selected publisher, and current session authority. During recovery, a retry returns
+the existing ID without publishing again. Follow it with `readiness`.
+After branch rejection, recovery can extend a later managed commit for the same
+input, requester, and account only if the recorded commit, remote head, and original
+open PR match. It never force-pushes or edits PR metadata. Other branch changes stay
+rejected. Recorded or uncertain effects keep their reconciliation rules. API errors
+report bounded exit, signal, timeout, and HTTP status, not command output.
 
 During publication, an accepted PR response still completes its owned receipt if the requesting connection closes or publication permission ends. A successful local branch update likewise finishes its matching index transaction while the execution retains workspace ownership. This settlement does not authorize another push or PR creation; unconfirmed outcomes retain their existing recovery or personal-confirmation requirements.
 
@@ -518,7 +528,7 @@ Before creating a publication commit or changing the local branch and index, the
 
 To refresh an existing PR, preserve its published history and apply the intended edits on top of the published head. For an imported original PR, preserve local work until its updated source has been explicitly accepted; never create a replacement PR or redirect its publication to another branch. For ordinary session-created PRs, if rewritten history is intentional, use a new session branch and a replacement PR instead. Do not merge the old published history back merely to make a rebased branch pushable.
 
-A separate request for unchanged content reuses an owned open PR without a new commit when the remote and local heads match, the accepted index and workspace match that tree, and the head already has a publication marker and all currently required contributor trailers. First publication still creates a request-owned marker, including for already-committed work; missing contributor credit also requires a new marker. Repository-only checkpoint publication already rejects unchanged published trees as `no_changes` and extends only its recorded published head. It cannot adopt external changes to that branch; publish the intended checkpoint from a new session branch if the recorded head no longer matches. These paths retain their existing retry and provenance contracts. For title/body-only edits, update the PR text directly rather than requesting workspace publication; reusing a PR does not update its text.
+A separate request for unchanged content reuses an owned open PR without a new commit when the remote and local heads match, the accepted index and workspace match that tree, and the head already has a publication marker and all currently required contributor trailers. First publication still creates a request-owned marker, including for already-committed work; missing contributor credit also requires a new marker. The publisher signs off its own marker only when it changes no files relative to its parent. It does not sign off workspace edits or copy a contributor’s sign-off. Repository-only checkpoint publication already rejects unchanged published trees as `no_changes` and extends only its recorded published head. It cannot adopt external changes to that branch; publish the intended checkpoint from a new session branch if the recorded head no longer matches. These paths retain their existing retry and provenance contracts. For title/body-only edits, update the PR text directly rather than requesting workspace publication; reusing a PR does not update its text.
 
 Verification proves which account answered the GitHub API request. Status reports the credential kind, access expiry, refresh availability, OAuth scopes, and Git author while distinguishing missing credentials, unverified transport failures, and GitHub rate limiting without returning `gh` diagnostics. Repository-specific grants remain unknown until an exact repository operation succeeds; `/user` does not prove write access.
 

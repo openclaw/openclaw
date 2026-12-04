@@ -4,7 +4,10 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { generateSecureHex } from "../infra/secure-random.js";
 import { classifyAgentToolSource, getPluginToolMeta } from "../plugins/tool-metadata.js";
-import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  getAgentToolAvailabilityBinding,
+} from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
   isToolWrappedWithBeforeToolCallHook,
@@ -14,6 +17,7 @@ import {
 import {
   getBeforeToolCallDiagnosticOptions,
   getBeforeToolCallHookContext,
+  getBeforeToolCallSourceTool,
 } from "./before-tool-call-metadata.js";
 import { disposeCodeModeResults } from "./code-mode-results.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
@@ -21,12 +25,14 @@ import { filterParticipationTools } from "./participation-ceiling.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { compactToolInputHint, compactToolOutputHint } from "./tool-schema-hints.js";
+import { createFamilyVisibility, dispatchRepeatable } from "./tool-search-catalog-visibility.js";
 import {
   getToolSearchCatalogDescriptors,
   prepareToolSearchCatalogDescriptors,
   type ToolSearchCatalogDescriptor,
 } from "./tool-search-prepared-catalog.js";
 import {
+  TOOL_CALL_RAW_TOOL_NAME,
   TOOL_SEARCH_CONTROL_TOOL_NAMES,
   type CatalogSource,
   type CatalogVisibilityOptions,
@@ -162,44 +168,46 @@ export function prepareToolSearchCatalogExecutionTool(
   entry: ToolSearchCatalogEntry,
   options: { prepareInput?: boolean; validateInput?: boolean },
 ): CatalogTool {
-  const prepareInput =
-    options.prepareInput &&
-    entry.source === "openclaw" &&
-    "prepareBeforeToolCallParams" in entry.tool &&
-    typeof entry.tool.prepareBeforeToolCallParams === "function";
-  const validateInput = options.validateInput && entry.source === "openclaw";
-  if (!prepareInput && !validateInput) {
+  if (entry.source !== "openclaw") {
     return entry.tool;
   }
-  // SAFETY: both gates above restrict wrapper execution to OpenClaw-owned catalog tools.
+  // SAFETY: Only OpenClaw-owned catalog tools reach this point.
   const tool = entry.tool as AnyAgentTool;
-  const wrapperOptions = options.prepareInput ? { protectNetworkErrors: false } : undefined;
-  if (!isToolWrappedWithBeforeToolCallHook(tool)) {
-    return wrapToolWithBeforeToolCallHook(tool, undefined, wrapperOptions);
+  if (
+    !options.validateInput &&
+    !(options.prepareInput && typeof tool.prepareBeforeToolCallParams === "function")
+  ) {
+    return tool;
   }
-  if (!wrapperOptions || getBeforeToolCallDiagnosticOptions(tool)?.protectNetworkErrors === false) {
-    return entry.tool;
+  const wrapped = isToolWrappedWithBeforeToolCallHook(tool);
+  if (wrapped) {
+    if (!options.prepareInput) {
+      return tool;
+    }
+    const source = getBeforeToolCallSourceTool(tool);
+    // The catalog already bound the run context. The error override only affects network tools.
+    if (
+      (source &&
+        source.parameters === tool.parameters &&
+        source.resultContentSource === tool.resultContentSource &&
+        tool.resultContentSource !== "network") ||
+      getBeforeToolCallDiagnosticOptions(tool)?.protectNetworkErrors === false
+    ) {
+      return tool;
+    }
   }
-  return rewrapToolWithBeforeToolCallHook(tool, undefined, wrapperOptions);
+  const bindHook = wrapped ? rewrapToolWithBeforeToolCallHook : wrapToolWithBeforeToolCallHook;
+  return bindHook(
+    tool,
+    undefined,
+    options.prepareInput ? { protectNetworkErrors: false } : undefined,
+  );
 }
 
-function toCatalogEntry(
-  tool: CatalogTool,
-  sourceOverride?: CatalogSource,
-  hookContext?: HookContext,
-): ToolSearchCatalogEntry {
+function toCatalogEntry(tool: CatalogTool, sourceOverride?: CatalogSource): ToolSearchCatalogEntry {
   const classified = classifyAgentToolSource(tool);
   const source = sourceOverride ?? classified.source;
   const sourceName = sourceOverride === "client" ? "client" : classified.sourceName;
-  // SAFETY: source classification excludes client callbacks from the native hook wrapper.
-  const nativeTool = tool as AnyAgentTool;
-  const catalogTool =
-    source !== "client" && hookContext
-      ? rewrapToolWithBeforeToolCallHook(nativeTool, {
-          ...getBeforeToolCallHookContext(nativeTool),
-          ...hookContext,
-        })
-      : tool;
   return {
     id: `${source}:${sourceName?.trim() || "core"}:${tool.name}`,
     source,
@@ -213,7 +221,7 @@ function toCatalogEntry(
       ? { outputSchema: (tool as AnyAgentTool).outputSchema }
       : {}),
     ...(source === "openclaw" && isOnDemandCatalogTool(tool) ? { onDemand: true as const } : {}),
-    tool: catalogTool,
+    tool,
   };
 }
 
@@ -231,12 +239,11 @@ export function isOnDemandCatalogTool(tool: CatalogTool): boolean {
 }
 
 /**
- * Core file/shell primitives, caller-required names (e.g. message when it is
- * the only reply path) and tools that poll by design stay visible while
- * remaining searchable. A polling tool behind dispatch_action would hide its
- * `repeatable` declaration from the repeat guard. All must resolve to trusted
- * OpenClaw tools: an MCP lookalike must never become a direct delivery or
- * core-coding tool.
+ * Core file/shell primitives and caller-required names (e.g. message when it is
+ * the only reply path) stay visible while remaining searchable. Both must
+ * resolve to trusted OpenClaw tools: an MCP lookalike must never become a
+ * direct delivery or core-coding tool. Tools that poll by design stay deferred:
+ * dispatch_action carries their `repeatable` declarations to the repeat guard.
  */
 export function isDirectVisibleCatalogTool(
   tool: AnyAgentTool,
@@ -246,7 +253,6 @@ export function isDirectVisibleCatalogTool(
   return (
     classified.source === "openclaw" &&
     (directToolNames.has(tool.name) ||
-      (tool.repeatable !== undefined && !isOnDemandCatalogTool(tool)) ||
       (isCoreCodingSurfaceToolName(tool.name) && classified.sourceName === "core"))
   );
 }
@@ -622,19 +628,30 @@ export function applyToolCatalogCompaction(
     params.toolHookContext?.config ?? params.config ?? getRuntimeConfigSnapshot() ?? undefined;
   const hasGatewayPolicy = Boolean(config?.tools?.gatewayPolicy);
   const toolHookContext = params.toolHookContext
-    ? { ...params.toolHookContext, config }
+    ? params.toolHookContext.config === config
+      ? params.toolHookContext
+      : { ...params.toolHookContext, config }
     : hasGatewayPolicy
       ? { config }
       : undefined;
-  const tools = applyGatewayToolPolicy(params.tools, config).map((tool) => {
-    if (!hasGatewayPolicy || !toolHookContext) {
+  const hookFields = toolHookContext ? Object.entries(toolHookContext) : [];
+  const bindHook = (tool: AnyAgentTool, force: boolean) => {
+    const bound = getBeforeToolCallHookContext(tool);
+    if (
+      !toolHookContext ||
+      (!force &&
+        getBeforeToolCallSourceTool(tool) &&
+        bound &&
+        (bound === toolHookContext ||
+          hookFields.every(([key, value]) => Object.is(Reflect.get(bound, key), value))))
+    ) {
       return tool;
     }
-    return rewrapToolWithBeforeToolCallHook(tool, {
-      ...getBeforeToolCallHookContext(tool),
-      ...toolHookContext,
-    });
-  });
+    return rewrapToolWithBeforeToolCallHook(tool, { ...bound, ...toolHookContext });
+  };
+  const tools = applyGatewayToolPolicy(params.tools, config, (tool, schemaChanged) =>
+    bindHook(tool, schemaChanged || Boolean(getAgentToolAvailabilityBinding(tool))),
+  );
   const hasControlTool = params.enabled && tools.some((tool) => params.isVisibleControlTool(tool));
   const catalogRef = params.catalogRef;
   if (!hasControlTool || !catalogRef) {
@@ -658,6 +675,16 @@ export function applyToolCatalogCompaction(
     isOnDemandCatalogTool(tool) &&
     (catalogRef.loadsOnDemandTools !== true ||
       catalogRef.promotedToolNames?.has(tool.name) === true);
+  const catalogsTool = (tool: AnyAgentTool) =>
+    shouldCatalogTool(tool) &&
+    !keepOnDemandDirect(tool) &&
+    (params.shouldCatalogTool?.(tool) ?? true) &&
+    selected({ ...classifyAgentToolSource(tool), name: tool.name });
+  const isDirectVisible = createFamilyVisibility({
+    tools,
+    catalogsTool,
+    isVisibleCatalogTool: params.isVisibleCatalogTool,
+  });
   for (const tool of tools) {
     if (params.isVisibleControlTool(tool)) {
       visible.push(
@@ -670,14 +697,16 @@ export function applyToolCatalogCompaction(
     if (TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name)) {
       continue;
     }
-    if (
-      shouldCatalogTool(tool) &&
-      !keepOnDemandDirect(tool) &&
-      (params.shouldCatalogTool?.(tool) ?? true) &&
-      selected({ ...classifyAgentToolSource(tool), name: tool.name })
-    ) {
-      const directVisible = params.isVisibleCatalogTool?.(tool) === true;
-      catalog.push({ ...toCatalogEntry(tool, undefined, toolHookContext), directVisible });
+    if (catalogsTool(tool)) {
+      const directVisible = isDirectVisible(tool);
+      const entry = toCatalogEntry(tool);
+      if (entry.source !== "client" && toolHookContext) {
+        // Availability owners can mutate the catalog view. Keep it independent
+        // of the already-published tool when the owner needs that projection.
+        entry.tool = bindHook(tool, Boolean(getAgentToolAvailabilityBinding(tool)));
+      }
+      entry.directVisible = directVisible;
+      catalog.push(entry);
       if (!directVisible) {
         continue;
       }
@@ -699,6 +728,11 @@ export function applyToolCatalogCompaction(
       .map((tool) => tool.name),
   );
   catalogRef.baselineDirectOnlyToolNames = catalogRef.directOnlyToolNames;
+  // dispatch_action executes any catalog entry, so it carries every entry's own declaration.
+  const dispatcher = visible.find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME);
+  if (dispatcher) {
+    dispatcher.repeatable = dispatchRepeatable(catalog);
+  }
   return {
     tools: visible,
     compacted: catalog.length > 0,

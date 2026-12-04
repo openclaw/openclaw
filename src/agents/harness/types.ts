@@ -325,7 +325,7 @@ export type AgentHarnessSideQuestionParams = {
   authProfileId?: string;
   authProfileIdSource?: "auto" | "user";
 };
-export type AgentHarnessSideQuestionRequest = {
+type AgentHarnessSideQuestionRequest = {
   prompt: string;
   prependContext?: string;
   appendContext?: string;
@@ -551,6 +551,16 @@ type AgentHarnessSetupVerificationContext = {
   assertCurrent: () => void;
 };
 
+type AgentHarnessSignInContext = {
+  /** Shows a sign-in page link to the person in the setup dialog; never to a model. */
+  openUrl: (url: string) => Promise<void>;
+  /** Asks the person for text, such as the code or address shown after sign-in; `signal` retires the question. */
+  prompt: (message: string, signal?: AbortSignal) => Promise<string>;
+  /** Aborts when the dialog closes, the setup expires or the Gateway stops. */
+  signal: AbortSignal;
+  assertCurrent: () => void;
+};
+
 type AgentHarnessContract<
   TAttemptParams extends AgentHarnessAttemptParams = AgentHarnessAttemptParams,
   TSideQuestionParams extends AgentHarnessSideQuestionParams = AgentHarnessSideQuestionParams,
@@ -611,6 +621,12 @@ type AgentHarnessContract<
    * before activation. Other inference checks still execute a bounded turn.
    */
   verifySetup?(ctx: AgentHarnessSetupVerificationContext): Promise<void>;
+  /**
+   * Sign the native runtime in to its own account during native runtime setup, after
+   * permission consent and before enablement is saved. Return at once when it is already
+   * signed in. OpenClaw stores nothing from this step.
+   */
+  signIn?(ctx: AgentHarnessSignInContext): Promise<void>;
   /**
    * Synchronous private ownership read; no discovery, auth loading, or native connection setup.
    * @deprecated Implement resolveSessionRuntimeOwnershipAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release.
