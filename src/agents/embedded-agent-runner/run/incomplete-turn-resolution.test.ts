@@ -85,6 +85,29 @@ describe("incomplete-turn terminal metadata", () => {
     expect(payloadText(attempt, 1)).toBeNull();
   });
 
+  it("keeps the tool-effects warning with reasoning-disabled configuration advice", () => {
+    const assistant = buildEmbeddedRunnerAssistant({
+      provider: "local",
+      model: "proof-model",
+      stopReason: "error",
+      errorCode: "reasoning_disabled",
+      content: [],
+      diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
+    });
+    const attempt = makeEmbeddedRunnerAttempt({
+      currentAttemptAssistant: assistant,
+      lastAssistant: assistant,
+      toolMetas: [{ toolName: "write" }],
+      replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+    });
+
+    expect(payloadText(attempt)).toBe(
+      "local/proof-model returned only reasoning while configured reasoning: false. " +
+        "Set reasoning: true for this model in models.providers.local.models or choose a non-thinking model. " +
+        "Note: some tool actions may have already been executed — please verify before retrying.",
+    );
+  });
+
   it("keeps the side-effect warning when the terminal error is a provider refusal", () => {
     const attempt = refusalAttempt("anthropic", false);
 

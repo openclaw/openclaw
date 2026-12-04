@@ -92,22 +92,45 @@ describe("terminal resolution", () => {
     },
   );
 
-  it("surfaces the reasoning-disabled advice without terminal continuation", async () => {
-    const assistant = emptyAssistant({
-      provider: "local",
-      model: "proof-model",
-      stopReason: "error",
-      errorCode: "reasoning_disabled",
-      errorMessage:
-        "local/proof-model returned only reasoning while configured reasoning: false. Set reasoning: true for this model in models.providers.local.models or choose a non-thinking model.",
-      diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
-    });
-    const input = makeTerminalInput({ assistant });
-    const resolved = await resolveEmbeddedRunTerminal(input);
-    expectComplete(resolved);
-    expect(resolved.result.payloads?.[0]?.text).toContain("Set reasoning: true");
-    expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
-  });
+  it.each([false, true])(
+    "surfaces prepared reasoning-disabled advice without continuation (after tools: %s)",
+    async (afterTools) => {
+      const assistant = emptyAssistant({
+        provider: "local",
+        model: "proof-model",
+        stopReason: "error",
+        errorCode: "reasoning_disabled",
+        errorMessage:
+          "local/proof-model returned only reasoning while configured reasoning: false. Set reasoning: true for this model in models.providers.local.models or choose a non-thinking model.",
+        diagnostics: [{ type: "reasoning_suppressed", timestamp: 0 }],
+      });
+      const input = makeTerminalInput({
+        assistant,
+        attemptOverrides: {
+          assistantTexts: [],
+          replayMetadata: { hadPotentialSideEffects: afterTools, replaySafe: !afterTools },
+          ...(afterTools ? { toolMetas: [{ toolName: "write" }] } : {}),
+        },
+      });
+      input.prepared = await prepareAttempt({
+        attempt: input.attempt,
+        currentAttemptCompletedAssistant: assistant,
+        runParams: input.runParams,
+        terminalState: input.terminalState,
+      });
+      const resolved = await resolveEmbeddedRunTerminal(input);
+      expectComplete(resolved);
+      expect(resolved.result.payloads?.[0]).toMatchObject({
+        text:
+          assistant.errorMessage +
+          (afterTools
+            ? " Note: some tool actions may have already been executed — please verify before retrying."
+            : ""),
+        isStatusNotice: true,
+      });
+      expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+    },
+  );
 
   const finalPresentation: NonNullable<ReplyPayload["presentation"]> = {
     title: "Result summary",

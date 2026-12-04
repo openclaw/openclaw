@@ -87,6 +87,12 @@ export function resolveIncompleteTurnPayloadText(params: {
   const assistantState = classifyAssistantTurn({ ...params, payloadCount });
   const textToolCallAttempt = params.attempt.textToolCallAttempt === true;
   const assistant = assistantState.assistant;
+  // A formatted configuration error is not an answer, even when it is already a payload.
+  const reasoningDisabledFailure =
+    assistant?.stopReason === "error" &&
+    assistant.errorCode === REASONING_DISABLED_ERROR_CODE &&
+    !assistantState.visibleText &&
+    !assistant.content.some((block) => block.type === "toolCall");
   const completionAttempt = {
     ...params.attempt,
     messagingToolSourceReplyPayloads: params.attempt.messagingToolSourceReplyPayloads?.filter(
@@ -120,7 +126,8 @@ export function resolveIncompleteTurnPayloadText(params: {
     (payloadCount !== 0 &&
       !incompleteTerminalAssistant &&
       !thinkingOnlyTerminal &&
-      !textToolCallAttempt) ||
+      !textToolCallAttempt &&
+      !reasoningDisabledFailure) ||
     (params.aborted && params.externalAbort) ||
     params.timedOut ||
     params.attempt.clientToolCalls ||
@@ -184,8 +191,7 @@ export function resolveIncompleteTurnPayloadText(params: {
   if (
     !promptError &&
     assistant?.stopReason === "error" &&
-    (assistant.errorCode === "incomplete_tool_call" ||
-      assistant.errorCode === REASONING_DISABLED_ERROR_CODE)
+    assistant.errorCode === "incomplete_tool_call"
   ) {
     return formatUserFacingAssistantErrorText(assistant);
   }
@@ -212,8 +218,9 @@ export function resolveIncompleteTurnPayloadText(params: {
           code: failureFacts.code,
         }))
       : undefined);
-  const providerRefusalText =
-    assistant && isProviderRefusalAssistantError(assistant)
+  const assistantFailureText =
+    assistant &&
+    (isProviderRefusalAssistantError(assistant) || (!promptError && reasoningDisabledFailure))
       ? formatUserFacingAssistantErrorText(assistant, {
           cfg: params.terminalFailure?.runParams.config,
         })
@@ -226,7 +233,7 @@ export function resolveIncompleteTurnPayloadText(params: {
       ? "The model returned only reasoning and no answer. Ask again, or turn off thinking for this model on its server."
       : undefined;
   if (params.hadPotentialSideEffects || params.attempt.replayMetadata.hadPotentialSideEffects) {
-    const failureText = promptFailureText ?? providerRefusalText ?? suppressedReasoningText;
+    const failureText = promptFailureText ?? assistantFailureText ?? suppressedReasoningText;
     return failureText
       ? `${failureText} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`
       : MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
@@ -237,8 +244,8 @@ export function resolveIncompleteTurnPayloadText(params: {
   if (preflightFailureText !== undefined) {
     return preflightFailureText;
   }
-  if (providerRefusalText !== undefined) {
-    return providerRefusalText;
+  if (assistantFailureText !== undefined) {
+    return assistantFailureText;
   }
   const authFailure = params.terminalFailure;
   const reason = authFailure?.assistantProfileFailureReason;
