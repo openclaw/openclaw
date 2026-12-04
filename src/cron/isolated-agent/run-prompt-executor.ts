@@ -25,6 +25,7 @@ import {
   prepareModelRunCapabilities,
 } from "../../agents/model-catalog-lookup.js";
 import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
+import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-policy.js";
 import { withLocalSessionPlacementTurnSettlement } from "../../agents/session-placement-admission.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
@@ -298,6 +299,15 @@ export function createCronPromptExecutor(
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
+        // The run's selected account belongs to its own provider; a candidate on another
+        // provider selects its account like an interactive fallback.
+        const liveAuth =
+          resolveProviderIdForAuth(providerOverride, { config: params.cfgWithAgentDefaults }) ===
+          resolveProviderIdForAuth(params.liveSelection.provider, {
+            config: params.cfgWithAgentDefaults,
+          })
+            ? params.liveSelection
+            : undefined;
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
         if (params.abortSignal?.aborted) {
@@ -514,11 +524,11 @@ export function createCronPromptExecutor(
                       config: params.cfgWithAgentDefaults,
                       agentDir: params.agentDir,
                       sessionBinding: cliSessionBinding,
-                      selected: params.liveSelection.authProfileId
+                      selected: liveAuth?.authProfileId
                         ? {
-                            authProfileId: params.liveSelection.authProfileId,
+                            authProfileId: liveAuth.authProfileId,
                             authProfileIdSource:
-                              params.liveSelection.authProfileIdSource === "user" ? "user" : "auto",
+                              liveAuth.authProfileIdSource === "user" ? "user" : "auto",
                           }
                         : undefined,
                     })
@@ -618,12 +628,10 @@ export function createCronPromptExecutor(
           modelFallbacksOverride: runOptions.modelFallbacksOverride,
           resolvedModelSelection: runOptions.resolvedModelSelection,
           cyberAccessProgram,
-          authProfileId: runOptions.authProfileId ?? params.liveSelection.authProfileId,
-          authProfileIdSource: runOptions.authProfileId
-            ? "user"
-            : params.liveSelection.authProfileIdSource,
+          authProfileId: runOptions.authProfileId ?? liveAuth?.authProfileId,
+          authProfileIdSource: runOptions.authProfileId ? "user" : liveAuth?.authProfileIdSource,
           // An explicit account pin on a scheduled run never rotates onto another account.
-          ...(runOptions.authProfileId || params.liveSelection.authProfileIdSource === "user"
+          ...(runOptions.authProfileId || liveAuth?.authProfileIdSource === "user"
             ? { allowAuthProfileFallback: false }
             : {}),
           // Cron keeps overload failures local while sharing real credential failures.

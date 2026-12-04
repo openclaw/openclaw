@@ -267,6 +267,43 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     },
   );
 
+  it("does not hand a pinned account to a fallback CLI on another provider", async () => {
+    setupClaudeCliBackend();
+    h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model: "gpt-4.1" });
+    h.resolveSessionAuthSelectionMock.mockResolvedValue({ profileId: platformId, source: "user" });
+    await saveProfiles({ [platformId]: apiKey(), [claudeProfile]: claudeToken() });
+    h.runWithModelFallbackMock.mockImplementation(async (params: TestModelFallbackRunnerParams) => {
+      await runInitialModelFallbackAttempt(params);
+      return {
+        result: await runFallbackModelAttempt(params, "anthropic", claudeModel, "unknown"),
+        provider: "anthropic",
+        model: claudeModel,
+        attempts: [],
+      };
+    });
+    const cfg = config();
+    cfg.agents!.defaults!.model = { primary: "openai/gpt-4.1", fallbacks: [claudeRef] };
+    cfg.agents!.defaults!.models = { [claudeRef]: { agentRuntime: { id: "claude-cli" } } };
+    cfg.auth!.profiles![claudeProfile] = { provider: "anthropic", mode: "token" };
+    cfg.auth!.order = { ...cfg.auth!.order, anthropic: [claudeProfile] };
+    h.runCliAgentMock.mockResolvedValue(cliReply(claudeModel));
+
+    const result = await runWithConfig(
+      cfg,
+      makeAuthJob({
+        payload: {
+          kind: "agentTurn",
+          message: "check status",
+          model: `openai/gpt-4.1@${platformId}`,
+        },
+      }),
+    );
+
+    expect(result.status, result.error).toBe("ok");
+    expect(h.runCliAgentMock).toHaveBeenCalledOnce();
+    expect(h.runCliAgentMock.mock.lastCall?.[0].authProfileId).not.toBe(platformId);
+  });
+
   // Claude CLI forwards a stored Anthropic account the same way interactive chat does.
   const claudeCliConfig = async (): Promise<OpenClawConfig> => {
     await saveProfiles({ [claudeProfile]: claudeToken() });
