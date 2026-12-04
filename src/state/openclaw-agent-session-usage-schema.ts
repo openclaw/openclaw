@@ -97,21 +97,17 @@ CREATE TABLE IF NOT EXISTS session_usage_tools (
 const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_USAGE_TABLES_SQL, {
   tables: SESSION_USAGE_TABLES,
 });
-// Stores whose tables predate `rollup_facts` gain it on their next usage write.
-const withRollupFacts = new WeakSet<object>();
 
 /**
  * Whether this store keeps report usage rows. Installs the SQLite tables in the caller's
- * write transaction on first use; PostgreSQL stores have none.
+ * write transaction on first use, and `rollup_facts` on tables created before it; both
+ * follow that transaction's commit or rollback. PostgreSQL stores have none.
  */
 export function ensureSessionUsageTables(db: EngineConnection): boolean {
   if (isPostgresSqlConnection(db)) {
     return false;
   }
   ensureNativeSessionUsageSchema(db);
-  if (!withRollupFacts.has(db)) {
-    ensureColumn(db, "session_usage_sources", "rollup_facts TEXT");
-    withRollupFacts.add(db);
-  }
+  ensureColumn(db, "session_usage_sources", "rollup_facts TEXT");
   return true;
 }
