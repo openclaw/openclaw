@@ -970,6 +970,17 @@
                     }
                   ]
                 },
+                "agentId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Agent id, or null to clear it"
+                },
                 "cyberAccessProgram": {
                   "anyOf": [
                     {
@@ -1309,6 +1320,13 @@
                       "description": "Allow untrusted external content in prompt",
                       "type": "boolean"
                     },
+                    "argv": {
+                      "description": "Existing command job argv",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "fallbacks": {
                       "anyOf": [
                         {
@@ -1332,7 +1350,8 @@
                       "enum": [
                         "systemEvent",
                         "agentTurn",
-                        "script"
+                        "script",
+                        "command"
                       ],
                       "type": "string"
                     },
@@ -1430,6 +1449,9 @@
                           },
                           "minItems": 1,
                           "type": "array"
+                        },
+                        {
+                          "type": "string"
                         }
                       ],
                       "description": "Supervised source argv (kind=stream; disabled when cron.triggers.enabled=false)"
@@ -1455,7 +1477,8 @@
                         "every",
                         "cron",
                         "stream",
-                        "event"
+                        "event",
+                        "on-exit"
                       ],
                       "type": "string"
                     },

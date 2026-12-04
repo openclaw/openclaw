@@ -27,6 +27,7 @@ const {
   clientDeployCommandsMock,
   clientFetchUserMock,
   clientGetPluginMock,
+  createAgentComponentControlMock,
   createDiscordMessageHandlerMock,
   createDiscordNativeCommandMock,
   createdBindingManagers,
@@ -354,6 +355,18 @@ describe("monitorDiscordProvider", () => {
     } finally {
       createVoiceCommand.mockRestore();
     }
+  });
+
+  it("registers agent components with the host channel runtime", async () => {
+    const channelRuntime = createPluginRuntimeMock().channel;
+    configureAccount({ agentComponents: { enabled: true } });
+
+    await runProvider({ channelRuntime });
+
+    // Component turns build their context through this runtime's host ingress.
+    expect(createAgentComponentControlMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ channelRuntime }),
+    );
   });
 
   it("registers the native approval runtime context when exec approvals are enabled", async () => {

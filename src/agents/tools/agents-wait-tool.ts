@@ -14,6 +14,7 @@ import { tryResolveLegacyCompatibilityAgentId } from "../../config/legacy.defaul
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createAbortError } from "../../infra/abort-signal.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -31,6 +32,7 @@ import { jsonResult, ToolInputError } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 const MAX_WAIT_IDS = 1_000;
+const log = createSubsystemLogger("agents/agents-wait");
 
 const finalAnswerLoader = createLazyImportLoader(
   () => import("../subagents/announce/subagent-announce-output.js"),
@@ -231,7 +233,12 @@ async function completeCollectorResult(
       ? await finalAnswerLoader
           .load()
           .then((output) => output.readSubagentRunFinalAnswerEvidence(entry))
-          .catch(() => undefined)
+          .catch((error: unknown) => {
+            log.warn(
+              `collector final answer read failed (run ${entry.runId}, child ${entry.childSessionKey}): ${String(error)}`,
+            );
+            return undefined;
+          })
       : undefined;
   const bounded = answer && capFrozenResultText(answer.text);
   let completed = result;
@@ -530,11 +537,12 @@ async function collectNativeSubagentResults(
     abortError: () => createAbortError("agents_wait aborted."),
   });
   // Every harness runs tools under its admitted run, so collection settles that run's receipts.
+  // A completed entry is terminal for every status; the parent now holds the result to handle.
   const run = getGatewayToolCallerIdentity()?.operationalRunInstance;
   if (run) {
     retireAcceptedSessionSpawnCollectionForRun(
       run,
-      result.completed.flatMap((entry) => (entry.status === "done" ? [entry.runId] : [])),
+      result.completed.map((entry) => entry.runId),
     );
   }
   const noAuthorizedTargets =

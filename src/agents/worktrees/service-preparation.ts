@@ -31,7 +31,11 @@ import {
 } from "./git.js";
 import { appendWorktreeIdSuffix, validateName } from "./name.js";
 import { assertOwnerWorktreeReuse, worktreeOwnerMatches } from "./owner.js";
-import { readPendingWorktrees, releasePendingWorktree } from "./pending-slots.js";
+import {
+  readPendingWorktrees,
+  readWorktreeSlotCount,
+  releasePendingWorktree,
+} from "./pending-slots.js";
 import {
   startWorktreePreparationPhase,
   timeWorktreePreparationPhase,
@@ -154,14 +158,16 @@ export async function createWithWorktreeAllocation(
                 error instanceof OpenClawStateLeaseError &&
                 error.code === "OPENCLAW_STATE_LEASE_LOST"
               ) &&
-              publication.pending &&
-              !(await worktreePathExists(publication.pending.path))
+              publication.pending
             ) {
               try {
                 // Caller cancellation cannot retire checkout custody before its slot rollback.
-                await releasePendingWorktree(params.env, publication.id, {
-                  leaseSet: guard.workerAuthority.leaseSet,
-                });
+                await releasePendingWorktree(
+                  params.env,
+                  publication.id,
+                  { leaseSet: guard.workerAuthority.leaseSet },
+                  await worktreePathExists(publication.pending.path),
+                );
                 publication.pending = undefined;
               } catch (cleanupError) {
                 throw new AggregateError([error, cleanupError], "Worktree slot rollback failed", {
@@ -230,18 +236,25 @@ export async function createWithWorktreeAllocation(
       if (error instanceof WorktreePendingContentionError && !publication.record) {
         await withWorktreeMutationLease({ ...params, id: error.worktreeId }, async () => {});
         // The creator can die during the wait. Release checkout custody before allocation recovery.
-        const pending = await withWorktreeAllocationLease(params, async () =>
-          (await readPendingWorktrees(params.env)).find(
-            ({ record, state }) => record.id === error.worktreeId && state === "pending",
-          ),
-        );
-        if (pending) {
-          await requireNewWorktreeBranch(pending.record.repoRoot, pending.record.branch);
-          throw new Error(
-            "Worktree creation did not settle; run openclaw worktrees gc to recover its pending slot",
-            { cause: error },
-          );
-        }
+        await withWorktreeAllocationLease(params, async () => {
+          if (
+            !(await readPendingWorktrees(params.env)).some(
+              ({ record, state }) => record.id === error.worktreeId && state === "pending",
+            )
+          ) {
+            return;
+          }
+          if (!error.capacityLimit) {
+            throw error;
+          }
+          const limit = error.capacityLimit();
+          if ((await readWorktreeSlotCount(params.env)) >= limit) {
+            throw new Error(
+              `Managed worktree cap ${limit} reached; an unfinished checkout still occupies a slot. Wait for a slot to open and try again.`,
+              { cause: error },
+            );
+          }
+        });
         continue;
       }
       if (error instanceof WorktreeCapacityContentionError && !publication.record) {
@@ -471,21 +484,6 @@ async function resolveWorktreeName(
     }
   }
   throw new Error(`no available worktree name for ${suggestedName}`);
-}
-
-async function requireNewWorktreeBranch(repoRoot: string, branch: string): Promise<void> {
-  const existing = await runGit(repoRoot, [
-    "show-ref",
-    "--quiet",
-    "--verify",
-    `refs/heads/${branch}`,
-  ]);
-  if (existing.code === 0) {
-    throw new Error(`branch already exists: ${branch}`);
-  }
-  if (existing.code !== 1) {
-    throw commandError("git show-ref --verify", existing);
-  }
 }
 
 /** Rebind a live checkout only after its canonical repository and recorded origin agree. */

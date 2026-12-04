@@ -1,5 +1,7 @@
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { readHeadFloorSides } from "../../scripts/check-schema-reader-floor.mts";
 import { SCHEMA_READER_FLOOR_PATHS } from "../../scripts/lib/schema-reader-floor-files.mjs";
@@ -51,6 +53,7 @@ function evaluate(
     state: { ...current.state, postgresSteps: [] },
   };
   head[family] = {
+    ...before,
     version: before.version + (change.bump ?? 0),
     sql: change.sql ? change.sql(before.sql) : before.sql,
     compatibility: change.compatibility ?? before.compatibility,
@@ -130,10 +133,9 @@ it("keeps the per-agent floor for a nullable column step and fails the shared-st
   expect(message).toContain("CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS");
 });
 
-/** The floor the base's newest PostgreSQL step declares. */
+/** The maximum floor retained by the base's PostgreSQL publishers. */
 function baseFloor(family: SchemaFamily): number {
-  const { version, postgresSteps } = current[family];
-  return postgresSteps.find((step) => step.version === version)?.minReader ?? version;
+  return Math.max(...current[family].postgresSteps.map((step) => step.minReader ?? step.version));
 }
 
 it("requires a declared PostgreSQL floor that the SQLite step supports", () => {
@@ -157,17 +159,17 @@ it("requires a declared PostgreSQL floor that the SQLite step supports", () => {
   expect(messages[1]).toContain("has no check that a step is additive");
 });
 
-it("fails a new PostgreSQL step whose floor is above the base step's floor", () => {
+it("fails a new PostgreSQL step above the stored floor and outside the strict-floor contract", () => {
   const agent = current.agent.version;
   const floor = baseFloor("agent");
-  expect(floor).toBeLessThan(agent);
-  const [message, ...rest] = evaluate("agent", {
+  const messages = evaluate("agent", {
     bump: 1,
     sql: (sql) => addColumn(sql, "session_windows", "floor_probe TEXT"),
     postgresSteps: [{ version: agent + 1, minReader: agent }],
   });
-  expect(rest).toEqual([]);
-  expect(message).toContain(`floor rises from ${floor} to ${agent}`);
+  expect(messages).toHaveLength(2);
+  expect(messages[0]).toContain("not AGENT_STRICT_READER_FLOOR");
+  expect(messages[1]).toContain(`floor rises from ${floor} to ${agent}`);
 });
 
 it.each([0, -1, 1.5])("fails a declared floor %s that the runtime rejects", (minReader) => {
@@ -191,13 +193,14 @@ it("fails a raised floor on an existing PostgreSQL step and names it", () => {
       step.minReader < step.version &&
       step.version <= current.agent.version,
   )!;
-  const [message, ...rest] = evaluate("agent", {
+  const messages = evaluate("agent", {
     postgresSteps: steps.map((step) =>
       step === target ? { version: step.version, minReader: step.version } : step,
     ),
   });
-  expect(rest).toEqual([]);
-  expect(message).toContain(
+  expect(messages).toHaveLength(2);
+  expect(messages[0]).toContain("not AGENT_STRICT_READER_FLOOR");
+  expect(messages[1]).toContain(
     `migration to schema ${target.version} raises its declared floor from ${target.minReader} to ${target.version}`,
   );
 });
@@ -256,6 +259,90 @@ it("fails any classifier edit", () => {
   expect(message).toContain("cannot be decided cheaply");
 });
 
+it.each(["strict", "fresh"] as const)(
+  "fails either direction of a changed agent %s constant",
+  (key) => {
+    for (const delta of [-1, 1]) {
+      const head = {
+        ...current,
+        agent: {
+          ...current.agent,
+          agentReaderFloors: {
+            ...current.agent.agentReaderFloors!,
+            [key]: current.agent.agentReaderFloors![key] + delta,
+          },
+        },
+      };
+      expect(
+        evaluateSchemaReaderFloor({ base: current, head, changedGuardFiles: [] })[0],
+      ).toContain(
+        key === "strict"
+          ? "AGENT_STRICT_READER_FLOOR changes"
+          : "AGENT_SCHEMA_READER_FLOOR changes",
+      );
+    }
+  },
+);
+
+it("retains the stored PostgreSQL floor when the newest step declares a lower floor", () => {
+  const agent = {
+    ...current.agent,
+    postgresSteps: [{ version: 44 }, { version: 45, minReader: 43 }],
+  };
+  const head = { ...agent, version: 46, postgresSteps: [{ version: 46, minReader: 44 }] };
+  const messages = evaluateSchemaReaderFloor({
+    base: { ...current, agent },
+    head: { ...current, agent: head },
+    changedGuardFiles: [],
+  });
+  // The strict-floor violation is still red, but 44 does not raise the stored floor of 44.
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toContain("not AGENT_STRICT_READER_FLOOR");
+});
+
+/**
+ * Run the simulation the way CI does: a plain Node process owns its maintenance lease and the
+ * real head admission path. `policy` replaces the base reader-floor constants.
+ */
+function simulate(policy?: { strict: number; fresh: number }): string[] {
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const check = pathToFileURL(path.join(root, "scripts/check-schema-reader-floor.mts")).href;
+  // A separate process: the tooling test worker has no shared-state host broker for the lease.
+  const result = childProcess.spawnSync(
+    process.execPath,
+    [
+      "--import",
+      path.join(root, "scripts/tsx.mjs"),
+      "--input-type=module",
+      "-e",
+      `const check = await import(${JSON.stringify(check)});
+       const { agent } = await check.readHeadFloorSides();
+       const policy = ${JSON.stringify(policy ?? null)};
+       const base = policy ? { ...agent, agentReaderFloors: policy } : agent;
+       const { messages } = await check.simulateAgentReaderFloors(base, agent.version);
+       console.log("FLOOR_RESULT=" + JSON.stringify(messages));`,
+    ],
+    { cwd: root, encoding: "utf8", timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const line = result.stdout.split("\n").find((candidate) => candidate.startsWith("FLOOR_RESULT="));
+  expect(line, result.stdout).toBeDefined();
+  return JSON.parse(line!.slice("FLOOR_RESULT=".length)) as string[];
+}
+
+it("migrates every SQLite seed through real head admission to the base policy's floor", () => {
+  expect(simulate()).toEqual([]);
+}, 150_000);
+
+it("fails when fresh and pre-43 stores publish a floor other than the base policy's", () => {
+  // A fresh-store floor one below head: head's fresh and pre-43 publishers now disagree with
+  // the policy, the same mismatch the pre-fix publishers had after an additive bump.
+  const findings = simulate({ strict: 43, fresh: current.agent.version - 1 });
+  expect(findings.filter((message) => message.includes("(fresh)"))).toHaveLength(1);
+  expect(findings.filter((message) => message.includes("(pre-strict)"))).toHaveLength(1);
+  expect(findings.some((message) => message.includes("(strict-recorded)"))).toBe(false);
+}, 150_000);
+
 it("reads every runtime file that stores, declares or computes a reader floor", () => {
   const files = ["src/state", "src/infra/database-engine"].flatMap((root) =>
     listDirectoryTreeStrictSync(root)
@@ -271,10 +358,11 @@ it("reads every runtime file that stores, declares or computes a reader floor", 
   // Stores a floor: writes the min_reader column (an assigned value, `= ?`, or the column DDL).
   const stores = /\bmin_reader\b[ \t]*(?::[ \t]*(?!number\b)|=[ \t]*\?|INTEGER|BIGINT)/u;
   // Declares a PostgreSQL step floor: a `minReader` getter or a `get...MinReader` helper.
-  const declares = /\bget minReader\(\)|export function get\w*MinReader\(/u;
+  const declares =
+    /\bget minReader\(\)|export function (?:get\w*MinReader|agentReaderFloor)\(|\bminReader\s*:\s*AGENT_STRICT_READER_FLOOR/u;
   const writers = files.filter((file) => {
     const source = sources.get(file)!;
-    return stores.test(source) || declares.test(source);
+    return stores.test(source) || declares.test(source) || /\bagentReaderFloor\(/u.test(source);
   });
   // Top-level comma-separated items between the parenthesis at `open` and its match.
   const items = (source: string, open: number) => {
