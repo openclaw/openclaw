@@ -129,6 +129,9 @@ vi.mock("../../state/openclaw-agent-db-readonly-scope.js", () => ({
     run(_database: unknown, operation: () => unknown) {
       return operation();
     }
+    closeIfIdle() {
+      observed.close();
+    }
     close() {
       observed.close();
     }

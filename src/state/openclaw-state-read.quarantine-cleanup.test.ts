@@ -43,6 +43,7 @@ vi.mock("./openclaw-agent-db-lease.js", async (importOriginal) => ({
 }));
 vi.mock("./openclaw-state-db-read-connection.js", () => ({
   closeRetainedOpenClawStateReadConnections: vi.fn(),
+  closeIdleOpenClawStateReadConnections: vi.fn(),
   withOpenClawStateReadOnlyLocation: (operation: (source: { db: object }) => unknown) =>
     operation({ db: {} }),
 }));

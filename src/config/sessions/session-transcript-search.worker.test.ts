@@ -546,7 +546,7 @@ it("keeps a one-shot CLI search open while its sibling endpoint retires", async 
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { database, request } = await searchFixture(state, "shared", "match", "Shared needle");
     await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
-    using role = vi
+    using _ = vi
       .spyOn(processRole, "getDatabaseProcessRole")
       .mockReturnValue(resolveCliDatabaseProcessRole(["node", "openclaw", "agent", "--local"]));
     const reading = createSessionTranscriptHistoryPool(1);
@@ -574,11 +574,11 @@ it("keeps a one-shot CLI search open while its sibling endpoint retires", async 
         {
           onRequest: async (value: unknown) => {
             if (!Array.isArray(value)) {
-              return { input: false };
+              return { input: false, timeoutMs: 20_000 };
             }
             entered.resolve();
             await release.promise;
-            return { input: value.map(() => true) };
+            return { input: value.map(() => true), timeoutMs: 20_000 };
           },
         },
       );
