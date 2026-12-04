@@ -71,10 +71,15 @@ export async function resolveFirstDevSwitch(params: {
       // A replay creates a private commit. Keep its SHA, not its temporary worktree.
       const worktree = path.join(staging, "openclaw");
       if (await fs.stat(worktree).catch(ignoreMissingPath)) {
-        await runCommandWithTimeout(
-          ["git", "-C", checkout.checkoutDir, "worktree", "remove", "--force", worktree],
+        const removed = await runCommandWithTimeout(
+          ["git", "-C", checkout.checkoutDir, "worktree", "remove", "--force", "--force", worktree],
           { timeoutMs: 30_000, killProcessTree: true },
         );
+        if (removed.code !== 0 || removed.killed || removed.signal) {
+          defaultRuntime.error(
+            `Warning: could not remove the temporary Git worktree ${worktree}: ${removed.stderr.trim()}`,
+          );
+        }
       }
     }
   });

@@ -7,6 +7,7 @@ import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import {
+  isFullGitObjectId,
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
 } from "../infra/update-dev-target.js";
@@ -27,6 +28,7 @@ import {
   LOCAL_REPLAY_CONFLICT_REASON,
   replayLocalCommits,
 } from "../infra/update-runner-git-replay.js";
+import { resolveExplicitGitPreflightTarget } from "../infra/update-runner-git-steps.js";
 import { fetchGitUpdateTarget, selectChannelTag } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
@@ -282,10 +284,18 @@ export async function resolveTarget(params: {
     throw new Error(steps.at(-1)?.stderrTail || fetched.reason || "Git target fetch failed.");
   }
   const ref =
-    explicit ??
-    (params.channel === "dev"
-      ? (fetched.devSource?.revision ?? fetched.devSource?.mergeRef)
-      : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
+    devTarget?.mode === "detached" && !isFullGitObjectId(devTarget.ref)
+      ? await resolveExplicitGitPreflightTarget({
+          gitRoot: checkout,
+          devTargetRef: devTarget.ref,
+          refreshedRemotes: fetched.refreshedRemotes,
+          step,
+          workStep: step,
+        })
+      : (explicit ??
+        (params.channel === "dev"
+          ? (fetched.devSource?.revision ?? fetched.devSource?.mergeRef)
+          : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel)));
   if (!ref) {
     throw new Error("No Git release is available for this channel.");
   }

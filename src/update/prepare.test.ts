@@ -97,6 +97,11 @@ describe("release preparation", () => {
     await git("push", remote, "HEAD:refs/heads/main");
     const upstreamSha = (await git("rev-parse", "HEAD")).stdout.trim();
     const options = { kind: "git", channel: "dev", checkout } as const;
+    const branch = await resolveTarget({
+      ...options,
+      devTarget: { mode: "detached", ref: "refs/heads/main" },
+    });
+    expect(branch).toMatchObject({ sha: upstreamSha });
     const devTarget = { mode: "tracked", upstreamRef: "origin/main", upstreamSha } as const;
     expect(await resolveTarget({ ...options, devTarget })).toMatchObject({ sha: upstreamSha });
     await git("push", "--force", remote, "HEAD^:refs/heads/main");
