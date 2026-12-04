@@ -8,7 +8,7 @@ import { classifyAgentToolSource, getPluginToolMeta } from "../../../plugins/too
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
-  isAgentToolRunPolicyDenied,
+  isAgentToolExecutionAvailable,
 } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { isCodeModeControlTool } from "../../code-mode-control-tools.js";
@@ -202,12 +202,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         ...(deferredDirectoryToolsCallable ? uncompactedEffectiveTools : effectiveTools),
       ].filter((tool) => {
         const meta = getPluginToolMeta(tool);
-        return !meta?.mcp && meta?.pluginId !== "bundle-mcp";
+        return isAgentToolExecutionAvailable(tool) && !meta?.mcp && meta?.pluginId !== "bundle-mcp";
       }),
     });
     for (const entry of preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current
       ?.entries ?? []) {
-      if (entry.source === "openclaw") {
+      if (entry.source === "openclaw" && isAgentToolExecutionAvailable(entry.tool)) {
         capabilityToolNames.add(normalizeToolPolicyName(entry.name));
       }
     }
@@ -263,10 +263,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     const explicitlyAllowedClientTool = (clientTools ?? []).some(({ function: fn }) =>
       Boolean(fn?.name?.trim() && clientToolMatchers.some((matches) => matches(fn.name))),
     );
-    // Run-policy refusals (absent on main) and auto-added controls cannot hide an empty allowlist.
-    const runPolicyDenied = collectAllowedToolNames({
-      tools: uncompactedEffectiveTools.filter(isAgentToolRunPolicyDenied),
-    });
+    // Refusal-only tools and auto-added controls cannot hide an empty allowlist.
+    const executionUnavailable = new Set(
+      [...uncompactedEffectiveTools, ...effectiveTools]
+        .filter((tool) => !isAgentToolExecutionAvailable(tool))
+        .map((tool) => normalizeToolPolicyName(tool.name)),
+    );
     const emptyAllowlistVisibleToolNames = deferredDirectoryToolsCallable
       ? collectAllowedToolNames({ tools: effectiveTools })
       : visibleAllowedToolNames;
@@ -274,12 +276,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       preparedToolBase.hasNativeWebSearch ||
       toolSearch.catalogToolCount >
         (preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? []).filter(
-          (entry) => runPolicyDenied.has(normalizeToolPolicyName(entry.name)),
+          (entry) => !isAgentToolExecutionAvailable(entry.tool),
         ).length ||
       ((catalogedClientToolNames.size > 0 || deferredDirectoryToolsCallable) &&
         explicitlyAllowedClientTool) ||
       [...emptyAllowlistVisibleToolNames].some(
-        (toolName) => !nonTaskControlNames.has(toolName) && !runPolicyDenied.has(toolName),
+        (toolName) => !nonTaskControlNames.has(toolName) && !executionUnavailable.has(toolName),
       );
     const toolSearchRunPlan = {
       visibleAllowedToolNames,
