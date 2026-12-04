@@ -12,11 +12,17 @@ import {
   resolveCronAuthenticatedChannelRequester,
 } from "../tools-allow-provenance.js";
 import type { CronJob, CronStoredJob } from "../types.js";
-import { findJobOrThrow, isJobEnabled } from "./jobs-scheduling.js";
+import { findJobOrThrow, isJobEnabled, isTimeScheduledJob } from "./jobs-scheduling.js";
 import { cronJobMessageActionAuthorityInputsEqual } from "./jobs-tool-policy.js";
 import { publishCronRunReceiptMutation } from "./run-receipts.js";
-import { emit, type CronServiceState, type CronAddOptions } from "./state.js";
+import {
+  discardCommittedJobNotices,
+  emit,
+  type CronServiceState,
+  type CronAddOptions,
+} from "./state.js";
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
+import { resolveDeferredReceiverRunAt } from "./wake.js";
 
 export async function persistUpdatedJob(params: {
   state: CronServiceState;
@@ -57,6 +63,10 @@ export async function persistUpdatedJob(params: {
         resolveCronAuthenticatedCallerOrigin(previousJob) ||
         resolveCronAuthenticatedCallerOrigin(nextJob),
       ));
+  if (!isJobEnabled(previousJob) && isJobEnabled(nextJob)) {
+    // Clear any notices left by an older Gateway before this job can receive new ones.
+    await state.deps.discardDeferredSessionEvents?.(nextJob.id);
+  }
   await persistCronJobMutation({
     state,
     source: params.source,
@@ -113,5 +123,25 @@ export async function persistUpdatedJob(params: {
       });
     },
   });
-  return findJobOrThrow(state, nextJob.id);
+  const committedJob = findJobOrThrow(state, nextJob.id);
+  const toMs = committedJob.state.nextRunAtMs;
+  if (!isJobEnabled(committedJob)) {
+    await discardCommittedJobNotices(state, committedJob.id);
+  } else if (
+    isTimeScheduledJob(previousJob) &&
+    isTimeScheduledJob(committedJob) &&
+    !isDeepStrictEqual(previousJob.schedule, committedJob.schedule) &&
+    toMs !== undefined
+  ) {
+    const fromMs =
+      resolveDeferredReceiverRunAt(
+        previousJob,
+        params.jobMutationSnapshot.nowMs,
+        params.jobMutationSnapshot.scheduler?.config.userTimezone,
+      ) ?? previousJob.state.nextRunAtMs;
+    if (fromMs !== undefined && fromMs !== toMs) {
+      await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
+    }
+  }
+  return committedJob;
 }

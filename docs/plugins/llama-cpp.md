@@ -197,6 +197,13 @@ build `llama-server` on that Mac and set
 `models.providers.llama-cpp.localService.command` to its absolute path; see
 [Local model services](/gateway/local-model-services).
 
+Managed Linux builds require glibc 2.34 or later on x64 and 2.38 or later on
+arm64. They also load OpenMP (`libgomp1` on Debian/Ubuntu) and OpenSSL 3
+(`libssl3t64` or `libssl3` on Debian/Ubuntu) from the system. Minimal server
+installs may not include `libgomp1`; install it on the Gateway host with your
+system package manager before managed setup. On a fresh install, setup reports
+a missing library only after downloading the runtime.
+
 If no recommendation fits, setup explains whether to free memory, free disk
 space, or fix cache-directory permissions. Cancelling or failing guided
 verification leaves the previous default model selected. A setup candidate has
@@ -452,13 +459,10 @@ Setting it to `false` disables private-network and configured-origin trust
 for both discovery and inference. Discovery has no separate retry or redirect
 exception.
 
-Reasoning output and reasoning-effort controls are separate capabilities.
-Automatic discovery advertises effort selection only when the server reports
-chat-template support for reasoning effort. A missing or false value does not
-establish that the model cannot produce reasoning output. Automatic
-thinking-control metadata still uses that effort capability; this integration
-does not add independent reasoning detection. Explicit configured reasoning and
-compatibility overrides remain authoritative, without model-name inference.
+Discovery offers scalar thinking levels only when the server reports effort
+support. Without it, a discovered template that directly switches a thinking
+marker with `enable_thinking` offers `off` (the default) and `low` (on).
+Configured model rows keep their existing controls and defaults.
 
 When both limits are reported, OpenClaw keeps the model's native capacity in
 `contextWindow` and the effective serving limit in `contextTokens`.
@@ -596,7 +600,8 @@ embedding-only setup and preserves your chat model. It honors an enabled agent's
 configured embedding model; agents using local memory must agree on that model.
 An existing external server or managed chat route cannot be replaced by this
 embedding-only path. Without the consent flag, non-interactive managed setup fails
-before downloading anything.
+before downloading anything. Non-interactive managed setup is embedding-only;
+managed chat models require interactive setup.
 
 To choose the embedding model explicitly:
 

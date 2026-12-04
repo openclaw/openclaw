@@ -81,6 +81,12 @@
     <string name="selection_not_found" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Sélection indisponible"</string>
     <string name="message_not_sent" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Action non acceptée"</string>
     <string name="draft" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Brouillon"</string>
+    <string name="recovery_maybe" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Votre message n’est peut-être pas arrivé."</string>
+    <string name="recovery_first_may_arrive" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Votre premier message peut encore arriver."</string>
+    <string name="recovery_send_again" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Renvoyer"</string>
+    <string name="recovery_send_new" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Envoyer un nouveau message"</string>
+    <string name="recovery_new_message" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Nouveau message"</string>
+    <string name="recovery_edit_copy" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Modifier en tant que nouveau message"</string>
     <string name="draft_sent" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Message envoyé"</string>
     <string name="draft_sent_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Envoyé dans la conversation d’origine."</string>
     <string name="draft_saved" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Brouillon enregistré"</string>

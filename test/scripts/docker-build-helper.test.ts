@@ -4477,7 +4477,7 @@ process.exit(73);
 
     // Walk every source/import/spawn reachable from the bun smoke entrypoint.
     // Anything outside the copied roots crashes the bun proof container at
-    // runtime on its /repo mount, the way the #129552 e2e-instance drift did.
+    // runtime on its /repo mount.
     const pending = ["scripts/e2e/bun-global-install-smoke.sh"];
     const visited = new Set<string>();
     while (pending.length > 0) {

@@ -1026,8 +1026,6 @@ if (runtimePullRequest && runNodeFull) {
     dedicatedContractShards: [...pluginContractShards, ...channelContractShards],
     dedicatedUiE2e: (runUiE2e || runUiRealGateway) && !compatibilityTarget,
     dedicatedUiTests: runUiTests,
-    dedicatedMaxLinesRatchet:
-      runBaselineRatchets && (!proposedCheckScope || proposedCheckScope.baselineRatchets),
   });
   if (changedNodeTestShards === null) {
     throw new Error(
@@ -1062,33 +1060,20 @@ if (runCheckPlan && proposedCheckScope?.types) {
   );
   const compilerPaths = resolveChangedCiTsgoInputs(changedPaths, existsSync);
   if (preserveFullChecks && extensionLintMode && !releaseFastLane && compilerPaths) {
-    const { getChangedPathFacts, isTestLineAllocationPath } = await import(
+    const { getChangedPathFacts } = await import(
       fromTarget("./scripts/lib/changed-path-facts.mjs")
     );
-    const { resolveCiCheckFamilyScope } = await import(
-      fromTarget("./scripts/lib/ci-check-family-scope.mts")
-    );
-    const budgetCompanions = changedPaths.filter((file) => !isTestLineAllocationPath(file));
-    const budgetOnlyFallback =
-      budgetCompanions.length < changedPaths.length &&
-      resolveCiCheckFamilyScope(budgetCompanions).mode === "scoped";
     const sourceOnlyFallback = compilerPaths.every((file) => file.startsWith("src/"));
-    // Shared tests and numeric allocations retain every guard family, including
-    // allocation validation. A budget record does not widen otherwise scoped
-    // companions. Ordinary source inputs can also use complete compiler/lint
-    // consumer discovery even when a fixture requires all guard families.
+    // Source inputs can use complete compiler/lint consumer discovery even when
+    // a fixture requires all guard families.
     preserveFullChecks = !changedPaths.every((file) => {
       const facts = getChangedPathFacts(file);
       return (
         path.posix.normalize(file) === file &&
         !file.includes("\\") &&
-        (isTestLineAllocationPath(file) ||
-          (budgetOnlyFallback && facts.surface === "rootTest") ||
-          ((budgetOnlyFallback || sourceOnlyFallback) && facts.surface === "docs") ||
+        ((sourceOnlyFallback && facts.surface === "docs") ||
           (["source", "package", "ui", "extension"].includes(facts.surface) &&
-            (budgetOnlyFallback ||
-              sourceOnlyFallback ||
-              (facts.isTestOnly && facts.isChangedLaneTest))))
+            (sourceOnlyFallback || (facts.isTestOnly && facts.isChangedLaneTest))))
       );
     });
   }
@@ -1357,8 +1342,21 @@ const schemaReaderFloorPaths = [
   "scripts/lib/schema-reader-floor.mts",
   "scripts/lib/schema-reader-floor-files.mjs",
   "scripts/lib/sqlite-schema-catalog.mts",
+  "scripts/lib/typecheck-inert.mts",
+  "scripts/lib/native-typescript.mts",
+  "scripts/lib/ts-guard-utils.mts",
   "src/infra/database-engine/schema-floor.ts",
   "src/infra/database-engine/adapters.ts",
+  "src/infra/database-engine/port.worker.ts",
+  "src/infra/database-engine/port-descriptor.ts",
+  "src/infra/database-engine/agent-port-descriptor.ts",
+  "src/infra/database-engine/agent-port-floor.ts",
+  "src/state/openclaw-agent-postgres-migrations.ts",
+  "src/state/openclaw-agent-db-session-migrations.ts",
+  "src/infra/state-migrations.agent-database-plan.ts",
+  "src/state/state-upgrade-databases.ts",
+  "src/state/openclaw-agent-schema-history.ts",
+  "src/state/openclaw-agent-db-metadata.ts",
   "src/state/openclaw-agent-db-metadata-write.ts",
   "src/state/openclaw-agent-db-schema-helpers.ts",
   "src/state/openclaw-agent-db-schema.ts",

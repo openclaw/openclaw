@@ -370,6 +370,7 @@ describe("Slack platform-authoritative automatic room history", () => {
           ctx,
           handleSlackMessage: async (message, opts) => {
             starters.push((await f.prepare(message, opts, ctx))?.ThreadStarterBody);
+            return false;
           },
         });
         const deliver = (event: Record<string, unknown>) =>

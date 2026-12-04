@@ -658,6 +658,7 @@ export type ChannelMessagingAdapter = {
   };
   formatTargetDisplay?: (params: {
     target: string;
+    threadId?: string | number;
     display?: string;
     kind?: ChannelDirectoryEntryKind;
   }) => string;

@@ -520,7 +520,7 @@ function isMissingSocketStartErrorDetail(err: unknown): boolean {
 
 export async function gracefulStopSlackApp(app: { stop: () => unknown }, socketClient?: object) {
   if (socketClient) {
-    // Fence ping-timeout reconnects before Bolt begins asynchronous shutdown (#56508).
+    // Fence ping-timeout reconnects before Bolt begins asynchronous shutdown.
     Reflect.set(socketClient, "shuttingDown", true);
   }
   await Promise.resolve(app.stop()).catch(() => undefined);

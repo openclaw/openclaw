@@ -12,6 +12,7 @@ export type OpenClawIdErrorContext =
   | "devices"
   | "remove"
   | "approval"
+  | "approvalRead"
   | "saveKit"
   | "signOut"
   | "open";
@@ -145,7 +146,8 @@ export function openClawIdUiError(
       "credential=[redacted]",
     )
     .slice(0, 2000);
-  return { message: t(`openclawId.${key ?? `error_${context}`}`), detail };
+  key ??= context === "approvalRead" ? "errorIssuerUnavailable" : `error_${context}`;
+  return { message: t(`openclawId.${key}`), detail };
 }
 
 /** Build rich toast content with diagnostics collapsed until explicitly opened. */

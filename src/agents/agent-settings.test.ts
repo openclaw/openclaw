@@ -172,7 +172,7 @@ describe("resolveEffectiveCompactionMode", () => {
   });
 });
 
-// #75799: bare GLM ids cover relabeled gateways, but other hosts' namespaced ids stay exempt.
+// Bare GLM ids cover relabeled gateways, but other hosts' namespaced ids stay exempt.
 it.each([
   ["openrouter", "z-ai/glm-5.1", true],
   ["openrouter", "openrouter/z-ai/glm-5", true],

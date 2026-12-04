@@ -585,15 +585,19 @@ export async function resolveUpdatedGatewayRestartPort(params: {
 }): Promise<number> {
   const env = params.serviceEnv ?? params.processEnv ?? process.env;
   let config = params.config;
-  if (params.serviceCommand) {
+  // Another account's unit does not choose the port this caller probes with its own credentials.
+  const serviceCommand = params.serviceCommand?.foreignServiceAccount
+    ? null
+    : params.serviceCommand;
+  if (serviceCommand) {
     // Preserved launchers keep their explicit port and their own config context;
     // refresh callers omit the old command and use the intended new configuration.
-    const port = parseTcpPortFromArgs(params.serviceCommand.programArguments);
+    const port = parseTcpPortFromArgs(serviceCommand.programArguments);
     if (port !== null) {
       return port;
     }
   }
-  if (params.serviceCommand || !config) {
+  if (serviceCommand || !config) {
     config = await createConfigIO({
       env,
       observe: false,

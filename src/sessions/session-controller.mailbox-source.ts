@@ -36,6 +36,12 @@ export function bindSessionControllerSource(
   }
   input.sourceAdapter?.authority?.assertCurrent?.();
   input.sourceAdapter?.signal?.throwIfAborted();
+  // A continuation binds its recorded requester here, before the mailbox can start it.
+  // Unattributed system work has no operatorAuthority; never infer the session owner.
+  if (source.operatorAuthority) {
+    input.sourceAdapter ??= {};
+    input.sourceAdapter.initiatingPersonalOperator ??= source.operatorAuthority;
+  }
   input.source = source;
   source.controllerInput = input;
   notifyGatewayWorkMetricsChanged();

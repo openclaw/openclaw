@@ -1450,6 +1450,23 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-cold-storage-reset-files.ts",
+    [
+      {
+        tier: "T3",
+        operations: ["retainSessionColdFilesForReset"],
+        evidence:
+          "Archive/reclamation workers transfer file ownership in their existing writer transaction. Native use is confined to offline full-store reset or the lifecycle maintenance finalizer.",
+      },
+      {
+        tier: "T3",
+        operations: ["readRetainedSessionColdFiles", "clearRetainedSessionColdFiles"],
+        evidence:
+          "The offline scoped-reset owner reads and clears this group; portable backup clears it only in the private snapshot worker.",
+      },
+    ],
+  ],
+  [
     "src/config/sessions/session-accessor.sqlite-reset.ts",
     [
       {
@@ -3157,7 +3174,7 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["createUpdateRun"],
         evidence:
-          "Gateway server-methods/update.ts and update-startup-auto-run.ts use createUpdateRunAsync; update-run-mutation.worker.ts executes creation. Remaining native callers are update-command-run.ts and update-repair-command.ts. Legacy supersession remains an explicit CLI-only option.",
+          "Gateway server-methods/update-run.ts and update-startup-auto-run.ts use createUpdateRunAsync; update-run-mutation.worker.ts executes creation. Remaining native callers are update-command-run.ts and update-repair-command.ts. Legacy supersession remains an explicit CLI-only option.",
       },
       {
         tier: "T3",
@@ -3776,6 +3793,10 @@ const exceptionModules = new Set([
   "src/infra/sqlite-staging-token.ts", // acquireSqliteStagingToken holds the private snapshot admission/retirement lock through native transactions.
 ]);
 const cliModules = new Map([
+  [
+    "src/config/sessions/session-cold-storage-reset-siblings.ts",
+    "Only the offline scoped reset in session-accessor.sqlite-reset.ts checks other stores for references to the selected cold files.",
+  ],
   [
     "src/gateway/worker-environments/retained-owner-recovery.ts",
     "Only database-restore-session-dependencies.ts invokes this offline repair under exclusive local-state custody and its synchronous shared-state transaction",

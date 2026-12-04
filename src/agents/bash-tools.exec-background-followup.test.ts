@@ -4,7 +4,16 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -35,7 +44,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { readAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
-import { waitForExecScope } from "./bash-process-registry.js";
+import { getSession, waitForExecScope } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import {
   awaitExecsForYield,
@@ -626,6 +635,9 @@ test("starts and notifies when identity enrichment fails, then resolves child id
 });
 
 function waitForRelease(release: string) {
+  // A test that fails before its release step must not leave the waiter running. A removed
+  // workspace has no waiter left to release.
+  onTestFinished(() => fs.writeFile(release, "release").catch(() => {}));
   return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { watcher.close(); process.stdout.write("WAITER_DONE"); } }; const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, done); done();`;
 }
 
@@ -746,6 +758,63 @@ test("wakes a reset conversation by its key", async ({ signal }) => {
   await fs.writeFile(release, "release");
   await withinTest(waitForExecScope(sessionKey), signal);
   await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1));
+});
+
+test("notices a quiet background command once, and its exit still wakes the chat", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:quiet-waiter";
+  await seedOrigin(sessionKey);
+  const release = path.join(state.workspaceDir, "release-quiet-waiter");
+  // Read the command's quiet-output deadline before restoring setTimeout (restore clears calls).
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  let check: () => void;
+  let processId: string;
+  try {
+    processId = runningSession(
+      (await backgroundExec(sessionKey, { agentId: "main" })("quiet", waitForRelease(release)))
+        .details,
+    ).sessionId;
+    const [handler] = expectDefined(
+      timers.mock.calls.find(([, delay]) => delay === 15 * 60_000),
+      "quiet-output deadline",
+    );
+    check = handler as () => void;
+  } finally {
+    timers.mockRestore();
+  }
+  const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
+  const calls = wakes.mock.calls.length;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+  const session = expectDefined(getSession(processId), "quiet process");
+  const rescheduled = vi.spyOn(globalThis, "setTimeout");
+  try {
+    // Still inside its exec call: no notice, and the next check waits at least a minute.
+    session.backgrounded = false;
+    check();
+    expect(rescheduled.mock.calls.map(([, delay]) => delay)).toEqual([60_000]);
+    expect(wakes.mock.calls.length).toBe(calls);
+    session.backgrounded = true;
+    rescheduled.mockRestore();
+    // The deadline fires twice; the command is noticed once and never stopped.
+    check();
+    check();
+  } finally {
+    rescheduled.mockRestore();
+    clock.mockRestore();
+  }
+  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1));
+  expect(String(wakes.mock.calls.at(-1)?.[0])).toMatch(
+    new RegExp(
+      `^Exec still running with no output for 1[56]m.*\\(${processId}, running .*\\nNo output yet\\.\\nNothing was stopped\\. Inspect: process poll ${processId}\\. Stop: process kill ${processId}\\.`,
+    ),
+  );
+  // The notice's turn settles first; the exit wake follows it in the same chat.
+  await completion(signal);
+  await fs.writeFile(release, "release");
+  await withinTest(waitForExecScope(sessionKey), signal);
+  await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 2));
+  expect(String(wakes.mock.calls.at(-1)?.[0])).toMatch(/^Exec completed /);
 });
 
 test("does not promise a hidden subagent without sessions_yield an exit wake", async ({

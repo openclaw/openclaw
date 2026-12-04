@@ -1083,6 +1083,7 @@ export async function processGatewayAllowlist(
               approvalTransport: params.approvalTransport,
               spillOwner: params.spillOwner,
               command: params.command,
+              title: params.title,
               execCommand: approvalDecision.execCommandOverride,
               workdir: params.workdir,
               env: params.env,
@@ -1237,4 +1238,3 @@ export async function processGatewayAllowlist(
       : {}),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { clampTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -7,9 +8,14 @@ import {
   type CapabilityModelProviderCandidate,
 } from "../../packages/media-generation-core/src/capability-model-ref.js";
 import { parseGenerationModelRef } from "../../packages/media-generation-core/src/model-ref.js";
+import {
+  assertOperatorModelAllowed,
+  type AdmittedRunOperatorAuthority,
+} from "../agents/admitted-run-context.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { describeFailoverError, isFailoverError } from "../agents/failover-error.js";
 import type { FallbackAttempt } from "../agents/model-fallback.types.js";
+import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -62,8 +68,10 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     | PreparedMediaGenerationCandidate<TResult>
     | Promise<PreparedMediaGenerationCandidate<TResult>>;
   onFailure?: (attempt: FallbackAttempt) => void;
+  /** The requester's admitted authority; its role model policy limits every candidate. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<TResult> {
-  const candidates = await resolveCapabilityModelCandidatesAsync({
+  let candidates = await resolveCapabilityModelCandidatesAsync({
     ...params.request,
     modelConfig: params.request.cfg.agents?.defaults?.mediaModels?.[params.capability],
     parseModelRef: parseGenerationModelRef,
@@ -80,6 +88,12 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
         getProviderEnvVars: params.getProviderEnvVars,
       }),
     );
+  }
+  // A requested model the role denies is refused; the configured chain keeps only allowed models.
+  const policy = params.operatorAuthority?.modelPolicy;
+  if (policy) {
+    candidates = candidates.filter((candidate) => policy.allows(candidate));
+    assertOperatorModelAllowed(params.operatorAuthority, candidates[0]);
   }
   const attempts: FallbackAttempt[] = [];
   let lastError: unknown;
@@ -159,19 +173,6 @@ type CapabilityProviderCandidate = CapabilityModelProviderCandidate & {
   isConfiguredAsync?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => Promise<boolean>;
 };
 
-function resolveCurrentDefaultProviderId(cfg?: OpenClawConfig): string {
-  const trimmed = resolveAgentModelPrimaryValue(cfg?.agents?.defaults?.model);
-  if (!trimmed) {
-    return DEFAULT_PROVIDER;
-  }
-  const slash = trimmed.indexOf("/");
-  if (slash <= 0) {
-    return DEFAULT_PROVIDER;
-  }
-  const provider = normalizeOptionalString(trimmed.slice(0, slash));
-  return provider || DEFAULT_PROVIDER;
-}
-
 type CapabilityFallbackParams = {
   cfg: OpenClawConfig;
   agentDir?: string;
@@ -184,7 +185,12 @@ function buildAutoCapabilityFallbackRefs(
 ): string[] {
   return buildCapabilityProviderDefaultRefs({
     providers: configuredProviders,
-    preferredProvider: resolveCurrentDefaultProviderId(params.cfg),
+    // Same chat-model resolution as every other default-model reader (aliases, agent config).
+    preferredProvider: resolveConfiguredModelRef({
+      cfg: params.cfg,
+      defaultProvider: DEFAULT_PROVIDER,
+    })?.provider,
+    normalizeProviderId,
   });
 }
 

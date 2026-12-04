@@ -18,8 +18,8 @@ import { isRecord } from "./record-shared.mjs";
 
 const PNPM_STORE = "node_modules/.pnpm";
 
-// npm's asynchronous tar writer can stall on hardlinks in a warm pnpm install.
-// Keep the source install intact and let npm pack a private copy of its publishable files.
+// Pack the selected files so npm doesn't expand exclusions against the entire checkout again.
+// Independent copies also keep the tar writer from stalling on hardlinks in a warm pnpm store.
 export async function withNpmPackSource<T>(
   sourceDir: string,
   pack: (directory: string) => Promise<T> | T,
@@ -43,18 +43,8 @@ export async function withNpmPackSource<T>(
     npmRequire("@npmcli/arborist");
   const packlist: (tree: unknown) => Promise<string[]> = npmRequire("npm-packlist");
   const files = await packlist(await new Arborist({ path: sourceDir }).loadActual());
-  let hasHardlinkedBundle = false;
-  for (const file of files) {
-    if (file.startsWith("node_modules/") && (await fs.stat(path.join(sourceDir, file))).nlink > 1) {
-      hasHardlinkedBundle = true;
-      break;
-    }
-  }
-  if (!hasHardlinkedBundle) {
-    return pack(sourceDir);
-  }
 
-  const stage = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-npm-pack-"));
+  const stage = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), "openclaw-npm-pack-"));
   try {
     for (const file of files) {
       if (path.isAbsolute(file) || file.split(/[\\/]/u).includes("..")) {

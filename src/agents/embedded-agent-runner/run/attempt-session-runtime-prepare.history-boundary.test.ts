@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { resolveToolSearchConfig } from "../../tool-search-config.js";
 import {
   clearEmbeddedSessionPromptStates,
   persistSessionSystemPrompt,
@@ -81,7 +82,10 @@ async function openSession(sessionId: string) {
       isRawModelRun: false,
       resolveActiveContextEnginePluginId: vi.fn(),
       setup: { prepStages: { mark: vi.fn() }, sessionAgentId: "main" },
-      toolBase: { codeModeControlsEnabledForRun: false },
+      toolBase: {
+        codeModeControlsEnabledForRun: false,
+        toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
+      },
       toolCatalog: { installToolListingPin: async () => false, effectiveTools: [] },
       bundleTools: { clientTools: [], uncompactedEffectiveTools: [] },
       prepareSystemPrompt: async () => ({ systemPromptText: "initial prompt" }),

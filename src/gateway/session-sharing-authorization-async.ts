@@ -196,9 +196,13 @@ export async function prepareSessionPrincipalRunAuthority(
     }
     const { scopes, openclawIdPrincipal } = admitted.authority;
     const ceiling = params.participationCeiling;
+    const delegatedTarget =
+      Boolean(params.preserveRecordedSource && ceiling) &&
+      ceiling?.sessionKey !== params.sessionKey;
     if (
       ceiling &&
-      (ceiling.profileId !== params.profileId || ceiling.sessionKey !== params.sessionKey)
+      (ceiling.profileId !== params.profileId ||
+        (ceiling.sessionKey !== params.sessionKey && !delegatedTarget))
     ) {
       throw new Error("Participation source does not match its original target.");
     }
@@ -219,6 +223,7 @@ export async function prepareSessionPrincipalRunAuthority(
         syntheticClient: true,
         operatorRoleActor: { kind: "operator", profileId: params.profileId },
         openclawIdPrincipal,
+        ...(delegatedTarget ? { operatorRunAuthority: admitted.authority } : {}),
       },
     };
     const assertPrincipalCurrent = composeSessionSourceAssertion(
@@ -242,11 +247,12 @@ export async function prepareSessionPrincipalRunAuthority(
       requestParams: { agentId: params.agentId, sessionKey: params.sessionKey },
       assertInvocationCurrent: assertPrincipalCurrent,
       assertPrincipalTargetCurrent: (target) => {
-        const origin = ceiling?.source;
+        const origin = delegatedTarget ? undefined : ceiling?.source;
         if (
           !target ||
           target.agentId !== params.agentId ||
           target.entry.archivedAt !== undefined ||
+          (delegatedTarget && !target.entry.delegatedOperatorSource) ||
           (origin &&
             !matchesSessionParticipationSource(
               { sessionKey: params.sessionKey, source: origin },

@@ -837,7 +837,7 @@ describe("markAuthProfileFailure — per-model cooldown metadata", () => {
   it.each([
     ["rate_limit", undefined, sonnet, sonnet, undefined, false],
     ["model_not_found", "model_not_found", sonnet, sonnet, now + 30_000, false],
-    ["model_not_found", undefined, sonnet, sonnet, undefined, true], // #116464
+    ["model_not_found", undefined, sonnet, sonnet, undefined, true],
     ["rate_limit", "rate_limit", "gpt-4.1", undefined, undefined, false],
     ["auth", "rate_limit", "claude-opus-4.6", undefined, undefined, false],
   ] as const)(

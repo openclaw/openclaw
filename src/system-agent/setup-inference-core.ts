@@ -49,13 +49,13 @@ export const SETUP_INFERENCE_REMOTE_TEST_TIMEOUT_MS = 30_000;
 /**
  * The tool-free check fits small windows, but a first real turn also sends the system prompt
  * and tool schemas (measured 11.8K to 18.5K tokens). Same floor guided Ollama and LM Studio
- * discovery apply (#112028).
+ * discovery apply.
  */
 const SETUP_INFERENCE_MIN_CONTEXT_TOKENS = 16_384;
 
 /**
  * Shortfall of a primary model chosen in setup. Automatic setup refuses it; a manual pick only
- * warns, since #112028 keeps smaller models available through manual selection. Utility models
+ * warns, so setup keeps smaller models available through manual selection. Utility models
  * run a reduced prompt and keep their own minimums.
  */
 export function resolveSetupContextShortfall(
@@ -209,6 +209,8 @@ export type ActivateSetupInferenceParams = {
   automaticSetup?: true;
   /** Enable and verify access without changing the agent's selected model. */
   selectModel?: boolean;
+  /** First sign-in may select a default only while the target has none. */
+  requireUnconfiguredPrimary?: true;
   /** Acknowledge utility-only activation; older clients must not promote it as primary-ready. */
   modelTarget?: "utility";
   /** Configured agent that owns the route being tested and persisted. */

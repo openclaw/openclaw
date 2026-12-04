@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { getInternalToolResultContentSource } from "../../packages/agent-core/src/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { NODE_FS_LIST_DIR_COMMAND } from "../infra/node-commands.js";
 import { logCodeModeFailure } from "../logging/code-mode-diagnostic.js";
@@ -28,7 +29,7 @@ import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import { formatSkillInstructions } from "./skill-instruction-result.js";
 import { isCollectorSpawnTool } from "./subagents/swarm/swarm-collector-capability.js";
 import { resolveSwarmConfig } from "./subagents/swarm/swarm-config.js";
-import { getToolContractFailureCode } from "./tool-contract-error.js";
+import { getToolContractFailure } from "./tool-contract-error.js";
 import { isTrustedToolInputError } from "./tool-input-error.js";
 import { formatToolExecutionGatedMessage, isToolExecutionAllowed } from "./tool-policy-shared.js";
 import { omitDescribedOutputSchema } from "./tool-search-catalog.js";
@@ -236,6 +237,7 @@ export async function runBridgeRequest(params: {
 }): Promise<void> {
   const catalogProjection = params.catalogProjection;
   const sessionStoreRequest = isCodeModeSessionStoreRequest(params.request);
+  let calledName: string | undefined;
   const catalogBinding = (callableName: unknown, operation: "describe" | "catalog") => {
     if (typeof callableName !== "string") {
       throw new ToolInputError(`${operation} callable name must be a string.`);
@@ -370,6 +372,7 @@ export async function runBridgeRequest(params: {
       }
       case "callValue": {
         const binding = catalogBinding(values[0], "catalog");
+        calledName = binding.callableName;
         let input = values[1] ?? {};
         if (
           binding.id === "openclaw:core:exec" &&
@@ -457,6 +460,10 @@ export async function runBridgeRequest(params: {
         signal?.throwIfAborted();
         requireCodeModeSwarmEnabled(params.ctx);
         value = await handlers[params.request.method](params);
+        // agents.run returns a child's answer directly, outside a nested tool call.
+        if (getInternalToolResultContentSource(value) === "network") {
+          params.runtime.observeNetworkContent(params.parentToolCallId);
+        }
         break;
       }
       case "skillsList": {
@@ -555,12 +562,13 @@ export async function runBridgeRequest(params: {
       getBeforeToolCallFailureDisposition(error) !== undefined && error instanceof Error
         ? (error.cause ?? error)
         : error;
+    const contract = getToolContractFailure(classified);
     const code =
       sessionStoreRequest && error instanceof RangeError
         ? "store_range"
         : sessionStoreRequest && error instanceof TypeError
           ? "store_type"
-          : (getToolContractFailureCode(classified) ??
+          : (contract?.code ??
             (isTrustedToolInputError(classified) ? "invalid_input" : "tool_error"));
     logCodeModeFailure(error, {
       stoppedByOwner: isErrorFromAgentRunStop(error, params.signal),
@@ -575,6 +583,9 @@ export async function runBridgeRequest(params: {
       bridgeDispatchStarted: true,
       bridgeRequestId: params.request.id,
       bridgeMethod: params.request.method,
+      ...(calledName && (code === "input_contract" || code === "invalid_input")
+        ? { callableName: calledName.slice(0, 80), ...contract?.input }
+        : {}),
     });
     params.reply.settle(false, {
       message: redactCodeModeCatalogIds(formatErrorMessage(error), catalogProjection.bindings),

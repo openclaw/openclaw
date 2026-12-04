@@ -98,7 +98,7 @@ suite.define(() => {
           const messages = historyMessages.slice();
           if (activity) {
             const sourceSessionKey = "agent:main:activity-source";
-            // A multi-update disclosure centers its row before scrolling to the chosen bubble.
+            // A group of previews centers its row before scrolling to the chosen bubble.
             for (let seq = 24; seq <= (moving ? 29 : 24); seq++) {
               messages[seq - 1] = chatMessage(
                 "assistant",
@@ -108,6 +108,7 @@ suite.define(() => {
                   provenance: {
                     kind: "inter_session",
                     sourceTool: "sessions_send",
+                    sourceSummary: `Verification update ${seq}`,
                     sourceSessionKey,
                   },
                   senderSession: {
@@ -193,25 +194,58 @@ suite.define(() => {
           }
           await search.waitFor({ state: "hidden" });
           await waitForTranscriptScrollIdle(thread);
-          const restored = activity
-            ? thread.locator(".chat-session-activity:not([open]) summary")
-            : selected;
-          await browserExpect(restored).toBeInViewport();
+          if (activity) {
+            await browserExpect(selected.getByRole("button", { expanded: false })).toBeVisible();
+          }
+          await browserExpect(
+            activity ? selected.getByText("Verification update 24", { exact: true }) : selected,
+          ).toBeInViewport();
         },
       );
     },
   );
 
+  it("keeps the chosen message visible after dismissing search (end of results)", async () => {
+    await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, { historyMessages });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const thread = pane.locator(".chat-thread");
+      await thread.locator('[data-entry-id="folio-78"]').waitFor();
+      await thread.hover();
+      await page.mouse.wheel(0, -2300);
+      await waitForTranscriptScrollIdle(thread);
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      const search = pane.getByRole("textbox", { name: "Search loaded messages" });
+      await search.fill("Folio 4");
+      await waitForTranscriptScrollIdle(thread);
+      await thread.hover();
+      await page.mouse.wheel(0, await thread.evaluate((el) => el.scrollHeight));
+      await waitForTranscriptScrollIdle(thread);
+      expect(await chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(2);
+      const mark = await firstVisibleMessage(thread);
+      const selected = thread.locator(`.chat-bubble[data-entry-id="${mark.id}"]`);
+      await search.press("Escape");
+      await search.waitFor({ state: "hidden" });
+      await waitForTranscriptScrollIdle(thread);
+      await browserExpect(selected).toBeInViewport();
+    });
+  });
+
   it.each([
     "close",
     "escape with a match",
     "close while streaming",
+    "clear with Find open",
     "clear after reading results",
     "close from latest",
   ] as const)(
     "restores the last reading position when closing or clearing transcript search (%s)",
     async (action) => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        if (action === "clear with Find open") {
+          await page.setViewportSize({ width: 390, height: 844 });
+        }
         const gateway = await installMockGateway(page, { historyMessages });
         await page.goto(suite.server.baseUrl + "chat");
         const pane = page.locator(".chat-pane-cache__pane--active");
@@ -243,6 +277,11 @@ suite.define(() => {
 
         await composer.press("ControlOrMeta+f");
         const search = pane.getByRole("textbox", { name: "Search loaded messages" });
+        if (action === "clear with Find open") {
+          await search.waitFor();
+          await waitForTranscriptScrollIdle(thread);
+          mark = await firstVisibleMessage(thread);
+        }
         if (action === "clear after reading results" || following) {
           await search.fill("orchard");
           await waitForTranscriptScrollIdle(thread);
@@ -277,7 +316,7 @@ suite.define(() => {
         } else {
           await thread.getByText("No matches in the messages loaded so far.").waitFor();
         }
-        if (action === "clear after reading results") {
+        if (action === "clear with Find open" || action === "clear after reading results") {
           await search.fill("");
         } else if (matching) {
           await search.press("Escape");

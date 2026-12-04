@@ -197,6 +197,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           sessionEntry: initialEntry,
         }
       : await admitReplyTurn({
+          operatorAuthority,
           mailboxClaim,
           rotationEvidence: params.rotationEvidence,
           runId: params.queued.controllerInput?.protocolRunId,
@@ -221,6 +222,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
               config,
               provider: selected.provider,
               model: selected.model,
+              preparedModelProfile: selected.preparedModelProfile,
               requestedRouteResolution: selected.requestedRouteResolution,
               hasAutoFallbackProvenance: selected.hasAutoFallbackProvenance,
               autoFallbackPrimaryProbe: selected.autoFallbackPrimaryProbe
@@ -386,6 +388,16 @@ export async function prepareReplyAgentTurn<TConfigured>(
         entry: admittedSelectionEntry,
         sessionKey: replySessionKey,
       });
+      const profileContext = run.preparedModelProfile?.modelProfile.resolved.context;
+      if (
+        profileContext &&
+        (profileContext.providerId !== run.provider ||
+          profileContext.canonicalModelId !== run.model)
+      ) {
+        // Detached admission has no selected provider generation. The actual
+        // candidate prepares this new selection before using thinking defaults.
+        delete run.preparedModelProfile;
+      }
       const queued: InternalFollowupRun = { ...params.queued, operatorAuthority, run };
       const sessionEntryHandle = createReplySessionEntryHandle({
         sessionEntry: activeEntry,
