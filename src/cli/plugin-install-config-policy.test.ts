@@ -115,3 +115,38 @@ it("excludes marketplace requests from catalog recovery", () => {
   expect(request?.bundledPluginId).toBeUndefined();
   expect(resolvePluginInstallInvalidConfigPolicy(request)).toBe("deny");
 });
+
+it.skipIf(process.platform === "win32")(
+  "keeps explicit source recovery metadata independent of matching local entries",
+  () => {
+    catalog(false);
+    const root = fs.realpathSync(tempDirs.make("plugin-source-recovery-"));
+    const dir = path.join(root, "npm:@fixture", "recovery");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify({ openclaw: { install: { allowInvalidConfigRecovery: true } } }),
+    );
+    fs.writeFileSync(
+      path.join(dir, "openclaw.plugin.json"),
+      JSON.stringify({ id: "local-demo", configSchema: { type: "object" } }),
+    );
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+    try {
+      const registry = parse("npm:@fixture/recovery");
+      expect(registry).toMatchObject({
+        bundledPluginId: "official-demo",
+        allowInvalidConfigRecovery: false,
+      });
+      expect(resolvePluginInstallInvalidConfigPolicy(registry)).toBe("deny");
+      const local = parse("./npm:@fixture/recovery");
+      expect(local).toMatchObject({
+        bundledPluginId: "local-demo",
+        allowInvalidConfigRecovery: true,
+      });
+      expect(resolvePluginInstallInvalidConfigPolicy(local)).toBe("allow-plugin-recovery");
+    } finally {
+      cwd.mockRestore();
+    }
+  },
+);
