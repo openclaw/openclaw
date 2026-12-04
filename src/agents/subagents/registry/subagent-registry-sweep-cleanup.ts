@@ -1,3 +1,4 @@
+import { getRuntimeConfig } from "../../../config/config.js";
 import type { callGateway } from "../../../gateway/call.js";
 import {
   getAgentEventLifecycleGeneration,
@@ -7,6 +8,7 @@ import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-requ
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { assertionSucceeds } from "../../../shared/assertion.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { listAgentIds } from "../../agent-scope.js";
 import {
   resolveSubagentChildAgentId,
   resolveSubagentChildAuthority,
@@ -34,6 +36,27 @@ import {
   shouldSuppressSubagentSessionCleanup,
   shouldSuppressSubagentSessionEffects,
 } from "./subagent-session-effects-policy.js";
+
+/**
+ * A recorded child agent that the active roster no longer configures can never
+ * authorize its child-session delete: `sessions.delete` rejects the id
+ * permanently, so the sweep must retire the run instead of retrying the same
+ * doomed request on every pass. An unprepared runtime roster proves nothing,
+ * so the delete attempt stands there.
+ */
+export function isRemovedSubagentChildAgent(
+  entry: Pick<SubagentRunRecord, "childSessionKey" | "childAgentId">,
+): boolean {
+  const childAgentId = resolveSubagentChildAgentId(entry);
+  if (childAgentId === undefined) {
+    return false;
+  }
+  try {
+    return !listAgentIds(getRuntimeConfig()).includes(childAgentId);
+  } catch {
+    return false;
+  }
+}
 
 export function createSubagentSweepContext(
   runs: Map<string, SubagentRunRecord>,
@@ -104,6 +127,9 @@ export function createSubagentSweepContext(
     if (!identity) {
       return "pending" as const;
     }
+    if (isRemovedSubagentChildAgent(entry)) {
+      return "skipped" as const;
+    }
     let failure: unknown;
     const outcome = await deleteSubagentSessionForCleanup({
       callGateway: options.callGateway,
@@ -162,8 +188,9 @@ export function createSubagentSweepContext(
           if (result === "pending") {
             return;
           }
-          suppressSessionCleanup = result === "changed" || result === "suppressed";
-          if (result === "deleted") {
+          if (result === "skipped") {
+            // The removed agent can never authorize this delete; clean the
+            // launch resources and let the archival pass warn once for the run.
             if (
               !isCleanupCurrent(runs.get(runId), entry) ||
               !(await options.cleanupCollectorLaunchResources(entry)) ||
@@ -171,13 +198,24 @@ export function createSubagentSweepContext(
             ) {
               return;
             }
-            emitSessionLifecycleEvent({
-              sessionKey: entry.childSessionKey,
-              reason: "delete",
-              parentSessionKey: entry.swarmRequesterSessionKey ?? entry.requesterSessionKey,
-            });
-          } else if (result === "changed" && !isCleanupCurrent(runs.get(runId), entry)) {
-            return;
+          } else {
+            suppressSessionCleanup = result === "changed" || result === "suppressed";
+            if (result === "deleted") {
+              if (
+                !isCleanupCurrent(runs.get(runId), entry) ||
+                !(await options.cleanupCollectorLaunchResources(entry)) ||
+                !isCleanupCurrent(runs.get(runId), entry)
+              ) {
+                return;
+              }
+              emitSessionLifecycleEvent({
+                sessionKey: entry.childSessionKey,
+                reason: "delete",
+                parentSessionKey: entry.swarmRequesterSessionKey ?? entry.requesterSessionKey,
+              });
+            } else if (result === "changed" && !isCleanupCurrent(runs.get(runId), entry)) {
+              return;
+            }
           }
         } catch (error) {
           options.warn("failed to retry collector launch cleanup", {
@@ -255,7 +293,18 @@ export function createSubagentSweepContext(
       if (result === "pending") {
         return;
       }
-      sessionOwnershipChanged = result === "changed";
+      if (result === "skipped") {
+        options.warn(
+          "child agent is no longer configured; retiring the run without its child-session delete",
+          {
+            runId,
+            childSessionKey: entry.childSessionKey,
+          },
+        );
+        sessionOwnershipChanged = false;
+      } else {
+        sessionOwnershipChanged = result === "changed";
+      }
     } catch (error) {
       options.warn("sessions.delete failed during subagent sweep; keeping run for retry", {
         runId,
@@ -327,7 +376,11 @@ export function createSubagentSweepContext(
           if (result === "pending") {
             continue collectorGroups;
           }
-          if (result === "changed") {
+          if (result === "skipped") {
+            warnCleanup(
+              "child agent is no longer configured; retiring the group without its child-session delete",
+            );
+          } else if (result === "changed") {
             const updated = await mutateCleanup(
               runs,
               current,

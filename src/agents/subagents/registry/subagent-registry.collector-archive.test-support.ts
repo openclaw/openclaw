@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { getActiveGatewayRootWorkCount } from "../../../process/gateway-work-admission.js";
 import {
   createSessionEntry,
@@ -6,6 +6,7 @@ import {
   type SubagentRegistryHarness,
   type SubagentRunRecordOverrides,
 } from "../../subagent-test-fixtures.test-helpers.js";
+import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import type { createSubagentRegistryMockState } from "./subagent-registry.mock-state.test-support.js";
 
 const identity = (suffix: string) => ({
@@ -136,4 +137,130 @@ export function registerCollectorArchiveTests({
       }
     },
   );
+
+  it("retires an expired collector group whose child agent left the configuration", async () => {
+    const { mod, now, completed } = fixture();
+    const warnSpy = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+    try {
+      await completed("gone", {
+        childSessionKey: "agent:gone:subagent:collector",
+        requesterSessionKey: "agent:main:requester-gone",
+        requesterAgentId: "main",
+        cleanup: "delete",
+        cleanupCompletedAt: now - 4_000,
+        groupId: "swarm:removed-agent",
+      });
+      await completed("kept", {
+        requesterSessionKey: "agent:main:requester-kept",
+        requesterAgentId: "main",
+        cleanup: "delete",
+        cleanupCompletedAt: now - 4_000,
+        groupId: "swarm:removed-agent",
+      });
+      // The roster no longer knows the "gone" agent, so the gateway rejects its
+      // recorded child-session delete permanently.
+      mocks.callGateway.mockImplementation(
+        (request: { method?: string; params?: { agentId?: string } }) => {
+          if (request.method === "sessions.delete" && request.params?.agentId === "gone") {
+            return Promise.reject(new Error('Unknown agent id "gone"'));
+          }
+          return Promise.resolve({});
+        },
+      );
+
+      await mod.testing.sweepOnceForTests();
+
+      expect(mod.getSubagentRunByRunId("run-gone")).toBeUndefined();
+      expect(mod.getSubagentRunByRunId("run-kept")).toBeUndefined();
+      const deleteRequests = mocks.callGateway.mock.calls.map(
+        ([request]) => request as { method?: string; params?: { agentId?: string } },
+      );
+      const sessionDeletes = deleteRequests.filter(
+        (request) => request.method === "sessions.delete",
+      );
+      expect(sessionDeletes).toHaveLength(1);
+      expect(sessionDeletes.every((request) => request.params?.agentId === "main")).toBe(true);
+      const warnMessages = warnSpy.mock.calls.map(([message]) => String(message));
+      expect(warnMessages.some((message) => message.includes("keeping group"))).toBe(false);
+      expect(
+        warnMessages.filter((message) => message.includes("no longer configured")),
+      ).toHaveLength(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("retires an expired run whose child agent left the configuration", async () => {
+    const { mod, now, add } = fixture();
+    const warnSpy = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+    try {
+      await add("gone", {
+        childSessionKey: "agent:gone:subagent:ordinary",
+        requesterSessionKey: "agent:main:requester-gone",
+        requesterAgentId: "main",
+        endedAt: now - 5_000,
+        cleanup: "delete",
+        cleanupCompletedAt: now - 4_000,
+        archiveAtMs: now - 1,
+      });
+      mocks.callGateway.mockImplementation(
+        (request: { method?: string; params?: { agentId?: string } }) => {
+          if (request.method === "sessions.delete" && request.params?.agentId === "gone") {
+            return Promise.reject(new Error('Unknown agent id "gone"'));
+          }
+          return Promise.resolve({});
+        },
+      );
+
+      await mod.testing.sweepOnceForTests();
+
+      expect(mod.getSubagentRunByRunId("run-gone")).toBeUndefined();
+      const warnMessages = warnSpy.mock.calls.map(([message]) => String(message));
+      expect(warnMessages.some((message) => message.includes("keeping run for retry"))).toBe(false);
+      expect(
+        warnMessages.filter((message) => message.includes("no longer configured")),
+      ).toHaveLength(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("lets a launch-cleanup retry retire instead of looping when the child agent is gone", async () => {
+    const { mod, completed } = fixture();
+    const warnSpy = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
+    try {
+      await completed("gone", {
+        childSessionKey: "agent:gone:subagent:collector",
+        requesterSessionKey: "agent:main:requester-gone",
+        requesterAgentId: "main",
+        cleanup: "delete",
+        collectorLaunchCleanupPending: true,
+        collectorCompletion: { status: "failed" },
+        groupId: "swarm:removed-launch",
+      });
+      mocks.callGateway.mockImplementation(
+        (request: { method?: string; params?: { agentId?: string } }) => {
+          if (request.method === "sessions.delete" && request.params?.agentId === "gone") {
+            return Promise.reject(new Error('Unknown agent id "gone"'));
+          }
+          return Promise.resolve({});
+        },
+      );
+
+      await mod.testing.sweepOnceForTests();
+
+      expect(mod.getSubagentRunByRunId("run-gone")).toBeUndefined();
+      const warnMessages = warnSpy.mock.calls.map(([message]) => String(message));
+      expect(
+        warnMessages.some((message) =>
+          message.includes("failed to retry collector launch cleanup"),
+        ),
+      ).toBe(false);
+      expect(
+        warnMessages.filter((message) => message.includes("no longer configured")),
+      ).toHaveLength(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 }
