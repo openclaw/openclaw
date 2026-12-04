@@ -47,7 +47,7 @@ import type {
   WorkerEnvironmentServiceOptions,
 } from "./service.types.js";
 import { createWorkerEnvironmentSessionAttachments } from "./session-attachment-service.js";
-import type { WorkerEnvironmentState } from "./state.js";
+import { isTerminalWorkerEnvironmentState, type WorkerEnvironmentState } from "./state.js";
 import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
 import type {
   WorkerEnvironmentRecord,
@@ -384,7 +384,10 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       sessionAttachments.retireSessionIdentityMutation(mutation);
     });
     for (const profileId of new Set(
-      store.listForDisplay().environments.map((record) => record.profileId),
+      store
+        .listForDisplay()
+        .environments.filter((record) => !isTerminalWorkerEnvironmentState(record.state))
+        .map((record) => record.profileId),
     )) {
       providerLifecycle.warmMachineShape(profileId);
     }
