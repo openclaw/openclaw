@@ -9,6 +9,7 @@ import type { McpServerConfig } from "../config/types.mcp.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { handleMcpOAuthCallback } from "../gateway/mcp-oauth-callback.js";
 import { createRequest, createResponse } from "../gateway/server-http.test-harness.js";
+import { redactSensitiveText } from "../logging/redact.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -42,6 +43,10 @@ import {
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 const authMock = vi.hoisted(() => vi.fn());
+const registeredClient = (clientId: string, issuer = "https://issuer.example") => ({
+  clientId,
+  issuer,
+});
 const ROTATED_ACCESS = "gateway-token";
 const REMOTE_IDENTITY = operatorMcpOAuthIdentity("Remote Docs", "https://mcp.example.com/mcp");
 const CALENDLY_IDENTITY = operatorMcpOAuthIdentity("Calendly", "https://mcp.calendly.com/");
@@ -640,6 +645,101 @@ describe("MCP OAuth provider", () => {
       redirectUrl: expect.anything(),
     });
   });
+
+  itWithHome(
+    "refuses pre-registered client credentials on first lookup for a different issuer",
+    async () => {
+      const config = { ...registeredClient("registered-app"), clientSecret: "fixture-secret" };
+      await withMcpOAuthProviderForTest({ identity: REMOTE_IDENTITY, config }, async (provider) => {
+        expect(redactSensitiveText(config.clientSecret, { mode: "off" })).not.toBe(
+          config.clientSecret,
+        );
+        await expect(
+          provider.clientInformation({ issuer: "https://other.example" }),
+        ).rejects.toThrow("does not match the configured OAuth issuer");
+        await expect(provider.clientInformation({ issuer: config.issuer })).resolves.toEqual({
+          client_id: config.clientId,
+          issuer: config.issuer,
+          client_secret: config.clientSecret,
+        });
+      });
+    },
+  );
+
+  itWithHome("requests offline access in the Google sign-in URL", async () => {
+    const issuer = "https://accounts.google.com";
+    const config = registeredClient("app", issuer);
+    await withMcpOAuthProviderForTest(
+      { identity: REMOTE_IDENTITY, config, allowAuthorizationRedirect: true },
+      async (provider) => provider.redirectToAuthorization(new URL("/o/oauth2/v2/auth", issuer)),
+    );
+    const url = (await readStore()).lastAuthorizationUrl;
+    assert(url);
+    expect(new URL(url).searchParams.get("access_type")).toBe("offline");
+  });
+
+  itWithHome("does not retry a pre-registered client on another loopback host", async () => {
+    authMock.mockRejectedValueOnce(new Error("invalid_client_metadata: redirect_uri rejected"));
+    await expect(
+      startMcpOAuthAuthorization(
+        CALENDLY_IDENTITY,
+        {
+          ...resolvedOAuthConfig(CALENDLY_IDENTITY),
+          oauth: registeredClient("registered-app"),
+        },
+        {},
+      ),
+    ).rejects.toThrow("invalid_client_metadata");
+    expect(authMock).toHaveBeenCalledTimes(1);
+    expect(authMock.mock.calls[0]?.[0]?.redirectUrl).toBe("http://127.0.0.1:8989/oauth/callback");
+  });
+
+  itWithHome("requires sign-in when saved tokens belong to another registration", async () => {
+    const original = registeredClient("old-app");
+    seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
+      preRegisteredClient: true,
+      clientInformation: { client_id: original.clientId, issuer: original.issuer },
+      tokens: makeTokens("old-access", "old-refresh"),
+      tokenExpiresAt: Date.now() + 3_600_000,
+    });
+    await expect(resolveRemoteToken({ config: original })).resolves.toBe("old-access");
+    for (const oauth of [
+      {},
+      registeredClient("new-app"),
+      registeredClient("old-app", "https://other.example"),
+    ]) {
+      await expect(resolveRemoteToken({ config: oauth })).rejects.toThrow(loginInstruction);
+      await expect(
+        readMcpOAuthCredentialsStatuses([{ ...REMOTE_IDENTITY, oauth }]),
+      ).resolves.toMatchObject([{ state: "requires-authorization" }]);
+    }
+  });
+
+  itWithHome(
+    "refuses a Gateway sign-in link for a client registered with another callback",
+    async () => {
+      const oauth = {
+        ...registeredClient("registered-app"),
+        redirectUrl: "http://127.0.0.1:18790/oauth/mcp/callback",
+      };
+      const cfg: OpenClawConfig = {
+        gateway: { port: 18790 },
+        mcp: { servers: { docs: { url: "https://mcp.example.com/mcp", auth: "oauth", oauth } } },
+      };
+      authMock.mockImplementationOnce(async (provider: OAuthClientProvider) => {
+        await provider.clientInformation({ issuer: oauth.issuer });
+        return persistRedirect(provider);
+      });
+      expect((await startOperatorMcpOAuthLink({ cfg, serverName: "docs" })).status).toBe(
+        "redirect",
+      );
+      oauth.redirectUrl = "http://127.0.0.1:8989/oauth/callback";
+      await expect(startOperatorMcpOAuthLink({ cfg, serverName: "docs" })).rejects.toThrow(
+        "oauth.redirectUrl",
+      );
+      expect(authMock).toHaveBeenCalledTimes(1);
+    },
+  );
 
   itWithHome("forbids hidden noninteractive authorization", async () => {
     await withProvider(async (provider) => {

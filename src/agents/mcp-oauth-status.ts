@@ -25,15 +25,36 @@ export type McpOAuthPrincipalStatus =
   | { state: "pending-authorization" }
   | { state: "unauthenticated" };
 
+export type McpOAuthClientBinding = { client_id: string; issuer: string };
+
+/** One stored principal and the pre-registered client its config requires, if any. */
+export type McpOAuthStatusQuery = { storeKey: string; client?: McpOAuthClientBinding };
+
+/** Whether stored credentials belong to the configured pre-registered client, if any. */
+export function isMcpOAuthStoreBoundToClient(
+  store: McpOAuthStore,
+  client: McpOAuthClientBinding | undefined,
+): boolean {
+  return client
+    ? store.clientInformation?.client_id === client.client_id &&
+        store.clientInformation.issuer === client.issuer
+    : !store.preRegisteredClient;
+}
+
+/** A grant bound to another registration needs a new sign-in. */
 export function projectMcpOAuthCredentialsStatus(
   store: McpOAuthStore,
-  { includeRecheck = false }: { includeRecheck?: boolean } = {},
+  {
+    client,
+    includeRecheck = false,
+  }: { client?: McpOAuthClientBinding; includeRecheck?: boolean } = {},
 ): McpOAuthPrincipalStatus {
   // A refresh claim also exists briefly during a live exchange; a fenced one persists
   // and blocks every token use until a new sign-in replaces the grant.
   if (
     store.pendingAuthorizationChallenge?.requiresAuthorization === true ||
-    store.refreshClaim !== undefined
+    store.refreshClaim !== undefined ||
+    (store.tokens !== undefined && !isMcpOAuthStoreBoundToClient(store, client))
   ) {
     return { state: "requires-authorization" };
   }

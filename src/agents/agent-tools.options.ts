@@ -142,6 +142,7 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   /** Embedded bundle projection binds generation cancellation to the complete surface. */
   deferToolAbortWrapping?: true;
   readDelegationConfig?: OpenClawToolsOptions["readDelegationConfig"];
+  sessionMcpServers?: OpenClawToolsOptions["sessionMcpServers"];
   /** Internal listing owner pins discovery changes or renders a read-only inventory. */
   githubPublicationConfigurationAware?: true;
   /** Describe prospective GitHub actions before policy filtering; never executable. */

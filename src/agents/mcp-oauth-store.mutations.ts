@@ -95,6 +95,7 @@ export function applyMcpOAuthMutation(
       const next = beginMcpOAuthAuthorization(store);
       if (mutation.kind === "clientInformation") {
         next.clientInformation = mutation.clientInformation;
+        next.preRegisteredClient = mutation.preRegisteredClient;
       } else {
         next.discoveryState = mutation.discoveryState;
       }

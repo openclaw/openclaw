@@ -77,7 +77,11 @@ describe("registered mcp.authLogin shared links", () => {
 
   it("schedules a relative recheck when requests will stop accepting a nonrenewable grant", async () => {
     const expiresAt = Date.now() + 600_000;
+    const oauth = { clientId: "settings-client", issuer: new URL(suite.resourceUrl).origin };
+    await suite.configure({ ...suite.config, oauth });
     seedMcpOAuthStoreForTest(identity().storeKey, {
+      preRegisteredClient: true,
+      clientInformation: { client_id: oauth.clientId, issuer: oauth.issuer },
       tokens: { access_token: "fixture-access", token_type: "Bearer" },
       tokenExpiresAt: expiresAt,
     });
@@ -90,6 +94,7 @@ describe("registered mcp.authLogin shared links", () => {
       expect(delay).toBeLessThanOrEqual(expiresAt - 30_000 - before);
     } finally {
       await clearMcpOAuthCredentials(identity());
+      await suite.configure();
     }
   });
 

@@ -7,11 +7,19 @@ import type {
   FetchLike,
 } from "@modelcontextprotocol/client";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { coerceSecretRef } from "../config/types.secrets.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { secretRefKey } from "../secrets/ref-contract.js";
+import { appendConfigPathSegment } from "../shared/dot-path.js";
 import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
-import { projectMcpOAuthCredentialsStatus } from "./mcp-oauth-status.js";
+import {
+  isMcpOAuthStoreBoundToClient,
+  type McpOAuthClientBinding,
+  projectMcpOAuthCredentialsStatus,
+} from "./mcp-oauth-status.js";
 import { mcpOAuthAuthorizationRequiredError } from "./mcp-oauth-store.authorization.js";
 import { readMcpOAuthStore, mutateMcpOAuthStore, type McpOAuthStore } from "./mcp-oauth-store.js";
 import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
@@ -21,7 +29,47 @@ export type McpOAuthConfig = {
   scope?: unknown;
   redirectUrl?: unknown;
   clientMetadataUrl?: unknown;
+  /** Pre-registered client; `clientSecret` must already be resolved to a string. */
+  clientId?: unknown;
+  issuer?: unknown;
+  clientSecret?: unknown;
 };
+
+/** An operator-fixable OAuth client setting; its message names config paths, never secrets. */
+export class McpOAuthClientConfigError extends Error {
+  override name = "McpOAuthClientConfigError";
+}
+
+/** The registration supplied by the operator, including its original issuer. */
+export function configuredMcpOAuthClient(
+  config: McpOAuthConfig | undefined,
+): McpOAuthClientBinding | undefined {
+  const clientId = normalizeOptionalString(config?.clientId);
+  if (!clientId) {
+    return undefined;
+  }
+  const issuer = normalizeOptionalString(config?.issuer);
+  if (!issuer) {
+    throw new McpOAuthClientConfigError("oauth.clientId requires oauth.issuer");
+  }
+  return { client_id: clientId, issuer };
+}
+
+function resolveConfiguredClientSecret(serverName: string, secret: unknown): string | undefined {
+  if (secret === undefined) {
+    return undefined;
+  }
+  if (typeof secret === "string" && secret.length > 0) {
+    registerSecretValueForRedaction(secret);
+    return secret;
+  }
+  const ref = coerceSecretRef(secret);
+  const path = `${appendConfigPathSegment("mcp.servers", serverName)}.oauth.clientSecret`;
+  throw new McpOAuthClientConfigError(
+    `MCP server "${serverName}": ${path}${ref ? ` (${secretRefKey(ref)})` : ""} is not resolved. ` +
+      "Make the secret available, then run openclaw secrets reload or restart the Gateway.",
+  );
+}
 
 export type McpOAuthLoginLifecycle = {
   signal: AbortSignal;
@@ -112,6 +160,10 @@ export async function createMcpOAuthClientProvider(params: {
   refreshBoundary?: McpOAuthRefreshBoundary;
 }): Promise<OAuthClientProvider> {
   const config = params.config ?? {};
+  const configuredClient = configuredMcpOAuthClient(config);
+  const clientSecret =
+    configuredClient &&
+    resolveConfiguredClientSecret(params.identity.serverName, config.clientSecret);
   const storeKey = params.identity.storeKey;
   const storeContext = params.storeContext;
   let preparedVerifier: string | undefined;
@@ -168,7 +220,9 @@ export async function createMcpOAuthClientProvider(params: {
     get redirectUrl() {
       return resolveOAuthRedirectUrl(config, preparedStore());
     },
-    clientMetadataUrl: normalizeOptionalString(config.clientMetadataUrl),
+    clientMetadataUrl: configuredClient
+      ? undefined
+      : normalizeOptionalString(config.clientMetadataUrl),
     get clientMetadata(): OAuthClientMetadata {
       const redirectUrl = resolveOAuthRedirectUrl(config, preparedStore());
       const scope = normalizeOptionalString(config.scope);
@@ -202,7 +256,7 @@ export async function createMcpOAuthClientProvider(params: {
       // State validates one browser round trip. It is not reusable persisted state.
       return randomUUID();
     },
-    async clientInformation() {
+    async clientInformation(ctx) {
       const store = await readStore();
       params.login?.assertCurrent();
       // The SDK can replace a mismatched client before requesting authorization.
@@ -212,6 +266,30 @@ export async function createMcpOAuthClientProvider(params: {
         assertAuthorizationRedirectAllowed();
       }
       const clientInformation = store.clientInformation;
+      if (configuredClient && ctx?.issuer !== configuredClient.issuer) {
+        throw new McpOAuthClientConfigError(
+          `MCP server "${params.identity.serverName}": the discovered issuer does not match the configured OAuth issuer. Check oauth.issuer against the client registration.`,
+        );
+      }
+      const bound = isMcpOAuthStoreBoundToClient(store, configuredClient);
+      if (!bound && store.tokens) {
+        await updateStore({ kind: "invalidate", scope: "tokens", suppressStoredTokens: false });
+      }
+      if (configuredClient) {
+        if (!bound || !store.preRegisteredClient) {
+          await updateStore({
+            kind: "clientInformation",
+            clientInformation: configuredClient,
+            preRegisteredClient: true,
+          });
+        }
+        return clientSecret
+          ? { ...configuredClient, client_secret: clientSecret }
+          : configuredClient;
+      }
+      if (!bound) {
+        return undefined;
+      }
       // Re-register when the callback changes and no usable token is bound to the stored
       // client. Working tokens keep their original registration; tokens that need sign-in
       // stay unusable until a callback replaces them. Metadata-document clients have no
@@ -234,10 +312,12 @@ export async function createMcpOAuthClientProvider(params: {
       }
       return clientInformation;
     },
-    async saveClientInformation(clientInformation) {
-      await updateStore({ kind: "clientInformation", clientInformation });
-      params.login?.assertCurrent();
-    },
+    saveClientInformation: configuredClient
+      ? undefined
+      : async (clientInformation) => {
+          await updateStore({ kind: "clientInformation", clientInformation });
+          params.login?.assertCurrent();
+        },
     async tokens() {
       if (params.suppressStoredTokens) {
         params.login?.assertCurrent();
@@ -257,7 +337,9 @@ export async function createMcpOAuthClientProvider(params: {
           "uncertainRefresh",
         );
       }
-      return canReuseStoredTokens(store) ? store.tokens : undefined;
+      return canReuseStoredTokens(store) && isMcpOAuthStoreBoundToClient(store, configuredClient)
+        ? store.tokens
+        : undefined;
     },
     async saveTokens(tokens) {
       params.refreshBoundary?.assertTokens(tokens);
@@ -278,6 +360,9 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async redirectToAuthorization(authorizationUrl) {
       assertAuthorizationRedirectAllowed();
+      if (configuredClient?.issuer === "https://accounts.google.com") {
+        authorizationUrl.searchParams.set("access_type", "offline");
+      }
       // The address becomes the user's sign-in button. The MCP SDK already limits its
       // scheme (no javascript:, data: or vbscript:; https token endpoints off loopback).
       if (

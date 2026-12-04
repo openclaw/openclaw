@@ -3,14 +3,19 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import type { Command } from "commander";
 import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src/schema/wizard.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { resolveMcpOAuthClientSecret } from "../agents/mcp-oauth-client-secret.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
-import type { McpOAuthLoginLifecycle } from "../agents/mcp-oauth-provider.js";
+import {
+  McpOAuthClientConfigError,
+  type McpOAuthLoginLifecycle,
+} from "../agents/mcp-oauth-provider.js";
 import {
   clearMcpOAuthCredentials,
   completeMcpOAuthAuthorization,
   startMcpOAuthAuthorization,
 } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   startOAuthLoopbackCallbackServer,
@@ -29,7 +34,9 @@ const MCP_OAUTH_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 type McpLoginOptions = { code?: string; issuer?: string; callbackUrl?: string };
 
 type McpOAuthCommandDeps = {
-  loadServer: (name: string) => Promise<Record<string, unknown>>;
+  loadServer: (
+    name: string,
+  ) => Promise<{ config: OpenClawConfig; server: Record<string, unknown> }>;
   fail: (message: string) => never;
 };
 
@@ -82,8 +89,16 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
           if (opts.callbackUrl !== undefined) {
             fail("--callback-url requires the Gateway that started sign-in to be running.");
           }
-          const server = await loadServer(name);
-          await loginMcpServer({ name, server, code: opts.code, issuer: opts.issuer, owner, fail });
+          const { config, server } = await loadServer(name);
+          try {
+            const resolved = await resolveMcpOAuthClientSecret(config, name, server);
+            await loginMcpServer({ ...opts, name, server: resolved, owner, fail });
+          } catch (error) {
+            if (error instanceof McpOAuthClientConfigError && !shouldShowDebugDetails()) {
+              fail(error.message);
+            }
+            throw error;
+          }
         },
       }),
     );
@@ -102,7 +117,7 @@ export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: Mcp
           defaultRuntime.log(terminalText`MCP OAuth credentials cleared for "${name}".`);
         },
         runLocal: async () => {
-          const server = await loadServer(name);
+          const { server } = await loadServer(name);
           if (asRecord(server.oauth)?.identity === "per-requester") {
             fail(
               `MCP server "${name}" uses per-requester OAuth. Remove or replace the server to clear requester credentials.`,

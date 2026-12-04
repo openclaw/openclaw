@@ -32,14 +32,19 @@ async function clearReplacedMcpOAuth(mutation: {
     ? resolveMcpTransportConfig(mutation.name, mutation.next)
     : undefined;
   const sameServerUrl = next?.kind === "http" && next.url === previous.url;
+  const sameClient =
+    sameServerUrl &&
+    previous.oauth?.clientId === next.oauth?.clientId &&
+    previous.oauth?.issuer === next.oauth?.issuer &&
+    previous.oauth?.clientMetadataUrl === next.oauth?.clientMetadataUrl;
   const wasRequester = hasRequesterIdentity(mutation.previous);
-  if (sameServerUrl && wasRequester === hasRequesterIdentity(mutation.next)) {
+  if (sameClient && wasRequester === hasRequesterIdentity(mutation.next)) {
     return;
   }
   const [{ operatorMcpOAuthIdentity }, { clearMcpOAuthRequesters, clearMcpOAuthServer }] =
     await Promise.all([import("./mcp-oauth-identity.js"), import("./mcp-oauth.js")]);
   const identity = operatorMcpOAuthIdentity(mutation.name, previous.url);
-  if (sameServerUrl && wasRequester) {
+  if (sameClient && wasRequester) {
     // The operator row becomes the shared destination; only requester rows are stale.
     await clearMcpOAuthRequesters(identity);
     return;

@@ -1,5 +1,6 @@
 import { isHttpsUrl, isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { z } from "zod";
+import { SecretRefSchema } from "./zod-schema.secret-input.js";
 import { sensitive } from "./zod-schema.sensitive.js";
 
 const HttpUrlSchema = z.string().url().refine(isHttpUrl, "Expected http:// or https:// URL");
@@ -44,6 +45,10 @@ export const McpServerSchema = z
         scope: z.string().trim().min(1).optional(),
         redirectUrl: HttpUrlSchema.optional(),
         clientMetadataUrl: McpOAuthClientMetadataUrlSchema.optional(),
+        issuer: HttpUrlSchema.optional(),
+        clientId: z.string().trim().min(1).optional(),
+        // SecretRef only: a pre-registered client secret never sits in config as plaintext.
+        clientSecret: SecretRefSchema.register(sensitive).optional(),
       })
       .optional(),
     sslVerify: z.boolean().optional(),
@@ -140,6 +145,29 @@ export const McpServerSchema = z
           message:
             'oauth.identity "per-requester" cannot be combined with a command or "stdio" transport',
           path: ["oauth", "identity"],
+        });
+      }
+    }
+    const oauth = data.oauth;
+    if (oauth?.clientId || oauth?.issuer || oauth?.clientSecret) {
+      if (!oauth.clientId || !oauth.issuer) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["oauth", oauth.clientId ? "issuer" : "clientId"],
+          message: "A pre-registered client requires both oauth.clientId and oauth.issuer.",
+        });
+      }
+      if (
+        data.auth !== "oauth" ||
+        oauth.identity === "per-requester" ||
+        oauth.authProfileId ||
+        oauth.clientMetadataUrl
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["oauth", "clientId"],
+          message:
+            'Use oauth.clientId with shared auth: "oauth" and without authProfileId or clientMetadataUrl.',
         });
       }
     }

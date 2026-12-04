@@ -283,7 +283,12 @@ export const NodeHostMcpServerNameSchema = McpServerNameSchema.refine(
   "MCP server name must be non-empty and must not have surrounding whitespace",
 );
 
-function createMcpServersSchema(serverNameSchema: z.ZodType<string>) {
+// Keep both MCP registries pointing at the same server schema in public declarations.
+export type McpServersSchema = z.ZodPreprocess<
+  z.ZodRecord<z.ZodType<string>, typeof McpServerSchema>
+>;
+
+function createMcpServersSchema(serverNameSchema: z.ZodType<string>): McpServersSchema {
   return z.preprocess(
     (value, ctx) => {
       // Plain assignment treats "__proto__" as a setter, so one unhardened map builder

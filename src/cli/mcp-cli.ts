@@ -258,9 +258,10 @@ async function collectMcpDoctorIssues(params: {
     if (resolved?.kind === "http") {
       if (server.auth === "oauth") {
         if (asRecord(server.oauth)?.identity !== "per-requester") {
-          const authStatus = await readMcpOAuthCredentialsStatus(
-            operatorMcpOAuthIdentity(name, resolved.url),
-          );
+          const authStatus = await readMcpOAuthCredentialsStatus({
+            ...operatorMcpOAuthIdentity(name, resolved.url),
+            oauth: resolved.oauth,
+          });
           if (authStatus.state !== "authorized") {
             const state =
               authStatus.state === "requires-authorization"
@@ -392,7 +393,7 @@ async function buildMcpStatusEntries(
         resolved?.kind === "http" &&
         asRecord(server.oauth)?.identity !== "per-requester"
       ) {
-        const identity = operatorMcpOAuthIdentity(name, resolved.url);
+        const identity = { ...operatorMcpOAuthIdentity(name, resolved.url), oauth: resolved.oauth };
         // Documented `mcp status --json` contract: the six legacy authStatus
         // booleans stay for existing scripts; `state` is the additive shape.
         const store = await readMcpOAuthStoreReadOnly(identity.storeKey);
@@ -913,7 +914,10 @@ export function registerMcpCli(program: Command) {
 
   registerMcpOAuthCommands(mcp, {
     fail,
-    loadServer: async (name) => requireMcpServer(await loadMcpConfig(), name),
+    loadServer: async (name) => {
+      const loaded = await loadMcpConfig();
+      return { config: loaded.config, server: requireMcpServer(loaded, name) };
+    },
   });
 
   mcp

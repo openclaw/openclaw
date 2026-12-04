@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveSessionMcpOAuthTransport } from "../agents/mcp-oauth-client-secret.js";
 import {
   operatorMcpOAuthIdentity,
   requesterMcpOAuthStoreKeyPrefix,
@@ -92,6 +93,9 @@ export async function handleMcpOAuthCallback(
       config: params.config,
       metadata,
       serverName,
+      // A session can start a link for a globally disabled definition. Only
+      // its exact pending state and shared store identity can finish it below.
+      serverEnabled: params.config.mcp?.servers?.[serverName]?.enabled === false ? true : undefined,
     });
     return connection ? [{ serverName, resolved: connection.config }] : [];
   });
@@ -153,7 +157,11 @@ export async function handleMcpOAuthCallback(
         serverName: configuredServer.serverName,
         serverUrl: configuredServer.resolved.url,
       },
-      configuredServer.resolved,
+      await resolveSessionMcpOAuthTransport(
+        params.config,
+        configuredServer.serverName,
+        configuredServer.resolved,
+      ),
       { code, state, ...(iss === null ? {} : { iss }) },
       undefined,
       context,

@@ -187,6 +187,28 @@ describe("config schema", () => {
     }
   });
 
+  it("validates MCP OAuth pre-registered clients", () => {
+    const client = { clientId: "docs-client", issuer: "https://auth.example.com" };
+    const secretRef = { source: "env", provider: "default", id: "DOCS_MCP_CLIENT_SECRET" };
+    const server = (oauth: Record<string, unknown>) =>
+      mcpConfig({ url: mcpUrl, auth: "oauth", oauth });
+
+    expect(accepts(server(client))).toBe(true);
+    expect(accepts(server({ ...client, clientSecret: secretRef }))).toBe(true);
+    expect(accepts(mcpConfig({ url: mcpUrl, oauth: client }))).toBe(false);
+    for (const oauth of [
+      { clientId: client.clientId },
+      { issuer: client.issuer },
+      { clientSecret: secretRef },
+      { ...client, clientSecret: "plaintext" },
+      { ...client, identity: "per-requester" },
+      { ...client, clientMetadataUrl: "https://client.example/metadata" },
+      { ...client, authProfileId: "docs:mcp" },
+    ]) {
+      expect(accepts(server(oauth)), JSON.stringify(oauth)).toBe(false);
+    }
+  });
+
   it("requires a bare HTTPS Gateway public origin except on loopback", () => {
     for (const publicOrigin of [
       "https://gateway.example.com",

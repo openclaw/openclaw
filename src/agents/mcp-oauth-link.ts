@@ -3,9 +3,16 @@ import { resolveGatewayPort } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { resolveSessionMcpOAuthTransport } from "./mcp-oauth-client-secret.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import { configuredMcpOAuthClient, McpOAuthClientConfigError } from "./mcp-oauth-provider.js";
+import { isMcpOAuthStoreBoundToClient } from "./mcp-oauth-status.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
-import { completeOAuthCallback, startMcpOAuthAuthorization } from "./mcp-oauth.js";
+import {
+  assertMcpOAuthClientRedirect,
+  completeOAuthCallback,
+  startMcpOAuthAuthorization,
+} from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 export const MCP_OAUTH_LINK_CALLBACK_PATH = "/oauth/mcp/callback";
@@ -28,6 +35,7 @@ type ConnectionParams = {
   cfg: OpenClawConfig;
   metadata?: PluginMetadataSnapshot;
   serverName: string;
+  serverEnabled?: boolean;
 };
 
 type SharedConnection = { config: ResolvedHttpMcpTransportConfig };
@@ -40,6 +48,7 @@ function resolveConnection(params: ConnectionParams, resolved?: SharedConnection
         config: params.cfg,
         metadata: params.metadata,
         serverName: params.serverName,
+        serverEnabled: params.serverEnabled,
       });
     if (connection) {
       return {
@@ -67,16 +76,22 @@ export async function startOperatorMcpOAuthLink(
     const stored = await readMcpOAuthStore(identity.storeKey);
     const state = URL.parse(stored.lastAuthorizationUrl ?? "")?.searchParams.get("state");
     params.assertCurrent?.();
+    assertMcpOAuthClientRedirect(identity.serverName, config.oauth, redirectUrl);
     const pending =
       state &&
       stored.redirectUrl === redirectUrl &&
+      isMcpOAuthStoreBoundToClient(stored, configuredMcpOAuthClient(config.oauth)) &&
       stored.codeVerifier &&
       (await readMcpOAuthPendingAuthorization(state)) === identity.storeKey;
     params.assertCurrent?.();
     const result =
       pending && stored.lastAuthorizationUrl
         ? { status: "redirect" as const, authorizationUrl: stored.lastAuthorizationUrl }
-        : await startMcpOAuthAuthorization(identity, config, { redirectUrl });
+        : await startMcpOAuthAuthorization(
+            identity,
+            await resolveSessionMcpOAuthTransport(params.cfg, params.serverName, config),
+            { redirectUrl },
+          );
     params.assertCurrent?.();
     return result.status === "authorized"
       ? { status: "authorized", serverName: params.serverName }
@@ -87,9 +102,13 @@ export async function startOperatorMcpOAuthLink(
           redirectUrl,
           usesPublicOrigin: Boolean(resolveGatewayPublicOrigin(params.cfg)),
         };
-  } catch {
-    throw new Error("MCP sign-in could not be started. Try connecting again.");
+  } catch (error) {
+    // Only operator-fixable client errors may cross this boundary. Discard provider text and its cause.
+    if (error instanceof McpOAuthClientConfigError) {
+      throw error;
+    }
   }
+  throw new Error("MCP sign-in could not be started. Try connecting again.");
 }
 
 /** Complete only a link-flow callback for this shared identity, never a Settings attempt. */
@@ -128,11 +147,15 @@ export async function completeOperatorMcpOAuthLink(
       return "expired";
     }
     const iss = callback.searchParams.get("iss");
-    return await completeOAuthCallback(identity, config, {
-      code,
-      state,
-      ...(iss === null ? {} : { iss }),
-    });
+    return await completeOAuthCallback(
+      identity,
+      await resolveSessionMcpOAuthTransport(params.cfg, params.serverName, config),
+      {
+        code,
+        state,
+        ...(iss === null ? {} : { iss }),
+      },
+    );
   } catch {
     throw new Error("MCP sign-in could not be completed. Try connecting again.");
   }
