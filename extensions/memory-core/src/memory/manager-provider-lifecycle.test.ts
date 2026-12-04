@@ -202,6 +202,24 @@ describe("memory index", () => {
     });
   });
 
+  it("reports unknown semantic readiness when fallback initialization fails during reindex", async () => {
+    const manager = await getFreshManager(
+      createCfg({ provider: "local", fallback: "openai" }),
+      "cli",
+    );
+    await expect(manager.probeVectorAvailability()).resolves.toBe(true);
+    providerFixture.embedBatchPermanentFailure = providerFixture.createLocalWorkerExitError();
+    providerFixture.providerCreationFailure = "openai";
+
+    await expect(manager.sync({ reason: "cli" })).rejects.toThrow(
+      "provider creation failed: openai",
+    );
+    expect(await manager.statusAsync()).toMatchObject({
+      custom: { providerState: { mode: "pending" } },
+      vector: { storeAvailable: true, semanticAvailable: undefined, available: undefined },
+    });
+  });
+
   it.each(["degraded fallback", "retry"])(
     "waits for provider shutdown before %s initialization",
     async (mode) => {

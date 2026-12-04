@@ -599,8 +599,8 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         this.resolveConfiguredIndexIdentity()?.provider.model || this.settings.model,
     });
     // A shadow reindex can retire the provider without changing the published store's probe.
-    const semanticAvailable =
-      providerInfo.searchMode === "fts-only" ? false : this.vector.semanticAvailable;
+    const activeSemanticProbe = this.provider ? this.vector.semanticAvailable : undefined;
+    const semanticAvailable = providerInfo.searchMode === "fts-only" ? false : activeSemanticProbe;
     return {
       backend: "builtin",
       files: aggregateState?.files,
