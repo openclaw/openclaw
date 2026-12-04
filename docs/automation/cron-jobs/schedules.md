@@ -53,15 +53,16 @@ downtime are deferred for about two minutes, with additional staggering. A slot
 that became due while the Gateway was already live is treated as late work
 instead of downtime catch-up.
 
-To evaluate a currently due condition without bypassing its gate, use:
+To evaluate a condition only when its job is currently due, use:
 
 ```bash
 openclaw automations run <job-id> --due
 ```
 
-Normal admission and execution limits still apply. Omitting `--due` force-runs
-the payload and skips the condition, which can wake a model even when the check
-would return `fire: false`. See [Manual runs](/cli/cron#manual-runs).
+Omitting `--due` requests an immediate run without waiting for the schedule.
+Both modes evaluate the job's condition before executing its payload; a
+`fire: false` result does not wake a model. Normal admission and execution limits
+still apply. See [Manual runs](/cli/cron#manual-runs).
 
 ### Heartbeat task migration
 
