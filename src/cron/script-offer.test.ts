@@ -74,7 +74,12 @@ describe("compareCronJobWithScript", () => {
 describe("createCronScriptEvidenceCollector", () => {
   it("keeps the exec arguments and drops the reading when the run did more", () => {
     const single = createCronScriptEvidenceCollector("d");
-    single.started("a", "exec", { command: "cat disk.txt", workdir: "/srv/metrics", yieldMs: 5 });
+    // An agent run on a live Gateway (2026-12-04) labeled its call with a title.
+    single.started("a", "exec", {
+      command: "cat disk.txt",
+      title: "Read disk usage file",
+      workdir: "/srv/metrics",
+    });
     single.finished("a", { details: { aggregated: "91\n" } });
     expect(single.evidence().reading?.args).toEqual({
       command: "cat disk.txt",

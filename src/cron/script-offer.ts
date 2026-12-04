@@ -28,8 +28,8 @@ export const MAX_COMPARED_RUNS = 20;
 const NUMBER_PATTERN = /-?\d+(?:\.\d+)?/g;
 /** Exec arguments a script repeats; any other argument changes placement or approval. */
 const REPLAYED_EXEC_ARGS = new Set(["command", "workdir", "env", "timeoutSeconds"]);
-/** Scripts always wait for the command, so a yield window changes nothing. */
-const IGNORED_EXEC_ARGS = new Set(["yieldMs"]);
+/** A display title changes nothing, and scripts always wait for the command. */
+const IGNORED_EXEC_ARGS = new Set(["title", "yieldMs"]);
 /** Longer phrases first, so "at or above" never reads as "above". */
 const LIMIT_PATTERN =
   /\b(at or above|at least|at or below|at most|greater than|more than|higher than|exceeds?|above|over|less than|lower than|below|under)\s+(-?\d+(?:\.\d+)?)/gi;
