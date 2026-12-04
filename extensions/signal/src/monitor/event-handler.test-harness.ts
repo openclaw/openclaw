@@ -33,13 +33,10 @@ export type TestDispatchResult = {
 export function createBaseSignalEventHandlerDeps(
   overrides: Partial<SignalEventHandlerDeps> = {},
 ): SignalEventHandlerDeps {
-  const runtime = createPluginRuntimeMock({
-    channel: { inbound: { buildContext: buildChannelInboundEventContext } },
-  });
-  setSignalRuntime(runtime);
+  setSignalRuntime(createPluginRuntimeMock());
   return {
     runtime: { log: () => {}, error: () => {} } as SignalEventHandlerDeps["runtime"],
-    channelRuntime: { inbound: runtime.channel.inbound },
+    channelRuntime: { inbound: { buildContext: buildChannelInboundEventContext } },
     cfg: {},
     baseUrl: "http://localhost",
     accountId: "default",
