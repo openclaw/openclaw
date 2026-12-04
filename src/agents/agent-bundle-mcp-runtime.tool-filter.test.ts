@@ -187,7 +187,7 @@ it("ignores a remote server's closed-world annotation", () => {
 it("names a renamed include entry and the current tools the filter hides", () => {
   const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
   onTestFinished(() => warn.mockRestore());
-  const inputSchema = { type: "object" };
+  const inputSchema = { type: "object" } as const;
   const { catalog } = projectBundleMcpServerCatalog({
     serverName: "granola",
     safeServerName: "granola",

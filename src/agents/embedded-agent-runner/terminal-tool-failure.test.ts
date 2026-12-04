@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { extractToolErrorMessage } from "../embedded-agent-tool-results.js";
 import { formatUnknownToolIdError } from "../tool-search-recovery.js";
 import { resolveEmbeddedRunTerminalToolFailure } from "./terminal-tool-failure.js";
 
@@ -108,15 +109,24 @@ describe("resolveEmbeddedRunTerminalToolFailure", () => {
     expect(dispatch(dispatchMiss(id), allowlist)).toEqual(expected);
   });
 
+  it("names the miss from the truncated error line a long suggestion list leaves", () => {
+    const suggestions = Array.from({ length: 12 }, (_, i) => `mcp:granola:granola__tool_${i}`);
+    const recorded = extractToolErrorMessage({
+      details: {
+        status: "error",
+        error: `Unknown tool id: mcp:granola:granola__list_meetings. Did you mean: ${suggestions.join(", ")}? Use tool_search to find a tool, then dispatch_action with the exact id or name.`,
+      },
+    });
+    expect(recorded?.endsWith("…")).toBe(true);
+    expect(dispatch(recorded ?? "", ["granola__list_meetings"])).toMatchObject({
+      configuredToolName: "granola__list_meetings",
+    });
+  });
+
   it("keeps a Tool Search miss generic when the name is only model text", () => {
     const secretShaped = dispatchMiss("mcp:granola:sk_test_abcdefghijklmnopqrstuvwxyz");
     expect(dispatch(secretShaped, ["granola__list_meetings"])).toBeUndefined();
     expect(dispatch(secretShaped)).toBeUndefined();
-    expect(
-      dispatch(`${dispatchMiss("mcp:granola:granola__list_meetings")} private output`, [
-        "granola__list_meetings",
-      ]),
-    ).toBeUndefined();
     // A bare core tool name is not an MCP tool.
     expect(dispatch(formatUnknownToolIdError("browser", []), ["browser"])).toBeUndefined();
   });
