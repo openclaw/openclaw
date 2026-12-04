@@ -80,9 +80,9 @@ const enDevices = {
         "Device {nodeVersion}; Gateway {gatewayVersion}. Update the older version to match.",
       workerVersion: "Device software {version}",
       workerMissing: "Device software missing",
-      backgroundStopUnavailable: "Background Stop limited",
+      backgroundStopUnavailable: "Can’t confirm command stops",
       backgroundStopUnavailableTitle:
-        "Update OpenClaw on this device and reconnect it to confirm background-command termination when someone loses access. Run openclaw update, then openclaw node restart on a headless node.",
+        "If someone loses access, this device can’t confirm that their background commands have stopped.",
       workerMissingTitle:
         "Required device software is missing. Start a new session on this device to reinstall it.",
       manualWake: "Manual wake required",

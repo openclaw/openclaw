@@ -857,7 +857,7 @@ describe("devices access gating", () => {
   });
 });
 
-it("shows an actionable old-node background Stop warning", () => {
+it("shows the command stop warning only for a device that cannot confirm stops", () => {
   const container = renderDevicesContainer({
     nodes: [
       {
@@ -881,9 +881,13 @@ it("shows an actionable old-node background Stop warning", () => {
   const rows = Array.from(getInventorySection(container).querySelectorAll(".device-entry"));
   const old = rows.find((row) => row.textContent?.includes("Old node"));
   const current = rows.find((row) => row.textContent?.includes("New node"));
-  expect(old?.textContent).toContain("Background Stop limited");
-  expect(old?.querySelector(".device-entry__facts")?.textContent).toContain(
-    "openclaw node restart",
-  );
-  expect(current?.textContent).not.toContain("Background Stop limited");
+  const badge = "Can’t confirm command stops";
+  const detail =
+    "If someone loses access, this device can’t confirm that their background commands have stopped.";
+  const warning = old?.querySelector("summary .device-entry__alerts [title]");
+  expect(warning?.textContent).toContain(badge);
+  expect(warning?.getAttribute("title")).toBe(detail);
+  expect(old?.querySelector(".device-entry__facts")?.textContent).toContain(detail);
+  expect(current).toBeDefined();
+  expect(current?.textContent).not.toContain(badge);
 });
