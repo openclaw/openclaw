@@ -143,7 +143,8 @@ publication; retain existing `npm`/`clawhub` descriptors unchanged when present.
 Each entry supplies `packageName`, `version`, `sourceSha`, `reason`, and original
 Actions job URL `evidence`. Allowed reasons: `npm-eneedauth` or
 `npm-trusted-publisher-exchange-http-404` (verified token-exchange failure,
-not arbitrary registry 404). Human-approved parent receipts bind source/tooling run.
+not arbitrary registry 404). The protected `npm-release` approval receipt binds
+the source and tooling run.
 
 Verify the complete original roster/artifacts, including deferrals; publish
 all nondeferred packages before core. Readback retains failures and deferred
@@ -289,6 +290,11 @@ selectors if that version is already public. Otherwise the plugin stays
 unpublished and needs separate, selected-package recovery using the original
 qualified bytes after the npm trusted-publisher binding is repaired. This is
 separate from the explicit beta deferrals above and never applies to extended-stable.
+
+Core starts once every other plugin publish was accepted and at least 90% of
+them read back with exact bytes and selectors. The run summary lists the rest,
+and postpublish verification still requires every published plugin before the
+release completes.
 
 ClawHub starts at its existing dispatch point, then runs independently;
 its planning/authorization/dispatch/publication/verification/recovery never block

@@ -330,6 +330,7 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       tool.execute("running", { action: "poll", sessionId: id }),
     );
     assert.doesNotMatch(JSON.stringify(running.content), /completion wake is unavailable/);
+    await fs.appendFile(record.logPath, "x".repeat(adopted.maxOutputChars));
     await tool.execute("kill", { action: "kill", sessionId: id });
     await waitForExecSession(adopted);
     const poll = await runWithSpawnBroker(undefined, () =>
@@ -339,6 +340,9 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
       status: "completed",
       exitReason: "manual-cancel",
     });
+    assert.ok(
+      poll.content.some((item) => item.type === "text" && item.text.includes(record.logPath)),
+    );
     assert.equal(JSON.parse(await fs.readFile(managerFile, "utf8")), null);
     assert.partialDeepStrictEqual((await store.list())[0], {
       cancellationRequested: true,
