@@ -24,7 +24,9 @@ import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/listener.ts";
 import type { WorkboardBoardMetadata, WorkboardBoardSummary } from "../../lib/workboard/types.ts";
+import { boardAutomationLabel } from "./view-automation.tsx";
 import { ColumnEditor } from "./view-board-column-editor.tsx";
+import type { BoardAutomationState } from "./view-helpers.tsx";
 import { liveInputValue } from "./view-input-value.ts";
 import {
   SessionsScopeEditor,
@@ -82,7 +84,6 @@ export function createBoardDraft(board: WorkboardBoardSummary, openScope = false
     id: board.id,
     ...fields,
     kind: board.kind ?? "cards",
-    ...(board.automationJobId ? { unlinkAutomation: false } : {}),
     ...(board.sessions
       ? {
           sessions: structuredClone(board.sessions),
@@ -115,6 +116,7 @@ export function createNewBoardDraft(): BoardDraft {
 export function BoardModal(props: {
   revision?: number;
   draft: BoardDraft;
+  automation?: BoardAutomationState;
   pageError?: string | null;
   toastOwner: object;
   client: GatewayBrowserClient | null;
@@ -426,21 +428,35 @@ export function BoardModal(props: {
                 <span class="settings-row__title">{t("workboard.boardAppearance")}</span>
                 <span class="settings-row__chevron">{icons.chevronRight}</span>
               </button>
+              <Show when={props.automation}>
+                {(automation) => (
+                  <div class={phone() ? "oc-mobile-panel__row" : "settings-row"}>
+                    <span class="workboard-board-draft__row-icon" aria-hidden="true">
+                      {icons.clock}
+                    </span>
+                    <span class="settings-row__text">
+                      <span class="settings-row__title">{t("workboard.boardAutomation")}</span>
+                      <span class="settings-row__desc">
+                        {draft().unlinkAutomation
+                          ? t("workboard.noLinkedAutomation")
+                          : boardAutomationLabel(automation())}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      class="btn"
+                      disabled={saving() || !props.canWrite}
+                      onClick={() => {
+                        draft().unlinkAutomation = !draft().unlinkAutomation;
+                        props.onChange();
+                      }}
+                    >
+                      {t(draft().unlinkAutomation ? "common.undo" : "workboard.unlinkAutomation")}
+                    </button>
+                  </div>
+                )}
+              </Show>
             </div>
-            {draft().unlinkAutomation !== undefined && (
-              <label class="workboard-sessions-scope__option">
-                <input
-                  type="checkbox"
-                  checked={draft().unlinkAutomation}
-                  disabled={saving() || !props.canWrite}
-                  onChange={(event) => {
-                    draft().unlinkAutomation = event.currentTarget.checked;
-                    props.onChange();
-                  }}
-                />
-                {t("workboard.unlinkAutomation")}
-              </label>
-            )}
             {draft().sessions && (
               <section
                 aria-label={t("workboard.sessionsBoard.columns")}

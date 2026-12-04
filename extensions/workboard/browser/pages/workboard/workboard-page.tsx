@@ -78,6 +78,7 @@ export function createWorkboardPage(
     type PagePresentation = {
       workboardProps: WorkboardProps & { onRefresh: () => void };
       selectedBoard: (typeof state.boards)[number] | null | undefined;
+      boardAutomation?: AutomationRead["state"];
       boardUnavailable: boolean;
       boards: typeof state.boards;
       boardDraft: BoardDraft | null;
@@ -363,6 +364,9 @@ export function createWorkboardPage(
       setPresentation({
         workboardProps,
         selectedBoard,
+        boardAutomation: selectedBoard?.automationJobId
+          ? automations.get(selectedBoard.automationJobId)?.state
+          : undefined,
         boardUnavailable: selectedBoard === undefined && workboard.boardsReady,
         boards: state.boards,
         boardDraft,
@@ -448,14 +452,10 @@ export function createWorkboardPage(
               }}
             />
           </Show>
-          <Show when={board()?.automationJobId}>
-            {(jobId) => (
-              <BoardAutomationHeading
-                automation={automations.get(jobId())?.state}
-                revision={presentation()?.revision}
-              />
-            )}
-          </Show>
+          <BoardAutomationHeading
+            automation={presentation()?.boardAutomation}
+            revision={presentation()?.revision}
+          />
         </div>
       );
     }
@@ -546,6 +546,11 @@ export function createWorkboardPage(
                 {(draft) => (
                   <BoardModal
                     draft={draft}
+                    automation={
+                      current().selectedBoard?.id === draft.id
+                        ? current().boardAutomation
+                        : undefined
+                    }
                     revision={current().revision}
                     toastOwner={state}
                     pageError={workboardErrorMessage(state, current().workboardProps.pageError)}
