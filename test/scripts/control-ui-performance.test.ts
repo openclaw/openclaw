@@ -24,6 +24,7 @@ const performanceSources = [
   "scripts/check-control-ui-performance.mts",
   "ui/config/control-ui-startup-assets.ts",
   "ui/config/control-ui-asset-compression.ts",
+  "ui/config/control-ui-chat-locale-preloads.ts",
   "src/gateway/control-ui-route-preloads.ts",
   "src/shared/non-packaged-plugin-dirs.ts",
   ...[

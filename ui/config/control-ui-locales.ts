@@ -11,13 +11,13 @@ import {
 import { CONTROL_UI_LOCALE_ENTRIES } from "../../scripts/lib/control-ui-i18n-config.ts";
 import { flattenTranslations } from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
 import type { TranslationMap } from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
-import { CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES } from "../../scripts/lib/control-ui-optional-assets.ts";
 import {
   DEFAULT_LOCALE,
   LOCALE_MATCH_RULES,
   RTL_LOCALES,
   SUPPORTED_LOCALES,
 } from "../../src/shared/control-ui-locale.ts";
+import { CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES } from "./control-ui-chat-locale-preloads.ts";
 
 const localeModulePrefix = "virtual:openclaw-control-ui-locale/";
 const localeConfigHintsModulePrefix = "virtual:openclaw-control-ui-locale-config-hints/";
