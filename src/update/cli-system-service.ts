@@ -144,7 +144,7 @@ export async function updateSystemServicePackage(
   }
   if (!path.isAbsolute(executable) || (!bun && !isNodeRuntime(executable))) {
     throw new Error(
-      `The recorded executable ${JSON.stringify(executable)} is not an absolute Node/Bun runtime. ${nextStep}`,
+      `The recorded executable ${JSON.stringify(executable)} is not an absolute Node/Bun runtime. Use a direct runtime command, for example ExecStart=/usr/bin/node /usr/lib/node_modules/openclaw/openclaw.mjs gateway run (or an absolute compatible Bun path), not ExecStart=/usr/bin/openclaw gateway run. Preserve the unit's existing arguments and selectors. ${nextStep}`,
     );
   }
   const account = await resolveServiceAccountName(unit.serviceUser).catch((cause: unknown) => {
@@ -216,8 +216,11 @@ export async function updateSystemServicePackage(
     );
   }
   const checks = `systemctl status ${unit.unitName}; journalctl -u ${unit.unitName}`;
-  let message = `Package ${installed.afterVersion ?? target.version} installed. State convergence belongs to ${unit.serviceUser}'s service boot.`;
-  if (opts.restart !== false) {
+  const unchanged = installed.reason === "already-current";
+  let message = unchanged
+    ? `Package ${installed.afterVersion ?? target.version} is already current. Unit not restarted.`
+    : `Package ${installed.afterVersion ?? target.version} installed. State convergence belongs to ${unit.serviceUser}'s service boot.`;
+  if (!unchanged && opts.restart !== false) {
     try {
       // systemctl waits for the stop/start job; RestartUnit alone only queues it.
       const restarted = await execSystemctl(
@@ -246,7 +249,7 @@ export async function updateSystemServicePackage(
     }
     // Port alone cannot identify HTTP versus configured TLS without opening service state.
     message += " Unit active; readiness not verified.";
-  } else {
+  } else if (!unchanged) {
     message += ` Restart with: systemctl restart ${unit.unitName}.`;
   }
   message += ` Check: ${checks}`;

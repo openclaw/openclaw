@@ -224,6 +224,25 @@ it.each([
   },
 );
 
+it("does not restart the system unit when the package is already current", async () => {
+  native.install.mockResolvedValueOnce({
+    reason: "already-current",
+    steps: [],
+    failedStep: null,
+    afterVersion: "2026.11.28",
+    recovery: { serviceRestartSafe: true },
+  });
+
+  await updateCommand({ yes: true, json: true });
+
+  expect(native.restart).not.toHaveBeenCalled();
+  expect(native.active).not.toHaveBeenCalled();
+  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringContaining("already current") }),
+  );
+  expect(await fs.stat(callerState).catch(() => null)).toBeNull();
+});
+
 it("refuses a root update before state work for an unrecognized other-account launcher", async () => {
   const mismatch = serviceAccountMismatch();
   mismatch.mismatch.programArguments = ["/bin/bash", "/opt/gateway/start.sh"];
