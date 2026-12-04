@@ -286,15 +286,15 @@ function isSignInFailure(reason: FailoverReason | undefined): boolean {
 function deliveryOutcomeLine(state: CronJob["state"]): string[] {
   switch (state.lastDeliveryStatus) {
     case "delivered":
-      return ["The run's reply was delivered."];
+      return ["A message from this run reached its destination."];
     case "not-delivered":
       return [
         state.deliverySuppressionReason === "silent"
           ? "The run chose to send no reply."
-          : "The run's reply was not delivered.",
+          : "No message from this run reached its destination.",
       ];
     case "unknown":
-      return ["Whether the run's reply was delivered is unknown."];
+      return ["OpenClaw couldn't confirm delivery to the destination."];
     default:
       return [];
   }

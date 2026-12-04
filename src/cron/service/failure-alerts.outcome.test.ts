@@ -66,12 +66,12 @@ describe("cron failure alert outcome write-back", () => {
     {
       name: "a delivered reply",
       deliveryState: withNotification({ delivered: true, status: "delivered" }),
-      line: "The run's reply was delivered.",
+      line: "A message from this run reached its destination.",
     },
     {
       name: "an undelivered reply",
       deliveryState: withNotification({ delivered: false, status: "not-delivered" }),
-      line: "The run's reply was not delivered.",
+      line: "No message from this run reached its destination.",
     },
     {
       name: "a reply blocked by delivery policy",
@@ -80,7 +80,7 @@ describe("cron failure alert outcome write-back", () => {
         status: "not-delivered",
         deliverySuppressionReason: "channel_transform",
       }),
-      line: "The run's reply was not delivered.",
+      line: "No message from this run reached its destination.",
     },
     {
       name: "an intentionally silent run",
@@ -94,7 +94,7 @@ describe("cron failure alert outcome write-back", () => {
     {
       name: "an unknown delivery",
       deliveryState: withNotification({ delivered: false, status: "unknown" }),
-      line: "Whether the run's reply was delivered is unknown.",
+      line: "OpenClaw couldn't confirm delivery to the destination.",
     },
   ] as const)("names the delivery outcome in the execution failure alert for $name", async (c) => {
     const store = fixtures.makeStorePath();
