@@ -5,7 +5,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream, lstatSync, mkdirSync } from "node:fs";
-import { lstat, open, realpath, unlink } from "node:fs/promises";
+import { lstat, open, realpath, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
@@ -16,8 +16,9 @@ import { getSandboxInputStager } from "../../sandbox/input-staging.js";
 export type SpillOwner = { agentId: string; sessionId: string };
 
 /**
- * One temp directory per chat, so a footer stays readable after a Gateway restart; the OS temp
- * cleanup still removes it. The ids are hashed, never used as path segments.
+ * One temp directory per chat, so a footer stays readable after a Gateway restart. Deleting the
+ * session removes it; the OS temp cleanup removes any left behind. The ids are hashed, never
+ * used as path segments.
  */
 function resolveSpillDir(owner: SpillOwner): string {
   const id = createHash("sha256")
@@ -49,6 +50,17 @@ function ensurePrivateDir(dir: string): string {
     assertPrivateDir(path);
   }
   return dir;
+}
+
+/** Removes a deleted chat's full outputs. Only a private per-user parent is entered. */
+export async function removeSpillFiles(owner: SpillOwner): Promise<void> {
+  const dir = resolveSpillDir(owner);
+  try {
+    assertPrivateDir(dirname(dir));
+  } catch {
+    return;
+  }
+  await rm(dir, { recursive: true, force: true });
 }
 
 /** Admits exactly a file directly inside the owner's spill directory. */
