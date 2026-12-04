@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -10,10 +10,7 @@ import {
   createManagedOutgoingMediaBlocks,
 } from "../../gateway/managed-image-attachments.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
-import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
-import { prepareParticipationTestRun } from "../participation-ceiling.test-support.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
@@ -233,16 +230,12 @@ describe("prepareHarnessContextMedia", () => {
           factWorkspaceDir: string;
           policy?: Pick<EmbeddedRunAttemptParams, "permissionMode" | "requireWorkspaceOnly">;
           configWorkspaceOnly?: true;
-          admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
         }) => {
           const prepare = bindHarnessMedia({
             attempt: {
               agentId: "main",
               workspaceDir: params.workspaceDir,
               ...params.policy,
-              ...(params.admittedRunContext
-                ? { admittedRunContext: params.admittedRunContext }
-                : {}),
               model: makeProviderModelFixture({
                 id: "context-model",
                 provider: "fixture",
@@ -318,37 +311,23 @@ describe("prepareHarnessContextMedia", () => {
     );
 
     it.each(["guarded", "full"] as const)(
-      "keeps a worktree attempt under a %s participation ceiling on its session roots",
-      (permission) =>
+      "keeps a worktree attempt with %s session permission inside a host-required workspace",
+      (permissionMode) =>
         withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
           const canonical = await stage(canonicalWorkspace, "before-worktree.png");
           const own = await stage(worktree, "own.png");
-          const read = (
-            imagePath: string,
-            factWorkspaceDir: string,
-            admittedRunContext: EmbeddedRunAttemptParams["admittedRunContext"],
-          ) => replay({ workspaceDir: worktree, imagePath, factWorkspaceDir, admittedRunContext });
-          // Control: the same admitted operator path without a ceiling widens.
-          const operator = createTestOperatorAuthority({ profileId: "guest", scopes: [] });
-          const open = prepareSystemAgentRunAdmission(
-            {},
-            "media",
-            "main",
-            "test",
-            undefined,
-            operator,
-          );
-          onTestFinished(open.close);
-          const uncapped = await open.admit("plugin-harness", "fixture");
-          expect(await read(canonical, canonicalWorkspace, uncapped)).toEqual(loaded);
-          const capped = await prepareParticipationTestRun({
-            kind: "send",
-            profileId: "guest",
-            sessionKey: "agent:main:guest",
-            permission,
-          }).preparedRunAdmission.admit("plugin-harness", "fixture");
-          expect(await read(canonical, canonicalWorkspace, capped)).toEqual(refused);
-          expect(await read(own, worktree, capped)).toEqual(loaded);
+          const read = (imagePath: string, factWorkspaceDir: string, requireWorkspaceOnly?: true) =>
+            replay({
+              workspaceDir: worktree,
+              imagePath,
+              factWorkspaceDir,
+              policy: { permissionMode, requireWorkspaceOnly },
+            });
+          if (permissionMode === "full") {
+            expect(await read(canonical, canonicalWorkspace)).toEqual(loaded);
+          }
+          expect(await read(canonical, canonicalWorkspace, true)).toEqual(refused);
+          expect(await read(own, worktree, true)).toEqual(loaded);
         }),
     );
 
