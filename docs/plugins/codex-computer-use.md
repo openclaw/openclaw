@@ -113,7 +113,9 @@ Computer Use in and lets OpenClaw install or re-enable it before the turn:
 ```
 
 With this config, OpenClaw checks Codex app-server before each Codex-mode
-turn. If Computer Use is missing but Codex app-server has already discovered
+turn that has the native Codex tool surface. Turns without it, such as turns in an
+active [OpenClaw sandbox](/plugins/codex-harness-reference/approval-and-sandbox#approval-and-sandbox-modes),
+skip the check because they cannot use Computer Use. If Computer Use is missing but Codex app-server has already discovered
 an installable marketplace, OpenClaw asks Codex app-server to install or
 re-enable the plugin and reload MCP servers. Before starting an isolated
 Codex app-server on macOS, auto-install also provisions the official signed
@@ -166,7 +168,8 @@ With the default `strictReadiness: false`, startup does not create a temporary
 check thread or wait for a readiness tool call. Use `/codex computer-use status`
 to verify live desktop access, or enable `healthCheckEnabled` for periodic
 checks owned by the active app-server client. Set `strictReadiness: true` when
-every turn must wait for a successful live check before its thread starts.
+every turn that checks Computer Use must wait for a successful live check before
+its thread starts.
 Strict readiness failures are harness preflight failures, so model fallback
 does not repeat the same local readiness sequence for every Codex candidate.
 A candidate resolved to another harness remains eligible and enters that

@@ -62,7 +62,9 @@ When an OpenClaw sandbox is active, the local Codex app-server process still
 runs on the Gateway host. OpenClaw therefore disables Codex native Code Mode,
 user MCP servers, and app-backed plugin execution for that turn instead of
 treating Codex host-side sandboxing as equivalent to the OpenClaw sandbox
-backend. Shell access is exposed through OpenClaw sandbox-backed dynamic tools
+backend. The turn also skips [Codex Computer Use](/plugins/codex-computer-use)
+readiness, so a Computer Use setup failure cannot block a sandboxed turn.
+Shell access is exposed through OpenClaw sandbox-backed dynamic tools
 such as `sandbox_exec` and `sandbox_process` when the normal exec/process tools
 are available.
 
