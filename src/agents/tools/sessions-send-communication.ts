@@ -615,7 +615,6 @@ export async function prepareSessionsSendCommunication(params: {
             {
               agentId: endpoint.agentId,
               sessionKey: endpoint.sessionKey,
-              sessionId: endpoint.entry.sessionId,
             },
             runId,
             buildRunUserTurnIdempotencyKey(runId),
@@ -694,7 +693,7 @@ export async function prepareSessionsSendCommunication(params: {
             throw new Error("Requested reply no longer names its accepted session incarnations.");
           }
         };
-        if (execReply?.runId === runId) {
+        if (execReply?.ownsRun(runId)) {
           admit.execReply = execReply;
         }
         return admit;

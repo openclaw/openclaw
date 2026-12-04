@@ -704,7 +704,7 @@ describe("sessions_send dispatch admission", () => {
         spawnedBy: requesterSessionKey,
       });
       const { context, owner, source } = operatorFixture("send");
-      const finish = createDeferredCore();
+      const finish = createDeferredCore<undefined>();
       const admitted = createDeferredCore();
       const liveness = createDiagnosticToolExecutionLiveness();
       let result: unknown;
@@ -806,7 +806,7 @@ describe("sessions_send dispatch admission", () => {
       } finally {
         vi.useRealTimers();
         allowCapture.resolve();
-        finish.resolve();
+        finish.resolve(undefined);
         completion?.close();
         await pending;
         liveness.close();

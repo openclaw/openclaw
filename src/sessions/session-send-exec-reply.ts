@@ -3,7 +3,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import type { InputProvenance } from "./input-provenance.js";
 
-type Target = { agentId: string; sessionKey: string; sessionId: string };
+type Target = { agentId: string; sessionKey: string };
 type Input = { idempotencyKey?: string; provenance?: InputProvenance };
 const pending = resolveGlobalMap<
   string,
@@ -26,9 +26,10 @@ export function observeSessionSendExecReply(
   const completion = createDeferredCore<string | undefined>();
   let processId: string | undefined;
   let accepted = false;
-  const current = () => pending.get(runId) === observer;
+  const ownsRun = (key: string | undefined): boolean =>
+    key !== undefined && pending.get(key) === observer;
   const close = () => {
-    if (current()) {
+    if (ownsRun(runId)) {
       pending.delete(runId);
     }
     completion.resolve(undefined);
@@ -50,7 +51,7 @@ export function observeSessionSendExecReply(
         !(
           provenance?.kind === "internal_system" &&
           provenance.sourceTool === "exec" &&
-          provenance.runId === runId &&
+          ownsRun(provenance.runId) &&
           processId &&
           (input?.idempotencyKey === `exec:${processId}` ||
             input?.idempotencyKey === `exec-stall:${processId}`)
@@ -63,19 +64,19 @@ export function observeSessionSendExecReply(
   pending.set(runId, observer);
   return {
     target,
-    runId,
+    ownsRun,
     close,
     observed: false,
     attach(id: string) {
-      if (accepted && current() && !processId) {
+      if (accepted && ownsRun(runId) && !processId) {
         processId = id;
         return completion.resolve;
       }
       return undefined;
     },
-    take: () => (current() && processId ? completion.promise : undefined),
+    take: () => (ownsRun(runId) && processId ? completion.promise : undefined),
     assertCurrent() {
-      if (!current()) {
+      if (!ownsRun(runId)) {
         throw new Error("The private background reply no longer belongs to the original request.");
       }
     },

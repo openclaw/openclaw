@@ -63,8 +63,7 @@ export function captureBackgroundPeerReply(session: ProcessSession) {
   if (
     peer &&
     target.agentId === peer.target.agentId &&
-    target.sessionKey === peer.target.sessionKey &&
-    target.sessionId === peer.target.sessionId
+    target.sessionKey === peer.target.sessionKey
   ) {
     session.completePeerReply = peer.attach(processSessionInstanceId(session));
   }
