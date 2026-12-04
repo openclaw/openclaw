@@ -7,6 +7,23 @@ import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
 
 const search = { id: "search", name: "web_search" };
 
+it("labels the project move handoff, not the end of the tool call", () => {
+  const move = {
+    id: "move",
+    name: "session_project",
+    args: { action: "move", projectId: "garden" },
+  };
+  for (const [status, label] of [
+    ["started", "Project move requested · chat resumes automatically"],
+    ["deferred", "Move chat to project"],
+    ["moved", "Moved chat to project"],
+  ]) {
+    for (const receipt of [{ details: { status } }, { outputText: JSON.stringify({ status }) }]) {
+      expect(catalogToolOperation({ ...move, ...receipt }, "succeeded")?.label).toBe(label);
+    }
+  }
+});
+
 it.each([{ download: { path: "/tmp/report.pdf" } }, { browserDownload: true }])(
   "keeps the browser download label live and after history projection (%j)",
   (details) => {
