@@ -9,6 +9,7 @@ import { agentDatabaseLifecycle as cache } from "./openclaw-agent-db-lifecycle.j
 import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import { OPENCLAW_AGENT_SCHEMA_V21_SQL } from "./openclaw-agent-schema-v21.test-support.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 
 export function createCurrentOpenClawAgentDatabaseFixtures(
   templatePath: string,
@@ -19,14 +20,24 @@ export function createCurrentOpenClawAgentDatabaseFixtures(
     runSqliteImmediateTransactionSync(template, () => {
       template.exec(OPENCLAW_AGENT_SCHEMA_SQL);
       template.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
-      persistAgentSchemaMetadata(template, "fixture-template", OPENCLAW_AGENT_SCHEMA_VERSION);
+      persistAgentSchemaMetadata(
+        template,
+        "fixture-template",
+        OPENCLAW_AGENT_SCHEMA_VERSION,
+        agentReaderFloor(undefined, OPENCLAW_AGENT_SCHEMA_VERSION),
+      );
     });
   }
   for (const fixture of fixtures) {
     fs.mkdirSync(path.dirname(fixture.path), { recursive: true });
     fs.copyFileSync(templatePath, fixture.path, fs.constants.COPYFILE_EXCL);
     using database = openNodeSqliteDatabase(fixture.path);
-    persistAgentSchemaMetadata(database, fixture.agentId, OPENCLAW_AGENT_SCHEMA_VERSION);
+    persistAgentSchemaMetadata(
+      database,
+      fixture.agentId,
+      OPENCLAW_AGENT_SCHEMA_VERSION,
+      agentReaderFloor(undefined, OPENCLAW_AGENT_SCHEMA_VERSION),
+    );
   }
 }
 

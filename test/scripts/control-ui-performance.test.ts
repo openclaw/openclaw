@@ -408,11 +408,11 @@ describe("Control UI performance budgets", () => {
     const base = collectMetrics(distDir);
     const raw = CONTROL_UI_PERFORMANCE_BUDGETS.totalCssRawBytes - base.total.css.rawBytes;
     const gzip = CONTROL_UI_PERFORMANCE_BUDGETS.totalCssGzipBytes - base.total.css.gzipBytes;
-    for (let index = 0; index < 6; index++) {
+    for (let index = 0; index < 8; index++) {
       writeAsset(
         "css-" + index + ".css",
-        Math.floor(raw / 6) + (index < raw % 6 ? 1 : 0),
-        Math.floor(gzip / 6) + (index < gzip % 6 ? 1 : 0),
+        Math.floor(raw / 8) + (index < raw % 8 ? 1 : 0),
+        Math.floor(gzip / 8) + (index < gzip % 8 ? 1 : 0),
       );
     }
     const accepted = collectMetrics(distDir);

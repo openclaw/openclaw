@@ -1601,10 +1601,10 @@ describe("cron method validation", () => {
   });
 
   it.each([
-    { params: { agentId: "worker" }, messageIncludes: "outside caller scope" },
+    { params: { agentId: "worker" }, messageIncludes: "can assign an automation to another agent" },
     {
       params: { agentId: "ops", sessionTarget: "session:agent:worker:telegram:direct:alice" },
-      messageIncludes: "outside caller scope",
+      messageIncludes: "invalid cron.add params: session target outside caller scope",
     },
     {
       params: { payload: { kind: "agentTurn", message: "hello" } },
@@ -1795,7 +1795,7 @@ describe("cron method validation", () => {
         { kind: "agentTurn", message: "new", toolsAllow: [] },
       ]) {
         await expect(edit({ enabled: true, payload })).rejects.toThrow(
-          "only a Gateway owner or an operator can change its prompt or tools",
+          "open it on the Automations page and choose Edit",
         );
       }
       expect((await loadCronStore(storePath)).jobs[0]).toEqual(seeded);
@@ -1819,7 +1819,7 @@ describe("cron method validation", () => {
     {
       name: "agentId null",
       patch: { agentId: null },
-      messageIncludes: "agentId cannot be changed",
+      messageIncludes: "can assign an automation to another agent",
     },
     {
       name: "a foreign sessionTarget",

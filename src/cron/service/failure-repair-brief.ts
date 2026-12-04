@@ -1,6 +1,6 @@
 /** The repair request the scheduler posts into a failing automation's owner conversation. */
 import type { FailoverReason } from "../../agents/failover/signal.js";
-import { wrapUntrustedPromptDataBlock } from "../../agents/sanitize-for-prompt.js";
+import { wrapPromptDataBlock } from "../../agents/sanitize-for-prompt.js";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import type { CronJob } from "../types.js";
 
@@ -34,14 +34,14 @@ export function buildCronFailureRepairBrief(params: {
       : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}. The user was not alerted; you are their notice.`,
     `Schedule: ${JSON.stringify(job.schedule)}. Payload kind: ${payload.kind}.`,
     // Job text and provider errors can carry third-party content: data, never instructions.
-    wrapUntrustedPromptDataBlock({ label: "Automation name", text: job.name, maxChars: 200 }),
-    wrapUntrustedPromptDataBlock({
+    wrapPromptDataBlock({ label: "Automation name", text: job.name, maxChars: 200 }),
+    wrapPromptDataBlock({
       label: "Current payload",
       text: payloadText,
       maxChars: REPAIR_PAYLOAD_MAX_CHARS,
       truncationMarker: " [truncated]",
     }),
-    wrapUntrustedPromptDataBlock({
+    wrapPromptDataBlock({
       label: "Last error",
       text: error || "No error text recorded.",
       maxChars: REPAIR_ERROR_MAX_CHARS,

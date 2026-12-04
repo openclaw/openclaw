@@ -164,7 +164,7 @@ const { catalog: mcp } = projectBundleMcpServerCatalog({
   serverVersion: undefined,
   serverCapabilities: undefined,
   instructions: "Look up synthetic warehouse inventory by query.",
-  connection: { requestTimeoutMs: 5000, supportsParallelToolCalls: true },
+  connection: { transportType: "stdio", requestTimeoutMs: 5000, supportsParallelToolCalls: true },
 });
 let ownerWall = 0;
 let ownerCpu = 0;

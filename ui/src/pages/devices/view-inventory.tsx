@@ -3,7 +3,6 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
 import type { PresenceEntry } from "../../api/types.ts";
-import { pathForRoute } from "../../app-route-paths.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
@@ -30,6 +29,7 @@ import {
 import type { InventoryRemovalRequest } from "../../lib/nodes/page-operations.ts";
 import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { accessPageHref } from "../access/access-location.ts";
 import { CapabilityList } from "./capability-list.tsx";
 import { deviceDesktopEnvironment, DeviceEntryActions } from "./entry-actions.tsx";
 import { HostPressure, HostStats } from "./host-stats.tsx";
@@ -203,7 +203,7 @@ function resolveNodeCoreVersion(entry: DeviceInventoryEntry): string | undefined
 }
 
 type EntryWarning = {
-  kind: "version" | "worker" | "wake" | "approval";
+  kind: "version" | "worker" | "background-stop" | "wake" | "approval";
   label: string;
   detail?: string;
 };
@@ -224,6 +224,13 @@ function entryWarnings(entry: DeviceInventoryEntry, gatewayVersion: string | nul
       kind: "worker",
       label: t("devices.inventory.workerMissing"),
       detail: t("devices.inventory.workerMissingTitle"),
+    });
+  }
+  if (entry.node?.connected && entry.node.workerHost?.requesterProcessStop === false) {
+    warnings.push({
+      kind: "background-stop",
+      label: t("devices.inventory.backgroundStopUnavailable"),
+      detail: t("devices.inventory.backgroundStopUnavailableTitle"),
     });
   }
   if (isApprovedNode && entry.node?.connected === false && isWindowsPlatform(entry.platform)) {
@@ -356,9 +363,7 @@ function InventoryEntry(props: {
         <Show when={managedByOpenClawId()}>
           <DeviceFact label={t("devices.inventory.openclawIdLabel")}>
             {t("devices.inventory.openclawIdManaged")}{" "}
-            <a
-              href={`${pathForRoute("plugin", props.devices.basePath)}?${new URLSearchParams({ plugin: "openclaw-id-access", id: "access" })}`}
-            >
+            <a href={accessPageHref(props.devices.basePath)}>
               {t("devices.inventory.openclawIdOpen")}
             </a>
           </DeviceFact>

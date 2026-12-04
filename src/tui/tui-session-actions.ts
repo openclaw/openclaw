@@ -427,7 +427,10 @@ export function createSessionActions(context: SessionActionContext) {
     chatLog.dropPendingUser(runId);
   };
 
-  const loadHistory = async (): Promise<TuiHistoryLoadResult> => {
+  const loadHistory = async ({
+    preserveBtw = false,
+  }: { preserveBtw?: boolean } = {}): Promise<TuiHistoryLoadResult> => {
+    const incarnation = preserveBtw ? captureTuiSessionIncarnation(state) : undefined;
     // History rebuilds mutate shared UI state after multiple awaits. Only the
     // latest request may render, or a slow reload can replace a newer selection.
     const generation = ++historyLoadGeneration;
@@ -523,6 +526,7 @@ export function createSessionActions(context: SessionActionContext) {
             includeTuiHistoryMessage(message, state.sessionInfo.verboseLevel),
         },
       });
+      const restoreBtw = incarnation?.isCurrent() ? chatLog.captureBtw() : undefined;
       chatLog.clearAll();
       btw.clear();
       chatLog.addSystem(`session ${state.currentSessionKey}`);
@@ -598,6 +602,7 @@ export function createSessionActions(context: SessionActionContext) {
           `runtime prewarm failed: ${record.runtimePluginsPrewarm.error ?? "unknown"}`,
         );
       }
+      restoreBtw?.();
       void rememberSessionKey?.(state.currentSessionKey);
       tui.requestRender(true);
       const status = sessionInfo?.status;

@@ -141,6 +141,23 @@ it("opens a new stream when Slack ends the current one mid-turn and ends it Comp
   expect(deliverRepliesMock).not.toHaveBeenCalled();
 });
 
+it("ends a quiet card Stopped, not Completed or Failed, when the user stops the run mid-tool", async () => {
+  vi.useFakeTimers();
+  trackStreamSessions();
+  harness.agentRunOutcome = "aborted";
+  await dispatchNativeProgressScenario({
+    progress: QUIET_PROGRESS,
+    events: [sleepStart, settle, waitMinutes(1)],
+  });
+
+  const last = expectStreamMessages().at(-1) ?? [];
+  expect(planTitlesOf(last).at(-1)).toBe("Stopped");
+  expect(summaryRowTitles([last]).at(-1)).toBe("Stopped");
+  const statuses = last.flatMap((call) => chunksOf(call.params)).map((chunk) => chunk.status);
+  expect(statuses).not.toContain("error");
+  expect(deliverRepliesMock).not.toHaveBeenCalled();
+});
+
 it("posts a visible Failed card when the failed turn's closeout cannot reach its ended stream", async () => {
   vi.useFakeTimers();
   trackStreamSessions();

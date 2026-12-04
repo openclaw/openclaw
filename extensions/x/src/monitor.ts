@@ -361,6 +361,7 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
       const author = thread.users.find((user) => user.id === post.author_id);
       const handle = author?.username ?? post.author_id;
       const ctxPayload = core.channel.inbound.buildContext({
+        channelContext: { chat: { botUsername: account.username } },
         channelIngress,
         access: {
           mentions: { ...xMentionFacts, requireMention: true, explicitlyMentionedBot: true },

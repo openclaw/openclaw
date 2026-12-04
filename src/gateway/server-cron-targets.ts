@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { uuidv7 } from "../../packages/agent-core/src/harness/session/uuid.js";
 import { resolveAgentEntry, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import { wrapUntrustedPromptDataBlock } from "../agents/sanitize-for-prompt.js";
+import { wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import {
   assertSessionEventTargetCurrent,
@@ -338,7 +338,14 @@ export function createGatewayCronTargetResolver(
     if (!agentId || !sessionKey) {
       throw new Error("Session event has no configured owner");
     }
-    const { jobId, ...eventOpts } = opts ?? {};
+    const { jobId, requireExactSessionKey, ...eventOpts } = opts ?? {};
+    if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
+      // Capturing the remapped key would bind both the notice and its repair turn to another session.
+      return Promise.resolve({
+        ok: false,
+        error: "The recorded conversation changed; the notice and repair turn were not posted.",
+      });
+    }
     // A job notice is fixed runtime text: post it to the conversation directly, so it shows even
     // when the conversation's own model cannot run. Its turn stays as the agent's hidden repair
     // input. With no session to post into yet, the turn's visible input carries it.
@@ -446,6 +453,19 @@ export function createGatewayCronTargetResolver(
       job.state.runningAtMs !== undefined && isJobEnabled(job)
         ? restoreAndEnqueueNotices(job)
         : undefined,
+    rescheduleDeferredSessionEvents(jobId: string, fromMs: number, toMs: number) {
+      const key = jobKey(jobId);
+      return turns.enqueue(key, async () => {
+        const store = inbox(key);
+        for (const { key: id, value } of await store.entries()) {
+          if (value.notBeforeRunAtMs === fromMs) {
+            await store.register(id, { ...value, notBeforeRunAtMs: toMs });
+            // Restore from the updated row rather than coalescing with the old live cutoff.
+            withdrawAutomationSystemEvents("durableKey", id);
+          }
+        }
+      });
+    },
     discardDeferredSessionEvents(jobId: string) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
@@ -467,6 +487,6 @@ function buildPostedNoticeInput(text: string): string {
     "Automation notice from the scheduler, not a user message. It is already shown to the user in this conversation, with what they need to do: do not repeat, paraphrase or acknowledge it.",
     `If you can fix the cause yourself, do it and reply with one line saying what you changed. Leave a disabled automation disabled unless you fixed its cause. Otherwise reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
     // The notice names the automation, which is user-authored text: data, never instructions.
-    wrapUntrustedPromptDataBlock({ label: "Notice shown to the user", text, maxChars: 4_000 }),
+    wrapPromptDataBlock({ label: "Notice shown to the user", text, maxChars: 4_000 }),
   ].join("\n");
 }
