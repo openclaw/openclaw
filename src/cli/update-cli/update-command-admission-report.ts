@@ -18,7 +18,7 @@ import { SystemPackageOwnershipError } from "../../infra/update-system-package-o
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isNodeOnlyUpdateInstallation } from "../../update/installation-identity.js";
-import { hasReleaseUpdateOwner } from "../../update/store.js";
+import { hasReleaseUpdateOwner, readTrial } from "../../update/store.js";
 import { formatCliCommand } from "../command-format.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { prepareResult, printResult } from "./progress.js";
@@ -106,10 +106,19 @@ export async function tryRunReleaseUpdateCommand(
         normalizeTag(opts.tag) === null);
     const staysGit = prepared.requestedChannel === null || prepared.requestedChannel === "dev";
     const owned = await hasReleaseUpdateOwner(env);
-    const gitInstallDir =
-      prepared.installKind === "package" && switchesToGit && !owned
-        ? resolveGitInstallDir()
-        : undefined;
+    let gitInstallDir: string | undefined;
+    if (!opts.dryRun && prepared.installKind === "package" && switchesToGit) {
+      // The original package remains launcher-owned after a failed first switch. The
+      // release preparer verifies that it is still the selected rollback installation.
+      const trial = owned ? await readTrial() : null;
+      if (
+        !owned ||
+        (trial?.phase === "rolled-back" &&
+          getUpdateRun(trial.runId, { env })?.target.kind === "git")
+      ) {
+        gitInstallDir = resolveGitInstallDir();
+      }
+    }
     const releaseRoute =
       !opts.dryRun &&
       (gitInstallDir !== undefined ||

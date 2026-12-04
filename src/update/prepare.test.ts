@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import * as updateShared from "../cli/update-cli/shared.js";
 import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
+import { readUpdateChannelConfig } from "../cli/update-cli/update-command-config.js";
 import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
@@ -88,6 +89,25 @@ describe("release preparation", () => {
 
   registerGitBuildContextTests();
 
+  it("rejects a tracked pin after its upstream rewinds, but still accepts an explicit detached pin", async () => {
+    const { checkout, source } = await repository();
+    const remote = path.join(root, "remote.git");
+    const git = (...args: string[]) => exec("git", ["-C", source, ...args]);
+    await git("commit", "--allow-empty", "-m", "published then withdrawn");
+    await git("push", remote, "HEAD:refs/heads/main");
+    const upstreamSha = (await git("rev-parse", "HEAD")).stdout.trim();
+    const options = { kind: "git", channel: "dev", checkout } as const;
+    const devTarget = { mode: "tracked", upstreamRef: "origin/main", upstreamSha } as const;
+    expect(await resolveTarget({ ...options, devTarget })).toMatchObject({ sha: upstreamSha });
+    await git("push", "--force", remote, "HEAD^:refs/heads/main");
+    await expect(resolveTarget({ ...options, devTarget })).rejects.toMatchObject({
+      reason: "tracked-upstream-invalid",
+    });
+    expect(
+      await resolveTarget({ ...options, devTarget: { mode: "detached", ref: upstreamSha } }),
+    ).toMatchObject({ sha: upstreamSha });
+  });
+
   it("prepares the first dev switch with the serving package as its rollback target", async () => {
     const { checkout, sha } = await repository(false, ">=1", true);
     const pkg = path.join(root, "package");
@@ -98,6 +118,7 @@ describe("release preparation", () => {
     );
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
     vi.stubEnv("GIT_COMMIT", sha);
     vi.spyOn(updateShared, "resolveUpdateRoot").mockResolvedValue(pkg);
     const opts = { channel: "dev", yes: true, restart: false };
@@ -110,6 +131,19 @@ describe("release preparation", () => {
       expect(await fs.realpath(path.resolve(prefix, trial!.previous))).toBe(await fs.realpath(pkg));
       expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(pkg));
       expect((await getUpdateRunAsync(trial!.runId))?.target).toMatchObject({ kind: "git", sha });
+      await writeTrial({
+        ...trial!,
+        phase: "rolled-back",
+        outcome: { status: "rolled-back", at: Date.now() },
+      });
+      await announceReady(null);
+      expect((await readUpdateChannelConfig(false)).storedChannel).toBe("dev");
+      const retryOptions = { yes: true, restart: false };
+      await tryRunReleaseUpdateCommand(retryOptions, await prepareUpdateCommand(retryOptions));
+      const retry = await readTrial();
+      expect(retry).toMatchObject({ phase: "pending", previous: trial!.previous });
+      expect(retry!.runId).not.toBe(trial!.runId);
+      expect((await getUpdateRunAsync(retry!.runId))?.target).toMatchObject({ kind: "git", sha });
     } finally {
       process.exitCode = undefined;
       await closeOpenClawStateDatabaseAsync();

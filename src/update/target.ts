@@ -238,6 +238,18 @@ export async function resolveTarget(params: {
     throw new Error("No Git release is available for this channel.");
   }
   const upstream = await git(["rev-parse", "--verify", `${ref}^{commit}`]);
+  if (devTarget?.mode === "tracked") {
+    const source = fetched.devSource?.revision ?? devTarget.upstreamRef;
+    await git(["merge-base", "--is-ancestor", upstream, `${source}^{commit}`]).catch(
+      (cause: unknown) => {
+        throw new UpdatePreMutationError(
+          "tracked-upstream-invalid",
+          "The selected commit is no longer on the tracked upstream. Refresh the update target and retry.",
+          { cause },
+        );
+      },
+    );
+  }
   const resolveLocalDevRevision = async (): Promise<{ sha: string; replayedRoot?: string }> => {
     // A linked or private checkout's HEAD is not the operator's dev branch.
     const main = await git(
