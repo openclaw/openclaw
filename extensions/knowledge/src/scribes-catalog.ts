@@ -17,8 +17,8 @@ export type MemorySource = "memory-md" | "daily-notes" | "dreams";
 export type GranolaMeetings = "mine" | "all";
 export type GranolaSince = "7d" | "30d" | "today";
 /** Notion pages to learn from: those the owner edited (Business or Enterprise), or those they created. */
-type NotionCoverage = "edited" | "created";
-type NotionSince = "7d" | "30d" | "today";
+export type NotionCoverage = "edited" | "created";
+export type NotionSince = "7d" | "30d" | "today";
 export type SlackSince = "7d" | "30d" | "today";
 export type MailSince = "7d" | "30d" | "today";
 export type ReviewSchedule = typeof REVIEW_WEEKLY_SCHEDULE | typeof REVIEW_NIGHTLY_SCHEDULE;
@@ -94,7 +94,7 @@ export const SLACK_SCHEDULE = "30 9,13,17 * * 1-5";
 /** Schedule an ongoing Mail scribe uses: weekdays at 8 AM, 12 PM and 4 PM. */
 export const MAIL_SCHEDULE = "0 8,12,16 * * 1-5";
 /** Schedule an ongoing Notion scribe uses: daily at 6:00 AM. */
-const NOTION_SCHEDULE = "0 6 * * *";
+export const NOTION_SCHEDULE = "0 6 * * *";
 /** Default review schedule: Sundays at 3:45 AM in the operator's timezone. */
 export const REVIEW_WEEKLY_SCHEDULE = "45 3 * * 0";
 /** Nightly review schedule: 3:45 AM, after the default 3:30 AM maintenance relink. */

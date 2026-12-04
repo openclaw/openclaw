@@ -259,6 +259,26 @@ export default {
       },
       skipped: "Meetings already in Knowledge are skipped. Each meeting takes a few minutes.",
     },
+    notion: {
+      ongoingHint: "Checks for new and edited pages every day at 6:00 AM.",
+      onceHint: "Works through the pages below, then stops.",
+      which: "Which pages",
+      connection:
+        "Read through the Notion plugin’s connection, which is one connection for the whole Gateway. The scribe only reads: it never changes anything in Notion.",
+      edited: "Pages you edited",
+      editedHint:
+        "Needs a Notion Business or Enterprise plan. On another plan the run stops and tells you to choose the option below.",
+      created: "Pages you created",
+      createdHint:
+        "Works on every Notion plan. Reads pages you created since the start date and follows each for up to 90 days. It misses pages someone else created that you only edited.",
+      since: {
+        "7d": "The last 7 days",
+        "30d": "The last 30 days",
+        today: "Today (from now on)",
+      },
+      sinceHint:
+        "Counts from when a page was edited (Pages you edited) or created (Pages you created). Pages already in Knowledge are read again only when they change.",
+    },
     review: {
       weekly: "Weekly",
       weeklyHint: "Sundays at 3:45 AM.",
