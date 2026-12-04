@@ -436,9 +436,11 @@ jobs:
           mkdir -p "${output_dir}"
           printf 'Runtime %s lane started.\n' "${QA_RUNTIME_LANE}" > "${output_dir}/runtime-lane-started.txt"
 
+          # Start the natural cron waits first so other core pairs run alongside them.
           pnpm openclaw qa suite \
             --repo-root . \
             --provider-mode live-frontier \
+            --scenario cron-model-created-one-shot-recurring \
             --runtime-pair-lane core \
             --concurrency 3 \
             --model "${OPENCLAW_CI_OPENAI_MODEL}" \
