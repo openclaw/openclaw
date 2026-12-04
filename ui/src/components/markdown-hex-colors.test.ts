@@ -68,6 +68,29 @@ describe("Markdown hex colors", () => {
     }
   });
 
+  it("previews numeric values only with color context in the same message", () => {
+    const refs = "- **#123456**, routing\n- **#654321**, sign-in";
+    for (const [source, expected] of [
+      [refs, []],
+      [refs + "\n\n`color #aabbcc`", []],
+      [`Color notes: ${"other text ".repeat(10)}\n\n${refs}`, []],
+      ["- #aabbcc\n- #178969\n- #ddeeff", ["#aabbcc", "#178969", "#ddeeff"]],
+      ["#178969\n\nAlso rgb(0 0 0)", ["#178969"]],
+      ["#178969\n\nAlso hsl(0 0% 0%)", ["#178969"]],
+      ["#178969\n\nAlso #aabbcc", ["#178969", "#aabbcc"]],
+      ["Palette:\n- #178969", ["#178969"]],
+    ] as const) {
+      for (const html of [
+        toSanitizedMarkdownHtml(source),
+        toStreamingMarkdownParts(source, {}, "numeric-context").join(""),
+      ]) {
+        expect(
+          swatches(htmlFragment(html)).map((image) => image.parentElement?.textContent),
+        ).toEqual(expected);
+      }
+    }
+  });
+
   it("replaces partial streaming colors without retaining invalid prefixes", () => {
     const streamKey = "hex-colors-stream";
     for (const [tail, expected] of [

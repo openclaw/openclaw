@@ -40,6 +40,17 @@ const AUDIO_TRANSCRIPT_PREFIXES = [
 
 // Only #RRGGBB previews; shorter forms collide with issue/PR numbers like #2536.
 const HEX_COLOR_RE = /#[\da-f]{6}(?![\da-f])/gi;
+const COLOR_WORD_RADIUS = 80;
+const COLOR_WORD_RE = /\b(?:colou?rs?|palettes?|hex(?:adecimal)?)\b/i;
+const COLOR_FUNCTION_RE = /\b(?:rgba?|hsla?)\([^()\n]*\)/i;
+
+// Only these messages can need color evidence from the other side of a live split.
+export function mayNeedMessageColorContext(source: string): boolean {
+  return (
+    /#\d{6}\b/.test(source) &&
+    (COLOR_WORD_RE.test(source) || COLOR_FUNCTION_RE.test(source) || /#\d{0,5}[a-f]/i.test(source))
+  );
+}
 
 const DISALLOWED_LINK_SCHEME_RE = /^(?!(?:https?|mailto):)[a-z][a-z0-9+.-]*:/i;
 // Raw CJK suffixes delimit autolinks; percent-encoded URL content stays intact.
@@ -680,9 +691,12 @@ export function createMarkdownParser(): MarkdownItParser {
   };
   // Link owners run first; preserve reference metadata before text tokens are joined.
   markdownParser.core.ruler.before("text_join", "hex-colors", (state) => {
-    if (state.env.mode !== "message") {
+    if (state.env.mode !== "message" || !state.src.includes("#")) {
       return;
     }
+    const numeric: { token: Token; offset: number }[] = [];
+    let prose = "";
+    let hasColor = false;
     for (const children of markdownInlineChildren(state.tokens)) {
       let linkDepth = 0;
       for (let index = 0; index < children.length; index += 1) {
@@ -690,12 +704,13 @@ export function createMarkdownParser(): MarkdownItParser {
         if (token.type === "link_open" || token.type === "link_close") {
           linkDepth += token.nesting;
         }
-        if (
-          token.type !== "text" ||
-          token.meta?.githubItemReference ||
-          linkDepth !== 0 ||
-          !token.content.includes("#")
-        ) {
+        if (token.type !== "text" || token.meta?.githubItemReference || linkDepth !== 0) {
+          continue;
+        }
+        const offset = prose.length;
+        prose += token.content + " ";
+        hasColor ||= COLOR_FUNCTION_RE.test(token.content);
+        if (!token.content.includes("#")) {
           continue;
         }
         index = replaceMarkdownTextMatches(state, children, index, HEX_COLOR_RE, (match) => {
@@ -708,8 +723,27 @@ export function createMarkdownParser(): MarkdownItParser {
           }
           const color = new state.Token("hex_color", "", 0);
           color.content = match[0];
+          if (/[a-f]/i.test(color.content)) {
+            hasColor = true;
+          } else {
+            numeric.push({ token: color, offset: offset + match.index });
+          }
           return [color];
         });
+      }
+    }
+    // A palette may confirm an earlier number. A word alone only describes nearby prose.
+    for (const { token, offset } of numeric) {
+      if (
+        !hasColor &&
+        !COLOR_WORD_RE.test(
+          prose.slice(
+            Math.max(0, offset - COLOR_WORD_RADIUS),
+            offset + token.content.length + COLOR_WORD_RADIUS,
+          ),
+        )
+      ) {
+        token.type = "text";
       }
     }
   });
