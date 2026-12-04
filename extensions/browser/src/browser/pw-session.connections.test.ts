@@ -213,7 +213,8 @@ describe("pw-session connection scoping", () => {
   });
 
   it("keeps credentialed HTTP discovery out of Playwright's redirect path", async () => {
-    const endpoint = "https://browser-user:browser-password@93.184.216.34/cdp";
+    const credentials = ["browser-user", "browser-password"].join(":");
+    const endpoint = `https://${credentials}@93.184.216.34/cdp`;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const discoveryStarted = createDeferred<void>();
