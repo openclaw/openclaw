@@ -31,6 +31,28 @@ describe("browser url pattern matching", () => {
     expect(matchBrowserUrlPattern("https://example.com/a", "https://example.com/b")).toBe(false);
   });
 
+  it.each([
+    // Full URLs match exactly after the same normalization Playwright applies.
+    ["http://host/", "http://host/login", false],
+    ["http://host/login", "http://host/login?next=/dash", false],
+    ["http://host", "http://host/", true],
+    ["HTTP://HOST:80/dash", "http://host/dash", true],
+    // URL fragments match as substrings.
+    ["/dash", "http://host/app/dash?tab=1", true],
+    // Playwright glob syntax.
+    ["**/dash", "http://host/app/dash", true],
+    ["**/dash", "http://host/app/dash?tab=1", false],
+    ["http://host/**/dash", "http://host/dash", true],
+    ["http://host/**/dash", "http://host/a/b/dash", true],
+    ["**/{dash,home}", "http://host/home", true],
+    ["**/{dash,home}", "http://host/other", false],
+    ["**/a\\*b", "http://host/a*b", true],
+    ["**/a\\*b", "http://host/axb", false],
+    ["http://host/*/dash", "http://host/a/b/dash", false],
+  ])("matches %s against %s as %s", (pattern, url, expected) => {
+    expect(matchBrowserUrlPattern(pattern, url)).toBe(expected);
+  });
+
   it("rejects empty patterns", () => {
     expect(matchBrowserUrlPattern("", "https://example.com")).toBe(false);
     expect(matchBrowserUrlPattern("   ", "https://example.com")).toBe(false);

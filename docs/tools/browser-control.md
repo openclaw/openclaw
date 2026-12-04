@@ -549,8 +549,9 @@ profiles. Send actions individually there.
 
 You can wait on more than just time/text:
 
-- Wait for URL (globs supported by Playwright):
+- Wait for URL:
   - `openclaw browser wait --url "**/dash"`
+  - Every profile driver, and `responsebody`, uses the same matching rule. A full URL such as `https://example.com/dash` matches that URL exactly; scheme and host case, a default port, and a missing `/` path are normalized. A pattern without a scheme, such as `/dash`, matches any URL that contains it. Globs use Playwright's syntax: `*` matches within one path segment, `**` matches across `/`, `/**/` also matches zero segments, `{a,b}` matches either alternative, and `\` escapes the next character. Glob patterns must match the whole URL, including any query string.
 - Wait for load state:
   - `openclaw browser wait --load networkidle`
   - Supported on managed `openclaw` and raw/remote CDP profiles. Profiles using the `existing-session` driver (including the default `user` profile) reject `networkidle`. Use `--url`, `--text`, a selector, or `--fn` waits there.
