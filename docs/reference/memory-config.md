@@ -106,16 +106,16 @@ does not open the memory index, download a local model, or re-index your files.
 Ollama and LM Studio use their running servers and already-downloaded embedding
 models; see [interactive memory setup](/cli/configure#memory-section).
 
-| Key        | Type      | Default          | Description                                                                                                                                                                                                                                                                                         |
-| ---------- | --------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`  | `boolean` | `true`           | Enable or disable memory search                                                                                                                                                                                                                                                                     |
-| `provider` | `string`  | `"openai"`       | Embedding adapter ID such as `bedrock`, `deepinfra`, `gemini`, `github-copilot`, `local`, `mistral`, `ollama`, `omlx`, `openai`, `openai-compatible`, or `voyage`; may also be a configured `models.providers.<id>` whose `api` points at a memory embedding adapter or OpenAI-compatible model API |
-| `model`    | `string`  | provider default | Embedding model name                                                                                                                                                                                                                                                                                |
-| `fallback` | `string`  | `"none"`         | Fallback adapter ID when the primary fails                                                                                                                                                                                                                                                          |
+| Key        | Type      | Default          | Description                                                                                                                                                                                                                                                     |
+| ---------- | --------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`  | `boolean` | `true`           | Enable or disable memory search                                                                                                                                                                                                                                 |
+| `provider` | `string`  | `"openai"`       | Embedding adapter ID from [Supported embedding providers](/concepts/memory-builtin#supported-embedding-providers), `openai-compatible`, or a configured `models.providers.<id>` whose `api` points at a memory embedding adapter or OpenAI-compatible model API |
+| `model`    | `string`  | provider default | Embedding model name                                                                                                                                                                                                                                            |
+| `fallback` | `string`  | `"none"`         | Fallback adapter ID when the primary fails                                                                                                                                                                                                                      |
 
 When `provider` is not set, OpenClaw uses OpenAI embeddings. Set `provider`
-explicitly to use Bedrock, DeepInfra, Gemini, GitHub Copilot, Mistral, Ollama,
-Voyage, a local GGUF model, or an OpenAI-compatible `/v1/embeddings` endpoint.
+explicitly to select another [embedding provider](/concepts/memory-builtin#supported-embedding-providers)
+or an OpenAI-compatible `/v1/embeddings` endpoint.
 Legacy configs that still say `provider: "auto"` resolve to `openai`.
 The provider sentinels `none` and `auto`, and fallback `none`, are case-insensitive.
 Custom provider IDs retain their spelling; config writes keep authored casing and environment references.

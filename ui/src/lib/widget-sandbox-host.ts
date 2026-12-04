@@ -14,6 +14,8 @@ type WidgetSandboxHostOptions = {
   sandboxUrl: string;
   sandboxShellHtml?: string;
   documentKey: string;
+  /** Source URL behind loadDocument; a terminal rejection blocks refetching it. */
+  documentUrl?: string;
   /** Restricts the untrusted inner document, not the trusted transport shell. */
   allowScripts?: boolean;
   loadDocument: (signal: AbortSignal) => Promise<string>;
@@ -37,6 +39,7 @@ export class WidgetSandboxHost {
   private documentLoaded = false;
   private renderId: string | null = null;
   private pendingDocument: string | null = null;
+  private rejectedUrl: string | null = null;
   private activeLoad: { controller: AbortController; timeout: number; notice: number } | null =
     null;
 
@@ -97,6 +100,7 @@ export class WidgetSandboxHost {
     this.renderId = null;
     this.documentLoaded = false;
     this.pendingDocument = null;
+    this.rejectedUrl = null;
   }
 
   dispose(): void {
@@ -246,8 +250,13 @@ export class WidgetSandboxHost {
   }
 
   private async loadDocument(): Promise<void> {
-    const { loadDocument } = this.options;
-    if (this.loaded || this.pendingDocument !== null || this.activeLoad !== null) {
+    const { loadDocument, documentUrl } = this.options;
+    if (
+      this.loaded ||
+      this.pendingDocument !== null ||
+      this.activeLoad !== null ||
+      (documentUrl !== undefined && this.rejectedUrl === documentUrl)
+    ) {
       return;
     }
     const controller = new AbortController();
@@ -282,6 +291,11 @@ export class WidgetSandboxHost {
         this.options.onError(failure);
         if (this.options.retryDocument?.(failure)) {
           this.scheduleRetry(() => this.start());
+        } else {
+          // A terminally rejected URL (e.g. a stale view ticket) stays rejected
+          // until the owner supplies a new URL or resets; ordinary updates must
+          // not spend it again.
+          this.rejectedUrl = documentUrl ?? null;
         }
       }
     } finally {

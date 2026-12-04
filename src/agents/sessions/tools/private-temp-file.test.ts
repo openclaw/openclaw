@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 function freshOwner() {
-  return { agentId: "spill-test", sessionKey: randomUUID() };
+  return { agentId: "spill-test", sessionId: randomUUID() };
 }
 
 async function workspaceTools(spillOwner = freshOwner()) {
@@ -90,8 +90,8 @@ describe("session-owned spill reads", () => {
         scenario === "another agent"
           ? { ...owner, agentId: "another-agent" }
           : scenario === "fresh owner"
-            ? { agentId: "fresh-agent", sessionKey: randomUUID() }
-            : { ...owner, sessionKey: randomUUID() };
+            ? { agentId: "fresh-agent", sessionId: randomUUID() }
+            : { ...owner, sessionId: randomUUID() };
       file = await spill(other);
     }
     await expect(
@@ -113,11 +113,6 @@ describe("session-owned spill reads", () => {
   });
 
   it("allows aliases of exactly the issued file, not its neighbour", async () => {
-    if (process.platform === "darwin") {
-      const aliasRoot = await mkdtemp("/var/tmp/openclaw-spill-alias-");
-      cleanupPaths.push(aliasRoot);
-      vi.stubEnv("TMPDIR", aliasRoot);
-    }
     const owner = freshOwner();
     const read = (await workspaceTools(owner)).find((tool) => tool.name === "read")!;
     const file = await spill(owner);
@@ -187,27 +182,36 @@ describe("session-owned spill reads", () => {
     expect(await resolveOwnSpillFile(owner, file)).toBeUndefined();
   });
 
-  it("forgets all but the newest 64 paths and 256 most recently registered owners", async () => {
+  // A footer names the file for later turns; a Gateway restart must not make it unreadable.
+  it("still admits a spill after the process forgets everything in memory", async () => {
     const owner = freshOwner();
-    const first = await spill(owner);
-    for (let i = 0; i < 63; i++) {
-      await spill(owner);
-    }
-    expect(await resolveOwnSpillFile(owner, first)).toBe(await realpath(first));
-    const newest = await spill(owner);
-    expect(await resolveOwnSpillFile(owner, first)).toBeUndefined();
-    expect(await resolveOwnSpillFile(owner, newest)).toBe(await realpath(newest));
-    const refreshedOwner = freshOwner();
-    await spill(refreshedOwner);
-    for (let i = 0; i < 254; i++) {
-      await spill();
-    }
-    expect(await resolveOwnSpillFile(owner, newest)).toBe(await realpath(newest));
-    const refreshedFile = await spill(refreshedOwner);
-    await spill();
-    expect(await resolveOwnSpillFile(owner, newest)).toBeUndefined();
-    expect(await resolveOwnSpillFile(refreshedOwner, refreshedFile)).toBe(
-      await realpath(refreshedFile),
+    const file = await spill(owner);
+    const output = openPrivateTempFileStream("openclaw-exec", 1024, { owner });
+    cleanupPaths.push(output.path);
+    output.write("streamed\n");
+    expect(await output.close()).toBe(true);
+    vi.resetModules();
+    const restarted = await import("./private-temp-file.js");
+    expect(await restarted.resolveOwnSpillFile(owner, file)).toBe(await realpath(file));
+    expect(await restarted.resolveOwnSpillFile(owner, output.path)).toBe(
+      await realpath(output.path),
+    );
+  });
+
+  // Another local user can learn the folder name once it exists; a link swapped in for it must not
+  // admit files elsewhere that the Gateway user can read.
+  it("denies files behind a spill folder replaced by a link", async () => {
+    const owner = freshOwner();
+    const file = await spill(owner);
+    const elsewhere = await mkdtemp(path.join(tmpdir(), "spill-elsewhere-"));
+    cleanupPaths.push(elsewhere);
+    await writeFile(path.join(elsewhere, "secret"), "private");
+    await rm(path.dirname(file), { recursive: true, force: true });
+    await symlink(elsewhere, path.dirname(file));
+    cleanupPaths.push(path.dirname(file));
+
+    expect(await resolveOwnSpillFile(owner, path.join(path.dirname(file), "secret"))).toBe(
+      undefined,
     );
   });
 });
