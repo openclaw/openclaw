@@ -33,7 +33,9 @@ If another OpenClaw process already has a healthy server at the same `healthUrl`
 
 For a child it started, OpenClaw retains the most recent 8 KiB of raw stderr in memory and exposes up to 64 recent lines with the owning request's failure. Diagnostic output is redacted before it leaves the owner, including configured environment and request credential values. This captures lazy model-load failures that occur after readiness. The output pipes remain unreferenced so they do not keep a one-shot CLI host alive.
 
-Embedding failures also reach the existing Gateway memory diagnostics and `memory status --deep`. A separate process reusing a healthy server cannot read its owner's in-memory tail. Chat HTTP failures include the tail for bounded OpenAI-compatible JSON errors; existing SDK message limits still apply. Successful responses and service exit logs do not emit the tail.
+If the server fails to start, does not become ready in time, or stops while streaming a reply, OpenClaw names the server and reports its exit code or signal when known. If the server wrote to stderr, its recent redacted output starts on the next line. OpenClaw does not repeatedly restart that server within the turn. It can still try a configured fallback.
+
+Embedding failures also reach the existing Gateway memory diagnostics and `memory status --deep`. A separate process reusing a healthy server cannot read its owner's in-memory tail or exit status. Chat HTTP failures include the tail for bounded OpenAI-compatible JSON errors; existing SDK message limits still apply. Successful responses and service exit logs do not emit the tail.
 
 For its pinned managed installation, llama.cpp checks for orphaned servers before
 the first local-service request in a new host process. On native Apple silicon

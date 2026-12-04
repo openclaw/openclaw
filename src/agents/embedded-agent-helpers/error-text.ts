@@ -1,9 +1,13 @@
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
 import { TOOL_REPEAT_LIMIT_CODE } from "../../../packages/agent-core/src/tool-repeat-guard.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
-import { REPETITIVE_OUTPUT_ERROR_CODE, type AssistantMessage } from "../../llm/types.js";
+import { REPETITIVE_OUTPUT_ERROR_CODE, type AssistantHistoryMessage } from "../../llm/types.js";
+import { isTerminalAssistantError } from "../../llm/utils/retry.js";
+import { redactSensitiveText } from "../../logging/redact.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
@@ -16,6 +20,7 @@ import {
   isKnownTransportErrorCode,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import bundledProviderNames from "../../shared/provider-names.generated.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderAssistantFormatFailureCopy,
@@ -23,7 +28,10 @@ import {
   renderFormatErrorCopy,
   renderModelLoadFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
-import { failoverReasonFromClassification } from "../failover/classification-rules.js";
+import {
+  failoverReasonFromClassification,
+  isRefusedProviderRoute,
+} from "../failover/classification-rules.js";
 import {
   classifyFailoverSignal,
   isProviderCompletedErrorFinishReasonMessage,
@@ -54,7 +62,7 @@ import { classifyProviderRuntimeFailureKind } from "./provider-runtime-failure.j
 const log = createSubsystemLogger("errors");
 const TOOL_REPEAT_LIMIT_FALLBACK =
   "OpenClaw stopped this turn: the model repeated the same tool call too many times. Send a new message to continue.";
-const sandboxToolPolicyAuditMessages = new WeakSet<AssistantMessage>();
+const sandboxToolPolicyAuditMessages = new WeakSet<AssistantHistoryMessage>();
 export const GENERIC_ASSISTANT_ERROR_TEXT = "LLM request failed.";
 export const SYNTHESIZED_TIMEOUT_ERROR_TEXT = "LLM request timed out.";
 const MODEL_NOT_FOUND_USER_TEXT =
@@ -69,8 +77,6 @@ const RUNTIME_FAILURE_COPY: Partial<
     "Signing in took too long. Try again in a moment. If it keeps happening, sign in again under Models in the OpenClaw app.",
   callback_timeout:
     "Sign-in wasn't completed. Try signing in again. If asked for a link, paste the full link from your browser.",
-  callback_validation:
-    "The sign-in link wasn't accepted. Try signing in again. If asked for a link, paste the full link from your browser.",
   auth_scope:
     "This login doesn't have the access OpenClaw needs. Sign in again under Models in the OpenClaw app.",
   auth_html:
@@ -94,12 +100,16 @@ type AssistantErrorTextOptions = {
   provider?: string;
   providerOwner?: PreparedProviderFailoverOwner;
   model?: string;
-  /** Credential auth mode; OAuth/token billing copy omits API-key language (#80877). */
+  /** Credential auth mode; OAuth/token billing copy omits API-key language. */
   authMode?: string;
   sandboxRuntime?: ReturnType<typeof resolveSandboxRuntimeStatus>;
 };
 type ClassifiedAssistantErrorFacts = ReturnType<typeof classifyAssistantErrorFacts>;
-function classifyAssistantErrorFacts(msg: AssistantMessage, opts?: AssistantErrorTextOptions) {
+
+function classifyAssistantErrorFacts(
+  msg: AssistantHistoryMessage,
+  opts?: AssistantErrorTextOptions,
+) {
   const signal = buildAssistantFailoverSignal(msg, {
     provider: opts?.providerOwner?.id ?? opts?.provider,
   });
@@ -108,6 +118,7 @@ function classifyAssistantErrorFacts(msg: AssistantMessage, opts?: AssistantErro
   const providerPlugin = opts?.providerOwner ?? null;
   const classification = classifyFailoverSignal(signal, { providerPlugin });
   return {
+    signal,
     provider: opts?.provider ?? msg.provider ?? opts?.providerOwner?.id,
     model: opts?.model ?? msg.model,
     reason: failoverReasonFromClassification(classification),
@@ -120,7 +131,7 @@ function classifyAssistantErrorFacts(msg: AssistantMessage, opts?: AssistantErro
   };
 }
 export function formatAssistantErrorText(
-  msg: AssistantMessage,
+  msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
   facts?: ClassifiedAssistantErrorFacts,
 ): string | undefined {
@@ -176,7 +187,12 @@ export function formatAssistantErrorText(
     return runtimeCopy;
   }
   if (failoverReason === "billing") {
-    return formatBillingErrorMessage(opts?.provider, opts?.model ?? msg.model, opts?.authMode);
+    return formatBillingErrorMessage(
+      opts?.provider,
+      opts?.model ?? msg.model,
+      opts?.authMode,
+      msg.errorBody ?? raw,
+    );
   }
   const transientCopy =
     failoverReason === "rate_limit" || failoverReason === "overloaded"
@@ -261,7 +277,7 @@ export function formatAssistantErrorText(
   }
 
   // Provider finished the stream with finish_reason/stop-reason `error` — not a hang.
-  // Keep the raw reason in the message so operators still see the provider signal (#109218).
+  // Keep the raw reason in the message so operators still see the provider signal.
   if (isProviderCompletedErrorFinishReasonMessage(raw)) {
     return formatRawAssistantErrorForUi(raw);
   }
@@ -319,34 +335,73 @@ function isRawAssistantErrorPassthrough(params: {
   );
 }
 
-export function formatUserFacingAssistantErrorText(
-  msg: AssistantMessage,
+export function formatUserFacingAssistantError(
+  msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
-): string {
+): { text: string; providerAuthored?: true } {
+  const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
+  if (localFailure?.error?.message) {
+    // Display the bounded host diagnostic, never provider prose under a lookalike code.
+    return { text: localFailure.error.message };
+  }
   if (msg.errorCode === REPETITIVE_OUTPUT_ERROR_CODE) {
-    return REPETITIVE_OUTPUT_ERROR_MESSAGE;
+    return { text: REPETITIVE_OUTPUT_ERROR_MESSAGE };
   }
   if (msg.errorCode === TOOL_REPEAT_LIMIT_CODE) {
     // Show only the agent-core template; never arbitrary text carried under this code.
-    return msg.errorMessage &&
-      /^OpenClaw stopped this turn: the model called (?:[\w.-]{1,64}|a tool) with the same arguments \d+ times in a row\. Send a new message to continue\.$/.test(
-        msg.errorMessage,
-      )
-      ? msg.errorMessage
-      : TOOL_REPEAT_LIMIT_FALLBACK;
+    return {
+      text:
+        msg.errorMessage &&
+        /^OpenClaw stopped this turn: the model called (?:[\w.-]{1,64}|a tool) with the same arguments \d+ times in a row\. Send a new message to continue\.$/.test(
+          msg.errorMessage,
+        )
+          ? msg.errorMessage
+          : TOOL_REPEAT_LIMIT_FALLBACK,
+    };
   }
   const modelLoadCopy = renderModelLoadFailureCopy(msg);
   if (modelLoadCopy) {
-    return modelLoadCopy;
+    return { text: modelLoadCopy };
   }
   const rawError = msg.errorMessage?.trim();
   const approvalMessage = resolveExecutionApprovalFailureMessage(rawError);
   if (approvalMessage) {
-    return `⚠️ ${approvalMessage}`;
+    return { text: `⚠️ ${approvalMessage}` };
   }
   const facts = classifyAssistantErrorFacts(msg, opts);
+  // Name the daemon, not the operator's display alias or raw transport error.
+  const names: Readonly<Record<string, string>> = bundledProviderNames;
+  if (
+    !facts.storageFailure &&
+    isRefusedProviderRoute(facts.reason, facts.signal) &&
+    Object.hasOwn(names, msg.provider)
+  ) {
+    return { text: `${names[msg.provider]} isn’t responding. Check that it’s running.` };
+  }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
-    return MODEL_REQUEST_POLICY_DENIED_TEXT;
+    return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
+  }
+  const owner = opts?.providerOwner;
+  if (
+    !facts.storageFailure &&
+    msg.stopReason === "error" &&
+    !isTerminalAssistantError(msg) &&
+    facts.signal.message &&
+    owner?.formatUserFacingError
+  ) {
+    const text = normalizeOptionalString(
+      owner.formatUserFacingError({
+        provider: owner.id,
+        modelId: msg.model,
+        errorMessage: facts.signal.message,
+        status: facts.status,
+        code: facts.signal.code,
+        errorType: facts.signal.errorType,
+      }),
+    );
+    if (text) {
+      return { text: redactSensitiveText(text, { mode: "tools" }), providerAuthored: true };
+    }
   }
   const friendlyError = formatAssistantErrorText(msg, opts, facts);
   const rawPassthrough = isRawAssistantErrorPassthrough({ friendlyError, rawError });
@@ -360,8 +415,20 @@ export function formatUserFacingAssistantErrorText(
         ? PROVIDER_SCHEMA_REJECTION_USER_TEXT
         : undefined
       : friendlyError);
-  if (safeFriendlyError) {
-    return safeFriendlyError.trim();
-  }
-  return renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT;
+  const text = safeFriendlyError
+    ? safeFriendlyError.trim()
+    : (renderAssistantRequestFailureCopy(facts) ?? GENERIC_ASSISTANT_ERROR_TEXT);
+  // The provider rejected an item from earlier history: the same history fails every turn.
+  return {
+    text: msg.rejectedEarlierItem
+      ? `${text}\n\nThe provider rejected an earlier message in this conversation. Run /compact to summarize it, or /reset to start fresh.`
+      : text,
+  };
+}
+
+export function formatUserFacingAssistantErrorText(
+  msg: AssistantHistoryMessage,
+  opts?: AssistantErrorTextOptions,
+): string {
+  return formatUserFacingAssistantError(msg, opts).text;
 }

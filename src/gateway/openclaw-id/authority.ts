@@ -39,6 +39,7 @@ import {
   assertSameClawIdentity,
   assertStoredClawText,
   clawStoreRows,
+  emptyRecord,
   readStoredClaw,
   writeStoredClaw,
   storedOwnerProfile,
@@ -49,7 +50,8 @@ import {
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
 import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
-import { canonicalMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
+import type { PreparedMemberRole } from "./member-profile-role-contract.js";
+import { createCanonicalMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
 import { retainMemberRecoveryUses } from "./member-recovery-uses.js";
 import {
   assertMemberRoleDefined,
@@ -67,6 +69,7 @@ import {
 import { createNodeInviteOperations } from "./node-invites.js";
 import { createRebindOperations } from "./rebind-operations.js";
 import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
+import { createUnlinkOperations } from "./unlink-operations.js";
 
 /** What the local link ceremony signs for: the claw's identity and keys. */
 export type LinkPreparation = {
@@ -97,22 +100,6 @@ export type RedemptionSender = {
   location_hint?: string | null;
 };
 
-function emptyRecord(clawId: string): StoredClaw {
-  return {
-    v: 1,
-    claw_id: clawId,
-    hostname: null,
-    authority: null,
-    binding: null,
-    discovery: {
-      owner_account_id: null,
-      published_binding_seq: 0,
-      published_snapshot_seq: 0,
-      mailbox_cursor: null,
-    },
-  };
-}
-
 /** A tunnel-issued device token and the device key it is bound to. */
 export type DeviceTokenRef = { deviceId: string; role: string; peerKey: string };
 
@@ -120,15 +107,20 @@ export type DeviceTokenRef = { deviceId: string; role: string; peerKey: string }
 export function createOpenClawIdAuthority(
   store: {
     read: () => Promise<StoredClaw | undefined>;
-    write: (record: StoredClaw, assertCurrent?: () => void) => Promise<void>;
+    write: (
+      record: StoredClaw,
+      assertCurrent?: () => void,
+      roles?: readonly PreparedMemberRole[],
+    ) => Promise<void>;
     profiles?: OpenClawIdMemberProfiles;
   } = {
     read: readStoredClaw,
     write: writeStoredClaw,
   },
   memberRolesEnabled: () => boolean = () => true,
+  onMemberAccessReduced?: (profileId: string) => Promise<void>,
 ) {
-  const profiles = store.profiles ?? canonicalMemberProfiles;
+  const profiles = store.profiles ?? createCanonicalMemberProfiles(onMemberAccessReduced);
   let record: StoredClaw | undefined;
   let loading: Promise<StoredClaw | undefined> | undefined;
   let writeFailure: Error | undefined;
@@ -148,7 +140,7 @@ export function createOpenClawIdAuthority(
     current = retainBrowserRequests(upgradeNodeCollections(current), nowSeconds());
     const retained = await retainMemberRecoveryUses(stored, current, profiles, memberRolesEnabled);
     if (retained.record !== stored) {
-      await store.write(retained.record, retained.assertCurrent);
+      await store.write(retained.record, retained.assertCurrent, retained.roles);
     }
     record = retained.record;
   };
@@ -183,9 +175,19 @@ export function createOpenClawIdAuthority(
     return next;
   };
 
-  const commit = async (candidate: StoredClaw, assertCurrent?: () => void) => {
+  const commit = async (
+    candidate: StoredClaw,
+    assertCurrent?: () => void,
+    requestedRoles?: ReadonlyMap<string, string>,
+  ) => {
     const retained = retainBrowserRequests(candidate, nowSeconds(), record);
-    const prepared = await retainMemberRecoveryUses(record, retained, profiles, memberRolesEnabled);
+    const prepared = await retainMemberRecoveryUses(
+      record,
+      retained,
+      profiles,
+      memberRolesEnabled,
+      requestedRoles,
+    );
     const next = prepared.record;
     const previous = record;
     const assertCommitCurrent = () => {
@@ -194,7 +196,7 @@ export function createOpenClawIdAuthority(
     };
     assertCommitCurrent();
     try {
-      await store.write(next, assertCommitCurrent);
+      await store.write(next, assertCommitCurrent, prepared.roles);
     } catch (error) {
       // A rejected acknowledgement can follow a durable commit. Withdraw cached authority
       // before reconciliation; no synchronous admission or later write may use a stale row.
@@ -424,8 +426,10 @@ export function createOpenClawIdAuthority(
           return binding;
         }
         // The caller's live ceremony authority is checked at the durable write itself.
+        // No registration has been sent for this claw yet (unlink-operations.ts).
+        const discovery = { ...current.discovery, registration_unsent: true };
         await commit(
-          { ...current, authority: added.state, binding: binding.statement },
+          { ...current, authority: added.state, binding: binding.statement, discovery },
           expected.guard,
         );
         return {
@@ -458,24 +462,27 @@ export function createOpenClawIdAuthority(
         }
         const roleChange = assertMemberRoleDefined(input);
         await assertSandboxGrantReady(input);
-        if (roleChange && result.status === "applied") {
-          await profiles.setRole(roleChange.account_id, roleChange.role, false);
-        }
         const resolved = resolvedInvite(input);
-        await commit({
-          ...current,
-          authority: result.state,
-          ...(resolved
-            ? {
-                invite_reports: resolveReport(
-                  current.invite_reports,
-                  resolved.inviteId,
-                  resolved.resolution,
-                  now,
-                ),
-              }
-            : {}),
-        });
+        await commit(
+          {
+            ...current,
+            authority: result.state,
+            ...(resolved
+              ? {
+                  invite_reports: resolveReport(
+                    current.invite_reports,
+                    resolved.inviteId,
+                    resolved.resolution,
+                    now,
+                  ),
+                }
+              : {}),
+          },
+          undefined,
+          roleChange && result.status === "applied"
+            ? new Map([[roleChange.account_id, roleChange.role]])
+            : undefined,
+        );
         const reconnect = roleChangeDisconnects(current.authority, result.state);
         return {
           ok: true,
@@ -550,6 +557,7 @@ export function createOpenClawIdAuthority(
     ...createNodeInviteOperations({ serialize, load, commit }),
 
     ...createRebindOperations({ serialize, load, commit }),
+    ...createUnlinkOperations({ serialize, load, commit, emptyRecord }),
 
     /** Records an invite redemption from the mailbox as pending (it admits nothing). */
     redeem(
@@ -806,8 +814,11 @@ export function createOpenClawIdAuthority(
       return [...expired].filter((key) => !isAdmitted(state, key, now)).toSorted();
     },
 
-    /** Records mirror progress; recovery may require the same committed binding through settlement. */
-    recordDiscovery(update: Partial<StoredClaw["discovery"]>, expected?: StoredClaw) {
+    /**
+     * Records mirror progress; recovery may require the same committed binding through settlement.
+     * With a claw id as `expected`, progress for another claw (one unlinked meanwhile) is dropped.
+     */
+    recordDiscovery(update: Partial<StoredClaw["discovery"]>, expected?: StoredClaw | string) {
       return serialize(async () => {
         for (const field of ["owner_account_id", "mailbox_cursor"] as const) {
           if (Object.hasOwn(update, field)) {
@@ -815,7 +826,10 @@ export function createOpenClawIdAuthority(
           }
         }
         const current = await load();
-        if (expected) {
+        if (typeof expected === "string" ? current?.claw_id !== expected : false) {
+          return;
+        }
+        if (expected && typeof expected !== "string") {
           assertSameClawIdentity(current, expected);
         }
         if (current) {

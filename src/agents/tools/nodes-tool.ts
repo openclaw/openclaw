@@ -481,7 +481,6 @@ export function createNodesTool(options?: {
         }
       } catch (err) {
         const nodeLabel = normalizeOptionalString(params.node) ?? "auto";
-        const gatewayLabel = normalizeOptionalString(gatewayOpts.gatewayUrl) ?? "default";
         const agentLabel = agentId ?? "unknown";
         let message = formatErrorMessage(err);
         const pairing =
@@ -495,10 +494,9 @@ export function createNodesTool(options?: {
             : "Approve the pending pairing request and retry.";
           message = `pairing required before node invoke. ${approveHint}`;
         }
-        throw new Error(
-          `agent=${agentLabel} node=${nodeLabel} gateway=${gatewayLabel} action=${action}: ${message}`,
-          { cause: err },
-        );
+        throw new Error(`agent=${agentLabel} node=${nodeLabel} action=${action}: ${message}`, {
+          cause: err,
+        });
       }
     },
   };

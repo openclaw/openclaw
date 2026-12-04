@@ -18,6 +18,7 @@ import {
 } from "../../config/sessions.js";
 import { rollbackPluginOwnedSessionEntryLifecycle } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import { recoverSessionDeletionArchives } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionActorStorageBinding } from "../../config/sessions/session-actor-storage-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -131,6 +132,7 @@ async function deleteGatewaySessionInScope(
             canonicalKey: actorIdentity.canonicalKey,
             storeKeys: [actorIdentity.canonicalKey],
             storePath: actorOwner.path,
+            capturedReadSources: [],
           }
         : await resolveGatewaySessionStoreTargetInWorker({
             cfg,
@@ -200,6 +202,32 @@ async function deleteGatewaySessionInScope(
         memory.authority,
       );
     const initialDeleteEntry = memory ? readMemoryEntry() : durableRead?.readRetainedEntry();
+    if (p.expectedSessionId === null) {
+      if (p.archivedOnly === true) {
+        return invalidSessionRequest("Archive recovery cannot be combined with archivedOnly.");
+      }
+      const archived: string[] = [];
+      if (!initialDeleteEntry && !isIncognitoSessionKey(target.canonicalKey)) {
+        for (const source of target.capturedReadSources ?? []) {
+          const recovered = await recoverSessionDeletionArchives(
+            { ...target, storePath: source === durableSource ? storePath : source.path },
+            () => {
+              assertExternalCurrent();
+              assertCapturedSessionEntryReadSource(source);
+            },
+          );
+          archived.push(...recovered.map((entry) => entry.archivedPath));
+        }
+      }
+      const result: SessionsDeleteResult = {
+        ok: true,
+        key: target.canonicalKey,
+        deleted: false,
+        archived,
+      };
+      onDeleted?.(result);
+      return { ok: true, result };
+    }
     const expectedSessionId = p.expectedSessionId?.trim();
     const expectedLifecycleRevision = p.expectedLifecycleRevision?.trim();
     const sessionChangedError = () =>
@@ -333,7 +361,6 @@ async function deleteGatewaySessionInScope(
       key,
       ...target.storeKeys,
       initialDeleteEntry?.sessionId,
-      expectedSessionId,
     ];
     let drain: SessionLifecycleDrain | undefined;
     let worktreePreserved: PreservedSessionWorktree | undefined;
@@ -470,7 +497,7 @@ async function deleteGatewaySessionInScope(
             if (mutationCleanupError) {
               throw new SessionDeletionError(mutationCleanupError);
             }
-            // Policy publications omit cold snapshots; deletion compares the complete row.
+            // Policy publications omit cold snapshots; read the complete row for cleanup facts.
             const postCleanupTarget = { entry: (await refreshCurrent()).entry, target };
             const postCleanupEntry = postCleanupTarget.entry;
             const deletedWorktreeId = normalizeOptionalString(postCleanupEntry?.worktree?.id);
@@ -492,10 +519,10 @@ async function deleteGatewaySessionInScope(
               },
               deleteDeliveryArtifacts: true,
               deleteTranscriptWithoutArchive: incognito,
-              expectedEntry: memory ? undefined : postCleanupEntry,
-              expectedLifecycleRevision,
+              // Compare the incarnation, not the full row: this delete's own Stop can still
+              // save the stopped reply's partial and usage after the refresh above.
+              expectedLifecycleRevision: initialDeleteEntry?.lifecycleRevision,
               expectedSessionId: initialDeleteEntry?.sessionId ?? null,
-              expectedUpdatedAt: memory ? undefined : postCleanupEntry?.updatedAt,
               storePath,
               target: { canonicalKey: target.canonicalKey, storeKeys: target.storeKeys },
             };

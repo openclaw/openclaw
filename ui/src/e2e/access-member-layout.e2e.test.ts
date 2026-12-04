@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installNativePluginMockGateway } from "../test-helpers/control-ui-plugin-e2e.ts";
+import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Access confirmation layout" });
@@ -15,15 +15,19 @@ async function expectContained(surface: Locator) {
     const bounds = root.getBoundingClientRect();
     return [...root.querySelectorAll<HTMLElement>("*")]
       .filter((element) => {
+        const style = getComputedStyle(element);
         const box = element.getBoundingClientRect();
+        // On phones the shell shows the title; the clipped heading remains for assistive tech.
+        const clippedTitle =
+          element.classList.contains("plugin-page-title") && style.clipPath === "inset(50%)";
         return (
           element.checkVisibility() &&
           box.width > 0 &&
+          !clippedTitle &&
           !element.closest(".ocid-access__sr-only") &&
           (box.left < bounds.left - 1 ||
             box.right > bounds.right + 1 ||
-            (getComputedStyle(element).textOverflow !== "ellipsis" &&
-              element.scrollWidth > element.clientWidth + 1))
+            (style.textOverflow !== "ellipsis" && element.scrollWidth > element.clientWidth + 1))
         );
       })
       .map((element) => element.className || element.tagName);
@@ -41,14 +45,8 @@ suite.define(() => {
         reducedMotion: "reduce",
       },
       async ({ page }) => {
-        const gateway = await installNativePluginMockGateway(page, {
-          nativePlugins: [
-            {
-              pluginId: "openclaw-id-access",
-              rootDir: path.resolve("extensions/openclaw-id-access"),
-              source: "./browser/index.tsx",
-            },
-          ],
+        const gateway = await installMockGateway(page, {
+          openclawIdEnabled: true,
           operatorScopes: ["operator.admin", "operator.read", "operator.write"],
           methodResponses: {
             "openclawId.status": {
@@ -60,7 +58,7 @@ suite.define(() => {
             "openclawId.people": { link: { linked: true } },
           },
         });
-        await page.goto(suite.server.baseUrl + "plugin?plugin=openclaw-id-access&id=access");
+        await page.goto(suite.server.baseUrl + "access");
         await page.locator(".ocid-access").waitFor();
         // Fresh non-extractable fixture key exercises owner readiness, never signing or removal.
         const devicePub = await page.evaluate(async () => {
@@ -189,6 +187,11 @@ suite.define(() => {
         await expect
           .poll(() => member.getByRole("button", { name: "Remove", exact: true }).isEnabled())
           .toBe(true);
+        // The owner's join-request prompt opens over the page; leave the request for this page.
+        await page
+          .locator("openclaw-modal-dialog .exec-approval-card")
+          .getByRole("button", { name: "Later" })
+          .click();
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           await page.setViewportSize({ width: 1400, height: 1000 });
           const frame = await takeControlUiScreenshotFrame(page, surface, [surface], {
@@ -245,24 +248,13 @@ suite.define(() => {
         expect(await blocked.textContent()).toContain(
           "The role deleted-role is not defined on this claw",
         );
-        await blocked.getByRole("button", { name: "Change role", exact: true }).click();
-        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-          const frame = await takeControlUiScreenshotFrame(
-            page,
-            blocked,
-            [blocked.getByRole("button", { name: "Save role" })],
-            { animations: "disabled", scrollTo: blocked },
-          );
-          writeFileSync(path.join(suite.artifactDir, "blocked-member-change-role.png"), frame.png);
-        }
-        await blocked.getByRole("button", { name: "Cancel", exact: true }).click();
+        expect(await blocked.getByRole("button", { name: "Change role" }).count()).toBe(0);
         const node = page.locator('[aria-labelledby="ocid-nodes"] .ocid-access__row').first();
         for (const width of [390, 820, 1400]) {
           await page.setViewportSize({ width, height: width === 390 ? 480 : 844 });
-          await blocked.getByRole("button", { name: "Change role", exact: true }).click();
+          // Resize events update the shell's navigation layout before the next animation frame.
+          await page.evaluate(() => new Promise(requestAnimationFrame));
           await expectContained(surface);
-          await blocked.getByRole("button", { name: "Save role" }).click({ trial: true });
-          await blocked.getByRole("button", { name: "Cancel", exact: true }).click();
           await node.getByRole("button", { name: "Remove node", exact: true }).click();
           const nodeConfirm = node.getByRole("button", {
             name: "Remove Integration review workstation",

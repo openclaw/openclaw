@@ -58,6 +58,7 @@ vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOrig
   readSessionEntryReadOnlyInWorker,
 }));
 const transcriptRecorder = vi.hoisted(() => ({
+  noteToolResultTaint: vi.fn(),
   noteToolEvent: vi.fn(),
   noteAssistantText: vi.fn(),
   flushAssistantSnapshot: vi.fn(),
@@ -428,7 +429,7 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
       sessionId: "source-session",
       updatedAt: 1,
       permissionMode: "read-only",
-      sessionRoot: "/tmp/recall/workspace",
+      sessionRoot: "/tmp/recall/source-root",
     });
     const sessionManager = SessionManager.inMemory("/tmp/recall/workspace");
     await runDispatch({
@@ -454,7 +455,7 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     });
     expect(grant).toMatchObject({
       runtimePolicySessionKey: "agent:main:source",
-      sessionPermissionPolicy: { mode: "read-only", root: "/tmp/recall/workspace" },
+      sessionPermissionPolicy: { mode: "read-only", root: "/tmp/recall/source-root" },
       senderIsOwner: false,
       inputProvenance: { kind: "internal_system", sourceTool: "session_fork" },
     });

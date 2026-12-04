@@ -8,12 +8,10 @@ import { createRequireRecord, makeAgentAssistantMessage } from "openclaw/plugin-
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createModel } from "../model.test-support.js";
 
-const { guardedFetch } = vi.hoisted(() => ({
-  guardedFetch: vi.fn(),
-}));
+const guardedFetch = vi.hoisted(() => vi.fn());
 
-// mock-isolation: Keep HTTP and DNS access inside the synthetic stream transport.
-vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
   fetchWithSsrFGuard: guardedFetch,
 }));
 
@@ -75,6 +73,7 @@ const modelInfo = { api: "ollama", provider: "ollama", id: "qwen3:32b" };
 afterEach(() => {
   guardedFetch.mockReset();
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 describe("createConfiguredOllamaCompatStreamWrapper", () => {
@@ -124,20 +123,20 @@ describe("createConfiguredOllamaCompatStreamWrapper", () => {
     });
   });
 
-  it.each(["ollama", "ollama-spark"])(
-    "strips the %s prefix on native streaming requests",
-    async (provider) => {
-      const { body } = await successfulOllamaRequest({
-        model: { provider, id: provider + "/qwen3:32b" },
-      });
-      expect(body).toMatchObject({
-        model: "qwen3:32b",
-        stream: true,
-        messages: [{ role: "user", content: "hello" }],
-      });
-      expect(body.options).not.toHaveProperty("num_ctx");
-    },
-  );
+  it.each([
+    ["ollama", "ollama/qwen3:32b"],
+    ["ollama-spark", "qwen3:32b"],
+  ])("sends the expected native model ID for %s", async (provider, wireModel) => {
+    const { body } = await successfulOllamaRequest({
+      model: { provider, id: provider + "/qwen3:32b" },
+    });
+    expect(body).toMatchObject({
+      model: wireModel,
+      stream: true,
+      messages: [{ role: "user", content: "hello" }],
+    });
+    expect(body.options).not.toHaveProperty("num_ctx");
+  });
 });
 
 describe("convertToOllamaMessages", () => {
@@ -352,6 +351,64 @@ const collectEvents = async (params: Parameters<typeof openStream>[0] = {}) =>
   Array.fromAsync(await openStream(params));
 const collectManaged = async (params: Parameters<typeof openManaged>[0]) =>
   Array.fromAsync(await openManaged(params));
+
+it("attributes only a pre-header refusal by the original unmanaged local daemon", async () => {
+  const url = "http://127.0.0.1:12001";
+  vi.stubEnv("http_proxy", url);
+  vi.stubEnv("no_proxy", "");
+  for (const scenario of [
+    "direct",
+    "wrong port",
+    "wrong peer",
+    "proxy",
+    "redirect",
+    "remote host",
+    "remote model",
+    "other provider",
+    "cancel",
+    "timeout",
+  ]) {
+    const abort = new AbortController();
+    vi.stubEnv("OPENCLAW_PROXY_ACTIVE", scenario === "proxy" ? "1" : "0");
+    guardedFetch.mockImplementation(async (request: GuardedFetchCall) => {
+      if (scenario === "redirect") {
+        request.onResponse?.(302);
+      }
+      if (scenario === "cancel") {
+        abort.abort();
+      }
+      throw new TypeError(scenario === "timeout" ? "request timed out" : "fetch failed", {
+        cause: Object.assign(new Error("connect failed"), {
+          code: scenario === "timeout" ? "ETIMEDOUT" : "ECONNREFUSED",
+          syscall: "connect",
+          address: scenario === "wrong peer" ? "127.0.0.2" : "127.0.0.1",
+          port: scenario === "wrong port" ? 11434 : 12001,
+        }),
+      });
+    });
+    const [event] = await collectEvents({
+      baseUrl: scenario === "remote host" ? "http://ollama-host:12001" : url,
+      model: {
+        provider: scenario === "other provider" ? "custom" : "ollama",
+        remote: scenario === "remote model",
+      },
+      options: { signal: abort.signal },
+    });
+    assert(event?.type === "error");
+    expect(event.reason, scenario).toBe(scenario === "cancel" ? "aborted" : "error");
+    expect(event.error.errorType, scenario).toBe(
+      scenario === "direct" ? "local_daemon_connection_refused" : undefined,
+    );
+    if (scenario === "timeout") {
+      const [remote] = await collectEvents({ model: { provider: "ollama" } });
+      assert(remote?.type === "error");
+      expect(event.error.errorMessage).toBe("request timed out");
+      expect(event.error.errorCode).toBe(remote.error.errorCode);
+    } else {
+      expect(event.error.errorCode, scenario).toBe("ECONNREFUSED");
+    }
+  }
+});
 
 function rejectWhenAborted(signal: AbortSignal): Promise<never> {
   return new Promise((_, reject) => {
@@ -735,14 +792,38 @@ describe("createOllamaStreamFn", () => {
       responseFormat: { type: "text" },
     },
     {
-      name: "maps raw JSON Schema",
+      name: "prefers a raw per-request JSON schema over the configured format",
+      format: "json",
       responseFormat: replySchema,
       expectedFormat: replySchema,
     },
-  ])("$name", async ({ responseFormat, expectedFormat }) => {
-    const { body } = await successfulOllamaRequest({ options: { responseFormat } });
+    {
+      name: "keeps the configured schema when no tools are offered",
+      format: replySchema,
+      expectedFormat: replySchema,
+    },
+  ])("$name", async ({ format, responseFormat, expectedFormat }) => {
+    const { body } = await successfulOllamaRequest({
+      model: { params: { format } },
+      context: { messages: [], tools: [] },
+      options: { responseFormat },
+    });
     expect(body.format).toEqual(expectedFormat);
   });
+
+  it.each([{ format: "json" }, { format: replySchema, responseFormat: { type: "json_object" } }])(
+    "omits configured format $format when tools are offered",
+    async ({ format, responseFormat }) => {
+      const read = { name: "read", description: "Read a file", parameters: { type: "object" } };
+      const { body } = await successfulOllamaRequest({
+        model: { params: { format, keep_alive: "5m" } },
+        context: { messages: [], tools: [read] },
+        options: { responseFormat },
+      });
+      expect(body).toMatchObject({ tools: [{ function: { name: "read" } }], keep_alive: "5m" });
+      expect(body).not.toHaveProperty("format");
+    },
+  );
 
   it("normalizes native tool schemas and keeps their serialization stable across discovery order", async () => {
     const query = { anyOf: [{ type: "string" }, { type: "null" }] };
@@ -1062,10 +1143,19 @@ describe("createConfiguredOllamaStreamFn", () => {
       const guardRelease = failure === "empty body" ? mockResponse(null) : undefined;
       if (failure === "fetch rejection") {
         guardedFetch.mockRejectedValue(
-          Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" }),
+          Object.assign(new Error("connect failed"), {
+            code: "ECONNREFUSED",
+            syscall: "connect",
+            address: "127.0.0.1",
+            port: 11434,
+          }),
         );
       }
-      const events = await collectManaged({ acquire });
+      const events = await collectManaged({
+        acquire,
+        providerId: "ollama",
+        baseUrl: "http://127.0.0.1:11434",
+      });
       expect(acquire).toHaveBeenCalledOnce();
       expect(leaseRelease).toHaveBeenCalledOnce();
       expect(events).toMatchObject([{ type: "error" }]);
@@ -1090,4 +1180,3 @@ describe("createConfiguredOllamaStreamFn", () => {
     expect(guardedFetch).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

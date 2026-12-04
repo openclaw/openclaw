@@ -24,7 +24,9 @@ import { runCronCommandUnderSource } from "../cron-command-source.js";
 import type { OperatorRunRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../operator-run-recovery.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
-import { canonicalMemberProfiles } from "./member-profiles.js";
+import { createOpenClawIdAuthority } from "./authority.js";
+import { writeStoredClaw } from "./claw-store.js";
+import { fullClaw } from "./claw-store.test-support.js";
 import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
@@ -36,7 +38,7 @@ afterEach(() => {
   setOpenClawIdMemberAccountLookup(undefined);
 });
 
-it("imports null-assigned saved member work without widening its captured policy", async () => {
+it("imports null-assigned saved member work and admits it under current policy", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const profile = await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId: "legacy" });
     const policy: GatewayOperatorRoleDefinition = {
@@ -165,7 +167,17 @@ it("imports null-assigned saved member work without widening its captured policy
     context.resolveGatewayContext = () => context;
     let cron: CronService | undefined;
     try {
-      await canonicalMemberProfiles.setRole("legacy", "operator", true);
+      const record = fullClaw();
+      record.authority!.members = {
+        legacy: { ...Object.values(record.authority!.members)[0]!, role: "operator" },
+      };
+      record.authority!.invites = {};
+      record.invite_reports = {};
+      record.member_approved_at = { legacy: 1 };
+      delete record.member_profile_roles;
+      await writeStoredClaw(record);
+      const membership = createOpenClawIdAuthority();
+      await membership.load();
       await closeOpenClawStateDatabaseAsync();
       expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe("operator");
       expect(await readSessionEntryReadOnlyInWorker(hiddenTarget)).toEqual(hiddenEntry);
@@ -203,7 +215,6 @@ it("imports null-assigned saved member work without widening its captured policy
         try {
           expect(restored.authority.profileId).toBe(profile.id);
           expect(restored.authority.scopes).toEqual(["operator.write"]);
-          expect(restored.authority.assertCurrent).not.toThrow();
         } finally {
           restored.release();
         }
@@ -223,9 +234,9 @@ it("imports null-assigned saved member work without widening its captured policy
       expect(cron.getJob("matching")?.state.lastRunStatus).toBe("ok");
       expect(fs.readFileSync(ran, "utf8")).toBe("matching");
       await cron.run("mismatched", "force");
-      expect(cron.getJob("mismatched")?.state.lastRunStatus).toBe("error");
-      expect(fs.readFileSync(ran, "utf8")).toBe("matching");
-      await canonicalMemberProfiles.setRole("legacy", "operator", true);
+      expect(cron.getJob("mismatched")?.state.lastRunStatus).toBe("ok");
+      expect(fs.readFileSync(ran, "utf8")).toBe("matchingmismatched");
+      await membership.initializeMemberProfileRoles();
       expect(
         (await loadCronJobsStore(storePath)).jobs.find((job) => job.id === "mismatched")
           ?.operatorSource,

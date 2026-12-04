@@ -1,3 +1,4 @@
+import type { ModelFetchOptions } from "@openclaw/ai";
 import {
   emitModelTransportDebug,
   emitModelTransportError,
@@ -223,6 +224,7 @@ function buildManagedResponse(
   release: () => Promise<void>,
   refreshTimeout?: () => void,
   localServiceLease?: ProviderLocalServiceLease,
+  signal?: AbortSignal,
 ): Response {
   const finalizeLocalServiceLease = () => {
     localServiceLease?.release();
@@ -236,6 +238,9 @@ function buildManagedResponse(
     // Lease release must survive a failed guard release so local services do not leak.
     cleanup: () => release().finally(finalizeLocalServiceLease),
     refreshTimeout,
+    mapError: localServiceLease
+      ? (error) => attachLocalServiceDiagnostics(error, localServiceLease, signal)
+      : undefined,
   });
   return new Response(wrappedBody, response);
 }
@@ -280,7 +285,7 @@ export function resolveModelRequestTimeoutMs(
 export function buildGuardedModelFetch(
   model: Model,
   timeoutMs?: number,
-  options?: { sanitizeSse?: boolean; onSseComment?: () => void },
+  options?: ModelFetchOptions,
 ): typeof fetch {
   const assertAuthCurrent = getProviderAuthAuthority(model);
   const requestConfig = resolveModelRequestPolicy(model);
@@ -378,9 +383,7 @@ export function buildGuardedModelFetch(
       );
     } catch (error) {
       const remediatedError = withModelProviderNetworkRemediation(
-        localServiceSignal?.aborted
-          ? error
-          : attachLocalServiceDiagnostics(error, localServiceLease),
+        await attachLocalServiceDiagnostics(error, localServiceLease, localServiceSignal),
         { baseUrl: model.baseUrl, providerId: model.provider, url },
       );
       emitModelTransportError(
@@ -468,10 +471,13 @@ export function buildGuardedModelFetch(
       result.release,
       result.refreshTimeout,
       localServiceLease,
+      // Streaming refreshes this deadline; the acquisition deadline is fixed.
+      result.signal,
     );
     return prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),
       synthesizeJsonAsSse,
+      formatJsonSseData: options?.formatJsonSseData,
       onSseComment: options?.onSseComment,
     });
   };

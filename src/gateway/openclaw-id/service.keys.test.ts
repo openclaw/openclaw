@@ -6,6 +6,7 @@ import {
   formatIrohEndpointKey,
   randomBytes,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { resolveOpenClawIdLinkOrigin } from "./claw-origin.js";
 import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
 
 // openclaw-aab: a linked claw's binding names K_gw. Without that key the Gateway keeps
@@ -49,6 +50,8 @@ describe("OpenClaw ID with the bound Gateway key unavailable", () => {
       reason: "keys_missing",
     });
     expect(await service.publish()).toMatchObject({ state: "failed", code: "keys_missing" });
+    // Remote access is off, so notification links fall back to gateway.publicOrigin.
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
     expect(fs.existsSync(gatewayKeyPath(stateDir))).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
     // Local use goes on: the owner still manages People on this machine.
