@@ -555,7 +555,7 @@ describe("prepared harness source delivery", () => {
         sourceReplyDeliveryMode: "automatic",
       });
     } else if (testCase.preparedVisibleReplies === "automatic") {
-      expect(modelVisiblePrompt).toContain("Current-session final text normally routes to source");
+      expect(modelVisiblePrompt).toContain("Final text normally goes to the source conversation");
       expect(modelVisiblePrompt).toContain(
         "Your replies are automatically sent to this conversation",
       );
