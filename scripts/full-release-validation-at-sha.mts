@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { isRecord as isJsonRecord } from "../packages/normalization-core/src/record-coerce.ts";
+import { validateFullReleaseCandidateBinding } from "./full-release-candidate-contract.mjs";
 import {
   decodePublicationDispatchEnvelope,
   dispatchEnvelopeFromInputs,
@@ -49,6 +50,7 @@ import {
   type DispatchRecord,
   type QualificationAdmissionDispatch,
 } from "./lib/full-release-dispatch-request.mts";
+import { npmPreparationJobName } from "./lib/full-release-publication-inputs.mjs";
 import { execPlainGh } from "./lib/plain-gh.mjs";
 import {
   inspectCandidateChangelogRange,
@@ -594,6 +596,10 @@ export function parseArgs(argv: string[]) {
     throw new Error(
       "Explicit publication artifacts require candidate admission, rerun_group=all, and reuse_evidence=true",
     );
+  }
+  // An explicitly empty source opts out without adding a lane input to the wire.
+  if (args.inputs.publication_artifact_source_json === "") {
+    delete args.inputs.publication_artifact_source_json;
   }
   if (Object.hasOwn(args.inputs, "trusted_workflow_json")) {
     throw new Error("SHA-pinned release validation reserves trusted_workflow_json");
@@ -1239,6 +1245,85 @@ function resolveDispatchSelection(workflowSha: string, overrides: Record<string,
       inputs.release_profile === "stable" ||
       inputs.release_profile === "full",
   };
+}
+
+async function findPublicationArtifactSource(
+  targetSha: string,
+  targetContextRef: string,
+  publicationSelection: PublicationSelection,
+) {
+  const inventory: unknown = JSON.parse(
+    readGhApi(`repos/${REPOSITORY}/actions/workflows/${WORKFLOW}/runs`, [
+      "-f",
+      "event=workflow_dispatch",
+      "-f",
+      "status=completed",
+      "-f",
+      `per_page=${RUN_PAGE_SIZE}`,
+    ]),
+  );
+  requireDispatch(
+    isJsonRecord(inventory) && Array.isArray(inventory.workflow_runs),
+    "Publication artifact source run inventory is invalid",
+  );
+  const { createReleaseEvidenceClient } = await import("./release-ci-summary.mjs");
+  const client = createReleaseEvidenceClient(REPOSITORY);
+  // The parent head SHA is Q, not necessarily C. Match the frozen source
+  // admission instead. The hosted selector still authenticates every receipt.
+  for (const parent of inventory.workflow_runs.slice(0, RUN_PAGE_SIZE)) {
+    if (
+      !isJsonRecord(parent) ||
+      parent.status !== "completed" ||
+      !Number.isSafeInteger(parent.id) ||
+      Number(parent.id) < 1 ||
+      !Number.isSafeInteger(parent.run_attempt) ||
+      Number(parent.run_attempt) < 1
+    ) {
+      continue;
+    }
+    const runId = String(parent.id);
+    const plan = client.loadExecutionPlan(runId, (args: string[], options?: CommandOptions) =>
+      runGh(args, { ...options, timeoutMs: GH_READ_TIMEOUT_MS }),
+    );
+    const source = plan?.sourceAdmission;
+    // The hosted selector reads the original producer dispatches, not aliases.
+    if (
+      !plan?.candidate ||
+      plan.evidenceReuse?.requested ||
+      source?.coverage?.publication_artifact_source_json ||
+      plan.parentRunId !== runId ||
+      !source?.qualificationAdmission ||
+      source.runId !== runId ||
+      source.repository !== REPOSITORY ||
+      source.validationPurpose !== "publish" ||
+      source.candidateSha !== targetSha ||
+      source.targetContextRef !== targetContextRef ||
+      !isDeepStrictEqual(source.publicationSelection, publicationSelection)
+    ) {
+      continue;
+    }
+    // A candidate can be sealed even if a separate publication producer failed.
+    const artifactJobs = [
+      npmPreparationJobName(plan.qualificationInputs),
+      "Qualify release npm artifacts",
+      "Prepare exact plugin npm artifacts",
+      "Prepare release Docker artifacts",
+    ];
+    if (
+      !artifactJobs.every((name) =>
+        plan.gates?.some(
+          (gate: unknown) => isJsonRecord(gate) && gate.name === name && gate.result === "success",
+        ),
+      )
+    ) {
+      continue;
+    }
+    const candidate = validateFullReleaseCandidateBinding(plan.candidate);
+    if (candidate.request.targetSha === targetSha) {
+      return { runId, runAttempt: Number(parent.run_attempt) };
+    }
+  }
+  return undefined;
 }
 
 function parseGhHttpResponse(output: string) {
@@ -2422,6 +2507,31 @@ async function main() {
   }
   if (trustedWorkflowHarness.contract === "1") {
     args.inputs.reuse_evidence = "false";
+  }
+  if (
+    candidateOwned &&
+    publicationIntent.publicationSelection &&
+    args.inputs.rerun_group === "all" &&
+    args.inputs.reuse_evidence === "true" &&
+    !args.specifiedInputs.includes("publication_artifact_source_json")
+  ) {
+    try {
+      const source = await findPublicationArtifactSource(
+        targetSha,
+        targetContextRef,
+        publicationIntent.publicationSelection,
+      );
+      if (source) {
+        args.inputs.publication_artifact_source_json = JSON.stringify(source);
+        console.log(
+          `Pinned publication artifacts: https://github.com/${REPOSITORY}/actions/runs/${source.runId} (attempt ${source.runAttempt})`,
+        );
+      }
+    } catch (error) {
+      console.warn(
+        `Publication artifact source lookup unavailable: ${commandFailureMessage(error)}`,
+      );
+    }
   }
   const concurrencyInputs: DispatchInputs = {
     ref: targetSha,
