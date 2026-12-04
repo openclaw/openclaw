@@ -80,6 +80,45 @@ function expectRedacted(output: string, secrets: string[], resource: string) {
 }
 
 describe("SQLite CLI maintenance ownership", () => {
+  it.skipIf(process.platform !== "linux").each(["available", "unavailable"] as const)(
+    "saves config twice with the PID namespace link %s on the second save",
+    async (namespaceLink) => {
+      await withTempHome(async (home) => {
+        const stateDir = path.join(home, ".openclaw");
+        const configPath = path.join(stateDir, "openclaw.json");
+        const env: NodeJS.ProcessEnv = {
+          PATH: process.env.PATH,
+          HOME: home,
+          OPENCLAW_STATE_DIR: stateDir,
+        };
+        const seed = runCli(["config", "set", "gateway.mode", "remote"], env);
+        expect(seed.status, seed.stderr || seed.stdout).toBe(0);
+        expect(JSON.parse(fs.readFileSync(configPath, "utf8"))).toMatchObject({
+          gateway: { mode: "remote" },
+        });
+        if (namespaceLink === "unavailable") {
+          const preload = path.join(home, "missing-namespace.cjs");
+          fs.writeFileSync(
+            preload,
+            `const fs = require("node:fs"), readlink = fs.readlinkSync;
+fs.readlinkSync = (file, ...args) => {
+  if (file === "/proc/self/ns/pid") throw Object.assign(new Error("missing"), { code: "ENOENT" });
+  return readlink(file, ...args);
+};
+require("node:module").syncBuiltinESMExports();`,
+          );
+          env.NODE_OPTIONS = `--require ${JSON.stringify(preload)}`;
+        }
+        const result = runCli(["config", "set", "gateway.mode", "local"], env);
+        expect(result.status, result.stderr || result.stdout).toBe(0);
+        expect(JSON.parse(fs.readFileSync(configPath, "utf8"))).toMatchObject({
+          gateway: { mode: "local" },
+        });
+      });
+    },
+    90_000,
+  );
+
   it("compacts after full CLI startup without retaining a config-health database handle", async () => {
     await withCliHome("openclaw-state-sqlite-cli-", async (_tempHome, stateDir, env) => {
       try {
