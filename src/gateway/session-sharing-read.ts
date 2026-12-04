@@ -69,13 +69,7 @@ export function hasInvitedSessionWriter(
   members: readonly SessionMember[],
 ) {
   const { entry, cfg } = target;
-  if (
-    !members.length ||
-    !entry ||
-    entry.incognito ||
-    isIncognitoSessionKey(target.canonicalKey) ||
-    entry.visibility === "draft"
-  ) {
+  if (!entry || !members.length) {
     return false;
   }
   const pathname = profileCatalogPath({});
@@ -102,7 +96,8 @@ export function hasInvitedSessionWriter(
         admin: false,
         member: { present: true, access },
         visibility: resolveSessionVisibility(entry),
-      }).level === "send"
+        incognito: entry.incognito || isIncognitoSessionKey(target.canonicalKey),
+      }).access === "send"
     );
   });
 }

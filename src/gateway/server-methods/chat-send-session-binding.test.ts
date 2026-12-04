@@ -541,7 +541,8 @@ it.each([
                   default: "invited",
                   definitions: {
                     invited: {
-                      scopes: ["operator.read", "operator.write"],
+                      scopes:
+                        grant === "send" ? ["operator.read"] : ["operator.read", "operator.write"],
                       agents: "*",
                       sessions: { others: "invited", maxInvitedAccess: "send" },
                     },
@@ -572,8 +573,9 @@ it.each([
         profileId: sender === "owner" ? owner.id : guest.id,
         signal: new AbortController().signal,
         dashboard: true,
-        scopes: ["operator.write"],
+        scopes: grant === "send" ? ["operator.read"] : ["operator.write"],
       });
+      client.internal = { ...client.internal, authenticatedOperator: true };
       client.connect.client.timeZone = device;
       const request = await prepareBindingRequest(
         {
