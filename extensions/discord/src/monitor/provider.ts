@@ -414,7 +414,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       return;
     }
     // SAFETY: Gateway startup supplies the full plugin channel runtime; the surface type is the minimal external view.
-    const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"] | undefined;
+    const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"];
     const accountContext = {
       readPolicy,
       cfg,
@@ -425,7 +425,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       ...accountContext,
       sessionPrefix,
       threadBindings,
-      buildContext: pluginChannelRuntime?.inbound.buildContext,
+      buildContext: pluginChannelRuntime.inbound.buildContext,
       dispatchReplyFromConfig: pluginChannelRuntime?.reply?.dispatchReplyFromConfig,
     };
     const commands: DiscordCommand[] = commandSpecs.map((spec) => {
@@ -470,6 +470,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
       guildEntries,
       allowFrom,
       dmPolicy,
+      channelRuntime: pluginChannelRuntime,
     };
     const components: BaseMessageInteractiveComponent[] = [
       createDiscordQuestionButton({
@@ -483,10 +484,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
         createDiscordModelPickerFallbackSelect,
       ].map((create) => create(commandContext)),
     ];
-    const activityButton = createDiscordActivityButton(
-      { ...componentContext, channelRuntime: pluginChannelRuntime },
-      applicationId,
-    );
+    const activityButton = createDiscordActivityButton(componentContext, applicationId);
     if (activityButton) {
       components.push(activityButton);
     }
@@ -582,7 +580,7 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
     const messageHandler = discordProviderSessionRuntime.createDiscordMessageHandler({
       ...monitorOptions,
       token,
-      buildContext: pluginChannelRuntime?.inbound.buildContext,
+      buildContext: pluginChannelRuntime.inbound.buildContext,
       setStatus: opts.setStatus,
       abortSignal: opts.abortSignal,
       guildHistories,

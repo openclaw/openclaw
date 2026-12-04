@@ -162,7 +162,17 @@ if (gateway) {
     },
   };
   Object.assign(globalThis, { [Symbol.for("compaction-residency")]: observe });
+  const workerDeclaration = pathToFileURL(
+    path.join(root, "src/infra/runtime-process-entrypoints.ts"),
+  ).href;
+  const preparedDeclaration = process.env.COMPACTION_RESIDENCY_WORKERS;
   registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const resolved = nextResolve(specifier, context);
+      return preparedDeclaration && resolved.url === workerDeclaration
+        ? { ...resolved, url: preparedDeclaration }
+        : resolved;
+    },
     load(url, context, nextLoad) {
       const loaded = nextLoad(url, context);
       const owner = observers.find(
@@ -182,6 +192,12 @@ if (gateway) {
   }: typeof import("../scripts/lib/gateway-bench-diagnostics.ts") = await source(
     "scripts/lib/gateway-bench-diagnostics.ts",
   );
+  const { startGatewayServer }: typeof import("../src/gateway/server.ts") =
+    await source("src/gateway/server.ts");
+  // A connected Gateway can still be importing background modules. Sample before startup so
+  // neither process subtracts a partially loaded module graph (or an early transcript leak).
+  await inspector.post("HeapProfiler.collectGarbage");
+  const preStartupHeapBytes = process.memoryUsage().heapUsed;
   let finishDiagnostics: (() => unknown) | undefined;
   let timer: NodeJS.Timeout | undefined;
   const diagnostics = createServer((request, response) => {
@@ -209,7 +225,8 @@ if (gateway) {
       response.end(
         JSON.stringify({
           pid: process.pid,
-          heap: await inspector.post("Runtime.getHeapUsage"),
+          preStartupHeapBytes,
+          heapUsedBytes: process.memoryUsage().heapUsed,
           peakObservedHeapBytes,
           mainRemovedPayloadHydrationBytes,
           reads,
@@ -227,8 +244,6 @@ if (gateway) {
   const address = diagnostics.address();
   assert(address && typeof address !== "string");
   console.log(`RESIDENCY_DIAGNOSTICS http://127.0.0.1:${address.port}`);
-  const { startGatewayServer }: typeof import("../src/gateway/server.ts") =
-    await source("src/gateway/server.ts");
   const server = await startGatewayServer(
     Number(process.argv[process.argv.indexOf("--port") + 1]),
     { bind: "loopback", controlUiEnabled: false },
@@ -291,6 +306,18 @@ if (gateway) {
           sizes[1]! > sizes[0]!,
       );
       const sourceFingerprint = fingerprint();
+      // Keep source observers on the Gateway, but let it launch Vitest's already-compiled workers.
+      let preparedDeclaration: string | undefined;
+      if (process.env.VITEST && !process.env.COMPACTION_RESIDENCY_ROOT) {
+        const { runtimeProcessEntrypoints } =
+          await import("../src/infra/runtime-process-entrypoints.js");
+        const { resolveRuntimeWorkerUrl } = await import("../src/infra/runtime-worker-url.js");
+        preparedDeclaration = resolveRuntimeWorkerUrl({
+          currentModuleUrl: runtimeProcessEntrypoints.workerThreadLoader.currentModuleUrl,
+          sourceWorkerName: "runtime-process-entrypoints",
+          distWorkerPath: "infra/runtime-process-entrypoints.js",
+        }).href;
+      }
       const results = [];
       for (const size of sizes) {
         const held = Promise.withResolvers<void>();
@@ -346,7 +373,7 @@ if (gateway) {
           config: {
             ...BASE_GATEWAY_BENCH_CONFIG,
             gateway: { ...BASE_GATEWAY_BENCH_CONFIG.gateway, auth: { mode: "token" } },
-            plugins: { slots: { memory: "none" } },
+            plugins: { allow: ["openai"], slots: { memory: "none" } },
             cron: { enabled: false },
             tools: { profile: "minimal" },
             agents: {
@@ -401,6 +428,7 @@ if (gateway) {
           caseEnv: {
             OPENCLAW_STATE_DIR: instance.stateDir,
             COMPACTION_RESIDENCY_ROOT: root,
+            ...(preparedDeclaration ? { COMPACTION_RESIDENCY_WORKERS: preparedDeclaration } : {}),
             OPENCLAW_SKIP_CHANNELS: "1",
             OPENCLAW_SKIP_CRON: "1",
             OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
@@ -527,8 +555,10 @@ if (gateway) {
             fixtureRows,
             requestBytes,
             requests,
-            heldPostGcHeapBytes: during.heap.usedSize,
-            heldDeltaBytes: during.heap.usedSize - before.heap.usedSize,
+            preStartupHeapBytes: before.preStartupHeapBytes,
+            preCompactHeapBytes: before.heapUsedBytes,
+            heldPostGcHeapBytes: during.heapUsedBytes,
+            heldDeltaBytes: during.heapUsedBytes - before.preStartupHeapBytes,
             peakObservedHeapBytes: during.peakObservedHeapBytes,
             mainRemovedPayloadHydrationBytes: after.mainRemovedPayloadHydrationBytes,
             reads: after.reads,
@@ -575,11 +605,15 @@ if (gateway) {
           removedPayloadHydrationBytes: 0,
         },
       };
-      console.log(JSON.stringify(report));
+      const reportJson = JSON.stringify(report);
+      console.log(reportJson);
       if (process.env.COMPACTION_RESIDENCY_OUTPUT) {
         writeFileSync(process.env.COMPACTION_RESIDENCY_OUTPUT, JSON.stringify(report, null, 2));
       }
-      assert(slope < 0.25, `Main-thread held heap scales with removed history: ${slope}`);
+      assert(
+        slope < 0.25,
+        `Main-thread held heap scales with removed history: ${slope}\n${reportJson}`,
+      );
       for (const row of results) {
         assert.equal(
           row.mainRemovedPayloadHydrationBytes,

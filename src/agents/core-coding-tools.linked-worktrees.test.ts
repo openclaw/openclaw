@@ -51,18 +51,21 @@ it("contains participant file tools to the invited worktree and read-only sessio
     attachmentReadRoot,
     includeBaseCodingTools: true,
     shellTools: "patch-only",
-    skillReadResources: [
-      {
-        ...createCanonicalFixtureSkill({
-          name: "outside",
-          description: "Outside the invited session",
-          filePath: path.join(foreignAttachments, "seed.txt"),
-          baseDir: foreignAttachments,
-          source: "test",
-        }),
-        readContent: "prepared outside content",
-      },
-    ],
+    skillReadResources: {
+      hostRoots: [foreignAttachments],
+      skills: [
+        {
+          ...createCanonicalFixtureSkill({
+            name: "outside",
+            description: "Outside the invited session",
+            filePath: path.join(foreignAttachments, "seed.txt"),
+            baseDir: foreignAttachments,
+            source: "test",
+          }),
+          readContent: "prepared outside content",
+        },
+      ],
+    },
     execDefaults: {},
     processDefaults: {},
   });

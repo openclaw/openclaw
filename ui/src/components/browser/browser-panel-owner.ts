@@ -27,7 +27,11 @@ import {
 } from "./browser-panel-operation-ownership.ts";
 import { BrowserPanelPendingInput } from "./browser-panel-pending-input.ts";
 import { createBrowserPanelSnapshot } from "./browser-panel-snapshot.ts";
-import type { BrowserPanelMode, BrowserPanelState } from "./browser-panel-state.ts";
+import {
+  initialBrowserPanelState,
+  type BrowserPanelMode,
+  type BrowserPanelState,
+} from "./browser-panel-state.ts";
 import { BrowserPanelStream } from "./browser-panel-stream.ts";
 import { BrowserPanelViewportOwner } from "./browser-panel-viewport-owner.ts";
 import { browserRouteKey, type BrowserRoute } from "./browser-target.ts";
@@ -49,31 +53,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let errorFromAction = false;
   const operations = createBrowserPanelOperations(host);
   const pendingInput = new BrowserPanelPendingInput();
-  const initialState: BrowserPanelState = {
-    running: null,
-    canAutoResizeViewport: false,
-    tabs: [],
-    activeTargetId: null,
-    view: null,
-    loading: false,
-    errorText: null,
-    errorRetry: null,
-    noticeText: null,
-    mode: "interact",
-    strokes: [],
-    inspected: null,
-    inspectPointer: null,
-    evaluateUnavailable: false,
-    screenshotUnavailable: false,
-    controlling: false,
-    controlAvailable: false,
-    urlDraft: "",
-    pendingNewTab: false,
-    urlDraftEditing: false,
-    addressInput: undefined,
-  };
   const panel = {
-    ...initialState,
+    ...initialBrowserPanelState(),
     host,
     get native(): BrowserPanelNative {
       return native;
@@ -114,7 +95,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if ((key === "view" && value === null) || key === "activeTargetId") {
         stream.close();
       }
+      const previousUrl = panel.view?.url;
       Object.assign(panel, { [key]: value });
+      if (key === "view" && panel.selectMenu && previousUrl !== panel.view?.url) {
+        panel.selectMenu.dismiss();
+      }
       if (key === "view" && panel.view) {
         viewport.captured();
       }
@@ -653,6 +638,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (!targetId || !panel.view) {
         return;
       }
+      panel.selectMenu?.dismiss();
       void panel.runAction((client) => goBrowserHistory(client, { targetId, delta }));
     },
 

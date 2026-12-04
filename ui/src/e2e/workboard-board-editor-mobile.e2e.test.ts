@@ -151,7 +151,9 @@ suite.define(() => {
           const bounds = await form.boundingBox();
           const title = await page.locator(".workboard-page-title").boundingBox();
           const viewport = page.viewportSize();
-          if (!bounds || !title || !viewport) throw new Error("Missing editor or board bounds");
+          if (!bounds || !title || !viewport) {
+            throw new Error("Missing editor or board bounds");
+          }
           expect(bounds.y, "board title stays above the sheet").toBeGreaterThanOrEqual(
             title.y + title.height,
           );
@@ -175,7 +177,7 @@ suite.define(() => {
         await capture("column");
         await label.fill("Finished");
         await back.tap();
-        expect(await done.innerText()).toContain("Finished");
+        expect(await done.textContent()).toContain("Finished");
         expect(await done.evaluate((el) => el === document.activeElement)).toBe(true);
         await page.setViewportSize({ width: 320, height: 568 });
         const narrowBounds = await checkSheet();

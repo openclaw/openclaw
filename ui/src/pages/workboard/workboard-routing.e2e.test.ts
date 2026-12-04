@@ -2,6 +2,7 @@ import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { agentRoster } from "../../e2e/agent-roster.test-support.ts";
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
+import { openSidebarPages } from "../../e2e/sidebar-customization.test-support.ts";
 import { waitForControlUiRoute } from "../../test-helpers/control-ui-e2e.ts";
 import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
@@ -62,7 +63,146 @@ function agentValue(picker: Locator) {
 }
 
 suite.define(() => {
-  it("renders board appearance and replaces a missing board route", async () => {
+  it("preserves pinned board destinations while showing the cached sidebar", async () => {
+    await withPage(async (page) => {
+      const sessionKey = "agent:main:board-review";
+      const scenario = {
+        sessions: [{ key: sessionKey, label: "Board review", kind: "direct", updatedAt: 1 }],
+        sessionKey,
+        authMode: "token" as const,
+        presenceUsers: [{ id: "board-reviewer", self: true }],
+      };
+      await installWorkboard(page, scenario);
+      const url = suite.server.baseUrl + "plugin?plugin=workboard&id=workboard#token=test-token";
+      await page.goto(url);
+      for (const key of ["workboard", "board-default", "board-ops"]) {
+        const entry = page.locator(".sidebar-plugin-section .sidebar-pages__entry").filter({
+          has: page.locator(`[data-sidebar-entry="plugin:workboard/${key}"]`),
+        });
+        await entry.hover();
+        await button(entry, "Pin").click();
+      }
+      const selector = '.sidebar-rail [data-sidebar-entry^="plugin:workboard/"] a';
+      const links = (tab: Page) =>
+        tab.locator(selector).evaluateAll((items) =>
+          items.map((item) => ({
+            href: item.getAttribute("href"),
+            current: item.getAttribute("aria-current"),
+          })),
+        );
+      const live = await links(page);
+      expect(live).toEqual(
+        ["/workboard", "/workboard/default", "/workboard/ops"].map((href) => ({
+          href,
+          current: null,
+        })),
+      );
+      await page.locator('.sidebar-rail [data-navigation-view="sessions"]').click();
+      await page.waitForURL((location) => /^\/(?:chat|new)(?:\/|$)/u.test(location.pathname));
+      // A previous sidebar capture may already be saved while the pin writes settle.
+      const hasSavedOperationsPin = async () => {
+        const result = <T>(request: IDBRequest<T>) =>
+          new Promise<T>((resolve, reject) => {
+            request.addEventListener("success", () => resolve(request.result));
+            request.addEventListener("error", () =>
+              reject(request.error ?? new Error("Sidebar snapshot read failed")),
+            );
+          });
+        const db = await result(indexedDB.open("openclaw-chat-snapshots"));
+        try {
+          const rows: { model: { entries: string[] } }[] = await result(
+            db.transaction("sidebarSnapshots").objectStore("sidebarSnapshots").getAll(),
+          );
+          return rows.some(({ model }) => model.entries.includes("plugin:workboard/board-ops"));
+        } finally {
+          db.close();
+        }
+      };
+      await expect.poll(() => page.evaluate(hasSavedOperationsPin)).toBe(true);
+      await page.waitForFunction(() =>
+        Object.keys(localStorage).some((key) => key.startsWith("openclaw.control.bootRecord.v1:")),
+      );
+      const next = await page.context().newPage();
+      const gateway = await installWorkboard(next, { ...scenario, heldMethods: ["connect"] });
+      await next.goto(url);
+      await gateway.waitForRequest("connect");
+      await next
+        .locator(
+          'aside.sidebar[data-snapshot-state="cached"] .sidebar-rail [data-sidebar-entry="plugin:workboard/board-ops"] a',
+        )
+        .waitFor();
+      expect(await links(next)).toEqual(live);
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        await next.screenshot({
+          path: suite.artifactDir + "/cached-boards.png",
+          clip: { x: 0, y: 0, width: 580, height: 500 },
+          animations: "disabled",
+        });
+      }
+      await next
+        .locator('.sidebar-rail [data-sidebar-entry="plugin:workboard/board-ops"] a')
+        .click();
+      await next.waitForURL((location) => location.pathname === "/workboard/ops");
+      await expect
+        .poll(async () =>
+          (await links(next)).filter((item) => item.current === "page").map((item) => item.href),
+        )
+        .toEqual(["/workboard/ops"]);
+      const pages = await openSidebarPages(next);
+      const boardLinks = pages.locator('[data-sidebar-entry^="plugin:workboard/"] a');
+      expect(
+        await boardLinks.evaluateAll((items) =>
+          Object.fromEntries(
+            items.map((item) => [item.getAttribute("href"), item.getAttribute("aria-current")]),
+          ),
+        ),
+      ).toEqual({ "/workboard": null, "/workboard/ops": "page" });
+      await gateway.resolveDeferred("connect");
+      await next.locator(".workboard-page-title", { hasText: "Operations" }).waitFor();
+    });
+  }, 120_000);
+
+  it("follows a stale pinned board link", async () => {
+    await withPage(async (page) => {
+      const gateway = await installWorkboard(page);
+      await page.goto(suite.server.baseUrl + "workboard");
+      await boardEntry(page).hover();
+      await button(boardEntry(page), "Pin").click();
+      await pinnedBoard(page).waitFor();
+      await page.goto(suite.server.baseUrl + "apps");
+      const pinned = pinnedBoard(page);
+      await pinned.waitFor();
+      expect(new URL((await pinned.getAttribute("href")) ?? "", page.url()).pathname).toBe(
+        "/workboard/ops",
+      );
+      // Another operator removes the board before the pinned sidebar receives the change.
+      const remaining = boards.filter((board) => board.id !== "ops");
+      await gateway.setMethodResponse("workboard.boards.list", { boards: remaining });
+      await gateway.setMethodResponse("workboard.cards.list", {
+        boards: remaining,
+        cards: [],
+        statuses: ["todo", "done"],
+      });
+      await pinned.click();
+      await gateway.waitForRequest("workboard.cards.list");
+      await gateway.emitGatewayEvent("plugin.workboard.changed", {
+        epoch: "board-removal",
+        revision: 1,
+      });
+      await pinned.waitFor({ state: "detached" });
+      await page.getByText("Board unavailable", { exact: true }).waitFor();
+      const unavailableUrl = page.url();
+      expect(new URL(unavailableUrl).pathname).toBe("/workboard/ops");
+      expect(await page.getByRole("button", { name: "New card" }).count()).toBe(0);
+      await page.getByRole("link", { name: "View all boards" }).click();
+      await page.locator(".workboard-page-title", { hasText: "All boards" }).waitFor();
+      expect(new URL(page.url()).pathname).toBe("/workboard");
+      await page.goBack();
+      await page.getByText("Board unavailable", { exact: true }).waitFor();
+      expect(page.url()).toBe(unavailableUrl);
+    });
+  });
+  it("renders board appearance and preserves scope on an unavailable board alias", async () => {
     await withPage(async (page) => {
       await installWorkboard(page);
       await page.goto(suite.server.baseUrl + "workboard/ops?agent=main");
@@ -72,15 +212,16 @@ suite.define(() => {
       await expect
         .poll(() => glyph.evaluate((element) => getComputedStyle(element).color))
         .toBe("rgb(34, 197, 94)");
-      const length = await page.evaluate(() => history.length);
-      await page.goto(suite.server.baseUrl + "workboard/deleted?agent=main");
+      await page.goto(suite.server.baseUrl + "workboard?board=deleted&agent=main");
+      await page.getByText("Board unavailable", { exact: true }).waitFor();
+      expect(new URL(page.url()).pathname).toBe("/workboard/deleted");
+      await page.getByRole("link", { name: "View all boards" }).click();
       await waitForControlUiRoute(page, {
-        pathname: "/workboard/default",
+        pathname: "/workboard",
         routeId: "workboard",
         search: "?agent=main",
       });
-      await page.locator(".workboard-page-title", { hasText: "Default board" }).waitFor();
-      expect(await page.evaluate(() => history.length)).toBe(length + 1);
+      await page.locator(".workboard-page-title", { hasText: "All boards" }).waitFor();
     });
   });
 

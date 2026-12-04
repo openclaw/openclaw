@@ -58,6 +58,8 @@ verified with the artifact, and cold workers complete admission before loading
 the turn runtime. Installation belongs to the session request and receives its
 cancellation signal.
 
+If the node reaches the Gateway through an HTTP or HTTPS forward proxy, native worker processes use the node’s route for their Gateway WebSocket. Proxy credentials stay on the node host. The node verifies the Gateway certificate or configured fingerprint before sending the worker upgrade. This does not proxy worker tools or change networking inside container-isolated workers.
+
 Once installed, persistent nodes retain one current worker artifact per Gateway
 namespace, even with no sessions. Prefetched archives use the same bounded retention.
 Older builds remain only while a live or recoverable placement needs them;
@@ -153,6 +155,15 @@ worker cleanup ownership remain unchanged. This optional capability supports
 mixed Gateway/node versions: update either side first, and older node hosts
 continue to use status polling. A newer node advertises `workerHost.statusWait: 1`
 only to a Gateway that announces the capability. Reconnects renegotiate support.
+
+Requester-scoped background-process Stop is optional and negotiated against both
+the connected node supervisor and its installed worker bundle. An older node
+can still run an admitted turn with the same permission mode, approval policy,
+sandbox, containment root, and placement fences. Foreground Stop still works.
+After access is reduced, fresh work is refused, but termination of background
+commands retained by an older or unreachable node may be unconfirmed. Devices
+shows when the node needs an update; run `openclaw update`, reconnect it, and
+install the current worker bundle to restore requester-scoped Stop.
 
 Hosted turns use the same prepared tool surface and agent/session policy as
 Gateway-local turns. Workspace file and process tools execute on the node;
@@ -377,6 +388,8 @@ While a device runner is unavailable, including after session hosting is disable
 the Gateway pauses advisory disk-space checks and retains the last sample for
 that placement. Checks resume on the next scheduled sweep after the current
 runner reconnects. Disabling hosting does not discard the session's workspace.
+The same pause applies to managed workers that reach their workspace through a
+node runner. Workers that use SSH continue their regular disk-space checks.
 
 The Gateway samples the volume containing the placement's remote workspace.
 New placements, placement activity, and runner availability changes refresh the

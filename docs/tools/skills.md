@@ -153,7 +153,8 @@ On a shared Gateway, identified operators can keep a personal skill library
 without receiving permission to change everybody's workspace skills or Gateway
 configuration. Open **Plugins → Skills** to create a skill, import a `SKILL.md`
 or ZIP bundle, or add a skill from ClawHub. The editor keeps supporting scripts,
-references, and assets with the instructions.
+references, and assets with the instructions. Removing a supporting file changes
+only the draft. Use **Undo** to put the last removed file back before saving.
 
 The ordinary single-admin setup stays unchanged: workspace authoring still
 uses `<workspace>/skills`, and existing file-backed skills are not moved into
@@ -282,7 +283,14 @@ when the plugin is enabled — for example, the browser plugin ships a
 
 Plugin skill directories merge at the same low-precedence level as
 `skills.load.extraDirs`, so a same-named bundled, managed, agent, or workspace
-skill overrides them. Gate a plugin skill's own eligibility via
+skill overrides them. When discovered plugin skills declare the same name in
+`SKILL.md`, the first plugin root in discovery order supplies that skill. If
+several copies in that root declare the same name, the last published SDK link
+in sorted order wins. If none of the matching copies has a published link, the
+last matching directory in discovery order wins. Increasing
+`skills.limits.maxSkillsLoadedPerSource` can reveal additional plugin skills.
+A name already visible from a plugin keeps its winning plugin root.
+Gate a plugin skill's own eligibility via
 `metadata.openclaw.requires` in its frontmatter, same as any other skill.
 
 For multi-account channel plugins, gate general messaging skills on the channel
@@ -301,7 +309,8 @@ current agent. Selecting a result inserts its stable command name, for example
 show the selected skill as a highlighted display name without the `$`. The whole
 name acts as one unit when moving the caret or deleting. Chat also highlights
 recognized skill references in sent messages. The original `$release_notes`
-reference is preserved when sending or using **Copy message**. A prompt can
+reference is preserved when sending or using **Copy message**. In chat search,
+either the displayed name or the original reference finds the message. A prompt can
 reference more than one skill:
 
 ```text

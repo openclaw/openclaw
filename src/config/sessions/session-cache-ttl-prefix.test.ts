@@ -1,5 +1,6 @@
 import type { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { compareValidSemver } from "../../infra/semver.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -159,7 +160,7 @@ it.each([
   },
 );
 
-it("decodes only the live cache-TTL prefix after sorting obsolete checkpoints", async () => {
+it("reads the live cache-TTL prefix without decoding obsolete checkpoints", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const { database, scope } = createSessionCompoundWorkerFixture();
     const data = frozenData("synthetic cached result ".repeat(256));
@@ -188,10 +189,35 @@ it("decodes only the live cache-TTL prefix after sorting obsolete checkpoints", 
       anchor,
     ]);
     expectCompressed({ database, scope }, obsolete.length + 1);
+    const db = database.db;
+    const { version } = db.prepare("SELECT sqlite_version() AS version").get()!;
+    const visited = new Set<number>();
+    db.function("observe_cache_ttl_event", (seq) => {
+      visited.add(Number(seq));
+      return 1;
+    });
     const decompress = vi.spyOn(resolveZstdCodec(), "decompress");
     try {
-      expect(prefixAt(scope, anchor)).toEqual({ anchorIds: [anchor.id], entries: [marker, delta] });
+      const prefix = withCurrentProjectionSnapshot(scope, (projection) => {
+        // Observe event-table reads inside the selector, including work hidden by a sorter.
+        db.exec(`CREATE TEMP VIEW transcript_events AS
+          SELECT * FROM main.transcript_events WHERE observe_cache_ttl_event(seq)`);
+        try {
+          return readCacheTtlProjectionPrefix(projection, {
+            activePosition: projection.state.activeEventCount - 1,
+            id: anchor.id,
+            entry: anchor,
+          });
+        } finally {
+          db.exec("DROP VIEW temp.transcript_events");
+        }
+      });
+      expect(prefix).toEqual({ anchorIds: [anchor.id], entries: [marker, delta] });
       expect(decompress).toHaveBeenCalledTimes(1);
+      if ((compareValidSemver(String(version), "3.47.0") ?? -1) >= 0) {
+        expect(visited.has(obsolete.length + 1)).toBe(true);
+        expect(visited.has(1)).toBe(false);
+      }
     } finally {
       decompress.mockRestore();
     }

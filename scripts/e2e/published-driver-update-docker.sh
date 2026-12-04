@@ -9,8 +9,7 @@ set -euo pipefail
 # Follow-up updates by the candidate's own updater each add one update to the envelope.
 cell_budget=1125
 case "${OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP:-}" in
-  switch | rollback | in-place) cell_budget=2025 ;;
-  rebind | launcher) cell_budget=2925 ;;
+  switch | rollback) cell_budget=2025 ;;
 esac
 CELL_DEADLINE_EPOCH_SECONDS="${CELL_DEADLINE_EPOCH_SECONDS:-$(( $(date +%s) + cell_budget ))}"
 if ! [[ "$CELL_DEADLINE_EPOCH_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
@@ -28,6 +27,11 @@ cleanup() {
   docker_e2e_cleanup_package_tgz "$PACKAGE_TGZ"
   if [ -n "$RUNTIME_VOLUME" ]; then
     docker_e2e_docker_cmd volume rm "$RUNTIME_VOLUME" >/dev/null
+  fi
+  if [ -n "${ARTIFACT_DIR:-}" ] && [ -d "$ARTIFACT_DIR" ] && [ -n "${OPENCLAW_DOCKER_E2E_REPO_ROOT:-}" ]; then
+    local uploaded_artifacts="$OPENCLAW_DOCKER_E2E_REPO_ROOT/.artifacts/docker-tests/published-driver-${OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP:-update}"
+    mkdir -p "$uploaded_artifacts"
+    cp -R "$ARTIFACT_DIR/." "$uploaded_artifacts/"
   fi
 }
 trap cleanup EXIT

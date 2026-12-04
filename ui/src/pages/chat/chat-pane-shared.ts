@@ -140,8 +140,9 @@ export type ChatPaneConnectionScope = {
 // Keeping those key classes separate prevents an open menu from silently dropping a letter.
 const CHAT_PRINTABLE_KEY_TARGET_SELECTOR =
   "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='combobox'], [role='listbox'], [role='textbox'], [data-chat-autotype-exempt]";
-const CHAT_SPACE_ACTIVATION_SELECTOR =
-  "a[href], button, summary, [role='button'], [role='checkbox'], [role='link'], [role='listbox'], [role='menu'], [role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='option'], [role='radio'], [role='switch'], [role='tab']";
+// Controls own Space as activation; the transcript keeps it for native (Shift+)Space scrolling.
+const CHAT_SPACE_KEY_TARGET_SELECTOR =
+  "a[href], button, summary, [role='button'], [role='checkbox'], [role='link'], [role='listbox'], [role='menu'], [role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='option'], [role='radio'], [role='switch'], [role='tab'], .chat-thread";
 const CHAT_DROPDOWN_KEYS = new Set([
   " ",
   "Enter",
@@ -173,7 +174,7 @@ function keyboardEventPathHasInteractiveTarget(event: KeyboardEvent): boolean {
           menuOwnsShortcut(target, event.key) ||
           (!(event.target instanceof HTMLAnchorElement) &&
             questionOwnsNumericShortcut(target, event.key)) ||
-          (event.key === " " && target.matches(CHAT_SPACE_ACTIVATION_SELECTOR))),
+          (event.key === " " && target.matches(CHAT_SPACE_KEY_TARGET_SELECTOR))),
     );
 }
 
@@ -225,25 +226,6 @@ export function stopChatRunFromEscape(
   }
   if (stopRun?.()) {
     event.preventDefault();
-  }
-}
-
-export function focusAfterSuggestionDismiss(
-  pane: HTMLElement,
-  id: string,
-  composer: HTMLTextAreaElement | null,
-): void {
-  const row = pane.querySelector<HTMLElement>(".session-suggestion:focus-within");
-  if (row?.dataset.suggestionId !== id) {
-    return;
-  }
-  const neighbor =
-    row.nextElementSibling?.querySelector("summary") ??
-    row.previousElementSibling?.querySelector("summary");
-  if (neighbor) {
-    neighbor.focus({ preventScroll: true });
-  } else {
-    focusComposerInput(composer, { preventScroll: true });
   }
 }
 

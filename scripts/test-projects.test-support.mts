@@ -80,6 +80,7 @@ import {
   getUnitFastIsolatedTestFiles,
   getUnitFastTestFiles,
   getUnitFastTimerTestFiles,
+  prepareUnitFastTestFileInventory,
   resolveUnitFastIsolatedTestIncludePattern,
   resolveUnitFastTestIncludePattern,
   resolveUnitFastTimerTestIncludePattern,
@@ -681,6 +682,10 @@ const PRECISE_SOURCE_TEST_TARGETS = new Map<string, string[]>([
     ],
   ],
   [
+    "extensions/line/src/gateway.ts",
+    ["extensions/line/src/gateway.test.ts", "test/line-question-gateway.test.ts"],
+  ],
+  [
     "extensions/slack/src/monitor/enterprise-install.ts",
     [
       "extensions/slack/src/monitor/enterprise-install.test.ts",
@@ -1116,9 +1121,9 @@ function listBroadScriptTestTargets(pattern: string, cwd: string) {
 }
 
 function listBroadToolingScriptTestTargets(pattern: string, cwd: string) {
-  return listBroadScriptTestTargets(pattern, cwd).filter(
-    (file) => classifyTarget(file, cwd) === "tooling",
-  );
+  const targets = listBroadScriptTestTargets(pattern, cwd);
+  prepareUnitFastTestFileInventory(targets);
+  return targets.filter((file) => classifyTarget(file, cwd) === "tooling");
 }
 
 let cachedToolingFullSuiteTestTargets: string[] | null = null;
@@ -1130,11 +1135,13 @@ function listToolingFullSuiteTestTargets(cwd: string) {
   }
   // The CLI plans against one process-stable checkout. Reuse its inventory when
   // callers compare full-suite modes instead of walking the tree for every mode.
-  cachedToolingFullSuiteTestTargets = uniqueOrdered(
+  const targets = uniqueOrdered(
     [path.join(cwd, "test"), path.join(cwd, "src", "scripts")].flatMap((root) =>
       fs.existsSync(root) ? listRepoFilesRecursive(root, cwd) : [],
     ),
-  )
+  );
+  prepareUnitFastTestFileInventory(targets);
+  cachedToolingFullSuiteTestTargets = targets
     // Match Vitest's fixture/live exclusions before forming explicit leaf chunks.
     .filter(
       (file) =>
@@ -1219,10 +1226,12 @@ function listAgentsCoreFullSuiteTestTargets(cwd: string) {
 
 function listInfraFullSuiteTestTargets(cwd: string) {
   const infraDir = path.join(cwd, "src/infra");
-  return uniqueOrdered([
+  const targets = uniqueOrdered([
     ...(fs.existsSync(infraDir) ? listRepoFilesRecursive(infraDir, cwd) : []),
     ...databaseWorkerCoreTestFiles.filter((file) => fs.existsSync(path.join(cwd, file))),
-  ])
+  ]);
+  prepareUnitFastTestFileInventory(targets);
+  return targets
     .filter(
       (file) =>
         file.endsWith(".test.ts") &&
@@ -1613,6 +1622,7 @@ function isOrdinaryAgentGlobTarget(relative: string): boolean {
 }
 
 function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watchMode: boolean) {
+  prepareUnitFastTestFileInventory(targetArgs.map((target) => toRepoRelativeTarget(target, cwd)));
   const sourceTargetCount = targetArgs.filter((targetArg) => {
     const relative = toRepoRelativeTarget(targetArg, cwd);
     return isExistingFileTarget(targetArg, cwd) && !isTestFileTarget(relative);
@@ -1740,7 +1750,11 @@ function resolveExactSourceDirectoryTestTargets(targetArg: string, cwd: string) 
   if (!isExactSourceDirectoryTarget(relative)) {
     return null;
   }
-  if (isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) {
+  if (
+    isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd) ||
+    isPathAtOrUnder(relative, "src/gateway")
+  ) {
+    // Gateway's aggregate includes its isolated light project as well.
     return [targetArg];
   }
   const prefix = `${relative}/`;
@@ -1941,10 +1955,11 @@ export function resolveImportSpecifiers(
 
   // A .js runtime sibling must not hide the TypeScript source selected by
   // extension substitution. Combined graphs retain both kinds of consumers.
-  const resolved = [...new Set(candidates.filter((candidate) => fileSet.has(candidate)))];
-  return runtimeOnly || ![".js", ".jsx", ".mjs", ".cjs"].includes(ext)
-    ? resolved.slice(0, 1)
-    : resolved;
+  if (runtimeOnly || ![".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
+    const first = candidates.find((candidate) => fileSet.has(candidate));
+    return first === undefined ? [] : [first];
+  }
+  return [...new Set(candidates.filter((candidate) => fileSet.has(candidate)))];
 }
 
 // Full-inventory facts reached 16 MiB on main in October 2026; this is not a Git inventory.
@@ -2434,7 +2449,7 @@ function findDirectImporters(
 
 /** Prove an entry is unshared using the canonical targeted reverse-import scan. */
 export function hasImportGraphConsumers(
-  changedPaths: string[],
+  changedPaths: readonly string[],
   cwd = process.cwd(),
   options: ImportGraphOptions = {},
 ) {
@@ -2471,6 +2486,10 @@ export function hasImportGraphConsumers(
     return changedPaths.some((file) =>
       cached.graph.reverseImports.get(file)?.some((importer) => importer !== file),
     );
+  }
+  // Helper searches omit basenames, so only a complete cached graph can rule out sharing.
+  if (changedPaths.some((file) => file.startsWith("test/helpers/"))) {
+    return true;
   }
   const terms = [...termsByFile.values()].flat();
   const matches = listImportGraphGrepMatches(cwd, terms, options);
@@ -2546,7 +2565,11 @@ function getImportGraph(
   const missingKey = missingPaths.toSorted().join("\0");
   const cacheKey = importGraphCacheKey(cwd, options);
   const cached = cachedImportGraphs.get(cacheKey);
-  if (cached?.additionalPaths === missingKey) {
+  if (
+    cached?.additionalPaths === missingKey &&
+    cached.graph.files.length === files.length &&
+    cached.graph.files.every((file, index) => file === files[index])
+  ) {
     return cached.graph;
   }
   for (const file of missingPaths) {
@@ -2653,6 +2676,25 @@ export function hasImportGraphImpactOnTargets(
   const targets = Array.isArray(targetPaths) ? targetPaths : files.filter(targetPaths);
   if (targets.some((file) => changed.has(file))) {
     return true;
+  }
+  const cached = options.direct
+    ? cachedImportGraphs.get(importGraphCacheKey(cwd, options))
+    : undefined;
+  if (
+    cached?.graph.files === files &&
+    targets.every((file) => files.includes(file)) &&
+    cached.additionalPaths ===
+      changedPaths
+        .filter((file) => !files.includes(file))
+        .toSorted()
+        .join("\0")
+  ) {
+    // A full graph already owns these direct edges; reuse it without resolving
+    // the same inventory and dependencies for every route-owner query.
+    const targetSet = new Set(targets);
+    return changedPaths.some((file) =>
+      cached.graph.reverseImports.get(file)?.some((importer) => targetSet.has(importer)),
+    );
   }
   // Staged deletions have left the index, but surviving importers still own their edges.
   const fileSet = new Set([...files, ...changed]);
@@ -5537,6 +5579,9 @@ export function buildVitestRunPlans(
   }
 
   const nonTargetArgs = changedTargetArgs !== null ? activeForwardedArgs : remainingArgs;
+  prepareUnitFastTestFileInventory(
+    activeTargetArgs.map((target) => toRepoRelativeTarget(target, cwd)),
+  );
   const classifiedTargets = activeTargetArgs.map((targetArg) => ({
     targetArg,
     relative: toRepoRelativeTarget(targetArg, cwd),
@@ -5634,7 +5679,8 @@ export function buildVitestRunPlans(
     // A requested Gateway aggregate already owns its child tests. Watch also
     // keeps that aggregate; mixed E2E selections retain their serial build owner.
     const kind =
-      (targetKind === "gatewayDatabaseWorkers" ||
+      ((targetKind === "unitFastIsolated" && isPathAtOrUnder(relative, "src/gateway")) ||
+        targetKind === "gatewayDatabaseWorkers" ||
         (targetKind === "gatewayServer" && !isVitestConfigFileTarget(relative))) &&
       (watchMode || hasGatewayAggregateTarget)
         ? "gateway"
@@ -5750,7 +5796,14 @@ export function buildVitestRunPlans(
     ...impliedExtensionWorkerTargets,
   ];
   const previousWatchKinds = watchMode
-    ? new Set(classifiedTargets.map(({ targetArg }) => classifyTarget(targetArg, cwd, true)))
+    ? new Set(
+        classifiedTargets.map(({ targetArg, relative }) => {
+          const kind = classifyTarget(targetArg, cwd, true);
+          return kind === "unitFastIsolated" && isPathAtOrUnder(relative, "src/gateway")
+            ? "gateway"
+            : kind;
+        }),
+      )
     : new Set<string>();
   if (watchMode && (groupedTargets.size > 1 || previousWatchKinds.size > 1)) {
     if (impliedWatchWorkerTargets.length > 0 && previousWatchKinds.size === 1) {
@@ -5758,14 +5811,16 @@ export function buildVitestRunPlans(
       const wholeOwner = classifiedTargets.some(({ targetArg }) =>
         shouldUseWholeConfigTarget(previousKind, targetArg, cwd),
       );
+      const workerTests = [...databaseWorkerCoreTestFiles, ...databaseWorkerExtensionTestFiles];
+      if (wholeOwner) {
+        prepareUnitFastTestFileInventory(workerTests);
+      }
       return [
         {
           config: "test/vitest/vitest.database-worker-watch.config.ts",
           databaseWorkerWatchOwner: VITEST_CONFIG_BY_KIND[previousKind] ?? DEFAULT_VITEST_CONFIG,
           databaseWorkerWatchTests: wholeOwner
-            ? [...databaseWorkerCoreTestFiles, ...databaseWorkerExtensionTestFiles].filter(
-                (file) => classifyTarget(file, cwd, true) === previousKind,
-              )
+            ? workerTests.filter((file) => classifyTarget(file, cwd, true) === previousKind)
             : impliedWatchWorkerTargets,
           forwardedArgs: nonTargetArgs,
           includePatterns: wholeOwner

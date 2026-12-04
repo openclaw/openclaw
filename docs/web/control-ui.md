@@ -60,7 +60,10 @@ access. The Gateway continues to authorize every request.
 **Settings → Devices** displays the current device inventory while refreshing
 configuration separately. Binding controls keep their own loading and error
 state until configuration is available; a slow configuration read does not
-hold the inventory page open.
+hold the inventory page open. If a pairing request has no name, **Pending approval**
+shows your saved device alias only when the device ID and public key match the
+paired device. Otherwise it shows the device ID. You can copy the full ID from
+the request in either case.
 
 Device and command-approval panels build their contents when first opened, then
 keep them mounted when closed so drafts survive reopening. Summary rows continue
@@ -294,13 +297,13 @@ When opened through OpenClaw ID, the Control UI waits for the Loader's live conn
 
 After the connection and saved conversation are ready, chat fetches updates while the rest of the page loads. A slow or unavailable cache keeps the normal loading path.
 
-The saved sidebar also retains the session rows for its initial viewport, along with unread marks, activity and attention glyphs, pull-request badges, and the Inbox count. Reload starts at the top of the sidebar. Live facts replace this display projection together with the rows; pins outside the roster retain their saved presentation until their own details arrive. The Inbox button reserves its place while connecting.
+The saved sidebar also retains the session rows for its initial viewport, along with unread marks, activity and attention glyphs, pull-request badges, and the notification count. Reload starts at the top of the sidebar. Live facts replace this display projection together with the rows; pins outside the roster retain their saved presentation until their own details arrive. The **Notifications** button reserves its place while connecting.
 
-In the Inbox, select an approval's session title to open the chat that requested it. Opening the chat leaves the approval pending.
+In **Notifications**, select an approval's session title to open the chat that requested it. Opening the chat leaves the approval pending.
 
 The Online sidebar loads people's open and running session counts when you open it. Switching to Sessions or Pages stops those count refreshes; opening Online again loads current counts. Restoring a Sessions sidebar does not wait for Online counts.
 
-Message reactions appear in a compact tab on the message bubble. Flat agent replies have no bubble, so their tab leads the row under the reply and stays in place while the name, time and actions appear on hover. Open the tab to see each emoji count, including in read-only sessions. Desktop Chat Details lists automations after session information and task progress so arriving automation results keep those sections in place. The mobile composer reserves one activity row so arriving task and subagent status does not move the transcript.
+Message reactions appear in a compact tab on the message bubble. The tab shows a number only when at least two people react. Each person counts once, even if they use several emoji, and agent reactions don't add to that number. Flat agent replies have no bubble, so their tab leads the row under the reply and stays in place while the name, time and actions appear on hover. Open the tab to see each emoji count, including in read-only sessions. Desktop Chat Details lists automations after session information and task progress so arriving automation results keep those sections in place. The mobile composer reserves one activity row so arriving task and subagent status does not move the transcript.
 
 The desktop **Subagents** tab places nested subagents beneath the subagent that started them. Each row keeps its own activity and controls. Floating **Details** and the mobile list remain compact, direct-child views.
 
@@ -467,6 +470,8 @@ In a session’s menu, open **View → Speech bubbles** to switch that conversat
 
 Automation inputs appear as compact, collapsed activity rows instead of message bubbles. Expand a row to read the full prompt and access its message actions. Each automation input stays separate, even when several jobs run in the same conversation. The expanded **From** link opens that automation's History tab and highlights the originating run; open the run's transcript from History when needed.
 
+An automation turn that runs in a conversation is that conversation's run, the same as a turn you started. The chat and its sidebar row show it running, **Stop** ends it, and a message you send steers it. Stop in another conversation does not affect it. The automation records a stopped turn as a cancellation, not a failure.
+
 Thinking, speed, and context-window changes stay synchronized across panes showing the same session. While a change is pending, the latest selection remains visible. A rejected change restores the latest confirmed value. Delayed events from a replaced session leave the current transcript and unsent draft intact.
 
 While an agent works, completed commentary or preambles appear inline in the
@@ -499,6 +504,9 @@ viewers without steer access, tools that cannot be interrupted safely, and
 runtimes without tool interruption, the newest waiting message shows a muted
 **Steering…** label instead; hovering it explains what the steer is waiting for.
 A refused **Send now** returns the row to **Steering…** without a separate error.
+A steer sent while the model is still answering, with no tool running, also shows
+**Steering…**; it reaches the model on its next turn. This includes steers into
+an automation turn that runs in the chat.
 Tools that cannot be interrupted safely include Code Mode aggregate tools and
 native or remote backends, which do not support tool-only interruption.
 
@@ -573,7 +581,9 @@ Open **Processes** from the chat header's **Layout** menu or the side-panel **+*
 menu to inspect the conversation's background exec commands. It is separate from
 **Subagents**. Running and retained finished processes show status and elapsed
 time. **Finished** starts collapsed; click its heading to expand or collapse the
-list. Selecting a process opens its recent output. **Stop** targets that exact
+list. A process shows its supplied title, or a short command name if it has no title.
+Selecting it shows recent output. The command itself is in the tool call's details
+in chat. Output redirected to a file does not appear in this pane. **Stop** targets that exact
 process, not the parent conversation or another command with the same name.
 Details and Processes panels viewing the same session share one observation and
 refresh when its background processes change. Changes are batched over five seconds;
@@ -600,7 +610,9 @@ using the current connection.
 Personal sidebar sections have been retired. Their conversations are not deleted
 or moved. If an older conversation is no longer visible in the sidebar, find it
 in **Sessions** and use **Pin session** to keep it in view. **Move to group**
-still changes shared group membership.
+still changes shared group membership. Moving a conversation from **Pinned** to a named
+sidebar group removes your personal pin once the move is confirmed. If the move
+fails, the conversation stays pinned.
 
 Dragging a session between shared sidebar groups updates its placement immediately. A successful
 save keeps that placement even if the subsequent list refresh fails; the UI reports
@@ -675,6 +687,10 @@ recorded time, such as artifacts, follow in default order. The grid shows image
 previews once they load and large file icons for other files; untitled images
 show their picture without a caption. The choice is remembered in this browser
 for every session's Files panel. The project tree keeps its folder structure.
+
+Use **Show in chat** beside an attachment to jump to the message that shared it.
+If a transcript search is filtering the conversation, the jump clears the filter
+so you can read the original message.
 
 The **Review** file menu offers **Edit file** when the file reader confirms editing
 is available. Readable files keep **Open file** and their supported Markdown and
@@ -799,10 +815,13 @@ read succeeds. Failed summary reads show **Failed** instead of an unexplained
 with **Refresh** available; previously loaded jobs remain visible while a
 refresh is pending or fails.
 
-Open **Customize → Templates** (find **Customize** in **Pages** if it is not pinned),
-or visit `/templates`, to discover official Templates.
+To discover official Templates, open the agent switcher from the avatar at the top
+of the left rail, choose **New agent**, then select **Browse templates**
+next to the dialog’s Close button. You can also open
+**Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
+or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit
-`gateway.controlUi.experimental.templates: false` hides the Templates entry and
+`gateway.controlUi.experimental.templates: false` hides the Templates entries and
 direct visits to discovery or details. The former `/agents` overview is removed.
 
 To browse sessions across agents, choose the **Show all** tile in the agent

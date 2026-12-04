@@ -109,7 +109,7 @@ async function takeRunSlot(
         return false as const;
       });
       if (answer === true) {
-        return waited ? "taken-after-wait" : "taken";
+        return "taken";
       }
       if (answer === "stale") {
         // Before any wait a stale receipt goes ahead: the checks that follow the trigger stop it.
@@ -343,6 +343,8 @@ export async function launchCronRun(
         job: admittedJob,
         taskRunId,
         activeJobMarker,
+        // Capture the acknowledged edit at completion, before finalization can wait for a write.
+        onceIntervalChangeId: activeJobMarker?.onceIntervalChangeId,
         runReceipt: entry.runReceipt,
         runReceiptContext: pending.context,
         startedAt: entry.runReceipt.startedAtMs,

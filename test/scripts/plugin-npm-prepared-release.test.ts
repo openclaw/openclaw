@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createReleaseEvidenceReplay } from "../../scripts/lib/release-evidence-replay.mjs";
 import {
   authenticatePreparedNpmArtifact,
+  awaitCoreStartVisibility,
   consumePreparedNpmPackage,
   createPreparedNpmRelease,
   createPreparedNpmCapacityObserver,
@@ -22,6 +23,7 @@ import { writePublishablePluginFixture } from "../helpers/publishable-plugin-fix
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 import {
+  createNpmPublicationReadbackFixture,
   packNpmFixture,
   npmRegistryPackument,
   npmWorkflowRun,
@@ -622,7 +624,12 @@ it("consumes the original qualified package in another run without a source inst
   let verificationAttempt = 0;
   let firstPackumentRead: (() => void) | undefined;
   const deferral = { packageName: entry.packageName, version, sourceSha };
-  const verify = (requirePublished: boolean, corePluginDeferrals: (typeof deferral)[] = []) =>
+  const verify = (
+    requirePublished: boolean,
+    corePluginDeferrals: (typeof deferral)[] = [],
+    childPublication?: Awaited<ReturnType<typeof createNpmPublicationReadbackFixture>>["options"],
+    authDeferred?: string[],
+  ) =>
     selectUnpublishedPreparedNpmPackages({
       ...consumeParams,
       outputDir: join(root, `registry-verification-${++verificationAttempt}`),
@@ -630,7 +637,12 @@ it("consumes the original qualified package in another run without a source inst
       packages: [consumeParams.package],
       requirePublished,
       corePluginDeferrals,
+      authDeferred,
+      childPublication: childPublication && { ...childPublication, npmDistTag: "beta" },
       fetchImpl: async (url: string) => {
+        if (childPublication && /\/artifacts\/(43|44)(?:\/zip)?$/u.test(url)) {
+          return childPublication.fetchImpl(url);
+        }
         if (!url.startsWith("https://registry.npmjs.org/")) {
           return consumeParams.fetchImpl(url);
         }
@@ -659,10 +671,26 @@ it("consumes the original qualified package in another run without a source inst
   expect(await verify(false)).toEqual([consumeParams.package]);
   vi.stubEnv("OPENCLAW_NPM_READBACK_TIMEOUT_MS", "25");
   await expect(verify(true)).rejects.toThrow(
-    `Plugin npm child completed; final roster readback for @openclaw/demo@${version}: ` +
-      `@openclaw/demo@${version}: exact version is not visible at https://registry.npmjs.org/%40openclaw%2Fdemo; verification pending. Retry readback, not publication.`,
+    `Plugin npm child completed; final roster readback: 0/1 readable, core start needs 1; ` +
+      `pending @openclaw/demo@${version}. Retry readback, not publication.`,
   );
-  expect(await verify(true, [deferral])).toEqual([]);
+  const operatorDeferred: string[] = [];
+  expect(await verify(true, [deferral], undefined, operatorDeferred)).toEqual([]);
+  // Operator-approved deferrals are recorded in the receipt; only child checkpoints report red.
+  expect(operatorDeferred).toEqual([]);
+  const child = await createNpmPublicationReadbackFixture(join(root, "child"), "deferred-auth");
+  const authDeferred: string[] = [];
+  expect(await verify(true, [], child.options, authDeferred)).toEqual([]);
+  expect(authDeferred).toEqual([entry.packageName]);
+  const childWithoutCheckpoint = await createNpmPublicationReadbackFixture(
+    join(root, "no-checkpoint"),
+  );
+  await expect(verify(true, [], childWithoutCheckpoint.options)).rejects.toThrow(
+    "0/1 readable, core start needs 1",
+  );
+  await expect(
+    verify(true, [], { ...child.options, parentRunAttempt: child.options.parentRunAttempt + 1 }),
+  ).rejects.toThrow("checkpoint differs from the approved parent");
   await expect(
     verify(true, [{ ...deferral, packageName: "@openclaw/unselected" }]),
   ).rejects.toThrow("outside the original qualified roster");
@@ -670,6 +698,7 @@ it("consumes the original qualified package in another run without a source inst
   published.dist.integrity = "sha512-conflicting";
   await expect(verify(false)).rejects.toThrow("registry bytes conflict");
   await expect(verify(true, [deferral])).rejects.toThrow("registry bytes conflict");
+  await expect(verify(true, [], child.options)).rejects.toThrow("registry bytes conflict");
 });
 function registryFixture() {
   const bytes = Buffer.from("exact qualified bytes");
@@ -724,6 +753,58 @@ it("rejects a zero readback timeout", async () => {
   vi.stubEnv("OPENCLAW_NPM_READBACK_TIMEOUT_MS", "0");
   const { verify } = registryFixture();
   await expect(verify({ allowMissing: false })).rejects.toThrow("OPENCLAW_NPM_READBACK_TIMEOUT_MS");
+});
+
+it("starts core once every publish is accepted and 90% of plugins read back", async () => {
+  const root = tempRoot();
+  const packages = Array.from({ length: 10 }, (_, index) => {
+    const bytes = Buffer.from(`plugin ${index}`);
+    const tarballPath = join(root, `plugin-${index}.tgz`);
+    writeFileSync(tarballPath, bytes);
+    const entry = {
+      extensionId: `plugin-${index}`,
+      packageName: `@openclaw/plugin-${index}`,
+      version,
+      publishTag: "beta",
+      route: "npm-oidc",
+    };
+    return { entry, tarballPath, bytes };
+  });
+  const missing = new Set<string>();
+  const conflicting = new Set<string>();
+  const fetchImpl = async (url: string) => {
+    const item = packages.find(({ entry }) => url.includes(entry.extensionId));
+    if (!item) {
+      throw new Error(`unexpected fetch ${url}`);
+    }
+    if (url.endsWith(".tgz")) {
+      return new Response(new Uint8Array(item.bytes));
+    }
+    const packument = npmRegistryPackument(item.entry.packageName, version, item.bytes);
+    if (missing.has(item.entry.extensionId)) {
+      // Fresh packages can 404 at the CDN after npm accepted the publish.
+      return new Response("missing", { status: 404 });
+    }
+    if (conflicting.has(item.entry.extensionId)) {
+      packument.versions[version]!.dist.integrity = "sha512-conflicting";
+    }
+    return Response.json(packument);
+  };
+  const run = () => awaitCoreStartVisibility(packages, { fetchImpl });
+  vi.stubEnv("OPENCLAW_NPM_READBACK_TIMEOUT_MS", "25");
+  const summary = join(root, "summary.md");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", summary);
+
+  missing.add("plugin-9");
+  await expect(run()).resolves.toBeUndefined();
+  expect(readFileSync(summary, "utf8")).toContain(
+    `Starting core with 9/10 accepted plugin publications readable; still propagating: @openclaw/plugin-9@${version}.`,
+  );
+  missing.add("plugin-8");
+  await expect(run()).rejects.toThrow("8/10 readable, core start needs 9");
+  missing.clear();
+  conflicting.add("plugin-3");
+  await expect(run()).rejects.toThrow("registry bytes conflict");
 });
 
 it("refuses to bootstrap a removed OIDC package", async () => {

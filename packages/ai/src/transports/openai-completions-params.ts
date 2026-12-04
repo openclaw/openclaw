@@ -356,7 +356,7 @@ export function buildOpenAICompletionsRequest(
   }
   let directToolProjection: ReturnType<typeof projectOpenAITools> | undefined;
   // An empty tools array is never sent: OpenAI accepts its absence, and some
-  // servers reject `[]` (#53472). A request without tools says nothing about tools.
+  // servers reject `[]`. A request without tools says nothing about tools.
   if (supportsTools && converted) {
     if (policy.mode === "direct") {
       directToolProjection = converted.projection;

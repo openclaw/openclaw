@@ -6,6 +6,7 @@ import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildAgentSystemPrompt } from "../../agents/system-prompt.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createGatewayTool } from "../../agents/tools/gateway-tool.js";
@@ -99,17 +100,20 @@ async function invoke(
   client: unknown = null,
   context: PolicyContext = { getRuntimeConfig: () => ({}), broadcast: vi.fn() },
 ) {
-  const { updateRunHandler } = await import("./update-run.js");
+  const { routedUpdateHandlers } = await import("./update-run.js");
   const respond = vi.fn();
   const { broadcast } = context;
-  await updateRunHandler({
+  await expectDefined(
+    routedUpdateHandlers["update.run"],
+    "routed update.run handler",
+  )({
     req: { type: "req", id: "1", method: "update.run" },
     params,
     client,
     isWebchatConnect: () => false,
     respond,
     context,
-  } as unknown as Parameters<typeof updateRunHandler>[0]);
+  } as unknown as Parameters<NonNullable<(typeof routedUpdateHandlers)["update.run"]>>[0]);
   expect(respond).toHaveBeenCalledOnce();
   return { respond, payload: respond.mock.calls[0]?.[1], broadcast };
 }
@@ -134,6 +138,83 @@ async function invokeInstalledUpdate(prepare: (root: string) => Promise<void>) {
   expect(broadcast).not.toHaveBeenCalled();
   return respond;
 }
+
+it("resolves every advertised update method to its current owner", async () => {
+  const { routedUpdateHandlers } = await import("./update-run.js");
+  const { coreGatewayHandlers } = await import("./core-handlers.js");
+  const { prepareGatewayRequestHandler } = await import("./lazy-core-handlers.js");
+  expect(Object.keys(routedUpdateHandlers).toSorted()).toEqual([
+    "update.hold",
+    "update.recovery.cleanup",
+    "update.report",
+    "update.run",
+    "update.runs.get",
+    "update.runs.list",
+    "update.status",
+  ]);
+  for (const [method, handler] of Object.entries(routedUpdateHandlers)) {
+    expect(
+      await prepareGatewayRequestHandler(expectDefined(coreGatewayHandlers[method], method)),
+    ).toBe(handler);
+  }
+});
+
+it.each(["git", "package"] as const)(
+  "awaits one acknowledgement before preparing a %s update",
+  async (kind) => {
+    install.kind = kind;
+    const notifier = await preparePolicyCase({});
+    const entered = createDeferred();
+    const delivered = createDeferred<{ delivered: boolean; owned: boolean }>();
+    const notify = vi.fn(() => {
+      entered.resolve();
+      return delivered.promise;
+    });
+    notifier.mockResolvedValue(notify);
+    const running = invoke({}, null, expectDefined(policyHost.context, "policy context"));
+    try {
+      await Promise.race([entered.promise, running]);
+      expect(prepareUpdate).not.toHaveBeenCalled();
+      expect(notify).toHaveBeenCalledOnce();
+    } finally {
+      delivered.resolve({ delivered: true, owned: true });
+    }
+    const { payload } = await running;
+    expect(payload).toMatchObject({ ok: true, ackDelivered: true, ackQueued: true });
+    await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
+    expect(prepareUpdate).toHaveBeenCalledWith(expect.objectContaining({ runId: payload.runId }));
+  },
+);
+
+it.each([
+  { target: { kind: "git", upstreamRef: "origin/main", upstreamSha: "1234567" } },
+  { target: { kind: "git", upstreamRef: "origin/main", upstreamSha: "g".repeat(40) } },
+  { target: { kind: "git", upstreamRef: "origin/main branch", upstreamSha: "a".repeat(40) } },
+  { target: { kind: "package", upstreamRef: "origin/main", upstreamSha: "a".repeat(40) } },
+  { target: "origin/main" },
+])("refuses malformed update targets before preparation: $target", async (params) => {
+  const { respond } = await invoke(params);
+  expect(respond).toHaveBeenCalledExactlyOnceWith(
+    false,
+    undefined,
+    expect.objectContaining({ code: "INVALID_REQUEST" }),
+  );
+  expect(await listUpdateRunsAsync()).toEqual([]);
+  expect(prepareUpdate).not.toHaveBeenCalled();
+  expect(scheduleGatewayRestart).not.toHaveBeenCalled();
+});
+
+it.each([
+  { outcome: { status: "current", pluginsChanged: true }, restart: true },
+  { outcome: { status: "current", pluginsChanged: false }, restart: false },
+  { outcome: { status: "failed" }, restart: false },
+])("restarts only a changed prepared runtime: $outcome", async ({ outcome, restart }) => {
+  prepareUpdate.mockResolvedValueOnce(outcome as never);
+  await invoke({});
+  await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
+  await prepareUpdate.mock.results[0]?.value;
+  expect(scheduleGatewayRestart).toHaveBeenCalledTimes(restart ? 1 : 0);
+});
 
 it("refuses an app-owned Gateway update before delegation, history, or restart effects", async () => {
   const installOwner = createMacosAppInstallOwner();
@@ -247,7 +328,7 @@ it("restarts into the prepared release after the requested delay", async () => {
   expect(payload).toMatchObject({ ok: true });
   await vi.waitFor(() =>
     expect(scheduleGatewayRestart).toHaveBeenCalledWith(
-      expect.objectContaining({ reason: "update.run", delayMs: 7000 }),
+      expect.objectContaining({ reason: "update.run", updateRunId: payload.runId, delayMs: 7000 }),
     ),
   );
 });

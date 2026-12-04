@@ -458,6 +458,10 @@ shortcut behavior.
 
 Open Quick Chat with `Ctrl+Shift+Space` or the **Quick Chat** tray item. The agent
 chip shows the configured avatar, emoji, or monogram; select it to switch agents.
+If the Gateway requires an explicit choice, pressing Return opens the picker and
+keeps your draft. Choose an agent, then press Return to send. If the selected
+agent changes before Quick Chat sends, it keeps your draft instead of sending
+to a different agent. Check the updated chip, then press Return to send.
 Messages use the selected agent's main session and honor global session scope.
 The native Rust client owns a persistent Ed25519 device identity. It uses the
 CLI handoff's shared token or password only to bootstrap pairing, then stores and
@@ -495,6 +499,26 @@ reply streams, then send it when the turn finishes. Return sends, Shift-Return
 adds a newline, and `Ctrl+Enter` sends and opens the dashboard. **Open dashboard**
 is also available beside the composer controls. Press `Esc` to dismiss the bar
 and its reply.
+
+To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
+composer once the Gateway acknowledges the command, including when there was
+nothing to stop. It does not start a new reply. If the acknowledgment is lost
+while stopping a reply started in Quick Chat, retrying the unchanged `/stop`
+targets only that reply, not a newer turn. This also applies if the reply already
+shows **Interrupted** when you first type `/stop` after reconnecting.
+If Quick Chat says the conversation changed, open the original conversation in
+OpenClaw to stop its reply.
+
+If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps the
+partial text. When Quick Chat reconnects to the same Gateway, it checks the saved
+conversation for the complete reply. A saved or newly delivered answer replaces
+the partial text without resending your message or changing your next draft. If
+Quick Chat cannot confirm the complete reply, the interruption notice stays visible.
+If the Gateway confirms that the turn finished silently, Quick Chat clears the
+warning without adding a reply.
+If the Gateway confirms that the reply was stopped, Quick Chat shows **Stopped**
+instead of the connection warning. If the Gateway reports that the reply failed,
+Quick Chat shows the error in place of that warning and keeps your next draft.
 
 ## CLI and SSH alternative
 

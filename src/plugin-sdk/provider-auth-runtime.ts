@@ -1,5 +1,6 @@
 // Provider auth runtime helpers implement OAuth loopback, token exchange, and auth persistence.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import {
   ensureAuthProfileStore,
@@ -9,9 +10,11 @@ import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   startOAuthLoopbackCallbackServer,
+  waitForOAuthRedirect,
   type OAuthLoopbackCallbackServer,
 } from "../infra/oauth-loopback-callback.js";
 import {
+  ProviderAuthFailure,
   providerAuthFailureFromOAuthError,
   type ProviderAuthFailureReason,
 } from "../plugins/provider-auth-failure.js";
@@ -58,6 +61,13 @@ export async function startProviderOAuthLoopbackCallbackServer(
 ): Promise<OAuthLoopbackCallbackServer> {
   return await startOAuthLoopbackCallbackServer(params);
 }
+
+/**
+ * Waits for the browser to return to a started loopback listener or for the person to paste the
+ * address the browser ended on; the first answer wins and the paste is cancelled. Pass
+ * `server: undefined` when the listener could not bind, so the paste alone answers.
+ */
+export { waitForOAuthRedirect };
 
 /**
  * Non-secret auth profile metadata used by provider discovery helpers.
@@ -203,6 +213,11 @@ export async function waitForLocalOAuthCallback(params: {
    * IdP hosts allowed to receive CORS echo on loopback callback preflights.
    */
   corsOriginAllowlist?: readonly string[];
+  /**
+   * Asks the person to paste the address the browser ended on, racing the listener; resolves only
+   * with input that answers this sign-in. A busy port leaves the paste as the only answer.
+   */
+  paste?: (signal: AbortSignal) => Promise<string>;
 }): Promise<OAuthCallbackResult> {
   const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 1);
   const callbackUrl = new URL(params.redirectUri);
@@ -211,47 +226,69 @@ export async function waitForLocalOAuthCallback(params: {
   const resolveOAuthCallbackOrigin = buildOAuthCallbackOriginResolver(params.corsOriginAllowlist);
   const hasCorsOriginAllowlist =
     params.corsOriginAllowlist?.some((host) => host.trim().length > 0) ?? false;
-  const callback = await startOAuthLoopbackCallbackServer({
-    redirectUrl: callbackUrl,
-    expectedState: params.expectedState,
-    timeoutMs,
-    ...(params.hostname ? { bindHostname: params.hostname } : {}),
-    ...(params.signal ? { signal: params.signal } : {}),
-    // A refusal keeps the listener open so the user can go back and allow access.
-    ...(params.onProgress
-      ? {
-          onRefusal: (error) => {
-            const failure = providerAuthFailureFromOAuthError(error);
-            params.onProgress?.(failure.message, failure.reason);
-          },
-        }
-      : {}),
-    resolveCorsOrigin: hasCorsOriginAllowlist
-      ? resolveOAuthCallbackOrigin
-      : (originHeader) => {
-          const value = Array.isArray(originHeader) ? originHeader[0] : originHeader;
-          return value && isHttpOrigin(value) ? value : undefined;
-        },
-    renderSuccess: () => ({
-      body: renderOAuthPage({
-        title: params.successTitle,
-        heading: params.successTitle,
-        message: "You can close this window and return to OpenClaw.",
-      }),
-      contentType: "text/html; charset=utf-8",
-    }),
-  });
+  let callback: OAuthLoopbackCallbackServer | undefined;
+  let portBusy = false;
   try {
-    params.onProgress?.(
-      params.progressMessage ?? `Waiting for OAuth callback on ${params.redirectUri}...`,
-    );
-    const result = await callback.waitForCallback();
+    callback = await startOAuthLoopbackCallbackServer({
+      redirectUrl: callbackUrl,
+      expectedState: params.expectedState,
+      timeoutMs,
+      ...(params.hostname ? { bindHostname: params.hostname } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
+      // A refusal keeps the listener open so the user can go back and allow access.
+      ...(params.onProgress
+        ? {
+            onRefusal: (error) => {
+              const failure = providerAuthFailureFromOAuthError(error);
+              params.onProgress?.(failure.message, failure.reason);
+            },
+          }
+        : {}),
+      resolveCorsOrigin: hasCorsOriginAllowlist
+        ? resolveOAuthCallbackOrigin
+        : (originHeader) => {
+            const value = Array.isArray(originHeader) ? originHeader[0] : originHeader;
+            return value && isHttpOrigin(value) ? value : undefined;
+          },
+      renderSuccess: () => ({
+        body: renderOAuthPage({
+          title: params.successTitle,
+          heading: params.successTitle,
+          message: "You can close this window and return to OpenClaw.",
+        }),
+        contentType: "text/html; charset=utf-8",
+      }),
+    });
+  } catch (error) {
+    if (!params.paste || params.signal?.aborted) {
+      throw error;
+    }
+    portBusy = extractErrorCode(error) === "EADDRINUSE";
+  }
+  try {
+    if (callback) {
+      params.onProgress?.(
+        params.progressMessage ?? `Waiting for OAuth callback on ${params.redirectUri}...`,
+      );
+    }
+    const answer = waitForOAuthRedirect({
+      server: callback,
+      paste: params.paste,
+      expectedState: params.expectedState,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+    if (portBusy) {
+      // Said once the paste prompt is open, so setup apps show it beside that field.
+      const failure = new ProviderAuthFailure("callback_port_busy");
+      params.onProgress?.(failure.message, failure.reason);
+    }
+    const result = await answer;
     if (result.type === "oauth_error") {
       throw providerAuthFailureFromOAuthError(result.error);
     }
     return { code: result.code, state: result.state };
   } finally {
-    await callback.close();
+    await callback?.close();
   }
 }
 

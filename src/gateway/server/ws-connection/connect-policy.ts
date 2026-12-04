@@ -24,8 +24,7 @@ export function shouldSkipControlUiPairing(params: {
   // friction without security value since any client can already connect
   // without credentials. Guard with isControlUi because this function is
   // called for ALL clients (not just Control UI) at the call site.
-  // Scope to operator role so node-role sessions still need device identity
-  // (#43478 was reverted for skipping ALL clients).
+  // Scope to operator role so node-role sessions still need device identity.
   if (params.isControlUi && params.role === "operator" && params.authMode === "none") {
     return "auth-none";
   }

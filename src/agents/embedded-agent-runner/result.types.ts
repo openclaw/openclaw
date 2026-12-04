@@ -43,6 +43,7 @@ export type EmbeddedAgentMeta = {
   cliSessionBinding?: CliSessionBinding;
   clearCliSessionBinding?: boolean;
   compactionCount?: number;
+  compactionSkipReason?: string;
   /**
    * Token count estimate after the most recent successful auto-compaction.
    * Used as the freshest context snapshot when the follow-up model call omits
@@ -133,11 +134,20 @@ export type EmbeddedRunFailureSignal = {
   fatalForCron: true;
 };
 
-export type EmbeddedRunTerminalToolFailure = {
-  source: "tool";
-  toolName: "exec" | "wait";
-  code: "UNKNOWN_TOOL_ID";
-};
+export type EmbeddedRunTerminalToolFailure =
+  | {
+      source: "tool";
+      toolName: "exec" | "wait";
+      code: "UNKNOWN_TOOL_ID";
+      configuredToolName?: never;
+    }
+  | {
+      source: "tool";
+      toolName: "dispatch_action";
+      code: "UNKNOWN_TOOL_ID";
+      /** A tool the run's own allowlist names; never model-supplied text alone. */
+      configuredToolName: string;
+    };
 
 export type EmbeddedAgentRunMeta = {
   /** Optional content-free facts from the selected failed agent attempt. */

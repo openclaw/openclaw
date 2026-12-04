@@ -172,7 +172,7 @@ checks also default to five minutes.
     - If its bin directory was missing from the caller's original `PATH`, the final summary keeps the shell setup step visible, prints a shell-specific PATH repair, and uses the quoted executable path for immediate commands. A piped installer cannot change its parent shell's environment.
     - npm-prefix and daemon-status checks use a default five-second timeout; completed checks return without waiting for that deadline.
     - For an unconfigured install, starts onboarding before doctor or gateway checks. With `--no-onboard` or no TTY, it prints the command to finish setup later.
-    - For a configured install, refreshes and restarts a loaded gateway service best-effort and runs repair Doctor. Upgrade repair failures are fatal; plugin update failures remain warnings.
+    - For a configured install, runs repair Doctor and refreshes the Gateway service, keeping its recorded `--port`. On Linux, an enabled but inactive service stays stopped: the installer refreshes its files without starting it. A running service still restarts, and a failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
     - When `--verify` runs, it checks the installed version and checks gateway health only after configuration exists.
 
   </Step>
@@ -199,7 +199,7 @@ A mismatched packaged pin fails verification. Published releases that omit
 that file, including `2026.10.1`, use the verified pin from their exact release
 tag and must report the requested version through the generated launcher.
 Custom package specs still require a bundled pin. Re-running with a newer release stages its new pin and re-pins an
-existing Gateway service without resetting configuration.
+existing Gateway service without resetting configuration. A stopped Linux service is re-pinned without starting it if the installed CLI supports file-only refresh.
 These service re-pins leave state and configuration untouched; run Doctor
 separately when you need repairs or migrations.
 If a shell profile cannot be safely updated, installation continues and prints
@@ -407,9 +407,20 @@ Quote `--prefix` and `--git-dir` values containing spaces or shell characters wh
     installed wrapper exits successfully with a nonempty version.
   </Step>
   <Step title="Refresh loaded gateway service">
-    If a gateway service is already loaded from that same prefix, the script runs
-    `openclaw gateway install --force`, which activates the replacement service,
-    and then checks gateway health best-effort.
+    If a Gateway service is already loaded from that same prefix, the script runs
+    `openclaw gateway install --force` with the service's recorded `--port`, if present.
+    On Linux, a cleanly stopped service stays stopped and enabled: only its files are
+    refreshed. Older CLIs that cannot refresh the files without starting the service
+    leave its definition alone. Running services still restart, and a failed service
+    can still start after repair. After activation the installer checks Gateway health
+    best-effort. After conversion to the resident launcher, the installed CLI must
+    identify the selected release and the
+    conversion must identify the previous installation: this prefix's private npm
+    package, or the selected Git checkout with this prefix's private Node. The
+    location of the launcher or a pinned Node alone does not prove
+    ownership. If a later update now names another resident release as its
+    previous installation, or an older CLI cannot identify the release, the
+    installer leaves the service alone.
   </Step>
   <Step title="Show PATH setup">
     If `<prefix>/bin` was not on `PATH` when the installer started, prints a
@@ -445,7 +456,7 @@ directory to `0700` if it is group- or world-writable. Service status checks do
 not change permissions. Foreign-owned directories and unsafe service directories
 still require operator repair before service installation.
 
-With `--node-only`, `install-cli.sh` stops after provisioning Node into `<prefix>/tools/node-v<version>` and updating the `<prefix>/tools/node` alias. It skips Git, OpenClaw installation, onboarding, and Gateway service work. This mode refuses musl Linux and FreeBSD. Update their system Node packages manually.
+With `--node-only`, `install-cli.sh` stops after provisioning Node into `<prefix>/tools/node-v<version>` and updating the `<prefix>/tools/node` alias. A repair extracts and checks the replacement before changing the active runtime. If extraction is interrupted, the installed CLI stays runnable; rerun the same command to finish repairing npm. This mode skips Git, OpenClaw installation, onboarding, and Gateway service work. It refuses musl Linux and FreeBSD. Update their system Node packages manually.
 
 With `--runtime-only`, the script installs Node and the CLI but skips Gateway
 service discovery, refresh, and onboarding, even if `--onboard` is also supplied.

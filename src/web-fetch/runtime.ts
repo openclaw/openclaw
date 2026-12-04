@@ -1,16 +1,11 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { resolveRuntimeConfigCacheKey } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { sortPluginEntriesForAutoDetect } from "../plugins/plugin-entry-order.js";
-import { getActivePluginRegistryVersion } from "../plugins/runtime.js";
 import type {
   PluginWebFetchProviderEntry,
   WebFetchProviderToolDefinition,
 } from "../plugins/types.js";
-import {
-  resolvePluginWebFetchProviders,
-  resolveRuntimeWebFetchProviders,
-} from "../plugins/web-fetch-providers.runtime.js";
+import { resolvePluginWebFetchProviders } from "../plugins/web-fetch-providers.runtime.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
 import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types.js";
 import {
@@ -28,19 +23,11 @@ type ResolveWebFetchDefinitionParams = {
   sandboxed?: boolean;
   runtimeWebFetch?: RuntimeWebFetchMetadata;
   providerId?: string;
-  preferRuntimeProviders?: boolean;
 };
 type WebFetchDefinitionResolution = {
   provider: PluginWebFetchProviderEntry;
   definition: WebFetchProviderToolDefinition;
 } | null;
-type WebFetchProviderCacheEntry = {
-  cacheKey: string;
-  configFingerprint: string;
-  providers: PluginWebFetchProviderEntry[];
-};
-
-const webFetchProviderCache = new WeakMap<OpenClawConfig, WebFetchProviderCacheEntry>();
 
 function hasEntryCredential(
   provider: WebProviderWithCredential,
@@ -97,47 +84,18 @@ export function resolveWebFetchDefinition(
     return "";
   }
 
-  function resolveWebFetchProvidersForOptions(): PluginWebFetchProviderEntry[] {
-    const config = options?.config;
-    const cacheKey = config
-      ? JSON.stringify([
-          getActivePluginRegistryVersion(),
-          options?.sandboxed === true,
-          options?.preferRuntimeProviders === true,
-        ])
-      : "";
-    const configFingerprint = config ? resolveRuntimeConfigCacheKey(config) : "";
-    const cached = config ? webFetchProviderCache.get(config) : undefined;
-    if (cached?.cacheKey === cacheKey && cached.configFingerprint === configFingerprint) {
-      return cached.providers;
-    }
-    const entries = sortPluginEntriesForAutoDetect(
-      options?.sandboxed
-        ? resolvePluginWebFetchProviders({
-            config: options?.config,
-            sandboxed: true,
-          })
-        : options?.preferRuntimeProviders
-          ? resolveRuntimeWebFetchProviders({
-              config: options?.config,
-            })
-          : resolvePluginWebFetchProviders({
-              config: options?.config,
-            }),
-    );
-    if (config && entries.length > 0) {
-      webFetchProviderCache.set(config, { cacheKey, configFingerprint, providers: entries });
-    }
-    return entries;
-  }
-
   const fetch = resolveWebProviderConfig(options?.config, "fetch") as WebFetchConfig;
   if (fetch?.enabled === false) {
     return null;
   }
   const runtimeWebFetch =
     options?.runtimeWebFetch ?? getActiveRuntimeWebToolsMetadataFromState()?.fetch;
-  const providers = resolveWebFetchProvidersForOptions();
+  const providers = sortPluginEntriesForAutoDetect(
+    resolvePluginWebFetchProviders({
+      config: options?.config,
+      ...(options?.sandboxed ? { sandboxed: true } : {}),
+    }),
+  );
   if (providers.length === 0) {
     return null;
   }

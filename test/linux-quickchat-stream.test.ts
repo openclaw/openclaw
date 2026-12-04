@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { expect, it as test } from "vitest";
+import { formatProviderRejectionMarkdown } from "../src/shared/provider-rejection-text.js";
 
+const providerRejectionSource = readFileSync(
+  new URL("../apps/linux/ui/provider-rejection-text.generated.js", import.meta.url),
+  "utf8",
+);
 const quickchatSource = readFileSync(
   new URL("../apps/linux/ui/quickchat.js", import.meta.url),
   "utf8",
@@ -131,7 +136,13 @@ function createFakeElement(tagName = "div") {
 }
 
 function createQuickChatHarness(
-  options: { initialize?: boolean; deferRegistration?: boolean; deferReady?: boolean } = {},
+  options: {
+    initialize?: boolean;
+    deferRegistration?: boolean;
+    deferReady?: boolean;
+    silentRunId?: string;
+    savedReply?: { runId: string; text: string };
+  } = {},
 ): Record<string, any> {
   const browserBindingsEnd = quickchatSource.indexOf("elements.input.addEventListener");
   assert.notEqual(browserBindingsEnd, -1, "quickchat browser binding boundary");
@@ -144,6 +155,7 @@ function createQuickChatHarness(
   const ready = Promise.withResolvers<boolean>();
   let nativeReady = !options.initialize;
   let nativeVisible = true;
+  let defaultAgent = { id: "work", name: "Work", isDefault: true };
   const refreshes: Pending<unknown>[] = [];
   let deferRefresh = false;
   const widgetSyncs: Array<Pending<void> & { args: Record<string, unknown> }> = [];
@@ -187,6 +199,7 @@ function createQuickChatHarness(
             widgets?: unknown[];
             expanded?: boolean;
             gatewayGeneration?: number;
+            runId?: string;
           },
         ) {
           calls.push({ method, args: args ?? {} });
@@ -202,10 +215,21 @@ function createQuickChatHarness(
             }
             return Promise.resolve(nativeReady);
           }
+          if (method === "quickchat_confirm_silent_reply") {
+            return Promise.resolve(
+              options.silentRunId !== undefined && args?.runId === options.silentRunId,
+            );
+          }
           if (method === "quickchat_send") {
             return new Promise((resolve, reject) => {
               sends.push({ resolve, reject });
             });
+          }
+          if (method === "quickchat_recover_reply") {
+            const saved = options.savedReply;
+            return saved && saved.runId === args?.runId
+              ? Promise.resolve([{ role: "assistant", content: saved.text }])
+              : Promise.reject(new Error("No matching completed reply"));
           }
           if (method === "quickchat_refresh_widget_surface") {
             widgetSurfaceRefreshCount += 1;
@@ -238,7 +262,7 @@ function createQuickChatHarness(
             return Promise.resolve([]);
           }
           if (method === "quickchat_identity") {
-            return Promise.resolve({ id: "work", name: "Work", isDefault: true });
+            return Promise.resolve(defaultAgent);
           }
           return Promise.resolve(true);
         },
@@ -311,6 +335,7 @@ function createQuickChatHarness(
     URL,
     TextEncoder,
   };
+  vm.runInNewContext(providerRejectionSource, browserContext);
   const initialized = vm.runInNewContext(
     `${options.initialize ? "(async () => {" : ""}
 ${quickchatSource.slice(0, browserBindingsEnd)}
@@ -331,7 +356,10 @@ this.harness = {
   pendingCount() { return pendingChatEvents.length; },
   activeRunId() { return activeReply?.runId ?? null; },
   replyText() { return elements.replyText.textContent; },
+  replyAgentName() { return elements.replyAgentName.textContent; },
+  composerAgentName() { return elements.agentChip.title; },
   replyError() { return elements.replyError.textContent; },
+  replyState() { return elements.replyState.textContent; },
   readOnly() { return elements.input.readOnly; },
   sendDisabled() { return elements.send.disabled; },
   thinking() { return !elements.replyThinking.hidden; },
@@ -351,6 +379,7 @@ ${options.initialize ? `${quickchatSource.slice(browserBindingsEnd)}\n})()` : ""
       pendingAt(sends, index, "send").resolve({
         gatewayGeneration: 1,
         status: "started",
+        agentName: "Work",
         ...value,
       });
     },
@@ -360,6 +389,9 @@ ${options.initialize ? `${quickchatSource.slice(browserBindingsEnd)}\n})()` : ""
     event: (runId: string, state: string, details: Record<string, unknown> = {}) =>
       browserContext.harness.handleChatEvent(chatEvent(runId, state, details)),
     sendCount: () => sends.length,
+    setDefaultAgent: (id: string, name: string) => {
+      defaultAgent = { id, name, isDefault: true };
+    },
     calls,
     callsFor: (method: string) => calls.filter((call) => call.method === method),
     visibilityCalls: () =>
@@ -449,8 +481,8 @@ function expectState(
   expect(actual).toMatchObject(expected);
 }
 
-function readyHarness(message: string) {
-  const harness = createQuickChatHarness();
+function readyHarness(message: string, options?: Parameters<typeof createQuickChatHarness>[0]) {
+  const harness = createQuickChatHarness(options);
   harness.setGatewayUp();
   harness.setMessage(message);
   return harness;
@@ -619,15 +651,33 @@ test("widget URLs stay inside the capability-scoped Canvas host", () => {
   }
 });
 
+test("a confirmed silent retry finishes the reply and unlocks the next draft", async () => {
+  const harness = readyHarness("Finish silently");
+  const retry = harness.send(false);
+  harness.event("silent-run", "delta", { message: { role: "assistant", content: "Working." } });
+  harness.resolveSend({ ...chatTarget("silent-run"), status: "ok", recoveredMessages: [] });
+  await retry;
+  await harness.advanceTime(450);
+  expectState(harness, { draft: "", replyText: "Working.", thinking: false });
+  harness.setMessage("Next draft");
+  expectState(harness, { sendDisabled: false });
+});
+
 test("a cached terminal retry presents the recovered reply and unlocks without another event", async () => {
   const harness = readyHarness("recover my reply");
   const first = harness.send(false);
   harness.rejectSend("ACK connection closed");
   await first;
+  const failedRecovery = harness.send(false);
+  harness.rejectSend("The message completed, but its reply could not be recovered.");
+  await failedRecovery;
   assert.equal(harness.draft(), "recover my reply");
   harness.emitGatewayState({ state: "down" });
   await harness.drain();
+  harness.setDefaultAgent("writer", "Writer");
   harness.setGatewayUp();
+  await harness.drain();
+  assert.equal(harness.composerAgentName(), "Writer");
   const retry = harness.send(false);
   harness.resolveSend({
     ...chatTarget("retained-key"),
@@ -638,14 +688,20 @@ test("a cached terminal retry presents the recovered reply and unlocks without a
   });
   await retry;
   await harness.advanceTime(450);
-  expectState(harness, { replyText: "The saved answer.", thinking: false, readOnly: false });
+  expectState(harness, {
+    replyText: "The saved answer.",
+    replyAgentName: "Work",
+    composerAgentName: "Writer",
+    thinking: false,
+    readOnly: false,
+  });
   harness.event("other-run", "final", {
     message: { role: "assistant", content: "unrelated" },
   });
   assert.equal(harness.replyText(), "The saved answer.");
   harness.setMessage("next turn");
   const next = harness.send(false);
-  assert.equal(harness.sendCount(), 3);
+  assert.equal(harness.sendCount(), 4);
   harness.resolveSend(chatTarget("next-key"));
   await next;
   await harness.advanceTime(450);
@@ -653,12 +709,228 @@ test("a cached terminal retry presents the recovered reply and unlocks without a
   harness.setMessage("A prepared follow-up");
   assert.equal(harness.sendDisabled(), true);
   await harness.send(false);
-  assert.equal(harness.sendCount(), 3, "ordinary started ACK still waits for its final");
+  assert.equal(harness.sendCount(), 4, "ordinary started ACK still waits for its final");
   harness.event("other-run", "final");
   assert.equal(harness.sendDisabled(), true);
   harness.event("next-key", "final");
   expectState(harness, { readOnly: false, sendDisabled: false, draft: "A prepared follow-up" });
 });
+
+test("/stop can interrupt the reply streaming in Quick Chat", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "first");
+  harness.event("first", "delta", { message: { content: "Partial" } });
+  await harness.advanceTime(450);
+  harness.setMessage("/stop");
+  assert.equal(harness.sendDisabled(), false);
+  const stopping = harness.send(false);
+  expect(harness.callsFor("quickchat_send").at(-1)?.args.expectedReply).toEqual({
+    sessionKey: "global",
+    agentId: "work",
+    gatewayGeneration: 1,
+  });
+  harness.event("first", "aborted");
+  harness.resolveSend({ sessionKey: "global", ok: true, aborted: true, runIds: ["first"] });
+  await stopping;
+  expectState(harness, {
+    activeRunId: "first",
+    replyState: "Stopped",
+    replyText: "Partial\n\n(stopped)",
+    draft: "",
+  });
+});
+
+test("/stop after reconnect shows the abort and retries only that reply if the receipt is lost", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "first");
+  harness.event("first", "delta", { message: { content: "Partial" } });
+  harness.emitGatewayState({ state: "down" });
+  harness.setGatewayUp();
+  await harness.advanceTime(450);
+  harness.setMessage("/stop");
+  const stopping = harness.send(false);
+  const target = { sessionKey: "global", agentId: "work", gatewayGeneration: 1 };
+  expect(harness.callsFor("quickchat_send").at(-1)?.args.expectedReply).toEqual(target);
+  harness.event("first", "aborted");
+  harness.rejectSend("chat.send request timed out.");
+  await stopping;
+  expectState(harness, { draft: "/stop", replyState: "Stopped" });
+  const retry = harness.send(false);
+  expect(harness.callsFor("quickchat_send").at(-1)?.args.expectedReply).toEqual({
+    ...target,
+    retryRunId: "first",
+  });
+  harness.resolveSend({ sessionKey: "global", ok: true, aborted: false, runIds: [] });
+  await retry;
+  expectState(harness, {
+    draft: "",
+    replyState: "Stopped",
+    replyError: "",
+    replyText: "Partial\n\n(stopped)",
+  });
+});
+
+test("retrying an unchanged /stop after reconnect keeps the interrupted reply as its target", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "first");
+  await harness.advanceTime(450);
+  harness.setMessage("/stop");
+  const first = harness.send(false);
+  harness.emitGatewayState({ state: "down" });
+  harness.setDefaultAgent("writer", "Writer");
+  harness.rejectSend("Connection lost");
+  await first;
+  harness.setGatewayUp();
+  await harness.drain();
+  expectState(harness, { draft: "/stop", replyState: "Interrupted", composerAgentName: "Writer" });
+  const retry = harness.send(false);
+  expect(harness.callsFor("quickchat_send").at(-1)?.args.expectedReply).toEqual({
+    retryRunId: "first",
+    sessionKey: "global",
+    agentId: "work",
+    gatewayGeneration: 1,
+  });
+  harness.rejectSend("Stop not sent");
+  await retry;
+});
+
+test("a matching error after reconnect replaces the connection warning", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "reply");
+  harness.event("reply", "delta", { message: { content: "Partial" } });
+  harness.emitGatewayState({ state: "down" });
+  harness.setGatewayUp();
+  await harness.advanceTime(450);
+  harness.setMessage("Follow-up");
+  const detail = String.raw`Inference stopped at C:\models\v1.2.`;
+  harness.event("reply", "error", { errorMessage: formatProviderRejectionMarkdown(detail) });
+  expectState(harness, {
+    replyState: "Error",
+    replyError: `LLM request rejected: ${detail}`,
+    replyText: "Partial",
+    draft: "Follow-up",
+    sendDisabled: false,
+  });
+});
+
+test.each(["before", "after"])(
+  "a silent final received %s Gateway readiness clears the warning and keeps the draft",
+  async (timing) => {
+    const harness = readyHarness("Finish silently", { silentRunId: "reply" });
+    await acknowledge(harness, "reply");
+    harness.emitGatewayState({ state: "down" });
+    await harness.advanceTime(450);
+    harness.setMessage("Next question");
+    expectState(harness, { replyState: "Interrupted" });
+    if (timing === "after") {
+      harness.setGatewayUp();
+    }
+    harness.event("reply", "final");
+    if (timing === "before") {
+      expect(harness.callsFor("quickchat_confirm_silent_reply")).toHaveLength(0);
+      harness.setGatewayUp();
+    }
+    await harness.drain();
+    expect(harness.callsFor("quickchat_confirm_silent_reply")).toHaveLength(1);
+    expectState(harness, {
+      replyState: "",
+      replyError: "",
+      replyText: "",
+      draft: "Next question",
+      sendDisabled: false,
+    });
+  },
+);
+
+test("a reconnected reply accepts only its own complete final, once", async () => {
+  const harness = readyHarness("answer");
+  await acknowledge(harness, "reply");
+  harness.event("reply", "delta", { message: { content: "Partial" } });
+  harness.emitGatewayState({ state: "down" });
+  harness.setGatewayUp();
+  await harness.advanceTime(450);
+  harness.setMessage("Follow-up");
+  const snapshot = { message: { role: "assistant", content: "Complete reply" } };
+  harness.event("reply", "delta", snapshot);
+  harness.event("other", "final", snapshot);
+  harness.event("reply", "final", { ...snapshot, sessionKey: "elsewhere" });
+  harness.event("reply", "final", { ...snapshot, agentId: "another" });
+  harness.event("reply", "final", { ...snapshot, gatewayGeneration: 0 });
+  harness.event("reply", "final", { deltaText: " suffix" });
+  harness.event("reply", "final");
+  await harness.drain();
+  expectState(harness, { replyState: "Interrupted", replyText: "Partial", sendDisabled: false });
+
+  harness.event("reply", "final", snapshot);
+  harness.event("reply", "final", { message: { content: "Duplicate" } });
+  expectState(harness, {
+    replyText: "Complete reply",
+    replyState: "",
+    replyError: "",
+    draft: "Follow-up",
+  });
+});
+
+test.each([false, true])(
+  "saved replies survive a gap (early message-less final: %s)",
+  async (earlyFinal) => {
+    const harness = readyHarness("First question", {
+      savedReply: { runId: "reply", text: "The complete answer" },
+    });
+    await acknowledge(harness, "reply");
+    harness.event("reply", "delta", { message: { content: "The" } });
+    harness.emitGatewayState({ state: "down" });
+    await harness.advanceTime(450);
+    harness.setMessage("Next question");
+    if (earlyFinal) {
+      harness.event("reply", "final");
+    }
+    harness.setGatewayUp();
+    await harness.drain();
+    expectState(harness, {
+      replyText: "The complete answer",
+      replyState: "",
+      replyError: "",
+      draft: "Next question",
+      sendDisabled: false,
+    });
+    expect(harness.sendCount()).toBe(1);
+  },
+);
+
+for (const outcome of ["rejected", "accepted"] as const) {
+  test(`a reconnected reply finishes during a follow-up send (${outcome})`, async () => {
+    const harness = readyHarness("First question");
+    await acknowledge(harness, "first");
+    harness.event("first", "delta", { message: { content: "Partial" } });
+    harness.emitGatewayState({ state: "down" });
+    harness.setGatewayUp();
+    await harness.advanceTime(450);
+    harness.setMessage("Follow-up");
+    const sending = harness.send(false);
+    if (outcome === "accepted") {
+      harness.prepareSend(chatTarget("next"));
+      harness.event("next", "final", { message: { content: "Second answer" } });
+    }
+    harness.event("first", "final", { message: { content: "Complete first answer" } });
+    expectState(harness, { replyText: "Complete first answer", replyState: "", replyError: "" });
+
+    if (outcome === "rejected") {
+      harness.rejectSend("Follow-up failed");
+      await sending;
+      expectState(harness, {
+        replyText: "Complete first answer",
+        draft: "Follow-up",
+        error: "Follow-up failed",
+        sendDisabled: false,
+      });
+    } else {
+      harness.resolveSend(chatTarget("next"));
+      await sending;
+      expectState(harness, { replyText: "Second answer", replyState: "", draft: "" });
+    }
+  });
+}
 
 test("a buffered matching final wins over terminal history recovery", async () => {
   const harness = readyHarness("answer");
@@ -998,7 +1270,14 @@ test("prepared request keeps its pre-ack text and widgets across more than 64 fo
   assert.equal(harness.replyText(), `right${"x".repeat(64)}!`);
 });
 
-for (const outcome of ["retained", "evicted", "repaired", "recovered"] as const) {
+for (const outcome of [
+  "retained",
+  "evicted",
+  "repaired",
+  "recovered",
+  "blank-snapshot",
+  "silent-receipt",
+] as const) {
   test(`a retry prefix received before preparation is ${outcome} explicitly`, async () => {
     const harness = readyHarness("retry my reply");
     const sending = harness.send(false);
@@ -1027,19 +1306,36 @@ for (const outcome of ["retained", "evicted", "repaired", "recovered"] as const)
     );
     harness.resolveSend({
       ...target,
-      ...(outcome === "recovered"
+      ...(["recovered", "blank-snapshot", "silent-receipt"].includes(outcome)
         ? {
             status: "ok",
-            recoveredMessages: [{ role: "assistant", content: "prefix suffix more" }],
+            recoveredMessages:
+              outcome === "silent-receipt"
+                ? []
+                : [
+                    {
+                      role: "assistant",
+                      content:
+                        outcome === "blank-snapshot"
+                          ? [
+                              { type: "thinking", thinking: "Reasoning" },
+                              { type: "text", text: "" },
+                            ]
+                          : "prefix suffix more",
+                    },
+                  ],
           }
         : {}),
     });
     await sending;
     await harness.advanceTime(450);
     expectState(harness, {
-      replyText: outcome === "evicted" ? "" : "prefix suffix more",
-      replyError:
-        outcome === "evicted" ? "Reply text is incomplete. Open OpenClaw to recover it." : "",
+      replyText: ["evicted", "blank-snapshot", "silent-receipt"].includes(outcome)
+        ? ""
+        : "prefix suffix more",
+      replyError: ["evicted", "silent-receipt"].includes(outcome)
+        ? "Reply text is incomplete. Open OpenClaw to recover it."
+        : "",
       readOnly: false,
       pendingCount: 0,
     });

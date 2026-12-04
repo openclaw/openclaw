@@ -139,10 +139,12 @@ public enum OpenClawChatGatewayRequests {
     public static func artifactDownload(
         sessionKey: String,
         agentID: String?,
-        artifactId: String) -> OpenClawChatGatewayRequest
+        artifactId: String,
+        previewWidth: Int? = nil) -> OpenClawChatGatewayRequest
     {
         var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
         params["artifactId"] = AnyCodable(artifactId)
+        if let previewWidth { params["previewWidth"] = AnyCodable(previewWidth) }
         return OpenClawChatGatewayRequest(
             method: "artifacts.download",
             params: params,
@@ -589,6 +591,20 @@ public enum OpenClawChatGatewayRequests {
             timeoutMs: 4000)
     }
 
+    public static func fullMessage(
+        sessionKey: String,
+        agentID: String?,
+        messageID: String) -> OpenClawChatGatewayRequest
+    {
+        var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
+        params["messageId"] = AnyCodable(messageID)
+        params["maxChars"] = AnyCodable(500_000)
+        return OpenClawChatGatewayRequest(
+            method: "chat.message.get",
+            params: params,
+            timeoutMs: self.defaultTimeoutMs)
+    }
+
     public static func history(
         sessionKey: String,
         agentID: String?,
@@ -726,8 +742,11 @@ public enum OpenClawChatGatewayRequests {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
+        useTalkSettings: Bool = false,
         runTimeoutMs: Int? = nil,
-        requestTimeoutMs: Int? = nil) -> OpenClawChatGatewayRequest
+        requestTimeoutMs: Int? = nil,
+        replyToId: String? = nil,
+        mentions: [OpenClawChatHumanMention] = []) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [
             "sessionKey": AnyCodable(sessionKey),
@@ -740,6 +759,7 @@ public enum OpenClawChatGatewayRequests {
             to: &params,
             key: "expectedSessionRoutingContract")
         self.add(thinking, to: &params, key: "thinking")
+        if useTalkSettings { params["useTalkSettings"] = AnyCodable(true) }
         self.add(queueMode?.rawValue, to: &params, key: "queueMode")
         if supportsSessionSettingsCAS, let expectedSessionSettings {
             params["expectedPermissionMode"] = expectedSessionSettings.permissionMode
@@ -748,6 +768,12 @@ public enum OpenClawChatGatewayRequests {
                 .map(self.toolOverridesValue) ?? AnyCodable(NSNull())
         }
         params["timeoutMs"] = runTimeoutMs.map(AnyCodable.init)
+        self.add(replyToId, to: &params, key: "replyToId")
+        if !mentions.isEmpty {
+            params["mentions"] = AnyCodable(mentions.map {
+                ["profileId": AnyCodable($0.profileId), "start": AnyCodable($0.start), "end": AnyCodable($0.end)]
+            })
+        }
         if !attachments.isEmpty {
             let encoded = attachments.map { attachment in
                 [
@@ -828,13 +854,15 @@ extension GatewayNodeSession {
     public func request(
         _ request: OpenClawChatGatewayRequest,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
-        distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
+        distinguishPreDispatchRouteChange: Bool = false,
+        reportSocketLoss: Bool = false) async throws -> Data
     {
         try await self.request(
             method: request.method,
             params: request.params,
             timeoutMs: request.timeoutMs,
             ifCurrentRoute: expectedRoute,
-            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
+            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange,
+            reportSocketLoss: reportSocketLoss)
     }
 }

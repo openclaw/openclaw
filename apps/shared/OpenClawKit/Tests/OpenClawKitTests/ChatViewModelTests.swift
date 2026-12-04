@@ -9538,13 +9538,14 @@ struct ChatViewModelTests {
     }
 
     @Test(arguments: ["/models", "/login"])
-    @MainActor func `older Gateway guidance keeps slash commands usable`(command: String) async throws {
+    @MainActor func `older Gateway leaves the composer quiet and slash commands usable`(command: String) async throws {
         let (transport, vm) = await makeViewModel(historyResponses: [historyPayload()])
         try await loadAndWaitBootstrap(vm: vm)
         await vm.fetchModels()
 
-        #expect(vm.modelCatalogMessage ==
-            "Update your Gateway to use session model choices. Slash commands are still available.")
+        #expect(vm.modelCatalogMessage == nil)
+        #expect(vm.modelCatalogIssue == .unsupportedGateway)
+        #expect(!vm.showsModelPicker)
         #expect(!vm.showsThinkingPicker)
         #expect(!vm.selectedModelSupportsFastMode)
         let context = await vm.modelSignInContext()
@@ -14427,6 +14428,30 @@ struct ChatViewModelTests {
         #expect(divider.metric == "saved 12k tokens")
     }
 
+    @Test func `stop cancels a run started outside the composer`() async throws {
+        let sessionId = "sess-main"
+        let history = historyPayload(sessionId: sessionId)
+        let (transport, vm) = await makeViewModel(historyResponses: [history, history])
+        try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
+
+        // A Talk consult starts its run outside this composer: only the Gateway advertises it.
+        await MainActor.run { vm.updateActiveSessionRunIDs(["talk-consult-run"]) }
+        #expect(await MainActor.run { vm.pendingRunCount == 0 })
+        // The consult is mid tool call, the state the phone greyed Stop in.
+        await MainActor.run {
+            vm.turnToolCallsById["consult-tool"] = OpenClawChatPendingToolCall(
+                toolCallId: "consult-tool", name: "exec", args: nil, startedAt: 1, isError: nil)
+        }
+        #expect(await MainActor.run { vm.hasAbortableRun })
+
+        await MainActor.run { vm.abort() }
+        await transport.waitForState { $0.abortedRunIds.count >= 1 }
+        #expect(await transport.abortedRunIds() == ["talk-consult-run"])
+
+        await MainActor.run { vm.updateActiveSessionRunIDs([]) }
+        #expect(await MainActor.run { !vm.hasAbortableRun })
+    }
+
     @Test func `abort requests do not clear pending until aborted event`() async throws {
         let sessionId = "sess-main"
         let history = historyPayload(sessionId: sessionId)
@@ -15394,14 +15419,14 @@ struct ChatHistoryCoalescingTests {
         await gate.waitUntilBlocked()
         let lease = OpenClawChatTransportRouteLease(
             sendTargetedMessage: { _, _, _, _, _, _ in throw NSError(domain: "unused-send", code: 1) },
-            requestTargetedHistory: { _, _ in
+            requestHistoryWithReceipts: { _, _, _ in
                 _ = await confirmations.increment()
                 return historyPayload()
             })
         let confirmation = Task {
             Task { @MainActor in _ = await entered.increment() }
             await model.refreshHistoriesAfterOutboxFlush(
-                targets: [.init(presentationSessionKey: "main", deliverySessionKey: "main", agentID: nil)],
+                targets: [.init(presentationSessionKey: "main", deliverySessionKey: "main", agentID: nil): []],
                 routeLease: lease)
         }
         await entered.wait { $0 == 1 }

@@ -14,7 +14,8 @@ import {
 import type { ProviderReviewTerminalFact } from "../../sessions/provider-review-terminal.js";
 import { buildUpdatedSessionGoalStatus } from "./goals-transitions.js";
 import {
-  createRestartResumeMarker,
+  createLiveRestartResumeMarker,
+  isRestartResumeEntryOutOfScope,
   resolveRestartResumeScope,
 } from "./session-restart-resume-scope.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
@@ -32,6 +33,8 @@ export type SessionLifecyclePatchInput = {
   lifecycleRevision?: string;
   exactCronRun: boolean;
   gatewayShutdown?: true;
+  /** Current interrupted input, captured before the lifecycle writer waits. */
+  restartOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["operatorSource"];
   providerReview?: SessionLifecycleProviderReview;
   /** When the newest visible assistant row in the transcript arrived; drives unread at run end. */
   visibleActivityAt?: number;
@@ -459,11 +462,16 @@ export function projectSessionLifecyclePatch(
     // A timed-out shutdown marker must not turn cancellation into a lost continuation.
     // A matching execution can supersede the earlier marker before shutdown captures its replacement.
     const sourceRunId =
-      params.event.data?.executionStarted === true && entry.lifecycleRunId === eventRunId
+      entry.lifecycleRunId === eventRunId &&
+      (params.event.data?.executionStarted === true ||
+        (!isRestartResumeEntryOutOfScope(entry) &&
+          entry.resumeAfterRestart?.sourceRunId === eventRunId))
         ? eventRunId
         : undefined;
-    const marker = entry.resumeAfterRestart ?? createRestartResumeMarker({});
-    patch.resumeAfterRestart = sourceRunId ? { ...marker, sourceRunId } : marker;
+    patch.resumeAfterRestart = createLiveRestartResumeMarker(entry, {
+      sourceRunId,
+      operatorSource: params.restartOperatorSource,
+    });
   }
   const stopped =
     patch.status === "killed" &&
@@ -483,7 +491,7 @@ export function projectSessionLifecyclePatch(
         status: "paused",
         note: stopped
           ? "Paused after an interruption. Resume to continue."
-          : `Paused after an error. Resume to continue. ${patch.lastRunError ?? (patch.status === "timeout" ? "Run timed out." : "Run failed.")}`,
+          : `Paused after an error. ${patch.lastRunError ?? (patch.status === "timeout" ? "Run timed out." : "Run failed.")}`,
       },
       endedAt,
     );

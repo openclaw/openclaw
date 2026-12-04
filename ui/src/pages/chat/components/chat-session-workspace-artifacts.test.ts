@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import * as toast from "../../../lib/toast.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
   clearSessionWorkspacePreviews,
   selectSessionWorkspacePreview,
@@ -10,7 +11,6 @@ import {
 } from "./chat-session-workspace-state.ts";
 import { createSidebarContentRecorder } from "./chat-session-workspace.test-support.ts";
 import {
-  createSessionWorkspaceProps,
   sessionWorkspaceFileLinkProps,
   type SessionWorkspaceHost,
 } from "./chat-session-workspace.ts";

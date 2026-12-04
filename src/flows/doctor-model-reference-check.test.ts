@@ -36,14 +36,15 @@ it.each(["published", "other-provider", "offline"])(
         models: [
           {
             provider: catalogState === "published" ? "google" : "ollama",
-            id: "gemini-flash-lite-latest",
+            id: "doctor-runtime-only-fixture",
             name: "Runtime model",
           },
         ],
       });
     }
-    const ref = "google/gemini-flash-lite-latest";
-    const typo = "google/gemini-flash-lite-lates";
+    // A shipped model can become known offline and stop testing runtime-only discovery.
+    const ref = "google/doctor-runtime-only-fixture";
+    const typo = "google/doctor-runtime-only-fixtur";
     const findings = await detect(
       { agents: { defaults: { imageModel: { primary: ref, fallbacks: [typo] } } } },
       {},
@@ -53,6 +54,34 @@ it.each(["published", "other-provider", "offline"])(
     );
   },
 );
+
+it("reports model findings on a multi-agent roster without a system agent", async () => {
+  vi.spyOn(gateway, "callGateway").mockResolvedValue({
+    models: [],
+    utilityModel: { modelRef: "doctor-missing-provider/primary", source: "provider-default" },
+    providerOutcomes: [{ provider: "xai", profileId: "xai:work", status: "auth-rejected" }],
+  });
+  const ref = "doctor-missing-provider/primary";
+  const findings = await detect({
+    agents: {
+      ownership: "explicit",
+      entries: { main: {}, ops: {} },
+      defaults: { model: ref },
+    },
+  });
+  expect(findings).toEqual([
+    expect.objectContaining({
+      severity: "warning",
+      target: ref,
+      message: expect.stringContaining("unknown provider"),
+    }),
+    expect.objectContaining({
+      severity: "warning",
+      target: "xai",
+      message: expect.stringContaining("authentication was rejected"),
+    }),
+  ]);
+});
 
 it("uses only prepared Gateway warnings in Doctor", async () => {
   const call = vi.spyOn(gateway, "callGateway").mockResolvedValue({

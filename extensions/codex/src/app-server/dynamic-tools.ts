@@ -630,6 +630,7 @@ export function createCodexDynamicToolBridge(params: {
         },
         onError: ({
           error,
+          message: errorMessage,
           boundary: executionBoundary,
           executedArguments: executedArgs,
           startedAt,
@@ -647,10 +648,6 @@ export function createCodexDynamicToolBridge(params: {
             (signal.aborted
               ? resolveCodexToolAbortTerminalReason(signal)
               : resolveToolExecutionErrorKind(error));
-          const errorMessage = formatToolExecutionErrorMessage(
-            error,
-            "OpenClaw dynamic tool call failed.",
-          );
           const operatorHint = readToolOperatorHint(error);
           if (operatorHint) {
             embeddedAgentLog.error(`[tools] ${toolName} failed: ${operatorHint}`);
@@ -771,4 +768,3 @@ function isAsyncStartedToolResult(result: AgentToolResult<unknown>): boolean {
   const details = result.details;
   return isRecord(details) && details.async === true && details.status === "started";
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

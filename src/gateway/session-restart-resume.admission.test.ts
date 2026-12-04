@@ -54,6 +54,15 @@ import {
 } from "./session-restart-resume.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
+const recordedRestartSource = {
+  kind: "channel-owner",
+  sender: { channelId: "discord", accountId: "default", senderId: "111" },
+} as const;
+const restartConfig = () => ({
+  agents: { entries: { main: {} } },
+  commands: { ownerAllowFrom: ["discord:111"] },
+});
+
 it.for(["current-writer", undefined] as const)(
   "logs the interrupted writer (%s), not a historical run, with the refusal notice",
   (runId) =>
@@ -83,7 +92,8 @@ it.for(["current-writer", undefined] as const)(
         signal: new AbortController().signal,
         log: { warn },
       });
-      const refusal = "Error: Queued operator authority cannot be recovered; submit a new request.";
+      const refusal =
+        "OperatorRefusalError: I did not run your saved work. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
       expect(warn).toHaveBeenCalledWith(
         `Skipped restart resume for ${target.sessionKey}: ${refusal} ${JSON.stringify({
           sessionId: "unavailable-source",
@@ -96,7 +106,9 @@ it.for(["current-writer", undefined] as const)(
       expect(report).toMatchObject({
         ok: true,
         value: {
-          content: `The Gateway restarted, but this run could not resume. ${refusal} Resolve this error, then send a new message to continue.`,
+          content:
+            "Before retrying, check whether earlier actions took effect or any workers are still running. " +
+            "I did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
           details: { error: refusal },
         },
       });
@@ -104,11 +116,46 @@ it.for(["current-writer", undefined] as const)(
     }),
 );
 
+it("records an actionable refusal for an old restart marker without a requester", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:missing-restart-source",
+      sessionId: "missing-restart-source",
+    };
+    replaceSessionEntrySync(target, { sessionId: "missing-restart-source", updatedAt: 1 });
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: {},
+    });
+    const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+    try {
+      await resumeMarkedSessions({
+        context: createContext([], () => cfg),
+        signal: new AbortController().signal,
+        log: { warn: vi.fn() },
+      });
+      expect(enqueue).not.toHaveBeenCalled();
+      const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
+      expect(report.ok && report.value?.content).toContain(
+        "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+      );
+      expect(report.ok && report.value?.content).toContain(
+        "Send a new message to start the task with your current permissions.",
+      );
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+    } finally {
+      enqueue.mockRestore();
+    }
+  }));
+
 it.for(["aborted", "draining"] as const)(
   "retains restart custody while admission is %s by another restart",
   (mode, test) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const cfg = { agents: { entries: { main: {} } } };
+      const cfg = restartConfig();
       setRuntimeConfigSnapshot(cfg);
       const target = { agentId: "main", sessionKey: "agent:main:pending-resume" };
       replaceSessionEntrySync(target, {
@@ -116,6 +163,10 @@ it.for(["aborted", "draining"] as const)(
         updatedAt: 110,
         lifecycleRunId: "predecessor",
         startedAt: 110,
+      });
+      replaceSessionEntrySync(target, {
+        ...loadExactSessionEntry(target)!.entry,
+        resumeAfterRestart: { sourceRunId: "predecessor", operatorSource: recordedRestartSource },
       });
       const controller = new AbortController();
       const entered = createDeferredCore();
@@ -146,7 +197,7 @@ it.for(["aborted", "draining"] as const)(
       void recovery.catch(() => {});
       try {
         await withinTest(entered.promise, test.signal);
-        const predecessor = { sourceRunId: "predecessor" };
+        const predecessor = { sourceRunId: "predecessor", operatorSource: recordedRestartSource };
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(predecessor);
         if (mode === "aborted") {
           const error = new Error("Another restart interrupted admission");
@@ -157,13 +208,13 @@ it.for(["aborted", "draining"] as const)(
           markGatewayRestartDraining();
           replaceSessionEntrySync(target, {
             ...loadExactSessionEntry(target)!.entry,
-            resumeAfterRestart: {},
+            resumeAfterRestart: { operatorSource: recordedRestartSource },
           });
           accepted.resolve({ ok: true });
           await recovery;
         }
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
-          mode === "aborted" ? predecessor : {},
+          mode === "aborted" ? predecessor : { operatorSource: recordedRestartSource },
         );
         expect(enqueue).toHaveBeenCalledOnce();
       } finally {
@@ -175,9 +226,9 @@ it.for(["aborted", "draining"] as const)(
     }),
 );
 
-it("retains crash recovery across failed admission and a clean intermediate boot", async (test) =>
+it("records the missing-requester refusal after deferred crash recovery becomes available", async (test) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = { agents: { entries: { main: {} } } };
+    const cfg = restartConfig();
     setRuntimeConfigSnapshot(cfg);
     const target = (name: string) => ({ agentId: "main", sessionKey: `agent:main:${name}` });
     const database = openOpenClawAgentDatabase({ agentId: "main" });
@@ -297,9 +348,14 @@ it("retains crash recovery across failed admission and a clean intermediate boot
       expect(recovered.id).toBeDefined();
       expect(recovered.restartResumeWindow).toBeUndefined();
       await recover(recovered, "retry");
-      expect(resume.mock.calls.map(([, options]) => options.sessionKey)).toEqual([
-        "agent:main:predecessor",
-      ]);
+      expect(resume).not.toHaveBeenCalled();
+      const report = await readLatestSessionTranscriptReport(
+        { ...target("predecessor"), sessionId: "predecessor" },
+        ["run-failed-before-reply"],
+      );
+      expect(report.ok && report.value?.content).toContain(
+        "The original requester's sign-in was not saved, so its permissions cannot be checked.",
+      );
       expect(loadExactSessionEntry(target("predecessor"))?.entry.lifecycleRunId).toBeUndefined();
       for (const name of ["older", "intermediate"]) {
         expect(loadExactSessionEntry(target(name))?.entry).toMatchObject({
@@ -319,7 +375,7 @@ it("retains crash recovery across failed admission and a clean intermediate boot
         next,
       );
       await resumeMarkedSessions({ context, signal: new AbortController().signal, log });
-      expect(resume).toHaveBeenCalledOnce();
+      expect(resume).not.toHaveBeenCalled();
     } finally {
       resume.mockRestore();
     }
@@ -420,6 +476,14 @@ it.each([
         if (mode === "revoked" || mode === "read-only" || mode === "foreign-session") {
           expect(resumed).toEqual([]);
           expect(warn).toHaveBeenCalledWith(expect.stringContaining("Skipped restart resume"));
+          if (mode === "revoked") {
+            const report = await readLatestSessionTranscriptReport(target, [
+              "run-failed-before-reply",
+            ]);
+            expect(report.ok && report.value?.content).toContain(
+              "I did not resume this run after the Gateway restarted.",
+            );
+          }
         } else {
           expect(resumed, JSON.stringify(warn.mock.calls)).toEqual([
             {
@@ -437,14 +501,14 @@ it.each([
     }),
 );
 
-it.each([true, false])(
-  "readmits the interrupted writer through current access policy (%s)",
-  (allowed) =>
+it.each(["current", "revoked", "replaced"] as const)(
+  "readmits the interrupted writer only through its original access grant (%s)",
+  (state) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const original = { pluginId: "restart-access", grantId: "accepted-original" };
       let acceptNew = true;
       const grant = {
-        grantId: "newly-admitted",
+        grantId: original.grantId,
         signal: new AbortController().signal,
         assertCurrent() {},
       };
@@ -481,7 +545,11 @@ it.each([true, false])(
           gatewayAccessGrant: original,
           scopes: ["operator.write"],
         });
-        acceptNew = allowed;
+        const allowed = state === "current";
+        acceptNew = state !== "revoked";
+        if (state === "replaced") {
+          grant.grantId = "newly-admitted";
+        }
         const effect = vi.fn();
         const restart = async () => {
           const restored = expectDefined(

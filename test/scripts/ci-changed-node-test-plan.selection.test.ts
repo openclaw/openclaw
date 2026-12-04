@@ -157,7 +157,7 @@ it.each([30, 31])(
 it.each(["aggressive", "full"] as const)(
   "keeps opt-in tests outside PR test roots out of %s selection",
   (selectionMode) => {
-    // #182101: the retention census imports this helper but has its own opt-in config.
+    // The retention census imports this helper but has its own opt-in config.
     const helper = "ui/src/test-helpers/control-ui-e2e.ts";
     const optIn = "scripts/control-ui-retention/dependency-retention.test.ts";
     const consumer = "ui/src/test-helpers/control-ui-e2e.test.ts";

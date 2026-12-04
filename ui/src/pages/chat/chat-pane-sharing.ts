@@ -25,7 +25,6 @@ import {
 import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { ChatPaneReactions } from "./chat-pane-reactions.ts";
-import { focusAfterSuggestionDismiss } from "./chat-pane-shared.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import {
   typingActorIdForSessionMessage,
@@ -375,6 +374,7 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
   protected async resolveCurrentSessionSuggestion(
     suggestion: SessionSuggestion,
     resolution: SessionSuggestionResolution,
+    beforeHide?: (composer: HTMLTextAreaElement | null) => void,
   ): Promise<void> {
     const scope = this.captureConnectionScope();
     if (
@@ -413,7 +413,7 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     }
     const composer = getChatComposerState(this.presentationId);
     if (operation.hideRow) {
-      focusAfterSuggestionDismiss(this.element, suggestion.id, composer.composerTextarea);
+      beforeHide?.(composer.composerTextarea);
     }
     this.collaboration.resolutions = new Map(this.collaboration.resolutions).set(
       suggestion.id,

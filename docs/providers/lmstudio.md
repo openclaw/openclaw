@@ -143,11 +143,16 @@ warning on Chat Completions. Explicit `thinkingLevelMap` and `reasoningEffortMap
 determine enabled/disabled intent, including in existing saved model configurations.
 When no thinking level is requested, LM Studio keeps its own default.
 
-Requests with `responseFormat` (or the `response_format` model parameter, including
-`extra_body.response_format`) use
-[Chat Completions structured output](https://lmstudio.ai/docs/developer/openai-compat/structured-output)
-instead: Messages does not enforce a response schema. Routing happens before the request is sent.
-This path preserves saved reasoning settings and translates binary `off`/`on` wire values to
+LM Studio selects the transport before sending the request. Messages cannot enforce a response
+schema, so a supported schema supplied through `responseFormat` uses
+[Chat Completions structured output](https://lmstudio.ai/docs/developer/openai-compat/structured-output).
+
+When the model sets `compat.supportsJsonSchemaResponseFormat: false`, a plain schema keeps the
+request on Messages. `llm-task` still validates the reply. An explicit provider format such as
+`{ "type": "json_object" }` in `response_format` or `extra_body.response_format` selects Chat
+Completions even with native schema support disabled.
+
+The Chat Completions path preserves saved reasoning settings and translates binary `off`/`on` wire values to
 `none`/`high`, which Chat Completions accepts. The endpoint may still warn about enabled graded
 effort on a binary model. Explicit API choices other than
 `openai-completions` and `anthropic-messages` retain their selected transport.
@@ -230,7 +235,7 @@ disable OpenClaw's preload step:
         baseUrl: "http://localhost:1234/v1",
         api: "openai-completions",
         params: { preload: false },
-        models: [{ id: "qwen/qwen3.5-9b" }],
+        models: [{ id: "qwen/qwen3.5-9b", name: "Qwen 3.5 9B" }],
       },
     },
   },
@@ -250,7 +255,7 @@ loopback on that machine:
         baseUrl: "http://gpu-box.local:1234/v1",
         apiKey: "lmstudio",
         api: "openai-completions",
-        models: [{ id: "qwen/qwen3.5-9b" }],
+        models: [{ id: "qwen/qwen3.5-9b", name: "Qwen 3.5 9B" }],
       },
     },
   },
@@ -267,6 +272,11 @@ the default trust.
 ## Troubleshooting
 
 ### Context overflow
+
+For guided app setup, load a tool-capable model with a context length of at
+least 32,768 tokens. OpenClaw uses the loaded instance’s context length, not
+the advertised maximum. If setup asks for more context, reload the model in
+LM Studio with a larger context length, then try again.
 
 When LM Studio rejects a prompt because it exceeds the loaded context, OpenClaw attempts
 [compaction and retry](/concepts/compaction), including for older servers that report
@@ -314,6 +324,13 @@ catalog authentication rejection. A refresh can keep the last successful invento
 connection and credentials still match. A successful empty response clears discovered models;
 explicitly configured models remain available without discovery. Restore the server connection
 or correct its credentials, then refresh the model list.
+
+### Server answers without an LM Studio model list
+
+If setup reports that the server answered without an LM Studio model list, check the base URL.
+It must point to an LM Studio server that serves its native `/api/v1/models` endpoint.
+An HTML sign-in page or an OpenAI-compatible `data` list is not an LM Studio model list.
+Correct the base URL, then re-run setup.
 
 ### LM Studio not detected
 

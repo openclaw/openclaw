@@ -1,7 +1,7 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Inbox diagnostics follow their lazy presenters; the loader label stays eager.
+// Notification diagnostics follow their lazy presenters; the loader label stays eager.
 const enSidebarAttention = {
   connection: {
     scopeUpgrade: {
@@ -23,11 +23,11 @@ const enSidebarAttention = {
     dismissItem: "Dismiss {item}",
     dismissShown: "Dismiss shown",
     emptyTitle: "No requests or alerts yet.",
-    issues: "Inbox",
-    issueCount: "{count} inbox item",
-    issueCountPlural: "{count} inbox items",
+    issues: "Notifications",
+    issueCount: "{count} notification",
+    issueCountPlural: "{count} notifications",
     tabs: {
-      label: "Inbox categories",
+      label: "Notification categories",
       all: "All",
       approvals: "Approvals",
       mentions: "Mentions",
@@ -36,8 +36,6 @@ const enSidebarAttention = {
     mentions: {
       from: "{sender} mentioned you",
       open: "Open",
-      dismiss: "Dismiss",
-      dismissing: "Dismissing…",
       emptyTitle: "No mentions yet.",
       emptyBody: "When someone mentions you in a session, it appears here.",
       retention: "Mentions expire after 7 days.",
@@ -67,11 +65,7 @@ const enSidebarAttention = {
     modelAuthExpiredState: "{status} · {time}",
     modelAuthExpiredWithScope: "{scope} · {status} · {time}",
     reconnect: "Review account",
-    pendingApproval: "{count} pending approval",
-    pendingApprovals: "{count} pending approvals",
     alerts: {
-      updateQuestion:
-        "These are the available update facts:\n{facts}\nSummarize what is new and whether anything needs my attention before updating.",
       modelAuthExpiredQuestion:
         "These model-provider credentials need attention:\n{facts}\nExplain what expired and how to re-authenticate them.",
     },

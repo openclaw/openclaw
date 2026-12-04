@@ -2,6 +2,7 @@
 
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../../packages/gateway-client/src/protocol-request.js";
 import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
 import { createDeferred as deferred } from "../../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
@@ -280,7 +281,7 @@ describe("ClawHub chat recommendations", () => {
     expect(notify).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ severity: "warning", message: "Link a phone to finish setup." }),
     );
-    expect(part(card, "installed svg")).not.toBeNull();
+    expect(part(card, "installed svg")).toBeNull();
     expect(part(card, "install")).toBeNull();
     expect(part(card, "dismiss")).toBeNull();
     expect(part(card, "listing")).not.toBeNull();
@@ -312,45 +313,52 @@ describe("ClawHub chat recommendations", () => {
     );
   });
 
-  it("offers sign-in for an installed plugin until its account is connected", async () => {
-    let state: "requires-authorization" | "authorized" = "requires-authorization";
-    const { card, context, request, harness, client } = mount(async (method) =>
-      method === "plugins.inspect"
-        ? createInspectResult({ mcpAuth: [{ serverName: "whatsapp", state }] })
-        : method === "mcp.authLogin"
-          ? { done: true, status: "done" }
-          : detail(true, {}, { pluginId: "whatsapp" }),
-    );
-    // Without the sign-in method there is nowhere to send the operator.
-    await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Installed"));
-    expect(request.mock.calls.some(([method]) => method === "plugins.inspect")).toBe(false);
+  // A saved pending authorization is not a live one: the card must still offer sign-in.
+  it.each(["requires-authorization", "pending-authorization", "unauthenticated"] as const)(
+    "offers sign-in for an installed plugin until its account is connected (%s)",
+    async (unauthorized) => {
+      let state: typeof unauthorized | "authorized" = unauthorized;
+      const { card, context, request, harness, client } = mount(async (method) =>
+        method === "plugins.inspect"
+          ? createInspectResult({ mcpAuth: [{ serverName: "whatsapp", state }] })
+          : method === "mcp.authLogin"
+            ? { done: true, status: "done" }
+            : detail(true, {}, { pluginId: "whatsapp" }),
+      );
+      // Without the sign-in method there is nowhere to send the operator.
+      await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Installed"));
+      expect(request.mock.calls.some(([method]) => method === "plugins.inspect")).toBe(false);
 
-    const hello = gatewayHelloForMethods(["plugins.inspect", "mcp.authLogin"]);
-    harness.emit(client, false);
-    harness.emit(client, true, { hello });
-    await vi.waitFor(() => expect(part(card, "sign-in")?.textContent?.trim()).toBe("Connect"));
-    expect(request).toHaveBeenCalledWith(
-      "plugins.inspect",
-      { pluginId: "whatsapp" },
-      expect.anything(),
-    );
-    expect(part(card, "status")?.textContent).toContain("Installed · Sign in needed");
-    part(card, "sign-in")!.click();
-    await waitForSolid(() =>
+      const hello = gatewayHelloForMethods(["plugins.inspect", "mcp.authLogin"]);
+      harness.emit(client, false);
+      harness.emit(client, true, { hello });
+      await vi.waitFor(() => expect(part(card, "sign-in")?.textContent?.trim()).toBe("Sign in"));
       expect(request).toHaveBeenCalledWith(
-        "mcp.authLogin",
-        expect.objectContaining({ serverName: "whatsapp", sessionId: expect.any(String) }),
+        "plugins.inspect",
+        { pluginId: "whatsapp" },
         expect.anything(),
-      ),
-    );
-    expect(context.navigate).not.toHaveBeenCalled();
+      );
+      expect(part(card, "status")?.textContent?.trim()).toBe("Installed");
+      expect(part(card, "installed svg")).toBeNull();
+      expect(part(card, "status .btn__spinner")).toBeNull();
+      part(card, "sign-in")!.click();
+      await waitForSolid(() =>
+        expect(request).toHaveBeenCalledWith(
+          "mcp.authLogin",
+          expect.objectContaining({ serverName: "whatsapp", sessionId: expect.any(String) }),
+          expect.anything(),
+        ),
+      );
+      expect(context.navigate).not.toHaveBeenCalled();
 
-    state = "authorized";
-    harness.emit(client, false);
-    harness.emit(client, true, { hello });
-    await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Connected"));
-    expect(part(card, "sign-in")).toBeNull();
-  });
+      state = "authorized";
+      harness.emit(client, false);
+      harness.emit(client, true, { hello });
+      await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Connected"));
+      expect(part(card, "installed svg")).not.toBeNull();
+      expect(part(card, "sign-in")).toBeNull();
+    },
+  );
 
   it.each(["install", "unavailable"])(
     "only offers community installation when the catalog allows it (%s)",
@@ -379,6 +387,70 @@ describe("ClawHub chat recommendations", () => {
         search: action === "install" ? "?action=install" : "",
       });
       expect(request.mock.calls.some(([method]) => method === "plugins.install")).toBe(false);
+    },
+  );
+
+  it.each(["install", "reload", "manual"] as const)(
+    "only retries safe unsaved installations directly in chat (%s)",
+    async (recovery) => {
+      let installed = false;
+      const runtime = {
+        phase: "drain",
+        committed: false,
+        pluginIds: ["whatsapp"],
+        generation: 1,
+        operationId: "wa",
+      };
+      const details =
+        recovery === "install"
+          ? { pluginInstallRejected: true }
+          : {
+              persistence: { operation: "install", pluginId: "whatsapp" },
+              runtime,
+              retryActivation: recovery === "reload",
+            };
+      const error = new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Install failed",
+        details,
+      });
+      retainGatewayResponsePayload(error, undefined);
+      const { card, context, request, harness } = mount(async (method) => {
+        if (method === "plugins.install") {
+          throw error;
+        }
+        return detail(installed, {}, { pluginId: "whatsapp" });
+      });
+      const installs = () => request.mock.calls.filter(([method]) => method === "plugins.install");
+      await waitForSolid(() => expect(part(card, "install")).not.toBeNull());
+      part(card, "install")!.click();
+      if (recovery === "install") {
+        await waitForSolid(() => expect(part(card, "retry")?.textContent).toBe("Retry"));
+        part(card, "retry")!.click();
+        await waitForSolid(() => expect(installs()).toHaveLength(2));
+        expect(context.navigate).not.toHaveBeenCalled();
+        return;
+      }
+      const receipt = () =>
+        pluginInstallOperations(context.gateway).progress.get("install:" + recommendation.id);
+      for (const state of ["status", "installed"]) {
+        await waitForSolid(() => expect(part(card, state)?.textContent).toBe("Installation saved"));
+        expect(receipt()?.retry?.kind).toBe(recovery === "reload" ? "reload" : undefined);
+        const primary = card.querySelector<HTMLButtonElement>("button.primary")!;
+        expect(primary.textContent).toBe("Manage");
+        primary.click();
+        expect(context.navigate).toHaveBeenLastCalledWith("plugins", {
+          pathname: `/plugins/${recommendation.id}`,
+          search: "",
+        });
+        vi.mocked(context.navigate).mockClear();
+        if (!installed) {
+          installed = true;
+          harness.publishPlugins();
+        }
+      }
+      expect(installs()).toHaveLength(1);
+      expect(request.mock.calls.some(([method]) => method === "plugins.reload")).toBe(false);
     },
   );
 
