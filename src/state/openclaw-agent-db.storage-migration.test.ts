@@ -395,7 +395,7 @@ it.each(["UTF-8", "UTF-16le"] as const)(
 );
 
 it("rolls every conversion back when maintenance authority is lost", async () => {
-  await withHistoricalDatabase(async ({ db, env, migrate, publish }) => {
+  await withHistoricalDatabase(async ({ db, pathname, env, migrate, publish }) => {
     const before = legacySnapshot(db);
     let reachedPublication = false;
     const migrating = withAgentDatabaseMaintenanceLease({ env }, async (maintenance) => {
@@ -436,6 +436,7 @@ it("rolls every conversion back when maintenance authority is lost", async () =>
     expect(legacySnapshot(db)).toEqual(before);
     expect(db.prepare("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
     await publish();
+    expect(() => assertCanonicalAgentPersistenceVersion(db, pathname)).not.toThrow();
     expect(db.prepare("PRAGMA user_version").get()).toEqual({
       user_version: OPENCLAW_AGENT_SCHEMA_VERSION,
     });
@@ -476,7 +477,7 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
     const witness = agentWitness(db);
     expect(markerColumn(db)).toBeUndefined();
     expect(() => assertCanonicalAgentPersistenceVersion(db, "archive-undo.sqlite")).toThrow(
-      /schema version 44.*upgrade it to schema version 45/u,
+      `uses schema version 44; stop active agents and run openclaw doctor --fix to upgrade it to schema version ${OPENCLAW_AGENT_SCHEMA_VERSION}`,
     );
     expect(() => ensureOpenClawAgentSchema(db, "main", "archive-undo.sqlite", 45)).toThrow(
       /stopped-writer maintenance/u,
@@ -501,7 +502,6 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
     expect(readRow(db, "SELECT access FROM session_members WHERE identity_id='reader'")).toEqual({
       access: "suggest",
     });
-    expect(() => assertCanonicalAgentPersistenceVersion(db, "archive-undo.sqlite")).not.toThrow();
     expect(nodes(db)).toEqual(
       before.map((node) => Object.assign(node, { archive_undo_marker: null })),
     );
@@ -517,6 +517,30 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
     expect(() => assertOpenClawMigrationWitnessPreserved(witness, agentWitness(db))).toThrow(
       /changed or lost retained database content: session_nodes/u,
     );
+  });
+});
+
+it("advances and restores only SQLite metadata for PostgreSQL transcript search", async () => {
+  const withFixture = migrationFixture({
+    predecessor: 45,
+    target: 46,
+    scope: ["schema_meta"],
+    seed(db) {
+      db.exec(getOpenClawAgentMigrationSchema(45));
+      seedVersion(db, 45);
+      db.exec(
+        `${insertNodes}; INSERT INTO cache_entries (scope,key,blob,updated_at) VALUES ('unrelated','bytes',X'00FF',1); ANALYZE;`,
+      );
+    },
+  });
+  await withFixture("transcript-search.sqlite", async ({ database: db, migrate, restore }) => {
+    await migrate("rollback");
+    expectVersion(db, 45);
+    await restore(() => readRow(db, "SELECT * FROM schema_meta"));
+    expectVersion(db, 45);
+    await migrate();
+    expectVersion(db, 46);
+    expect(readExistingAgentSchemaMeta(db)?.minReader).toBe(45);
   });
 });
 

@@ -1,3 +1,4 @@
+import { AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import type { PostgresSqlConnection } from "../sql-connection.js";
 import {
   getSqliteDatabaseAdmission,
@@ -16,19 +17,30 @@ export const searchConfig = "openclaw_simple_unaccent";
  * both engines the same words; the ASCII class keeps the expression locale-stable.
  */
 export const postgresSearchTokenSeparators = "[[:punct:]]+";
+const normalizedSearchWords = (field: string) =>
+  `regexp_replace(coalesce(${field}, ''), '${postgresSearchTokenSeparators}', ' ', 'g')`;
 /** The stored vector expression; `config` and `field` are already-rendered SQL. */
 export function postgresSearchVectorSql(
   config: string,
   field: string,
   textSearchVersion: 1 | 2 = 1,
 ): string {
-  const text = `coalesce(${field}, '')`;
-  const words =
-    textSearchVersion === 2
-      ? `regexp_replace(${text}, '${postgresSearchTokenSeparators}', ' ', 'g')`
-      : text;
+  const words = textSearchVersion === 2 ? normalizedSearchWords(field) : `coalesce(${field}, '')`;
   return `to_tsvector(${config}::regconfig, ${words})`;
 }
+// Only the vector conversion may fail without rolling back the transcript write.
+export const postgresTranscriptSearchFunctionSql = `CREATE OR REPLACE FUNCTION "session_transcript_fts_search_sync"() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  config regconfig := format('%I.%I', TG_TABLE_SCHEMA, '${searchConfig}')::regconfig;
+  words text := ${normalizedSearchWords('NEW."text"')};
+BEGIN
+  BEGIN
+    NEW.openclaw_search := to_tsvector(config, words);
+  EXCEPTION WHEN program_limit_exceeded THEN
+    NEW.openclaw_search := NULL;
+  END;
+  RETURN NEW;
+END $$;`;
 /**
  * Version 2 maintains the vector from a trigger instead of a generated column:
  * PostgreSQL 16 cannot change a generated expression in place, and dropping the
@@ -39,6 +51,7 @@ export function postgresSearchTextTriggerSql(params: {
   table: string;
   field: string;
   sync: string;
+  functionSql?: string;
 }): string {
   const { table, field, sync } = params;
   const vector = postgresSearchVectorSql(
@@ -46,11 +59,14 @@ export function postgresSearchTextTriggerSql(params: {
     `NEW.${field}`,
     2,
   );
-  return `CREATE FUNCTION ${sync}() RETURNS trigger LANGUAGE plpgsql AS $$
+  const functionSql =
+    params.functionSql ??
+    `CREATE FUNCTION ${sync}() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   NEW.openclaw_search := ${vector};
   RETURN NEW;
-END $$;
+END $$;`;
+  return `${functionSql}
 CREATE TRIGGER ${sync} BEFORE INSERT OR UPDATE OF ${field} ON ${table} FOR EACH ROW EXECUTE FUNCTION ${sync}();`;
 }
 /** Vector dimensions are rendered into DDL; every SQL builder checks them, not only admission. */
@@ -253,6 +269,7 @@ export function postgresSearchSql(
   decoderVersion: 1 | 2 = 1,
   vectorSearchVersion: 1 | 2 = 1,
   textSearchVersion: 1 | 2 = 1,
+  builtinAgentVersion = 0,
 ): string {
   const ext = pgSearchName(schema.extensionSchema ?? "public");
   const config = `${pgSearchName(namespace)}.${pgSearchName(searchConfig)}`;
@@ -268,14 +285,28 @@ ALTER TEXT SEARCH CONFIGURATION ${config} ALTER MAPPING FOR hword, hword_part, w
     }
     const table = pgSearchName(index.table),
       field = pgSearchName(index.fields[0]!);
-    statements.push(
-      textSearchVersion === 2
-        ? // The backfill is a no-op on fresh tables and indexes rows a port copied before this DDL.
-          `ALTER TABLE ${table} ADD COLUMN openclaw_search tsvector;
-${postgresSearchTextTriggerSql({ table, field, sync: pgSearchName(`${index.table}_search_sync`) })}
-UPDATE ${table} SET openclaw_search = ${postgresSearchVectorSql(configLiteral, field, 2)};`
-        : `ALTER TABLE ${table} ADD COLUMN openclaw_search tsvector GENERATED ALWAYS AS (${postgresSearchVectorSql(configLiteral, field)}) STORED;`,
-    );
+    const keepOversizedTranscript =
+      builtinAgentVersion >= AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION &&
+      index.table === "session_transcript_fts";
+    if (textSearchVersion === 2) {
+      const trigger = postgresSearchTextTriggerSql({
+        table,
+        field,
+        sync: pgSearchName(`${index.table}_search_sync`),
+        functionSql: keepOversizedTranscript ? postgresTranscriptSearchFunctionSql : undefined,
+      });
+      // A port copies rows before installing the index. Fire the same safe trigger for those rows.
+      const backfill = keepOversizedTranscript
+        ? `${field} = ${field}`
+        : `openclaw_search = ${postgresSearchVectorSql(configLiteral, field, 2)}`;
+      statements.push(`ALTER TABLE ${table} ADD COLUMN openclaw_search tsvector;
+${trigger}
+UPDATE ${table} SET ${backfill};`);
+    } else {
+      statements.push(
+        `ALTER TABLE ${table} ADD COLUMN openclaw_search tsvector GENERATED ALWAYS AS (${postgresSearchVectorSql(configLiteral, field)}) STORED;`,
+      );
+    }
     statements.push(
       `CREATE INDEX ${pgSearchName(`${index.table}_search_gin`)} ON ${table} USING gin(openclaw_search);`,
     );
