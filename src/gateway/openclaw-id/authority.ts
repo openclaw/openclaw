@@ -50,7 +50,6 @@ import {
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
 import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
-import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import { createCanonicalMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
 import { retainMemberRecoveryUses } from "./member-recovery-uses.js";
 import {
@@ -107,11 +106,7 @@ export type DeviceTokenRef = { deviceId: string; role: string; peerKey: string }
 export function createOpenClawIdAuthority(
   store: {
     read: () => Promise<StoredClaw | undefined>;
-    write: (
-      record: StoredClaw,
-      assertCurrent?: () => void,
-      roles?: readonly PreparedMemberRole[],
-    ) => Promise<void>;
+    write: typeof writeStoredClaw;
     profiles?: OpenClawIdMemberProfiles;
   } = {
     read: readStoredClaw,
@@ -463,26 +458,20 @@ export function createOpenClawIdAuthority(
         const roleChange = assertMemberRoleDefined(input);
         await assertSandboxGrantReady(input);
         const resolved = resolvedInvite(input);
-        await commit(
-          {
-            ...current,
-            authority: result.state,
-            ...(resolved
-              ? {
-                  invite_reports: resolveReport(
-                    current.invite_reports,
-                    resolved.inviteId,
-                    resolved.resolution,
-                    now,
-                  ),
-                }
-              : {}),
-          },
-          undefined,
+        const candidate = { ...current, authority: result.state };
+        if (resolved) {
+          candidate.invite_reports = resolveReport(
+            current.invite_reports,
+            resolved.inviteId,
+            resolved.resolution,
+            now,
+          );
+        }
+        const requestedRoles =
           roleChange && result.status === "applied"
             ? new Map([[roleChange.account_id, roleChange.role]])
-            : undefined,
-        );
+            : undefined;
+        await commit(candidate, undefined, requestedRoles);
         const reconnect = roleChangeDisconnects(current.authority, result.state);
         return {
           ok: true,
