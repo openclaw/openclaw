@@ -13,7 +13,7 @@ export const SESSION_USAGE_TABLES = [
   "session_usage_tools",
 ] as const;
 
-export const SESSION_USAGE_TABLES_SQL = `
+const SESSION_USAGE_TABLES_SQL = `
 CREATE TABLE IF NOT EXISTS session_usage_sources (
   source_id INTEGER PRIMARY KEY,
   rollup_key TEXT NOT NULL UNIQUE,

@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { SESSION_USAGE_TABLES_SQL } from "../state/openclaw-agent-session-usage-schema.js";
+import { ensureSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import {
   createUsageCheckpoint,
@@ -78,7 +78,8 @@ function cacheDatabase() {
   db.exec(`CREATE TABLE cache_entries (
     scope TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT, blob BLOB,
     expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
-  ); ${SESSION_USAGE_TABLES_SQL}`);
+  )`);
+  ensureSessionUsageTables(db);
   return db;
 }
 function reportFile(filePath: string, inode: number): UsageCostTranscriptFile {
