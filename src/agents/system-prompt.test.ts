@@ -56,7 +56,7 @@ describe("buildAgentSystemPrompt", () => {
   ])("keeps verified permission recovery guidance in the shared prompt %#", (params) => {
     const prompt = renderPrompt(params);
     expect(prompt).toContain(
-      "Permission blocks: state what was blocked and why; give the smallest verified remediation (exact UI path/config key and who can apply it), preferring scoped access over disabling safeguards. Never invent settings or bypass restrictions.",
+      "Permission blocks: say what was blocked and why, give the smallest verified fix (exact UI path or config key, and who can apply it), and continue with work that is not blocked. Do not invent settings or bypass the restriction.",
     );
     expect(prompt.match(/Permission blocks:/g)).toHaveLength(1);
   });
@@ -345,7 +345,7 @@ describe("buildAgentSystemPrompt", () => {
         toolNames: ["tool_search"],
         capabilityToolNames: ["exec", "process", "gateway"],
       },
-      ["## Exec Approvals", "process(poll", "Config read: `gateway`"],
+      ["## Exec Approvals", "process(poll", "Read config with `gateway`"],
       ["docs first via `read`"],
     ],
     [
@@ -380,9 +380,9 @@ describe("buildAgentSystemPrompt", () => {
       "keeps update and delegated controls distinct when both tools are present",
       { toolNames: ["openclaw", "gateway"] },
       [
-        "For this Gateway's config writes, channels, plugins, agents, or models/providers: use `openclaw`",
-        "`gateway` update.run only for built-in-updater installs",
-        "`update.cleanup` (`dryRun` previews; deletes rollback copies, so require an explicit request)",
+        "This Gateway's config writes, channels, plugins, agents, and models/providers go through `openclaw`.",
+        "`gateway` runs `update.run` (built-in-updater installs), `restart`, and `update.cleanup`",
+        "which deletes rollback copies (`dryRun` previews)",
       ],
       ["models/providers, updates: ask `openclaw`"],
     ],

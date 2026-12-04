@@ -120,21 +120,21 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "system-prompt-policy-sections.ts",
     region: "dynamic",
     includedWhen: "tool guidance, or a provider override",
-    budgetBytes: 480,
+    budgetBytes: 352,
   },
   {
     id: "care",
     owner: "system-prompt-policy-sections.ts",
     region: "dynamic",
     includedWhen: "always",
-    budgetBytes: 1_000,
+    budgetBytes: 928,
   },
   {
     id: "openclaw_control",
     owner: "system-prompt-control.ts",
     region: "dynamic",
     includedWhen: "openclaw, gateway, or exec tool",
-    budgetBytes: 2_000,
+    budgetBytes: 1_408,
   },
   {
     id: "skills",
@@ -211,7 +211,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     owner: "system-prompt-control.ts",
     region: "dynamic",
     includedWhen: "exec tool without a provider tool_call_style override",
-    budgetBytes: 400,
+    budgetBytes: 320,
   },
   {
     id: "authorized_senders",
@@ -316,12 +316,12 @@ export type SystemPromptSectionId = (typeof SYSTEM_PROMPT_SECTIONS)[number]["id"
  * `{ name, description, parameters }`; deferred tools reach the model by name only.
  */
 export const PROMPT_BUDGET_BYTES = {
-  /** system-prompt.inventory-snapshot.test.ts: fresh-install renderer fixture (flat 12 KiB). */
-  freshInstallSystemPrompt: 12_288,
+  /** system-prompt.inventory-snapshot.test.ts: fresh-install renderer fixture. */
+  freshInstallSystemPrompt: 10_496,
   /** attempt-prompt-budget.test.ts: fresh Gateway WebChat turn. */
-  gatewayWebChatSystemPrompt: 14_336,
+  gatewayWebChatSystemPrompt: 13_056,
   gatewayWebChatTools: 18_944,
   /** attempt-prompt-budget.test.ts: configured Telegram agent with workspace files. */
-  configuredAgentSystemPrompt: 14_592,
+  configuredAgentSystemPrompt: 13_056,
   configuredAgentTools: 22_272,
 } as const;
