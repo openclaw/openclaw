@@ -191,17 +191,30 @@ it.each([false, true])(
   },
 );
 
-it.each([false, true])("reloads a single clipped page unless it changes: %s", async (changed) => {
-  const user = { role: "user", __openclaw: { id: "paste", truncated: true } };
-  let expanded = false;
+it.each([
+  ["clipped", false],
+  ["clipped", true],
+  ["offset", false],
+  ["offset", true],
+] as const)("loads %s history unless its messages change: %s", async (kind, changed) => {
+  const paste = { role: "user", content: "complete paste" };
+  let read = false;
   const { agent, sessionUpdate } = createPromptScenario({
-    request: (method) => {
+    request: (method, params) => {
       if (method === "chat.message.get") {
-        expanded = true;
-        return { ok: true, message: { role: "user", content: "complete paste" } };
+        return { ok: true, message: paste };
       }
-      const reply = { role: "assistant", content: changed && expanded ? "Replaced" : "OK" };
-      return method === "chat.history" ? { messages: [user, reply] } : {};
+      if (method !== "chat.history") {
+        return {};
+      }
+      if (kind === "offset" && params?.offset === undefined) {
+        return { messages: [{ role: "user", content: "Newest" }], hasMore: true, nextOffset: 1 };
+      }
+      const user =
+        kind === "clipped" ? { role: "user", __openclaw: { id: "paste", truncated: true } } : paste;
+      const reply = { role: "assistant", content: changed && read ? "Replaced" : "OK" };
+      read = true;
+      return { messages: [user, reply] };
     },
   });
   const load = agent.loadSession(createLoadSessionRequest(sessionId));
