@@ -1,7 +1,14 @@
 import type { IncomingMessage } from "node:http";
-import { describe, expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core/expect";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
+import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
@@ -17,6 +24,7 @@ import {
   handleChatAbortRequest,
   handleChatAbortRequestWithLifecycle,
 } from "./chat-abort-handler.js";
+import * as abortedPartial from "./chat-aborted-partial.js";
 import {
   createSingleAbortContext,
   expectAbortPayload,
@@ -97,6 +105,22 @@ function workerContext(
     cancel,
   );
   return context;
+}
+
+function observeRunStopped() {
+  const runStopped = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "run_stopped", handler: runStopped }]),
+  );
+  onTestFinished(resetGlobalHookRunner);
+  return runStopped;
+}
+
+function stoppedEvent(agentId: string, sessionKey: string, runIds: string[]) {
+  return [
+    { source: "client", sessions: [{ agentId, sessionKey }], runIds },
+    { agentId, sessionKey },
+  ];
 }
 
 function abortAsOther(params: Omit<Parameters<typeof invokeAbort>[0], "connId" | "deviceId">) {
@@ -182,6 +206,82 @@ describe("chat.abort authorization", () => {
       sessionId: "main-session",
       runId: "worker-run",
     });
+  });
+
+  it("announces a reserved run's Stop to its owner as its cancellation commits", async () => {
+    const runStopped = observeRunStopped();
+    const reserved = createActiveRun("main", {
+      runId: "reserved-run",
+      owner: { connId: "conn-owner", deviceId: "dev-owner" },
+    });
+    const context = createChatAbortContext();
+    const request = { sessionKey: "main", runId: "reserved-run" };
+    const foreign = await abortAsOther({ context, runId: request.runId });
+    expect(requireLastRespondCall(foreign)[2]?.message).toBe("unauthorized");
+    expect(reserved.input.abortSignal.aborted).toBe(false);
+    expect(runStopped).not.toHaveBeenCalled();
+
+    const noticesAtAbort: number[] = [];
+    reserved.input.abortSignal.addEventListener("abort", () =>
+      noticesAtAbort.push(runStopped.mock.calls.length),
+    );
+    expectResult(await abortAsOwner({ context, runId: request.runId }), [request.runId]);
+    expect(reserved.input.abortSignal.aborted).toBe(true);
+    expect(noticesAtAbort).toEqual([1]);
+    expect(runStopped.mock.calls).toEqual([stoppedEvent("main", "main", [request.runId])]);
+  });
+
+  it("announces nothing for a reserved run consumed while its Stop prepares", async () => {
+    const runStopped = observeRunStopped();
+    const reserved = createActiveRun("main", {
+      runId: "reserved-run",
+      owner: { connId: "conn-owner", deviceId: "dev-owner" },
+      queued: true,
+    });
+    const prepare = abortedPartial.prepareChatAbortSessionSnapshot;
+    using consumeWhilePreparing = vi
+      .spyOn(abortedPartial, "prepareChatAbortSessionSnapshot")
+      .mockImplementationOnce(async (...args) => {
+        retireSessionControllerInput(reserved.input);
+        return await prepare(...args);
+      });
+    const context = createChatAbortContext();
+    expectResult(await abortAsOwner({ context, runId: "reserved-run" }), [], false);
+    expect(consumeWhilePreparing).toHaveBeenCalled();
+    expect(reserved.input.phase).toBe("consumed");
+    expect(runStopped).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "announces a running run's Stop before it commits", frozen: false },
+    { name: "announces nothing when the claimed run can no longer abort", frozen: true },
+  ])("$name", async ({ frozen }) => {
+    const runStopped = observeRunStopped();
+    const run = createActiveRun("main", {
+      runId: "running-run",
+      owner: { connId: "conn-owner", deviceId: "dev-owner" },
+    });
+    const operation = expectDefined(run.input.claim?.operation, "admitted turn");
+    const prepare = abortedPartial.prepareChatAbortSessionSnapshot;
+    using finishWhilePreparing = vi
+      .spyOn(abortedPartial, "prepareChatAbortSessionSnapshot")
+      .mockImplementationOnce(async (...args) => {
+        if (frozen) {
+          operation.freezeAbort();
+        }
+        return await prepare(...args);
+      });
+    const noticesAtAbort: number[] = [];
+    run.input.abortSignal.addEventListener("abort", () =>
+      noticesAtAbort.push(runStopped.mock.calls.length),
+    );
+    const context = createChatAbortContext({ sources: [["running-run", run]] });
+    const respond = await abortAsOwner({ context, runId: "running-run" });
+    expect(finishWhilePreparing).toHaveBeenCalledOnce();
+    expectResult(respond, frozen ? [] : ["running-run"], !frozen);
+    expect(run.input.abortSignal.aborted).toBe(!frozen);
+    expect(noticesAtAbort).toEqual(frozen ? [] : [1]);
+    expect(runStopped).toHaveBeenCalledTimes(frozen ? 0 : 1);
   });
 
   it("does not let a local run owner cancel worker inference", async () => {
