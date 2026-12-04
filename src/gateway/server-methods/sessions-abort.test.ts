@@ -191,7 +191,7 @@ test("native Stop persists before ACK and fences its successor until cleanup", a
   const request = directSessionReq(
     "sessions.abort",
     { key: sessionKey, runId },
-    { context: abortContext },
+    { context: abortContext, client: { connect: { scopes: ["operator.admin"] } } as never },
   ).then((result) => {
     finished = true;
     return result;
@@ -199,7 +199,15 @@ test("native Stop persists before ACK and fences its successor until cleanup", a
   let successor: Promise<void> | undefined;
   let successorStarted = false;
   try {
-    await withinTest(persisted.promise, signal);
+    await withinTest(
+      Promise.race([
+        persisted.promise,
+        request.then((result) => {
+          throw new Error(`Stop returned before lifecycle persistence: ${JSON.stringify(result)}`);
+        }),
+      ]),
+      signal,
+    );
     expect(abort).toHaveBeenCalledOnce();
     expect({ finished, nativeSettled }).toEqual({ finished: false, nativeSettled: false });
     successor = withSessionTurn({ sessionKey, sessionId, agentId, storePath }, async () => {
