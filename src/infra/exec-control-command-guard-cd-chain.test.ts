@@ -344,6 +344,26 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       expected: null,
       workdir: fixture.stateDir,
     },
+    // Requester acceptance (2026-12-04), general form: any relative candidate that resolves
+    // into the state tree is unsafe, whatever directory the shell starts in. A `cd` to the
+    // parent of the state tree is the sharpest reading of that, and a foreign start directory
+    // with `cd ..` shows the resolution is not tied to the state dir as a starting point.
+    {
+      name: "acceptance: cd to the parent of the state tree && state/relative target",
+      command: `cd ${JSON.stringify(fixture.root)} && sqlite3 state/openclaw.sqlite .tables`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "acceptance: cd .. into the parent from elsewhere && state/relative target",
+      command: "cd .. && sqlite3 state/openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+      workdir: path.join(fixture.root, "elsewhere"),
+    },
+    {
+      name: "acceptance: cd to the parent of the state tree && offline target stays allowed",
+      command: `cd ${JSON.stringify(fixture.root)} && sqlite3 offline.sqlite .tables`,
+      expected: null,
+    },
   ];
 
   it("holds the ruled verdict on every cd-chain row", async () => {
