@@ -800,6 +800,29 @@ describe("sending", () => {
     );
   });
 
+  it("keeps proxied delivery on the global agent the proxy routes", async () => {
+    for (const key of ["HTTPS_PROXY", "https_proxy"]) {
+      vi.stubEnv(key, "http://127.0.0.1:3128");
+    }
+    for (const key of ["NO_PROXY", "no_proxy"]) {
+      vi.stubEnv(key, "");
+    }
+    const selected = await registerSubscription("https://push.example.com/proxied");
+
+    await (
+      await prepareWebPushNotificationSender(tmpDir)
+    )({
+      subscriptions: [selected],
+      payload: { title: "Proxied" },
+    });
+
+    expect(sendNotification).toHaveBeenCalledWith(
+      { endpoint: selected.endpoint, keys: selected.keys },
+      JSON.stringify({ title: "Proxied" }),
+      { headers: { Authorization: "vapid synthetic" } },
+    );
+  });
+
   it("refuses a stored private endpoint at delivery and still sends to the others", async () => {
     const privateEndpoint = "https://10.0.0.5:8443/push";
     const stored = await upsertWebPushSubscription({

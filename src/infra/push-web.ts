@@ -12,9 +12,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/paths.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import { shouldUseEnvHttpProxyForUrl } from "./net/proxy-env.js";
 import {
   assertHostnameAllowedWithPolicy,
   resolvePinnedHostnameWithPolicy,
+  SsrFBlockedError,
   type SsrFPolicy,
 } from "./net/ssrf.js";
 import { pathMayExistSync } from "./path-existence.js";
@@ -80,8 +82,16 @@ const loadWebPushRuntime = createLazyRuntimeModule(() =>
 // answer DNS from 198.18.0.0/15, so that range stays reachable.
 const WEB_PUSH_ENDPOINT_POLICY: SsrFPolicy = { allowRfc2544BenchmarkRange: true };
 
+// web-push reads the host with the legacy url.parse(), which can end it earlier than the
+// WHATWG parser. Plain DNS names and IP literals parse the same way in both.
+const WEB_PUSH_ENDPOINT_HOST = /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/u;
+
 function assertWebPushEndpointAllowed(endpoint: string): void {
-  assertHostnameAllowedWithPolicy(new URL(endpoint).hostname, WEB_PUSH_ENDPOINT_POLICY);
+  const { hostname } = new URL(endpoint);
+  if (!WEB_PUSH_ENDPOINT_HOST.test(hostname)) {
+    throw new SsrFBlockedError(`Invalid push endpoint host: ${hostname}`);
+  }
+  assertHostnameAllowedWithPolicy(hostname, WEB_PUSH_ENDPOINT_POLICY);
 }
 
 // Connect to the address the policy checked, so a DNS change after the check cannot move it.
@@ -89,24 +99,17 @@ const lookupWebPushEndpoint: LookupFunction = (hostname, options, callback) => {
   void resolvePinnedHostnameWithPolicy(hostname, { policy: WEB_PUSH_ENDPOINT_POLICY }).then(
     (pinned) => pinned.lookup(pinned.hostname, options, callback),
     (error: unknown) => {
-      callback(error instanceof Error ? error : new Error(String(error)), "", 4);
+      const failure = error instanceof Error ? error : new Error(String(error));
+      // DNS errors from the pinned resolver omit the name that Node's own lookup reports.
+      if (extractErrorCode(failure) && !failure.message.includes(hostname)) {
+        failure.message = `${failure.message} ${hostname}`;
+      }
+      callback(failure, "", 4);
     },
   );
 };
 
-// web-push reads the host with the legacy url.parse(), which can end it earlier than the
-// WHATWG parser, and Node skips lookup for IP literals: check the host the socket dials.
-class WebPushEndpointAgent extends https.Agent {
-  override createConnection(...args: Parameters<https.Agent["createConnection"]>) {
-    assertHostnameAllowedWithPolicy(args[0].host ?? "", WEB_PUSH_ENDPOINT_POLICY);
-    return super.createConnection(...args);
-  }
-}
-
-const webPushEndpointAgent = new WebPushEndpointAgent({
-  keepAlive: true,
-  lookup: lookupWebPushEndpoint,
-});
+const webPushEndpointAgent = new https.Agent({ keepAlive: true, lookup: lookupWebPushEndpoint });
 
 // Production callers run under the Gateway's lifetime state/config lock. Doctor must
 // acquire those same locks before claiming legacy files, so this check remains stable
@@ -282,10 +285,16 @@ export async function prepareWebPushNotificationSender(
             }
             vapidHeaders.set(cacheKey, headers);
           }
+          // Mirror the guarded fetch: a proxy that carries the request resolves the name, so
+          // the pre-DNS host check is the gate and the transport stays Node's global agent
+          // (routed by NODE_USE_ENV_PROXY or the managed proxy). Direct sends pin the address.
+          const agent = shouldUseEnvHttpProxyForUrl(subscription.endpoint)
+            ? undefined
+            : webPushEndpointAgent;
           const result = await webPush.sendNotification(pushSubscription, encodedPayload, {
             ...deliveryOptions,
             headers,
-            agent: webPushEndpointAgent,
+            ...(agent ? { agent } : {}),
           });
           return {
             ok: true,

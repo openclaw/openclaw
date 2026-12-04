@@ -192,14 +192,25 @@ async function prepareRealSender() {
 }
 
 it.each([
-  "https://127.0.0.1/push",
-  // The legacy url.parse() in web-push ends this host at "{" and dials 127.0.0.1.
-  "https://127.0.0.1{.example.com/push",
-])("refuses the stored endpoint %s on the delivery connection", async (endpoint) => {
+  ["https://127.0.0.1/push", "private/internal/special-use"],
+  // The legacy url.parse() in web-push ends this host at "{" and would dial 127.0.0.1.
+  ["https://127.0.0.1{.example.com/push", "Invalid push endpoint host"],
+])("refuses the stored endpoint %s before connecting", async (endpoint, reason) => {
   const send = await prepareRealSender();
   await expect(send(endpoint)).resolves.toMatchObject({
     ok: false,
-    error: expect.stringContaining("private/internal/special-use"),
+    error: expect.stringContaining(reason),
+  });
+});
+
+it("names the push host when its DNS lookup fails", async () => {
+  vi.spyOn(dns, "lookup").mockRejectedValue(
+    Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }),
+  );
+  const send = await prepareRealSender();
+  await expect(send("https://push.missing.example/push")).resolves.toMatchObject({
+    ok: false,
+    error: "getaddrinfo ENOTFOUND push.missing.example",
   });
 });
 
