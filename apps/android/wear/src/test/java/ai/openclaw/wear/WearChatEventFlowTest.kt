@@ -2102,6 +2102,29 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun retryAfterThePhoneDisconnectsAndAnotherClientStopsTheRunAllowsFollowUp() =
+    withFlow { flow ->
+      val firstAck = CompletableDeferred<Unit>()
+      flow.sendGate = firstAck
+      flow.send()
+      val original = flow.sentRunIds.single()
+      flow.changeReachablePhone(null)
+      firstAck.cancel()
+      flow.idle()
+      // Another client stops the run before any assistant text. The phone forwards runId and status.
+      flow.sendAck =
+        buildJsonObject {
+          put("runId", original)
+          put("status", "timeout")
+        }
+      flow.changeReachablePhone("phone-a")
+      flow.sendGate = null
+      flow.send()
+      assertEquals(listOf(original, original), flow.sentRunIds)
+      assertTrue("A stopped retry must allow the next message without reopening the chat", flow.vm.sendReply("Follow-up"))
+    }
+
+  @Test
   fun disconnectRevokesCallbacksButKeepsTheUnresolvedIdempotentRetry() =
     withFlow { flow ->
       val oldGate = CompletableDeferred<Unit>()
