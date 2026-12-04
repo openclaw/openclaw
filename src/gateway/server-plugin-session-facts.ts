@@ -274,7 +274,7 @@ export async function withTrustedPluginSessionFacts<T>(
       const cache = authority ?? createReadScope("");
       const snapshot = await projection.withSelectionPreparation(async () => {
         do {
-          await projection.prepareSelection({ yieldForCatalog: true });
+          await projection.prepareSelection();
           await projection.prepareMembership();
           assertAuthority();
         } while (projection.needsSelectionPreparation());

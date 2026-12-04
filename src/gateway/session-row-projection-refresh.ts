@@ -43,7 +43,6 @@ export function createSessionRowRefresh(
     catalog: {
       needsInitialRead: boolean;
       needsCurrentRead: boolean;
-      isRefreshing: boolean;
       refresh: () => Promise<unknown>;
       prepareCurrent: (signal?: AbortSignal) => Promise<void>;
     };
@@ -320,7 +319,7 @@ export function createSessionRowRefresh(
     };
   }
   function prepareSelection(
-    options: SessionRowSelectionPreparationOptions & { yieldForCatalog?: boolean } = {},
+    options: SessionRowSelectionPreparationOptions = {},
     candidateIds?: () => Iterable<string>,
   ): Promise<void> | undefined {
     const metadataOnly = options.metadataOnly === true;
@@ -337,12 +336,6 @@ export function createSessionRowRefresh(
     }
     if (includeCatalog && !owner.state().disposed && !owner.catalog.needsInitialRead) {
       void owner.runAsOwner(() => owner.catalog.refresh());
-    }
-    if (options.yieldForCatalog && owner.catalog.isRefreshing) {
-      // Adopt completed catalog publications without waiting for a pending renewal.
-      return yieldSessionListWork().then(() =>
-        prepareSelection({ ...options, yieldForCatalog: false }, candidateIds),
-      );
     }
     // Committed metadata can serve a picker while full-row readiness is still pending.
     if (!selectionNeedsPreparation(options, candidateIds)) {

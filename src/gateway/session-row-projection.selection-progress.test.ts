@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import type { AgentHarness } from "../agents/harness/types.js";
+import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import * as history from "../config/sessions/session-transcript-worker-runtime.js";
 import { cronTestJob } from "../cron/service.fixture-builders.test-support.js";
 import type { CronJob } from "../cron/types.js";
@@ -16,6 +17,7 @@ import {
   registerSessionAutomationSource,
 } from "./session-automation-index.js";
 import * as membership from "./session-membership-projection.js";
+import * as projectionWork from "./session-projection-work.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { ready } from "./session-row-projection-record.js";
 import * as rowFixture from "./session-row-projection.read-fixture.test-support.js";
@@ -23,6 +25,49 @@ import { listProjectedSessions } from "./session-utils-list.js";
 
 afterEach(() => vi.restoreAllMocks());
 const cfg = { agents: { entries: { main: {} } } };
+
+it("responds with a clean row before an optional catalog renewal or event-loop turn", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const key = "agent:main:ready";
+    rowFixture.seedRow(key, { sessionId: "ready", updatedAt: 1, visibility: "shared" });
+    const catalog: [] = [];
+    const renewal = createDeferredCore<typeof catalog>();
+    const readCatalog = vi.fn(async () => catalog);
+    using _ = rowFixture.holdForeground();
+    using projection = await rowFixture.createTestProjection({ cfg, getModelCatalog: readCatalog });
+    const context = bindSessionRowProjection(reads.requestContext(cfg), () => projection);
+    const client = reads.identifiedClient("ready-viewer");
+    const list = () => reads.listSessions({ context, client, request: { limit: 1 } });
+    await list();
+    const before = projection.materializedCount;
+    readCatalog.mockReturnValue(renewal.promise);
+    notifyPreparedModelRuntimePublication({ phase: "catalog-published" });
+    expect(projection.dirtyRowCount).toBe(0);
+    const yielded = createDeferredCore();
+    const resume = createDeferredCore();
+    const yieldWork = vi.spyOn(projectionWork, "yieldSessionListWork").mockImplementation(() => {
+      yielded.resolve();
+      return resume.promise;
+    });
+    const reading = list();
+    try {
+      const first = await Promise.race([
+        reading.then(() => "response"),
+        yielded.promise.then(() => "event-loop turn"),
+      ]);
+      resume.resolve();
+      expect((await reading).sessions).toMatchObject([{ key }]);
+      expect(projection.materializedCount - before).toBe(0);
+      expect(first).toBe("response");
+      expect(yieldWork).not.toHaveBeenCalled();
+    } finally {
+      resume.resolve();
+      yieldWork.mockRestore();
+      renewal.resolve(catalog);
+      await reading;
+    }
+  });
+});
 
 function installHarness(
   id: string,

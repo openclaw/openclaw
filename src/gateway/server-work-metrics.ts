@@ -56,7 +56,7 @@ export function startGatewayWorkMetrics(params: {
     }
     await projection.withSelectionPreparation(async () => {
       do {
-        await projection.prepareSelection({ yieldForCatalog: true });
+        await projection.prepareSelection();
         if (stopped || !needed() || projection !== getSessionRowProjection(params.context)) {
           return;
         }
