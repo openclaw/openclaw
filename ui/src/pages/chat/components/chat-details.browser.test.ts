@@ -217,6 +217,14 @@ describe("chat Details presentation", () => {
   });
 
   it("starts discovery without rendering an error in empty desktop Details", async () => {
+    // A busy Chromium renderer need not grant idle time. Keep the timer fallback on WebKit.
+    if (typeof requestIdleCallback === "function") {
+      const idle = vi.spyOn(window, "requestIdleCallback").mockImplementationOnce((callback) => {
+        queueMicrotask(() => callback({ didTimeout: false, timeRemaining: () => 50 }));
+        return 0;
+      });
+      onTestFinished(() => idle.mockRestore());
+    }
     const started = Promise.withResolvers<void>();
     const observe = vi.fn(() => started.resolve());
     const { element } = await fixture(
