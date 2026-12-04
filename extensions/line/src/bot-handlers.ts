@@ -92,7 +92,7 @@ interface LineHandlerContext {
   cfg: OpenClawConfig;
   account: ResolvedLineAccount;
   runtime: RuntimeEnv;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
   mediaMaxBytes: number;
   processMessage: (
     ctx: LineInboundContext,

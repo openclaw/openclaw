@@ -1,4 +1,5 @@
 import type { webhook } from "@line/bot-sdk";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
@@ -29,6 +30,9 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
     .implicitMentionKindWhen,
   logInboundDrop: (await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>())
     .logInboundDrop,
+  buildChannelInboundEventContext: (
+    await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>()
+  ).buildChannelInboundEventContext,
   buildMentionRegexes: () => [],
   isChannelPartialDeliveryError: (error: unknown) =>
     Boolean(
@@ -323,6 +327,7 @@ function createHarness(
     ...(params.groupAllowFrom ? { groupAllowFrom: params.groupAllowFrom } : {}),
   };
   const context: LineWebhookContext = {
+    buildContext: buildChannelInboundEventContext,
     cfg: { channels: { line: lineConfig } },
     account: {
       accountId: "default",

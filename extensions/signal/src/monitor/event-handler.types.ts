@@ -107,7 +107,8 @@ export type SignalNativeReplyContext = {
 
 export type SignalEventHandlerDeps = {
   runtime: RuntimeEnv;
-  channelRuntime?: PluginRuntime["channel"];
+  channelRuntime: Pick<PluginRuntime["channel"], "inbound"> &
+    Partial<Pick<PluginRuntime["channel"], "reply">>;
   abortSignal?: AbortSignal;
   runTrackedTask?: (task: () => Promise<void>) => void;
   cfg: OpenClawConfig;

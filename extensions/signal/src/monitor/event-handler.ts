@@ -8,7 +8,6 @@ import {
   shouldAckReaction,
 } from "openclaw/plugin-sdk/channel-feedback";
 import {
-  buildChannelInboundEventContext,
   createChannelInboundDebouncer,
   resolveInboundDebounceMs,
   formatInboundEnvelope,
@@ -178,9 +177,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       entry.isBatched === true,
     );
     const media = await toInboundMediaFactsWithMetadata(history?.media ?? entry.media);
-    const ctxPayload = (
-      deps.channelRuntime?.inbound.buildContext ?? buildChannelInboundEventContext
-    )({
+    const ctxPayload = deps.channelRuntime.inbound.buildContext({
       channel: "signal",
       supplemental: {
         quote: entry.replyToBody
