@@ -1,3 +1,4 @@
+import type { AgentRunTerminalOutcome } from "openclaw/plugin-sdk/channel-inbound";
 import {
   type AgentPlanStep,
   buildChannelProgressDraftLineForEntry,
@@ -348,6 +349,16 @@ export function createSlackProgressRuntime(runtimeParams: {
     markPendingPlaced: (lineIds) => reasoningCards.markPlaced(lineIds),
   });
   const buildNativeProgressCompletionChunks = nativeStream.buildCompletionChunks;
+  const terminalChunks = (outcome?: AgentRunTerminalOutcome) =>
+    nativeStream.completionSent
+      ? undefined
+      : buildNativeProgressCompletionChunks(
+          outcome === "failed"
+            ? "error"
+            : outcome === "aborted"
+              ? "stopped"
+              : nativeProgressTerminalStatus,
+        );
 
   // Rows still queued when the turn ends go out through the chain, budgeted
   // and rolling as needed, before any closeout. `Now` runs inside the chain
@@ -734,10 +745,7 @@ export function createSlackProgressRuntime(runtimeParams: {
       await drainNativeProgressBeforeClose();
     }
     const priorSnapshot = progressDraft.getSnapshot();
-    const completionChunks =
-      useNativeProgressStreaming && !nativeStream.completionSent
-        ? buildNativeProgressCompletionChunks(nativeProgressTerminalStatus)
-        : undefined;
+    const completionChunks = useNativeProgressStreaming ? terminalChunks() : undefined;
     if (!progressDraft.beginNewTurn(options)) {
       return false;
     }
@@ -797,19 +805,15 @@ export function createSlackProgressRuntime(runtimeParams: {
         };
   // A queued turn can drain after its dispatch returned, so dispatch closeout is
   // no longer available to settle its temporary presentation.
-  const onQueuedFollowupSettled =
+  const onQueuedFollowupSettled: GetReplyOptions["onQueuedFollowupSettled"] =
     !draftStream && !useNativeProgressStreaming
       ? undefined
-      : async () => {
+      : async (outcome) => {
           if (useNativeProgressStreaming) {
             progressDraft.markFinalReplyStarted();
             await cancelNativeUpdates();
             await drainNativeProgressBeforeClose();
-            await finishNativeProgressTurn(
-              nativeStream.completionSent
-                ? undefined
-                : buildNativeProgressCompletionChunks(nativeProgressTerminalStatus),
-            );
+            await finishNativeProgressTurn(terminalChunks(outcome));
             return;
           }
           if (!useDraftProgressCard) {
@@ -838,18 +842,15 @@ export function createSlackProgressRuntime(runtimeParams: {
       progressDraft.cancel();
       await cancelNativeUpdates();
     },
-    get nativeProgressCompletionSent() {
-      return nativeStream.completionSent;
-    },
-    set nativeProgressCompletionSent(value: boolean) {
-      nativeStream.completionSent = value;
+    markNativeProgressCompletionSent() {
+      nativeStream.completionSent = true;
     },
     get nativeProgressTerminalStatus() {
       return nativeProgressTerminalStatus;
     },
     appendNativeNarration,
     noteItemActivity,
-    buildNativeProgressCompletionChunks,
+    terminalChunks,
     deliverNativeFinal,
     drainNativeProgressBeforeClose,
     dropDetachedProgressCards,
