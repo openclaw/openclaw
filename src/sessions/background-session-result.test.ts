@@ -1,7 +1,7 @@
 import path from "node:path";
 import { streamOpenAIResponses } from "@openclaw/ai/internal/openai";
 import { Type } from "typebox";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { transformMessages } from "../../packages/ai/src/transcript-transform.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -99,22 +99,19 @@ async function createTarget() {
 it("a fresh background result intervenes, but replaying an already committed one does not", async () => {
   const target = await createTarget();
   await target.commit();
-  const reply = observeSessionSendExecReply(target.scope, "peer", "peer:user")!;
-  try {
-    noteSessionSendExecInput(target.scope, {
-      idempotencyKey: "peer:user",
-      provenance: { kind: "inter_session", sourceTool: "sessions_send" },
-    });
-    const complete = reply.attach("command")!;
-    await target.commit();
-    expect(reply.take()).toBeDefined();
-    const pending = reply.take();
-    await target.commit({ idempotencyKey: "fresh-result" });
-    complete("do not forward");
-    await expect(pending).resolves.toBeUndefined();
-  } finally {
-    reply.close();
-  }
+  const reply = observeSessionSendExecReply(target.scope, "peer")!;
+  onTestFinished(reply.close);
+  noteSessionSendExecInput(target.scope, {
+    idempotencyKey: "peer:user",
+    provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+  });
+  const complete = reply.attach("command")!;
+  await target.commit();
+  const pending = reply.take();
+  expect(pending).toBeDefined();
+  await target.commit({ idempotencyKey: "fresh-result" });
+  complete("do not forward");
+  await expect(pending).resolves.toBeUndefined();
 });
 
 const lookupCall = { role: "assistant", content: [{ type: "toolCall", id: "lookup-call" }] };

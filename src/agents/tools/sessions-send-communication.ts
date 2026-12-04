@@ -30,7 +30,6 @@ import {
   observeSessionSendExecReply,
   type SessionSendExecReply,
 } from "../../sessions/session-send-exec-reply.js";
-import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../embedded-agent-runner/run-state.js";
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
@@ -128,6 +127,7 @@ export async function prepareSessionsSendCommunication(params: {
     a2aPolicy: createAgentToAgentPolicy(policyConfig, { sandboxed }),
   }));
   let acceptedRunId: string | undefined;
+  let peerReplyRunId: string | undefined;
   let execReply: SessionSendExecReply | undefined;
   let closed = false;
   let dirty = false;
@@ -525,9 +525,8 @@ export async function prepareSessionsSendCommunication(params: {
       bindings = endpoints.map(communicationEndpointBinding);
     };
     await refresh();
-    const callGateway = async <T>(
+    const callGateway: AgentToolGatewayRequestCaller = async <T>(
       request: Parameters<AgentToolGatewayRequestCaller>[0],
-      observeExec = false,
     ): Promise<T> => {
       if (request.method !== "agent") {
         return params.callGateway<T>(request);
@@ -610,19 +609,12 @@ export async function prepareSessionsSendCommunication(params: {
         hasRunId &&
         inputProvenance?.sourceTool === "sessions_send"
       ) {
-        if (observeExec && !params.acceptedReply) {
-          execReply ??= observeSessionSendExecReply(
-            {
-              agentId: endpoint.agentId,
-              sessionKey: endpoint.sessionKey,
-            },
-            runId,
-            buildRunUserTurnIdempotencyKey(runId),
-          );
-        }
         return withSessionSendDelivery(
           {
-            execReply,
+            execReply:
+              runId === peerReplyRunId
+                ? (execReply ??= observeSessionSendExecReply(endpoint, runId))
+                : undefined,
             delivery: {
               version: 1,
               runId,
@@ -666,6 +658,9 @@ export async function prepareSessionsSendCommunication(params: {
       refresh,
       callGateway,
       ownedTask,
+      expectPeerExecReply(runId: string) {
+        peerReplyRunId = runId;
+      },
       sourceSandboxed: sandboxed,
       captureReplyAdmission: (runId: string): SessionSendReplyAdmission => {
         if (acceptedRunId !== runId) {

@@ -90,6 +90,7 @@ export interface ProcessSession {
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
+  attachPeerReply?: (processId: string) => ProcessSession["completePeerReply"];
   completePeerReply?: (result: string | undefined) => void;
   /** Persisted delivery restriction only; never a peer return route or execution grant. */
   localOnly?: true;
@@ -515,6 +516,7 @@ export function markExited(
   // blocked until the process owner reports the actual terminal transition.
   session.terminalStatus = status;
   session.exited = true;
+  delete session.attachPeerReply;
   delete session.processActivity;
   session.exitCode = exitCode;
   session.exitSignal = exitSignal;
@@ -569,6 +571,8 @@ export function markCancellationRequested(session: ProcessSession) {
 /** Marks a running session as reconnectable after the exec call returns. */
 export function markBackgrounded(session: ProcessSession) {
   if (!session.backgrounded) {
+    session.completePeerReply = session.attachPeerReply?.(processSessionInstanceId(session));
+    delete session.attachPeerReply;
     queueProcessChange(session);
     exitWakeRecorder?.backgrounded(session);
   }

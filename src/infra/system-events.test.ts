@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
@@ -71,34 +71,28 @@ it.each([
   "a fresh $kind input withholds the peer answer in its own global chat",
   async ({ enqueueInput, sessionKey }) => {
     const target = { agentId: "main", sessionKey, sessionId: "source" };
-    const reply = expectDefined(
-      observeSessionSendExecReply(target, "peer", "peer:user"),
-      "peer return",
+    const reply = expectDefined(observeSessionSendExecReply(target, "peer"), "peer return");
+    onTestFinished(reply.close);
+    noteSessionSendExecInput(target, {
+      idempotencyKey: "peer:user",
+      provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+    });
+    const complete = expectDefined(reply.attach("handle"), "command result");
+    const pending = reply.take();
+    // Only system occurrences share these two store keys, and only for this agent.
+    noteSessionSendExecInput({
+      agentId: "main",
+      sessionKey: sessionKey === "global" ? "agent:main:global" : "global",
+    });
+    enqueueInput("other agent's notice", withSystemEventOwner({ sessionKey: "global" }, "other"));
+    expect(reply.take()).toBe(pending);
+    const event = enqueueInput(
+      "unrelated input",
+      withSystemEventOwner({ sessionKey: "global" }, "main"),
     );
-    try {
-      noteSessionSendExecInput(target, {
-        idempotencyKey: "peer:user",
-        provenance: { kind: "inter_session", sourceTool: "sessions_send" },
-      });
-      const complete = expectDefined(reply.attach("handle"), "command result");
-      const pending = reply.take();
-      // Only system occurrences share these two store keys, and only for this agent.
-      noteSessionSendExecInput({
-        agentId: "main",
-        sessionKey: sessionKey === "global" ? "agent:main:global" : "global",
-      });
-      enqueueInput("other agent's notice", withSystemEventOwner({ sessionKey: "global" }, "other"));
-      expect(reply.take()).toBe(pending);
-      const event = enqueueInput(
-        "unrelated input",
-        withSystemEventOwner({ sessionKey: "global" }, "main"),
-      );
-      expect(event).not.toBeNull();
-      complete("do not forward");
-      await expect(pending).resolves.toBeUndefined();
-    } finally {
-      reply.close();
-    }
+    expect(event).not.toBeNull();
+    complete("do not forward");
+    await expect(pending).resolves.toBeUndefined();
   },
 );
 

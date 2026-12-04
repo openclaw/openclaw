@@ -31,7 +31,6 @@ import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { owe, readPendingOwed, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
 import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
-import type { SessionSendExecReply } from "../sessions/session-send-exec-reply.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
@@ -50,24 +49,6 @@ import {
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
-
-// This private requester exists only while its peer reply observer lives.
-const livePeerTargets = new WeakMap<
-  SessionEventTarget,
-  Pick<SessionSendExecReply, "attach" | "target">
->();
-
-export function captureBackgroundPeerReply(session: ProcessSession) {
-  const target = session.notifySessionTarget;
-  const peer = target && livePeerTargets.get(target);
-  if (
-    peer &&
-    target.agentId === peer.target.agentId &&
-    target.sessionKey === peer.target.sessionKey
-  ) {
-    session.completePeerReply = peer.attach(processSessionInstanceId(session));
-  }
-}
 
 /** Capture the original session before spawning work that may outlive its turn. */
 export function prepareExecExitNotification(
@@ -111,8 +92,12 @@ export function prepareExecExitNotification(
         session.localOnly = true;
         target.deliver = false;
       }
-      if (peerExec) {
-        livePeerTargets.set(target, peerExec);
+      if (
+        peerExec &&
+        target.agentId === peerExec.target.agentId &&
+        target.sessionKey === peerExec.target.sessionKey
+      ) {
+        session.attachPeerReply = peerExec.attach;
       }
       session.notifySessionTarget = target;
     },

@@ -32,7 +32,6 @@ import { describeExecTool } from "./bash-tools.descriptions.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
-import { captureBackgroundPeerReply } from "./bash-tools.exec-notify.js";
 import { buildExecRuntimeErrorOutcome, MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
 import {
   assertSupportedExecParams,
@@ -706,7 +705,6 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         }
         yielded = true;
         run.disableUpdates();
-        captureBackgroundPeerReply(run.session);
         markBackgrounded(run.session);
         backgrounded.resolve({ status: "backgrounded" });
       };

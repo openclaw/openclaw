@@ -617,14 +617,7 @@ export async function executeSessionsSend(
         const startParams: Parameters<typeof dispatchSessionsSendFollowup>[0] = {
           cfg,
           admissionConfig: communication.admissionConfig,
-          callGateway: <T>(request: Parameters<typeof communication.callGateway>[0]) =>
-            communication.callGateway<T>(
-              request,
-              replyContext.replyMode === "peer" &&
-                !sameSession &&
-                !targetAcpMeta &&
-                mode !== "steer",
-            ),
+          callGateway: communication.callGateway,
           captureReplyAdmission: communication.captureReplyAdmission,
           runId,
           mode,
@@ -683,6 +676,14 @@ export async function executeSessionsSend(
             requesterChannel: opts?.agentChannel,
           },
         });
+        if (
+          replyContext.replyMode === "peer" &&
+          !sameSession &&
+          !targetAcpMeta &&
+          mode !== "steer"
+        ) {
+          communication.expectPeerExecReply(runId);
+        }
         const { start, completion, registryCompletion, watchField } =
           await dispatchSessionsSendFollowup(startParams, replyContext, {
             message,

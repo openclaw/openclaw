@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
@@ -204,32 +205,23 @@ export function startSessionsSendReplyFlow(
   if (execReply) {
     execReply.observed = true;
   }
-  void continueOwned((signal) => {
-    const stop = execReply?.close;
-    if (stop && signal?.aborted) {
-      stop();
-    } else if (stop) {
-      signal?.addEventListener("abort", stop, { once: true });
-    }
+  void continueOwned(async (signal) => {
+    using _ = signal && execReply ? addAbortListener(signal, execReply.close) : undefined;
     admitted.resolve();
-    return runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+    await runOutsidePreparedModelRuntimePluginGenerationScope(() =>
       runWithoutOwnedSessionTranscriptWrites(async () => {
-        const later = await runWithGatewayDetachedWorkContinuation(run, "session:a2a-send");
+        const deliver = await runWithGatewayDetachedWorkContinuation(run, "session:a2a-send");
         // An independent command must not hold Gateway drain open while it runs.
-        const text = await later?.pending;
-        if (later && text && text.trim() !== HEARTBEAT_TOKEN) {
+        const text = deliver && (await execReply?.take());
+        if (deliver && text && text.trim() !== HEARTBEAT_TOKEN) {
           await runWithGatewayDetachedWorkContinuation(
-            () => later.deliver(text),
+            () => deliver(text),
             "session:a2a-send",
             signal,
           );
         }
       }),
-    ).finally(() => {
-      if (stop) {
-        signal?.removeEventListener("abort", stop);
-      }
-    });
+    );
   })
     .then(() => completion?.close())
     .catch((error: unknown) => {

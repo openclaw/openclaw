@@ -175,7 +175,7 @@ it("withholds the private command result as soon as unrelated input is queued, b
     ...message("peer"),
     provenance: { kind: "inter_session" as const, sourceTool: "sessions_send" },
   };
-  const reply = observeSessionSendExecReply(scope(), "peer", original.idempotencyKey!)!;
+  const reply = observeSessionSendExecReply(scope(), "peer")!;
   onTestFinished(reply.close);
   await stage("peer", { message: original });
   const finish = reply.attach("command");
@@ -199,7 +199,7 @@ it("keeps the peer return through promotion of older input, but not through a fr
         provenance: { kind: "inter_session", sourceTool: "sessions_send" },
       },
     });
-  const reply = observeSessionSendExecReply(target, "peer", "peer:user")!;
+  const reply = observeSessionSendExecReply(target, "peer")!;
   onTestFinished(reply.close);
   expect(await peer("peer").persistApproved()).toMatchObject({ appended: true });
   const finish = reply.attach("command");

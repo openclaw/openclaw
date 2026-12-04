@@ -2,6 +2,7 @@ import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import type { InputProvenance } from "./input-provenance.js";
+import { buildRunUserTurnIdempotencyKey } from "./user-turn-transcript.metadata.js";
 
 type Target = { agentId: string; sessionKey: string };
 type Input = { idempotencyKey?: string; provenance?: InputProvenance };
@@ -15,15 +16,13 @@ const pending = resolveGlobalMap<
 });
 
 /** Observes one requested run. Only its existing peer reply owner can send the resulting text. */
-export function observeSessionSendExecReply(
-  target: Target,
-  runId: string,
-  originalInputId: string,
-) {
+export function observeSessionSendExecReply({ agentId, sessionKey }: Target, runId: string) {
   if (pending.has(runId)) {
     return undefined;
   }
   const completion = createDeferredCore<string | undefined>();
+  const target = { agentId, sessionKey };
+  const originalInputId = buildRunUserTurnIdempotencyKey(runId);
   let processId: string | undefined;
   let accepted = false;
   const ownsRun = (key: string | undefined): boolean =>
@@ -36,7 +35,7 @@ export function observeSessionSendExecReply(
   };
   const observer = {
     target,
-    queueKey: resolveSystemEventQueueKey(target.sessionKey, target.agentId),
+    queueKey: resolveSystemEventQueueKey(sessionKey, agentId),
     close,
     input(input?: Input) {
       const provenance = input?.provenance;

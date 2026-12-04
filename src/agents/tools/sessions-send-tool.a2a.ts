@@ -113,9 +113,6 @@ export async function runSessionsSendA2AFlow(params: {
           })
         : {};
     const reply = initial?.trim() && initial.trim() !== HEARTBEAT_TOKEN ? initial : undefined;
-    if (!reply && !params.replyAdmission?.execReply?.take()) {
-      return undefined;
-    }
 
     // Self-sends deliver the original output under its captured session generation.
     const requesterAgentId =
@@ -220,16 +217,12 @@ export async function runSessionsSendA2AFlow(params: {
       }
       const admission = params.replyAdmission;
       const exec = admission?.execReply;
-      const pending = exec?.take();
-      if (pending && exec && admission) {
-        return {
-          pending,
-          deliver: (text: string) =>
-            returnResult(text, undefined, (source, target) => {
-              exec.assertCurrent();
-              admission(source, target);
-            }),
-        };
+      if (exec && admission) {
+        return (text: string) =>
+          returnResult(text, undefined, (source, target) => {
+            exec.assertCurrent();
+            admission(source, target);
+          });
       }
     }
   } catch (err) {

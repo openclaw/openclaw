@@ -63,6 +63,11 @@ void test("upgrades an existing database on first use and reopens registry facts
       await store.upsert(record);
       const finished: DurableProcessRecord = {
         ...record,
+        localOnly: true,
+        operatorSource: {
+          kind: "channel-owner",
+          sender: { channelId: "test", accountId: "default", senderId: "original-requester" },
+        },
         endedAt: 200,
         result: { reason: "exit", exitCode: 7, exitSignal: null, durationMs: 100 },
       };
@@ -89,17 +94,6 @@ void test("upgrades an existing database on first use and reopens registry facts
         }),
         /process owner retired/,
       );
-      const privateRecord: DurableProcessRecord = {
-        ...record,
-        id: "private-process",
-        localOnly: true,
-        operatorSource: {
-          kind: "channel-owner",
-          sender: { channelId: "test", accountId: "default", senderId: "original-requester" },
-        },
-      };
-      await store.upsert(privateRecord);
-      const records = [finished, privateRecord];
       await closeOpenClawStateDatabaseAsync();
       {
         using inspection = new DatabaseSync(databasePath, { readOnly: true });
@@ -114,16 +108,15 @@ void test("upgrades an existing database on first use and reopens registry facts
         assert.equal(inspection.prepare("PRAGMA quick_check").get()?.quick_check, "ok");
         assert.deepEqual(
           inspection
-            .prepare("SELECT id, record_json FROM durable_background_processes ORDER BY id")
+            .prepare("SELECT id, record_json FROM durable_background_processes")
             .all()
             .map((row) => Object.assign({}, row)),
-          records.map((row) => ({ id: row.id, record_json: JSON.stringify(row) })),
+          [{ id: record.id, record_json: JSON.stringify(finished) }],
         );
       }
       const restored = createDurableProcessStore({ env });
-      assert.deepEqual(await restored.list(), records);
+      assert.deepEqual(await restored.list(), [finished]);
       await restored.remove(record.id);
-      await restored.remove(privateRecord.id);
       assert.deepEqual(await restored.list(), []);
     },
   );
