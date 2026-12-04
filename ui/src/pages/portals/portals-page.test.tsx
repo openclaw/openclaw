@@ -183,7 +183,7 @@ it.each(["catalogued", "uncatalogued", "unsupported"])(
       expectText(page).toContain("Show me in a portal.");
       expectText(page).toContain("Start the application in a portal.");
       expectText(page).toContain("Make the server available in a portal.");
-      expectText(page).toContain("This gateway does not support portals.");
+      expectText(page).toContain("This Gateway doesn’t support portals.");
       expect(source.request).not.toHaveBeenCalled();
     } else {
       await waitForRequest(source, "portal.list", {});
@@ -333,7 +333,7 @@ it.each([undefined, "pending-machine"])("retires unreadable state (%s)", async (
   await waitForSolid(() => expect(source.request).toHaveBeenCalledTimes(1));
   source.updateSnapshot({ phase: "reconnecting" });
   await page.updateComplete;
-  expectText(page).not.toContain("You don’t have permission to view portals.");
+  expectText(page).not.toContain("You need read access to view portals.");
   source.updateSnapshot({
     phase: "connected",
     hello: gatewayHelloForMethods(methods, ["operator.sessions.read"]),
@@ -342,7 +342,9 @@ it.each([undefined, "pending-machine"])("retires unreadable state (%s)", async (
   source.emitPortals([portal]);
   await vi.advanceTimersByTimeAsync(6_000);
   expect(source.request).toHaveBeenCalledTimes(1);
-  expectText(page).toContain("You don’t have permission to view portals.");
+  expectText(page).toContain(
+    "You need read access to view portals. Ask a Gateway admin for access.",
+  );
   expect(frameOf(page)).toBeNull();
   expectText(page).not.toContain("Starting your device");
 });

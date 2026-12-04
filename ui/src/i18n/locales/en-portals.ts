@@ -3,7 +3,7 @@ import { en } from "./en.ts";
 
 const enPortals = {
   portalsPage: {
-    readPermissionDenied: "You don’t have permission to view portals.",
+    readPermissionDenied: "You need read access to view portals. Ask a Gateway admin for access.",
     listLabel: "Active portals",
     portLabel: "Port {port}",
     openNewTab: "Open in new tab",
@@ -21,18 +21,18 @@ const enPortals = {
     promptShow: "Show me in a portal.",
     promptStart: "Start the application in a portal.",
     promptMakeAvailable: "Make the server available in a portal.",
-    unsupported: "This gateway does not support portals.",
+    unsupported: "This Gateway doesn’t support portals.",
     loadFailed: "Couldn’t load portals. Try again. {error}",
     closeFailed: "Couldn’t close the portal. Try again. {error}",
     unreachableTitle: "Portal isn’t reachable",
     unreachableBody:
-      "Check the portal URL’s DNS, TLS, and network access. For private Tailscale Serve, allow its HTTPS port in your tailnet policy. For a reverse proxy, check the dedicated portal ingress route, then retry.",
+      "Check the portal address and your network connection, then select Retry. If it still fails, ask whoever manages the portal’s network access to check the address, HTTPS certificate, and access to its separate Tailscale port or private proxy.",
     newTabRequiredTitle: "Open this HTTP portal in a new tab",
     newTabRequiredBody:
-      "This portal uses HTTP with a different hostname or scheme from OpenClaw. Open the link in a new tab so its authentication cookies work, or use an HTTPS portal for an embedded preview.",
-    ingressRequiredTitle: "Remote portal ingress required",
+      "This HTTP portal’s hostname or protocol doesn’t match the Control UI. Use the portal link to open a new tab, or use an HTTPS address for the preview.",
+    ingressRequiredTitle: "This portal uses a local address",
     ingressRequiredBody:
-      "This Gateway returned a loopback URL, which points to your device. Use a browser on the computer running OpenClaw, enable managed private Tailscale Serve, or configure gateway.portals.ingress with a separate private HTTPS wildcard proxy. Forwarding only the Gateway port is not enough.",
+      "Open the Control UI on the computer running OpenClaw and connect locally, or ask a Gateway admin to set up private Tailscale Serve or a separate private HTTPS proxy. Forwarding only the Gateway port won’t make the portal reachable.",
     writeAccessRequiredTitle: "Write access required",
     writeAccessRequiredBody: "You need write access to view this portal.",
     retry: "Retry",
@@ -46,15 +46,15 @@ const enPortals = {
     embeddedClose: "Close portal",
     embeddedEmptyTitle: "No portal open",
     embeddedEmptyBody: "Ask the agent to start an app in a portal.",
-    embeddedUnavailableTitle: "Portal is no longer available",
+    embeddedUnavailableTitle: "This portal isn’t available",
     embeddedUnavailableBody: "Ask the agent to reopen the app.",
     embeddedWriteAccessBody: "You need write access to view this portal.",
-    embeddedNewTabRequiredTitle: "Can’t display this portal",
+    embeddedNewTabRequiredTitle: "Open this portal in a new tab",
     embeddedNewTabRequiredBody:
-      "This portal uses HTTP. An HTTPS address allows it to appear inside this panel.",
+      "This HTTP portal’s hostname or protocol doesn’t match the Control UI. To preview it here, use an HTTPS portal address.",
     embeddedIngressRequiredTitle: "This portal needs a remote address",
     embeddedIngressRequiredBody:
-      "This local address belongs to the computer running OpenClaw. Use a remote portal address that this browser can reach.",
+      "This address points back to the device running your browser, not the remote Gateway. Connect locally from the computer running OpenClaw, or ask a Gateway admin for a private remote portal address.",
     embeddedUnreachableTitle: "Portal isn’t reachable",
     embeddedUnreachableBody: "Check the portal address and your connection, then try again.",
   },
