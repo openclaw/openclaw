@@ -598,6 +598,59 @@ describe("buildMcpToolSchema", () => {
       'mcp-loopback: conflicting schema definitions for "literal_union.constrained", keeping the first variant',
     ]);
   });
+
+  it("pools a nested union of literals so Deep Research keeps every action", () => {
+    // TypeBox writes Type.Union([Type.Literal("status"), ...]) as anyOf of const variants.
+    const literal = (value: string) => ({ type: "string", const: value });
+    const tool = makeMockTool({
+      name: "deep_research",
+      parameters: {
+        anyOf: [
+          objectSchema({ action: literal("start"), request: { type: "string" } }, ["action"]),
+          objectSchema(
+            {
+              action: {
+                anyOf: ["status", "result", "resume", "cancel"].map(literal),
+              },
+              jobId: { type: "string" },
+            },
+            ["action"],
+          ),
+          objectSchema({ action: literal("capabilities") }, ["action"]),
+        ],
+      },
+    });
+    const schema = buildMockMcpToolSchema([tool])[0]?.inputSchema as {
+      properties: { action: Record<string, unknown> };
+    };
+    expect(schema.properties.action).toEqual({
+      type: "string",
+      enum: ["start", "status", "result", "resume", "cancel", "capabilities"],
+    });
+    expect(logWarnMock).not.toHaveBeenCalled();
+  });
+
+  it("still reports a conflict when a nested union is not purely literal", () => {
+    const tool = makeMockTool({
+      name: "mixed_union",
+      parameters: {
+        anyOf: [
+          objectSchema({ action: { type: "string", const: "start" } }, ["action"]),
+          objectSchema(
+            { action: { anyOf: [{ type: "string", const: "status" }, { type: "number" }] } },
+            ["action"],
+          ),
+        ],
+      },
+    });
+    const schema = buildMockMcpToolSchema([tool])[0]?.inputSchema as {
+      properties: { action: Record<string, unknown> };
+    };
+    expect(schema.properties.action).toEqual({ type: "string", const: "start" });
+    expect(logWarnMock.mock.calls.map(([message]) => message)).toEqual([
+      'mcp-loopback: conflicting schema definitions for "mixed_union.action", keeping the first variant',
+    ]);
+  });
 });
 
 describe("mcp loopback server", () => {

@@ -45,11 +45,55 @@ function readLiteralValidationConstraints(
   );
 }
 
+/**
+ * Rewrites a union of literals (TypeBox `Type.Union([Type.Literal("a"), ...])` emits
+ * `anyOf` of `const` variants) as one enum, so it pools like a plain literal list.
+ * Returns the schema unchanged when it is not a pure literal union.
+ */
+function collapseLiteralUnion(schema: Record<string, unknown>): Record<string, unknown> {
+  const variants = Array.isArray(schema.anyOf)
+    ? schema.anyOf
+    : Array.isArray(schema.oneOf)
+      ? schema.oneOf
+      : undefined;
+  const unionKey = Array.isArray(schema.anyOf) ? "anyOf" : "oneOf";
+  if (!variants || variants.length === 0 || readLiteralSchemaValues(schema) !== undefined) {
+    return schema;
+  }
+  const values: unknown[] = [];
+  let constraints: Record<string, unknown> | undefined;
+  for (const variant of variants) {
+    if (!isRecord(variant)) {
+      return schema;
+    }
+    const variantValues = readLiteralSchemaValues(variant);
+    const variantConstraints = readLiteralValidationConstraints(variant);
+    if (
+      variantValues === undefined ||
+      (constraints && !isDeepStrictEqual(constraints, variantConstraints))
+    ) {
+      return schema;
+    }
+    constraints = variantConstraints;
+    values.push(...variantValues);
+  }
+  const { [unionKey]: _union, ...rest } = schema;
+  const outerConstraints = readLiteralValidationConstraints(rest);
+  for (const [key, value] of Object.entries(constraints ?? {})) {
+    if (Object.hasOwn(outerConstraints, key) && !isDeepStrictEqual(outerConstraints[key], value)) {
+      return schema;
+    }
+  }
+  return { ...constraints, ...rest, enum: values };
+}
+
 /** Pools property literals only when every non-annotation constraint agrees. */
 export function mergeLiteralSchemas(
-  existing: Record<string, unknown>,
-  incoming: Record<string, unknown>,
+  existingSchema: Record<string, unknown>,
+  incomingSchema: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
+  const existing = collapseLiteralUnion(existingSchema);
+  const incoming = collapseLiteralUnion(incomingSchema);
   const existingValues = readLiteralSchemaValues(existing);
   const incomingValues = readLiteralSchemaValues(incoming);
   if (existingValues === undefined || incomingValues === undefined) {
