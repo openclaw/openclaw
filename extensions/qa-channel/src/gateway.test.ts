@@ -1,5 +1,8 @@
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
-import { createStartAccountContext } from "openclaw/plugin-sdk/channel-test-helpers";
+import {
+  createPluginRuntimeMock,
+  createStartAccountContext,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createQaBusState, startQaBusServer } from "../../qa-lab/bus-api.js";
 import { pollQaBus } from "./bus-client.js";
@@ -35,6 +38,7 @@ function startGateway(
       abortSignal: options.abortSignal,
     }),
     setStatus: options.setStatus ?? vi.fn(),
+    channelRuntime: createPluginRuntimeMock().channel,
   });
 }
 
