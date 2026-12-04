@@ -2444,8 +2444,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
-            OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm ui:build
-            pnpm ui:check-performance
+            OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS=1 pnpm ui:build
           elif node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
             pnpm ui:check-performance:base "$CHECKOUT_BASE_SHA"
           elif [[ "$COMPATIBILITY_TARGET" == "true" ]]; then
