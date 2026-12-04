@@ -1,4 +1,4 @@
 Change: prepared Doctor contract single-read owner cut.
-Test-only growth: +629 lines at the completed consumer migration.
+Test-only growth: +632 lines at the completed consumer migration.
 Purpose: migrate callers and scoped mocks to prepared contract values; retain real plugin discovery in ownership and corpus tests; prove cold backup recovery, the two-facade boundary, config/state deferral separation, startup include preservation, and live-test normalization.
 The two Vitest-only helpers doctor.e2e-harness.ts and doctor-contract-registry.test-fixtures.ts count as tests, not runtime production. Required regression coverage is included in this record.

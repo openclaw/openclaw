@@ -130,11 +130,14 @@ it("reports plugin metadata work and state upgrade timing in startup admission t
   });
 });
 
-it("projects an invalid included config for startup without rewriting its source", async () => {
+it("projects included legacy config for startup without rewriting source", async () => {
   await withDoctorConfigPreflightHome(async (home) => {
-    const configPath = writeConfig(home, { $include: "gateway.json", plugins: { enabled: false } });
+    const configPath = writeConfig(home, {
+      gateway: { $include: "gateway.json" },
+      plugins: { enabled: false },
+    });
     const includePath = path.join(path.dirname(configPath), "gateway.json");
-    const includedRaw = '{ "gateway": { "mode": "local", "bind": "localhost" } }\n';
+    const includedRaw = '{ "mode": "local", "bind": "localhost" }\n';
     fs.writeFileSync(includePath, includedRaw);
     const initial = await readCore();
     expect(initial.valid).toBe(false);
@@ -143,7 +146,7 @@ it("projects an invalid included config for startup without rewriting its source
       () => snapshots.read({ ...metadataOptions, purpose: "startup" }),
       { startupConfig: true },
     );
-    expect(result.snapshot.valid).toBe(true);
+    expect(result.snapshot).toMatchObject({ valid: true, issues: [] });
     expect(result.snapshot.config.gateway?.bind).toBe("loopback");
     expect(result.snapshot.hash).toBe(initial.hash);
     expect(result.snapshot.raw).toBe(initial.raw);
