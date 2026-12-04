@@ -244,6 +244,7 @@ export type CronServiceDeps = {
     sessionKey?: string;
   };
   runIsolatedAgentJob: (params: {
+    manualRun?: boolean;
     occurrence: ScheduledOccurrence;
     waitForIdle?: CronIdleAdmissionWait;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
@@ -383,7 +384,7 @@ type CronServiceDepsInternal = Omit<CronServiceDeps, "env" | "nowMs"> & {
 /** Dependencies consumed by job policy before its mutation is committed. */
 export type CronJobPolicyContext = {
   deps: Pick<CronServiceDepsInternal, "cronConfig" | "nowMs" | "log" | "defaultAgentId"> &
-    Partial<Pick<CronServiceDepsInternal, "resolveDefaultAgentId">>;
+    Partial<Pick<CronServiceDepsInternal, "resolveDefaultAgentId" | "resolveUserTimezone">>;
   /** Resolved by the host for this exact job while its recovery transaction holds the row. */
   preparedFailureAlert?: { jobId: string; value: ResolvedFailureAlert | null };
 };

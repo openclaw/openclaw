@@ -288,6 +288,10 @@ export async function executeUsageCostWorker(
           })
         ).map((source) => ({ sessionFile: source.sourcePath, sessionId: source.sessionId })),
       readFreshness,
+      isCacheStore: (marker) => {
+        const database = target(marker.agentId, marker.storePath);
+        return database.path === cacheDatabase.path && database.agentId === cacheDatabase.agentId;
+      },
       readCache: readCacheOrEmpty,
       scan: {
         pricingFingerprint: operation.pricingFingerprint,

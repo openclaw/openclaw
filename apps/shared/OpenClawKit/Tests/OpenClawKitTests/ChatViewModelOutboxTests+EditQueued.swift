@@ -360,6 +360,39 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadComposerDraft(key: draftKey)?.attachments.isEmpty == true)
     }
 
+    @Test(arguments: [true, false]) @MainActor
+    func `a rejected reply returns to the composer still linked to the original`(originalLoaded: Bool) async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: false)
+        await transport.state.update { $0.staleHistoryRows = [AnyCodable([
+            "role": "assistant", "content": [["type": "text", "text": "1. Seed"]], "timestamp": 400.0,
+            "__openclaw": ["id": originalLoaded ? "a-1" : "a-2"],
+        ] as [String: Any])] }
+        let vm = try await loadedModel(store, transport: transport)
+        defer { vm.detachTransport() }
+        vm.setComposerPresentationActive(true)
+        vm.setReplyTarget(messageID: UUID(), text: "1. Seed", senderLabel: "main", sourceMessageID: "a-1")
+
+        _ = try await rejectOnEveryAttempt("I will start today.", in: vm, transport: transport)
+        try await waitForOutboxState { vm.input == "I will start today." }
+        await settleComposerDraft(vm)
+        #expect(vm.replyTarget?.sourceMessageID == "a-1")
+    }
+
+    @Test @MainActor func `a reply pill in the composer holds a queued message back`() async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        #expect(await store.enqueueCommand(queuedCommand(id: "queued", text: "queued text")))
+        let editor = try await loadedModel(store)
+        defer { editor.detachTransport() }
+        let messageID = try outboxMessageID(editor, text: "queued text")
+        editor.setReplyTarget(messageID: UUID(), text: "b", senderLabel: "Assistant", sourceMessageID: "b-1")
+        #expect(!editor.canEditOutboxMessage(messageID))
+        editor.clearReplyTarget()
+        #expect(editor.canEditOutboxMessage(messageID))
+    }
+
     @Test @MainActor func `edit after canonical proof confirms and leaves the composer alone`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }

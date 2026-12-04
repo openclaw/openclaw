@@ -290,7 +290,7 @@ async function archiveFixture(
         )
       : [TEST_ARCHIVE_ROOT];
     // node-tar's async hard-link queue can close gzip twice for tiny fixtures.
-    tar.c({ file: archivePath, cwd: stage, gzip: true, sync: true }, entries);
+    tar.createSync({ file: archivePath, cwd: stage, gzip: true }, entries);
     bytes = await fs.readFile(archivePath);
   }
   const destDir = path.join(root, "dest");
@@ -429,7 +429,7 @@ describe("runtime download failures", () => {
         stage === "server" ? "github.com" : "download.visualstudio.microsoft.com",
       );
       await expect(result).rejects.toThrow("If this source is unreachable, check");
-      await expect(result).rejects.toThrow("localService.command");
+      await expect(result).rejects.toThrow("/plugins/llama-cpp#use-your-own-llama-server-build");
       await expect(result).rejects.toThrow("upstream connection refused");
       await expect(fs.stat(resolveManagedLlamaServerPaths(asset).command)).rejects.toMatchObject({
         code: "ENOENT",
@@ -1061,8 +1061,9 @@ describe("macOS runtime floor", () => {
       } else if (productVersion === "12.7.6") {
         await expect(install).rejects.toBeInstanceOf(UnsupportedLlamaServerHostError);
         if (installed === "none") {
+          await expect(install).rejects.toThrow("requires macOS 13.3+; this Mac runs macOS 12.7.6");
           await expect(install).rejects.toThrow(
-            "requires macOS 13.3+; this Mac runs macOS 12.7.6. Build llama-server for this Mac and set models.providers.llama-cpp.localService.command",
+            "/plugins/llama-cpp#use-your-own-llama-server-build",
           );
         } else {
           await expect(install).rejects.toMatchObject({

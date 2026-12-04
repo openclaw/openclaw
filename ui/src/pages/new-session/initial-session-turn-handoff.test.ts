@@ -13,6 +13,79 @@ afterEach(() => {
 });
 
 describe("first-turn publication", () => {
+  it("preserves widget-prompt provenance on a rejected initial turn retained for retry", async () => {
+    const { context } = createDraftFixture();
+    Object.defineProperty(context, "router", {
+      value: {
+        getState: () => ({ location: undefined }),
+        subscribe: () => () => {},
+        navigate: () => Promise.resolve(),
+      },
+    });
+    Object.defineProperty(context.gateway, "subscribe", { value: () => () => {} });
+    const key = "agent:main:widget-rejected-turn";
+    const instant = new InstantThreadHandoff(
+      context,
+      key,
+      "main",
+      {
+        data: createNewSessionRouteData(),
+        page: document.createElement("div"),
+        release: vi.fn(),
+        synchronizeGateway: vi.fn(),
+      },
+      null,
+    );
+    try {
+      const client = context.gateway.snapshot.client;
+      if (!client) {
+        throw new Error("fixture requires authenticated client");
+      }
+      const retainedItems: Array<Record<string, unknown>> = [];
+      const retainRejected = vi
+        .spyOn(rejected, "retainRejectedInitialTurn")
+        .mockImplementation((options) => {
+          retainedItems.push({ ...options });
+          return false;
+        });
+      const navigation = new StartedSessionNavigation();
+      vi.spyOn(navigation, "navigate").mockResolvedValue();
+      const completion = completeInitialSessionTurn({
+        context,
+        client,
+        agentId: "main",
+        result: {
+          key,
+          initialRun: { status: "rejected", error: "model unavailable" },
+        },
+        // An agent-authored MCP App message sent as a new conversation: the
+        // sessions.create request already claimed widgetPrompt provenance.
+        turn: {
+          text: "Summarize the weekly report",
+          attachments: [],
+          createdAt: 1,
+          widgetPrompt: true,
+        },
+        instant,
+        navigation,
+        isCurrent: () => true,
+        clearDraft: vi.fn(async () => {}),
+        completeInBackground: () => false,
+        finishNavigation: vi.fn(),
+      });
+      await completion;
+      expect(retainRejected).toHaveBeenCalledOnce();
+      // The retained turn keeps the marker, so a retry sends a marked chat.send
+      // and the Gateway never interprets the text as a command or stop.
+      expect(retainedItems[0]).toMatchObject({ widgetPrompt: true });
+      // And the constructed outbox item itself carries the marker into the queue.
+      const rejectedItemCall = vi.mocked(rejected.retainRejectedInitialTurn).mock.calls[0]?.[0];
+      expect(rejectedItemCall?.widgetPrompt).toBe(true);
+      expect(rejectedItemCall?.message).toBe("Summarize the weekly report");
+    } finally {
+      instant.dispose();
+    }
+  });
   it("retires an accepted draft before a slow preview route is ready", async () => {
     const { context } = createDraftFixture();
     let ready!: () => void;
