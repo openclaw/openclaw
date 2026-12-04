@@ -10,7 +10,6 @@ import {
   RUNTIME_CONTEXT_BEGIN_MARKER,
   RUNTIME_CONTEXT_END_MARKER,
   type ImageContent,
-  type UserMessage,
 } from "../../../llm/types.js";
 import { INTER_SESSION_PROMPT_PREFIX_BASE } from "../../../sessions/input-provenance.js";
 import { hasPersistedMedia, MEDIA_ONLY_USER_TEXT } from "../../../sessions/user-turn-media.js";
@@ -20,30 +19,32 @@ import {
   projectRecordedModelPrompt,
 } from "../../../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
+import { memoizeFrozenPlainDataProjection } from "../../../shared/immutable-data.js";
 import { isTextContentBlock } from "../../content-blocks.js";
 import {
   escapeInternalRuntimeContextDelimiters,
-  isOpenClawSystemUpdateMessage,
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   projectRuntimeContextFragments,
   resolveRuntimeContextPromptOwner,
   retainRuntimeContextMessageForPrompt,
   stripHistoricalRuntimeContextCustomMessages,
 } from "../../internal-runtime-context.js";
+import { annotateCrossSessionMessage } from "../../replay-provenance.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import { stripToolResultDetails } from "../../session-transcript-repair.js";
+import { bindModelPromptProjectionAppend } from "../../sessions/model-prompt-projection-append.js";
 import { normalizeAssistantReplayContent } from "../replay-history.js";
 import {
   contentMatchesTimestampOverride,
   findActiveUserMessageIndex,
   hasNonBlankUserText,
-  projectPersistedSenderContext,
+  projectPersistedSenderMessage,
   resolveUserTranscriptMessages,
-  type CurrentUserTimestampMatch,
-  type UserTranscriptContext,
 } from "./attempt-history.js";
+import type { LlmBoundaryOptions, UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import {
   materializeSteeringRuntimeContext,
+  projectSystemUpdateMessage,
   type RuntimeContextCustomMessage,
 } from "./runtime-context-prompt.js";
 
@@ -57,22 +58,6 @@ const runtimeContextDetailsSchema = z.object({
     }),
   ),
 });
-const systemUpdateDetailsSchema = z.object({
-  kind: z.enum(["prompt-update", "runtime-context"]),
-  turnScoped: z.boolean(),
-});
-
-type LlmBoundaryOptions = {
-  sessionVersion?: number;
-  appendOnlyRuntimeContext?: boolean;
-  inHistorySystemUpdates?: boolean;
-  timezone?: string;
-  includeTimestamp?: boolean;
-  projectPersistedSenderContext?: boolean;
-  userTranscriptContexts?: readonly UserTranscriptContext[];
-  currentUserTimestampOverride?: CurrentUserTimestampMatch;
-  onRuntimeContextCarrierRemoved?: (removed: AgentMessage[]) => void;
-};
 
 /** A session keeps its model projection across replay and process restarts. */
 export function usesEscapedRuntimeContext(sessionVersion?: number): boolean {
@@ -85,59 +70,57 @@ export function usesEscapedRuntimeContext(sessionVersion?: number): boolean {
   throw new Error(`Unsupported session prompt projection version: ${sessionVersion}`);
 }
 
+// Only these two policy bits affect this projection; each has a separate weak cache.
+const runtimeContextProjections = [false, true].map((escape) =>
+  [false, true].map((inHistorySystemUpdates) =>
+    memoizeFrozenPlainDataProjection((message: AgentMessage): AgentMessage => {
+      const systemUpdate = projectSystemUpdateMessage(message, inHistorySystemUpdates);
+      if (systemUpdate) {
+        return systemUpdate;
+      }
+      if (!escape || (message.role === "user" && message.operatorMessage)) {
+        return message;
+      }
+      if (
+        message.role === "custom" &&
+        message.customType === OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE
+      ) {
+        const details = runtimeContextDetailsSchema.safeParse(message.details);
+        if (details.success) {
+          const projected = projectRuntimeContextFragments(details.data.fragments);
+          return {
+            ...message,
+            content:
+              typeof message.content === "string" &&
+              hasLegacyRuntimeContextEnvelope(message.content)
+                ? `${RUNTIME_CONTEXT_BEGIN_MARKER}\n${projected}\n${RUNTIME_CONTEXT_END_MARKER}`
+                : projected,
+            details: details.data,
+          };
+        }
+      }
+      if (message.role !== "user" && message.role !== "custom") {
+        return message;
+      }
+      const content = message.content;
+      const projected = transformUserTextContent(content, (text) => {
+        const escaped = escapeInternalRuntimeContextDelimiters(text);
+        return escaped === text ? undefined : escaped;
+      });
+      return projected === content ? message : Object.assign({}, message, { content: projected });
+    }),
+  ),
+);
+
 function projectRuntimeContextMessages(
   messages: AgentMessage[],
   options?: LlmBoundaryOptions,
 ): AgentMessage[] {
-  const escape = usesEscapedRuntimeContext(options?.sessionVersion);
-  return messages.map((message) => {
-    if (message.role === "custom" && isOpenClawSystemUpdateMessage(message)) {
-      const details = systemUpdateDetailsSchema.safeParse(message.details);
-      if (details.success) {
-        const projected: UserMessage = {
-          role: "user",
-          content: message.content,
-          timestamp: message.timestamp,
-        };
-        if (options?.inHistorySystemUpdates) {
-          projected.operatorMessage = { turnScoped: details.data.turnScoped };
-        }
-        return projected;
-      }
-    }
-    if (!escape || (message.role === "user" && message.operatorMessage)) {
-      return message;
-    }
-    if (message.role === "custom" && message.customType === OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE) {
-      const details = runtimeContextDetailsSchema.safeParse(message.details);
-      if (details.success) {
-        const projected = projectRuntimeContextFragments(details.data.fragments);
-        return {
-          ...message,
-          content:
-            typeof message.content === "string" && hasLegacyRuntimeContextEnvelope(message.content)
-              ? `${RUNTIME_CONTEXT_BEGIN_MARKER}\n${projected}\n${RUNTIME_CONTEXT_END_MARKER}`
-              : projected,
-          details: details.data,
-        };
-      }
-    }
-    if (message.role !== "user" && message.role !== "custom") {
-      return message;
-    }
-    const content = message.content;
-    const projected =
-      typeof content === "string"
-        ? escapeInternalRuntimeContextDelimiters(content)
-        : content.map((block) =>
-            block.type === "text"
-              ? Object.assign({}, block, {
-                  text: escapeInternalRuntimeContextDelimiters(block.text),
-                })
-              : block,
-          );
-    return Object.assign({}, message, { content: projected });
-  });
+  const project =
+    runtimeContextProjections[Number(usesEscapedRuntimeContext(options?.sessionVersion))]![
+      Number(Boolean(options?.inHistorySystemUpdates))
+    ]!;
+  return messages.map(project);
 }
 
 type PromptContextTransform = (
@@ -149,9 +132,53 @@ type PromptContextTransform = (
 const BOUNDARY_TIMESTAMP_ENVELOPE_RE = /^\[.*\d{4}-\d{2}-\d{2} \d{2}:\d{2}/;
 const BOUNDARY_CRON_TIME_MARKER = "Current time: ";
 
+const projectStoredReplayMessage = memoizeFrozenPlainDataProjection((message: AgentMessage) =>
+  annotateCrossSessionMessage(projectRecordedModelPrompt(message)),
+);
+
+type UserMessage = Extract<AgentMessage, { role: "user" }>;
+type UserProjectionPolicy = Pick<
+  LlmBoundaryOptions,
+  "timezone" | "includeTimestamp" | "projectPersistedSenderContext"
+>;
+type ProjectUserMessage = (
+  message: UserMessage,
+  timestampOverride?: number,
+  transcriptMessage?: AgentMessage,
+) => AgentMessage;
+
+/** The attempt publishes one model-facing projection of each immutable history message. */
+export function createLlmBoundaryMessageNormalizer(policy: UserProjectionPolicy) {
+  const project = (message: UserMessage, timestamp: unknown, transcriptMessage?: AgentMessage) => {
+    const projected = projectUserContent(message, timestamp, policy);
+    return policy.projectPersistedSenderContext === false
+      ? projected
+      : projectPersistedSenderMessage(projected, transcriptMessage);
+  };
+  const projectStoredUser = memoizeFrozenPlainDataProjection((message: UserMessage) =>
+    project(message, message.timestamp),
+  );
+  const projectUser: ProjectUserMessage = (message, timestamp, transcript) =>
+    timestamp === undefined && transcript === undefined
+      ? projectStoredUser(message)
+      : project(message, timestamp ?? message.timestamp, transcript);
+  return (
+    messages: AgentMessage[],
+    options?: Omit<LlmBoundaryOptions, keyof UserProjectionPolicy>,
+  ) => normalizeBoundaryMessages(messages, options, projectUser);
+}
+
 export function normalizeMessagesForLlmBoundary(
   messages: AgentMessage[],
   options?: LlmBoundaryOptions,
+): AgentMessage[] {
+  return createLlmBoundaryMessageNormalizer(options ?? {})(messages, options);
+}
+
+function normalizeBoundaryMessages(
+  messages: AgentMessage[],
+  options: LlmBoundaryOptions | undefined,
+  projectUser: ProjectUserMessage,
 ): AgentMessage[] {
   const normalized = stripUnsafeBlockedRunMetadata(
     stripToolResultDetails(
@@ -163,25 +190,54 @@ export function normalizeMessagesForLlmBoundary(
     options?.userTranscriptContexts,
     options?.currentUserTimestampOverride,
   );
-  const normalizedUserMessages = normalizeUserMessagesForLlmBoundary(
-    normalized.map((message, index) =>
-      projectRecordedModelPrompt(message, userTranscriptMessages?.[index]),
-    ),
-    options,
-  );
-  const withPersistedSenderContext =
-    options?.projectPersistedSenderContext === false
-      ? normalizedUserMessages
-      : projectPersistedSenderContext(normalizedUserMessages, userTranscriptMessages);
+  const replay = normalized.map((message, index) => {
+    const transcript = userTranscriptMessages?.[index];
+    return transcript
+      ? annotateCrossSessionMessage(projectRecordedModelPrompt(message, transcript))
+      : projectStoredReplayMessage(message);
+  });
+  const override = options?.currentUserTimestampOverride;
+  const activeUserMessageIndex = override ? findActiveUserMessageIndex(replay) : -1;
+  const prompt = resolveRuntimeContextPromptOwner(replay);
+  const promptUserMessageIndex = prompt?.userIndex ?? -1;
+  if (prompt) {
+    // The persistence owner already records this exact pair, including keyless
+    // users and write-hook replacements. Retain it for same-attempt compaction.
+    prompt.owner.transcriptUser =
+      options?.userTranscriptContexts?.find(
+        (context) => context.runtimeMessage === prompt.owner.user,
+      )?.transcriptMessage ?? prompt.owner.transcriptUser;
+  }
+  const rendered = replay.map((message, index) => {
+    if (message.role !== "user" || message.operatorMessage) {
+      return message;
+    }
+    const isActive =
+      index === activeUserMessageIndex ||
+      (promptUserMessageIndex >= 0 && index >= promptUserMessageIndex);
+    const runtimeTimestamp = message.timestamp;
+    const useCurrentUserTimestampOverride =
+      override !== undefined &&
+      (isActive ||
+        (typeof override.runtimeTimestamp === "number" &&
+          override.runtimeTimestamp === runtimeTimestamp)) &&
+      contentMatchesTimestampOverride(message.content, override) &&
+      messageRuntimeTimestampMatchesCurrentUserOverride(runtimeTimestamp, override);
+    return projectUser(
+      message,
+      useCurrentUserTimestampOverride ? override.timestamp : undefined,
+      userTranscriptMessages?.[index],
+    );
+  });
   // Prefix-bound thinking must replay every earlier carrier in its original position.
   const retained =
     options?.appendOnlyRuntimeContext || options?.inHistorySystemUpdates
-      ? withPersistedSenderContext
-      : stripHistoricalRuntimeContextCustomMessages(withPersistedSenderContext);
-  if (retained.length < withPersistedSenderContext.length) {
+      ? rendered
+      : stripHistoricalRuntimeContextCustomMessages(rendered, options?.currentUserIdempotencyKey);
+  if (retained.length < rendered.length) {
     const retainedMessages = new Set(retained);
     options?.onRuntimeContextCarrierRemoved?.(
-      withPersistedSenderContext.filter((message) => !retainedMessages.has(message)),
+      rendered.filter((message) => !retainedMessages.has(message)),
     );
   }
   return projectRuntimeContextMessages(retained, options);
@@ -196,6 +252,7 @@ type CurrentPromptBoundaryInput = {
   includeTimestamp?: boolean;
   currentUserTimestamp?: number;
   currentUserTranscriptMessage?: AgentMessage;
+  currentUserIdempotencyKey?: string;
 };
 
 /** Normalizes existing transcript messages as if the current prompt were appended last. */
@@ -203,7 +260,10 @@ export function normalizeMessagesForCurrentPromptBoundary(
   params: CurrentPromptBoundaryInput & { messages: AgentMessage[] },
 ): AgentMessage[] {
   const { message, options } = buildCurrentPromptBoundaryInput(params);
-  return normalizeMessagesForLlmBoundary([...params.messages, message], options).slice(0, -1);
+  const normalized = normalizeMessagesForLlmBoundary([...params.messages, message], options);
+  // Boundary projection owns this array; discard the synthetic tail without copying history.
+  normalized.pop();
+  return normalized;
 }
 
 export function normalizeCurrentPromptTextForLlmBoundary(
@@ -228,6 +288,7 @@ function buildCurrentPromptBoundaryInput(params: CurrentPromptBoundaryInput): {
     sessionVersion: params.sessionVersion,
     appendOnlyRuntimeContext: params.appendOnlyRuntimeContext,
     inHistorySystemUpdates: params.inHistorySystemUpdates,
+    currentUserIdempotencyKey: params.currentUserIdempotencyKey,
     ...(params.timezone ? { timezone: params.timezone } : {}),
     ...(params.includeTimestamp === false ? { includeTimestamp: false } : {}),
     ...(params.currentUserTranscriptMessage
@@ -352,10 +413,10 @@ export function installRuntimeContextMessageForPrompt(params: {
 function transformUserTextContent(
   content: unknown,
   transform: (text: string) => string | undefined,
-): { content: unknown; changed: boolean } {
+): unknown {
   if (typeof content === "string") {
     const replacement = transform(content);
-    return { content: replacement ?? content, changed: replacement !== undefined };
+    return replacement ?? content;
   }
   let changed = false;
   const projected = Array.isArray(content)
@@ -368,15 +429,21 @@ function transformUserTextContent(
         return Object.assign({}, block, { text });
       })
     : content;
-  return { content: changed ? projected : content, changed };
+  return changed ? projected : content;
 }
 
-function composeModelPromptContext(params: {
-  prompt: string;
+/** The model-facing text of a prompt before any recorded projection. */
+export function resolveModelPromptText(params: {
+  text: string;
+  transcriptPrompt: string;
+  modelPrompt?: string;
   prependContext?: string;
   appendContext?: string;
 }): string {
-  return [params.prependContext, params.prompt, params.appendContext]
+  if (params.modelPrompt?.trim() && params.text === params.transcriptPrompt) {
+    return params.modelPrompt;
+  }
+  return [params.prependContext, params.text, params.appendContext]
     .filter((value): value is string => Boolean(value?.trim()))
     .join("\n\n");
 }
@@ -391,6 +458,7 @@ export function installModelPromptProjection(params: {
   prependContext?: string;
   appendContext?: string;
   shouldCapturePrompt: () => boolean;
+  carrier?: RuntimeContextCustomMessage;
   recorder?: UserTurnTranscriptRecorder;
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
   withTranscriptWrite?: <T>(write: () => Promise<T>) => Promise<T>;
@@ -398,6 +466,7 @@ export function installModelPromptProjection(params: {
 }): () => void {
   if (
     !params.recorder?.captureModelPromptProjection &&
+    !params.getUserTranscriptContexts &&
     (!params.modelPrompt?.trim() || params.modelPrompt === params.transcriptPrompt) &&
     !params.prependContext?.trim() &&
     !params.appendContext?.trim()
@@ -410,6 +479,103 @@ export function installModelPromptProjection(params: {
   let promptOwner:
     | NonNullable<ReturnType<typeof resolveRuntimeContextPromptOwner>>["owner"]
     | undefined;
+  const resolveProjection = async (
+    messages: AgentMessage[],
+    assertCurrent: () => void,
+    context?: UserTranscriptContext,
+  ) => {
+    if (!params.shouldCapturePrompt()) {
+      return undefined;
+    }
+    const recorder = context ? context.recorder : params.recorder;
+    await recorder?.waitForRuntimePersistence();
+    assertCurrent();
+    const recorded = recorder?.getPersistedMessage?.() ?? context?.transcriptMessage;
+    if (!context && !targetPrompt) {
+      const retained = resolveRuntimeContextPromptOwner(messages);
+      const key = asOptionalObjectRecord(recorded)?.idempotencyKey;
+      const paired = params
+        .getUserTranscriptContexts?.()
+        ?.find(
+          ({ transcriptMessage }) =>
+            transcriptMessage === recorded ||
+            (key && Reflect.get(transcriptMessage, "idempotencyKey") === key),
+        )?.runtimeMessage;
+      targetPrompt = params.recorder
+        ? messages.find(
+            (message) =>
+              message === paired ||
+              message === recorded ||
+              (key && message.role === "user" && Reflect.get(message, "idempotencyKey") === key),
+          )
+        : messages[retained?.userIndex ?? findActiveUserMessageIndex(messages)];
+      promptOwner = retained?.owner;
+    }
+    const canonicalPrompt = recorded ?? promptOwner?.transcriptUser ?? targetPrompt;
+    const key = asOptionalObjectRecord(canonicalPrompt)?.idempotencyKey;
+    const target = messages.find(
+      (message) =>
+        message === (context?.runtimeMessage ?? targetPrompt) ||
+        message === canonicalPrompt ||
+        (key && message.role === "user" && Reflect.get(message, "idempotencyKey") === key),
+    );
+    if (target?.role !== "user") {
+      return undefined;
+    }
+    const firstText =
+      typeof target.content === "string"
+        ? target.content
+        : target.content.find(isTextContentBlock)?.text;
+    const targetProjection = readModelPromptProjection(target);
+    const frozen = readModelPromptProjection(canonicalPrompt) ?? targetProjection;
+    let text =
+      frozen ??
+      (firstText === undefined
+        ? undefined
+        : context
+          ? firstText
+          : resolveModelPromptText({ ...params, text: firstText }));
+    // Inter-session input keeps its stored source-provenance envelope in current and replayed text.
+    if (
+      frozen === undefined &&
+      text !== undefined &&
+      firstText?.startsWith(INTER_SESSION_PROMPT_PREFIX_BASE) === true &&
+      !text.includes(firstText)
+    ) {
+      text = firstText;
+    }
+    if (
+      text === undefined ||
+      !(
+        frozen !== undefined ||
+        text !== firstText ||
+        // A capturing harness freezes every dispatched turn, inter-session text included.
+        recorder?.captureModelPromptProjection
+      )
+    ) {
+      return undefined;
+    }
+    return { target, targetProjection, frozen, text, recorder };
+  };
+  const releaseCarrier =
+    params.carrier && params.recorder?.prepareModelPromptProjection
+      ? bindModelPromptProjectionAppend(params.carrier, () =>
+          runWithSessionSourceScope(
+            params.assertCurrent,
+            async () => {
+              const assertCurrent = () => params.assertCurrent?.();
+              const projection = await resolveProjection(
+                agent.state?.messages ?? [],
+                assertCurrent,
+              );
+              return projection && projection.frozen === undefined
+                ? params.recorder?.prepareModelPromptProjection?.(projection.text, assertCurrent)
+                : undefined;
+            },
+            { checkAfter: false },
+          ),
+        )
+      : undefined;
   agent.transformContext = async (messages, signal) =>
     runWithSessionSourceScope(
       params.assertCurrent,
@@ -419,111 +585,53 @@ export function installModelPromptProjection(params: {
           signal?.throwIfAborted();
           params.assertCurrent?.();
         };
-        if (params.shouldCapturePrompt()) {
-          await params.recorder?.waitForRuntimePersistence();
-          assertCurrent();
-          const recorded = params.recorder?.getPersistedMessage?.();
-          if (!targetPrompt) {
-            const retained = resolveRuntimeContextPromptOwner(messages);
-            const key = recorded?.idempotencyKey;
-            const paired = params
-              .getUserTranscriptContexts?.()
-              ?.find(
-                ({ transcriptMessage }) =>
-                  transcriptMessage === recorded ||
-                  (key && Reflect.get(transcriptMessage, "idempotencyKey") === key),
-              )?.runtimeMessage;
-            targetPrompt = params.recorder
-              ? messages.find(
-                  (message) =>
-                    message === paired ||
-                    message === recorded ||
-                    (key &&
-                      message.role === "user" &&
-                      Reflect.get(message, "idempotencyKey") === key),
-                )
-              : messages[retained?.userIndex ?? findActiveUserMessageIndex(messages)];
-            promptOwner = retained?.owner;
+        const contexts = params.getUserTranscriptContexts?.();
+        // Queued users have their own recorder, not the recorder that started this attempt.
+        for (let index = -1; index < (contexts?.length ?? 0); index++) {
+          const context = index >= 0 ? contexts?.[index] : undefined;
+          if (
+            context &&
+            (!context.recorder?.captureModelPromptProjection ||
+              context.recorder === params.recorder)
+          ) {
+            continue;
           }
-          const canonicalPrompt = recorded ?? promptOwner?.transcriptUser ?? targetPrompt;
-          const key = asOptionalObjectRecord(canonicalPrompt)?.idempotencyKey;
-          const target = messages.find(
-            (message) =>
-              message === targetPrompt ||
-              message === canonicalPrompt ||
-              (key && message.role === "user" && Reflect.get(message, "idempotencyKey") === key),
-          );
-          if (target?.role === "user") {
-            const firstText =
-              typeof target.content === "string"
-                ? target.content
-                : target.content.find(isTextContentBlock)?.text;
-            const targetProjection = readModelPromptProjection(target);
-            const frozen = readModelPromptProjection(canonicalPrompt) ?? targetProjection;
-            let text =
-              frozen ??
-              (firstText === undefined
-                ? undefined
-                : params.modelPrompt?.trim() && firstText === params.transcriptPrompt
-                  ? params.modelPrompt
-                  : composeModelPromptContext({
-                      prompt: firstText,
-                      prependContext: params.prependContext,
-                      appendContext: params.appendContext,
-                    }));
-            // Inter-session input keeps its stored source-provenance envelope as the model-facing
-            // text, now and in history. A shorter routed body would either drop that safety text
-            // from replayed history or make the next request rewrite this turn's bytes. Comparing
-            // the whole stored text also covers forwarded bodies that carry their own envelope.
-            if (
-              frozen === undefined &&
-              text !== undefined &&
-              firstText?.startsWith(INTER_SESSION_PROMPT_PREFIX_BASE) === true &&
-              !text.includes(firstText)
-            ) {
-              text = firstText;
+          const projection = await resolveProjection(promptMessages, assertCurrent, context);
+          if (!projection) {
+            continue;
+          }
+          const { target, targetProjection, frozen, recorder } = projection;
+          let { text } = projection;
+          const captureProjection = recorder?.captureModelPromptProjection;
+          if (frozen === undefined && captureProjection) {
+            const capture = () => captureProjection(text, assertCurrent);
+            const captured = await (params.withTranscriptWrite
+              ? params.withTranscriptWrite(capture)
+              : capture());
+            assertCurrent();
+            const capturedText = readModelPromptProjection(captured);
+            // Only an `external` harness's earlier dispatch leaves the turn at its transcript text.
+            if (capturedText === undefined) {
+              continue;
             }
-            if (
-              text !== undefined &&
-              (frozen !== undefined ||
-                text !== firstText ||
-                (params.recorder?.captureModelPromptProjection &&
-                  !firstText?.startsWith(INTER_SESSION_PROMPT_PREFIX_BASE)))
-            ) {
-              const captureProjection = params.recorder?.captureModelPromptProjection;
-              if (frozen === undefined && captureProjection) {
-                const pendingText = text;
-                const capture = () => captureProjection(pendingText, assertCurrent);
-                const captured = await (params.withTranscriptWrite
-                  ? params.withTranscriptWrite(capture)
-                  : capture());
-                assertCurrent();
-                text = readModelPromptProjection(captured);
-                if (text === undefined) {
-                  throw new Error(
-                    "Transcript recorder did not capture the model prompt projection",
-                  );
-                }
-              }
-              // Replay snapshots are immutable. Publish the same recorded fact on
-              // the runtime view without changing its original transcript text.
-              if (targetProjection !== text) {
-                const projectedTarget = {
-                  ...target,
-                  __openclaw: {
-                    ...asOptionalObjectRecord(Reflect.get(target, "__openclaw")),
-                    modelPromptProjection: { version: 1, text },
-                  },
-                };
-                promptMessages = messages.map((message) =>
-                  message === target ? projectedTarget : message,
-                );
-                if (agent.state) {
-                  agent.state.messages = agent.state.messages.map((message) =>
-                    message === target ? projectedTarget : message,
-                  );
-                }
-              }
+            text = capturedText;
+          }
+          // Replay snapshots are immutable; only replace the runtime view.
+          if (targetProjection !== text) {
+            const projectedTarget = {
+              ...target,
+              __openclaw: {
+                ...asOptionalObjectRecord(Reflect.get(target, "__openclaw")),
+                modelPromptProjection: { version: 1, text },
+              },
+            };
+            promptMessages = promptMessages.map((message) =>
+              message === target ? projectedTarget : message,
+            );
+            if (agent.state) {
+              agent.state.messages = agent.state.messages.map((message) =>
+                message === target ? projectedTarget : message,
+              );
             }
           }
         }
@@ -534,12 +642,13 @@ export function installModelPromptProjection(params: {
       { checkAfter: false },
     );
   return () => {
+    releaseCarrier?.();
     agent.transformContext = originalTransformContext;
   };
 }
 
 // Current text-only turns arrive as arrays; stored turns are strings. Keep their
-// provider bytes identical without collapsing attachment or multi-block turns (#3658).
+// provider bytes identical without collapsing attachment or multi-block turns.
 function canonicalizeTextOnlyUserContent(content: unknown): unknown {
   if (!Array.isArray(content) || content.length !== 1) {
     return content;
@@ -586,82 +695,41 @@ function messageRuntimeTimestampMatchesCurrentUserOverride(
   return true;
 }
 
-function normalizeUserMessagesForLlmBoundary(
-  messages: AgentMessage[],
-  options: LlmBoundaryOptions | undefined,
-): AgentMessage[] {
-  const activeUserMessageIndex = findActiveUserMessageIndex(messages);
-  const prompt = resolveRuntimeContextPromptOwner(messages);
-  const promptUserMessageIndex = prompt?.userIndex ?? -1;
-  if (prompt) {
-    // The persistence owner already records this exact pair, including keyless
-    // users and write-hook replacements. Retain it for same-attempt compaction.
-    prompt.owner.transcriptUser =
-      options?.userTranscriptContexts?.find(
-        (context) => context.runtimeMessage === prompt.owner.user,
-      )?.transcriptMessage ?? prompt.owner.transcriptUser;
-  }
-  let changed = false;
-  const nextMessages = messages.map((message, index) => {
-    if (message.role !== "user" || message.operatorMessage) {
-      return message;
-    }
-    const content = (message as { content?: unknown }).content;
-    const injectMediaText = !hasNonBlankUserText(content) && hasPersistedMedia(message);
-    const isActive =
-      index === activeUserMessageIndex ||
-      (promptUserMessageIndex >= 0 && index >= promptUserMessageIndex);
-    const override = options?.currentUserTimestampOverride;
-    const runtimeTimestamp = (message as { timestamp?: unknown }).timestamp;
-    const useCurrentUserTimestampOverride =
-      override !== undefined &&
-      (isActive ||
-        (typeof override.runtimeTimestamp === "number" &&
-          override.runtimeTimestamp === runtimeTimestamp)) &&
-      contentMatchesTimestampOverride(content, override) &&
-      messageRuntimeTimestampMatchesCurrentUserOverride(runtimeTimestamp, override);
-    const messageTimestamp = useCurrentUserTimestampOverride
-      ? override.timestamp
-      : runtimeTimestamp;
-
-    // Preserve the first submission's metadata when this turn becomes history.
-    const transformText = (raw: string): string => {
-      // Restore late-media paths only for blank media turns, never into transcript storage.
-      const sourceText =
-        injectMediaText && !raw.trim()
-          ? (buildLateMediaAttachedProjection(message).text ?? MEDIA_ONLY_USER_TEXT)
-          : raw;
-      return stampUserTextWithMessageTimestamp(
-        sourceText,
-        messageTimestamp,
-        options?.timezone,
-        options?.includeTimestamp,
-      );
-    };
-
-    // Stamp only the first text block; preserve all later blocks verbatim.
-    let processedFirstText = false;
-    const transformed = transformUserTextContent(
-      canonicalizeTextOnlyUserContent(content),
-      (text) => {
-        const nextText = processedFirstText ? text : transformText(text);
-        processedFirstText = true;
-        return nextText === text ? undefined : nextText;
-      },
+function projectUserContent(
+  message: UserMessage,
+  messageTimestamp: unknown,
+  policy: UserProjectionPolicy,
+): AgentMessage {
+  const { content } = message;
+  const injectMediaText = !hasNonBlankUserText(content) && hasPersistedMedia(message);
+  // Preserve the first submission's metadata when this turn becomes history.
+  const transformText = (raw: string): string => {
+    // Restore late-media paths only for blank media turns, never into transcript storage.
+    const sourceText =
+      injectMediaText && !raw.trim()
+        ? (buildLateMediaAttachedProjection(message).text ?? MEDIA_ONLY_USER_TEXT)
+        : raw;
+    return stampUserTextWithMessageTimestamp(
+      sourceText,
+      messageTimestamp,
+      policy.timezone,
+      policy.includeTimestamp,
     );
-    let nextContent = transformed.content;
-    if (Array.isArray(nextContent) && !processedFirstText && injectMediaText) {
-      const withPlaceholder = nextContent.slice();
-      withPlaceholder.unshift({ type: "text", text: transformText("") });
-      nextContent = withPlaceholder;
-    }
-    if (nextContent === content) {
-      return message;
-    }
-    changed = true;
-    return { ...message, content: nextContent } as AgentMessage;
+  };
+
+  // Stamp only the first text block; preserve all later blocks verbatim.
+  let processedFirstText = false;
+  let nextContent = transformUserTextContent(canonicalizeTextOnlyUserContent(content), (text) => {
+    const nextText = processedFirstText ? text : transformText(text);
+    processedFirstText = true;
+    return nextText === text ? undefined : nextText;
   });
-  return changed ? nextMessages : messages;
+  if (Array.isArray(nextContent) && !processedFirstText && injectMediaText) {
+    const withPlaceholder = nextContent.slice();
+    withPlaceholder.unshift({ type: "text", text: transformText("") });
+    nextContent = withPlaceholder;
+  }
+  return nextContent === content ? message : ({ ...message, content: nextContent } as AgentMessage);
 }
 
 function stripUnsafeBlockedRunMetadata(messages: AgentMessage[]): AgentMessage[] {

@@ -31,20 +31,51 @@ Codex's own tool-search surface:
 available through the OpenClaw dynamic-tool bridge as the durable session status
 surface.
 
+When the native surface is disabled, OpenClaw publishes allowed dynamic tools
+directly instead of requiring unavailable native discovery. This includes managed
+GitHub identity and sandbox-backed execution. Native-enabled threads retain
+searchable, direct, and code-mode-only loading. In native JavaScript `exec`,
+`ALL_TOOLS` and `tools` are JavaScript globals, never shell environment variables.
+OpenClaw shell tools execute operating-system commands.
+
 When a finite runtime allowlist disables native Code Mode, OpenClaw sends an
 empty execution-environment selection. In that direct, unsandboxed case,
 OpenClaw keeps its policy-filtered `exec` and `process` tools as the shell
 fallback. Runtime allowlists and `codexDynamicToolsExclude` still apply.
 
+`tools.gatewayPolicy` adds a required allowlist for Gateway-supplied tools and
+their actions. The adapter applies it after tool additions and exclusions, to
+both declarations and executable callbacks. It does not restrict Codex-native
+coding tools or subagents. Existing ordinary restrictions and
+`codexDynamicToolsExclude` can narrow access further.
+
+Callbacks check the deployment policy captured when their tools are constructed,
+including calls from restored threads. Policy changes require a Gateway restart
+or replacement after affected old work ends. Reconstructed callbacks use the new
+policy; saved native declarations retain their fingerprint, so a previously
+advertised tool can return a policy denial. Direct human Gateway administration
+keeps its existing permissions.
+
+While native children protect a managed parent thread, OpenClaw retains the
+declarations accepted by that thread. Each turn still uses fresh executable
+bindings and current authority; removed tools and changed definitions remain
+unavailable until the thread can accept new declarations. Conversation context
+travels through the existing parent-local inference relay on each request, while
+configured policy stays in the native thread. Connections without that relay
+retain their existing creation-policy checks.
+
 Most remaining OpenClaw integration tools, such as messaging, media, cron,
-browser, nodes, gateway, `heartbeat_respond`, and `web_search`, are available
+browser, nodes, gateway, and `web_search`, are available
 through Codex tool search under that namespace. This keeps the initial model
 context smaller. A small set of tools stay directly callable regardless of
 `codexDynamicToolsLoading`, because Codex tool search can be unavailable or
 resolve a connector-only universe: `agents_list`, `sessions_spawn`, and
-`sessions_yield`. Developer instructions still steer normal Codex subagents
-toward native `spawn_agent` for Codex-native subagent work, while
-`sessions_spawn` remains available for explicit OpenClaw or ACP delegation.
+`sessions_yield`. OpenClaw does not turn off Codex native multi-agent on
+ordinary threads, so `spawn_agent` and the other native collaboration tools
+keep Codex's default. Native children can inherit dynamic tool schemas but have
+no OpenClaw executor: a call returns an error that tells the child to ask its
+parent, or the parent to use `sessions_spawn`. Explicit OpenClaw, ACP and
+cross-agent delegation uses `sessions_spawn`.
 Message-tool-only source replies also stay direct, since that is a
 turn-control contract.
 
@@ -67,3 +98,35 @@ finish its turn while that approval is still waiting.
 Set `codexDynamicToolsLoading: "direct"` only when connecting to a custom
 Codex app-server that cannot search deferred dynamic tools or when debugging
 the full tool payload.
+
+For supported checks before inference, see
+[Codex pre-turn verification](/plugins/codex-harness/commands#verify-tool-access-before-a-codex-turn).
+
+## Protected conversation continuity
+
+While native work protects a thread, OpenClaw retains its accepted tool declarations.
+Those declarations do not grant execution: current tools and fallback executors must
+still match the accepted description and canonical JSON schema after preparation.
+Changing object-key order is compatible; changing the declaration is not. Invalid
+saved catalog receipts stop reuse without replacing the thread or repairing its receipt.
+
+Inbound and private-completion producers identify their exact transient conversation
+context within `extraSystemPrompt`. Codex delivers the complete current snapshot,
+together with current tool bindings, through the existing parent-local inference
+and native developer-handoff paths. Managed inference receives it on every admitted
+parent request, including immediate post-compaction continuation; native
+additional-context deduplication is not used.
+
+Protected continuations with producer-annotated conversation context require a
+current parent-local inference relay, even when the context hasn't changed. If
+the relay is missing at admission or lost before native turn dispatch, OpenClaw
+rejects the continuation without interrupting the active native work.
+
+Ordinary idle threads without a relay still use native creation or resume
+instructions and the native developer handoff. Native compaction can discard
+injected history, and an immediate native continuation can precede the host's
+refresh and lack fresh turn context. No new durable cache is added.
+
+Configured conversation policy, execution hints, and caller-added instructions
+remain part of persistent thread identity. Invalid or stale annotations leave the
+full prompt persistent. Other harnesses still receive the complete prompt unchanged.

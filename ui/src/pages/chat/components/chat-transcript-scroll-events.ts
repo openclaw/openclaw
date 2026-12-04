@@ -1,14 +1,29 @@
-export type TranscriptViewportMeasurement = {
-  clientHeight: number;
-  scrollHeight: number;
-  scrollTop: number;
-};
+export type TranscriptViewportMeasurement = ReturnType<typeof readTranscriptViewport>;
 
-export function readTranscriptViewport(element: HTMLElement): TranscriptViewportMeasurement {
+export function readTranscriptViewport(element: HTMLElement) {
   return {
     scrollTop: element.scrollTop,
     clientHeight: element.clientHeight,
     scrollHeight: element.scrollHeight,
+  };
+}
+
+/** Shared semantic boundary for treating the transcript as settled at its end. */
+export const CHAT_TRANSCRIPT_END_THRESHOLD_PX = 8;
+
+export type ChatSessionScrollPosition = {
+  scrollTop: number;
+  anchorToEnd: boolean;
+};
+
+export function captureChatSessionScrollPosition(
+  target: TranscriptViewportMeasurement,
+): ChatSessionScrollPosition {
+  const maxScrollTop = Math.max(0, target.scrollHeight - target.clientHeight);
+  const scrollTop = Math.min(Math.max(0, target.scrollTop), maxScrollTop);
+  return {
+    scrollTop,
+    anchorToEnd: maxScrollTop - scrollTop <= CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   };
 }
 
@@ -20,6 +35,7 @@ export type TranscriptScrollObservation =
       type: "resize";
       viewport: TranscriptViewportMeasurement;
       scrollCorrection?: { before: number; after: number };
+      resumeFollow?: boolean;
     }
   | { type: "input"; event: Event; touching: boolean }
   | {

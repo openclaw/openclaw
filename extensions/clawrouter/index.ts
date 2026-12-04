@@ -1,29 +1,169 @@
+import { loadBundledEntryExportSync } from "openclaw/plugin-sdk/channel-entry-contract";
+import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
 import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderResolveDynamicModelContext,
-  ProviderRuntimeModel,
   ProviderThinkingProfile,
+  AnyAgentTool,
+  ProviderNormalizeToolSchemasContext,
+  ProviderToolSchemaDiagnostic,
+  ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
-import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
+import {
+  buildProviderToolCompatFamilyHooks,
+  findUnsupportedSchemaKeywords,
+  SCHEMA_MAP_KEYS,
+  SCHEMA_NESTED_KEYS,
+} from "openclaw/plugin-sdk/provider-tools";
+import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
+import {
+  fetchWithSsrFGuard,
+  ssrfPolicyFromHttpBaseUrlAllowedHostname,
+} from "openclaw/plugin-sdk/ssrf-runtime";
+import { asOptionalRecord as readRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { clawrouterMediaUnderstandingProvider } from "./audio-transcription.js";
+import { normalizeClawRouterApiBaseUrl, normalizeClawRouterRootUrl } from "./base-url.js";
+import type { createClawRouterConverseStream } from "./converse-stream.js";
+import { buildClawRouterDecisionProvider } from "./decision-provider.js";
+import { clawrouterEmbeddingProvider } from "./embedding-provider.js";
+import { buildClawRouterImageGenerationProvider } from "./image-generation-provider.js";
+import { listClawRouterImageModelCatalog } from "./image-model-catalog.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { registerClawRouterPoolMethod } from "./pool-gateway.js";
+import { parseClawRouterPool, type ClawRouterPoolResult } from "./pool.js";
 import {
   buildClawRouterProviderConfig,
+  CLAWROUTER_MODEL_NOT_OFFERED_CODE,
+  decisionCapabilities,
   CLAWROUTER_REASONING_EFFORT_LEVELS,
-  normalizeClawRouterApiBaseUrl,
   normalizeClawRouterReasoningEfforts,
-  normalizeClawRouterRootUrl,
   normalizeClawRouterResolvedModel,
 } from "./provider-catalog.js";
-import { wrapClawRouterProviderStream } from "./stream.js";
-import { inspectPerplexityToolSchemas, normalizePerplexityToolSchemas } from "./tool-schemas.js";
+import {
+  resolveFastModeSupport,
+  resolveNativeWebSearch,
+  resolveServiceTiers,
+} from "./provider-policy-api.js";
+import { buildClawRouterSpeechProvider } from "./speech-provider.js";
+import type { resolveOpenCodeProxyTurnState, wrapClawRouterStream } from "./stream-runtime.js";
 import { fetchClawRouterUsage } from "./usage.js";
+import { createClawRouterWebSearchProvider } from "./web-search-provider.js";
+
+const PERPLEXITY_UNSUPPORTED_SCHEMA_KEYWORDS = new Set([
+  "patternProperties",
+  "additionalProperties",
+]);
+
+// Registration and catalog lookup do not need the stream SDK. Resolve the companion
+// through the calling plugin instance when a synchronous stream hook has work.
+function wrapClawRouterProviderStream(ctx: ProviderWrapStreamFnContext) {
+  if (!ctx.streamFn) {
+    return undefined;
+  }
+  return loadBundledEntryExportSync<typeof wrapClawRouterStream>(import.meta.url, {
+    specifier: "./stream-runtime.js",
+    exportName: "wrapClawRouterStream",
+  })(ctx, ctx.streamFn);
+}
+
+// JSON Schema allows `type` to be an array; a union containing "object" still
+// admits objects, so it needs `properties` for Perplexity too.
+function isObjectType(type: unknown): boolean {
+  return type === "object" || (Array.isArray(type) && type.includes("object"));
+}
+
+function normalizeSchemaMap(value: unknown): unknown {
+  const record = readRecord(value);
+  if (!record) {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(record).map(([key, schema]) => [key, normalizePerplexitySchema(schema)]),
+  );
+}
+
+function normalizePerplexitySchema(value: object): object;
+function normalizePerplexitySchema(value: unknown): unknown;
+function normalizePerplexitySchema(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(normalizePerplexitySchema);
+  }
+  const record = readRecord(value);
+  if (!record) {
+    return value;
+  }
+  const normalized: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(record)) {
+    if (PERPLEXITY_UNSUPPORTED_SCHEMA_KEYWORDS.has(key)) {
+      continue;
+    }
+    normalized[key] = SCHEMA_MAP_KEYS.has(key)
+      ? normalizeSchemaMap(child)
+      : SCHEMA_NESTED_KEYS.has(key)
+        ? normalizePerplexitySchema(child)
+        : child;
+  }
+  if (isObjectType(normalized.type) && !("properties" in normalized)) {
+    normalized.properties = {};
+  }
+  return normalized;
+}
+
+function findObjectSchemasMissingProperties(schema: unknown, path: string): string[] {
+  if (Array.isArray(schema)) {
+    return schema.flatMap((child, index) =>
+      findObjectSchemasMissingProperties(child, `${path}[${index}]`),
+    );
+  }
+  const record = readRecord(schema);
+  if (!record) {
+    return [];
+  }
+  const violations =
+    isObjectType(record.type) && !("properties" in record) ? [`${path}.properties`] : [];
+  for (const [key, child] of Object.entries(record)) {
+    if (PERPLEXITY_UNSUPPORTED_SCHEMA_KEYWORDS.has(key)) {
+      continue;
+    }
+    if (SCHEMA_MAP_KEYS.has(key)) {
+      const schemas = readRecord(child);
+      if (schemas) {
+        for (const [name, nestedSchema] of Object.entries(schemas)) {
+          violations.push(
+            ...findObjectSchemasMissingProperties(nestedSchema, `${path}.${key}.${name}`),
+          );
+        }
+      }
+      continue;
+    }
+    if (SCHEMA_NESTED_KEYS.has(key)) {
+      violations.push(...findObjectSchemasMissingProperties(child, `${path}.${key}`));
+    }
+  }
+  return violations;
+}
+
+const TIMEOUT_MS = 10_000;
+const MAX_BYTES = 1024 * 1024;
+const unavailable = (): ClawRouterPoolResult => ({
+  status: "unavailable",
+  message: "Couldn’t load ClawRouter pool status. Select Refresh to try again.",
+});
+const unsupported = (): ClawRouterPoolResult => ({
+  status: "unsupported",
+  message: "This ClawRouter deployment doesn’t provide pool status.",
+});
+
+async function readJson(response: Response): Promise<unknown> {
+  const bytes = await readResponseWithLimit(response, MAX_BYTES, { chunkTimeoutMs: TIMEOUT_MS });
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+}
 
 const PROVIDER_ID = "clawrouter";
 const ENV_VAR = "CLAWROUTER_API_KEY";
 
+const mistralReplay = buildProviderReplayFamilyHooks({ family: "mistral" });
 const openAiReplay = buildProviderReplayFamilyHooks({
   family: "openai-compatible",
   dropReasoningFromHistory: false,
@@ -36,8 +176,31 @@ const openAiTools = buildProviderToolCompatFamilyHooks("openai");
 const deepSeekTools = buildProviderToolCompatFamilyHooks("deepseek");
 const geminiTools = buildProviderToolCompatFamilyHooks("gemini");
 const perplexityTools = {
-  normalizeToolSchemas: normalizePerplexityToolSchemas,
-  inspectToolSchemas: inspectPerplexityToolSchemas,
+  normalizeToolSchemas(ctx: ProviderNormalizeToolSchemasContext): AnyAgentTool[] {
+    return ctx.tools.map((tool) => {
+      if (!tool.parameters || typeof tool.parameters !== "object") {
+        return tool;
+      }
+      return {
+        ...tool,
+        parameters: normalizePerplexitySchema(tool.parameters),
+      };
+    });
+  },
+  inspectToolSchemas(ctx: ProviderNormalizeToolSchemasContext): ProviderToolSchemaDiagnostic[] {
+    return ctx.tools.flatMap((tool, toolIndex) => {
+      const path = `${tool.name}.parameters`;
+      const violations = [
+        ...findUnsupportedSchemaKeywords(
+          tool.parameters,
+          path,
+          PERPLEXITY_UNSUPPORTED_SCHEMA_KEYWORDS,
+        ),
+        ...findObjectSchemasMissingProperties(tool.parameters, path),
+      ];
+      return violations.length > 0 ? [{ toolName: tool.name, toolIndex, violations }] : [];
+    });
+  },
 };
 
 function resolveClawRouterThinkingProfile(
@@ -63,42 +226,9 @@ function resolveClawRouterThinkingProfile(
 }
 
 function configuredBaseUrl(
-  config: { models?: { providers?: Record<string, { baseUrl?: unknown }> } } | null | undefined,
+  config: ProviderResolveDynamicModelContext["config"],
 ): string | undefined {
-  const value = config?.models?.providers?.[PROVIDER_ID]?.baseUrl;
-  return typeof value === "string" ? value : undefined;
-}
-
-function dynamicModelScope(ctx: ProviderResolveDynamicModelContext): string {
-  return JSON.stringify([
-    ctx.agentDir ?? "",
-    ctx.workspaceDir ?? "",
-    ctx.authProfileId ?? "",
-    normalizeClawRouterRootUrl(ctx.providerConfig?.baseUrl ?? configuredBaseUrl(ctx.config)),
-  ]);
-}
-
-function buildRuntimeModels(
-  providerConfig: Awaited<ReturnType<typeof buildClawRouterProviderConfig>>,
-): Map<string, ProviderRuntimeModel> {
-  const models = new Map<string, ProviderRuntimeModel>();
-  for (const model of providerConfig.models) {
-    const api = model.api ?? providerConfig.api;
-    const baseUrl = model.baseUrl ?? providerConfig.baseUrl;
-    if (!api || !baseUrl) {
-      continue;
-    }
-    models.set(model.id, {
-      ...model,
-      api,
-      baseUrl,
-      provider: PROVIDER_ID,
-      input: model.input.filter(
-        (entry): entry is "text" | "image" => entry === "text" || entry === "image",
-      ),
-    });
-  }
-  return models;
+  return config?.models?.providers?.[PROVIDER_ID]?.baseUrl;
 }
 
 function resolveToolFamily(modelId: string) {
@@ -120,13 +250,127 @@ export default defineSingleProviderPluginEntry({
   name: "ClawRouter",
   description: "Managed multi-provider model routing and quotas",
   manifest,
-  register: registerClawRouterPoolMethod,
+  register(api) {
+    api.registerSpeechProvider(buildClawRouterSpeechProvider);
+    api.registerEmbeddingProvider(clawrouterEmbeddingProvider);
+    api.registerWebSearchProvider(createClawRouterWebSearchProvider());
+    api.registerMediaUnderstandingProvider(clawrouterMediaUnderstandingProvider);
+    api.registerDecisionProvider(buildClawRouterDecisionProvider());
+    api.registerImageGenerationProvider(buildClawRouterImageGenerationProvider());
+    api.registerModelCatalogProvider({
+      provider: "clawrouter",
+      kinds: ["image_generation"],
+      liveCatalog: listClawRouterImageModelCatalog,
+    });
+    api.registerGatewayMethod(
+      "clawrouter.pool.get",
+      async (request) => {
+        const config = request.context.getRuntimeConfig();
+        const signal = request.signal;
+        const current = () => {
+          signal?.throwIfAborted();
+          request.client?.connectionSignal?.throwIfAborted();
+          if (request.hasCurrentClientAuthority?.() === false) {
+            throw new Error("Retired pool request");
+          }
+        };
+        let result: ClawRouterPoolResult;
+        try {
+          current();
+          const { resolveApiKeyForProvider } =
+            await import("openclaw/plugin-sdk/provider-auth-runtime");
+          let token: string | undefined;
+          try {
+            token = (
+              await resolveApiKeyForProvider({
+                provider: "clawrouter",
+                cfg: config,
+                signal,
+              })
+            )?.apiKey;
+          } catch {
+            // Auth diagnostics can include credential details; only return fixed next steps.
+          }
+          current();
+          if (!token) {
+            result = {
+              status: "not_configured",
+              message:
+                "No ClawRouter API key is available. Ask an admin to add one in Settings → Models.",
+            };
+          } else {
+            const baseUrl = normalizeClawRouterRootUrl(
+              config.models?.providers?.clawrouter?.baseUrl,
+            );
+            const { response, release } = await fetchWithSsrFGuard(
+              withTrustedEnvProxyGuardedFetchMode({
+                url: `${baseUrl}/v1/pool`,
+                init: { headers: { Accept: "application/json", Authorization: `Bearer ${token}` } },
+                timeoutMs: TIMEOUT_MS,
+                signal,
+                policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(baseUrl),
+                auditContext: "clawrouter.pool",
+              }),
+            );
+            try {
+              if (response.status === 401 || response.status === 403) {
+                result = {
+                  status: "unauthorized",
+                  message:
+                    "ClawRouter rejected the API key. Ask an admin to replace the key OpenClaw uses.",
+                };
+              } else if (response.status === 404) {
+                const body = readRecord(await readJson(response).catch(() => undefined));
+                const error = readRecord(body?.error);
+                result =
+                  body?.code === "pool_status_hidden" ||
+                  error?.code === "pool_status_hidden" ||
+                  body?.error === "pool_status_hidden"
+                    ? {
+                        status: "hidden",
+                        message: "Ask your ClawRouter admin to enable pool status for this policy.",
+                      }
+                    : unsupported();
+              } else if (response.status === 405) {
+                result = unsupported();
+              } else if (!response.ok) {
+                result = unavailable();
+              } else {
+                const pool = parseClawRouterPool(await readJson(response));
+                result = pool ? { status: "ok", pool } : unavailable();
+              }
+            } finally {
+              void response.body?.cancel().catch(() => undefined);
+              await release();
+            }
+          }
+          current();
+        } catch {
+          result = unavailable();
+        }
+        request.respond(true, result);
+      },
+      { scope: "operator.read" },
+    );
+  },
   provider() {
-    const dynamicModels = new Map<string, Map<string, ProviderRuntimeModel>>();
-
+    // Credential and endpoint scopes whose catalog last failed, with any running retry.
+    const unreachableCatalogs = new Map<string, Promise<unknown> | undefined>();
     return {
       label: "ClawRouter",
       docsPath: "/providers/clawrouter",
+      classifyFailoverReason: ({ provider, status, code, errorMessage }) => {
+        // The key's catalog can't serve this model; other models and fallbacks still can.
+        if (code === CLAWROUTER_MODEL_NOT_OFFERED_CODE) {
+          return "model_not_found";
+        }
+        // The session's empty upstream grant cannot recover by retrying the shared router key.
+        return provider?.trim().toLowerCase() === PROVIDER_ID &&
+          status === 400 &&
+          /\bcredit balance is too low\b/i.test(errorMessage)
+          ? "route_unavailable"
+          : undefined;
+      },
       manifestAuth: {
         hint: "Credential-scoped access to approved models and budgets",
         noteTitle: "ClawRouter",
@@ -170,28 +414,22 @@ export default defineSingleProviderPluginEntry({
           };
         },
       },
-      resolveDynamicModel: (ctx) => dynamicModels.get(dynamicModelScope(ctx))?.get(ctx.modelId),
-      // Match by agentDir/workspaceDir/baseUrl; the context carries no auth
-      // profile id, so any profile scope for the same deployment counts.
-      preferRuntimeResolvedModel: (ctx) => {
-        const agentDir = ctx.agentDir ?? "";
-        const workspaceDir = ctx.workspaceDir ?? "";
-        const rootUrl = normalizeClawRouterRootUrl(configuredBaseUrl(ctx.config));
-        for (const [scope, models] of dynamicModels) {
-          const [scopeAgentDir, scopeWorkspaceDir, , scopeRootUrl] = JSON.parse(scope) as string[];
-          if (
-            scopeAgentDir === agentDir &&
-            scopeWorkspaceDir === workspaceDir &&
-            scopeRootUrl === rootUrl &&
-            models.has(ctx.modelId)
-          ) {
-            return true;
-          }
-        }
-        return false;
-      },
+      // This is protocol support, not a key grant. The decision executor checks the
+      // selected credential's catalog before using its native route.
+      augmentModelCatalog: ({ entries }) =>
+        entries
+          .filter(
+            ({ provider, id, api }) =>
+              provider === PROVIDER_ID && id === "openai/gpt-6-luna" && api === "openai-responses",
+          )
+          .map((entry) =>
+            Object.assign({}, entry, {
+              inference: { ...decisionCapabilities, chat: entry.inference?.chat ?? true },
+            }),
+          ),
+      // Live catalog routing also applies to explicitly configured model rows.
+      preferRuntimeResolvedModel: () => true,
       prepareDynamicModel: async (ctx) => {
-        const scope = dynamicModelScope(ctx);
         const { resolveApiKeyForProvider } =
           await import("openclaw/plugin-sdk/provider-auth-runtime");
         const apiKey = (
@@ -204,27 +442,101 @@ export default defineSingleProviderPluginEntry({
           })
         )?.apiKey;
         if (!apiKey) {
-          // Rebuilds publish atomically so catalog errors keep the prior snapshot.
-          // Missing credentials are the sole fail-closed clearing path.
-          dynamicModels.delete(scope);
-          return;
+          return undefined;
         }
-        const providerConfig = await buildClawRouterProviderConfig({
-          apiKey,
-          discoveryApiKey: apiKey,
-          baseUrl: ctx.providerConfig?.baseUrl ?? configuredBaseUrl(ctx.config),
+        const baseUrl = ctx.providerConfig?.baseUrl ?? configuredBaseUrl(ctx.config);
+        const loadCatalog = () =>
+          buildClawRouterProviderConfig({
+            apiKey,
+            discoveryApiKey: apiKey,
+            baseUrl,
+            requestedModelId: ctx.modelId,
+            requestedModelApi:
+              ctx.providerConfig?.models?.find((model) => model.id === ctx.modelId)?.api ??
+              ctx.modelRegistry?.find(PROVIDER_ID, ctx.modelId)?.api ??
+              ctx.providerConfig?.api,
+          });
+        // A catalog that refuses this model stays authoritative. An unreachable one must
+        // not fail or delay turns: the runner keeps the published row while one
+        // background refresh at a time retries the catalog.
+        const isRefusal = (error: unknown) =>
+          error instanceof Error &&
+          "code" in error &&
+          error.code === CLAWROUTER_MODEL_NOT_OFFERED_CODE;
+        const scope = JSON.stringify([normalizeClawRouterRootUrl(baseUrl), apiKey]);
+        if (unreachableCatalogs.has(scope)) {
+          if (!unreachableCatalogs.get(scope)) {
+            unreachableCatalogs.set(
+              scope,
+              loadCatalog().then(
+                () => unreachableCatalogs.delete(scope),
+                (error: unknown) =>
+                  isRefusal(error)
+                    ? unreachableCatalogs.delete(scope)
+                    : unreachableCatalogs.set(scope, undefined),
+              ),
+            );
+          }
+          return undefined;
+        }
+        const providerConfig = await loadCatalog().catch(async (error: unknown) => {
+          if (isRefusal(error)) {
+            throw error;
+          }
+          unreachableCatalogs.set(scope, undefined);
+          const { createSubsystemLogger } = await import("openclaw/plugin-sdk/runtime-env");
+          createSubsystemLogger("clawrouter").warn(
+            `catalog refresh failed; using the published row for ${ctx.modelId}: ${String(error)}`,
+          );
+          return undefined;
         });
-        dynamicModels.set(scope, buildRuntimeModels(providerConfig));
+        const model = providerConfig?.models.find((entry) => entry.id === ctx.modelId);
+        if (!providerConfig || !model) {
+          return undefined;
+        }
+        return {
+          ...model,
+          api: model.api ?? providerConfig.api,
+          baseUrl: model.baseUrl ?? providerConfig.baseUrl,
+          provider: PROVIDER_ID,
+          input: model.input.filter(
+            (entry): entry is "text" | "image" => entry === "text" || entry === "image",
+          ),
+        };
       },
       normalizeConfig: ({ providerConfig }) => {
         const baseUrl = normalizeClawRouterApiBaseUrl(providerConfig.baseUrl);
         return baseUrl !== providerConfig.baseUrl ? { ...providerConfig, baseUrl } : undefined;
       },
       normalizeResolvedModel: ({ model }) => normalizeClawRouterResolvedModel(model),
-      wrapSimpleCompletionStreamFn: wrapClawRouterProviderStream,
+      createStreamFn: (ctx) =>
+        ctx.model.api === "bedrock-converse-stream"
+          ? loadBundledEntryExportSync<typeof createClawRouterConverseStream>(import.meta.url, {
+              specifier: "./converse-stream.js",
+              exportName: "createClawRouterConverseStream",
+            })(ctx)
+          : undefined,
+      resolveFastModeSupport,
+      resolveServiceTiers,
+      resolveNativeWebSearch,
+      wrapSimpleCompletionStreamFn: (ctx) =>
+        // Isolated completions share routing/auth but must remain tool-free.
+        wrapClawRouterProviderStream({ ...ctx, nativeWebSearchAllowedByToolPolicy: false }),
       wrapStreamFn: wrapClawRouterProviderStream,
+      resolveTransportTurnState: (ctx) => {
+        if (!ctx.model || ctx.transport !== "stream") {
+          return undefined;
+        }
+        return loadBundledEntryExportSync<typeof resolveOpenCodeProxyTurnState>(import.meta.url, {
+          specifier: "./stream-runtime.js",
+          exportName: "resolveOpenCodeProxyTurnState",
+        })(ctx);
+      },
       buildReplayPolicy: (ctx) => {
-        if (ctx.modelApi === "anthropic-messages") {
+        if (ctx.modelApi === "openai-completions" && ctx.modelId?.startsWith("mistral/")) {
+          return mistralReplay.buildReplayPolicy?.(ctx);
+        }
+        if (ctx.modelApi === "anthropic-messages" || ctx.modelApi === "bedrock-converse-stream") {
           return anthropicReplay.buildReplayPolicy?.(ctx);
         }
         if (ctx.modelApi === "google-generative-ai") {
@@ -236,10 +548,9 @@ export default defineSingleProviderPluginEntry({
         ctx.modelApi === "google-generative-ai"
           ? googleReplay.sanitizeReplayHistoryAsync?.(ctx)
           : undefined,
-      resolveReasoningOutputMode: (ctx) =>
-        ctx.modelApi === "google-generative-ai"
-          ? googleReplay.resolveReasoningOutputMode?.(ctx)
-          : undefined,
+      // GenerateContent already separates native thought Parts from answer text.
+      resolveReasoningOutputMode: ({ modelApi }) =>
+        modelApi === "google-generative-ai" ? "native" : undefined,
       resolveThinkingProfile: resolveClawRouterThinkingProfile,
       normalizeToolSchemas: (ctx) => resolveToolFamily(ctx.modelId ?? "").normalizeToolSchemas(ctx),
       inspectToolSchemas: (ctx) => resolveToolFamily(ctx.modelId ?? "").inspectToolSchemas(ctx),

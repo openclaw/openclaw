@@ -27,15 +27,21 @@ function readStatedTokenCount(digits: string | undefined): number | undefined {
 }
 
 // A request larger than the provider's entire TPM bucket cannot succeed by waiting;
-// it needs reset guidance or a differently provisioned fallback, not context compaction.
-export function isProviderRequestSizeCeilingError(errorMessage?: string): boolean {
+// a smaller request or a higher limit is needed, not context compaction.
+export function readProviderRequestSizeCeiling(errorMessage?: string) {
   if (!errorMessage) {
-    return false;
+    return undefined;
   }
   const stated = STATED_TOKEN_SIZES_RE.exec(errorMessage);
   const limit = readStatedTokenCount(stated?.[1]);
   const requested = readStatedTokenCount(stated?.[2]);
-  return limit !== undefined && requested !== undefined && requested > limit;
+  return limit !== undefined && requested !== undefined && requested > limit
+    ? { requested, limit }
+    : undefined;
+}
+
+export function isProviderRequestSizeCeilingError(errorMessage?: string): boolean {
+  return readProviderRequestSizeCeiling(errorMessage) !== undefined;
 }
 
 // Match model-transport EOF contracts, not plugin lifecycle stream failures.
@@ -59,11 +65,27 @@ const PRE_DISPATCH_TOOL_CALL_REJECTION_MESSAGES = new Set([
   "Responses stream completed tool call with invalid JSON arguments",
 ]);
 
+// Anthropic-compatible relay gateways validate tool_use input themselves and,
+// on malformed upstream arguments, fail the response with this diagnostic
+// instead of forwarding the call. Nothing was dispatched. Keep it anchored.
+const GATEWAY_INVALID_TOOL_INPUT_RE =
+  /^Upstream returned invalid tool input for '[^'\r\n]{1,128}'\.?$/;
+
 export function isPreDispatchToolCallRejectionMessage(errorMessage?: string): boolean {
-  return errorMessage !== undefined && PRE_DISPATCH_TOOL_CALL_REJECTION_MESSAGES.has(errorMessage);
+  if (errorMessage === undefined) {
+    return false;
+  }
+  return (
+    PRE_DISPATCH_TOOL_CALL_REJECTION_MESSAGES.has(errorMessage) ||
+    errorMessage.startsWith("Provider completed stream with an incomplete tool call: ") ||
+    GATEWAY_INVALID_TOOL_INPUT_RE.test(errorMessage.trim())
+  );
 }
+// Claude Code reports an exhausted subscription window as prose that names
+// the reset time ("You've hit your session limit · resets 3pm", "You've hit
+// your limit · resets 5pm"). The reset hint is what marks it as a usage window.
 const PERIODIC_USAGE_LIMIT_RE =
-  /\b(?:daily|weekly|monthly)(?:\/(?:daily|weekly|monthly))* (?:usage )?limit(?:s)?(?: (?:exhausted|reached|exceeded))?\b|已达到 Token Plan 用量上限|(?:配额|额度)已用尽/i;
+  /\bhit your (?:[\w-]+ ){0,2}limit\b[^\n]{0,40}\bresets?\b|\b(?:daily|weekly|monthly)(?:\/(?:daily|weekly|monthly))* (?:usage )?limit(?:s)?(?: (?:exhausted|reached|exceeded))?\b|已达到 Token Plan 用量上限|已达到每[日周月天](?:\/每[日周月天])*使用上限|(?:配额|额度)已用尽/i;
 
 const HIGH_CONFIDENCE_AUTH_PERMANENT_PATTERNS = [
   /api[_ ]?key[_ ]?(?:revoked|deactivated|deleted)/i,
@@ -100,7 +122,8 @@ const COMMON_AUTH_ERROR_PATTERNS = [
   "insufficient permissions",
   "insufficient permission",
   /missing scopes?:/i,
-  "expired",
+  // gRPC DEADLINE_EXCEEDED is "deadline expired", a request timeout rather than a credential.
+  /(?<!deadline )expired/i,
   AUTH_HTTP_STATUS_RE,
   "no credentials found",
   "no api key found",
@@ -190,6 +213,7 @@ const ERROR_PATTERNS = {
     "timeout",
     "timed out",
     "deadline exceeded",
+    "deadline expired",
     /^(?=[\s\S]*\bgot status:\s*internal\b)(?=[\s\S]*\bcode["']?\s*[:=]\s*500\b)/i,
     /^(?=[\s\S]*["']status["']\s*:\s*["']internal["'])(?=[\s\S]*["']code["']\s*:\s*500\b)/i,
     "connection error",
@@ -214,7 +238,7 @@ const ERROR_PATTERNS = {
     /without sending (?:any )?chunks?/i,
     // Completed `error` reasons are server errors; these reasons describe transport failure.
     /\breason:\s*(?:abort|malformed_response|network_error)\b/i,
-    // `\breason:` does not match provider payloads like `finish_reason: network_error` (#61281).
+    // `\breason:` does not match provider payloads like `finish_reason: network_error`.
     /\bfinish_reason:\s*(?:abort|malformed_response|network_error)\b/i,
     /\boperation was aborted\b/i,
     /\bstream (?:was )?(?:closed|aborted)\b/i,
@@ -230,6 +254,8 @@ const ERROR_PATTERNS = {
   ],
   billing: [
     BILLING_ERROR_HARD_402_RE,
+    // Already rendered billing copy re-enters classification; "usage limits" in it must not read as rate_limit.
+    /\breturned a billing error\b/i,
     /\b(?:got|returned|received)\s+(?:a\s+)?402\b(?!\s+records\b)/i,
     "payment required",
     "insufficient credits",
@@ -258,7 +284,7 @@ const ERROR_PATTERNS = {
     // HTTP 400 + InvalidSubscription means the plan is missing or expired.
     VOLCENGINE_INVALID_SUBSCRIPTION_RE,
     /\bdoes not have a valid coding\s*plan subscription\b/i,
-    // Z.ai: error 1311 = model not included in current subscription plan (#48988)
+    // Z.ai: error 1311 = model not included in current subscription plan
     ZAI_BILLING_CODE_1311_RE,
     /\bcurrent\s+subscription\s+plan\b.*\b(?:does\s+not|doesn't|not)\b.*\binclude\s+access\b/i,
     /\bmodel\b.*\bnot\s+available\b.*\bcurrent\s+plan\b/i,
@@ -278,14 +304,13 @@ const ERROR_PATTERNS = {
     /tool call id was.*must be/i,
     // Prefill-strict models (e.g. claude-opus-4-7) reject requests that end
     // with an assistant turn. The lane must not re-queue these — the same
-    // payload will fail identically on every retry, causing an infinite loop
-    // (#79688).
+    // payload will fail identically on every retry, causing an infinite loop.
     "does not support assistant message prefill",
     "conversation must end with a user message",
     // Agent harness provider mismatch: the harness rejects the model because
     // the provider id is not in its supported set. Retrying the same model
     // will fail identically — classify so the fallback notice is informative
-    // instead of "unknown" (#91710).
+    // instead of "unknown".
     /agent harness .* does not support .*provider is not one of/i,
   ],
 } as const;

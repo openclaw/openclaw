@@ -60,6 +60,8 @@ export { parseBrowserHttpUrl as parseHttpUrl };
 export type ResolvedBrowserConfig = Omit<ResolvedBrowserConfigContract, "profiles"> & {
   headlessSource?: "config" | "default";
   profiles: Record<string, BrowserProfileConfig>;
+  /** Explicit policy, including {}, suppresses request-scoped preview defaults. */
+  ssrfPolicyConfigured?: boolean;
   /** Default loopback port for extension-driver relay servers. */
   extensionRelayDefaultPort: number;
   /** Assigned loopback relay port per extension-driver profile (no explicit cdpPort). */
@@ -86,6 +88,12 @@ const DEFAULT_BROWSER_REMOTE_CDP_HANDSHAKE_TIMEOUT_MS = 3_000;
 const EXTENSION_RELAY_PORT_OFFSET = 8;
 /** Username half of the process-only internal relay credential. */
 const EXTENSION_RELAY_CDP_USER = "openclaw-internal";
+
+/** Whether a CDP URL is an owned extension relay's internal endpoint. */
+export function isExtensionRelayCdpUrl(cdpUrl: string): boolean {
+  return URL.canParse(cdpUrl) && new URL(cdpUrl).username === EXTENSION_RELAY_CDP_USER;
+}
+
 const BROWSER_HEADLESS_ENV_KEY = "OPENCLAW_BROWSER_HEADLESS";
 
 type ManagedBrowserHeadlessMode = {
@@ -325,6 +333,7 @@ export function resolveBrowserConfig(
     profiles,
     tabCleanup: resolveBrowserTabCleanupConfig(cfg),
     ssrfPolicy: resolveBrowserSsrFPolicy(cfg),
+    ssrfPolicyConfigured: cfg?.ssrfPolicy !== undefined,
     extraArgs,
     extensionRelayDefaultPort: controlPort + EXTENSION_RELAY_PORT_OFFSET,
     extensionRelayPorts: resolveExtensionRelayPorts(
@@ -406,7 +415,7 @@ export function resolveProfile(
   }
 
   if (driver === "existing-session") {
-    const mcpArgs = normalizeOptionalTrimmedStringList(profile.mcpArgs) ?? undefined;
+    const mcpArgs = normalizeOptionalTrimmedStringList(profile.mcpArgs);
     const existingSessionCdp = normalizeExistingSessionCdpUrl(
       normalizeChromeMcpOptions({ ...profile, mcpArgs }).browserUrl,
       profileName,

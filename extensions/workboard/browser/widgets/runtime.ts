@@ -1,6 +1,10 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { isActiveWorkboardCard, nextWorkboardCardPosition } from "../lib/workboard/card-state.ts";
+import {
+  cardsWithPendingDrops,
+  isActiveWorkboardCard,
+  nextWorkboardCardPosition,
+} from "../lib/workboard/card-state.ts";
 import { loadWorkboard } from "../lib/workboard/loading.ts";
 import { moveWorkboardCard } from "../lib/workboard/mutations.ts";
 import {
@@ -8,6 +12,7 @@ import {
   getWorkboardState,
   hasCurrentWorkboardCards,
   invalidateWorkboardLoads,
+  subscribeWorkboard,
   workboardHasActiveWrites,
 } from "../lib/workboard/runtime.ts";
 import {
@@ -59,11 +64,6 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
             force: true,
             preserveError:
               state.error !== request.error && state.error !== workboardRuntime.loadError,
-            requestUpdate: () => {
-              if (isCurrent()) {
-                current.notify();
-              }
-            },
           });
         }
       })();
@@ -109,28 +109,35 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
         invalidateWorkboardLoads(current.owner);
         stopHost();
         stopEvents();
+        stopState();
         current.listeners.clear();
       },
     };
+    let stopState = subscribeWorkboard(current.owner, () => current.notify());
     let canWrite = host.connection.canWrite;
+    let agentsReady = host.agents.defaultId !== null;
     const stopHost = host.subscribe(() => {
       const connection = host.connection;
       const connectedChanged = current.connected !== connection.connected;
       const writeChanged = canWrite !== connection.canWrite;
       canWrite = connection.canWrite;
+      const agentsReadyChanged = agentsReady !== (host.agents.defaultId !== null);
+      agentsReady = host.agents.defaultId !== null;
       if (connectedChanged) {
         current.connected = connection.connected;
         load = null;
         pending = null;
         invalidateWorkboardLoads(current.owner);
+        stopState();
         current.owner = {};
+        stopState = subscribeWorkboard(current.owner, () => current.notify());
         if (current.connected) {
           void current.refresh();
         }
       }
-      // Roster, selection, and theme updates do not change Workboard data.
-      // Locale has its own reactive binding; mutation checks read live authority.
-      if (connectedChanged || writeChanged) {
+      // A late roster makes card assignee names available without reloading cards.
+      // Other host updates do not change Workboard data; locale has its own binding.
+      if (connectedChanged || writeChanged || agentsReadyChanged) {
         current.notify();
       }
     });
@@ -164,7 +171,7 @@ export class WorkboardWidgetModel {
     readonly host: ControlUiHost,
     readonly runtime: WorkboardWidgetRuntime,
     public props: Readonly<Record<string, unknown>>,
-    private readonly isActive: () => boolean,
+    readonly isActive: () => boolean,
     private readonly mutationAllowed: () => boolean,
   ) {}
   get canMutate() {
@@ -181,6 +188,30 @@ export class WorkboardWidgetModel {
   }
   get cards() {
     return getWorkboardState(this.runtime.owner).cards.filter(isActiveWorkboardCard);
+  }
+  get boardCards() {
+    return cardsWithPendingDrops(getWorkboardState(this.runtime.owner)).filter(
+      isActiveWorkboardCard,
+    );
+  }
+  get hasMore() {
+    return Boolean(getWorkboardState(this.runtime.owner).nextCursor);
+  }
+  get loadedCardCount() {
+    return getWorkboardState(this.runtime.owner).cards.length;
+  }
+  get loading() {
+    return this.runtime.loading;
+  }
+  async loadMore(): Promise<boolean> {
+    if (this.isActive() && this.connected) {
+      return loadWorkboard({
+        host: this.runtime.owner,
+        client: this.host,
+        more: true,
+      });
+    }
+    return false;
   }
   get statuses() {
     return getWorkboardState(this.runtime.owner).statuses;
@@ -216,11 +247,6 @@ export class WorkboardWidgetModel {
       cardId: card.id,
       status,
       position: nextWorkboardCardPosition(getWorkboardState(owner).cards, card, status),
-      requestUpdate: () => {
-        if (owner === this.runtime.owner) {
-          this.runtime.notify();
-        }
-      },
     });
   }
   async handleStatusChange(event: Event) {

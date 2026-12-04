@@ -8,6 +8,7 @@ import {
   type ReplyPayload,
   formatBtwTextForExternalDelivery,
 } from "../../auto-reply/reply-payload.js";
+import { attachMcpConnectChannelAction } from "../../auto-reply/reply/mcp-channel-actions.js";
 import {
   normalizeReplyPayloadOutcome,
   type NormalizeReplyOutcome,
@@ -98,214 +99,15 @@ type DeliverAgentCommandResultParams = {
   onDeliveryResult?: (result: AgentCommandDeliveryResult, payloads: ReplyPayload[]) => void;
 } & FreshSessionDeliveryRefreshParams;
 
-function isFreshDeliverySessionMatch(
-  freshSessionEntry: SessionEntry,
-  expectedSessionId: string | undefined,
-): boolean {
-  const normalizedExpected = expectedSessionId?.trim();
-  return Boolean(normalizedExpected && freshSessionEntry.sessionId === normalizedExpected);
-}
-
-async function normalizeReplyMediaPathsForDelivery(params: {
-  cfg: OpenClawConfig;
-  payloads: ReplyPayload[];
-  sessionKey?: string;
-  outboundSession: OutboundSessionContext | undefined;
-  deliveryChannel: string;
-  accountId?: string;
-}): Promise<{
-  payloads: ReplyPayload[];
-  normalizeMediaPaths?: (payload: ReplyPayload) => Promise<ReplyPayload>;
-}> {
-  if (params.payloads.length === 0) {
-    return { payloads: params.payloads };
-  }
-  const agentId =
-    params.outboundSession?.agentId ??
-    resolveSessionAgentId({ sessionKey: params.sessionKey, config: params.cfg });
-  const workspaceDir = agentId ? resolveAgentWorkspaceDir(params.cfg, agentId) : undefined;
-  if (!workspaceDir) {
-    return { payloads: params.payloads };
-  }
-  const normalizeMediaPaths = createReplyMediaPathNormalizer({
-    cfg: params.cfg,
-    sessionKey: params.sessionKey,
-    agentId,
-    workspaceDir,
-    messageProvider: params.deliveryChannel,
-    accountId: params.accountId,
-  });
-  const result: ReplyPayload[] = [];
-  for (const payload of params.payloads) {
-    result.push(await normalizeMediaPaths(payload));
-  }
-  return { payloads: result, normalizeMediaPaths };
-}
-
 const UNRESOLVED_RESPONSE_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 
-async function filterAlreadyDeliveredReplyPayloads(params: {
-  cfg: OpenClawConfig;
-  payloads: ReplyPayload[];
-  result: RunResult;
-  deliveryChannel: string;
-  deliveryTarget: string;
-  accountId?: string;
-  sourceAccountId?: string;
-  defaultAccountId?: string;
-  threadId?: string | number;
-  normalizeMediaPaths?: (payload: ReplyPayload) => Promise<ReplyPayload>;
-  normalizeSentTexts?: (sentTexts: readonly string[]) => string[];
-}): Promise<ReplyPayload[]> {
-  const sentTexts = params.result.messagingToolSentTexts ?? [];
-  const sentMediaUrls = params.result.messagingToolSentMediaUrls ?? [];
-  // The message tool injects the run account after telemetry captures its
-  // original args. Preserve that source route before falling back to default.
-  const implicitToolAccountId = params.sourceAccountId ?? params.defaultAccountId;
-  const sentTargets = (params.result.messagingToolSentTargets ?? []).flatMap((target) => {
-    if (target.accountId || !params.accountId) {
-      return [target];
-    }
-    return implicitToolAccountId ? [{ ...target, accountId: implicitToolAccountId }] : [];
-  });
-  if (sentTexts.length === 0 && sentMediaUrls.length === 0 && sentTargets.length === 0) {
-    return params.payloads;
-  }
-
-  const decision = resolveMessagingToolPayloadDedupe({
-    config: params.cfg,
-    messageProvider: params.deliveryChannel,
-    messagingToolSentTargets: sentTargets,
-    originatingTo: params.deliveryTarget,
-    originatingThreadId: params.threadId,
-    accountId: params.accountId,
-  });
-  if (!decision.matchingRoute) {
-    return params.payloads;
-  }
-  const routeSentMediaUrls = decision.useGlobalSentMediaUrlEvidenceFallback
-    ? sentMediaUrls
-    : decision.routeSentMediaUrls;
-  const rawRouteSentTexts = decision.useGlobalSentTextEvidenceFallback
-    ? sentTexts
-    : decision.routeSentTexts;
-  const routeSentTexts = params.normalizeSentTexts?.(rawRouteSentTexts) ?? rawRouteSentTexts;
-  const exactRouteSentTexts = new Set(routeSentTexts.filter((text) => Boolean(text.trim())));
-  const normalizedSentMediaUrls = await normalizeSentMediaUrlsForDelivery({
-    sentMediaUrls: routeSentMediaUrls,
-    normalizeMediaPaths: params.normalizeMediaPaths,
-  });
-  const mediaFiltered = filterMessagingToolMediaDuplicates({
-    payloads: params.payloads,
-    sentMediaUrls: normalizedSentMediaUrls,
-  });
-
-  return mediaFiltered.flatMap((candidate) => {
-    if (hasEnabledDeliveryOperation(candidate)) {
-      return [candidate];
-    }
-    const effectiveCandidateText =
-      formatBtwTextForExternalDelivery(candidate) ?? candidate.text ?? "";
-    if (!effectiveCandidateText.trim() || !exactRouteSentTexts.has(effectiveCandidateText)) {
-      return [candidate];
-    }
-    const withoutDuplicateText = copyReplyPayloadMetadata(candidate, {
-      ...candidate,
-      text: undefined,
-    });
-    return hasReplyPayloadContent(withoutDuplicateText, {
-      trimText: true,
-      extraContent: withoutDuplicateText.location != null,
-    })
-      ? [withoutDuplicateText]
-      : [];
-  });
-}
-
-function normalizeAgentCommandReplyPayloads(params: {
-  cfg: OpenClawConfig;
-  opts: AgentCommandOpts;
-  outboundSession: OutboundSessionContext | undefined;
-  payloads: ReplyPayload[] | undefined;
-  result: RunResult;
-  deliveryChannel?: string;
-  plugin?: ChannelPlugin;
-  accountId?: string;
-  applyChannelTransforms?: boolean;
-  includeRunModelContext?: boolean;
-}): NormalizeReplyOutcome<ReplyPayload[]> {
-  const payloads = params.payloads ?? [];
-  if (payloads.length === 0) {
-    return { kind: "suppress", reason: "empty" };
-  }
-  const channel =
-    params.deliveryChannel && !isInternalMessageChannel(params.deliveryChannel)
-      ? (normalizeChannelId(params.deliveryChannel) ?? params.deliveryChannel)
-      : undefined;
-  if (!channel) {
-    return { kind: "deliver", payload: payloads };
-  }
-  const applyChannelTransforms = params.applyChannelTransforms ?? true;
-  const deliveryPlugin = applyChannelTransforms ? params.plugin : undefined;
-
-  const sessionKey = params.outboundSession?.key ?? params.opts.sessionKey;
-  const agentId =
-    params.outboundSession?.agentId ??
-    resolveSessionAgentId({
-      sessionKey,
-      config: params.cfg,
-    });
-  const replyPrefix = createReplyPrefixContext({
-    cfg: params.cfg,
-    agentId,
-    channel,
-    accountId: params.accountId,
-  });
-  const modelUsed = params.result.meta.agentMeta?.model;
-  const providerUsed = params.result.meta.agentMeta?.provider;
-  if (params.includeRunModelContext !== false && providerUsed && modelUsed) {
-    replyPrefix.onModelSelected({
-      provider: providerUsed,
-      model: modelUsed,
-      thinkLevel: undefined,
-    });
-  }
-  const responsePrefixContext = replyPrefix.responsePrefixContextProvider();
-  const resolvedResponsePrefix = resolveResponsePrefixTemplate(
-    replyPrefix.responsePrefix,
-    responsePrefixContext,
-  );
-  const responsePrefix =
-    params.includeRunModelContext === false &&
-    resolvedResponsePrefix &&
-    UNRESOLVED_RESPONSE_PREFIX_VAR_PATTERN.test(resolvedResponsePrefix)
-      ? undefined
-      : replyPrefix.responsePrefix;
-  const deliveryMessaging = deliveryPlugin?.messaging;
-  const transformReplyPayload = createChannelReplyTransform({
-    messaging: deliveryMessaging,
-    cfg: params.cfg,
-    accountId: params.accountId,
-  });
-
-  const normalizedPayloads: ReplyPayload[] = [];
-  let suppressionReason: NormalizeReplySkipReason | undefined;
-  for (const payload of payloads) {
-    const outcome = normalizeReplyPayloadOutcome(payload, {
-      responsePrefix,
-      applyChannelTransforms,
-      responsePrefixContext,
-      transformReplyPayload,
-    });
-    if (outcome.kind === "deliver") {
-      normalizedPayloads.push(outcome.payload);
-    } else if (suppressionReason === undefined || outcome.reason === "channel_transform") {
-      suppressionReason = outcome.reason;
-    }
-  }
-  return normalizedPayloads.length > 0
-    ? { kind: "deliver", payload: normalizedPayloads }
-    : { kind: "suppress", reason: suppressionReason ?? "empty" };
+/** The `openclaw agent --local --json` document for a turn. */
+export function formatAgentCommandJsonEnvelope(result: AgentCommandDeliveryResult) {
+  return {
+    payloads: [...result.payloads],
+    ...(result.meta ? { meta: result.meta } : {}),
+    ...(result.deliveryStatus ? { deliveryStatus: result.deliveryStatus } : {}),
+  };
 }
 
 export async function deliverAgentCommandResult(
@@ -332,7 +134,14 @@ export async function deliverAgentCommandResult(
     !sourcePayloads?.length;
   // Host-owned diagnostics/media retain their explicit source-suppression grant.
   // A mixed result must not carry ordinary model text along with that grant.
-  const payloads = suppressAutomaticDelivery ? params.payloads : sourcePayloads;
+  const basePayloads = suppressAutomaticDelivery ? params.payloads : sourcePayloads;
+  // The sign-in address reaches the human as the reply's Connect button, never model text.
+  const payloads =
+    basePayloads &&
+    attachMcpConnectChannelAction({
+      payloads: basePayloads,
+      action: result.latestMcpConnectAction,
+    });
   const deliver = deliveryRequested && !suppressAutomaticDelivery;
   const bestEffortDeliver = opts.bestEffortDeliver === true;
   const turnSourceChannel = opts.runContext?.messageChannel ?? opts.messageChannel;
@@ -454,12 +263,14 @@ export async function deliverAgentCommandResult(
   if (routingFailure && routingFailure !== "unknown_channel") {
     const freshSessionEntry = await params.resolveFreshSessionEntryForDelivery?.();
     params.assertDeliveryCurrent?.();
-    const expectedFreshSessionId =
-      params.expectedSessionIdForFreshDelivery ?? sessionEntry?.sessionId;
+    const expectedFreshSessionId = (
+      params.expectedSessionIdForFreshDelivery ?? sessionEntry?.sessionId
+    )?.trim();
     if (
       freshSessionEntry &&
       freshSessionEntry !== sessionEntry &&
-      isFreshDeliverySessionMatch(freshSessionEntry, expectedFreshSessionId)
+      expectedFreshSessionId &&
+      freshSessionEntry.sessionId === expectedFreshSessionId
     ) {
       const freshRouting = await resolveDeliveryRouting(freshSessionEntry);
       params.assertDeliveryCurrent?.();
@@ -522,19 +333,79 @@ export async function deliverAgentCommandResult(
   const normalizeReplyPayloads = (
     replyPayloads: ReplyPayload[] | undefined,
     includeRunModelContext = true,
-  ) =>
-    normalizeAgentCommandReplyPayloads({
+  ): NormalizeReplyOutcome<ReplyPayload[]> => {
+    const inputPayloads = replyPayloads ?? [];
+    if (inputPayloads.length === 0) {
+      return { kind: "suppress", reason: "empty" };
+    }
+    const channel =
+      deliveryChannel && !isInternalMessageChannel(deliveryChannel)
+        ? (normalizeChannelId(deliveryChannel) ?? deliveryChannel)
+        : undefined;
+    if (!channel) {
+      return { kind: "deliver", payload: inputPayloads };
+    }
+    const normalizationPlugin = deliver ? deliveryPlugin : undefined;
+
+    const sessionKey = outboundSession?.key ?? opts.sessionKey;
+    const agentId =
+      outboundSession?.agentId ??
+      resolveSessionAgentId({
+        sessionKey,
+        config: cfg,
+      });
+    const replyPrefix = createReplyPrefixContext({
       cfg,
-      opts,
-      outboundSession,
-      payloads: replyPayloads,
-      result,
-      deliveryChannel,
-      plugin: deliveryPlugin,
+      agentId,
+      channel,
       accountId: resolvedAccountId,
-      applyChannelTransforms: deliver,
-      includeRunModelContext,
     });
+    const modelUsed = result.meta.agentMeta?.model;
+    const providerUsed = result.meta.agentMeta?.provider;
+    if (includeRunModelContext && providerUsed && modelUsed) {
+      replyPrefix.onModelSelected({
+        provider: providerUsed,
+        model: modelUsed,
+        thinkLevel: undefined,
+      });
+    }
+    const responsePrefixContext = replyPrefix.responsePrefixContextProvider();
+    const resolvedResponsePrefix = resolveResponsePrefixTemplate(
+      replyPrefix.responsePrefix,
+      responsePrefixContext,
+    );
+    const responsePrefix =
+      !includeRunModelContext &&
+      resolvedResponsePrefix &&
+      UNRESOLVED_RESPONSE_PREFIX_VAR_PATTERN.test(resolvedResponsePrefix)
+        ? undefined
+        : replyPrefix.responsePrefix;
+    const deliveryMessaging = normalizationPlugin?.messaging;
+    const transformReplyPayload = createChannelReplyTransform({
+      messaging: deliveryMessaging,
+      cfg,
+      accountId: resolvedAccountId,
+    });
+
+    const normalizedReplies: ReplyPayload[] = [];
+    let suppressionReason: NormalizeReplySkipReason | undefined;
+    for (const payload of inputPayloads) {
+      const outcome = normalizeReplyPayloadOutcome(payload, {
+        responsePrefix,
+        applyChannelTransforms: deliver,
+        responsePrefixContext,
+        transformReplyPayload,
+      });
+      if (outcome.kind === "deliver") {
+        normalizedReplies.push(outcome.payload);
+      } else if (suppressionReason === undefined || outcome.reason === "channel_transform") {
+        suppressionReason = outcome.reason;
+      }
+    }
+    return normalizedReplies.length > 0
+      ? { kind: "deliver", payload: normalizedReplies }
+      : { kind: "suppress", reason: suppressionReason ?? "empty" };
+  };
   const replyNormalization = normalizeReplyPayloads(payloads);
   const normalizedReplyPayloads =
     replyNormalization.kind === "deliver" ? replyNormalization.payload : [];
@@ -555,27 +426,77 @@ export async function deliverAgentCommandResult(
       payload.text?.trim() ? [payload.text] : [],
     );
   };
-  const filterDeliveredPayloads = (
+  const filterDeliveredPayloads = async (
     replyPayloads: ReplyPayload[],
     normalizeMediaPaths?: (payload: ReplyPayload) => Promise<ReplyPayload>,
-  ) => {
+  ): Promise<ReplyPayload[]> => {
     if (!shouldFilterDeliveredPayloads || !deliveryTarget) {
-      return Promise.resolve(replyPayloads);
+      return replyPayloads;
     }
-    return filterAlreadyDeliveredReplyPayloads({
-      cfg,
-      payloads: replyPayloads,
-      result,
-      deliveryChannel,
-      deliveryTarget,
-      accountId: resolvedAccountId,
-      sourceAccountId: turnSourceAccountId,
-      defaultAccountId,
+    const sentTexts = result.messagingToolSentTexts ?? [];
+    const sentMediaUrls = result.messagingToolSentMediaUrls ?? [];
+    // The message tool injects the run account after telemetry captures its
+    // original args. Preserve that source route before falling back to default.
+    const implicitToolAccountId = turnSourceAccountId ?? defaultAccountId;
+    const sentTargets = (result.messagingToolSentTargets ?? []).flatMap((target) => {
+      if (target.accountId || !resolvedAccountId) {
+        return [target];
+      }
+      return implicitToolAccountId ? [{ ...target, accountId: implicitToolAccountId }] : [];
+    });
+    if (sentTexts.length === 0 && sentMediaUrls.length === 0 && sentTargets.length === 0) {
+      return replyPayloads;
+    }
+
+    const decision = resolveMessagingToolPayloadDedupe({
+      config: cfg,
+      messageProvider: deliveryChannel,
+      messagingToolSentTargets: sentTargets,
+      originatingTo: deliveryTarget,
       // Command delivery projects payloads onto one batch route below, so
       // per-payload reply metadata does not change the destination here.
-      threadId: resolvedThreadTarget ?? resolvedReplyToId ?? undefined,
+      originatingThreadId: resolvedThreadTarget ?? resolvedReplyToId ?? undefined,
+      accountId: resolvedAccountId,
+    });
+    if (!decision.matchingRoute) {
+      return replyPayloads;
+    }
+    const routeSentMediaUrls = decision.useGlobalSentMediaUrlEvidenceFallback
+      ? sentMediaUrls
+      : decision.routeSentMediaUrls;
+    const rawRouteSentTexts = decision.useGlobalSentTextEvidenceFallback
+      ? sentTexts
+      : decision.routeSentTexts;
+    const routeSentTexts = normalizeSentTexts(rawRouteSentTexts);
+    const exactRouteSentTexts = new Set(routeSentTexts.map((text) => text.trim()).filter(Boolean));
+    const normalizedSentMediaUrls = await normalizeSentMediaUrlsForDelivery({
+      sentMediaUrls: routeSentMediaUrls,
       normalizeMediaPaths,
-      normalizeSentTexts,
+    });
+    const mediaFiltered = filterMessagingToolMediaDuplicates({
+      payloads: replyPayloads,
+      sentMediaUrls: normalizedSentMediaUrls,
+    });
+
+    return mediaFiltered.flatMap((candidate) => {
+      if (hasEnabledDeliveryOperation(candidate)) {
+        return [candidate];
+      }
+      const effectiveCandidateText =
+        formatBtwTextForExternalDelivery(candidate) ?? candidate.text ?? "";
+      if (!exactRouteSentTexts.has(effectiveCandidateText.trim())) {
+        return [candidate];
+      }
+      const withoutDuplicateText = copyReplyPayloadMetadata(candidate, {
+        ...candidate,
+        text: undefined,
+      });
+      return hasReplyPayloadContent(withoutDuplicateText, {
+        trimText: true,
+        extraContent: withoutDuplicateText.location != null,
+      })
+        ? [withoutDuplicateText]
+        : [];
     });
   };
   // Remove exact raw media matches before blocked-path normalization can turn
@@ -586,17 +507,37 @@ export async function deliverAgentCommandResult(
   // outbound loader unresolved and `assertLocalMediaAllowed` fails with
   // "Local media path is not under an allowed directory". Mirrors the
   // normalizer wiring in `src/auto-reply/reply/agent-runner.ts`.
-  const mediaNormalization =
-    deliver && !deliveryStatus && !isInternalMessageChannel(deliveryChannel)
-      ? await normalizeReplyMediaPathsForDelivery({
-          cfg,
-          payloads: rawFilteredReplyPayloads,
-          sessionKey: effectiveSessionKey,
-          outboundSession,
-          deliveryChannel,
-          accountId: resolvedAccountId,
-        })
-      : { payloads: rawFilteredReplyPayloads };
+  const mediaNormalization: {
+    payloads: ReplyPayload[];
+    normalizeMediaPaths?: (payload: ReplyPayload) => Promise<ReplyPayload>;
+  } = { payloads: rawFilteredReplyPayloads };
+  if (
+    deliver &&
+    !deliveryStatus &&
+    !isInternalMessageChannel(deliveryChannel) &&
+    rawFilteredReplyPayloads.length > 0
+  ) {
+    const agentId =
+      outboundSession?.agentId ??
+      resolveSessionAgentId({ sessionKey: effectiveSessionKey, config: cfg });
+    const workspaceDir = agentId ? resolveAgentWorkspaceDir(cfg, agentId) : undefined;
+    if (workspaceDir) {
+      const normalizeMediaPaths = createReplyMediaPathNormalizer({
+        cfg,
+        sessionKey: effectiveSessionKey,
+        agentId,
+        workspaceDir,
+        messageProvider: deliveryChannel,
+        accountId: resolvedAccountId,
+      });
+      const normalizedMediaPayloads: ReplyPayload[] = [];
+      for (const payload of rawFilteredReplyPayloads) {
+        normalizedMediaPayloads.push(await normalizeMediaPaths(payload));
+      }
+      mediaNormalization.payloads = normalizedMediaPayloads;
+      mediaNormalization.normalizeMediaPaths = normalizeMediaPaths;
+    }
+  }
   const mediaNormalizedReplyPayloads = await filterDeliveredPayloads(
     mediaNormalization.payloads,
     mediaNormalization.normalizeMediaPaths,
@@ -607,17 +548,10 @@ export async function deliverAgentCommandResult(
   const completeDelivery = (
     status?: AgentCommandDeliveryStatus,
     deliverySucceeded?: boolean,
+    strictFailure = false,
   ): AgentCommandDeliveryResult => {
     if (!opts.json && result.meta.requestShaping?.thinkingClamp) {
       runtime.log(result.meta.requestShaping.thinkingClamp);
-    }
-    if (opts.json) {
-      const meta = result.meta;
-      writeRuntimeJson(runtime, {
-        payloads: [...normalizedPayloads],
-        ...(meta ? { meta } : {}),
-        ...(status ? { deliveryStatus: status } : {}),
-      });
     }
     const deliveryResult = buildDeliveryResult({
       payloads: normalizedPayloads,
@@ -626,6 +560,11 @@ export async function deliverAgentCommandResult(
       deliverySucceeded,
       deliveryStatus: status,
     });
+    // A completed delivery's document is the CLI's to write, after the run's outcome is known.
+    // A strict delivery failure throws instead, so its document is written here.
+    if (opts.json && strictFailure) {
+      writeRuntimeJson(runtime, formatAgentCommandJsonEnvelope(deliveryResult));
+    }
     params.onDeliveryResult?.(
       deliveryResult,
       projectOutboundPayloadPlanForDelivery(outboundPayloadPlan),
@@ -633,7 +572,7 @@ export async function deliverAgentCommandResult(
     return deliveryResult;
   };
   if (strictPreDeliveryError) {
-    completeDelivery(deliveryStatus);
+    completeDelivery(deliveryStatus, undefined, true);
     throw toErrorObject(strictPreDeliveryError, "Non-Error thrown");
   }
 
@@ -733,7 +672,7 @@ export async function deliverAgentCommandResult(
       }
       deliveryStatus = deliveryStatusFromDurableSend(send);
       if (!bestEffortDeliver && (send.status === "failed" || send.status === "partial_failed")) {
-        completeDelivery(deliveryStatus, false);
+        completeDelivery(deliveryStatus, false, true);
         throw send.error;
       }
       deliverySucceeded = send.status === "sent" || send.status === "suppressed";
@@ -753,4 +692,3 @@ export async function deliverAgentCommandResult(
 
   return completeDelivery(deliveryStatus, deliverySucceeded);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

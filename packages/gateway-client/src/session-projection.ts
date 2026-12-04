@@ -79,6 +79,8 @@ export type SessionProjectionRunStatus =
 export type SessionProjectionRun = {
   runId: string;
   seq?: number;
+  /** Connection-local event order of the live message, independent of source execution numbering. */
+  eventSeq?: number;
   status: SessionProjectionRunStatus;
   message?: unknown;
   acceptedFinalMessageIdentities?: readonly string[];
@@ -89,6 +91,7 @@ export type SessionProjectionRun = {
   stopReason?: string;
   errorKind?: string;
   errorMessage?: string;
+  suppressErrorNotice?: boolean;
 };
 
 export type SessionProjectionState = {
@@ -130,7 +133,7 @@ export type SessionProjectionEvent = ScopedSessionProjectionEvent &
         previousRunId?: string;
       }
     | { type: "sendFailed"; runId: string }
-    | { type: "runDelta"; runId: string; seq?: number; message?: unknown }
+    | { type: "runDelta"; runId: string; seq?: number; eventSeq?: number; message?: unknown }
     | (Omit<SessionProjectionRun, "acceptedFinalMessageIdentities"> & {
         type: "runTerminal";
         status: Exclude<SessionProjectionRunStatus, "streaming">;
@@ -208,6 +211,21 @@ function entryMatches(
     return true;
   }
   if (sameAssistantPersistenceReceipt(left.identity, right.identity)) {
+    return true;
+  }
+  // Cached user sends retain their send identity even after the local pending
+  // owner is gone. Promote only an unrecorded copy, never two durable rows.
+  if (
+    left.identity?.role === "user" &&
+    right.identity?.role === "user" &&
+    !left.identity.isImported &&
+    !right.identity.isImported &&
+    left.identity.idempotencyKey &&
+    right.identity.idempotencyKey &&
+    left.identity.sendId === right.identity.sendId &&
+    ((!left.identity.id && left.identity.sequence === null) ||
+      (!right.identity.id && right.identity.sequence === null))
+  ) {
     return true;
   }
   if (
@@ -487,7 +505,9 @@ function updateRun(
   state: SessionProjectionState,
   incoming: SessionProjectionRun,
 ): SessionProjectionState {
-  const incomingErrorMessage = readNonemptyString(incoming.errorMessage);
+  const incomingErrorMessage = incoming.suppressErrorNotice
+    ? null
+    : readNonemptyString(incoming.errorMessage);
   const incomingSeq =
     typeof incoming.seq === "number" && Number.isSafeInteger(incoming.seq) && incoming.seq >= 0
       ? incoming.seq
@@ -495,6 +515,8 @@ function updateRun(
   const normalizedIncoming = { ...incoming, seq: incomingSeq };
   if (incomingErrorMessage) {
     normalizedIncoming.errorMessage = incomingErrorMessage;
+  } else if (incoming.suppressErrorNotice) {
+    normalizedIncoming.errorMessage = undefined;
   } else {
     delete normalizedIncoming.errorMessage;
   }
@@ -523,13 +545,16 @@ function updateRun(
     // Distinct valid finals are remembered; the first delivered reply remains immutable.
     const recoverMessage = acceptFinal && !currentHasDisplayableMessage;
     const recoverError =
-      readNonemptyString(current.errorMessage) === null && incomingErrorMessage !== null;
+      !current.suppressErrorNotice &&
+      readNonemptyString(current.errorMessage) === null &&
+      incomingErrorMessage !== null;
     const updateTerminalSequence =
       incoming.status !== "streaming" &&
       (incomingSeq === undefined
         ? current.seq !== undefined
         : current.seq === undefined || incomingSeq > current.seq);
-    if (!acceptFinal && !recoverError && !updateTerminalSequence) {
+    const suppressError = incoming.suppressErrorNotice === true && !current.suppressErrorNotice;
+    if (!acceptFinal && !recoverError && !updateTerminalSequence && !suppressError) {
       return state;
     }
     const firstFinalIdentity = readSessionProjectionFinalMessageIdentity(current.message);
@@ -541,6 +566,7 @@ function updateRun(
         ...state.runs,
         [incoming.runId]: {
           ...current,
+          ...(suppressError ? { suppressErrorNotice: true, errorMessage: undefined } : {}),
           ...(updateTerminalSequence ? { seq: incomingSeq } : {}),
           ...(recoverMessage ? { message: incoming.message } : {}),
           ...(acceptFinal && incomingFinalIdentity
@@ -584,23 +610,23 @@ function updateRun(
     incoming.status === "completed" || incoming.status === "yielded"
       ? readSessionProjectionFinalMessageIdentity(incoming.message)
       : null;
+  const runs = {
+    ...previousRuns,
+    [incoming.runId]: {
+      ...(resumesErrorProjection ? {} : current),
+      ...normalizedIncoming,
+      ...(acceptedFinalIdentity ? { acceptedFinalMessageIdentities: [acceptedFinalIdentity] } : {}),
+      ...(!resumesErrorProjection &&
+      incoming.message === undefined &&
+      current?.message !== undefined
+        ? { message: current.message }
+        : {}),
+    },
+  };
   return {
     ...resumedState,
-    runs: retainSessionProjectionRuns({
-      ...previousRuns,
-      [incoming.runId]: {
-        ...(resumesErrorProjection ? {} : current),
-        ...normalizedIncoming,
-        ...(acceptedFinalIdentity
-          ? { acceptedFinalMessageIdentities: [acceptedFinalIdentity] }
-          : {}),
-        ...(!resumesErrorProjection &&
-        incoming.message === undefined &&
-        current?.message !== undefined
-          ? { message: current.message }
-          : {}),
-      },
-    }),
+    // Continuing a run changes neither membership nor the retention partition.
+    runs: current?.status === incoming.status ? runs : retainSessionProjectionRuns(runs),
   };
 }
 
@@ -689,7 +715,9 @@ export function reduceSessionProjection(
         runId: event.runId,
         seq: event.seq,
         status: "streaming",
-        ...(event.message === undefined ? {} : { message: event.message }),
+        ...(event.message === undefined
+          ? {}
+          : { message: event.message, eventSeq: event.eventSeq }),
       });
     case "runTerminal":
       return updateRun(state, {
@@ -699,6 +727,9 @@ export function reduceSessionProjection(
         ...(event.message === undefined ? {} : { message: event.message }),
         ...(event.stopReason === undefined ? {} : { stopReason: event.stopReason }),
         ...(event.errorKind === undefined ? {} : { errorKind: event.errorKind }),
+        ...(event.suppressErrorNotice === undefined
+          ? {}
+          : { suppressErrorNotice: event.suppressErrorNotice }),
         ...(event.errorMessage === undefined ? {} : { errorMessage: event.errorMessage }),
       });
     case "transportGap":

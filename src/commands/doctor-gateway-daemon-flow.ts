@@ -26,7 +26,6 @@ import {
 import { renderSystemdUnavailableHints } from "../daemon/systemd-hints.js";
 import { classifySystemdUnavailableDetail } from "../daemon/systemd-unavailable.js";
 import { resolveGatewayBindHost, resolveGatewayRequiredListenHosts } from "../gateway/net.js";
-import { ensureSqliteLibrarySelected } from "../infra/bun-sqlite-library.js";
 import { NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON } from "../infra/gateway-supervision.js";
 import { formatInstallOwnerMessage, readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
@@ -47,6 +46,7 @@ import type { DoctorOptions, DoctorPrompter } from "./doctor-prompter.js";
 import {
   confirmDoctorServiceRepair,
   formatServiceRepairDeferredNote,
+  hasOperatorDisabledGateway,
   isServiceRepairDeferred,
   resolveServiceRepairPolicy,
   SERVICE_REPAIR_POLICY_ENV,
@@ -55,7 +55,11 @@ import {
 import { resolveGatewayInstallToken } from "./gateway-install-token.js";
 import { prepareGatewayServiceInstall } from "./gateway-service-setup.js";
 import { resolveGatewaySetupRuntime } from "./gateway-setup-runtime.js";
-import { formatGatewayClosedDiagnostic, formatHealthCheckFailure } from "./health-format.js";
+import {
+  formatGatewayClosedDiagnostic,
+  formatHealthCheckFailure,
+  formatHealthDiagnosticNote,
+} from "./health-format.js";
 import { healthCommandNonExiting } from "./health.js";
 
 type LaunchAgentBootstrapDoctorOutcome =
@@ -65,21 +69,13 @@ type LaunchAgentBootstrapDoctorOutcome =
   | { status: "system-launchdaemon-blocked"; detail: string }
   | { status: "gui-session-unavailable"; detail: string };
 
-function noteGatewayRuntime(
+async function noteGatewayRuntime(
   serviceRuntime: GatewayServiceRuntime | undefined,
   env: Record<string, string | undefined>,
-): void {
+): Promise<void> {
   const summary = formatRuntimeStatus(serviceRuntime);
-  const hints = buildGatewayRuntimeHints(serviceRuntime, { platform: process.platform, env });
+  const hints = await buildGatewayRuntimeHints(serviceRuntime, { platform: process.platform, env });
   const lines = summary ? [`Runtime: ${summary}`, ...hints] : hints;
-  const sqliteLibrary = ensureSqliteLibrarySelected();
-  if (sqliteLibrary.source !== "runtime") {
-    lines.push(
-      `SQLite (doctor process): ${sqliteLibrary.path} (${sqliteLibrary.version}, extension loading enabled)`,
-    );
-  } else if (sqliteLibrary.ignoredOverride) {
-    lines.push(`SQLite (doctor process): ${sqliteLibrary.ignoredOverride}; override ignored`);
-  }
   if (lines.length > 0) {
     note(lines.join("\n"), "Gateway");
   }
@@ -92,6 +88,13 @@ async function maybeRepairLaunchAgentBootstrap(params: {
   prompter: DoctorPrompter;
   serviceRepairDeferred: boolean;
 }): Promise<LaunchAgentBootstrapDoctorOutcome> {
+  if (params.title === "Gateway" && (await hasOperatorDisabledGateway(params.env))) {
+    note(
+      `The Gateway was explicitly disabled. Run ${formatCliCommand("openclaw gateway start", params.env)} to start it again.`,
+      "Gateway",
+    );
+    return { status: "not-loaded" };
+  }
   if (
     process.platform !== "darwin" ||
     !(await launchAgentPlistExists(params.env)) ||
@@ -115,8 +118,18 @@ async function maybeRepairLaunchAgentBootstrap(params: {
     return { status: "not-loaded" };
   }
 
-  params.runtime.log(`Bootstrapping ${params.title} LaunchAgent...`);
-  const repair = await repairLaunchAgentBootstrap({ env: params.env });
+  const { withGatewayServiceOperationLock } = await import("../daemon/service-operation-lock.js");
+  const repair = await withGatewayServiceOperationLock(params.env, async () => {
+    // The operator may have stopped the service while the repair prompt was open.
+    if (params.title === "Gateway" && (await hasOperatorDisabledGateway(params.env))) {
+      return undefined;
+    }
+    params.runtime.log(`Bootstrapping ${params.title} LaunchAgent...`);
+    return await repairLaunchAgentBootstrap({ env: params.env });
+  });
+  if (!repair) {
+    return { status: "not-loaded" };
+  }
   if (!repair.ok) {
     if (
       repair.status === "system-launchdaemon-conflict" ||
@@ -327,7 +340,7 @@ export async function maybeRepairGatewayDaemon(params: {
     await maybeRepairLaunchAgentBootstrap({
       env: {
         ...process.env,
-        OPENCLAW_LAUNCHD_LABEL: resolveNodeLaunchAgentLabel(),
+        OPENCLAW_LAUNCHD_LABEL: resolveNodeLaunchAgentLabel(process.env.OPENCLAW_PROFILE),
       },
       title: "Node",
       runtime: params.runtime,
@@ -360,7 +373,7 @@ export async function maybeRepairGatewayDaemon(params: {
   }
 
   if (isLocalDarwinGateway && serviceRuntime?.systemLaunchDaemon) {
-    noteGatewayRuntime(serviceRuntime, process.env);
+    await noteGatewayRuntime(serviceRuntime, process.env);
     return;
   }
 
@@ -379,7 +392,7 @@ export async function maybeRepairGatewayDaemon(params: {
         serviceRuntime?.cachedLabel ||
         serviceRuntime?.systemLaunchDaemon)
     ) {
-      noteGatewayRuntime(serviceRuntime, process.env);
+      await noteGatewayRuntime(serviceRuntime, process.env);
       return;
     }
     note("Gateway service not installed.", "Gateway");
@@ -459,7 +472,7 @@ export async function maybeRepairGatewayDaemon(params: {
     return;
   }
 
-  noteGatewayRuntime(serviceRuntime, serviceEnv);
+  await noteGatewayRuntime(serviceRuntime, serviceEnv);
 
   if (serviceRuntime?.status !== "running") {
     if (params.healthSkipped && serviceRuntime?.status !== "stopped") {
@@ -563,7 +576,7 @@ export async function maybeRepairGatewayDaemon(params: {
       const closedDiagnostic = formatGatewayClosedDiagnostic(err);
       if (closedDiagnostic) {
         note(closedDiagnostic, "Gateway");
-        note(params.gatewayDetailsMessage, "Gateway connection");
+        note(formatHealthDiagnosticNote(params.gatewayDetailsMessage), "Gateway connection");
       } else {
         params.runtime.error(formatHealthCheckFailure(err));
       }

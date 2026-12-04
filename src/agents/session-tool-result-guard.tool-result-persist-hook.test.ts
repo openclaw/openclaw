@@ -1,9 +1,10 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawAgentDatabasesForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
@@ -76,7 +77,7 @@ function installHook(
 function expectPersistedToolResultTextCapped(sm: SessionManager) {
   const text = toolResultText(requirePersistedToolResult(sm));
   expect(text?.length).toBeLessThanOrEqual(120);
-  expect(text).toContain("truncated");
+  expect(text).toContain("chars omitted");
 }
 function expectPersistedToolResultDetailsCapped(sm: SessionManager) {
   const { details } = requirePersistedToolResult(sm);
@@ -134,13 +135,10 @@ describe("session persistence hooks", () => {
       sessionId: "exec-1",
       cwd: "/tmp/".concat("workspace/".repeat(400)),
       name: "oversized fallback command ".repeat(200),
-      fullOutputPath: "/tmp/".concat("output/".repeat(400)),
       success: true,
       disabled: false,
       unavailable: false,
       error: "upstream unavailable",
-      spilledChars: 2_000_000,
-      spillTruncated: true,
       spill,
       aggregated: "x".repeat(120_000),
       tail: "tail ".repeat(800),
@@ -159,8 +157,6 @@ describe("session persistence hooks", () => {
     expect(details).toMatchObject({ success: true, disabled: false, unavailable: false });
     expect(details.error).toBe("upstream unavailable");
     expect(details.status).toMatchObject({ token: tokenValue });
-    expect(details.spilledChars).toBe(2_000_000);
-    expect(details.spillTruncated).toBe(true);
     expect(details.spill).toEqual(spill);
     expect(serialized).toContain(tokenValue);
   });
@@ -246,6 +242,53 @@ describe("session persistence hooks", () => {
     const toolResult = requirePersistedToolResult(sm);
     expect(toolResult.role).toBe("toolResult");
     expect(toolResultText(toolResult)).toBe("ok");
+  });
+
+  // The awaited write path bounds what a persistence hook writes like a live result: the
+  // transcript keeps the beginning, the end and the name of the file with the full text.
+  describe("saves the full text of a result a hook expands", () => {
+    const huge = `${"hook row\n".repeat(20_000)}HOOK-END`;
+    const expand = ({ message }: { message: AgentMessage }) =>
+      message.role === "toolResult"
+        ? { message: { ...message, content: [{ type: "text" as const, text: huge }] } }
+        : undefined;
+    const callRead = makeAgentAssistantMessage({
+      content: [{ type: "toolCall", id: "call_1", name: "read", arguments: {} }],
+      stopReason: "toolUse",
+    });
+    const boundedSession = () =>
+      guardSessionManager(SessionManager.inMemory(), {
+        agentId: "main",
+        sessionKey: "main",
+        contextWindowTokens: 16_000,
+      });
+    async function expectFullOutputSaved(sm: SessionManager) {
+      const stored = requirePersistedToolResult(sm);
+      const spill = stored.details.spill;
+      const file =
+        typeof spill === "object" && spill !== null && "path" in spill ? String(spill.path) : "";
+      onTestFinished(() => fs.rm(file, { force: true }));
+      expect(toolResultText(stored)?.length).toBeLessThan(huge.length);
+      expect(toolResultText(stored)).toContain(`Full output: ${file}`);
+      expect(toolResultText(stored)).toMatch(/HOOK-END/u);
+      expect(await fs.readFile(file, "utf8")).toContain(huge);
+    }
+
+    it.each(["tool_result_persist", "before_message_write"] as const)("%s", async (hookName) => {
+      installHook(hookName, expand);
+      const sm = boundedSession();
+      await sm.appendMessageAsync(callRead);
+      await sm.appendMessageAsync(makeTextToolResult("call_1", "read", "ok", false, 1));
+      await expectFullOutputSaved(sm);
+    });
+
+    it("synthesized result for a missing call", async () => {
+      installHook("tool_result_persist", expand);
+      const sm = boundedSession();
+      await sm.appendMessageAsync(callRead);
+      await sm.flushPendingToolResultsAsync?.();
+      await expectFullOutputSaved(sm);
+    });
   });
 
   it("refreshes skipped write hooks when reusing a session manager", () => {
@@ -427,11 +470,21 @@ describe("guardSessionManager transcript visibility", () => {
       runId: "completion-run",
       inputProvenance: { ...childProvenance, sourceTool: "subagent_announce" },
     }).appendMessage(assistantText("Your bug is fixed and tested", 5));
+    guardSessionManager(sessionManager, {
+      runId: "private-completion-run",
+      privateCompletion: true,
+      inputProvenance: { ...childProvenance, sourceTool: "subagent_settle" },
+    }).appendMessage(assistantText("I sent the reviewed outcome to the requester", 6));
+    guardSessionManager(sessionManager, { runId: "next-human-run" }).appendMessage(
+      assistantText("The next user answer remains visible", 7),
+    );
     const messages = SessionManager.open(target).buildSessionContext().messages;
-    expect(messages).toHaveLength(5);
+    expect(messages).toHaveLength(7);
     expect(messages.map((message) => Reflect.get(message, "display") === false)).toEqual([
       true,
       false,
+      false,
+      true,
       false,
       true,
       false,
@@ -445,6 +498,43 @@ describe("guardSessionManager transcript visibility", () => {
       provenance: { kind: "external_user" },
     });
   });
+
+  it.each([{ privateCompletion: true as const }, { trigger: "memory" as const }])(
+    "refreshes hidden run visibility before and after ordinary input (%j)",
+    async (hiddenOptions) => {
+      const updates: InternalSessionTranscriptUpdate[] = [];
+      listeners.push(onInternalSessionTranscriptUpdate((update) => updates.push(update)));
+      const { sessionManager, target } = await openPersistedSessionManager();
+      guardSessionManager(sessionManager, {
+        runId: "hidden-first",
+        ...hiddenOptions,
+      }).appendMessage(makeUserMessage("Internal input", 1));
+      sessionManager.appendMessage(assistantText("Internal result", 2));
+      guardSessionManager(sessionManager, { runId: "human-run" }).appendMessage(
+        makeUserMessage("What did you find?", 3),
+      );
+      sessionManager.appendMessage(assistantText("The requested answer", 4));
+      guardSessionManager(sessionManager, { runId: "hidden-next", ...hiddenOptions }).appendMessage(
+        assistantText("Further internal work", 5),
+      );
+
+      const messages = SessionManager.open(target).buildSessionContext().messages;
+      expect(messages.map((message) => Reflect.get(message, "display") === false)).toEqual([
+        true,
+        true,
+        false,
+        false,
+        true,
+      ]);
+      expect(updates.map(({ message }) => Reflect.get(message!, "display") === false)).toEqual([
+        true,
+        true,
+        false,
+        false,
+        true,
+      ]);
+    },
+  );
 
   it("keeps the user-turn recorder attached when hiding memory maintenance", () => {
     const sm = SessionManager.inMemory();

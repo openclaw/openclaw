@@ -8,6 +8,11 @@ import {
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import { createCommandCompactionAccounting } from "../../command/compaction-accounting.js";
+import {
+  clearBoundaryMaintenance,
+  decideContextPressure,
+  declineBoundaryMaintenance,
+} from "../../context-pressure.js";
 import type {
   CompactionAccountingFact,
   RunEmbeddedAgentParamsWithSessionFile,
@@ -185,17 +190,60 @@ async function withSettlementFixture(
   });
 }
 
+describe("declined boundary maintenance across fallback candidates", () => {
+  const maintenanceAfterSettle = (runId: string) =>
+    decideContextPressure({
+      estimatedPromptTokens: 50_000,
+      windowTokens: 65_536,
+      maintenanceDue: true,
+      boundarySafe: true,
+      runId,
+    });
+
+  it.each([
+    {
+      candidate: "non-final fallback candidate",
+      isFinalFallbackAttempt: false,
+      expected: undefined,
+    },
+    {
+      candidate: "final fallback candidate",
+      isFinalFallbackAttempt: true,
+      expected: "maintenance",
+    },
+    {
+      candidate: "run without a fallback chain",
+      isFinalFallbackAttempt: undefined,
+      expected: "maintenance",
+    },
+  ] as const)(
+    "after a $candidate settles, maintenance is $expected",
+    async ({ isFinalFallbackAttempt, expected }) => {
+      await withSettlementFixture(async (fixture) => {
+        const runId = fixture.input.runInput.runParams.runId;
+        onTestFinished(() => clearBoundaryMaintenance(runId));
+        fixture.input.runInput.runParams.isFinalFallbackAttempt = isFinalFallbackAttempt;
+        // The candidate found nothing to compact and sent its request anyway.
+        declineBoundaryMaintenance(runId);
+        await fixture.settle();
+        // The next candidate of the same logical turn must not compact the turn again.
+        expect(maintenanceAfterSettle(runId)).toBe(expected);
+      });
+    },
+  );
+});
+
 describe("MCP run lifetime", () => {
   it("retires a run-owned transient successor without a durable commit", async () => {
     await withSettlementFixture(async (fixture) => {
-      const { getOrCreateSessionMcpRuntime, unopenedMcpConfig } =
+      const { getOrCreateSessionMcpRuntime, getSessionMcpRuntimeTestManager, unopenedMcpConfig } =
         await import("../../agent-bundle-mcp-manager.test-support.js");
-      const { getSessionMcpRuntimeManagerForTesting, setSessionMcpRuntimeScheduler } =
+      const { setSessionMcpRuntimeScheduler } =
         await import("../../agent-bundle-mcp-manager-api.js");
       const scheduler = createTestGatewayScheduler();
       onTestFinished(() => scheduler.stop());
       await setSessionMcpRuntimeScheduler(scheduler);
-      const manager = getSessionMcpRuntimeManagerForTesting();
+      const manager = getSessionMcpRuntimeTestManager();
       const sessionId = randomUUID();
       fixture.input.runInput.runParams.cleanupBundleMcpOnRunEnd = true;
       fixture.input.compaction.durable = false;
@@ -222,14 +270,14 @@ describe("MCP run lifetime", () => {
 
   it.each([false, true])("retires only run-owned IDs when cleanup is %s", async (cleanup) => {
     await withSettlementFixture(async (fixture) => {
-      const { getOrCreateSessionMcpRuntime, unopenedMcpConfig } =
+      const { getOrCreateSessionMcpRuntime, getSessionMcpRuntimeTestManager, unopenedMcpConfig } =
         await import("../../agent-bundle-mcp-manager.test-support.js");
-      const { getSessionMcpRuntimeManagerForTesting, setSessionMcpRuntimeScheduler } =
+      const { setSessionMcpRuntimeScheduler } =
         await import("../../agent-bundle-mcp-manager-api.js");
       const scheduler = createTestGatewayScheduler();
       onTestFinished(() => scheduler.stop());
       await setSessionMcpRuntimeScheduler(scheduler);
-      const manager = getSessionMcpRuntimeManagerForTesting();
+      const manager = getSessionMcpRuntimeTestManager();
       fixture.input.runInput.runParams.cleanupBundleMcpOnRunEnd = cleanup;
       const create = (sessionId: string) =>
         getOrCreateSessionMcpRuntime({

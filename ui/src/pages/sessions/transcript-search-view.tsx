@@ -1,190 +1,302 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { createMemo, Show, For } from "solid-js";
-import type { SessionsSearchHit } from "../../../../packages/gateway-protocol/src/index.js";
-import type { GatewaySessionRow } from "../../api/types.ts";
-import { registerCommandPaletteEnglish } from "../../i18n/locales/en-command-palette.ts";
+import { createDeferred } from "@solidjs/signals";
+import {
+  createMemo,
+  createSignal,
+  Errored,
+  For,
+  isPending,
+  Loading,
+  onSettled,
+  Show,
+} from "solid-js";
+import type { ApplicationNavigationOptions } from "../../app/context.ts";
+import { IconButton } from "../../components/solid/icon-button.tsx";
+import { Icon } from "../../components/solid/icon.tsx";
+import { RetryAction } from "../../components/solid/settings-ui.tsx";
+import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { formatMs, formatRelativeTimestamp } from "../../lib/format.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { messageSearchDestination } from "../../lib/sessions/message-search-destination.ts";
+import {
+  TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH,
+  type TranscriptSearchState,
+} from "./transcript-search.ts";
 
-registerCommandPaletteEnglish();
+registerSessionOrganizationEnglish();
 
-type TranscriptSearchState =
-  | { status: "idle" }
-  | { status: "loading" }
-  | { status: "error"; message: string }
-  | {
-      status: "results";
-      sessions: GatewaySessionRow[];
-      results: SessionsSearchHit[];
-      indexing: boolean;
-      truncated: boolean;
-      archivedTranscriptsExcluded: number;
-    };
-
-export type TranscriptSearchProps = {
+export type TranscriptSearchProps = TranscriptSearchState & {
   transcriptSearchAvailable: boolean;
-  transcriptSearchQuery: string;
-  transcriptSearch: TranscriptSearchState;
+  /** Beside the phone toolbar's search field the trigger needs its own icon. */
+  phoneLayout?: boolean;
   onTranscriptSearchChange: (query: string) => void;
   onTranscriptSearch: () => void;
   onClearTranscriptSearch: () => void;
-  onNavigateToChat: (sessionKey: string) => void;
 };
 
-export function TranscriptSearch(props: TranscriptSearchProps) {
+type TranscriptSearchViewProps = TranscriptSearchProps & {
+  basePath: string;
+  agentId: string;
+  mainKey?: string | null;
+  onNavigateToMessage: (options: ApplicationNavigationOptions) => void;
+};
+
+export function TranscriptSearchForm(props: TranscriptSearchProps) {
+  let input: HTMLInputElement | undefined;
+  let trigger: HTMLButtonElement | undefined;
+  const [expanded, setExpanded] = createSignal(false);
   const query = createMemo(() => props.transcriptSearchQuery);
-  const hasQuery = createMemo(() => query().trim().length > 0);
-  const state = createMemo(() => props.transcriptSearch);
-  const resultState = createMemo(() => {
-    const current = props.transcriptSearch;
-    return current.status === "results" ? current : null;
-  });
-  const results = createMemo(() => resultState()?.results ?? []);
-  const rows = createMemo(() => resultState()?.sessions ?? []);
-  const loading = createMemo(() => state().status === "loading");
-  const retryNotice = createMemo(() => {
-    const current = props.transcriptSearch;
-    return current.status === "error"
-      ? `${t("sessionsView.transcriptSearchError")}: ${current.message}`
-      : current.status === "results" && current.indexing
-        ? t("sessionsView.transcriptSearchIndexing")
-        : null;
-  });
-  const retryStatus = createMemo(() => (retryNotice() === null ? null : state().status));
+  const queryLength = createMemo(() => query().trim().length);
+  const tooLong = () => queryLength() > TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH;
+  // The retained controls observe pending work without holding the results boundary.
+  const search = createDeferred(() => props.transcriptSearch, { loadingValue: null });
+  const loading = () => isPending(search);
+  return (
+    <form
+      class="sessions-transcript-search__form"
+      role="search"
+      aria-label={t("sessionsView.transcriptSearchTitle")}
+      onSubmit={(event: SubmitEvent) => {
+        event.preventDefault();
+        if (props.transcriptSearchAvailable && queryLength() > 0 && !tooLong() && !loading()) {
+          props.onTranscriptSearch();
+        } else {
+          input?.focus({ preventScroll: true });
+        }
+      }}
+    >
+      <Show when={expanded()}>
+        <div class="data-table-search sessions-transcript-search__input">
+          <input
+            ref={(element) => (input = element)}
+            id="sessions-transcript-search-input"
+            type="search"
+            aria-invalid={tooLong() ? "true" : undefined}
+            aria-describedby={tooLong() ? "sessions-transcript-search-length" : undefined}
+            aria-label={t("sessionsView.transcriptSearchInputLabel")}
+            placeholder={t("sessionsView.transcriptSearchPlaceholder")}
+            value={query()}
+            onInput={(event) => props.onTranscriptSearchChange(event.currentTarget.value)}
+            onKeyDown={(event: KeyboardEvent) => {
+              if (
+                event.key === "Escape" &&
+                !event.defaultPrevented &&
+                !event.isComposing &&
+                event.keyCode !== 229 &&
+                !event.altKey &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                !event.shiftKey
+              ) {
+                event.preventDefault();
+                setExpanded(false);
+                onSettled(() => trigger?.focus({ preventScroll: true }));
+              }
+            }}
+          />
+          <Show when={queryLength() > 0}>
+            <button
+              class="sessions-transcript-search__clear"
+              type="button"
+              aria-label={t("sessionsView.transcriptSearchClear")}
+              onClick={() => {
+                props.onClearTranscriptSearch();
+                input?.focus({ preventScroll: true });
+              }}
+            >
+              <Icon name="x" />
+            </button>
+          </Show>
+        </div>
+        <Show when={tooLong()}>
+          <span id="sessions-transcript-search-length" role="status">
+            {queryLength()} / {TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH}
+          </span>
+        </Show>
+      </Show>
+      <IconButton
+        ref={(element: HTMLButtonElement) => (trigger = element)}
+        class="sessions-toolbar__icon sessions-transcript-search__trigger"
+        type="submit"
+        icon={props.phoneLayout ? "textSearch" : "search"}
+        label={
+          props.transcriptSearchAvailable
+            ? t("sessionsView.transcriptSearchTitle")
+            : t("sessionsView.transcriptSearchUnavailable")
+        }
+        aria-controls="sessions-transcript-search-input"
+        aria-expanded={expanded() ? "true" : "false"}
+        disabled={!props.transcriptSearchAvailable || (expanded() && loading())}
+        onClick={(event: MouseEvent) => {
+          if (!expanded()) {
+            event.preventDefault();
+            setExpanded(true);
+            onSettled(() => input?.focus({ preventScroll: true }));
+          }
+        }}
+      />
+    </form>
+  );
+}
+
+export function TranscriptSearchResults(props: TranscriptSearchViewProps) {
   return (
     <section
       class="sessions-transcript-search"
       aria-label={t("sessionsView.transcriptSearchTitle")}
     >
-      <form
-        class="sessions-transcript-search__form"
-        role="search"
-        aria-label={t("sessionsView.transcriptSearchTitle")}
-        onSubmit={(event: SubmitEvent) => {
-          event.preventDefault();
-          if (props.transcriptSearchAvailable && hasQuery() && !loading()) {
-            props.onTranscriptSearch();
-          }
-        }}
+      <Errored
+        fallback={(error, reset) => (
+          <div class="sessions-transcript-search__status" aria-live="polite" aria-busy="false">
+            <div class="sessions-transcript-search__notice sessions-transcript-search__notice--danger">
+              <span>
+                {t("sessionsView.transcriptSearchError")}: {formatUiError(error())}
+              </span>
+              <RetryAction
+                type="button"
+                label={t("sessionsView.transcriptSearchRetry")}
+                onRetry={() => {
+                  props.onTranscriptSearch();
+                  reset();
+                }}
+              />
+            </div>
+          </div>
+        )}
       >
-        <div class="data-table-search sessions-transcript-search__input">
-          <input
-            type="search"
-            maxlength="4096"
-            aria-label={t("sessionsView.transcriptSearchInputLabel")}
-            placeholder={t("sessionsView.transcriptSearchPlaceholder")}
-            value={query()}
-            disabled={!props.transcriptSearchAvailable}
-            onInput={(event) => props.onTranscriptSearchChange(event.currentTarget.value)}
+        {/* Query and scope changes unmount this slot; repeating the same search does not. */}
+        <Loading
+          fallback={
+            <div class="sessions-transcript-search__status" aria-live="polite" aria-busy="true">
+              <span class="muted">{t("sessionsView.transcriptSearchSearching")}</span>
+            </div>
+          }
+        >
+          <TranscriptSearchContent {...props} />
+        </Loading>
+      </Errored>
+    </section>
+  );
+}
+
+function TranscriptSearchContent(props: TranscriptSearchViewProps) {
+  const resultState = createDeferred(() => props.transcriptSearch);
+  const refreshing = () => isPending(resultState);
+  const results = createMemo(() => resultState()?.results ?? []);
+  const naming = createMemo(() => {
+    const titles = new Map<string, string>();
+    const firstKeyByTitle = new Map<string, string>();
+    const duplicateTitles = new Set<string>();
+    for (const row of resultState()?.sessions ?? []) {
+      const title = [row.label, row.displayName, row.derivedTitle]
+        .map(normalizeOptionalString)
+        .find((name) => name && name !== row.key);
+      if (title) {
+        titles.set(row.key, title);
+        const first = firstKeyByTitle.get(title);
+        if (first && first !== row.key) {
+          duplicateTitles.add(title);
+        } else {
+          firstKeyByTitle.set(title, row.key);
+        }
+      }
+    }
+    return { titles, duplicateTitles };
+  });
+  const retryNotice = () => {
+    return resultState()?.indexing ? t("sessionsView.transcriptSearchIndexing") : null;
+  };
+  return (
+    <div
+      class="sessions-transcript-search__status"
+      aria-live="polite"
+      aria-busy={refreshing() ? "true" : "false"}
+    >
+      <Show when={retryNotice()}>
+        <div class="sessions-transcript-search__notice">
+          <span>{retryNotice()}</span>
+          <RetryAction
+            type="button"
+            label={t("sessionsView.transcriptSearchRetry")}
+            disabled={refreshing()}
+            onRetry={() => props.onTranscriptSearch()}
           />
         </div>
-        <button
-          class="btn primary"
-          type="submit"
-          disabled={!props.transcriptSearchAvailable || !hasQuery() || loading()}
-        >
-          {loading()
-            ? t("sessionsView.transcriptSearchSearching")
-            : t("sessionsView.transcriptSearchAction")}
-        </button>
-        {hasQuery() ? (
-          <button class="btn" type="button" onClick={props.onClearTranscriptSearch}>
-            {t("sessionsView.transcriptSearchClear")}
-          </button>
-        ) : undefined}
-      </form>
-      {!props.transcriptSearchAvailable ? (
-        <div class="muted" role="status">
-          {t("sessionsView.transcriptSearchUnavailable")}
+      </Show>
+      {(resultState()?.archivedTranscriptsExcluded ?? 0) > 0 ? (
+        <div class="sessions-transcript-search__notice">
+          {t("sessionsView.transcriptSearchArchivedExcluded", {
+            count: String(resultState()?.archivedTranscriptsExcluded),
+          })}
         </div>
       ) : undefined}
-      <div
-        class="sessions-transcript-search__status"
-        aria-live="polite"
-        aria-busy={loading() ? "true" : "false"}
-      >
-        {loading() ? (
-          <span class="muted">{t("sessionsView.transcriptSearchSearching")}</span>
-        ) : undefined}
-        <Show when={retryStatus()} keyed>
-          {(status) => (
-            <div
-              class={
-                status === "error"
-                  ? "sessions-transcript-search__notice sessions-transcript-search__notice--danger"
-                  : "sessions-transcript-search__notice"
-              }
-            >
-              <span>{retryNotice()}</span>
-              <button class="btn btn--sm" type="button" onClick={props.onTranscriptSearch}>
-                {t("sessionsView.transcriptSearchRetry")}
-              </button>
-            </div>
-          )}
-        </Show>
-        {(resultState()?.archivedTranscriptsExcluded ?? 0) > 0 ? (
-          <div class="sessions-transcript-search__notice">
-            {t("sessionsView.transcriptSearchArchivedExcluded", {
-              count: String(resultState()?.archivedTranscriptsExcluded),
-            })}
+      {resultState() && results().length === 0 && !resultState()?.indexing ? (
+        <div class="sessions-transcript-search__empty" role="status">
+          {t("sessionsView.transcriptSearchEmpty")}
+        </div>
+      ) : undefined}
+      {results().length > 0 ? (
+        <div class="sessions-transcript-search__results">
+          <div class="sessions-transcript-search__summary">
+            <strong>
+              {t("sessionsView.transcriptSearchMatches", {
+                count: String(results().length),
+              })}
+            </strong>
+            {resultState()?.truncated ? (
+              <span class="muted">{t("sessionsView.transcriptSearchTruncated")}</span>
+            ) : undefined}
           </div>
-        ) : undefined}
-        {resultState() && results().length === 0 && !resultState()?.indexing ? (
-          <div class="sessions-transcript-search__empty" role="status">
-            {t("sessionsView.transcriptSearchEmpty")}
-          </div>
-        ) : undefined}
-        {results().length > 0 ? (
-          <div class="sessions-transcript-search__results">
-            <div class="sessions-transcript-search__summary">
-              <strong>
-                {t("sessionsView.transcriptSearchMatches", {
-                  count: String(results().length),
-                })}
-              </strong>
-              {resultState()?.truncated ? (
-                <span class="muted">{t("sessionsView.transcriptSearchTruncated")}</span>
-              ) : undefined}
-            </div>
-            <div class="sessions-transcript-search__list">
-              <For each={results()}>
-                {(hit) => {
-                  const label = createMemo(() => {
-                    const row = rows().find((candidate) => candidate.key === hit.sessionKey);
-                    return (
-                      normalizeOptionalString(row?.label) ??
-                      normalizeOptionalString(row?.displayName) ??
-                      hit.sessionKey
-                    );
-                  });
-                  const timestamp = createMemo(() =>
-                    hit.timestamp > 0 ? formatRelativeTimestamp(hit.timestamp) : t("common.na"),
-                  );
-                  const timestampTitle = createMemo(() =>
-                    hit.timestamp > 0 ? formatMs(hit.timestamp) : timestamp(),
-                  );
-                  return (
-                    <button
-                      class="sessions-transcript-search__result"
-                      type="button"
-                      onClick={() => props.onNavigateToChat(hit.sessionKey)}
-                    >
-                      <span class="sessions-transcript-search__result-header">
-                        <strong>{label()}</strong>
-                        <span class="muted" title={timestampTitle()}>
-                          {t(`sessionsView.${hit.role}`)} · {timestamp()}
-                        </span>
+          <div class="sessions-transcript-search__list">
+            <For each={results()}>
+              {(hit) => {
+                const target = createMemo(() =>
+                  messageSearchDestination(hit, {
+                    basePath: props.basePath,
+                    fallbackAgentId: props.agentId,
+                    mainKey: props.mainKey,
+                  }),
+                );
+                const label = createMemo(
+                  () => naming().titles.get(hit.sessionKey) ?? hit.sessionKey,
+                );
+                const timestamp = createMemo(() =>
+                  hit.timestamp > 0 ? formatRelativeTimestamp(hit.timestamp) : t("common.na"),
+                );
+                const timestampTitle = createMemo(() =>
+                  hit.timestamp > 0 ? formatMs(hit.timestamp) : timestamp(),
+                );
+                return (
+                  <a
+                    class="sessions-transcript-search__result"
+                    href={target().href}
+                    onClick={(event: MouseEvent) =>
+                      handleNavigationClick(event, () =>
+                        props.onNavigateToMessage(target().options),
+                      )
+                    }
+                  >
+                    <span class="sessions-transcript-search__result-header">
+                      <strong>{label()}</strong>
+                      <span class="muted" title={timestampTitle()}>
+                        {t(`sessionsView.${hit.role}`)} · {timestamp()}
                       </span>
-                      <span class="sessions-transcript-search__snippet">{hit.snippet}</span>
+                    </span>
+                    <span class="sessions-transcript-search__snippet">{hit.snippet}</span>
+                    <Show
+                      when={label() !== hit.sessionKey && naming().duplicateTitles.has(label())}
+                    >
                       <span class="sessions-transcript-search__key">{hit.sessionKey}</span>
-                    </button>
-                  );
-                }}
-              </For>
-            </div>
+                    </Show>
+                  </a>
+                );
+              }}
+            </For>
           </div>
-        ) : undefined}
-      </div>
-    </section>
+        </div>
+      ) : undefined}
+    </div>
   );
 }

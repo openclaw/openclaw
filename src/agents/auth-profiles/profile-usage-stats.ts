@@ -31,7 +31,7 @@ function normalizeFailureCounts(raw: unknown): ProfileUsageStats["failureCounts"
   const normalized: NonNullable<ProfileUsageStats["failureCounts"]> = {};
   for (const [rawReason, count] of Object.entries(raw)) {
     const reason = normalizeEnumValue(rawReason, AUTH_PROFILE_FAILURE_REASONS);
-    if (reason === undefined) {
+    if (reason === undefined || reason === "rate_limit") {
       continue;
     }
     if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) {
@@ -74,11 +74,42 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       : undefined,
   );
   setStat("cooldownModel", normalizeOptionalString(raw.cooldownModel));
+  if (stats.cooldownUntil && isRecord(raw.rateLimitReset)) {
+    const at = asFiniteNumber(raw.rateLimitReset.at);
+    const model = normalizeOptionalString(raw.rateLimitReset.model);
+    if (at !== undefined && at > 0 && (raw.rateLimitReset.model === undefined || model)) {
+      setStat("rateLimitReset", { at, model });
+    }
+  }
   setStat("disabledUntil", asFiniteNumber(raw.disabledUntil));
   setStat("disabledReason", normalizeEnumValue(raw.disabledReason, AUTH_PROFILE_FAILURE_REASONS));
   setStat("errorCount", asFiniteNumber(raw.errorCount));
   setStat("failureCounts", normalizeFailureCounts(raw.failureCounts));
   setStat("lastFailureAt", asFiniteNumber(raw.lastFailureAt));
+  setStat("lastRateLimitAt", asFiniteNumber(raw.lastRateLimitAt));
   setStat("lastProbeAt", asFiniteNumber(raw.lastProbeAt));
+  releaseRetiredRateLimitBackoff(stats, raw.failureCounts);
   return Object.keys(stats).length > 0 ? stats : undefined;
+}
+
+/**
+ * Releases state written by the retired local rate-limit backoff. Only that writer
+ * persisted `failureCounts.rate_limit`, so its rate-limit window has no provider
+ * basis; the next provider-timed failure records a fresh one. The count survives
+ * only as the session-recovery fact it also served.
+ */
+function releaseRetiredRateLimitBackoff(stats: ProfileUsageStats, rawCounts: unknown): void {
+  const legacyCount = isRecord(rawCounts) ? asFiniteNumber(rawCounts.rate_limit) : undefined;
+  if (legacyCount === undefined || legacyCount <= 0) {
+    return;
+  }
+  stats.lastRateLimitAt ??= stats.lastFailureAt ?? 0;
+  if (stats.cooldownReason === "rate_limit") {
+    delete stats.cooldownUntil;
+    delete stats.cooldownReason;
+    delete stats.cooldownClassification;
+    delete stats.cooldownModel;
+    delete stats.rateLimitReset;
+    delete stats.errorCount;
+  }
 }

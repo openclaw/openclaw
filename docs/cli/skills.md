@@ -1,6 +1,6 @@
 ---
 doc-schema-version: 1
-summary: "CLI reference for `openclaw skills` (search/install/update/verify/list/info/check/library/workshop)"
+summary: "CLI reference for `openclaw skills` (search/install/update/verify/list/info/check/lint/library/workshop)"
 read_when:
   - You want to see which skills are available and ready to run
   - You want to search ClawHub or install skills from ClawHub, Git, or local directories
@@ -67,12 +67,18 @@ openclaw skills info <name> --agent <id>
 openclaw skills check
 openclaw skills check --agent <id>
 openclaw skills check --json
+openclaw skills lint
 openclaw skills workshop list
 openclaw skills workshop changes --limit 20
 openclaw skills workshop show <name>
 openclaw skills workshop archive <name> --reason "Superseded"
 openclaw skills workshop restore <name>
 ```
+
+Read-only browsing (`skills`, `skills list`, `skills check`, and `skills info`)
+remains available with unrelated invalid configuration so you can inspect skills
+while repairing it. These commands do not repair or rewrite the configuration;
+installation and other mutations still require valid configuration.
 
 `search`, `update`, and `verify` use ClawHub directly. `install @owner/<slug>`
 installs a native ClawHub skill. `install skills-sh:<owner>/<repo>/<slug>` asks
@@ -81,14 +87,23 @@ OpenClaw does not download from skills.sh. These entries are shown as
 **Not scanned by ClawHub**, and that trust state is preserved through updates
 and verification. Claimed or ClawHub-scanned skills use `@owner/<slug>`.
 `install git:owner/repo[@ref]` clones an unmanaged Git skill, and `install
-./path` copies a local skill directory. Both fail before copying when the root
-`SKILL.md` is not loadable under the same content rules: frontmatter with a
-description, within `skills.limits.maxSkillFileBytes`. A hardlinked source file
+./path` copies a local skill directory. If the path is a directory symlink, the
+installer copies the target directory rather than installing the link. Use
+`openclaw skills install .` from the skill directory, or `openclaw skills install ..`
+from a child directory. The source folder must not contain the destination
+`skills/` directory. If your `SKILL.md` is at the workspace root, put the skill
+in its own folder and install from there.
+Both Git and local installs fail before copying when the root `SKILL.md` is not
+loadable under the same content rules: frontmatter with a description, within
+`skills.limits.maxSkillFileBytes`. A hardlinked source file
 is copied as a new file, so that link does not fail the check. By default, `install`,
 `update`, and `verify` target the active workspace `skills/` directory; with
 `--global`, they target the shared managed skills directory. `list`/`info`/`check`
 and bare `openclaw skills` request the selected Gateway's authoritative skill
-inventory. A configured remote Gateway or an explicit `OPENCLAW_GATEWAY_URL`
+inventory. With a remote Gateway, omit `--agent` to use the Gateway's default
+agent. Use `--agent <id>` to select another agent configured on that Gateway;
+it does not need to be configured on the client.
+A configured remote Gateway or an explicit `OPENCLAW_GATEWAY_URL`
 never falls back to client-local skills: missing URLs, connection failures, and
 authentication errors remain visible. Only an implicitly selected local Gateway
 can fall back to local inventory when it is unavailable. Workspace-backed
@@ -99,10 +114,16 @@ default agent.
 Search results add `v` only to numeric version labels, preserving existing prefixes
 and build names. JSON output keeps the registry's original version values.
 
+An unreadable or malformed saved ClawHub sign-in configuration is reported as a
+warning. Requests can continue anonymously; fix that configuration or sign in again.
+
 The skills table renders horizontal tabs as single spaces so descriptions
 stay aligned with the neighboring columns.
 JSON output preserves tabs and line endings in descriptions and paths as escaped
 characters.
+
+Human-readable `list`, `info`, and `check` output neutralizes terminal control
+sequences in installed skill metadata before styling.
 
 `info` resolves an exact skill name before a metadata key. Key, case-insensitive,
 and separator-normalized matches must identify one skill; ambiguous selectors
@@ -136,7 +157,9 @@ install slug comes from `SKILL.md` frontmatter `name` when it is valid, then
 the source directory or repository name; use `--as <slug>` to override it.
 `--version` is ClawHub-only. Skill installs do not support npm package specs
 or zip/archive paths, and `openclaw skills update` updates ClawHub-tracked
-installs only.
+installs only. When an update reinstalls the same version, the CLI reports
+`Reinstalled` and requests an immediate rescan from the local Gateway, even
+with `skills.load.watch` disabled.
 
 Gateway-backed skill dependency installs triggered from onboarding or Skills
 settings use the separate `skills.install` request path instead.
@@ -156,6 +179,9 @@ command when one exists; otherwise, change `security.installPolicy` to return
 nor the acknowledgement overrides `block` or a policy failure.
 
 Notes:
+
+Press Ctrl-C to cancel a pending search or Trending request without printing results afterward.
+The same cancellation applies to pending `verify` and `verify --card` reads.
 
 | Flag/behavior                    | Description                                                                                                                                                                                                                                                                                                                       |
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -191,6 +217,42 @@ substituted. Older servers may omit `security.scannerReports` entirely. `verify`
 reads the stored scan and does not start another scan. Verification responses
 can be up to 64 MiB; larger responses fail explicitly without printing partial
 reports. Other ClawHub JSON requests retain their 16 MiB limit.
+
+## Check an agent's skill references
+
+Run `openclaw skills lint --agent <id>` on the host that holds the agent's
+skills. With no `--agent`, the command uses the workspace agent or configured
+default. It inspects the local file-backed catalog, including Workshop,
+managed, bundled, plugin, personal, extra and workspace skills, using the
+agent's eligibility rules and source precedence. A directory argument adds that
+execution workspace's skills and source files. Discovery works outside Git.
+
+Each finding includes the skill file, its authored line number and the missing
+target. Use `--json` for the skill name and machine-readable report. Findings
+produce exit code 1. Lint reads local files without refreshing the Gateway,
+publishing plugin links or changing the skills.
+
+The Control UI runs the same check when it loads Skills: a skill that points to
+files that don't exist shows **Missing files** instead of **Ready**, the
+Installed shelf counts them, and Settings > Skills can filter for them. Run the
+command to list every missing file. The skill page shows the first missing file,
+its line and how many more are missing. On your own workspace skills, if you can
+start a chat and send messages, **Fix in chat** opens a separate chat for the
+selected agent with an unsent repair request. Your other drafts stay intact.
+
+Relative Markdown links, `{baseDir}/`, `./` and `../` paths start in the
+folder advertised by the loader. For a symlinked skill, `../review/SKILL.md`
+can name a sibling beside the installed link or beside its physical target.
+To link to a folder, end the Markdown destination with `/`, as in `[examples](assets/)`.
+Image links still need a file. Markdown links ignore URL fragments; a `#` in a literal path is part of the filename.
+A named reference such as “`review`’s `scripts/check.sh`” uses that catalog skill's folder.
+Bare paths without `./`, such as `referencez/gone.md`, are not checked unless
+they name a known source tree or skill resource directory, or explicitly name the owning skill.
+Unanchored source paths such as
+`src/gateway/server.ts` can also refer to the skill's checkout, the selected project, or the
+OpenClaw installation. A path marked `(repo checkout)` uses those source roots too.
+Fenced examples, external URLs and anchor-only links
+are skipped.
 
 ## Release trust
 
@@ -248,6 +310,10 @@ CLI host.
 openclaw skills library --help
 ```
 
+Human-readable library metadata neutralizes terminal control sequences and displays
+embedded tabs and line breaks as visible escapes. JSON retains the original values.
+`library read` prints the requested skill and supporting-file contents verbatim.
+
 List your library:
 
 ```bash
@@ -285,6 +351,9 @@ Import a ZIP privately:
 openclaw skills library import ./my-skill.zip --slug my-skill
 ```
 
+Local bundle directories are also accepted, including directory names ending in
+`.zip`. Directory imports include `SKILL.md` and supporting files.
+
 Import a ClawHub skill without publishing your library:
 
 ```bash
@@ -317,11 +386,12 @@ you can attach, without changing the session. `read --session <session-key>`
 also requires `--revision <hash>` and reads only that exact selected revision;
 it does not expose other private revisions or grant permission to edit them.
 
-Personal operations require an authenticated Gateway profile. The Control UI on a
-single-user Gateway uses a durable owner profile, but ephemeral CLI connections
-do not inherit it. A CLI shared token or password alone still has no personal
-profile; use the existing workspace commands in that case. An explicitly selected
-remote Gateway never falls back to a client-local personal library.
+Personal operations require an authenticated Gateway profile. On a single-user
+Gateway, the Control UI and authenticated CLI token or password connections use
+the same durable owner profile, even when the CLI connection is omitted from
+presence. This is a shared owner, not a separate personal sign-in for each client.
+An explicitly selected remote Gateway never falls back to a client-local personal
+library.
 
 Sharing makes a skill available to teammates but does not grant edit access.
 Transfer to team ownership requires administrator authority. Saving affects
@@ -347,16 +417,27 @@ openclaw skills workshop restore release-notes
 openclaw skills workshop restore release-notes --version <version-id>
 ```
 
-| Command                                        | Description                                                                                                                     |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `list`                                         | Lists live learned skills with usage counts, plus archived skills. Shows the autonomous mode and skills root.                   |
-| `changes [--limit <n>]`                        | Shows recent changes, newest first: who made them (`agent`, `review`, `curator`, `user`), the action, and the saved version id. |
-| `show <name> [--file <path>] [--version <id>]` | Prints `SKILL.md` or one support file, from the live skill or a saved version.                                                  |
-| `archive <name> [--reason <text>]`             | Hides the skill from its agent. The skill stays restorable.                                                                     |
-| `restore <name> [--version <id>]`              | Restores the newest saved version, or the named one. The current live copy is saved first, so restore is undoable.              |
+| Command                                        | Description                                                                                                                      |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `list`                                         | Lists live learned skills with usage counts, plus archived skills and waiting drafts. Shows the autonomous mode and skills root. |
+| `changes [--limit <n>]`                        | Shows recent changes, newest first: who made them (`agent`, `review`, `curator`, `user`), the action, and the saved version id.  |
+| `show <name> [--file <path>] [--version <id>]` | Prints `SKILL.md` or one support file, from the live skill or a saved version.                                                   |
+| `archive <name> [--reason <text>]`             | Hides the skill from its agent. The skill stays restorable.                                                                      |
+| `restore <name> [--version <id>]`              | Restores the newest saved version, or the named one. The current live copy is saved first, so restore is undoable.               |
 
-Every Workshop command accepts `--agent <id>` and `--json`. `archive` and
-`restore` act as `user` in the change feed.
+Every Workshop command accepts `--agent <id>` and `--json`. With a remote Gateway,
+omit `--agent` to use that Gateway’s default agent. Pass `--agent <id>` to select
+another agent on the Gateway; it does not need to exist on the client.
+
+`archive` and `restore` act as `user` in the change feed. When an archive returns a saved version,
+its printed Undo command includes `--agent <id>` and `--version <id>`. It restores that snapshot
+even if your current directory selects another agent or the skill has newer
+versions. If the snapshot has expired, the command reports an error. Running
+`restore` without `--version` still selects the newest saved version.
+
+The human-readable `workshop list` root path neutralizes terminal controls and
+shows embedded line breaks and tabs as visible escapes. `--json` retains the
+original path, and the directory used on disk is unchanged.
 
 ## Related
 

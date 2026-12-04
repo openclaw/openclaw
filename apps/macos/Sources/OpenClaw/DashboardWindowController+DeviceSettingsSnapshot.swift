@@ -92,11 +92,15 @@ extension DashboardWindowController {
                     precise: defaults.object(forKey: locationPreciseKey) as? Bool ?? true),
                 additionalEntries: additionalEntries),
             voice: .init(
-                supported: voiceWakeSupported && SpeechRecognitionRequestPolicy.supportsPassiveVoiceWake(
+                supported: SpeechRecognitionRequestPolicy.supportsPassiveVoiceWake(
                     localeID: state.voiceWakeLocaleID),
                 wakeEnabled: state.swabbleEnabled,
                 wakeTriggersTalkMode: state.voiceWakeTriggersTalkMode,
                 pushToTalkEnabled: state.voicePushToTalkEnabled,
+                talkStartChimeEnabled: state.talkStartChimeEnabled,
+                talkEndChimeEnabled: state.talkEndChimeEnabled,
+                talkReplyChimeEnabled: state.talkReplyChimeEnabled,
+                talkReplyChimeAvailable: state.voiceRuntime.talkController.talkReplyChimeAvailable,
                 talkPhaseSoundsEnabled: state.talkPhaseSoundsEnabled,
                 talkShiftToStopEnabled: state.talkShiftToStopEnabled,
                 realtimeRelayEnabled: state.talkRealtimeRelayEnabled,

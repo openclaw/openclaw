@@ -9,11 +9,13 @@ import {
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
+import { handleEmbeddedAssistantFailure } from "./assistant-failure.js";
 import { recoverEmbeddedRunAttempt } from "./attempt-recovery.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import { createEmbeddedRunFailoverRetryController } from "./failover-retry-controller.js";
 import { normalizeEmbeddedRunAttemptResult } from "./run-attempt-result.js";
+import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 export const outputLimitDetails = {
@@ -43,9 +45,16 @@ export const emptyLengthScenario = {
   }),
 } satisfies TransportDropScenario;
 
-export const outputLimitScenarios = [outputLimitScenario, emptyLengthScenario];
+export const outputLimitScenarios = [
+  outputLimitScenario,
+  emptyLengthScenario,
+  { ...emptyLengthScenario, trigger: "cron" as const, toolResultText: "NO_REPLY" },
+];
 
 export type TransportDropScenario = {
+  continueFromCurrentTranscript?: Awaited<
+    ReturnType<typeof createEmbeddedRunSessionPromptState>
+  >["continueFromCurrentTranscript"];
   config?: OpenClawConfig;
   assistant?: AssistantMessage;
   providerOwner?: PreparedProviderFailoverOwner;
@@ -81,6 +90,7 @@ export type TransportDropScenario = {
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
   fallbackConfigured?: boolean;
+  isFinalFallbackAttempt?: boolean;
   providerRetryMaxDelayMs?: number;
   terminal?: Parameters<typeof makeEmbeddedRunnerAttempt>[0]["terminal"];
   usage?: AssistantMessage["usage"];
@@ -97,10 +107,16 @@ export const disabledCompactionRuntime = {
 // Live shape: a code-mode exec batch settled, then the ChatGPT Responses stream
 // died while the model was still reasoning, so the errored turn is thinking-only.
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
+  const toolName = scenario.replaySafe ? "read" : "exec";
   const toolCalls = scenario.noTools ? [] : ["call_1", "call_2"];
   const toolAssistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
-    content: toolCalls.map((id) => ({ type: "toolCall", id, name: "exec", arguments: {} })),
+    content: toolCalls.map((id) => ({
+      type: "toolCall",
+      id,
+      name: toolName,
+      arguments: toolName === "read" ? { path: "note.txt" } : { command: "touch note.txt" },
+    })),
   });
   const erroredAssistant =
     scenario.assistant ??
@@ -124,8 +140,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       content: scenario.content ?? [{ type: "thinking", thinking: "checking the results" }],
       usage: scenario.usage ?? createMockUsage(0, 0),
     });
-  const provider = erroredAssistant.provider;
-  const modelId = erroredAssistant.model;
+  const { provider, model: modelId } = erroredAssistant;
   const messagesSnapshot = [
     ...(scenario.precedingMessages ?? []),
     { role: "user", content: "why is it unauthorized?" },
@@ -143,7 +158,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       .map((id) => ({
         role: "toolResult",
         toolCallId: id,
-        toolName: "exec",
+        toolName,
         isError: id === scenario.failedToolCallId,
         content: scenario.toolResultText
           ? [{ type: "text", text: scenario.toolResultText }]
@@ -158,17 +173,15 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     messagesSnapshot,
     toolMetas: toolCalls.map((toolCallId) => ({
       toolCallId,
-      toolName: "exec",
-      replaySafe: false,
-      ...(scenario.asyncStarted ? { asyncStarted: true } : {}),
-      ...(scenario.terminate ? { terminate: true } : {}),
-      ...(scenario.codeModeSuspended ? { codeModeSuspended: true } : {}),
+      toolName,
+      replaySafe: toolName === "read",
+      asyncStarted: scenario.asyncStarted || undefined,
+      terminate: scenario.terminate || undefined,
+      codeModeSuspended: scenario.codeModeSuspended || undefined,
     })) as never,
     lastAssistant: erroredAssistant,
     currentAttemptAssistant: erroredAssistant,
-    ...(scenario.completedAssistant
-      ? { currentAttemptCompletedAssistant: scenario.completedAssistant }
-      : {}),
+    currentAttemptCompletedAssistant: scenario.completedAssistant,
     lastToolError: scenario.lastToolError,
     didSendDeterministicApprovalPrompt: scenario.didSendDeterministicApprovalPrompt,
     itemLifecycle: {
@@ -178,13 +191,10 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     },
     ...(scenario.terminal ? { terminal: scenario.terminal } : {}),
     ...(scenario.yieldDetected ? { yieldDetected: true } : {}),
-    ...(scenario.providerRetryMaxDelayMs !== undefined
-      ? { providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs }
-      : {}),
-    ...(scenario.replaySafe
-      ? { currentAttemptReplayMetadata: { replaySafe: true, hadPotentialSideEffects: false } }
-      : {}),
+    providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs,
+    providerRetryMaxRetries: scenario.retryAvailable === false ? 0 : undefined,
   });
+  rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
   const attempt = normalizeEmbeddedRunAttemptResult(rawAttempt);
   const terminalState = resolveEmbeddedRunAttemptTerminalState({
@@ -192,7 +202,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     assistant: erroredAssistant,
   });
   const markOwnedTranscriptRetry = vi.fn();
-  const continueFromCurrentTranscript = vi.fn();
+  const continueFromCurrentTranscript = vi.fn(scenario.continueFromCurrentTranscript);
   const contextRecoveryState = createEmbeddedRunContextRecoveryState();
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
     runInput: {
@@ -204,6 +214,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       globalLane: "test",
       agentDir: "/tmp/provider-recovery-test",
       fallbackConfigured: scenario.fallbackConfigured ?? false,
+      startedAtMs: Date.now(),
     },
     preparedRuntime: {
       provider,
@@ -234,6 +245,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           trigger: scenario.trigger,
           modelRun: scenario.modelRun,
           promptMode: scenario.promptMode,
+          isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
           resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
           // This fixture owns no durable session, including under a frozen retry clock.
@@ -254,6 +266,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         genericCompactionRecoveryAllowed: scenario.compactionEnabled ?? false,
         attemptedThinking: new Set(["off"]),
         maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
+        refreshTransportForConnectionError: vi.fn(async () => {}),
         snapshot: () => ({
           thinkLevel: "off",
           agentHarness: { id: "openclaw" },
@@ -317,4 +330,62 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     failoverRetryController,
     onAgentEvent,
   };
+}
+
+export function handleAssistantFailureAfterRecovery(
+  fixture: Awaited<ReturnType<typeof recoverAfterTransportDrop>>,
+  previousRetryFailoverReason: Parameters<
+    typeof handleEmbeddedAssistantFailure
+  >[0]["previousRetryFailoverReason"] = null,
+) {
+  const { attempt, erroredAssistant: assistant, failoverRetryController: failover } = fixture;
+  return handleEmbeddedAssistantFailure({
+    runInput: {
+      runParams: {
+        sessionId: "session:transport-drop",
+        sessionFile: "/tmp/provider-recovery-test/session.jsonl",
+        runId: "run:transport-drop",
+        workspaceDir: "/tmp/provider-recovery-test",
+        prompt: "Continue",
+        timeoutMs: 60_000,
+      },
+      fallbackConfigured: true,
+      suspendForFailure: vi.fn(),
+      agentDir: "/tmp/provider-recovery-test",
+      isProbeSession: false,
+    },
+    normalizedAttempt: {
+      attempt,
+      attemptAssistant: assistant,
+      currentAttemptAssistant: assistant,
+      terminalState: resolveEmbeddedRunAttemptTerminalState({ attempt, assistant }),
+      activeErrorContext: { provider: "openai", model: "synthetic-model" },
+    },
+    preparedRuntime: {
+      provider: "openai",
+      modelId: "synthetic-model",
+      model: { id: "synthetic-model" },
+      attemptedThinking: new Set(["off"]),
+      attemptAuthProfileStore: { version: 1, profiles: {} },
+      maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
+    },
+    runtime: {
+      thinkLevel: "off",
+      lastProfileId: undefined,
+      pluginHarnessOwnsTransport: false,
+    },
+    providerOwner: undefined,
+    getThinkLevel: () => "off",
+    runtimeAuthRetry: false,
+    failover,
+    emptyErrorRetries: 0,
+    overloadProfileRotations: 0,
+    previousRetryFailoverReason,
+    traceAttempts: [],
+    suspensionSessionId: "session:transport-drop",
+    transcriptContinuationFallback:
+      fixture.recovery.action === "proceed"
+        ? fixture.recovery.transcriptContinuationFallback
+        : undefined,
+  });
 }

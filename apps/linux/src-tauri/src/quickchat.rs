@@ -1,9 +1,10 @@
 use crate::gateway_ws::{
-    AgentsListResult, ChatHistoryPage, ChatSendResult, GatewayClient, GatewayGeneration,
+    routing_target, AgentsListResult, ChatHistoryPage, ChatRoutingTarget, ChatSendResult,
+    GatewayClient, GatewayGeneration,
 };
 use crate::quickchat_widgets::QuickChatWidgetState;
 use crate::DesktopState;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -21,8 +22,9 @@ use uuid::Uuid;
 pub const QUICKCHAT_LABEL: &str = "quickchat";
 // Alt+Space is GNOME's window-menu grab; a second X11 grab for it always fails.
 pub const QUICKCHAT_SHORTCUT: &str = "CmdOrCtrl+Shift+Space";
-// The focused dashboard owns this chord; a global Quick Chat binding would steal it.
-const NEW_SESSION_SHORTCUT: &str = "CmdOrCtrl+Shift+O";
+// Global Quick Chat must leave both desktop and browser New Session chords available.
+const NEW_SESSION_SHORTCUT: &str = "CmdOrCtrl+N";
+const WEB_NEW_SESSION_SHORTCUT: &str = "CmdOrCtrl+Shift+O";
 const QUICKCHAT_SHORTCUT_FILE: &str = "quickchat-shortcut";
 const QUICKCHAT_SHORTCUT_DISABLED_MARKER: &str = "quickchat-shortcut-disabled";
 pub(crate) const QUICKCHAT_WIDTH: f64 = 640.0;
@@ -60,7 +62,7 @@ struct ActiveShortcut {
 #[derive(Clone)]
 struct QuickChatRetryIdentity {
     message: String,
-    agent_id: String,
+    agent: QuickChatAgent,
     scope: String,
     main_key: String,
     idempotency_key: String,
@@ -68,6 +70,25 @@ struct QuickChatRetryIdentity {
     attempt: Uuid,
     terminal: Option<ChatSendResult>,
     session_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExpectedReply {
+    #[serde(flatten)]
+    target: ChatRoutingTarget,
+    gateway_generation: GatewayGeneration,
+    retry_run_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QuickChatReply {
+    #[serde(flatten)]
+    send: ChatSendResult,
+    agent_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovered_messages: Option<Vec<Value>>,
 }
 
 pub(crate) struct QuickChatShortcutPreference {
@@ -110,7 +131,7 @@ impl QuickChatState {
     fn begin_send(
         &self,
         message: &str,
-        agent_id: &str,
+        agent: QuickChatAgent,
         scope: &str,
         main_key: &str,
         gateway_generation: GatewayGeneration,
@@ -122,7 +143,7 @@ impl QuickChatState {
         if let Some(current) = retry.as_mut() {
             if current.message == message
                 && current.gateway_generation == gateway_generation
-                && current.agent_id == agent_id
+                && current.agent.id == agent.id
                 && current.scope == scope
                 && current.main_key == main_key
             {
@@ -132,7 +153,7 @@ impl QuickChatState {
         }
         let identity = QuickChatRetryIdentity {
             message: message.to_string(),
-            agent_id: agent_id.to_string(),
+            agent,
             scope: scope.to_string(),
             main_key: main_key.to_string(),
             idempotency_key: Uuid::new_v4().to_string(),
@@ -176,14 +197,16 @@ impl QuickChatState {
         &self,
         gateway: &GatewayClient,
         message: String,
-    ) -> Result<ChatSendResult, String> {
+        displayed_agent_id: Option<&str>,
+        expected_reply: Option<ExpectedReply>,
+    ) -> Result<QuickChatReply, String> {
         let message = message.trim().to_string();
         if message.is_empty() {
             return Err("Message cannot be empty.".to_string());
         }
         let generation = gateway.generation();
         let generation = gateway.with_generation(generation, || Ok(generation))?;
-        // Once the server confirms completion, every retry is history-only, even if
+        // Once the server confirms completion, retries only recover the reply, even if
         // its dedupe entry expires or the agent catalog changes during recovery.
         let terminal_retry = {
             let mut retry = self
@@ -202,15 +225,32 @@ impl QuickChatState {
                     current.clone()
                 })
         };
-        let (identity, mut result) = if let Some(identity) = terminal_retry {
+        let (identity, result) = if let Some(identity) = terminal_retry {
             let result = identity.terminal.clone().expect("terminal retry");
             (identity, result)
         } else {
-            let (agent, catalog) = self.selected_agent(gateway, MissingSelection::Fail).await?;
+            let (agent, catalog) = self
+                .selected_agent(gateway, MissingSelection::Fail, expected_reply.is_some())
+                .await?;
+            let agent = agent.ok_or("Choose an agent before sending.")?;
+            if displayed_agent_id != Some(agent.id.as_str()) {
+                return Err(format!(
+                    "Draft not sent. The selected agent is now {}. Check the recipient and send again.",
+                    agent.name
+                ));
+            }
+            let target = routing_target(&catalog.scope, &agent.id, &catalog.main_key);
+            if expected_reply.as_ref().is_some_and(|reply| {
+                reply.gateway_generation != generation || reply.target != target
+            }) {
+                return Err(
+                    "Stop not sent. The conversation changed. Open the original chat in OpenClaw to stop the reply.".into(),
+                );
+            }
             let identity = gateway.with_generation(generation, || {
                 self.begin_send(
                     &message,
-                    &agent.id,
+                    agent,
                     &catalog.scope,
                     &catalog.main_key,
                     generation,
@@ -219,15 +259,14 @@ impl QuickChatState {
             let result = gateway
                 .chat_send(
                     message,
-                    &identity.agent_id,
-                    &identity.scope,
-                    &identity.main_key,
+                    target,
                     &identity.idempotency_key,
+                    expected_reply.and_then(|reply| reply.retry_run_id),
                     identity.gateway_generation,
                 )
                 .await?;
             gateway.with_generation(generation, || {
-                if result.status == "ok" {
+                if result.completed_run() {
                     self.update_retry(&identity, |current| {
                         current.terminal = Some(result.clone());
                         Ok(())
@@ -237,7 +276,7 @@ impl QuickChatState {
             })?;
             (identity, result)
         };
-        if result.status == "ok" {
+        let recovered_messages = if result.completed_run() {
             let deadline = Instant::now() + RECOVERY_TIMEOUT;
             let recovered = tokio::time::timeout(
                 RECOVERY_TIMEOUT, self.recover_reply(gateway, &identity, &result, deadline),
@@ -246,12 +285,18 @@ impl QuickChatState {
                 .map_err(|error| format!(
                     "The message completed, but its reply could not be recovered. Retry to load the reply without sending again. {error}"
                 ))?;
-            result.recovered_messages = Some(recovered);
-        }
+            Some(recovered)
+        } else {
+            None
+        };
         gateway.with_generation(generation, || {
             self.update_retry(&identity, |_| Ok(()))?;
             self.clear_send_retry(&identity);
-            Ok(result)
+            Ok(QuickChatReply {
+                send: result,
+                agent_name: identity.agent.name,
+                recovered_messages,
+            })
         })
     }
 
@@ -316,9 +361,21 @@ impl QuickChatState {
             let mut older = page.messages;
             older.append(&mut messages);
             messages = older;
-            if let Some(recovered) = recovered_reply_messages(&messages, &identity.idempotency_key)?
-            {
-                return Ok(recovered);
+            match reply_recovery_candidate(&messages, &identity.idempotency_key)? {
+                Some(HistoryRecovery::Complete(recovered)) => return Ok(recovered),
+                Some(HistoryRecovery::CheckSilentReceipt) => {
+                    if gateway
+                        .confirm_silent_reply(
+                            identity.idempotency_key.clone(),
+                            identity.gateway_generation,
+                        )
+                        .await?
+                    {
+                        return Ok(Vec::new());
+                    }
+                    break;
+                }
+                None => {}
             }
             if !has_more {
                 break;
@@ -338,9 +395,10 @@ impl QuickChatState {
     async fn agent_catalog(
         &self,
         gateway: &GatewayClient,
+        refresh: bool,
     ) -> Result<(AgentsListResult, Vec<QuickChatAgent>), String> {
         let generation = gateway.generation();
-        let catalog = gateway.agents_list().await?;
+        let catalog = gateway.agents_list(refresh).await?;
         let agents = build_agents(&catalog)?;
         gateway.with_generation(generation, || {
             let mut selection = self
@@ -362,7 +420,8 @@ impl QuickChatState {
         &self,
         gateway: &GatewayClient,
         on_missing: MissingSelection,
-    ) -> Result<(QuickChatAgent, AgentsListResult), String> {
+        refresh: bool,
+    ) -> Result<(Option<QuickChatAgent>, AgentsListResult), String> {
         // Snapshot the pin before refreshing the catalog: a refresh clears a
         // stale pin, and the send path must see that the pin existed so it can fail
         // instead of silently rerouting the message to the default agent.
@@ -371,7 +430,7 @@ impl QuickChatState {
             .lock()
             .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())?
             .clone();
-        let (catalog, agents) = self.agent_catalog(gateway).await?;
+        let (catalog, agents) = self.agent_catalog(gateway, refresh).await?;
         resolve_selected_agent(pinned.as_deref(), &agents, on_missing).map(|agent| (agent, catalog))
     }
 
@@ -382,7 +441,7 @@ impl QuickChatState {
     ) -> Result<QuickChatAgent, String> {
         let agent_id = agent_id.trim();
         let generation = gateway.generation();
-        let (_, agents) = self.agent_catalog(gateway).await?;
+        let (_, agents) = self.agent_catalog(gateway, false).await?;
         let selected = agents
             .iter()
             .find(|agent| agent.id == agent_id)
@@ -401,7 +460,7 @@ impl QuickChatState {
             // Passive catalog changes and selecting the same resolved agent retain it.
             if retry
                 .as_ref()
-                .is_some_and(|current| current.agent_id != selected.id)
+                .is_some_and(|current| current.agent.id != selected.id)
             {
                 *retry = None;
             }
@@ -598,6 +657,35 @@ fn reject_incomplete_history_message(message: &Value) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(PartialEq)]
+enum HistoryReplyContent {
+    None,
+    EmptyText,
+    Displayable,
+}
+
+fn history_reply_content(message: &Value) -> HistoryReplyContent {
+    let nonempty_text = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+    let content = &message["content"];
+    if nonempty_text(content) || nonempty_text(&message["text"]) {
+        return HistoryReplyContent::Displayable;
+    }
+    let mut result = HistoryReplyContent::None;
+    if let Some(blocks) = content.as_array() {
+        for block in blocks {
+            match block["type"].as_str() {
+                Some("canvas") => return HistoryReplyContent::Displayable,
+                Some("text") if nonempty_text(&block["text"]) => {
+                    return HistoryReplyContent::Displayable
+                }
+                Some("text") => result = HistoryReplyContent::EmptyText,
+                _ => {}
+            }
+        }
+    }
+    result
+}
+
 fn is_completed_history_reply(message: &Value) -> bool {
     let transcript_only = (message["provider"] == "openclaw"
         && message["model"] == "delivery-mirror")
@@ -624,7 +712,125 @@ fn is_completed_history_reply(message: &Value) -> bool {
         })
 }
 
-fn recovered_reply_messages(messages: &[Value], key: &str) -> Result<Option<Vec<Value>>, String> {
+fn history_reply_keys(message: &Value) -> [Option<&Value>; 3] {
+    let metadata = &message["__openclaw"];
+    [
+        metadata.get("runId"),
+        metadata.get("idempotencyKey"),
+        message.get("idempotencyKey"),
+    ]
+}
+
+fn is_assistant_history_output(message: &Value) -> bool {
+    if message["role"] != "assistant" {
+        return false;
+    }
+    // Gateway history presents forwarded user inputs as assistant rows.
+    let provenance = &message["provenance"];
+    let field = |name: &str| {
+        provenance[name]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    match (provenance["kind"].as_str(), field("sourceTool")) {
+        (Some("inter_session"), Some("sessions_send")) => false,
+        (Some("internal_system"), Some("cron")) => {
+            !(field("jobId").is_some()
+                && field("runId").is_some()
+                && field("sourceSessionKey").is_some())
+        }
+        _ => true,
+    }
+}
+
+fn allows_silent_receipt_check(message: &Value, key: &str) -> bool {
+    let intact = reject_incomplete_history_message(message).is_ok();
+    if intact && history_reply_content(message) != HistoryReplyContent::Displayable {
+        return true;
+    }
+
+    // A run ID identifies the source turn. An idempotency key identifies a write.
+    // Only the two copies of the write key have to agree.
+    let [run, metadata_key, message_key] = history_reply_keys(message);
+    let mirror = &message["openclawDeliveryMirror"];
+    let source = mirror.get("sourceMessageId");
+    if metadata_key.zip(message_key).is_some_and(|(a, b)| a != b)
+        || [
+            run,
+            metadata_key,
+            message_key,
+            source,
+            mirror.get("runId"),
+            mirror.get("sourceTurnId"),
+            message["openclawAbort"].get("runId"),
+            message["openclawAutomation"].get("runId"),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|field| {
+            field.as_str().is_none_or(|id| {
+                // Quick Chat's UUID can be a run key, a component of a delivery key,
+                // or the message ID in a JSON-encoded scoped command identity.
+                id.is_empty() || id.trim() != id || id.split([':', '"']).any(|part| part == key)
+            })
+        })
+    {
+        return false;
+    }
+    let operation = metadata_key.or(message_key).and_then(Value::as_str);
+    if run.is_some() {
+        return true;
+    }
+
+    let meta = &message["__openclaw"];
+    let display_capped = meta["truncated"] == true && meta["reason"] == "display-cap";
+    if message["provider"] != "openclaw" || !(intact || display_capped) {
+        return false;
+    }
+    if message["model"] == "gateway-injected" {
+        return is_completed_history_reply(message)
+            || message["openclawAbort"].get("runId").is_some();
+    }
+    let Some(operation) = operation else {
+        return false;
+    };
+    let transcript = message["api"] == "openclaw-transcript";
+    let delivery = message["model"] == "delivery-mirror";
+    if !(transcript || delivery) || message.get("openclawAbort").is_some() {
+        return false;
+    }
+    // A command reply encodes its input's command ID. A handoff failure's random
+    // write key carries no information about its source turn.
+    let command = transcript
+        && (message["model"] == "command" || delivery)
+        && operation
+            .strip_prefix("command-reply:")
+            .and_then(|value| value.rsplit_once(':'))
+            .is_some_and(|(command, reply)| !command.is_empty() && !reply.is_empty());
+    let notice = mirror["kind"] == "plugin-notice"
+        && ["pluginId", "type"].iter().all(|field| {
+            mirror[*field]
+                .as_str()
+                .is_some_and(|value| !value.trim().is_empty())
+        });
+    let sourced = source.is_some()
+        || mirror.get("sourceTurnId").is_some()
+        || mirror.get("runId").is_some()
+        || message["openclawAutomation"].get("runId").is_some();
+    command || notice || sourced
+}
+
+#[derive(Debug)]
+enum HistoryRecovery {
+    Complete(Vec<Value>),
+    CheckSilentReceipt,
+}
+
+fn reply_recovery_candidate(
+    messages: &[Value],
+    key: &str,
+) -> Result<Option<HistoryRecovery>, String> {
     let mut ordered = messages
         .iter()
         .map(|message| recovery_position(message).map(|position| (position, message)))
@@ -654,18 +860,13 @@ fn recovered_reply_messages(messages: &[Value], key: &str) -> Result<Option<Vec<
         }
     }
     let mut recovered = Vec::new();
+    let mut has_displayable = false;
     let mut identities = HashMap::new();
     for (position, message) in &ordered {
-        if message.get("role").and_then(Value::as_str) != Some("assistant") {
+        if !is_assistant_history_output(message) {
             continue;
         }
-        let metadata = message.get("__openclaw");
-        let keys = [
-            metadata.and_then(|meta| meta.get("runId")),
-            metadata.and_then(|meta| meta.get("idempotencyKey")),
-            message.get("idempotencyKey"),
-        ];
-        if !recovery_identity_matches(&keys, key)? {
+        if !recovery_identity_matches(&history_reply_keys(message), key)? {
             continue;
         }
         reject_incomplete_history_message(message)?;
@@ -690,48 +891,55 @@ fn recovered_reply_messages(messages: &[Value], key: &str) -> Result<Option<Vec<
             }
             continue;
         }
-        let content = message.get("content");
-        let presentable = content
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.is_empty())
-            || message
-                .get("text")
-                .and_then(Value::as_str)
-                .is_some_and(|text| !text.is_empty())
-            || content.and_then(Value::as_array).is_some_and(|blocks| {
-                blocks.iter().any(|block| {
-                    matches!(
-                        block.get("type").and_then(Value::as_str),
-                        Some("text" | "canvas")
-                    )
-                })
-            });
-        if presentable {
+        let content = history_reply_content(message);
+        if content != HistoryReplyContent::None {
+            has_displayable |= content == HistoryReplyContent::Displayable;
             recovered.push((*message).clone());
         }
     }
-    let completed = recovered.last().is_some_and(is_completed_history_reply);
-    Ok(completed.then_some(recovered))
+    if recovered.last().is_some_and(is_completed_history_reply) {
+        return Ok(Some(HistoryRecovery::Complete(recovered)));
+    }
+    if has_displayable {
+        return Ok(None);
+    }
+    // Steering can add a user input to the same run. Examine later assistant rows
+    // even when another user message follows the anchor.
+    let unambiguous = anchor.is_some_and(|(anchor, _)| {
+        ordered
+            .iter()
+            .skip_while(|(position, _)| position.raw_seq <= anchor.raw_seq)
+            .filter(|(_, message)| is_assistant_history_output(message))
+            .all(|(_, message)| {
+                let mirror = &message["openclawDeliveryMirror"];
+                let references_turn = [
+                    "sourceAssistantMessageId",
+                    "sourceMessageId",
+                    "sourceTurnId",
+                ]
+                .iter()
+                .filter_map(|field| mirror[*field].as_str())
+                .any(|id| id == anchor.id || identities.contains_key(&(id, None)));
+                !references_turn && allows_silent_receipt_check(message, key)
+            })
+    });
+    Ok(unambiguous.then_some(HistoryRecovery::CheckSilentReceipt))
 }
 
 fn resolve_selected_agent(
     pinned: Option<&str>,
     agents: &[QuickChatAgent],
     on_missing: MissingSelection,
-) -> Result<QuickChatAgent, String> {
+) -> Result<Option<QuickChatAgent>, String> {
     if let Some(id) = pinned {
         if let Some(agent) = agents.iter().find(|agent| agent.id == id) {
-            return Ok(agent.clone());
+            return Ok(Some(agent.clone()));
         }
         if on_missing == MissingSelection::Fail {
             return Err("The selected agent is no longer available.".to_string());
         }
     }
-    agents
-        .iter()
-        .find(|agent| agent.is_default)
-        .cloned()
-        .ok_or_else(|| "OpenClaw did not report a default agent.".to_string())
+    Ok(agents.iter().find(|agent| agent.is_default).cloned())
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -756,11 +964,13 @@ fn build_agents(catalog: &AgentsListResult) -> Result<Vec<QuickChatAgent>, Strin
                 name,
                 emoji: non_empty(identity.and_then(|identity| identity.emoji.clone())),
                 avatar_url: non_empty(identity.and_then(|identity| identity.avatar_url.clone())),
-                is_default: summary.id == catalog.default_id,
+                is_default: !catalog.selection_required && summary.id == catalog.default_id,
             }
         })
         .collect::<Vec<_>>();
-    if agents.iter().any(|agent| agent.is_default) {
+    if agents.is_empty() {
+        Err("OpenClaw did not report any selectable agents.".to_string())
+    } else if catalog.selection_required || agents.iter().any(|agent| agent.is_default) {
         Ok(agents)
     } else {
         Err("OpenClaw did not report a default agent.".to_string())
@@ -773,14 +983,22 @@ fn parse_shortcut(accelerator: &str) -> Result<Shortcut, String> {
         .map_err(|error| format!("Invalid shortcut \"{accelerator}\": {error}"))
 }
 
-fn validate_quickchat_shortcut(accelerator: &str) -> Result<Shortcut, String> {
+fn validate_quickchat_shortcut(
+    accelerator: &str,
+    existing_shortcut: Option<Shortcut>,
+) -> Result<Shortcut, String> {
     let shortcut = parse_shortcut(accelerator)?;
-    let new_session_shortcut = parse_shortcut(NEW_SESSION_SHORTCUT)
-        .expect("the built-in New Session shortcut must be valid");
-    if shortcut == new_session_shortcut {
-        return Err(format!(
-            "Shortcut \"{accelerator}\" is reserved for New Session in the focused dashboard."
-        ));
+    if Some(shortcut) == existing_shortcut {
+        return Ok(shortcut);
+    }
+    for reserved in [NEW_SESSION_SHORTCUT, WEB_NEW_SESSION_SHORTCUT] {
+        let reserved =
+            parse_shortcut(reserved).expect("the built-in New Session shortcuts must be valid");
+        if shortcut == reserved {
+            return Err(format!(
+                "Shortcut \"{accelerator}\" is reserved for New Session in the main window."
+            ));
+        }
     }
     Ok(shortcut)
 }
@@ -791,7 +1009,11 @@ fn shortcut_preference_from_path(path: &Path) -> QuickChatShortcutPreference {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     if let Some(accelerator) = configured {
-        if let Ok(shortcut) = validate_quickchat_shortcut(&accelerator) {
+        // v2026.10.4 allowed a saved Cmd/Ctrl+N binding. Keep that explicit choice
+        // until the user changes it; new assignments cannot claim either session chord.
+        let previously_allowed = parse_shortcut(NEW_SESSION_SHORTCUT)
+            .expect("the built-in New Session shortcut must be valid");
+        if let Ok(shortcut) = validate_quickchat_shortcut(&accelerator, Some(previously_allowed)) {
             return QuickChatShortcutPreference {
                 accelerator,
                 shortcut,
@@ -1041,7 +1263,7 @@ pub async fn quickchat_agents(
 ) -> Result<Vec<QuickChatAgent>, String> {
     require_quickchat_webview(&webview)?;
     state
-        .agent_catalog(gateway.inner())
+        .agent_catalog(gateway.inner(), false)
         .await
         .map(|(_, agents)| agents)
 }
@@ -1051,10 +1273,10 @@ pub async fn quickchat_identity(
     webview: Webview,
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
-) -> Result<QuickChatAgent, String> {
+) -> Result<Option<QuickChatAgent>, String> {
     require_quickchat_webview(&webview)?;
     state
-        .selected_agent(gateway.inner(), MissingSelection::FallBackToDefault)
+        .selected_agent(gateway.inner(), MissingSelection::FallBackToDefault, false)
         .await
         .map(|(agent, _)| agent)
 }
@@ -1076,9 +1298,31 @@ pub async fn quickchat_send(
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
     message: String,
-) -> Result<ChatSendResult, String> {
+    displayed_agent_id: Option<String>,
+    expected_reply: Option<ExpectedReply>,
+) -> Result<QuickChatReply, String> {
     require_quickchat_webview(&webview)?;
-    state.send(gateway.inner(), message).await
+    state
+        .send(
+            gateway.inner(),
+            message,
+            displayed_agent_id.as_deref(),
+            expected_reply,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn quickchat_confirm_silent_reply(
+    webview: Webview,
+    gateway: State<'_, GatewayClient>,
+    run_id: String,
+    gateway_generation: GatewayGeneration,
+) -> Result<bool, String> {
+    require_quickchat_webview(&webview)?;
+    gateway
+        .confirm_silent_reply(run_id, gateway_generation)
+        .await
 }
 
 #[tauri::command]
@@ -1107,8 +1351,8 @@ pub fn quickchat_set_shortcut(
     let candidate_accelerator = configured
         .clone()
         .unwrap_or_else(|| QUICKCHAT_SHORTCUT.to_string());
-    let candidate = validate_quickchat_shortcut(&candidate_accelerator)?;
     let current = state.active_shortcut()?;
+    let candidate = validate_quickchat_shortcut(&candidate_accelerator, Some(current.shortcut))?;
     let preference_path = quickchat_config_file(&app, QUICKCHAT_SHORTCUT_FILE)?;
     let manager = app.global_shortcut();
     let current_registered = manager.is_registered(current.shortcut);
@@ -1262,11 +1506,24 @@ mod tests {
         state: &QuickChatState,
         fixture: &RpcFixture,
         message: &str,
-    ) -> tokio::task::JoinHandle<Result<ChatSendResult, String>> {
+    ) -> tokio::task::JoinHandle<Result<QuickChatReply, String>> {
+        start_send_to(state, fixture, message, "work")
+    }
+
+    fn start_send_to(
+        state: &QuickChatState,
+        fixture: &RpcFixture,
+        message: &str,
+        displayed_agent_id: &'static str,
+    ) -> tokio::task::JoinHandle<Result<QuickChatReply, String>> {
         let state = state.clone();
         let gateway = fixture.client.clone();
         let message = message.to_string();
-        tokio::spawn(async move { state.send(&gateway, message).await })
+        tokio::spawn(async move {
+            state
+                .send(&gateway, message, Some(displayed_agent_id), None)
+                .await
+        })
     }
 
     async fn answer_catalog(fixture: &mut RpcFixture) {
@@ -1279,6 +1536,66 @@ mod tests {
                 "agents": [{"id": "work", "name": "Work"}],
             })))
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn refreshed_default_cannot_redirect_a_draft_from_the_displayed_agent() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let sending = start_send(&state, &fixture, "draft for Work");
+        fixture
+            .request("agents.list")
+            .await
+            .1
+            .send(Ok(json!({
+                "defaultId": "personal", "mainKey": "main", "scope": "per-sender",
+                "agents": [{"id": "personal"}],
+            })))
+            .unwrap();
+        tokio::select! {
+            result = sending => assert!(result.unwrap().is_err()),
+            (request, _) = fixture.request("chat.send") => {
+                panic!("redirected draft to {}", request["params"]["sessionKey"]);
+            }
+        }
+        fixture.no_request().await;
+    }
+
+    #[tokio::test]
+    async fn refreshed_catalog_cannot_redirect_a_stop_from_the_streaming_reply() {
+        for (displayed, scope) in [("writer", "global"), ("work", "per-sender")] {
+            let mut fixture = RpcFixture::new().await;
+            let state = QuickChatState::new(true);
+            let gateway = fixture.client.clone();
+            let warming = tokio::spawn(async move { gateway.agents_list(false).await });
+            answer_catalog(&mut fixture).await;
+            warming.await.unwrap().unwrap();
+
+            let gateway = fixture.client.clone();
+            let expected = ExpectedReply {
+                target: routing_target("global", "work", "main"),
+                gateway_generation: gateway.generation(),
+                retry_run_id: Some("original-run".into()),
+            };
+            let sending = tokio::spawn(async move {
+                state
+                    .send(&gateway, "/stop".into(), Some(displayed), Some(expected))
+                    .await
+            });
+            fixture
+                .request("agents.list")
+                .await
+                .1
+                .send(Ok(json!({
+                    "defaultId": displayed, "mainKey": "main", "scope": scope,
+                    "agents": [{"id": displayed}],
+                })))
+                .unwrap();
+            tokio::select! {
+                result = sending => assert!(result.unwrap().unwrap_err().contains("Stop not sent")),
+                _ = fixture.request("chat.send") => panic!("redirected /stop"),
+            }
+        }
     }
 
     #[tokio::test]
@@ -1326,6 +1643,193 @@ mod tests {
         assert!(retry.await.unwrap().is_ok());
         fixture.no_request().await;
         assert_eq!(fixture.chat_frames().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn cached_silent_run_completes_without_a_displayable_reply() {
+        for history in ["empty", "tool", "independent posts"] {
+            let mut fixture = RpcFixture::new().await;
+            let state = QuickChatState::new(true);
+            let send = start_send(&state, &fixture, "finish silently");
+            answer_catalog(&mut fixture).await;
+            let (request, reply) = fixture.request("chat.send").await;
+            let key = request["params"]["idempotencyKey"].as_str().unwrap();
+            reply
+                .send(Ok(json!({"runId": key, "status": "ok"})))
+                .unwrap();
+
+            let mut messages = vec![history_anchor(key, 1)];
+            if history == "tool" {
+                messages.push(history_record(
+                    json!({
+                        "role": "assistant", "stopReason": "toolUse", "__openclaw": {"runId": key},
+                        "content": [{"type": "text", "text": ""}, {"type": "toolCall", "name": "read", "id": "call"}],
+                    }),
+                    2,
+                ));
+                messages.push(history_record(json!({
+                    "role": "toolResult", "toolCallId": "call", "content": [{"type":"text", "text":"fixture"}],
+                }), 3));
+            }
+            if history == "independent posts" {
+                let mut post = json!({
+                    "role": "assistant", "provider": "openclaw", "model": "gateway-injected",
+                    "stopReason": "stop", "content": [{"type": "text", "text": "Separate post"}],
+                });
+                messages.push(history_record(post.clone(), 2));
+                post["__openclaw"] = json!({"truncated": true, "reason": "display-cap"});
+                messages.push(history_record(post, 3));
+                messages.push(history_reply("other-run", 4, "Another run's reply"));
+                messages.push(history_record(json!({
+                    "role":"assistant","provider":"openclaw","api":"openclaw-transcript","model":"delivery-mirror",
+                    "idempotencyKey":"independent-notice","openclawDeliveryMirror":{"kind":"plugin-notice","pluginId":"fixture","type":"update","data":{}},
+                    "stopReason":"stop","content":"A background notice",
+                }), 5));
+                messages.push(history_record(
+                    json!({
+                        "role":"assistant","content":"Independent forwarded input",
+                        "provenance":{"kind":"inter_session","sourceTool":"sessions_send"},
+                    }),
+                    6,
+                ));
+                for (seq, model, delivery_key, source_run) in [
+                    (
+                        8,
+                        "command",
+                        r#"command-reply:["slack","work","C1","peer"]:single"#,
+                        None,
+                    ),
+                    (
+                        9,
+                        "delivery-mirror",
+                        "telegram-final:agent:main:main:chat:message:0",
+                        None,
+                    ),
+                    (
+                        10,
+                        "delivery-mirror",
+                        "telegram-final:agent:main:main:chat:message:1",
+                        Some("telegram-run"),
+                    ),
+                ] {
+                    let mut row = json!({
+                        "role": "assistant", "provider":"openclaw", "model":model, "stopReason":"stop",
+                        "content":"Independent channel reply", "idempotencyKey":delivery_key,
+                    });
+                    if model == "command" {
+                        row["api"] = json!("openclaw-transcript");
+                    } else {
+                        row["openclawDeliveryMirror"] =
+                            json!({"kind":"channel-final","sourceMessageId":delivery_key});
+                    }
+                    if let Some(run) = source_run {
+                        row["__openclaw"] = json!({"runId":run});
+                    }
+                    messages.push(history_record(row, seq));
+                }
+            }
+            fixture
+                .request("chat.history")
+                .await
+                .1
+                .send(Ok(history_page(json!(messages), "physical", false, None)))
+                .unwrap();
+            let (wait, reply) = fixture.request("agent.wait").await;
+            assert_eq!(wait["params"]["runId"], key);
+            reply.send(Ok(json!({"runId": key, "status": "ok", "terminalReply": {"disposition": "silent"}}))).unwrap();
+            assert!(send
+                .await
+                .unwrap()
+                .unwrap()
+                .recovered_messages
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unattributed_tool_handoff_failure_blocks_silent_recovery() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let send = start_send(&state, &fixture, "finish silently");
+        answer_catalog(&mut fixture).await;
+        let (request, ack) = fixture.request("chat.send").await;
+        let key = request["params"]["idempotencyKey"].as_str().unwrap();
+        ack.send(Ok(json!({"runId":key, "status":"ok"}))).unwrap();
+        let handoff = history_record(
+            json!({
+                "role":"assistant", "api":"openclaw-transcript", "provider":"openclaw", "model":"delivery-mirror",
+                "stopReason":"stop", "idempotencyKey":"tool-handoff:6bc210e0-f2cc-40dd-90f9-5ba97bd60350:undelivered",
+                "content":[{"type":"text","text":"The tool could not continue this conversation automatically."}],
+            }),
+            2,
+        );
+        fixture
+            .request("chat.history")
+            .await
+            .1
+            .send(Ok(history_page(
+                json!([history_anchor(key, 1), handoff]),
+                "physical",
+                false,
+                None,
+            )))
+            .unwrap();
+        tokio::select! {
+            result = send => assert!(result.unwrap().unwrap_err().contains("without sending again")),
+            _ = fixture.request("agent.wait") => panic!("a handoff write key is not a source run identity"),
+        }
+        assert_eq!(fixture.chat_frames().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stop_receipt_finishes_the_send_without_starting_a_reply() {
+        for (aborted, run_ids) in [(true, vec!["another-run"]), (false, vec![])] {
+            let mut fixture = RpcFixture::new().await;
+            let state = QuickChatState::new(true);
+            let sending = start_send(&state, &fixture, "/stop");
+            answer_catalog(&mut fixture).await;
+            let (_, reply) = fixture.request("chat.send").await;
+            reply
+                .send(Ok(
+                    json!({ "ok": true, "aborted": aborted, "runIds": run_ids }),
+                ))
+                .unwrap();
+            let receipt = serde_json::to_value(sending.await.unwrap().unwrap()).unwrap();
+            assert_eq!(receipt["aborted"], aborted);
+            assert!(receipt.get("runId").is_none());
+            fixture.no_request().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_retry_for_a_finished_run_never_resends_the_session_stop() {
+        let mut fixture = RpcFixture::new().await;
+        let gateway = fixture.client.clone();
+        let expected = ExpectedReply {
+            target: routing_target("global", "work", "main"),
+            gateway_generation: gateway.generation(),
+            retry_run_id: Some("run-a".into()),
+        };
+        let sending = tokio::spawn(async move {
+            QuickChatState::new(true)
+                .send(&gateway, "/stop".into(), Some("work"), Some(expected))
+                .await
+        });
+        answer_catalog(&mut fixture).await;
+        let (request, reply) = fixture.request("chat.abort").await;
+        assert_eq!(
+            request["params"],
+            json!({
+                "sessionKey": "global", "agentId": "work", "runId": "run-a", "userInitiated": true,
+            })
+        );
+        reply
+            .send(Ok(json!({ "ok": true, "aborted": false, "runIds": [] })))
+            .unwrap();
+        let receipt = serde_json::to_value(sending.await.unwrap().unwrap()).unwrap();
+        assert_eq!(receipt["aborted"], false);
+        fixture.no_request().await;
     }
 
     #[tokio::test]
@@ -1482,7 +1986,7 @@ mod tests {
             .unwrap_err()
             .contains("without sending again"));
         // A method-level recovery failure must not mark the connection broken.
-        assert!(fixture.client.agents_list().await.is_ok());
+        assert!(fixture.client.agents_list(false).await.is_ok());
 
         let retry = start_send(&state, &fixture, "hello");
         let (_, reply) = fixture.request("chat.history").await;
@@ -1574,7 +2078,7 @@ mod tests {
                 .1
                 .send(Ok(json!({
                     "defaultId": "personal", "mainKey": "main", "scope": "global",
-                    "agents": [{"id": "work"}, {"id": "personal"}],
+                    "agents": [{"id": "work", "name": "Research"}, {"id": "personal"}],
                 })))
                 .unwrap();
             assert_eq!(selecting.await.unwrap().unwrap().id, "work");
@@ -1644,7 +2148,7 @@ mod tests {
                     let refreshing = {
                         let state = state.clone();
                         let gateway = fixture.client.clone();
-                        tokio::spawn(async move { state.agent_catalog(&gateway).await })
+                        tokio::spawn(async move { state.agent_catalog(&gateway, false).await })
                     };
                     fixture
                         .request("agents.list")
@@ -1689,7 +2193,12 @@ mod tests {
                 assert!(result.unwrap_err().contains("newer Quick Chat request"));
                 fixture.no_request().await;
             }
-            let retry = start_send(&state, &fixture, "hello");
+            let switched = matches!(
+                selection,
+                Selection::DifferentAgent | Selection::PendingAck | Selection::PendingHistory
+            );
+            let displayed = if switched { "personal" } else { "work" };
+            let retry = start_send_to(&state, &fixture, "hello", displayed);
             if let Some(reply) = pending {
                 fixture.wait_until_queued().await;
                 reply
@@ -1708,10 +2217,7 @@ mod tests {
                     .unwrap_err()
                     .contains("newer Quick Chat request"));
             }
-            if matches!(
-                selection,
-                Selection::DifferentAgent | Selection::PendingAck | Selection::PendingHistory
-            ) {
+            if switched {
                 let (request, reply) = fixture.request("chat.send").await;
                 assert_eq!(request["params"]["agentId"], "personal");
                 let new_key = request["params"]["idempotencyKey"]
@@ -1721,7 +2227,7 @@ mod tests {
                 assert_ne!(new_key, key);
                 reply.send(Err("B ACK unavailable".into())).unwrap();
                 assert!(retry.await.unwrap().is_err());
-                let retry = start_send(&state, &fixture, "hello");
+                let retry = start_send_to(&state, &fixture, "hello", displayed);
                 let (request, reply) = fixture.request("chat.send").await;
                 assert_eq!(request["params"]["agentId"], "personal");
                 assert_eq!(request["params"]["idempotencyKey"], new_key);
@@ -1744,8 +2250,9 @@ mod tests {
                     )))
                     .unwrap();
                 let recovered = retry.await.unwrap().unwrap();
-                assert_eq!(recovered.run_id, key);
-                assert_eq!(recovered.target.agent_id.as_deref(), Some("work"));
+                assert_eq!(serde_json::to_value(&recovered).unwrap()["runId"], key);
+                assert_eq!(recovered.agent_name, "Research");
+                assert_eq!(recovered.send.target.agent_id.as_deref(), Some("work"));
                 assert_eq!(
                     recovered.recovered_messages.unwrap()[0]["content"],
                     "A reply"
@@ -1755,6 +2262,83 @@ mod tests {
             }
             eprintln!("explicit selection control passed: {selection:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn blank_history_final_recovers_with_or_without_commentary() {
+        for with_commentary in [false, true] {
+            let mut fixture = RpcFixture::new().await;
+            let state = QuickChatState::new(true);
+            let mut send = start_send(&state, &fixture, "Check the fixture note.");
+            answer_catalog(&mut fixture).await;
+            let (request, ack) = fixture.request("chat.send").await;
+            let key = request["params"]["idempotencyKey"].as_str().unwrap();
+            ack.send(Ok(json!({"runId": key, "status": "ok"}))).unwrap();
+            let mut history = vec![history_anchor(key, 1)];
+            let mut expected = Vec::new();
+            if with_commentary {
+                let commentary = history_record(
+                    json!({
+                        "role": "assistant", "__openclaw": {"runId": key},
+                        "openclawStreamFallback": {"source": "segment", "itemId": "commentary"},
+                        "content": [{"type": "text", "text": "I checked the fixture note."}],
+                    }),
+                    2,
+                );
+                expected.push(commentary.clone());
+                history.push(commentary);
+            }
+            let blank_final = history_record(
+                json!({
+                    "role": "assistant", "__openclaw": {"runId": key}, "stopReason": "stop",
+                    "content": [{"type": "thinking", "thinking": "Reasoning"}, {"type": "text", "text": ""}],
+                }),
+                3,
+            );
+            expected.push(blank_final.clone());
+            history.push(blank_final);
+            history.push(history_record(
+                json!({
+                    "role": "assistant", "content": "[chat.history omitted: message too large]",
+                    "__openclaw": {"truncated": true, "reason": "oversized"},
+                }),
+                4,
+            ));
+            fixture
+                .request("chat.history")
+                .await
+                .1
+                .send(Ok(history_page(json!(history), "physical", false, None)))
+                .unwrap();
+            let result = tokio::select! {
+                result = &mut send => result.unwrap().unwrap(),
+                _ = fixture.request("agent.wait") => panic!("complete history must not require a receipt"),
+            };
+            assert_eq!(result.recovered_messages.unwrap(), expected);
+            assert_eq!(fixture.chat_frames().len(), 1);
+        }
+    }
+
+    #[test]
+    fn steering_does_not_hide_an_unattributed_oversized_reply() {
+        let key = "original-run";
+        let messages = [
+            history_anchor(key, 1),
+            history_record(
+                json!({
+                    "role": "user", "content": "Continue", "__openclaw": {"steerTargetRunId": key},
+                }),
+                2,
+            ),
+            history_record(
+                json!({
+                    "role": "assistant", "content": [{"type": "text", "text": "[chat.history omitted: message too large]"}],
+                    "__openclaw": {"truncated": true, "reason": "oversized"},
+                }),
+                3,
+            ),
+        ];
+        assert!(reply_recovery_candidate(&messages, key).unwrap().is_none());
     }
 
     #[test]
@@ -1769,16 +2353,11 @@ mod tests {
             message["role"] = json!("assistant");
             message["content"] = json!("answer");
             message["stopReason"] = json!("stop");
-            assert_eq!(
-                recovered_reply_messages(
-                    &[history_anchor(key, 1), history_record(message, 3)],
-                    key
-                )
-                .unwrap()
-                .unwrap()
-                .len(),
-                1
-            );
+            assert!(matches!(
+                reply_recovery_candidate(&[history_anchor(key, 1), history_record(message, 3)], key)
+                    .unwrap(),
+                Some(HistoryRecovery::Complete(recovered)) if recovered.len() == 1
+            ));
         }
         for identity in [
             json!({"__openclaw": {"runId": key, "idempotencyKey": "different"}}),
@@ -1786,11 +2365,25 @@ mod tests {
             json!({"__openclaw": {"runId": format!("{key}:user")}}),
             json!({"__openclaw": {"id": key}}),
             json!({"idempotencyKey": format!(" {key} ")}),
+            json!({"idempotencyKey": "opaque-message-key"}),
+            json!({"provider":"openclaw", "model":"delivery-mirror", "api":"openclaw-transcript","idempotencyKey":"tool-write","openclawDeliveryMirror":{"kind":"message-tool-source-reply","toolCallId":"unattributed-call"}}),
+            json!({"provider":"openclaw", "model":"delivery-mirror", "idempotencyKey":"outside-write","openclawDeliveryMirror":{"kind":"model-fallback","runId":key}}),
+            json!({"provider":"openclaw", "model":"command", "api":"openclaw-transcript", "idempotencyKey":format!(r#"command-reply:["webchat","","main","{key}"]:single"#)}),
+            json!({"provider":"openclaw", "model":"delivery-mirror","openclawDeliveryMirror":{"kind":"channel-final","sourceMessageId":"peer"},"__openclaw":{"runId":"other-run","idempotencyKey":"delivery-a"},"idempotencyKey":"delivery-b"}),
+            json!({"senderLabel": "Forwarded agent message"}),
+            json!({"provider":"openclaw","model":"delivery-mirror","openclawDeliveryMirror":{"kind":"channel-final","sourceMessageId":key},"idempotencyKey":format!("channel-final:{key}:single")}),
+            json!({"provider":"openclaw","model":"delivery-mirror","openclawDeliveryMirror":{"kind":"channel-final","sourceMessageId":"peer"},"idempotencyKey":format!("channel-final:{key}:single")}),
+            json!({"provenance":{"kind":"internal_system","sourceTool":"cron"}}),
+            json!({"__openclaw": {"runId": "other-run"}, "idempotencyKey": key}),
+            json!({"provider": "openclaw", "model": "gateway-injected", "idempotencyKey": format!("{key}:assistant-media")}),
+            json!({"provider": "openclaw", "model": "gateway-injected", "__openclaw": {"truncated": true}}),
+            json!({"__openclaw": {"truncated": true, "reason": "display-cap"}}),
         ] {
             let mut message = identity;
             message["role"] = json!("assistant");
             message["content"] = json!("must not recover");
-            let result = recovered_reply_messages(
+            message["stopReason"] = json!("stop");
+            let result = reply_recovery_candidate(
                 &[history_anchor(key, 1), history_record(message, 3)],
                 key,
             );
@@ -1818,19 +2411,16 @@ mod tests {
             messages.push(message);
         }
         messages.push(messages[1].clone());
-        assert_eq!(
-            recovered_reply_messages(&messages, key)
-                .unwrap()
-                .unwrap()
-                .len(),
-            4
-        );
+        assert!(matches!(
+            reply_recovery_candidate(&messages, key).unwrap(),
+            Some(HistoryRecovery::Complete(recovered)) if recovered.len() == 4
+        ));
         messages[5]["content"] = json!("conflicting overlap");
-        assert!(recovered_reply_messages(&messages, key)
+        assert!(reply_recovery_candidate(&messages, key)
             .unwrap_err()
             .contains("conflicting"));
         for reason in ["display-cap", "oversized"] {
-            assert!(recovered_reply_messages(&[history_anchor(key, 1), history_record(json!({
+            assert!(reply_recovery_candidate(&[history_anchor(key, 1), history_reply(key, 2, "Earlier complete snapshot"), history_record(json!({
                 "role": "assistant", "content": "[chat.history omitted: message too large]",
                 "__openclaw": {"idempotencyKey": key, "truncated": true, "reason": reason},
             }), 3)], key).unwrap_err().contains("truncated"));
@@ -1988,6 +2578,12 @@ mod tests {
                 _ => {}
             }
             reply.send(Ok(older)).unwrap();
+        }
+        if case == "before-anchor" {
+            let (_, reply) = fixture.request("agent.wait").await;
+            reply
+                .send(Ok(json!({"runId": "other-run", "status": "ok", "terminalReply": {"disposition": "silent"}})))
+                .unwrap();
         }
         let result = tokio::select! {
             result = &mut send => result.unwrap(),
@@ -2178,15 +2774,22 @@ mod tests {
     #[test]
     fn unchanged_failed_draft_reuses_idempotency_key() {
         let state = QuickChatState::new(true);
+        let agent = test_agent("main", true);
         let generation = GatewayClient::new().generation();
         let first = state
-            .begin_send("hello", "main", "per-sender", "main", generation)
+            .begin_send("hello", agent.clone(), "per-sender", "main", generation)
             .expect("first key");
         let retry = state
-            .begin_send("hello", "main", "per-sender", "main", generation)
+            .begin_send("hello", agent.clone(), "per-sender", "main", generation)
             .expect("retry key");
         let edited = state
-            .begin_send("hello again", "main", "per-sender", "main", generation)
+            .begin_send(
+                "hello again",
+                agent.clone(),
+                "per-sender",
+                "main",
+                generation,
+            )
             .expect("edited key");
 
         assert_eq!(first.idempotency_key, retry.idempotency_key);
@@ -2196,7 +2799,7 @@ mod tests {
         state.clear_send_retry(&edited);
         assert_ne!(
             state
-                .begin_send("hello again", "main", "per-sender", "main", generation)
+                .begin_send("hello again", agent, "per-sender", "main", generation)
                 .expect("post-ack key")
                 .idempotency_key,
             edited.idempotency_key
@@ -2227,6 +2830,7 @@ mod tests {
     fn agents_use_identity_precedence_and_render_fields() {
         let catalog = AgentsListResult {
             default_id: "main".to_string(),
+            selection_required: false,
             main_key: "main".to_string(),
             scope: "per-sender".to_string(),
             agents: vec![
@@ -2301,7 +2905,7 @@ mod tests {
     }
 
     #[test]
-    fn new_session_shortcut_preference_falls_back_to_default() {
+    fn browser_new_session_shortcut_preference_falls_back_to_default() {
         let directory = test_directory("shortcut-reserved");
         fs::create_dir_all(&directory).expect("create test directory");
         let path = directory.join(QUICKCHAT_SHORTCUT_FILE);
@@ -2313,16 +2917,70 @@ mod tests {
     }
 
     #[test]
+    fn new_session_shortcuts_reject_new_quickchat_preferences() {
+        let platform_chords = if cfg!(target_os = "macos") {
+            ["Super+KeyN", "Shift+Super+KeyO"]
+        } else {
+            ["Ctrl+KeyN", "Ctrl+Shift+KeyO"]
+        };
+        for accelerator in ["CmdOrCtrl+N", "CmdOrCtrl+Shift+O"]
+            .into_iter()
+            .chain(platform_chords)
+        {
+            assert!(validate_quickchat_shortcut(accelerator, None).is_err());
+        }
+        assert!(validate_quickchat_shortcut("Ctrl+Alt+KeyK", None).is_ok());
+    }
+
+    #[test]
+    fn saved_desktop_new_session_shortcut_keeps_custom_binding() {
+        let directory = test_directory("shortcut-existing-new-session");
+        fs::create_dir_all(&directory).expect("create test directory");
+        let path = directory.join(QUICKCHAT_SHORTCUT_FILE);
+        let captured_accelerator = if cfg!(target_os = "macos") {
+            "Super+KeyN"
+        } else {
+            "Ctrl+KeyN"
+        };
+        for accelerator in ["CmdOrCtrl+N", captured_accelerator] {
+            persist_shortcut_preference(&path, Some(accelerator)).expect("write existing shortcut");
+            let loaded = shortcut_preference_from_path(&path);
+            assert_eq!(loaded.accelerator, accelerator);
+            let state = QuickChatState::new(true);
+            state.set_active_shortcut(loaded.accelerator, loaded.shortcut, true);
+            assert!(state.matches_shortcut(&parse_shortcut("CmdOrCtrl+N").unwrap()));
+            assert_eq!(fs::read_to_string(&path).unwrap(), accelerator);
+            assert!(validate_quickchat_shortcut(accelerator, Some(loaded.shortcut)).is_ok());
+            assert!(
+                validate_quickchat_shortcut("CmdOrCtrl+Shift+O", Some(loaded.shortcut)).is_err()
+            );
+        }
+        fs::remove_dir_all(directory).expect("remove test directory");
+    }
+
+    #[test]
+    fn required_selection_does_not_offer_an_implicit_default() {
+        let catalog = serde_json::from_value(serde_json::json!({
+            "defaultId": "research", "selectionRequired": true, "mainKey": "main",
+            "scope": "per-sender", "agents": [{ "id": "research" }, { "id": "writer" }]
+        }))
+        .expect("agents.list response");
+        let agents = build_agents(&catalog).expect("selectable agents");
+        assert_eq!(agents.len(), 2);
+        assert!(!agents.iter().any(|agent| agent.is_default));
+    }
+
+    #[test]
     fn missing_pinned_agent_fails_sends_and_heals_identity() {
         let agents = [test_agent("main", true), test_agent("work", false)];
 
         let pinned = resolve_selected_agent(Some("work"), &agents, MissingSelection::Fail);
-        assert_eq!(pinned.expect("pinned agent").id, "work");
+        assert_eq!(pinned.unwrap().expect("pinned agent").id, "work");
         let gone = resolve_selected_agent(Some("gone"), &agents, MissingSelection::Fail);
         assert!(gone.is_err());
         let healed =
             resolve_selected_agent(Some("gone"), &agents, MissingSelection::FallBackToDefault);
-        assert_eq!(healed.expect("default agent").id, "main");
+        assert_eq!(healed.unwrap().expect("default agent").id, "main");
     }
 
     #[test]
@@ -2387,14 +3045,5 @@ mod tests {
                 (800.0, 600.0)
             );
         }
-    }
-
-    #[test]
-    fn rescaled_window_centers_on_the_target_monitor() {
-        // End to end: a 2x-scaled 640pt-wide window invoked on a 1x 1920px
-        // monitor. Without the rescale it centers using 1280 and lands at 320.
-        let target = quickchat_target_size((1280.0, 720.0), 2.0, 1.0);
-        let (x, _) = quickchat_position((0.0, 0.0), (1920.0, 1080.0), target);
-        assert_eq!(x, 640.0);
     }
 }

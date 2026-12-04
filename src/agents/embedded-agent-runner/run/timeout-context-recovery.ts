@@ -8,7 +8,7 @@ import {
 } from "./compaction-runtime.js";
 import { createRunRecoveryDiagId } from "./helpers.js";
 
-const MAX_TIMEOUT_COMPACTION_ATTEMPTS = 2;
+export const MAX_TIMEOUT_COMPACTION_ATTEMPTS = 2;
 
 export async function recoverEmbeddedRunTimeout(
   input: EmbeddedRunCompactionRecoveryInput & {
@@ -58,6 +58,7 @@ export async function recoverEmbeddedRunTimeout(
   const recoveryMarker = markEmbeddedRunRecoveringTimeout({
     sessionId: input.getActiveSession().id,
     runId: input.runParams.runId,
+    operation: input.runParams.replyOperation,
   });
   try {
     const timeoutDiagId = createRunRecoveryDiagId();
@@ -118,7 +119,6 @@ export async function recoverEmbeddedRunTimeout(
     log.info(
       `[timeout-compaction] compaction succeeded for ${input.modelSelection.provider}/${input.modelSelection.model}; retrying prompt`,
     );
-    input.armPostCompactionGuard();
     await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
     input.assertRecoveryActive();
     if (recoveryMarker) {

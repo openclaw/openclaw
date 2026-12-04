@@ -9,13 +9,15 @@ import {
   observeSqliteWorkerCommittedFacts,
   type SqliteWorkerAdmissionFactory,
 } from "../../infra/sqlite-worker-operation-admission.js";
+import { observeSqliteWorkerAdmissionFinish } from "../../infra/sqlite-worker-operation-settlement.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { createKeyedStateDomainPublication } from "../../state/state-domain-publication.js";
+import type { WorktreeRecordRow } from "./registry-read.kernel.js";
 
-type RegistryRow = Selectable<DB["worktrees"]>;
 type LeaseRow = Selectable<DB["state_leases"]>;
-type RegistryFact = RegistryRow | LeaseRow;
+type RegistryFact = WorktreeRecordRow | LeaseRow;
+type RegistryKey = Pick<WorktreeRecordRow, "id"> | Pick<LeaseRow, "scope" | "lease_key">;
 type Receipt = SqliteCommitReceipt<RegistryFact>;
 type WorkerReceipt<T = unknown> = {
   publication: Receipt | { kind: "unknown"; identity: string | symbol };
@@ -23,7 +25,7 @@ type WorkerReceipt<T = unknown> = {
   receipt?: string;
 };
 
-function keyFor(row: Pick<RegistryRow, "id"> | Pick<LeaseRow, "scope" | "lease_key">): string {
+function keyFor(row: RegistryKey): string {
   return "id" in row
     ? JSON.stringify(["worktrees", row.id])
     : JSON.stringify(["state_leases", row.scope, row.lease_key]);
@@ -51,19 +53,16 @@ const publication = createKeyedStateDomainPublication<RegistryFact>({
   changedOwnerMessage: "Worktree registry receipt changed owner",
 });
 
-/** Exact owner-written rows only; raw writes and protecting session/placement sets remain separate. */
+/** Committed record and lease projections. The provisioned file ledger has its own reader. */
 export const worktreeRegistryPublication = {
   subscribeFacts: publication.subscribeFacts,
   rows(db: EngineConnection, rows: readonly RegistryFact[]) {
     publication.stageFacts(
       db,
-      new Map(rows.map((row) => [keyFor(row), { kind: "postimage", value: { ...row } }])),
+      new Map(rows.map((row) => [keyFor(row), { kind: "postimage", value: row }])),
     );
   },
-  deleted(
-    db: EngineConnection,
-    rows: readonly (RegistryRow | Pick<LeaseRow, "scope" | "lease_key">)[],
-  ) {
+  deleted(db: EngineConnection, rows: readonly RegistryKey[]) {
     publication.stageDeletions(db, rows.map(keyFor));
   },
 };
@@ -131,25 +130,24 @@ export function withWorktreeRegistryPublication(
   context: OpenClawStateWorkerContext,
 ): SqliteWorkerAdmissionFactory {
   return (operation) => {
-    const owner = createAdmission(operation);
-    let pending: ReturnType<typeof publication.begin>;
+    const pending = publication.begin({
+      identity: context.admission.identity.key,
+      assertCurrent: context.assertPublicationCurrent ?? context.admission.assertCurrent,
+    });
+    let owner: ReturnType<SqliteWorkerAdmissionFactory>;
     try {
-      pending = publication.begin({
-        identity: context.admission.identity.key,
-        assertCurrent: context.assertPublicationCurrent ?? context.admission.assertCurrent,
-      });
+      owner = createAdmission(operation);
     } catch (error) {
-      owner.admission.finish();
+      try {
+        pending.finish(true, true);
+      } catch {
+        // The writer never started; preserve the original constructor failure.
+      }
       throw error;
     }
-    const finish = owner.admission.finish.bind(owner.admission);
-    owner.admission.finish = () => {
-      try {
-        finish();
-      } finally {
-        pending.finish(owner.admission.settlement?.kind === "completed");
-      }
-    };
+    observeSqliteWorkerAdmissionFinish(owner.admission, () => {
+      pending.finish(owner.admission.settlement?.kind === "completed");
+    });
     observeSqliteWorkerCommittedFacts(owner.admission, ({ facts }) => {
       const committed = readWorkerReceiptEnvelope(facts);
       if (!committed) {

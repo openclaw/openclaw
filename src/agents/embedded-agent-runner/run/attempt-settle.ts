@@ -8,6 +8,7 @@ import {
   withSessionTranscriptWriteAssertion,
 } from "../../../config/sessions/transcript-write-context.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
+import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
@@ -20,7 +21,7 @@ import { withSessionManagerAppend } from "../../sessions/session-manager-append-
 import { SessionTranscriptMessageCommittedError } from "../../sessions/session-manager-message-error.js";
 import { appendSessionTranscriptNote } from "../../sessions/session-manager-write-admission.js";
 import { log } from "../logger.js";
-import { clearActiveEmbeddedRun } from "../runs.js";
+import { detachActiveEmbeddedRun } from "../runs.js";
 import { joinWithRunLivenessDeadline, RUN_LIVENESS_JOIN_TIMEOUT_MS } from "./abortable.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { completeEmbeddedAttemptAfterTurn } from "./attempt-finalize.js";
@@ -34,67 +35,10 @@ import {
 } from "./attempt-result.js";
 import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
 import { settleEmbeddedAttemptStream } from "./attempt-stream-settle.js";
-import type { EmbeddedAttemptDeferredLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import { buildPromptImageFailureNotice } from "./images.js";
-import type { EmbeddedAttemptExecutionState, EmbeddedRunAttemptParams } from "./types.js";
 
 const FAILED_PROMPT_MEDIA_NOTE_TYPE = "openclaw.system-note";
 const FAILED_PROMPT_MEDIA_NOTE_SOURCE = "prompt-image-hydration";
-
-type StreamCleanupInput = {
-  attempt: EmbeddedRunAttemptParams;
-  clearAttemptTimeoutTimers: () => void;
-  isProbeSession: boolean;
-  queueHandle: PreparedStreamRuntime["stream"]["queueHandle"];
-  state: EmbeddedAttemptExecutionState;
-  unsubscribe: () => void;
-  deferredLifecycleOwner?: EmbeddedAttemptDeferredLifecycleOwner;
-};
-
-function cleanupEmbeddedAttemptStreamExecution(input: StreamCleanupInput): Error | undefined {
-  const { attempt, state } = input;
-  const terminal = projectAgentRunAttemptTerminal(state.terminal);
-  input.clearAttemptTimeoutTimers();
-  if (
-    !input.isProbeSession &&
-    (terminal.aborted || terminal.timedOut) &&
-    !terminal.timedOutDuringCompaction
-  ) {
-    log.debug(
-      `run cleanup: runId=${attempt.runId} sessionId=${attempt.sessionId} aborted=${terminal.aborted} timedOut=${terminal.timedOut}`,
-    );
-  }
-  // Every release belongs to this owner; one broken callback must not strand
-  // the active run or mask the prompt failure that caused teardown.
-  let firstCleanupError: Error | undefined;
-  const cleanups: Array<readonly [string, () => void]> = [
-    ["unsubscribe", input.unsubscribe],
-    ["backend detach", () => attempt.replyOperation?.detachBackend(input.queueHandle)],
-  ];
-  if (!input.deferredLifecycleOwner) {
-    cleanups.push([
-      "active run cleanup",
-      () =>
-        clearActiveEmbeddedRun(
-          attempt.sessionId,
-          input.queueHandle,
-          attempt.sessionKey,
-          attempt.sessionFile,
-        ),
-    ]);
-  }
-  for (const [name, cleanup] of cleanups) {
-    try {
-      cleanup();
-    } catch (error) {
-      firstCleanupError ??= error instanceof Error ? error : new Error(String(error));
-      log.error(
-        `CRITICAL: ${name} failed, possible resource leak: runId=${attempt.runId} ${String(error)}`,
-      );
-    }
-  }
-  return firstCleanupError;
-}
 
 export async function runEmbeddedAttemptSettledPhase(
   input: EmbeddedAttemptExecutionPhaseInput & {
@@ -132,7 +76,11 @@ export async function runEmbeddedAttemptSettledPhase(
     getBeforeAgentFinalizeRevisionEntryId,
   } = preparedStream;
   const { unsubscribe, waitForPendingEvents } = subscription;
-  const { getRunAbortDeadlineAtMs, clearTimers: clearAttemptTimeoutTimers } = attemptTimeout;
+  const {
+    getRunAbortDeadlineAtMs,
+    onRunAbortDeadlineChanged,
+    clearTimers: clearAttemptTimeoutTimers,
+  } = attemptTimeout;
   let settledStream: Awaited<ReturnType<typeof settleEmbeddedAttemptStream>>;
   let messagesSnapshot: AgentMessage[] = [];
   let sessionIdUsed = activeSession.sessionId;
@@ -180,6 +128,7 @@ export async function runEmbeddedAttemptSettledPhase(
           );
         },
       });
+    markReplyRunStep(attempt.replyOperation, "drain-events");
     if (!runBudgetTimeoutTerminal) {
       await drainPendingEventsBounded(false);
     }
@@ -196,6 +145,7 @@ export async function runEmbeddedAttemptSettledPhase(
     const beforeAgentFinalizeRevisionEntryId = getBeforeAgentFinalizeRevisionEntryId();
     let rewoundBeforeAgentFinalizeRevision = false;
     if (beforeAgentFinalizeRevisionReason && beforeAgentFinalizeRevisionEntryId) {
+      markReplyRunStep(attempt.replyOperation, "finalize-rewind");
       await input.sessionLock.withOwnedTranscriptWrite(() =>
         withSessionManagerAppend(sessionManager, async () => {
           const rejectedEntry = sessionManager.getEntry(beforeAgentFinalizeRevisionEntryId);
@@ -215,6 +165,9 @@ export async function runEmbeddedAttemptSettledPhase(
         }),
       );
     }
+    if (attempt.completionCheck?.conversationScribe?.failure) {
+      setFailure(new Error(attempt.completionCheck.conversationScribe.failure), "prompt");
+    }
     try {
       if (input.getRepairedRejectedProviderReplay() && !rewoundBeforeAgentFinalizeRevision) {
         activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
@@ -227,6 +180,9 @@ export async function runEmbeddedAttemptSettledPhase(
         promptErrorSource: settleTerminal.promptErrorSource,
         yieldAborted: promptState.yieldAborted,
       };
+      // Its bounded flush and compaction waits log their own timeouts; a long stall here
+      // without one is the transcript capture.
+      markReplyRunStep(attempt.replyOperation, "stream-settle");
       try {
         settledStream = await settleEmbeddedAttemptStream({
           attempt,
@@ -236,6 +192,7 @@ export async function runEmbeddedAttemptSettledPhase(
           withOwnedTranscriptWrite: input.sessionLock.withOwnedTranscriptWrite,
           state: streamSettleState,
           getRunAbortDeadlineAtMs,
+          onRunAbortDeadlineChanged,
           shouldFlushForContextEngine: Boolean(
             input.activeContextEngine && !getBeforeAgentFinalizeRevisionReason(),
           ),
@@ -280,6 +237,7 @@ export async function runEmbeddedAttemptSettledPhase(
     sessionIdUsed = settledStream.sessionIdUsed;
     sessionRuntimeState.promptCache = settledStream.promptCache;
 
+    markReplyRunStep(attempt.replyOperation, "after-turn");
     await completeEmbeddedAttemptAfterTurn(input, settledStream, {
       yieldAborted: promptState.yieldAborted,
       transcriptLeafId,
@@ -328,6 +286,7 @@ export async function runEmbeddedAttemptSettledPhase(
       };
       let committedMessageId: string | undefined;
       try {
+        markReplyRunStep(attempt.replyOperation, "image-failure-note");
         await input.sessionLock.withOwnedTranscriptWrite(async () => {
           assertBinding();
           if (target) {
@@ -374,15 +333,39 @@ export async function runEmbeddedAttemptSettledPhase(
       }
     }
   } finally {
-    cleanupError = cleanupEmbeddedAttemptStreamExecution({
-      attempt,
-      clearAttemptTimeoutTimers,
-      isProbeSession,
-      queueHandle,
-      state,
-      unsubscribe,
-      deferredLifecycleOwner: preparedStreamRuntime.stream.deferredLifecycleOwner,
-    });
+    const attachment = preparedStreamRuntime.stream.registration;
+    const deferredLifecycleOwner = preparedStreamRuntime.stream.deferredLifecycleOwner;
+    clearAttemptTimeoutTimers();
+    // Every release belongs to this owner; one broken callback must not strand
+    // the active run or mask the prompt failure that caused teardown.
+    const cleanups: Array<readonly [string, () => void]> = [
+      ["unsubscribe", unsubscribe],
+      ["backend detach", () => attempt.replyOperation?.detachBackend(queueHandle)],
+    ];
+    if (!deferredLifecycleOwner) {
+      cleanups.push([
+        "active run cleanup",
+        () =>
+          detachActiveEmbeddedRun(
+            attempt.sessionId,
+            queueHandle,
+            attempt.sessionKey,
+            attempt.sessionFile,
+            undefined,
+            attachment,
+          ),
+      ]);
+    }
+    for (const [name, cleanup] of cleanups) {
+      try {
+        cleanup();
+      } catch (error) {
+        cleanupError ??= error instanceof Error ? error : new Error(String(error));
+        log.error(
+          `CRITICAL: ${name} failed, possible resource leak: runId=${attempt.runId} ${String(error)}`,
+        );
+      }
+    }
   }
 
   if (cleanupError !== undefined) {

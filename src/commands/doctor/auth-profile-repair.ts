@@ -7,6 +7,10 @@ import {
   maybeRepairOpenAICodexAuthConfig,
 } from "../doctor-auth-flat-profiles.js";
 import type { DoctorPrompter } from "../doctor-prompter.js";
+import {
+  proveCronBindingsBeforeAuthRename,
+  type CronBindingRenameProofs,
+} from "./cron/inference-binding-rename.js";
 
 /** Complete only verified imports or explicitly requested auth repairs through the same owners. */
 export async function repairAuthProfileMigration(params: {
@@ -19,6 +23,12 @@ export async function repairAuthProfileMigration(params: {
   const planned =
     params.profileIdMap ?? collectOpenAICodexAuthProfileStoreIdMap({ cfg: params.cfg, env });
   const config = structuredClone(params.cfg);
+  // Proof must precede the rename: renaming rotates the old account's authorization lifetime.
+  const bindingProofs: CronBindingRenameProofs = await proveCronBindingsBeforeAuthRename({
+    cfg: params.cfg,
+    env,
+    profileIdMap: planned,
+  }).catch(() => new Map());
   const imported = await maybeMigrateAuthProfileJsonStoresToSqlite({
     cfg: config,
     env,
@@ -41,10 +51,32 @@ export async function repairAuthProfileMigration(params: {
           imported.migratedProfileIds.has(to)),
     ),
   );
-  const aliases =
-    params.prompter.shouldRepair || authorized.size > 0
-      ? await maybeRepairLegacyAuthProfileStores({ cfg: config, env, profileIdMap: authorized })
-      : { profileIdMap: authorized, changes: [], warnings: [] };
+  const aliasesChecked = params.prompter.shouldRepair || authorized.size > 0;
+  const aliases = aliasesChecked
+    ? await maybeRepairLegacyAuthProfileStores({ cfg: config, env, profileIdMap: authorized })
+    : { profileIdMap: authorized, changes: [], warnings: [], findings: [] };
+  const remainingTargets = new Set(aliases.findings.map((finding) => finding.target));
+  const retainedAliasFindings = aliasesChecked
+    ? imported.aliasFindings.filter(
+        (finding) => finding.target !== undefined && remainingTargets.has(finding.target),
+      )
+    : imported.aliasFindings;
+  const preciseTargets = new Set(retainedAliasFindings.map((finding) => finding.target));
+  const aliasFindings = [
+    ...retainedAliasFindings,
+    ...aliases.findings.filter(
+      (finding) =>
+        finding.checkId !== "core/doctor/auth-migration/identity-unresolved" ||
+        !preciseTargets.has(finding.target),
+    ),
+  ];
+  const findings = [
+    ...new Map(
+      [...imported.findings, ...aliasFindings].map(
+        (finding) => [`${finding.checkId}\0${finding.target ?? ""}`, finding] as const,
+      ),
+    ).values(),
+  ];
   const repaired = maybeRepairOpenAICodexAuthConfig(config, { profileIdMap: aliases.profileIdMap });
   const configChanged = imported.configChanged || repaired.changes.length > 0;
   if (configChanged) {
@@ -58,6 +90,24 @@ export async function repairAuthProfileMigration(params: {
     ],
     storeChanges: [...imported.changes, ...aliases.changes],
     warnings: [...imported.warnings, ...aliases.warnings, ...repaired.warnings],
+    findings,
     profileIdMap: aliases.profileIdMap,
+    cronBindingRenameProofs: new Map(
+      [...bindingProofs].filter(([, proof]) => aliases.profileIdMap.has(proof.profileId)),
+    ),
   };
+}
+
+export async function refreshGatewayAuthStateAfterAuthProfileRepair(): Promise<void> {
+  const { callGateway } = await import("../../gateway/call.js");
+  for (const request of [
+    { method: "secrets.reload", params: {} },
+    { method: "models.authStatus", params: { refresh: true } },
+  ]) {
+    try {
+      await callGateway({ ...request, timeoutMs: 3000, sharedStateMode: "read-only" });
+    } catch {
+      // Doctor repair remains best effort when the Gateway is stopped or cannot reload.
+    }
+  }
 }

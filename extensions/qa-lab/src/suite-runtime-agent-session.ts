@@ -17,25 +17,34 @@ import {
   extractGatewayMessageText,
 } from "./gateway-log-sentinel.js";
 import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
+import { findSubagentHandoffReply } from "./subagent-handoff-reply.js";
 import type { QaSkillStatusEntry, QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
-import { projectQaToolActivity, readQaNestedToolActivity } from "./tool-activity.js";
+import {
+  projectQaToolActivity,
+  readQaCodeModeSource,
+  readQaNestedToolActivity,
+} from "./tool-activity.js";
 
 type QaGatewayCallEnv = Pick<
   QaSuiteRuntimeEnv,
   "gateway" | "primaryModel" | "alternateModel" | "providerMode"
 >;
 
+type QaSessionTranscriptSeedMessage =
+  | {
+      role: "assistant" | "user";
+      text: string;
+      timestamp: number;
+      // Assistant tool calls let seeds carry paired tool results for compaction flows.
+      toolCalls?: readonly { id: string; name: string }[];
+    }
+  | { role: "toolResult"; toolCallId: string; toolName: string; text: string; timestamp: number };
+
 type QaSessionTranscriptSeedParams = {
-  label?: string;
-  messages: readonly {
-    role: "assistant" | "user";
-    text: string;
-    timestamp: number;
-  }[];
+  messages: readonly QaSessionTranscriptSeedMessage[];
   sessionId: string;
   sessionKey: string;
-  updatedAt: number;
-};
+} & ({ mode: "append" } | { mode?: "seed"; label?: string; updatedAt: number });
 
 type QaSessionEntrySeed = {
   agentId: string;
@@ -64,38 +73,21 @@ function readSessionTranscriptEventMessage(event: unknown) {
   return isRecord(event) && isRecord(event.message) ? event.message : undefined;
 }
 
-function readAssistantToolCalls(message: Record<string, unknown>): Array<{
-  arguments?: unknown;
-  id?: string;
-  name: string;
-}> {
-  if (!Array.isArray(message.content)) {
-    return [];
-  }
-  return message.content.flatMap((block) => {
-    if (!isRecord(block)) {
-      return [];
-    }
-    const type = readNonEmptyString(block.type);
-    if (type !== "toolCall" && type !== "toolUse" && type !== "tool_use") {
-      return [];
-    }
-    const name = readNonEmptyString(block.name);
-    return name
-      ? [
-          {
-            arguments: block.arguments ?? block.input,
-            id: readNonEmptyString(block.id),
-            name,
-          },
-        ]
-      : [];
-  });
+function readOpenClawMeta(message: Record<string, unknown> | undefined) {
+  const meta = message?.["__openclaw"];
+  return isRecord(meta) ? meta : undefined;
 }
 
-function readWaitingCodeModeRunId(message: Record<string, unknown>) {
-  const details = isRecord(message.details) ? message.details : undefined;
-  return details?.status === "waiting" ? readNonEmptyString(details.runId) : undefined;
+function isTurnBoundary(message: Record<string, unknown> | undefined) {
+  if (message?.role !== "assistant") {
+    return message?.role === "user";
+  }
+  const stopReason = readNonEmptyString(message.stopReason);
+  return (
+    stopReason === "error" ||
+    stopReason === "aborted" ||
+    readOpenClawMeta(message)?.runTerminal === true
+  );
 }
 
 function summarizeSessionTranscriptEvents(
@@ -113,19 +105,14 @@ function summarizeSessionTranscriptEvents(
   const successfulToolCallCounts: Record<string, number> = {};
   const successfulToolCallEvents: Array<{ name: string; timestamp: number; toolCallId: string }> =
     [];
-  const codeModeExecCallIds = new Set<string>();
-  const codeModeRunIds = new Set<string>();
-  const completedToolCallIds = new Set<string>();
-  const waitRunIdsByCallId = new Map<string, string>();
+  let lastTurnBoundary = -1;
   let finalText = "";
   let lastAssistantContentTypes: string[] = [];
   let lastAssistantErrorMessage: string | undefined;
   let lastAssistantStopReason: string | undefined;
-  let lastAssistantToolNames: string[] = [];
-  let lastMessageRole: string | undefined;
   let userMessageCount = 0;
 
-  for (const event of events) {
+  for (const [index, event] of events.entries()) {
     if (isRecord(event) && event.type === "compaction") {
       const summary = readNonEmptyString(event.summary);
       if (summary) {
@@ -140,14 +127,15 @@ function summarizeSessionTranscriptEvents(
     if (!message) {
       continue;
     }
-    lastMessageRole = readNonEmptyString(message.role);
+    if (isTurnBoundary(message)) {
+      lastTurnBoundary = index;
+    }
     if (message.role === "user") {
       userMessageCount += 1;
       continue;
     }
     const nestedToolResult = readQaNestedToolActivity(message);
     if (message.role === "toolResult" || nestedToolResult) {
-      const toolCallId = nestedToolResult?.toolCallId ?? readNonEmptyString(message.toolCallId);
       const toolName = nestedToolResult?.toolName ?? readNonEmptyString(message.toolName);
       const details = isRecord(message.details) ? message.details : undefined;
       if (toolName && details?.sourceReplyRoute === "current-source") {
@@ -158,17 +146,6 @@ function summarizeSessionTranscriptEvents(
           ...(threadId ? { threadId } : {}),
         });
       }
-      if (
-        pendingCodeModeExecNeedle &&
-        toolCallId &&
-        toolName === "exec" &&
-        codeModeExecCallIds.has(toolCallId)
-      ) {
-        const runId = readWaitingCodeModeRunId(message);
-        if (runId) {
-          codeModeRunIds.add(runId);
-        }
-      }
       continue;
     }
     if (message.role !== "assistant") {
@@ -178,7 +155,7 @@ function summarizeSessionTranscriptEvents(
     if (text) {
       finalText = text;
     }
-    const openClawMeta = isRecord(message["__openclaw"]) ? message["__openclaw"] : undefined;
+    const openClawMeta = readOpenClawMeta(message);
     const mirrorIdentity = readNonEmptyString(openClawMeta?.mirrorIdentity);
     if (mirrorIdentity && text) {
       assistantMirrors.push({ identity: mirrorIdentity, text });
@@ -191,35 +168,10 @@ function summarizeSessionTranscriptEvents(
       : [];
     lastAssistantErrorMessage = readNonEmptyString(message.errorMessage);
     lastAssistantStopReason = readNonEmptyString(message.stopReason);
-    const assistantToolCalls = readAssistantToolCalls(message);
-    lastAssistantToolNames = assistantToolCalls.map((toolCall) => toolCall.name);
-    for (const toolCall of assistantToolCalls) {
-      if (toolCall.id) {
-        if (
-          pendingCodeModeExecNeedle &&
-          toolCall.name === "exec" &&
-          isRecord(toolCall.arguments) &&
-          readNonEmptyString(toolCall.arguments.code)?.includes(pendingCodeModeExecNeedle)
-        ) {
-          codeModeExecCallIds.add(toolCall.id);
-        }
-        if (toolCall.name === "wait" && isRecord(toolCall.arguments)) {
-          const runId = readNonEmptyString(toolCall.arguments.runId);
-          if (runId) {
-            waitRunIdsByCallId.set(toolCall.id, runId);
-          }
-        }
-      }
-    }
     scanner.recordMessage(message);
   }
 
   const activity = projectQaToolActivity(events);
-  for (const operation of activity) {
-    if (operation.completed && operation.toolCallId) {
-      completedToolCallIds.add(operation.toolCallId);
-    }
-  }
   const operations = activity.filter(
     (operation) => includeCodeModeControl || operation.kind === "tool",
   );
@@ -258,9 +210,11 @@ function summarizeSessionTranscriptEvents(
     eventCursor,
     ...(pendingCodeModeExecNeedle
       ? {
-          hasPendingCodeModeWait: Array.from(waitRunIdsByCallId).some(
-            ([toolCallId, runId]) =>
-              codeModeRunIds.has(runId) && !completedToolCallIds.has(toolCallId),
+          hasPendingCodeModeWait: activity.some(
+            (call) =>
+              call.callIndex > lastTurnBoundary &&
+              call.hasPendingCodeModeWait &&
+              readQaCodeModeSource(call.input)?.includes(pendingCodeModeExecNeedle),
           ),
         }
       : {}),
@@ -272,8 +226,6 @@ function summarizeSessionTranscriptEvents(
     ...(lastAssistantContentTypes.length > 0 ? { lastAssistantContentTypes } : {}),
     ...(lastAssistantErrorMessage ? { lastAssistantErrorMessage } : {}),
     ...(lastAssistantStopReason ? { lastAssistantStopReason } : {}),
-    ...(lastAssistantToolNames.length > 0 ? { lastAssistantToolNames } : {}),
-    ...(lastMessageRole ? { lastMessageRole } : {}),
   };
 }
 
@@ -357,6 +309,33 @@ async function seedQaSessionEntries(
   }
 }
 
+function buildSeedTranscriptMessage(seed: QaSessionTranscriptSeedMessage) {
+  if (seed.role === "toolResult") {
+    return {
+      role: seed.role,
+      toolCallId: seed.toolCallId,
+      toolName: seed.toolName,
+      isError: false,
+      timestamp: seed.timestamp,
+      content: [{ type: "text" as const, text: seed.text }],
+    };
+  }
+  const toolCalls = seed.role === "assistant" ? (seed.toolCalls ?? []) : [];
+  return {
+    role: seed.role,
+    timestamp: seed.timestamp,
+    content: [
+      ...(seed.text ? [{ type: "text" as const, text: seed.text }] : []),
+      ...toolCalls.map((call) => ({
+        type: "toolCall" as const,
+        id: call.id,
+        name: call.name,
+        arguments: {},
+      })),
+    ],
+  };
+}
+
 async function seedQaSessionTranscript(
   env: Pick<QaSuiteRuntimeEnv, "gateway">,
   params: QaSessionTranscriptSeedParams,
@@ -375,18 +354,21 @@ async function seedQaSessionTranscript(
     agentId: "qa",
     env: runtimeEnv,
   });
-  const label = params.label?.trim();
-  await upsertSessionEntry({
-    agentId: "qa",
-    env: runtimeEnv,
-    sessionKey,
-    storePath,
-    entry: {
-      sessionId,
-      updatedAt: params.updatedAt,
-      ...(label ? { origin: { label } } : {}),
-    },
-  });
+  // Gateway-created conversations already have their own entry and access metadata.
+  if (params.mode !== "append") {
+    const label = params.label?.trim();
+    await upsertSessionEntry({
+      agentId: "qa",
+      env: runtimeEnv,
+      sessionKey,
+      storePath,
+      entry: {
+        sessionId,
+        updatedAt: params.updatedAt,
+        ...(label ? { origin: { label } } : {}),
+      },
+    });
+  }
 
   for (const seed of params.messages) {
     const appended = await appendSessionTranscriptMessageByIdentity({
@@ -396,11 +378,7 @@ async function seedQaSessionTranscript(
       sessionKey,
       storePath,
       now: seed.timestamp,
-      message: {
-        role: seed.role,
-        timestamp: seed.timestamp,
-        content: [{ type: "text", text: seed.text }],
-      },
+      message: buildSeedTranscriptMessage(seed),
     });
     if (!appended?.appended) {
       throw new Error(`failed to seed QA session transcript for ${sessionKey}`);
@@ -463,6 +441,80 @@ async function readQaSessionTranscriptEvents(
   return { normalizedSessionKey, events, selectedEvents, sessionId };
 }
 
+function describeNativeCheckpointWait(
+  events: unknown[],
+  needle: string,
+  checkpoint: number,
+  resumeCursor?: number,
+) {
+  const user = (event: unknown) => readSessionTranscriptEventMessage(event)?.role === "user";
+  const start = checkpoint === 1 ? events.findIndex(user) : (resumeCursor ?? 0) - 1;
+  if (start < 0 || !user(events[start])) {
+    return "unknown";
+  }
+  const turn = events.slice(start + 1);
+  const end = turn.findIndex(
+    (event) =>
+      (isRecord(event) && event.type === "compaction") ||
+      isTurnBoundary(readSessionTranscriptEventMessage(event)),
+  );
+  const terminal = readSessionTranscriptEventMessage(turn[end]);
+  const activity = projectQaToolActivity(end < 0 ? turn : turn.slice(0, end + 1), {
+    traceNativeWait: true,
+  });
+  const execs = activity.filter(
+    (call) =>
+      call.kind === "code-mode-control" && readQaCodeModeSource(call.input)?.includes(needle),
+  );
+  if (execs.some((call) => call.nativeWait === "matched")) {
+    return "matched";
+  }
+  if (execs.some((call) => call.nativeWait === "unconfirmed")) {
+    return "unconfirmed";
+  }
+  const terminalMeta = readOpenClawMeta(terminal);
+  // A missing mirror row is not proof that the native handler never ran.
+  return terminal?.role === "assistant" &&
+    terminal.stopReason === "stop" &&
+    terminalMeta?.runTerminal === true &&
+    !terminalMeta.settlementWarning &&
+    (execs.length > 0 || activity.some((call) => call.toolName === "qa_restart_wait")) &&
+    !activity.some((call) => call.toolName === "wait" && call.kind !== "code-mode-control")
+    ? "not-recorded"
+    : "unknown";
+}
+
+async function waitForRestartCheckpoint(
+  env: QaSuiteRuntimeEnv,
+  sessionKey: string,
+  checkpoint: 1 | 2 | 3,
+  probeText: string,
+  resumeCursor?: number,
+) {
+  const needle = `CHECKPOINT-${checkpoint}`;
+  try {
+    return await env.transport.waitForCondition(
+      () =>
+        readSessionTranscriptSummary(env, sessionKey, {
+          probeText,
+          pendingCodeModeExecNeedle: needle,
+        })
+          .then((summary) => (summary.hasPendingCodeModeWait ? summary : undefined))
+          .catch(() => undefined),
+      resolveQaLiveTurnTimeoutMs(env, 180_000),
+      50,
+    );
+  } catch {
+    const trace = await readQaSessionTranscriptEvents(env, sessionKey)
+      .then(({ events }) => describeNativeCheckpointWait(events, needle, checkpoint, resumeCursor))
+      .catch(() => "unknown");
+    // Transport failures may carry outbound message text; only this fixed diagnostic is public.
+    throw new Error(
+      `Pending restart checkpoint not observed; checkpoint=${checkpoint} nativeWait=${trace}`,
+    );
+  }
+}
+
 async function readSessionToolActivity(
   env: Parameters<typeof readRawQaSessionStore>[0],
   sessionKey: string,
@@ -470,6 +522,19 @@ async function readSessionToolActivity(
 ) {
   const { selectedEvents } = await readQaSessionTranscriptEvents(env, sessionKey, options);
   return projectQaToolActivity(selectedEvents);
+}
+
+async function readSubagentHandoffReply(
+  env: Parameters<typeof readQaSessionTranscriptEvents>[0],
+  requesterSessionKey: string,
+  childSessionKey: string,
+  childReply: string,
+  visibleMessages: readonly unknown[],
+) {
+  return findSubagentHandoffReply(visibleMessages, childSessionKey, childReply, async () => {
+    const { events } = await readQaSessionTranscriptEvents(env, requesterSessionKey);
+    return events;
+  });
 }
 
 async function readSessionTranscriptSummary(
@@ -520,10 +585,13 @@ async function readSessionTranscriptSummary(
 export {
   createSession,
   readEffectiveTools,
+  readQaSessionTranscriptEvents,
   readRawQaSessionStore,
   readSessionTranscriptSummary,
   readSessionToolActivity,
+  readSubagentHandoffReply,
   readSkillStatus,
   seedQaSessionEntries,
   seedQaSessionTranscript,
+  waitForRestartCheckpoint,
 };

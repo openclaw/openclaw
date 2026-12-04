@@ -1,3 +1,4 @@
+import type { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
@@ -12,13 +13,10 @@ import { handleLineWebhookEvents } from "./bot-handlers.js";
 import { createLineWebhookSpool } from "./webhook-spool.js";
 
 const DEFAULT_MEDIA_MAX_MB = 10;
-type BuildChannelInboundContext =
-  typeof import("openclaw/plugin-sdk/channel-inbound").buildChannelInboundEventContext;
-
 interface LineBotOptions {
   accountId?: string;
   runtime: RuntimeEnv;
-  buildContext?: BuildChannelInboundContext;
+  buildContext: typeof buildChannelInboundEventContext;
   config: OpenClawConfig;
   onMessage: Parameters<typeof handleLineWebhookEvents>[1]["processMessage"];
 }
@@ -55,7 +53,7 @@ export function createLineBot(opts: LineBotOptions) {
   // the attachment to an unavailable notice without naming the setting.
   const configuredMediaMaxMb = account.config.mediaMaxMb;
   const effectiveMediaMaxMb =
-    typeof configuredMediaMaxMb === "number" && configuredMediaMaxMb > 0
+    configuredMediaMaxMb !== undefined && configuredMediaMaxMb > 0
       ? configuredMediaMaxMb
       : DEFAULT_MEDIA_MAX_MB;
   const mediaMaxBytes = effectiveMediaMaxMb * 1024 * 1024;
@@ -66,7 +64,7 @@ export function createLineBot(opts: LineBotOptions) {
     runtime,
     deliver: async (events, _destination, control) => {
       const cfg = resolveTurnConfig();
-      await handleLineWebhookEvents([...events], {
+      await handleLineWebhookEvents(events, {
         cfg,
         account,
         runtime,

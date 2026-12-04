@@ -4,6 +4,7 @@ import { getChannelSetupPlugin } from "../channels/plugins/setup-registry.js";
 import type {
   ChannelSetupPlugin,
   ChannelSetupWizardAdapter,
+  SetupChannelsOptions,
 } from "../channels/plugins/setup-wizard-types.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import {
@@ -11,6 +12,7 @@ import {
   hasConfiguredCommandOwners,
 } from "../commands/doctor-command-owner.js";
 import type { ChannelChoice } from "../commands/onboard-types.js";
+import { parseAccountQualifiedCommandOwner } from "../config/command-owner-selectors.js";
 import type { DmPolicy } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/session-key.js";
@@ -26,10 +28,11 @@ export function formatAccountLabel(accountId: string): string {
 /** Separates the operator's administrative identity from channel chat access. */
 export async function maybeConfigureCommandOwner(params: {
   cfg: OpenClawConfig;
-  channels: Array<{ id: ChannelChoice; label: string }>;
+  channels: Array<{ id: ChannelChoice; label: string; accountId: string }>;
   prompter: WizardPrompter;
+  operatorProfile?: SetupChannelsOptions["operatorProfile"];
 }): Promise<OpenClawConfig> {
-  const { cfg, channels, prompter } = params;
+  const { cfg, channels, prompter, operatorProfile } = params;
   if (hasConfiguredCommandOwners(cfg) || channels.length === 0) {
     return cfg;
   }
@@ -67,7 +70,11 @@ export async function maybeConfigureCommandOwner(params: {
           : undefined,
     })
   ).trim();
-  const owner = formatCommandOwnerFromChannelSender({ channel: channel.id, id });
+  const owner = formatCommandOwnerFromChannelSender({
+    channel: channel.id,
+    accountId: channel.accountId,
+    id,
+  });
   if (!owner) {
     return cfg;
   }
@@ -77,6 +84,22 @@ export async function maybeConfigureCommandOwner(params: {
   });
   if (!confirmed) {
     return cfg;
+  }
+  if (
+    operatorProfile &&
+    (await prompter.confirm({
+      message: t("wizard.channels.commandOwnerLinkProfile", {
+        owner,
+        profile: operatorProfile.label,
+      }),
+      initialValue: true,
+    }))
+  ) {
+    operatorProfile.onLink({
+      channelId: channel.id,
+      accountId: channel.accountId,
+      senderId: parseAccountQualifiedCommandOwner(owner)!.senderId,
+    });
   }
   return { ...cfg, commands: { ...cfg.commands, ownerAllowFrom: [owner] } };
 }
@@ -154,12 +177,11 @@ export async function maybeConfigureDmPolicies(params: {
   selection: ChannelChoice[];
   prompter: WizardPrompter;
   accountIdsByChannel?: Map<ChannelChoice, string>;
-  resolveAdapter?: (channel: ChannelChoice) => ChannelSetupWizardAdapter | undefined;
+  resolveAdapter: (channel: ChannelChoice) => ChannelSetupWizardAdapter | undefined;
 }): Promise<OpenClawConfig> {
   const { selection, prompter, accountIdsByChannel } = params;
-  const resolve = params.resolveAdapter ?? (() => undefined);
   const dmPolicies = selection
-    .map((channel) => resolve(channel)?.dmPolicy)
+    .map((channel) => params.resolveAdapter(channel)?.dmPolicy)
     .filter((policy) => policy !== undefined);
   if (dmPolicies.length === 0) {
     return params.cfg;

@@ -55,7 +55,7 @@ and resolved values still fail startup or reject the update.
       Hard cap for TTS input characters. `/tts audio`, `tts.convert`, and `tts.speak` fail if exceeded.
     </ParamField>
     <ParamField path="timeoutMs" type="number" default="30000">
-      Request timeout in milliseconds. A per-call `timeoutMs` (agent tool, gateway) wins when set; otherwise an explicitly configured `tts.timeoutMs` wins over any plugin-authored provider default.
+      Request timeout in milliseconds. A per-call `timeoutMs` (agent tool, gateway) wins when set; otherwise an explicitly configured `tts.timeoutMs` wins over any plugin-authored provider default. When neither is set, DeepInfra and OpenRouter default to `120000` because hosted Kokoro synthesis can exceed 30 seconds.
     </ParamField>
   </Accordion>
   <Accordion title="Azure Speech">
@@ -104,9 +104,11 @@ and resolved values still fail startup or reject the update.
 
     <ParamField path="apiKey" type="string">Env: `INWORLD_API_KEY`.</ParamField>
     <ParamField path="baseUrl" type="string">Default `https://api.inworld.ai`.</ParamField>
-    <ParamField path="modelId" type="string">Default `inworld-tts-1.5-max`. Also: `inworld-tts-1.5-mini`, `inworld-tts-1-max`, `inworld-tts-1`.</ParamField>
+    <ParamField path="modelId" type="string">Default `inworld-tts-1.5-max`. Also: `inworld-tts-1.5-mini`, `inworld-tts-1-max`, `inworld-tts-1`, `inworld-tts-2`, `inworld-tts-2-flash`.</ParamField>
     <ParamField path="speakerVoiceId" type="string">Default `Sarah`. Legacy alias: `voiceId`.</ParamField>
-    <ParamField path="temperature" type="number">Sampling temperature `0..2` (exclusive of 0).</ParamField>
+    <ParamField path="temperature" type="number">Sampling temperature `0..2` (exclusive of 0). Ignored by `inworld-tts-2`, which uses `deliveryMode` instead.</ParamField>
+    <ParamField path="speakingRate" type="number">Speaking rate `0.5..1.5`; `1.0` is the voice's native speed. Sent as `audioConfig.speakingRate`.</ParamField>
+    <ParamField path="deliveryMode" type='"STABLE" | "BALANCED" | "CREATIVE"'>Delivery preset. Honored only by `inworld-tts-2` (where it replaces `temperature`); OpenClaw does not send it to other models, including `inworld-tts-2-flash`.</ParamField>
 
   </Accordion>
 
@@ -149,8 +151,8 @@ and resolved values still fail startup or reject the update.
     <ParamField path="model" type="string">OpenAI TTS model id. Default `gpt-4o-mini-tts`.</ParamField>
     <ParamField path="speakerVoice" type="string">Voice name (e.g. `alloy`, `cedar`). Default `coral`. Legacy alias: `voice`.</ParamField>
     <ParamField path="instructions" type="string">Explicit OpenAI `instructions` field. When set, persona prompt fields are **not** auto-mapped.</ParamField>
-    <ParamField path="responseFormat" type='"mp3" | "opus" | "wav"'>Explicit response format. When omitted, OpenClaw selects Opus for voice-note targets and MP3 otherwise. Use `wav` for compatible local endpoints that do not encode compressed audio.</ParamField>
-    <ParamField path="extraBody / extra_body" type="Record<string, unknown>">Extra JSON fields merged into `/audio/speech` request bodies after generated OpenAI TTS fields. Use this for OpenAI-compatible endpoints such as Kokoro that require provider-specific keys like `lang`; unsafe prototype keys are ignored.</ParamField>
+    <ParamField path="responseFormat" type='"mp3" | "opus" | "wav"'>Explicit response format for audio files and voice notes. The defaults are Opus for voice notes and MP3 for audio files. Use `wav` for compatible local endpoints that do not encode compressed audio.</ParamField>
+    <ParamField path="extraBody / extra_body" type="Record<string, unknown>">Extra JSON fields merged into `/audio/speech` requests after the generated fields. Use this for OpenAI-compatible endpoints such as Kokoro that require keys like `lang`. For example, `response_format: "wav"` requests WAV and reports `wav` for audio files and streams. Phone calls always request `response_format: "pcm"`. OpenClaw ignores unsafe prototype keys.</ParamField>
     <ParamField path="baseUrl" type="string">
       Override the OpenAI TTS endpoint. Resolution order: config → `OPENAI_TTS_BASE_URL` → `https://api.openai.com/v1`. Non-default values are treated as OpenAI-compatible TTS endpoints, so custom model and voice names are accepted, and `speed` loses its `0.25..4.0` range check.
     </ParamField>

@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Compare source revisions with one installed UI toolchain, outside artifact builds.
-import { spawnSync } from "node:child_process";
+// Compare fully prepared source revisions with one installed UI toolchain.
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createControlUiPrecompressedAssetVariants } from "../ui/vite.config.ts";
+import { createControlUiBuildInputs } from "./lib/control-ui-build-inputs.mts";
 import { assertRealOutputRoot } from "./lib/output-root-guard.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 
@@ -20,6 +21,8 @@ const COMPARISON_BUILD_ENV = {
   OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1",
 } satisfies NodeJS.ProcessEnv;
 
+class CommandExitError extends Error {}
+
 function run(
   command: string,
   args: string[],
@@ -27,10 +30,10 @@ function run(
   env = process.env,
   acceptFailure = false,
 ): boolean {
-  const result = spawnSync(command, args, { cwd, env, stdio: "inherit" });
+  const result = childProcess.spawnSync(command, args, { cwd, env, stdio: "inherit" });
   // A historical source mismatch may exit nonzero; a signal means no trustworthy
   // build outcome exists and must never enter the absolute-only fallback.
-  if (result.error || result.signal !== null || (!acceptFailure && result.status !== 0)) {
+  if (result.error || result.signal !== null || result.status === null) {
     throw new Error(
       `${path.basename(command)} failed (${result.signal ?? result.status ?? "launch"})`,
       {
@@ -38,11 +41,14 @@ function run(
       },
     );
   }
+  if (!acceptFailure && result.status !== 0) {
+    throw new CommandExitError(`${path.basename(command)} failed (${result.status})`);
+  }
   return result.status === 0;
 }
 
 function resolveCommit(ref: string): string {
-  const result = spawnSync("git", ["rev-parse", "--verify", `${ref}^{commit}`], {
+  const result = childProcess.spawnSync("git", ["rev-parse", "--verify", `${ref}^{commit}`], {
     cwd: repoRoot,
     encoding: "utf8",
   });
@@ -126,7 +132,7 @@ function linkDependencies(baseRoot: string): void {
   }
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const [baseRef, ...extra] = process.argv.slice(2);
   if (!baseRef || extra.length > 0 || !/^[0-9a-f]{40}$/u.test(baseRef)) {
     throw new Error("Usage: pnpm ui:check-performance:base <full-base-commit-sha>");
@@ -146,19 +152,43 @@ function main(): void {
     `Control UI comparison: working-tree head ${head}; base ${base}; Node ${process.version}; Vite ${viteVersion}; Pako ${pakoVersion}`,
   );
 
-  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-ui-performance-base-"));
+  // Native direct-run guards compare canonical module paths with argv paths.
+  const temporaryRoot = fs.mkdtempSync(
+    path.join(fs.realpathSync(os.tmpdir()), "openclaw-ui-performance-base-"),
+  );
   try {
     const baseRoot = path.join(temporaryRoot, "source");
     const archive = path.join(temporaryRoot, "source.tar.gz");
     const buildEnv = {
       ...process.env,
       ...COMPARISON_BUILD_ENV,
+      OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS: "1",
       GIT_DIR: path.join(temporaryRoot, "git-disabled"),
     };
     fs.mkdirSync(baseRoot);
     run("git", ["archive", "--format=tar.gz", "-1", "--output", archive, base]);
     run("tar", ["-xzf", archive, "-C", baseRoot]);
     linkDependencies(baseRoot);
+    const candidateEnv = { ...buildEnv, OPENCLAW_DEV_SOURCE_ROOT: repoRoot };
+    const baseEnv = { ...buildEnv, OPENCLAW_DEV_SOURCE_ROOT: baseRoot };
+    // Ignored plugin distributions are source inputs too. Each revision must
+    // produce its own assets before Vite or input equality can compare them.
+    for (const [sourceRoot, env] of [
+      [repoRoot, candidateEnv],
+      [baseRoot, baseEnv],
+    ] as const) {
+      run(
+        process.execPath,
+        [
+          "--import",
+          path.join(sourceRoot, "scripts/tsx.mjs"),
+          path.join(sourceRoot, "scripts/build-all.mts"),
+          "sourcePerformance",
+        ],
+        sourceRoot,
+        env,
+      );
+    }
 
     // Both builds use the candidate's toolchain and shared dependencies; only
     // base-only dependencies come from its lockfile. Calling Vite directly
@@ -172,8 +202,27 @@ function main(): void {
       path.join(candidateUiRoot, "vite.config.ts"),
     ];
     const baseBuildArgs = [viteBin, "build", "--config", path.join(baseUiRoot, "vite.config.ts")];
-    run(process.execPath, candidateBuildArgs, candidateUiRoot, buildEnv);
-    const baseBuildPassed = run(process.execPath, baseBuildArgs, baseUiRoot, buildEnv, true);
+    run(process.execPath, candidateBuildArgs, candidateUiRoot, candidateEnv);
+    const candidateDist = path.join(repoRoot, "dist/control-ui");
+    let identicalInputs = false;
+    try {
+      const consumedInputs: string[] = JSON.parse(
+        fs.readFileSync(path.join(candidateDist, ".build-inputs.json"), "utf8"),
+      );
+      const candidateInputs = await createControlUiBuildInputs(repoRoot, candidateEnv, ["build"]);
+      const baseInputs = await createControlUiBuildInputs(baseRoot, baseEnv, ["build"]);
+      identicalInputs =
+        candidateInputs.inputSignature(consumedInputs) ===
+        baseInputs.inputSignature(consumedInputs);
+    } catch {
+      // Historical input capture may be unavailable. The existing base build
+      // owns that outcome and its absolute-budget fallback below.
+    }
+    if (identicalInputs) {
+      console.log("Control UI comparison: identical build inputs; reusing candidate as base.");
+    }
+    const baseBuildPassed =
+      identicalInputs || run(process.execPath, baseBuildArgs, baseUiRoot, baseEnv, true);
     const loader = path.join(repoRoot, "scripts/tsx.mjs");
     run(process.execPath, [
       "--import",
@@ -187,37 +236,72 @@ function main(): void {
       run(process.execPath, ["--import", loader, "scripts/check-control-ui-performance.mts"]);
       return;
     }
-    const baseDist = path.join(baseRoot, "dist/control-ui");
+    const baseDist = identicalInputs ? candidateDist : path.join(baseRoot, "dist/control-ui");
     const baseAssets = path.join(baseDist, "assets");
     // Normalize historical CSS with the candidate's canonical compressor too:
     // dependency sharing alone cannot pin options embedded in the old config.
-    for (const entry of fs.readdirSync(baseAssets, { withFileTypes: true })) {
+    for (const entry of identicalInputs
+      ? []
+      : fs.readdirSync(baseAssets, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".css")) {
         continue;
       }
       const source = fs.readFileSync(path.join(baseAssets, entry.name));
-      for (const variant of createControlUiPrecompressedAssetVariants(
+      for (const variant of await createControlUiPrecompressedAssetVariants(
         `assets/${entry.name}`,
         source,
       )) {
         fs.writeFileSync(path.join(baseDist, variant.fileName), variant.source);
       }
     }
-    console.log("Base CSS sidecars normalized with the candidate's canonical compressor.");
-    run(process.execPath, [
-      "--import",
-      loader,
-      "scripts/check-control-ui-performance.mts",
-      "--base-dist",
-      baseDist,
-    ]);
+    if (!identicalInputs) {
+      console.log("Base CSS sidecars normalized with the candidate's canonical compressor.");
+    }
+    try {
+      run(process.execPath, [
+        "--import",
+        loader,
+        "scripts/check-control-ui-performance.mts",
+        "--base-dist",
+        baseDist,
+      ]);
+    } catch (comparisonError) {
+      // Attribute a completed failure before its paired archive is retired. An
+      // interrupted or unlaunchable child must not dispatch more diagnostic work.
+      if (comparisonError instanceof CommandExitError) {
+        for (const [label, dist] of [
+          ["candidate", candidateDist],
+          ["baseline", baseDist],
+        ] as const) {
+          try {
+            console.log(`Control UI ${label} failure attribution:`);
+            run(process.execPath, [
+              "--import",
+              loader,
+              "scripts/check-control-ui-performance.mts",
+              "--report-only",
+              "--module-attribution",
+              "--json",
+              "--dist",
+              dist,
+            ]);
+          } catch (diagnosticError) {
+            console.warn(`${label} attribution failed:`, diagnosticError);
+            if (!(diagnosticError instanceof CommandExitError)) {
+              break;
+            }
+          }
+        }
+      }
+      throw comparisonError;
+    }
   } finally {
     fs.rmSync(temporaryRoot, { recursive: true, force: true });
   }
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   console.error("[control-ui-performance-base] FAILED (exit 1)");

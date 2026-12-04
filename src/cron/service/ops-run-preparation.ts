@@ -13,7 +13,7 @@ import { recomputeUnownedCronSchedules } from "./schedule-maintenance.js";
 import { refreshCronScheduler } from "./scheduler-actor.js";
 import { recordSkippedCronRuns } from "./skipped-runs.js";
 import type { CronRunMode, CronServiceState } from "./state.js";
-import { isImmediateCronRunMode } from "./state.js";
+import { assertCronHostExecutionAllowed, isImmediateCronRunMode } from "./state.js";
 import {
   captureCronServiceMutationSource,
   ensureLoaded,
@@ -126,7 +126,7 @@ async function recomputeManualRunPreflight(
   mode?: CronRunMode,
 ) {
   await recomputeUnownedCronSchedules(state, {
-    ...(isImmediateCronRunMode(mode) ? { preserveExpiredPacedNextRunJobId: id } : {}),
+    ...(isImmediateCronRunMode(mode) ? { preserveDisabledJobId: id } : {}),
     skipScheduleErrorHandling: true,
   });
 }
@@ -146,13 +146,13 @@ export async function inspectManualRunPreflight(
   // Classify source retirement before the generic service-generation fence.
   opts?.commitGuard?.();
   source.assertCurrent();
-  await ensureLoaded(state, { forceReload: true });
+  await ensureLoaded(state);
   opts?.commitGuard?.();
   source.assertCurrent();
   if (state.stopped) {
     return { ok: true, ran: false, reason: "stopped" };
   }
-  // Normalize stale tick state before eligibility checks (#17554). Revalidate
+  // Normalize stale tick state before eligibility checks. Revalidate
   // after notifications too: synchronous owner callbacks can close the caller.
   await recomputeManualRunPreflight(state, id, mode);
   opts?.commitGuard?.();
@@ -178,11 +178,12 @@ export async function inspectManualRunPreflight(
   ) {
     return { ok: true, ran: false, reason: "not-due" };
   }
+  assertCronHostExecutionAllowed(state, job);
   assertCanonicalCronDeliveryMode(job.delivery);
-  if (opts?.onExit && (!isJobEnabled(job) || job.state.autoDisabled)) {
-    return { ok: true, ran: false, reason: "disabled" };
-  }
-  if (mode === "if-enabled" && (!isJobEnabled(job) || job.state.autoDisabled)) {
+  if (
+    (job.requiresOperatorSource || opts?.onExit || mode === "if-enabled") &&
+    (!isJobEnabled(job) || job.state.autoDisabled)
+  ) {
     return { ok: true, ran: false, reason: "disabled" };
   }
   if (!admitsStreamSourceRun(job, opts?.streamScheduleKey, opts?.streamSourceIdentity)) {

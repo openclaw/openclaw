@@ -1,10 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
+import { raceWithTimeout } from "@openclaw/retry";
 import { retainCurrentWorkerNativeSection } from "@openclaw/worker-runtime/worker";
-import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
-import { hasUsableOAuthCredential } from "./credential-state.js";
+import { isRecoverableOAuthRefreshFailure } from "../../shared/oauth-refresh-outcome.js";
+import {
+  evaluateStoredCredentialEligibility,
+  hasUsableOAuthCredential,
+} from "./credential-state.js";
 import {
   createFailedOAuthRefreshFence,
   createOAuthRefreshFence,
@@ -69,7 +73,7 @@ export async function observeOAuthRefreshFenceSettlement<TSnapshot, TResult>(par
   isPending: (snapshot: TSnapshot) => boolean;
   resolve: (snapshot: TSnapshot) => Promise<TResult | null>;
 }): Promise<TResult | null> {
-  const deadline = Date.now() + params.timeoutMs;
+  const deadline = performance.now() + params.timeoutMs;
   while (true) {
     params.signal?.throwIfAborted();
     const snapshot = await observeOAuthRefreshSettlementBeforeDeadline(
@@ -83,11 +87,12 @@ export async function observeOAuthRefreshFenceSettlement<TSnapshot, TResult>(par
     if (!params.isPending(snapshot)) {
       return await params.resolve(snapshot);
     }
-    const remainingMs = deadline - Date.now();
+    const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) {
       throw createOAuthRefreshTimeoutError(params.label, params.timeoutMs);
     }
-    await sleepWithAbort(Math.min(25, remainingMs), params.signal);
+    // Preserve a positive fractional remainder so polling yields until the deadline.
+    await sleepWithAbort(Math.min(25, Math.ceil(remainingMs)), params.signal);
   }
 }
 
@@ -162,6 +167,9 @@ async function runSerializedOAuthRefresh<TData>(
       return isPendingOAuthRefreshFence(credential)
         ? { kind: "observe", generation: credential }
         : { kind: "unavailable" };
+    }
+    if (evaluateStoredCredentialEligibility({ credential }).reasonCode === "expired") {
+      return { kind: "unavailable" };
     }
     return hasUnexpiredOAuthCredential(credential)
       ? { kind: "use", credential, data }
@@ -242,14 +250,17 @@ async function runSerializedOAuthRefresh<TData>(
       await params.commit(claim.data);
       return await params.resolve(claim.credential);
     }
-    const markFailed = async () => {
+    const markFailed = async (restore: boolean) => {
       const failed = await params.backend.withLock<TData | null>((current) => {
         const data = params.parse(current);
         const authoritative = params.readCredential(data);
         if (!isExactOAuthCredential(authoritative, claim.fence)) {
           return { result: null };
         }
-        const nextData = params.writeCredential(data, createFailedOAuthRefreshFence(claim.fence));
+        const nextData = params.writeCredential(
+          data,
+          restore ? claim.credential : createFailedOAuthRefreshFence(claim.fence),
+        );
         return { result: nextData, next: params.serialize(nextData) };
       });
       if (failed) {
@@ -257,12 +268,17 @@ async function runSerializedOAuthRefresh<TData>(
       }
     };
 
-    const settleFailure = async (failure?: { error: unknown }): Promise<null> => {
+    const settleFailure = async (failure?: {
+      error: unknown;
+      providerSettled?: true;
+    }): Promise<null> => {
       const normalizedInitiatingError = failure
         ? toErrorObject(failure.error, "OAuth refresh failed")
         : undefined;
       try {
-        await markFailed();
+        await markFailed(
+          failure?.providerSettled === true && isRecoverableOAuthRefreshFailure(failure.error),
+        );
       } catch (cleanupError) {
         const normalizedCleanupError = toErrorObject(
           cleanupError,
@@ -295,7 +311,7 @@ async function runSerializedOAuthRefresh<TData>(
       try {
         refreshed = await params.refresh(claim.credential, claim.data);
       } catch (error) {
-        return settleFailure({ error });
+        return settleFailure({ error, providerSettled: true });
       }
       if (!refreshed) {
         return settleFailure();
@@ -357,7 +373,7 @@ export async function observeOAuthRefreshSettlement<T>(
   return await observeOAuthRefreshSettlementBeforeDeadline(
     label,
     timeoutMs,
-    Date.now() + timeoutMs,
+    performance.now() + timeoutMs,
     settlement,
     signal,
   );
@@ -370,29 +386,18 @@ async function observeOAuthRefreshSettlementBeforeDeadline<T>(
   settlement: Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  let timeoutHandle: NodeJS.Timeout | undefined;
-  try {
-    return await racePromiseWithAbortSignal(
-      new Promise<T>((resolve, reject) => {
-        timeoutHandle = setTimeout(
-          () => {
-            reject(createOAuthRefreshTimeoutError(label, timeoutMs));
-          },
-          Math.max(0, deadline - Date.now()),
-        );
-        settlement
-          .finally(() => {
-            if (Date.now() >= deadline) {
-              throw createOAuthRefreshTimeoutError(label, timeoutMs);
-            }
-          })
-          .then(resolve, reject);
+  return await raceWithTimeout(
+    () =>
+      settlement.finally(() => {
+        if (performance.now() >= deadline) {
+          throw createOAuthRefreshTimeoutError(label, timeoutMs);
+        }
       }),
-      signal,
-    );
-  } finally {
-    if (timeoutHandle) {
-      clearTimeout(timeoutHandle);
-    }
-  }
+    // performance.now() is fractional; rounding down can expire before the deadline.
+    Math.max(0, Math.ceil(deadline - performance.now())),
+    () => {
+      throw createOAuthRefreshTimeoutError(label, timeoutMs);
+    },
+    { signal },
+  );
 }

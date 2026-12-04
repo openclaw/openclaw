@@ -1,4 +1,4 @@
-import { isSessionLifecycleMutationActive } from "../../sessions/session-lifecycle-admission.js";
+import { collectDeliveryFencingMutationKinds } from "../../sessions/session-controller.lifecycle.js";
 import { assertSessionEntryCreationPublication } from "./session-accessor.sqlite-entry-cache-publication.js";
 import type { SessionEntryCreationOperation } from "./session-accessor.sqlite-entry-cache.types.js";
 import type { CapturedSessionActorStorageOwner } from "./session-actor-storage-binding.js";
@@ -6,15 +6,16 @@ import {
   SessionDeliveryGenerationRevokedError,
   SessionDeliveryGenerationUnavailableError,
 } from "./session-delivery-generation-errors.js";
-import type {
-  SessionGenerationEntry,
-  SessionGenerationFacts,
+import {
+  matchesSessionGeneration,
+  type LeaseFacts,
+  type SessionGenerationEntry,
 } from "./session-delivery-generation.types.js";
 
 /** Actor close owns revocation; every transport effect still reads current owner-held policy. */
 export async function prepareMemorySessionGeneration(
   source: CapturedSessionActorStorageOwner,
-  input: SessionGenerationFacts,
+  input: LeaseFacts,
   onRevoked?: (reason: unknown) => void,
 ) {
   const selected = source.binding;
@@ -45,7 +46,7 @@ export async function prepareMemorySessionGeneration(
   let initial: SessionGenerationEntry | undefined;
   try {
     initial = readEntry();
-    if ((initial?.sessionId ?? null) !== input.sessionId) {
+    if (!matchesSessionGeneration(input, initial)) {
       throw new SessionDeliveryGenerationRevokedError();
     }
   } catch (error) {
@@ -77,12 +78,11 @@ export async function prepareMemorySessionGeneration(
   };
   return {
     assertCurrent,
+    assertNativeTransactionCurrent: Object.assign(() => assertCurrent(), { nativeSource: true }),
     assertDeliveryCurrent() {
       if (
-        isSessionLifecycleMutationActive(source.path, [
-          input.sessionKey,
-          input.sessionId ?? undefined,
-        ])
+        collectDeliveryFencingMutationKinds(source.path, [input.sessionKey, initial?.sessionId])
+          .length
       ) {
         throw new SessionDeliveryGenerationUnavailableError();
       }
@@ -90,7 +90,14 @@ export async function prepareMemorySessionGeneration(
     },
     readSessionSettings() {
       const entry = readCurrent();
-      return { permissionMode: entry?.permissionMode, toolOverrides: entry?.toolOverrides };
+      return (
+        entry && {
+          sessionId: entry.sessionId,
+          lifecycleRevision: entry.lifecycleRevision,
+          permissionMode: entry.permissionMode,
+          toolOverrides: entry.toolOverrides,
+        }
+      );
     },
     prepareRead: () => undefined,
     release() {

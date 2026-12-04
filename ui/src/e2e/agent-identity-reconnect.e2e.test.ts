@@ -1,13 +1,13 @@
-import path from "node:path";
 import { expect, it } from "vitest";
-import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
   pauseVirtualClock,
   reconnectMockGateway,
-  type MockGatewayWindow,
 } from "../test-helpers/control-ui-e2e.ts";
+import { cronJobsListResponse } from "../test-helpers/cron.ts";
+import { captureUiProof } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Agent identity save reconnect" });
@@ -17,26 +17,21 @@ suite.define(() => {
     await suite.withPage({ locale: "en-US" }, async ({ page }) => {
       await page.clock.install();
       const gateway = await installMockGateway(page, {
-        assistantName: "Atlas",
         historyMessages: [],
         methodResponses: {
-          "cron.status": { enabled: true, jobs: 0, nextWakeAtMs: null },
-          "cron.list": {
-            jobs: [],
-            snapshotRevision: "idle",
-            total: 0,
-            offset: 0,
-            limit: 50,
-            hasMore: false,
-            nextOffset: null,
-          },
+          "cron.list": cronJobsListResponse([], { snapshotRevision: "idle" }),
         },
       });
       await page.goto(`${suite.server.baseUrl}chat#token=test-token`);
       await page.locator(".agent-chat__composer-combobox textarea").waitFor();
-      const methods = ["agent.identity.get", "cron.list", "cron.status", "models.list"];
-      // The sidebar defers startup reads until the foreground conversation is ready.
-      await Promise.all(methods.map((method) => gateway.waitForRequest(method)));
+      const methods = ["agent.identity.get", "cron.list", "models.list"];
+      // The sidebar reads the agent's automations and desktop Details reads the session's.
+      await Promise.all([
+        gateway.waitForRequest("agent.identity.get"),
+        gateway.waitForRequest("models.list"),
+        gateway.waitForRequest("cron.list", { match: { agentId: "main" } }),
+        gateway.waitForRequest("cron.list", { match: { sessionKey: "agent:main:main" } }),
+      ]);
       await pauseVirtualClock(page);
       const counts = async () =>
         Object.fromEntries(
@@ -45,6 +40,7 @@ suite.define(() => {
           ),
         );
       const connected = await counts();
+      expect(connected["cron.list"]).toBe(2);
       for (let minute = 0; minute < 10; minute++) {
         await page.clock.runFor(59_999);
         await gateway.emitGatewayEvent("presence", { presence: [] });
@@ -52,50 +48,63 @@ suite.define(() => {
       }
       const idle = await counts();
 
-      await page.evaluate(() => {
-        const fixture = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
-        fixture.setRequestHandler("agent.identity.get", () => {
-          const request = fixture.findRequests("agent.identity.get").at(-1)!;
-          fixture.deliverLatest({
-            type: "res",
-            id: request.id,
-            ok: false,
-            error: {
-              code: "UNAVAILABLE",
-              message: "agent.identity.get unavailable during gateway restart",
-              retryable: true,
-              retryAfterMs: 1_000,
-              details: { reason: "gateway-restarting" },
-            },
-          });
-        });
+      await gateway.setMethodResponse("agent.identity.get", {
+        __mockError: {
+          code: "UNAVAILABLE",
+          message: "agent.identity.get unavailable during gateway restart",
+          retryable: true,
+          retryAfterMs: 1_000,
+          details: { reason: "gateway-restarting" },
+        },
       });
-      await gateway.emitGatewayEvent("config.changed", { hash: "synthetic-restart" });
+      const unaffected = [
+        "models.list",
+        "session.members.listEvidence",
+        "sessions.processes.list",
+        "sessions.describe",
+        "agents.list",
+        "agent.identity.get",
+      ];
+      // Keep the normal one-minute Processes poll outside the config-change measurement.
+      const processReads = (await gateway.getRequests("sessions.processes.list")).length;
+      await page.clock.fastForward(60_000);
+      await gateway.waitForRequest("sessions.processes.list", { after: processReads });
+      const beforeProfiles = await Promise.all(
+        unaffected.map(async (method) => (await gateway.getRequests(method)).length),
+      );
+      for (const changedPaths of [
+        ["browser.profiles.temporary"],
+        ["browser.profiles"],
+        ["ui.prefs.sidebarEntries"],
+        ["logging.level"],
+        ["browser.headless"],
+      ]) {
+        await gateway.emitGatewayEvent("config.changed", { changedPaths });
+        await page.clock.runFor(1_000);
+      }
+      expect(
+        await Promise.all(
+          unaffected.map(async (method) => (await gateway.getRequests(method)).length),
+        ),
+      ).toEqual(beforeProfiles);
+
+      await gateway.emitGatewayEvent("config.changed", {
+        hash: "synthetic-restart",
+        changedPaths: ["agents.entries.main.identity"],
+      });
       await page.clock.runFor(1_000);
       const beforeDrain = await counts();
       await gateway.emitGatewayEvent("shutdown", { restartExpectedMs: 1_500 });
       await page.clock.runFor(600_000);
       const afterDrain = await counts();
-      const drainCalls = Object.fromEntries(
-        methods.map((method) => [method, afterDrain[method] - beforeDrain[method]]),
-      );
-      console.log(
-        JSON.stringify({ connected, idle, idleMinutes: 10, drainMinutes: 10, drainCalls }),
-      );
-      await page.evaluate(() => {
-        (window as MockGatewayWindow).openclawControlUiE2eGateway!.setRequestHandler(
-          "agent.identity.get",
-          ({ respond }) =>
-            respond({ agentId: "main", name: "Cedar", avatar: "🌻", nameSource: "agent" }),
-        );
+      await gateway.setMethodResponse("agent.identity.get", {
+        agentId: "main",
+        name: "Cedar",
       });
       await page.clock.resume();
       await reconnectMockGateway(page, gateway);
-      await expect
-        .poll(() => page.locator(".agent-chat__welcome-identity h2").textContent())
-        .toBe("Cedar");
-      expect(idle).toEqual(connected);
-      expect(Object.values(drainCalls)).toEqual([0, 0, 0, 0]);
+      await page.getByPlaceholder("Message Cedar", { exact: true }).waitFor();
+      expect({ idle, afterDrain }).toEqual({ idle: connected, afterDrain: beforeDrain });
     });
   });
 
@@ -105,20 +114,18 @@ suite.define(() => {
       await suite.withPage(
         { locale: "en-US", viewport: { width: 1280, height: 900 } },
         async ({ page }) => {
-          const artifacts = createControlUiE2eArtifactDir("agent-identity-reconnect");
           const config = { agents: { entries: { main: {} } } };
           const gateway = await installMockGateway(page, {
-            featureMethods: [...defaultControlUiFeatureMethods, "agents.update"],
+            featureMethods: [
+              ...defaultControlUiFeatureMethods,
+              "agents.list",
+              "agents.update",
+              "config.get",
+              "agent.identity.get",
+            ],
             methodResponses: {
               "agents.update": { ok: true },
-              "config.get": {
-                config,
-                sourceConfig: config,
-                hash: "identity-fixture",
-                issues: [],
-                raw: JSON.stringify(config),
-                valid: true,
-              },
+              "config.get": sourceConfigSnapshot(config, "identity-fixture"),
             },
           });
           await page.goto(`${suite.server.baseUrl}chat#token=test-token`);
@@ -134,29 +141,20 @@ suite.define(() => {
             .toBe(true);
           await page.goto(`${suite.server.baseUrl}settings/agents/main/overview#token=test-token`);
           const name = page.locator(".agent-identity-editor__fields input").first();
-          const save = page
-            .locator(".agent-identity-editor__actions")
-            .getByRole("button", { name: /^(Save|Saving…)$/u });
-          await name.fill("Lunar museum guide");
           const before = (await gateway.getRequests(heldMethod)).length;
           await gateway.deferNext(heldMethod);
-          await save.click();
+          await name.fill("Lunar museum guide");
           await gateway.waitForRequest(heldMethod, { after: before });
-          await expect.poll(() => save.textContent()).toContain("Saving");
+          const beforeRetry = (await gateway.getRequests("agents.update")).length;
           await reconnectMockGateway(page, gateway);
-          await page.screenshot({
-            path: path.join(artifacts, "reconnected.png"),
-            animations: "disabled",
-          });
-          expect(await name.inputValue()).toBe("Lunar museum guide");
+          await captureUiProof(suite, page, "identity", "reconnected.png");
+          const retried = await gateway.waitForRequest("agents.update", { after: beforeRetry });
+          expect(retried.params).toMatchObject({ agentId: "main", name: "Lunar museum guide" });
           await expect.poll(() => name.isEnabled()).toBe(true);
-          await expect.poll(() => save.isEnabled()).toBe(true);
-          await name.fill("Lunar museum curator");
           const updates = (await gateway.getRequests("agents.update")).length;
-          await save.click();
+          await name.fill("Lunar museum curator");
           const request = await gateway.waitForRequest("agents.update", { after: updates });
           expect(request.params).toMatchObject({ agentId: "main", name: "Lunar museum curator" });
-          await expect.poll(() => save.textContent()).toContain("Save");
           await expect.poll(() => name.isEnabled()).toBe(true);
         },
       );

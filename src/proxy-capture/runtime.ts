@@ -2,15 +2,16 @@
 import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { URL } from "node:url";
-import { isHeadersLike } from "../infra/fetch-headers.js";
-import {
-  hasRegisteredSecretValuesForRedaction,
-  redactRegisteredSecretValues,
-} from "../logging/secret-redaction-registry.js";
+import { hasRegisteredSecretValuesForRedaction } from "../logging/secret-redaction-registry.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveEnabledDebugProxySettings, type DebugProxySettings } from "./env.js";
-import { redactedCaptureHeaders, REDACTED_CAPTURE_HEADER_VALUE } from "./header-redaction.js";
+import {
+  type CaptureShortValueRedactor,
+  prepareCaptureRequestHeaders,
+  redactCaptureText,
+  redactedCaptureHeaders,
+} from "./header-redaction.js";
 import { isDebugProxyCaptureDeferred } from "./runtime-deferral.js";
 import { installDebugProxyGlobalFetchPatch } from "./runtime-fetch-patch.js";
 import {
@@ -125,25 +126,26 @@ function redactCaptureUrl(rawUrl: string): string {
     : `${url.protocol}//redacted.invalid/%5BREDACTED%5D`;
 }
 
-function redactCaptureText(value: string): string {
-  return redactRegisteredSecretValues(value, () => REDACTED_CAPTURE_HEADER_VALUE);
-}
-
-function redactCapturePayload(value: string | Buffer | null | undefined): string | Buffer | null {
-  if (typeof value === "string") {
-    return redactCaptureText(value);
+function redactCapturePayload(
+  value: string | Buffer | null | undefined,
+  redactShort?: CaptureShortValueRedactor,
+  truncated = false,
+): string | Buffer | null {
+  if (value == null) {
+    return null;
   }
-  if (!Buffer.isBuffer(value)) {
-    return value ?? null;
+  if (Buffer.isBuffer(value) && !isUtf8(value)) {
+    // Binary frames can mix arbitrary bytes with credential text.
+    return redactShort || hasRegisteredSecretValuesForRedaction()
+      ? REDACTED_CAPTURE_BINARY_PAYLOAD
+      : value;
   }
-  if (!isUtf8(value)) {
-    // Binary frames can mix arbitrary bytes with credential text. Once any
-    // resolved secret exists, omit their contents instead of guessing safely.
-    return hasRegisteredSecretValuesForRedaction() ? REDACTED_CAPTURE_BINARY_PAYLOAD : value;
+  const text = typeof value === "string" ? value : value.toString("utf8");
+  const redacted = redactCaptureText(text, redactShort, truncated);
+  if (redacted === text) {
+    return value;
   }
-  const text = value.toString("utf8");
-  const redacted = redactCaptureText(text);
-  return redacted === text ? value : Buffer.from(redacted, "utf8");
+  return typeof value === "string" ? redacted : Buffer.from(redacted, "utf8");
 }
 
 function redactedCaptureJson(
@@ -178,7 +180,7 @@ function createHttpCaptureEventBase(params: {
   };
 }
 
-/** @deprecated Use initializeDebugProxyCaptureAsync for worker-backed capture. Final compatibility day: 2026-12-31. */
+/** @deprecated Use initializeDebugProxyCaptureAsync for worker-backed capture. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function initializeDebugProxyCapture(
   mode: string,
   resolved?: DebugProxySettings,
@@ -211,7 +213,7 @@ export function initializeDebugProxyCapture(
   installDebugProxyGlobalFetchPatch(owner, captureInstalledFetch, deps);
 }
 
-/** @deprecated Use captureHttpExchangeAsync and await capture finalization at shutdown. Final compatibility day: 2026-12-31. */
+/** @deprecated Use captureHttpExchangeAsync and await capture finalization at shutdown. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function captureHttpExchange(
   params: HttpCaptureParams,
   resolved?: DebugProxySettings,
@@ -346,35 +348,41 @@ function captureOwnedHttpExchange(
   const method = params.method;
   const transport = params.transport;
   const responseStatus = params.response.status;
-  const requestBody =
-    typeof params.requestBody === "string" || Buffer.isBuffer(params.requestBody)
-      ? params.requestBody
-      : null;
-  const rawRequestContentType = params.requestHeaders
-    ? isHeadersLike(params.requestHeaders)
-      ? (params.requestHeaders.get("content-type") ?? undefined)
-      : params.requestHeaders["content-type"]
-    : undefined;
-  const requestContentType =
-    rawRequestContentType === undefined ? undefined : redactCaptureText(rawRequestContentType);
-  const rawResponseContentType =
-    typeof params.response.headers?.get === "function"
-      ? (params.response.headers.get("content-type") ?? undefined)
-      : undefined;
-  const responseContentType =
-    rawResponseContentType === undefined ? undefined : redactCaptureText(rawResponseContentType);
+  let responseContentType: string | undefined;
   let responseHeadersJson: string | undefined;
   let metaJson: string | undefined;
   let meta: unknown;
   let requestWrite: void | Promise<void>;
+  let redactShort: CaptureShortValueRedactor | undefined;
   try {
-    responseHeadersJson =
-      params.response.headers && typeof params.response.headers.entries === "function"
-        ? runtime.safeJsonString(redactedCaptureHeaders(params.response.headers))
-        : undefined;
+    const body = params.requestBody;
+    const requestBody =
+      typeof body === "string" || Buffer.isBuffer(body)
+        ? body
+        : body instanceof Uint8Array
+          ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+          : null;
     // Metadata must not change while response reading or cold worker admission awaits.
     metaJson = redactedCaptureJson(params.meta, runtime.safeJsonString);
     meta = metaJson === undefined ? undefined : JSON.parse(metaJson);
+    const request = prepareCaptureRequestHeaders(
+      params.requestHeaders,
+      Array.isArray(params.meta?.sensitiveRequestHeaderNames)
+        ? params.meta.sensitiveRequestHeaderNames.filter(
+            (name): name is string => typeof name === "string",
+          )
+        : undefined,
+    );
+    redactShort = request.redactShort;
+    const headers = params.response.headers;
+    responseHeadersJson =
+      typeof headers?.entries === "function"
+        ? runtime.safeJsonString(redactedCaptureHeaders(headers, redactShort))
+        : undefined;
+    const contentType =
+      typeof headers?.get === "function" ? headers.get("content-type") : undefined;
+    responseContentType =
+      contentType == null ? undefined : redactCaptureText(contentType, redactShort);
     requestWrite = writeCaptureEvent(
       owner,
       {
@@ -387,20 +395,11 @@ function captureOwnedHttpExchange(
           flowId,
           method,
         }),
-        contentType: requestContentType,
-        headersJson: runtime.safeJsonString(
-          redactedCaptureHeaders(
-            params.requestHeaders,
-            Array.isArray(params.meta?.sensitiveRequestHeaderNames)
-              ? params.meta.sensitiveRequestHeaderNames.filter(
-                  (name): name is string => typeof name === "string",
-                )
-              : undefined,
-          ),
-        ),
+        contentType: request.contentType,
+        headersJson: runtime.safeJsonString(request.headers),
         metaJson,
       },
-      { data: redactCapturePayload(requestBody), contentType: requestContentType },
+      { data: redactCapturePayload(requestBody, redactShort), contentType: request.contentType },
       execution,
     );
   } catch (error) {
@@ -450,7 +449,10 @@ function captureOwnedHttpExchange(
       // Join first, then redact: secrets and UTF-8 code points can cross chunks.
       const payload =
         "buffer" in result
-          ? { data: redactCapturePayload(result.buffer), contentType: responseContentType }
+          ? {
+              data: redactCapturePayload(result.buffer, redactShort, result.status !== "captured"),
+              contentType: responseContentType,
+            }
           : undefined;
       if (completion && requestSettled) {
         // The reader starts promptly; only terminal persistence waits for the request.
@@ -522,7 +524,7 @@ function captureOwnedWsEvent(
 }
 
 // Websocket seams call this directly because Node fetch patching cannot observe frame traffic.
-/** @deprecated Use captureWsEventAsync and await capture finalization at shutdown. Final compatibility day: 2026-12-31. */
+/** @deprecated Use captureWsEventAsync and await capture finalization at shutdown. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function captureWsEvent(
   params: WsCaptureParams,
   resolved?: DebugProxySettings,

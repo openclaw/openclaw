@@ -6,6 +6,7 @@ import {
 import type { SkillLibrarySelection } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { resolveNodeExecEligibilityAsync } from "../../agents/exec-defaults.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { prepareWorkspaceSkillStatus } from "../../skills/discovery/status.js";
 import { ensureSkillsWatcher, refreshSkillsDiscovery } from "../../skills/runtime/refresh.js";
 import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
@@ -15,8 +16,7 @@ import {
   resolveSkillsAgentWorkspace,
   type ResolvedSkillsWorkspace,
 } from "./skills-workspace-handler.js";
-import type { GatewayRequestHandler } from "./types.js";
-import { assertValidParams } from "./validation.js";
+import { defineValidatedGatewayHandler } from "./validation.js";
 
 export async function buildRemoteAwareWorkspaceSkillStatus(
   resolved: ResolvedSkillsWorkspace,
@@ -42,48 +42,44 @@ export async function buildRemoteAwareWorkspaceSkillStatus(
   });
 }
 
-export const handleSkillsStatus: GatewayRequestHandler = async ({
-  params,
-  respond,
-  context,
-  client,
-  signal,
-  hasCurrentClientAuthority,
-}) => {
-  if (!assertValidParams(params, validateSkillsStatusParams, "skills.status", respond)) {
-    return;
-  }
-  const agentId = params.agentId ?? tryResolveAmbientOwnerAgentId(context.getRuntimeConfig());
-  const resolved = resolveSkillsAgentWorkspace({ ...params, agentId }, context);
-  if (!resolved.ok) {
-    respond(false, undefined, resolved.error);
-    return;
-  }
-  await withSessionDiscoveryAccess(
-    {
-      client,
-      context,
-      respond,
-      signal,
-      hasCurrentClientAuthority,
-      sessionKey: params.sessionKey,
-      agentId: resolved.agentId,
-      changedError: errorShape(ErrorCodes.INVALID_REQUEST, "Session changed; retry."),
-    },
-    async (entry) => {
-      await ensureSkillsWatcher({
-        workspaceDir: resolved.workspaceDir,
-        config: resolved.cfg,
+export const handleSkillsStatus = defineValidatedGatewayHandler(
+  "skills.status",
+  validateSkillsStatusParams,
+  async ({ params, respond, context, client, signal }) => {
+    const agentId =
+      params.agentId ??
+      parseAgentSessionKey(params.sessionKey)?.agentId ??
+      tryResolveAmbientOwnerAgentId(context.getRuntimeConfig());
+    const resolved = resolveSkillsAgentWorkspace({ agentId }, context);
+    if (!resolved.ok) {
+      respond(false, undefined, resolved.error);
+      return;
+    }
+    await withSessionDiscoveryAccess(
+      {
+        client,
+        context,
+        respond,
+        signal,
+        sessionKey: params.sessionKey,
         agentId: resolved.agentId,
-      });
-      if (params.refresh === true) {
-        await refreshSkillsDiscovery({ config: resolved.cfg });
-      }
-      const { report } = await buildRemoteAwareWorkspaceSkillStatus(
-        resolved,
-        entry?.skillLibrarySelections,
-      );
-      return report;
-    },
-  );
-};
+        changedError: errorShape(ErrorCodes.INVALID_REQUEST, "Session changed; retry."),
+      },
+      async (entry) => {
+        await ensureSkillsWatcher({
+          workspaceDir: resolved.workspaceDir,
+          config: resolved.cfg,
+          agentId: resolved.agentId,
+        });
+        if (params.refresh === true) {
+          await refreshSkillsDiscovery({ config: resolved.cfg });
+        }
+        const { report } = await buildRemoteAwareWorkspaceSkillStatus(
+          resolved,
+          entry?.skillLibrarySelections,
+        );
+        return report;
+      },
+    );
+  },
+);

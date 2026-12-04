@@ -23,6 +23,16 @@ function writeJson(file, value) {
   fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+export function residentPackageManifestBytes(packedBytes) {
+  const manifest = JSON.parse(packedBytes.toString());
+  // src/update/prepare-package.ts:115-128 removes these development-only fields.
+  delete manifest.devDependencies;
+  if (manifest.scripts) {
+    delete manifest.scripts.prepare;
+  }
+  return Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+}
+
 // npm owns dependency reification. Compare the immutable application payload,
 // including its complete dist inventory, separately from installed node_modules.
 export function readWorkerCellPackageIdentity(packageRoot) {
@@ -82,7 +92,7 @@ export async function resolveWorkerCellFunctionBinding(
   symbol,
   parser,
 ) {
-  const ts = await import("typescript/unstable/ast");
+  const ts = await import("typescript/ast");
   const root = fs.realpathSync(packageRoot);
   const sources = [];
   for (const relative of Object.keys(identity.files)) {
@@ -213,7 +223,7 @@ async function main() {
       );
     }
     writeJson(path.join(artifacts, "candidate-package-identity.json"), expected);
-  } else if (mode === "installed") {
+  } else if (mode === "installed" || mode === "installed-resident") {
     const expected = readJson(path.join(artifacts, "candidate-package-identity.json"));
     let tarballBytes;
     try {
@@ -222,6 +232,13 @@ async function main() {
       throw new Error("Candidate tarball changed: cannot read the frozen tarball", { cause });
     }
     assert.equal(hash(tarballBytes), expected.sha256, "Candidate tarball changed");
+    const expectedFiles = { ...expected.files };
+    if (mode === "installed-resident") {
+      const manifest = residentPackageManifestBytes(
+        execFileSync("tar", ["-xOf", candidateTarball, "package/package.json"]),
+      );
+      expectedFiles["package.json"] = { sha256: hash(manifest), size: manifest.byteLength };
+    }
     let actual;
     try {
       actual = readWorkerCellPackageIdentity(packageRoot);
@@ -234,7 +251,7 @@ async function main() {
     assertWorkerCellPackageIdentity(actual, {
       version: expected.version,
       buildInfo: expected.buildInfo,
-      files: expected.files,
+      files: expectedFiles,
     });
     writeJson(path.join(artifacts, "installed-package-identity.json"), {
       cli: fs.realpathSync(path.join(packageRoot, "openclaw.mjs")),

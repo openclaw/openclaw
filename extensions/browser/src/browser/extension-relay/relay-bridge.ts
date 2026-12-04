@@ -14,8 +14,14 @@ import {
   type RelayCommandBody,
   type RelayTabInfo,
   type RelayToExtensionMessage,
+  toErrorPayload,
 } from "./relay-protocol.js";
 import { RelaySessionOwner, type RelaySessionClient } from "./relay-session-owner.js";
+import {
+  type PageRefusal,
+  classifyPageRefusal,
+  warnOnChangedPageRefusal,
+} from "./target-refusal.js";
 
 const log = createSubsystemLogger("browser").child("extension-relay");
 
@@ -47,6 +53,7 @@ type PendingExtensionCommand = {
 
 type TabState = {
   info: RelayTabInfo;
+  lastWarnedRefusal?: PageRefusal;
   claimants: Set<{ client: CdpClientState }>;
   /** Target identity lasts until access/extension loss; only the session ends on detach. */
   target?: { id: string; sessionId?: string };
@@ -69,15 +76,6 @@ type ExtensionIdentity = {
   browserVersion: string;
   extensionVersion: string;
 };
-
-function toErrorPayload(
-  id: number | null,
-  sessionId: string | undefined,
-  message: string,
-  code = -32000,
-): string {
-  return JSON.stringify({ id, ...(sessionId ? { sessionId } : {}), error: { code, message } });
-}
 
 /**
  * One relay bridge per extension-driver profile. Accepts at most one extension
@@ -105,16 +103,7 @@ export class ExtensionRelayBridge {
   private latestPromotedCandidateOrdinal = 0;
   private pingTimer: NodeJS.Timeout | null = null;
   private missedPongs = 0;
-  private readonly onStateChange?: () => void;
   private readonly connectionEvents = new EventTarget();
-
-  constructor(
-    opts: {
-      onStateChange?: () => void;
-    } = {},
-  ) {
-    this.onStateChange = opts.onStateChange;
-  }
 
   /** True once an extension socket completed its hello handshake. */
   get extensionConnected(): boolean {
@@ -126,21 +115,18 @@ export class ExtensionRelayBridge {
     if (this.extensionConnected) {
       return true;
     }
-    const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(), timeoutMs);
+    const timeout = AbortSignal.timeout(timeoutMs);
     try {
       await once(this.connectionEvents, "ready", {
-        signal: AbortSignal.any([signal, timeout.signal]),
+        signal: AbortSignal.any([signal, timeout]),
       });
       return this.extensionConnected;
     } catch (error) {
       signal.throwIfAborted();
-      if (timeout.signal.aborted) {
+      if (timeout.aborted) {
         return false;
       }
       throw error;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -204,8 +190,8 @@ export class ExtensionRelayBridge {
     const candidateOrdinal = this.nextExtensionCandidateOrdinal++;
     let candidateState: "awaiting-hello" | "active" | "rejected" = "awaiting-hello";
     this.extensionCandidates.add(socket);
-    const helloTimer = onHelloTimeout && setTimeout(onHelloTimeout, EXTENSION_HELLO_TIMEOUT_MS);
-    helloTimer?.unref?.();
+    const helloTimer =
+      onHelloTimeout && setTimeout(onHelloTimeout, EXTENSION_HELLO_TIMEOUT_MS).unref();
     const rejectCandidate = (code: number, reason: string) => {
       candidateState = "rejected";
       this.extensionCandidates.delete(socket);
@@ -253,7 +239,6 @@ export class ExtensionRelayBridge {
         this.syncTabs(msg.tabs);
         this.startPing();
         this.connectionEvents.dispatchEvent(new Event("ready"));
-        this.onStateChange?.();
         return;
       }
       if (this.extension?.socket !== socket) {
@@ -271,7 +256,6 @@ export class ExtensionRelayBridge {
       this.extensionCandidates.delete(socket);
       if (this.extension?.socket === socket) {
         this.handleExtensionGone();
-        this.onStateChange?.();
       }
     };
     return { onMessage, onClose };
@@ -348,6 +332,7 @@ export class ExtensionRelayBridge {
       tab.attaching = undefined;
       tab.retiring = undefined;
       tab.target = undefined;
+      tab.lastWarnedRefusal = undefined;
     }
   }
 
@@ -363,13 +348,11 @@ export class ExtensionRelayBridge {
         owner.socket.close(4000, "extension heartbeat timeout");
         if (this.extension === owner) {
           this.handleExtensionGone();
-          this.onStateChange?.();
         }
         return;
       }
       this.sendToExtension({ type: "ping" });
-    }, EXTENSION_PING_INTERVAL_MS);
-    this.pingTimer.unref?.();
+    }, EXTENSION_PING_INTERVAL_MS).unref();
   }
 
   private stopPing(): void {
@@ -395,8 +378,7 @@ export class ExtensionRelayBridge {
       const timer = setTimeout(() => {
         this.pendingExtension.delete(seq);
         reject(new Error(`extension relay command timed out: ${command.type}`));
-      }, resolveExtensionRelayCommandTimeoutMs(command));
-      timer.unref?.();
+      }, resolveExtensionRelayCommandTimeoutMs(command)).unref();
       this.pendingExtension.set(seq, { resolve, reject, timer });
       if (signal) {
         abortListener = addAbortListener(signal, () => {
@@ -576,6 +558,16 @@ export class ExtensionRelayBridge {
         },
       );
       current.restoreAttachment = false;
+      // Chrome stops requestAnimationFrame in a hidden tab, and Playwright's click
+      // waits on it. Playwright's default bootstrap sent this; noDefaults drops it
+      // together with the forced light color scheme. It runs after the target is set
+      // so a failure leaves a known attachment that detachUnusedAttachments releases.
+      await this.callExtension({
+        type: "cdp",
+        tabId,
+        method: "Emulation.setFocusEmulationEnabled",
+        params: { enabled: true },
+      });
       return attached;
     });
     tab.attaching = attaching;
@@ -621,7 +613,7 @@ export class ExtensionRelayBridge {
     // Tabs can arrive while Chrome attaches the previous batch. Visit each tab
     // generation once; only Chrome's permanent page refusal permits an omission.
     const identities = new Map<TabState, string | undefined>();
-    const skipped = new Map<TabState, { url: string; reason: string }>();
+    const skipped = new Map<TabState, PageRefusal | undefined>();
     while (this.extensionConnected) {
       const pending = [...this.tabs].filter(
         ([, tab]) =>
@@ -641,16 +633,7 @@ export class ExtensionRelayBridge {
               identities.set(tab, targetId);
             });
           } catch (error) {
-            // Exact Chromium page restrictions, not attachment conflicts,
-            // permission failures, timeouts, or retired tab generations.
-            if (
-              error instanceof Error &&
-              (error.message === "The extensions gallery cannot be scripted." ||
-                error.message === "Cannot access a chrome:// URL" ||
-                error.message === "Cannot access a chrome-extension:// URL of different extension")
-            ) {
-              skipped.set(tab, { url, reason: error.message });
-            }
+            skipped.set(tab, classifyPageRefusal(error, url));
           }
         }),
       );
@@ -665,13 +648,14 @@ export class ExtensionRelayBridge {
       }
       const refusal = skipped.get(tab);
       if (refusal && refusal.url === tab.info.url) {
-        log.warn(`Skipping tab ${tabId} during target enumeration: ${refusal.reason}`);
+        warnOnChangedPageRefusal(tab, refusal, log.warn);
         continue;
       }
       const targetId = identities.get(tab);
       if (!targetId || (!tab.target?.sessionId && this.autoAttachRecipients(tabId).length > 0)) {
         return { error: "Target identities are unavailable" };
       }
+      tab.lastWarnedRefusal = undefined;
       targetInfos.push(this.targetInfoForTab(tab, targetId));
     }
     return { targetInfos };
@@ -1246,4 +1230,3 @@ export class ExtensionRelayBridge {
     this.tabs.clear();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

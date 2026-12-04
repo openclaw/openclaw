@@ -69,7 +69,6 @@ async function publishGeneratedTlsOutput(
 // fingerprint advertised to clients.
 export type GatewayTlsRuntime = {
   enabled: boolean;
-  required: boolean;
   certPath?: string;
   keyPath?: string;
   caPath?: string;
@@ -208,7 +207,7 @@ export async function loadGatewayTlsServerRuntime(
   log?: GatewayTlsLog,
 ): Promise<GatewayTlsRuntime> {
   if (!cfg || cfg.enabled !== true) {
-    return { enabled: false, required: false };
+    return { enabled: false };
   }
 
   const autoGenerate = cfg.autoGenerate !== false;
@@ -224,7 +223,7 @@ export async function loadGatewayTlsServerRuntime(
       : path.join(baseDir, "gateway-key.pem"),
   );
   const caPath = cfg.caPath ? resolveUserPath(cfg.caPath) : undefined;
-  const runtime = { enabled: false, required: true, certPath, keyPath };
+  const runtime = { enabled: false, certPath, keyPath };
 
   const hasCert = await pathExists(certPath);
   const hasKey = await pathExists(keyPath);
@@ -251,6 +250,18 @@ export async function loadGatewayTlsServerRuntime(
     const cert = await readTlsLeafFile(certPath);
     const key = await readTlsLeafFile(keyPath);
     const ca = caPath ? await fs.readFile(caPath, "utf8") : undefined;
+    if (ca !== undefined) {
+      // OpenSSL silently skips malformed CA material, including a truncated final PEM.
+      const [, ...certificates] = ca
+        .replace(/^\uFEFF/u, "")
+        .split(/^-----BEGIN (?=(?:TRUSTED |X509 )?CERTIFICATE-----)/mu);
+      if (certificates.length === 0) {
+        throw new Error("CA bundle contains no certificates");
+      }
+      for (const pem of certificates) {
+        void new X509Certificate(`-----BEGIN ${pem}`);
+      }
+    }
     const x509 = new X509Certificate(cert);
     const fingerprintSha256 = normalizeTlsFingerprint(x509.fingerprint256 ?? "");
 

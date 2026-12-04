@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import OpenClawDiscovery
+@testable import OpenClawDiscovery
 import OpenClawIPC
 import OpenClawKit
 import Testing
@@ -110,6 +110,8 @@ struct OnboardingViewSmokeTests {
             }
             GatewayLaunchAgentManager.setTestingDisableLaunchAgentMarkerURL(marker)
             GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true)
+            GatewayLaunchAgentManager.setTestingDaemonStatusPayload(
+                #"{"ok":true,"service":{"runtimeIntent":{"status":"known","stored":false,"revision":"absent"}}}"#)
             let manager = GatewayProcessManager.shared
             let previousStatus = manager.status
             let previousOwnership = manager.gatewayOwnership
@@ -120,6 +122,7 @@ struct OnboardingViewSmokeTests {
             defer {
                 GatewayLaunchAgentManager.setTestingDisableLaunchAgentMarkerURL(nil)
                 GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(false)
+                GatewayLaunchAgentManager.setTestingDaemonStatusPayload(nil)
                 GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
                 manager.retainedServiceCLI = previousRetainedCLI
                 AppDefaults.standard.set(previousResume, forKey: GatewayLaunchAgentManager.resumeCommandKey)
@@ -165,8 +168,15 @@ struct OnboardingViewSmokeTests {
             let requiresSetup = managedAttachment || ["unreadable", "fresh", "fresh-recommended"].contains(scenario)
 
             #expect(!view.cliInstalled)
-            try #require(view.pageOrder == (requiresSetup ? [0, 1, 2, 3] : [0, 1, 3]))
-            #expect(view.activePageIndex(for: 2) == (requiresSetup ? view.cliPageIndex : view.aiPageIndex))
+            let reachability = MacOpenClawIDFeature.isEnabled ? [5] : []
+            let expectedOrder = scenario == "remote"
+                ? [0, 4, 3]
+                : (requiresSetup ? [0, 2, 3] : [0, 3]) + reachability
+            try #require(view.pageOrder == expectedOrder)
+            // Remote setup visits the remote connection page (4) before AI setup.
+            #expect(view.activePageIndex(for: 1) == (scenario == "remote"
+                    ? 4
+                    : (requiresSetup ? view.cliPageIndex : view.aiPageIndex)))
             if scenario == "fresh-recommended" {
                 #expect(view.selectedConnectionMode == .local)
                 #expect(view.isConnectionSelectionBlocking)
@@ -181,6 +191,9 @@ struct OnboardingViewSmokeTests {
     }
 
     @Test func `discovered gateway summary uses localized runtime strings`() {
+        #expect(
+            OnboardingView.remoteChoiceSubtitle(discoveredGatewayCount: 0) ==
+                "Find gateways on your network.")
         #expect(
             OnboardingView.remoteChoiceSubtitle(discoveredGatewayCount: 1) ==
                 "1 gateway found on your network — click for connection instructions.")
@@ -212,7 +225,7 @@ struct OnboardingViewSmokeTests {
 
         #expect(foreign.subtitle ==
             "Port 55636 already in use (node pid 1402). Choose a different Gateway port for profile p2380.")
-        #expect(managed.subtitle == "Existing gateway detected (node pid 2380). Will attach.")
+        #expect(managed.subtitle == "OpenClaw is already running here. Setup will use it.")
         #expect(inactiveUnexpected.subtitle == "Port 18789 already in use (python pid 3301). Will attach.")
     }
 
@@ -292,27 +305,28 @@ struct OnboardingViewSmokeTests {
         #expect(secondaryInvocations == (actions == "dual" ? 1 : 0))
     }
 
-    @Test func `configured flows end at AI setup and hand off to the dashboard`() {
-        // Everything after working inference (memory import, permissions,
-        // channels, hatch) belongs to the dashboard custodian onboarding.
+    @Test func `builds with OpenClaw ID keep the local reachability page`() {
+        // Memory import, permissions, channels and hatch remain Dashboard-owned.
+        // Only the optional OpenClaw ID reachability offer follows AI setup.
         #expect(OnboardingView.pageOrder(
             for: .local,
-            requiresCLIInstall: true) == [0, 1, 2, 3])
+            requiresCLIInstall: true,
+            openClawIDEnabled: true) == [0, 2, 3, 5])
         #expect(OnboardingView.pageOrder(
             for: .local,
-            requiresCLIInstall: false) == [0, 1, 3])
-        #expect(OnboardingView.pageOrder(
-            for: .remote,
-            requiresCLIInstall: true) == [0, 1, 3])
-        #expect(OnboardingView.pageOrder(
-            for: .remote,
-            requiresCLIInstall: false) == [0, 1, 3])
+            requiresCLIInstall: false,
+            openClawIDEnabled: true) == [0, 3, 5])
     }
 
-    @Test func `set up later keeps the native ready page`() {
+    @Test func `builds without OpenClaw ID skip the reachability page`() {
         #expect(OnboardingView.pageOrder(
-            for: .unconfigured,
-            requiresCLIInstall: false) == [0, 1, 9])
+            for: .local,
+            requiresCLIInstall: true,
+            openClawIDEnabled: false) == [0, 2, 3])
+        #expect(OnboardingView.pageOrder(
+            for: .local,
+            requiresCLIInstall: false,
+            openClawIDEnabled: false) == [0, 3])
     }
 
     @Test func `reopened onboarding preserves configure later selection`() {
@@ -323,17 +337,20 @@ struct OnboardingViewSmokeTests {
 
         #expect(view.selectedConnectionMode == .unconfigured)
         #expect(!view.isConnectionSelectionBlocking)
-        #expect(view.pageOrder == [0, 1, 9])
+        #expect(view.pageOrder == [0, 9])
         #expect(state.connectionMode == .unconfigured)
     }
 
-    @Test func `advancing from recommended this Mac commits local mode`() {
+    @Test func `use this Mac on the welcome page commits local setup in one action`() {
         let state = AppState(preview: true)
         state.onboardingSeen = false
         state.connectionMode = .unconfigured
         let view = OnboardingView(state: state)
 
-        view.commitRecommendedConnectionIfNeeded(for: view.connectionPageIndex)
+        #expect(view.activePageIndex == view.welcomePageIndex)
+        #expect(view.buttonTitle == "Use this Mac")
+        #expect(view.canAdvance)
+        view.handleNext()
 
         #expect(state.connectionMode == .local)
     }
@@ -387,7 +404,10 @@ struct OnboardingViewSmokeTests {
                 afterFreshInstall: afterFreshInstall)
 
             #expect(!outcome.ready)
-            #expect(OnboardingView.pageOrder(for: .local, requiresCLIInstall: !outcome.ready) == [0, 1, 2, 3])
+            #expect(OnboardingView.pageOrder(
+                for: .local,
+                requiresCLIInstall: !outcome.ready,
+                openClawIDEnabled: true) == [0, 2, 3, 5])
             #expect(outcome.status == "OpenClaw is paused. Resume it, then retry setup to start the Gateway.")
         }
     }
@@ -569,6 +589,11 @@ struct OnboardingViewSmokeTests {
             aiPageIndex: 3,
             connectionMode: .remote,
             connected: false))
+    }
+
+    @Test func `nearby leaves out this Mac's own Gateway`() {
+        let view = OnboardingView(state: AppState(preview: true))
+        #expect(view.gatewayDiscovery.filterLocalGateways)
     }
 
     @Test func `unresolved nearby gateway preserves the saved SSH target`() async {

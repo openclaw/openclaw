@@ -32,14 +32,14 @@ import {
 } from "./scheduled-app-authority.js";
 import { canResolveScheduledConfiguredMcpCreatorAuthority } from "./scheduled-configured-mcp-authority.js";
 import {
-  createIsolatedCodexAppServerClient,
   getLeasedSharedCodexAppServerClient,
   getSharedCodexAppServerClient,
-  releaseLeasedSharedCodexAppServerClient,
+  releaseCodexProbeClient,
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 import { fingerprintJsonObject } from "./thread-fingerprints.js";
 import { resolveCodexAppServerThreadModelSelection } from "./thread-model-selection.js";
+import { prepareCodexThreadPrompt } from "./thread-prompt.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
 
 export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnection) {
@@ -188,20 +188,36 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
           : {}),
         ...(startupAuthProfileId ? { authProfileId: startupAuthProfileId } : {}),
       };
-  const startupAuthAccountCacheKey = usesSupervisionConnection
-    ? undefined
-    : startupPreparedAuth?.kind === "api-key"
-      ? resolveCodexAppServerPreparedApiKeyCacheKey(startupPreparedAuth.apiKey)
-      : startupPreparedAuth?.kind === "profile"
-        ? startupPreparedAuth.snapshot?.secretFreeCacheKey
-        : await resolveCodexAppServerAuthAccountCacheKey({
-            authProfileId: startupAuthProfileId,
-            authProfileStore: attemptAuthProfileStore,
-            agentDir,
-            config: params.config,
-          });
+  // A materialized native binding can supply the early estimate and the later request.
+  const nativeBinding =
+    usesSupervisionConnection && !mutable.startupBinding?.pendingSupervisionBranch
+      ? mutable.startupBinding
+      : undefined;
+  const nativeModel = nativeBinding?.model?.trim();
+  const nativeProvider = nativeBinding?.modelProvider?.trim();
+  const preparedRuntimePrompt =
+    nativeModel && nativeProvider
+      ? prepareCodexThreadPrompt(runtimeParams, { provider: nativeProvider, modelId: nativeModel })
+      : undefined;
+  const startupAuthAccountCacheKey =
+    usesSupervisionConnection || connection.workerHostedCloud || connection.nativeCommandAuth
+      ? undefined
+      : startupPreparedAuth?.kind === "api-key"
+        ? resolveCodexAppServerPreparedApiKeyCacheKey(startupPreparedAuth.apiKey)
+        : startupPreparedAuth?.kind === "profile"
+          ? startupPreparedAuth.snapshot?.secretFreeCacheKey
+          : await resolveCodexAppServerAuthAccountCacheKey({
+              authProfileId: startupAuthProfileId,
+              authProfileStore: attemptAuthProfileStore,
+              agentDir,
+              config: params.config,
+            });
   const startupEnvApiKeyCacheKey =
-    usesSupervisionConnection || startupPreparedAuth || startupAuthProfileId
+    usesSupervisionConnection ||
+    connection.workerHostedCloud ||
+    connection.nativeCommandAuth ||
+    startupPreparedAuth ||
+    startupAuthProfileId
       ? undefined
       : resolveCodexAppServerFallbackApiKeyCacheKey({ startOptions: appServer.start });
   preDynamicStartupStages.mark("auth-cache");
@@ -226,7 +242,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
   const authenticatedScheduledMode =
     params.trigger === "cron" &&
     params.scheduledToolPolicy !== undefined &&
-    Array.isArray(params.toolsAllow);
+    params.toolsAllow !== undefined;
   const scheduledConfiguredMcpSurface =
     authenticatedScheduledMode &&
     (bundleMcpThreadConfig.staticServerNames.length > 0 ||
@@ -312,11 +328,11 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
         nativeToolSurfaceEnabled = false;
         embeddedAgentLog.info("Codex managed-only hooks require sandbox-backed OpenClaw tools");
       } finally {
-        if (attemptClientFactory === createIsolatedCodexAppServerClient) {
-          await client.closeAndWait();
-        } else {
-          releaseLeasedSharedCodexAppServerClient(client);
-        }
+        await releaseCodexProbeClient(
+          client,
+          attemptClientFactory,
+          connection.callerOwnedAttemptClient,
+        );
       }
     }
     const configuredMcpSurface =
@@ -353,6 +369,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     } else {
       nativeProviderWebSearchSupport = await resolveCodexProviderWebSearchSupport({
         clientFactory: attemptClientFactory,
+        callerOwnedClient: connection.callerOwnedAttemptClient,
         appServer,
         authProfileId: startupClientAuthProfileId,
         preparedAuth: startupPreparedAuth,
@@ -397,6 +414,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       clientOptions,
       preparedAuthBinding,
       runtimeParams,
+      preparedRuntimePrompt,
       effectiveContextWindowInfo,
       effectiveContextTokenBudget,
       effectiveRuntimeProviderId,

@@ -2,16 +2,17 @@ import type { AgentMessage, StreamFn } from "../../packages/agent-core/src/types
 import type { AuthProfileCredential, OAuthCredential } from "../agents/auth-profiles/types.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import type { ProviderModelProfilePolicy } from "../agents/model-profile.types.js";
 import type { ProviderSystemPromptContribution } from "../agents/system-prompt-contribution.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { ModelProviderConfig } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderUsageSnapshot } from "../infra/provider-usage.types.js";
-import type { ProviderFastModePolicyContext } from "../plugin-sdk/provider-model-types.js";
 import type {
   OAuthCredentials as SessionOAuthCredentials,
   OAuthLoginCallbacks,
-} from "../plugin-sdk/provider-oauth-runtime.js";
+} from "../llm/utils/oauth/types.js";
+import type { ProviderFastModePolicyContext } from "../plugin-sdk/provider-model-types.js";
 import type { PluginTextTransforms } from "./cli-backend.types.js";
 import type {
   ProviderAuthMethod,
@@ -60,6 +61,7 @@ import type {
   ProviderNormalizeModelIdContext,
   ProviderNormalizeTransportContext,
   ProviderPrepareRuntimeAuthContext,
+  ProviderPrepareRuntimeAuthContextV2,
   ProviderPreparedRuntimeAuth,
   ProviderResolveUsageAuthContext,
   ProviderResolvedUsageAuth,
@@ -93,7 +95,7 @@ import type {
   ProviderReconcileLocalServiceContext,
 } from "./provider-transport.types.js";
 
-export type ProviderPlugin = {
+export type ProviderPlugin = ProviderModelProfilePolicy & {
   id: string;
   pluginId?: string;
   /** Loader-owned dependency root, shared by lightweight and full registration. */
@@ -117,6 +119,8 @@ export type ProviderPlugin = {
    */
   envVars?: string[];
   auth: ProviderAuthMethod[];
+  /** Physical credential owner, matching canonical catalog metadata. */
+  authScope?: "agent" | "plugin";
   /**
    * Legacy text-provider catalog hook.
    *
@@ -238,7 +242,7 @@ export type ProviderPlugin = {
    */
   buildReplayPolicy?: (ctx: ProviderReplayPolicyContext) => ProviderReplayPolicy | null | undefined;
   /**
-   * @deprecated Use sanitizeReplayHistoryAsync; final compatibility day: 2026-12-31.
+   * @deprecated Use sanitizeReplayHistoryAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
    * Provider-owned replay-history sanitization.
    *
    * Runs after OpenClaw performs generic transcript cleanup. Use this for
@@ -390,6 +394,10 @@ export type ProviderPlugin = {
   prepareRuntimeAuth?: (
     ctx: ProviderPrepareRuntimeAuthContext,
   ) => Promise<ProviderPreparedRuntimeAuth | null | undefined>;
+  /** Preferred exchange for chat and Decision inference; takes precedence over the legacy hook. */
+  prepareRuntimeAuthV2?: (
+    ctx: ProviderPrepareRuntimeAuthContextV2,
+  ) => Promise<ProviderPreparedRuntimeAuth | null | undefined>;
   /**
    * Usage/billing auth resolution hook.
    *
@@ -422,6 +430,8 @@ export type ProviderPlugin = {
    * overflow shape that generic heuristics would miss.
    */
   matchesContextOverflowError?: (ctx: ProviderFailoverErrorContext) => boolean | undefined;
+  /** Opt in to matching the code from the primary API error envelope, independently of prose. */
+  matchesPrimaryResponseContextOverflow?: (code: string) => boolean;
   /**
    * Provider-owned failover error classification.
    *
@@ -429,6 +439,11 @@ export type ProviderPlugin = {
    * raw error shape. Return undefined to fall back to generic classification.
    */
   classifyFailoverReason?: (ctx: ProviderFailoverErrorContext) => FailoverReason | null | undefined;
+  /**
+   * Return safe, user-facing copy for a recognized provider error.
+   * Return undefined to use OpenClaw's default copy. Never return a raw error body.
+   */
+  formatUserFacingError?: (ctx: ProviderFailoverErrorContext) => string | undefined;
   /**
    * Provider-owned cache TTL eligibility.
    *
@@ -609,6 +624,11 @@ export type ProviderPlugin = {
    * effective config; prefer it over reading global runtime config.
    */
   refreshOAuth?: (cred: OAuthCredential, config?: OpenClawConfig) => Promise<OAuthCredential>;
+  /** Optional local prerequisite check for status and Doctor. Never refresh or probe here. */
+  isOAuthRefreshConfigured?: (
+    profile: Pick<OAuthCredential, "tokenEndpoint">,
+    config?: OpenClawConfig,
+  ) => boolean;
   /**
    * Provider-owned auth-doctor hint.
    *

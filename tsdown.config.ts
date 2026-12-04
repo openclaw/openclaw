@@ -10,6 +10,9 @@ import {
   collectSourceCheckoutPluginBuildEntries,
   createBundledPluginBuildInventory,
 } from "./scripts/lib/bundled-plugin-build-entries.mjs";
+import { createCompactModuleLabelsPlugin } from "./scripts/lib/compact-module-labels.mts";
+import { createEmptyRuntimeChunksPlugin } from "./scripts/lib/empty-runtime-chunks.mts";
+import { createFsSafeWindowsHelperAssetPlugin } from "./scripts/lib/fs-safe-windows-helper-asset.mts";
 import { createGatewayRunChunkMetadataPlugin } from "./scripts/lib/gateway-run-chunk-metadata.mts";
 import { createManagedHandoffBuildConfigs } from "./scripts/lib/managed-handoff-build-config.mts";
 import { createPackageRuntimeUrlBuildPlugin } from "./scripts/lib/package-runtime-url-build-plugin.mts";
@@ -22,15 +25,23 @@ import {
   publicPluginSdkEntrypoints,
 } from "./scripts/lib/plugin-sdk-entries.mts";
 import { createPublicSessionCardAssetsPlugin } from "./scripts/lib/public-session-card-assets.mts";
+import { createPublicSessionLocalesPlugin } from "./scripts/lib/public-session-locales.mts";
 import { isRecord } from "./scripts/lib/record-shared.mjs";
+import { resolveRepoRoot } from "./scripts/lib/repo-root.mjs";
+import { exactIdFilter } from "./scripts/lib/rolldown-id-filter.mts";
 import { createRuntimeDependencyOwnershipBuildPlugin } from "./scripts/lib/runtime-dependency-ownership-build-plugin.mts";
-import { runtimeProcessBuildEntries } from "./scripts/lib/runtime-process-build-entries.mts";
+import { createRootRuntimeProcessBuildEntries } from "./scripts/lib/runtime-process-build-entries.mts";
 import {
+  brokerNativeResourceBuildEntries,
   getStandaloneRuntimeProcessOutputOptions,
+  sharedRuntimeChunkFileNames,
   sharedRuntimeProcessBuildEntries,
   shouldBundleRuntimeSqliteDependency,
   standaloneRuntimeProcessBuildEntries,
+  standaloneRuntimeProcessBuildGroups,
 } from "./scripts/lib/runtime-process-core-build-entries.mts";
+import { createSqliteSchemaAssetsPlugin } from "./scripts/lib/sqlite-schema-assets.mts";
+import { createStandaloneSourceModuleUrlPlugin } from "./scripts/lib/standalone-source-module-urls.mjs";
 import {
   createStateSchemaInlinePlugin,
   STATE_SCHEMA_INLINE_PLUGIN_NAME,
@@ -45,13 +56,21 @@ import { createDeclarationBoundaryHooks } from "./scripts/lib/tsdown-declaration
 import { createDeclarationInputCapture } from "./scripts/lib/tsdown-declaration-inputs.mts";
 import { tsdownPackageOutputRoot } from "./scripts/lib/tsdown-output-roots.mts";
 import { cacheTsdownRuntimeConfigs } from "./scripts/lib/tsdown-runtime-cache.mts";
-import { runtimeProcessDeclarationEntries } from "./scripts/lib/vitest-worker-declarations.mts";
+import { rootRuntimeProcessDeclarationEntries } from "./scripts/lib/vitest-worker-declarations.mts";
 import {
   createWorkerDeployBuildPlugin,
+  shouldBuildWorkerDeployBundle,
   WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID,
 } from "./scripts/lib/worker-deploy-build-plugin.mts";
 import { buildPackageDistEntriesFromExports } from "./scripts/lib/workspace-package-entries.mts";
+import {
+  runtimeProcessDeployManifest,
+  runtimeProcessHelperManifest,
+  runtimeProcessWorkerDependencies,
+} from "./src/infra/runtime-process-manifest.ts";
+import { WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH } from "./src/shared/worker-bundle-hash.ts";
 
+type OutputOptions = Exclude<NonNullable<UserConfig["outputOptions"]>, Function>;
 type InputOptionsFactory = Extract<NonNullable<UserConfig["inputOptions"]>, Function>;
 type InputOptionsArg = InputOptionsFactory extends (
   options: infer Options,
@@ -74,6 +93,8 @@ type ExternalOptionFunction = (
   isResolved: boolean,
 ) => boolean | null | undefined;
 
+const repoRoot = resolveRepoRoot(import.meta.url);
+
 const env = {
   NODE_ENV: "production",
 };
@@ -82,6 +103,9 @@ const workerDeployVersion = (
 ).version;
 const OUTPUT_SOURCE_MAPS = process.env.OUTPUT_SOURCE_MAPS === "1";
 const RUN_NODE_SKIP_DTS_BUILD = process.env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD === "1";
+const workerDeployEntries = shouldBuildWorkerDeployBundle()
+  ? Object.entries(runtimeProcessDeployManifest)
+  : [];
 const TSDOWN_DECLARATIONS = !RUN_NODE_SKIP_DTS_BUILD;
 const TSDOWN_PACKAGE_DECLARATIONS = TSDOWN_DECLARATIONS
   ? { tsconfig: "tsconfig.packages.json" }
@@ -195,34 +219,78 @@ function createBashParserAssetsPlugin(): TsdownPlugin {
   const grammarResolution = 'require.resolve("tree-sitter-bash/tree-sitter-bash.wasm")';
   return {
     name: "openclaw:bash-parser-assets",
-    transform(code, id) {
-      if (path.normalize(id) !== runtimePath) {
-        return undefined;
-      }
-      if (!code.includes(grammarResolution)) {
-        this.error("tree-sitter bootstrap changed; update the packaged grammar transform");
-      }
-      const require = createRequire(import.meta.url);
-      const grammarPath = require.resolve("tree-sitter-bash/tree-sitter-bash.wasm");
-      const licensePath = path.join(path.dirname(grammarPath), "LICENSE");
-      this.addWatchFile(grammarPath);
-      this.addWatchFile(licensePath);
-      const grammar = this.emitFile({
-        type: "asset",
-        fileName: "tree-sitter-bash.wasm",
-        source: fs.readFileSync(grammarPath),
-      });
-      this.emitFile({
-        type: "asset",
-        fileName: "tree-sitter-bash.LICENSE",
-        source: fs.readFileSync(licensePath),
-      });
-      // Let the bundler relocate the asset for root and nested chunks. Source
-      // checkouts still resolve the dev dependency; sealed workers inline it.
-      return {
-        code: code.replace(grammarResolution, `new URL(import.meta.ROLLUP_FILE_URL_${grammar})`),
-        map: null,
-      };
+    transform: {
+      filter: exactIdFilter(runtimePath),
+      handler(code, id) {
+        if (path.normalize(id) !== runtimePath) {
+          return undefined;
+        }
+        if (!code.includes(grammarResolution)) {
+          this.error("tree-sitter bootstrap changed; update the packaged grammar transform");
+        }
+        const require = createRequire(import.meta.url);
+        const grammarPath = require.resolve("tree-sitter-bash/tree-sitter-bash.wasm");
+        const licensePath = path.join(path.dirname(grammarPath), "LICENSE");
+        this.addWatchFile(grammarPath);
+        this.addWatchFile(licensePath);
+        const grammar = this.emitFile({
+          type: "asset",
+          fileName: "tree-sitter-bash.wasm",
+          source: fs.readFileSync(grammarPath),
+        });
+        this.emitFile({
+          type: "asset",
+          fileName: "tree-sitter-bash.LICENSE",
+          source: fs.readFileSync(licensePath),
+        });
+        // Let the bundler relocate the asset for root and nested chunks. Source
+        // checkouts still resolve the dev dependency; sealed workers inline it.
+        return {
+          code: code.replace(grammarResolution, `new URL(import.meta.ROLLUP_FILE_URL_${grammar})`),
+          map: null,
+        };
+      },
+    },
+  };
+}
+
+function createHighlightRuntimeChunkPlugin(): TsdownPlugin {
+  const runtimePath = fs.realpathSync(path.resolve("src/agents/utils/syntax-highlight.ts"));
+  const load = 'createRequire(import.meta.url)("highlight.js")';
+  return {
+    name: "openclaw:highlight-runtime-chunk",
+    transform: {
+      filter: exactIdFilter(runtimePath),
+      handler(code, id) {
+        if (path.normalize(id) !== runtimePath) {
+          return undefined;
+        }
+        if (!code.includes(load)) {
+          this.error("highlight.js loader changed; update the packaged highlighter transform");
+        }
+        const require = createRequire(import.meta.url);
+        const entryPath = require.resolve("highlight.js");
+        const licensePath = path.join(
+          path.dirname(require.resolve("highlight.js/package.json")),
+          "LICENSE",
+        );
+        this.addWatchFile(licensePath);
+        // npm would otherwise install the package's 1,580 files, mostly unused ES,
+        // CSS, and SCSS copies. Keep the lazy synchronous load as one bundled chunk.
+        const runtime = this.emitFile({ type: "chunk", id: entryPath, name: "highlight-runtime" });
+        this.emitFile({
+          type: "asset",
+          fileName: "highlight.js.LICENSE",
+          source: fs.readFileSync(licensePath),
+        });
+        return {
+          code: `import { fileURLToPath as highlightRuntimePath } from "node:url";\n${code.replace(
+            load,
+            `createRequire(import.meta.url)(highlightRuntimePath(import.meta.ROLLUP_FILE_URL_${runtime})).default`,
+          )}`,
+          map: null,
+        };
+      },
     },
   };
 }
@@ -233,18 +301,35 @@ function nodeBuildConfig(
   build?: Parameters<typeof buildInputOptions>[1],
 ): UserConfig {
   return {
+    // Update compatibility and standalone codegen need module labels and top-level names.
+    minify:
+      typeof declarations === "object" && declarations.emitDtsOnly
+        ? undefined
+        : { codegen: true, compress: false, mangle: { toplevel: false, keepNames: true } },
     ...config,
     // Recovery diagnostics must parse on Node 22; runtime admission still guards live writers.
     target: "node22",
     dts: declarations,
     hooks: createDeclarationBoundaryHooks(config.hooks),
     plugins: [
+      !(typeof declarations === "object" && declarations.emitDtsOnly) && config.minify === undefined
+        ? createCompactModuleLabelsPlugin()
+        : undefined,
       typeof declarations === "object" && declarations.emitDtsOnly
         ? undefined
         : createBashParserAssetsPlugin(),
       typeof declarations === "object" && declarations.emitDtsOnly
         ? undefined
+        : createHighlightRuntimeChunkPlugin(),
+      typeof declarations === "object" && declarations.emitDtsOnly
+        ? undefined
         : createPublicSessionCardAssetsPlugin(),
+      typeof declarations === "object" && declarations.emitDtsOnly
+        ? undefined
+        : createPublicSessionLocalesPlugin(),
+      typeof declarations === "object" && declarations.emitDtsOnly
+        ? undefined
+        : createSqliteSchemaAssetsPlugin(),
       config.plugins,
     ],
     env,
@@ -256,7 +341,10 @@ function nodeBuildConfig(
   };
 }
 
-function workerDeployBuildConfig(entry: Record<string, string>, split = false): UserConfig {
+function workerDeployBuildConfig(
+  entry: Record<string, string>,
+  split: OutputOptions["codeSplitting"] = false,
+): UserConfig {
   return {
     name: TSDOWN_UNIFIED_CONFIG_GROUP,
     entry,
@@ -270,6 +358,8 @@ function workerDeployBuildConfig(entry: Record<string, string>, split = false): 
       WORKER_DEPLOY_VERSION: JSON.stringify(workerDeployVersion),
     },
     alias: {
+      // Template portrait review runs on the Gateway, not in the portable worker.
+      "@resvg/resvg-js": WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID,
       bufferutil: WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID,
       "chromium-bidi/lib/cjs/bidiMapper/BidiMapper": WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID,
       "chromium-bidi/lib/cjs/cdp/CdpConnection": WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID,
@@ -292,7 +382,12 @@ function workerDeployBuildConfig(entry: Record<string, string>, split = false): 
       chunkFileNames: "worker/worker-chunk-[hash].mjs",
       assetFileNames: "worker/[name][extname]",
     },
-    plugins: [createStateSchemaInlinePlugin(), createWorkerDeployBuildPlugin()],
+    plugins: [
+      createStateSchemaInlinePlugin(),
+      createPublicSessionLocalesPlugin(),
+      createSqliteSchemaAssetsPlugin(undefined, undefined, { workerChunks: true }),
+      createWorkerDeployBuildPlugin(),
+    ],
     shims: true,
     sourcemap: OUTPUT_SOURCE_MAPS,
     inputOptions: (options) => ({
@@ -431,6 +526,9 @@ function shouldNeverBundleDeclarationDependency(id: string): boolean {
 
 function shouldAlwaysBundleDependency(id: string): boolean {
   return (
+    // Bundle tar/raw and its repaired minizlib dependency for installed runtimes too.
+    id === "tar" ||
+    id.startsWith("tar/") ||
     // Keep htmlparser2's decoder version intact instead of binding it to the root major.
     id === "entities/decode" ||
     id === "openclaw/plugin-sdk/ssrf-runtime-internal" ||
@@ -451,6 +549,13 @@ function shouldAlwaysBundleDependency(id: string): boolean {
     id.startsWith("zod/")
   );
 }
+
+// Single-file relays keep some external imports after their last binding is removed.
+// These audited subpaths belong to packages that declare sideEffects: false.
+const RELAY_UNUSED_IMPORT_RULES = [
+  /^@openclaw\/fs-safe\/(?:advanced|durability|errors|output|root|secure-file|walk)$/u,
+  /^@openclaw\/proc-safe\/(?:errors|identity|inspect|reaper)$/u,
+].map((test) => ({ test, external: true, sideEffects: false }));
 
 function listBundledPluginEntrySources(
   entries: Array<{
@@ -475,19 +580,24 @@ function listBundledPluginEntrySources(
   return sources;
 }
 
-function buildCoreDistEntries(): Record<string, string> {
+function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, string> {
   return {
     index: "src/index.ts",
     entry: "src/entry.ts",
+    "runtime-artifacts": "src/runtime-artifacts.ts",
     "gateway-prewarm": "src/gateway/server-start.ts",
     "infra/package-lifecycle": "src/infra/package-lifecycle.ts",
     "commands/doctor-update-schema-guard": "src/commands/doctor-update-schema-guard.ts",
+    // Preserve the cleanup binding imported after replacement by the 2026.11.11 updater.
+    "commands/doctor-retained-runtime": "src/commands/doctor-retained-runtime.ts",
     "crabbox-wrapper": "scripts/crabbox-wrapper.mts",
     "docker-healthcheck": "src/docker-healthcheck.ts",
     // Ensure this module is bundled as an entry so legacy CLI shims can resolve its exports.
     "cli/daemon-cli": "src/cli/daemon-cli.ts",
     // Keep recorded post-swap imports of this binding out of the shared updater graph.
     "cli/update-cli/node-runner": "src/cli/update-cli/node-runner.ts",
+    // Preserve the staged finalization export imported by shipped updater chunks.
+    "cli/update-cli/update-command-finalize": "src/cli/update-cli/update-command-finalize.ts",
     // Keep long-lived lazy runtime boundaries on stable filenames so rebuilt
     // dist/ trees do not strand already-running gateways on stale hashed chunks.
     "agents/agent-bundle-mcp-runtime": "src/agents/agent-bundle-mcp-runtime.ts",
@@ -497,12 +607,16 @@ function buildCoreDistEntries(): Record<string, string> {
     "agents/mcp-auth-profile.runtime": "src/agents/mcp-auth-profile.runtime.ts",
     "agents/auth-profiles.runtime": "src/agents/auth-profiles.runtime.ts",
     "agents/model-catalog.runtime": "src/agents/model-catalog.runtime.ts",
+    // The catalog publish gate runs each release's own refresh from this file
+    // (RELEASED_READER_ENTRIES in scripts/lib/catalog-compare-released-gate.mts).
+    "model-catalog/remote-refresh": "src/model-catalog/remote-refresh.ts",
     "agents/models-config.runtime": "src/agents/models-config.runtime.ts",
     "agents/tool-images.runtime": "src/agents/tool-images.runtime.ts",
+    "infra/device-identity": "src/infra/device-identity.ts",
     "config/sessions/session-transcript-reconcile":
       "src/config/sessions/session-transcript-reconcile.ts",
-    ...runtimeProcessBuildEntries,
-    ...runtimeProcessDeclarationEntries,
+    ...createRootRuntimeProcessBuildEntries(pluginIds),
+    ...rootRuntimeProcessDeclarationEntries,
     "acp/control-plane/manager": "src/acp/control-plane/manager.ts",
     "cli/gateway-lifecycle.runtime": "src/cli/gateway-cli/lifecycle.runtime.ts",
     "provider-dispatcher.runtime": "src/auto-reply/reply/provider-dispatcher.runtime.ts",
@@ -536,7 +650,6 @@ function buildCoreDistEntries(): Record<string, string> {
     "telegram/token": bundledPluginFile("telegram", "src/token.ts"),
     "plugins/build-smoke-entry": "src/plugins/build-smoke-entry.ts",
     "plugins/runtime/index": "src/plugins/runtime/index.ts",
-    "llm-slug-generator": "src/hooks/llm-slug-generator.ts",
     "mcp/plugin-tools-serve": "src/mcp/plugin-tools-serve.ts",
     "mcp/openclaw-tools-serve": "src/mcp/openclaw-tools-serve.ts",
   };
@@ -648,11 +761,11 @@ function shouldExternalizeTerminalCoreDependency(id: string): boolean {
   return id === "@clack/prompts" || id.startsWith("@clack/prompts/") || id === "chalk";
 }
 
-const coreDistEntries = buildCoreDistEntries();
-const dockerE2eHarnessEntries = buildDockerE2eHarnessEntries();
 const rootBundledPluginBuildEntries = collectSourceCheckoutPluginBuildEntries(
   bundledPluginBuildInventory,
 ).filter(({ isolated }) => !isolated);
+const coreDistEntries = buildCoreDistEntries(rootBundledPluginBuildEntries.map(({ id }) => id));
+const dockerE2eHarnessEntries = buildDockerE2eHarnessEntries();
 const bundledInventoryEntries = rootBundledPluginBuildEntries.flatMap((plugin) => {
   const openclaw =
     isRecord(plugin.packageJson) && isRecord(plugin.packageJson.openclaw)
@@ -742,9 +855,6 @@ function buildUnifiedDistEntries(): Record<string, string> {
       ),
     ),
     ...listBundledPluginEntrySources(rootBundledPluginBuildEntries),
-    "extensions/browser/native-host-entry": "extensions/browser/native-host-entry.ts",
-    "extensions/browser/relay-daemon-entry": "extensions/browser/relay-daemon-entry.ts",
-    "extensions/browser/setup-entry": "extensions/browser/setup-entry.ts",
     ...bundledHookEntries,
   };
 }
@@ -770,12 +880,12 @@ function buildUnifiedDeclarationGroups(
     })),
   );
   // Runtime entrypoints include workers, lazy loaders, and private implementation
-  // sidecars. Only the library root, typed SDK, and plugin contracts own declarations.
+  // sidecars. Only public library entrypoints, typed SDK, and plugin contracts own declarations.
   const sortedEntries = Object.entries(entries)
     .filter(([name]) =>
       name.startsWith("plugin-sdk/")
         ? shouldBuildPrivateQaEntries || publicPluginSdkEntryNames.has(name)
-        : name === "index" || Object.hasOwn(pluginContracts, name),
+        : name === "index" || name === "runtime-artifacts" || Object.hasOwn(pluginContracts, name),
     )
     .toSorted(([left], [right]) => left.localeCompare(right));
   // These entrypoints share most of their compiler inputs. Partitioning them
@@ -893,9 +1003,7 @@ const configs: UserConfig[] = [
         alwaysBundle: (id) =>
           shouldAlwaysBundleDependency(id) || shouldBundleRuntimeSqliteDependency(id),
       },
-      // Explicit ESM chunks avoid repeated package-format parsing in Node;
-      // named entrypoints retain their public .js paths.
-      outputOptions: { chunkFileNames: "[name]-[hash].mjs" },
+      outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames },
       plugins: [
         createStateSchemaInlinePlugin(),
         createGatewayRunChunkMetadataPlugin(),
@@ -940,17 +1048,40 @@ const configs: UserConfig[] = [
       false,
     );
   }),
-  ...Object.entries(standaloneRuntimeProcessBuildEntries).map(([name, source]) => {
-    const bundleFsSafe = [
-      "infra/sqlite-readonly-location.worker",
-      "state/openclaw-state-read.worker",
-    ].includes(name);
+  ...standaloneRuntimeProcessBuildGroups(
+    Object.fromEntries(
+      Object.entries(standaloneRuntimeProcessBuildEntries).filter(([name]) =>
+        Object.hasOwn(unifiedDistEntries, name),
+      ),
+    ),
+  ).map((entry) => {
+    const firstEntry = Object.keys(entry)[0]!;
+    const isBrokerNativeResource = Object.hasOwn(brokerNativeResourceBuildEntries, firstEntry);
+    const bundleWorkerHelpers = Object.keys(entry).some((name) =>
+      [
+        "config/sessions/disk-budget.worker",
+        "infra/fs-safe-copy.worker",
+        "infra/sqlite-readonly-location.worker",
+        "plugins/plugin-generation-preparation.worker",
+        "state/openclaw-state-read.worker",
+        // Hosts the state reader and must load fs-safe the same way.
+        "infra/shared-worker-host.worker",
+      ].includes(name),
+    );
+    const bundleFsSafe =
+      isBrokerNativeResource ||
+      bundleWorkerHelpers ||
+      firstEntry === "state/openclaw-state-lease-heartbeat.worker";
     const isFsSafe = (id: string) =>
       id === "@openclaw/fs-safe" || id.startsWith("@openclaw/fs-safe/");
     return nodeBuildConfig(
       {
         name: TSDOWN_UNIFIED_CONFIG_GROUP,
-        entry: { [name]: source },
+        entry,
+        // Attached modules retain ordinary runtime codegen and module ownership labels.
+        ...(isBrokerNativeResource
+          ? {}
+          : { minify: { codegen: true, compress: true, mangle: { keepNames: true } } }),
         deps: {
           ...unifiedDeps,
           neverBundle: bundleFsSafe
@@ -959,13 +1090,21 @@ const configs: UserConfig[] = [
           alwaysBundle: (id) =>
             shouldAlwaysBundleDependency(id) ||
             shouldBundleRuntimeSqliteDependency(id) ||
-            (bundleFsSafe &&
-              (isFsSafe(id) ||
-                ["semver", "tslog"].some(
-                  (packageName) => id === packageName || id.startsWith(`${packageName}/`),
-                ))),
+            (bundleFsSafe && isFsSafe(id)) ||
+            // Attachments keep runtime-selected companion exports, including tslog's Bun entry.
+            (bundleWorkerHelpers &&
+              ["semver", "tslog"].some(
+                (packageName) => id === packageName || id.startsWith(`${packageName}/`),
+              )),
         },
-        outputOptions: getStandaloneRuntimeProcessOutputOptions(name),
+        outputOptions: getStandaloneRuntimeProcessOutputOptions(firstEntry),
+        ...(Object.keys(entry).length === 1 &&
+        [
+          "process/supervisor/service-child-relay",
+          "agents/harness/native-hook-relay-client.worker",
+        ].includes(firstEntry)
+          ? { treeshake: { moduleSideEffects: RELAY_UNUSED_IMPORT_RULES } }
+          : {}),
         plugins: [
           createStateSchemaInlinePlugin(),
           ...(bundleFsSafe ? [createPackageRuntimeUrlBuildPlugin("@openclaw/fs-safe")] : []),
@@ -984,68 +1123,125 @@ const configs: UserConfig[] = [
     },
     false,
   ),
-  workerDeployBuildConfig(
-    {
-      "worker/worker": "src/worker/worker-deploy-entry.ts",
-      "worker/worker-chunk-highlight": "node_modules/highlight.js/lib/index.js",
-    },
-    true,
+  ...workerDeployEntries.map(([name, entry]) =>
+    workerDeployBuildConfig(
+      {
+        ["worker/" + name]: entry.source,
+        ...(name === "worker"
+          ? Object.fromEntries(
+              Object.entries(runtimeProcessWorkerDependencies).map(([key, source]) => [
+                "worker/" + key,
+                // Bare node_modules paths can resolve against an enclosing checkout.
+                path.resolve(repoRoot, source),
+              ]),
+            )
+          : {}),
+      },
+      name === "openclaw-state-read.worker"
+        ? {
+            // Keep lazy owners separate without capturing their shared dependencies.
+            groups: [
+              {
+                name: "state-read-handlers",
+                test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state-read-handlers\.ts$/u,
+                includeDependenciesRecursively: false,
+              },
+              {
+                name: "state-read-subagent-store",
+                test: /(?:^|[\\/])src[\\/]agents[\\/]subagents[\\/]registry[\\/]subagent-registry\.store\.worker\.ts$/u,
+                includeDependenciesRecursively: false,
+              },
+              {
+                name: "state-read-subagent-restore",
+                test: /(?:^|[\\/])src[\\/]agents[\\/]subagents[\\/]registry[\\/]subagent-registry\.store\.restore\.worker\.ts$/u,
+                includeDependenciesRecursively: false,
+              },
+              {
+                name: "state-read-transcript-export",
+                test: /(?:^|[\\/])src[\\/]transcripts[\\/]store-export\.worker\.ts$/u,
+                includeDependenciesRecursively: false,
+              },
+            ],
+          }
+        : entry.split,
+    ),
   ),
-  workerDeployBuildConfig({
-    "worker/code-mode-node.worker": "src/agents/code-mode-node.worker.ts",
-  }),
-  workerDeployBuildConfig({
-    "worker/file-tool-planning.worker": "src/worker/worker-deploy-file-tool-planning.ts",
-  }),
-  workerDeployBuildConfig({
-    "worker/file-tool-read.worker": "src/worker/worker-deploy-file-tool-read.ts",
-  }),
-  workerDeployBuildConfig({
-    "worker/gateway-state-owner-heartbeat.worker":
-      "src/infra/gateway-state-owner-heartbeat.worker.ts",
-  }),
-  workerDeployBuildConfig({
-    "worker/image-processor.worker": "src/worker/worker-deploy-image-processor.ts",
-  }),
-  workerDeployBuildConfig({
-    "worker/sqlite-store.worker": "src/worker/worker-deploy-sqlite-store.ts",
-  }),
-  workerDeployBuildConfig({
-    "worker/sqlite-source-revision.worker": "src/worker/worker-deploy-sqlite-source-revision.ts",
-  }),
-  workerDeployBuildConfig(
-    { "worker/openclaw-state-read.worker": "src/worker/worker-deploy-state-read.ts" },
-    true,
-  ),
-  workerDeployBuildConfig({
-    "worker/worker-native-lifecycle.worker": "src/infra/worker-native-lifecycle.worker.ts",
-  }),
   ...createManagedHandoffBuildConfigs().map((config) =>
     Object.assign(config, { name: TSDOWN_UNIFIED_CONFIG_GROUP, env }),
   ),
-  ...["config-doctor", "state-retention"].map((surface) =>
-    nodeBuildConfig(
-      {
-        name: TSDOWN_UNIFIED_CONFIG_GROUP,
-        // Keep retained config repairs in their own graph: shared public SDK chunks
-        // otherwise pull state-migration exports into these pre-install artifacts.
-        entry: collectRetainedDoctorBuildEntries({ ...bundledPluginBuildInventory, surface }),
-        outDir: `dist/${surface}`,
-        deps: unifiedDeps,
-      },
-      false,
-    ),
-  ),
-  workerHelperBuildConfig({
-    "worker/workspace-rsync-receiver": "src/worker/workspace-rsync-receiver.ts",
+  ...["config-doctor", "state-retention"].flatMap((surface) => {
+    const entries = collectRetainedDoctorBuildEntries({ ...bundledPluginBuildInventory, surface });
+    // Pre-activation retention checks only inspect retired sources. Build each on its
+    // own so unused dynamic cycles from the migration SDK don't become chunk roots.
+    const retention = surface === "state-retention";
+    const groups = retention
+      ? Object.entries(entries).map(([name, source]) => ({ [name]: source }))
+      : [entries];
+    return groups.map((entry) =>
+      nodeBuildConfig(
+        {
+          name: TSDOWN_UNIFIED_CONFIG_GROUP,
+          // Config repairs still share their own graph, never the public plugin SDK graph.
+          entry,
+          outDir: `dist/${surface}`,
+          deps: unifiedDeps,
+          ...(retention && {
+            outputOptions: { codeSplitting: false },
+            plugins: [
+              {
+                name: "openclaw:retained-state-chunks",
+                generateBundle(_options, bundle) {
+                  // Rolldown can retain a disconnected dynamic cycle even with splitting off.
+                  // Keep every facade (including emitted URL targets) and its dependencies.
+                  const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
+                  const live = new Set(
+                    chunks
+                      .filter(
+                        (chunk) => chunk.isEntry || chunk.isDynamicEntry || chunk.facadeModuleId,
+                      )
+                      .map((chunk) => chunk.fileName),
+                  );
+                  for (const name of live) {
+                    const chunk = bundle[name];
+                    if (chunk?.type === "chunk") {
+                      for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
+                        live.add(dep);
+                      }
+                    }
+                  }
+                  for (const chunk of chunks) {
+                    if (!live.has(chunk.fileName)) {
+                      delete bundle[chunk.fileName];
+                      if (chunk.sourcemapFileName) {
+                        delete bundle[chunk.sourcemapFileName];
+                      }
+                    }
+                  }
+                },
+              } satisfies TsdownPlugin,
+            ],
+          }),
+        },
+        false,
+      ),
+    );
   }),
-  workerHelperBuildConfig({ "worker/github-exec-launcher": "src/agents/github-exec-launcher.ts" }),
-  ...["service-child-relay", "service-child-group-anchor"].map((name) =>
-    workerHelperBuildConfig(
-      { [`worker/${name}`]: `src/process/supervisor/${name}.ts` },
-      { WORKER_DEPLOY_BUILD: "true", SEALED_RUNTIME_BUILD: "true" },
-    ),
-  ),
+  ...Object.entries(runtimeProcessHelperManifest).map(([name, entry]) => {
+    const helperConfig = workerHelperBuildConfig(
+      { ["worker/" + name]: entry.source },
+      entry.sealed ? { WORKER_DEPLOY_BUILD: "true", SEALED_RUNTIME_BUILD: "true" } : undefined,
+    );
+    if (name === "github-exec-launcher") {
+      // Credential reads need fs-safe's relocated metadata/helper, but no runtime state schemas.
+      helperConfig.plugins = [
+        createFsSafeWindowsHelperAssetPlugin(
+          process.cwd(),
+          `worker/${WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH}`,
+        ),
+      ];
+    }
+    return helperConfig;
+  }),
   // The build wrapper must select exactly one of the full and SDK-only declaration groups.
   ...(TSDOWN_DECLARATIONS
     ? buildUnifiedDeclarationGroups(unifiedDistEntries).map(({ name, sources }) =>
@@ -1065,5 +1261,18 @@ const configs: UserConfig[] = [
       )
     : []),
 ];
+
+for (const config of configs) {
+  if (typeof config.dts === "object" && config.dts.emitDtsOnly) {
+    continue;
+  }
+  config.plugins = [
+    config.plugins,
+    createEmptyRuntimeChunksPlugin(),
+    createStandaloneSourceModuleUrlPlugin({ rootDir: repoRoot }),
+  ]
+    .flat()
+    .filter(Boolean);
+}
 
 export default cacheTsdownRuntimeConfigs(configs);

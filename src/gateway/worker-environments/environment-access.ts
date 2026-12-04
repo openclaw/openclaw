@@ -1,4 +1,5 @@
 import type { WorkerEnvironmentStartStatus } from "../../../packages/gateway-protocol/src/schema/environments.js";
+import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import { normalizeCloudRepo } from "../../config/cloud-worker-project-profiles.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
@@ -12,6 +13,7 @@ import type { DesktopObserveRequester } from "../desktop/observe-requester.js";
 import { StaleWorkerBuildError, type ExpectedWorkerBuild } from "./admission.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import { workerInferenceMetadata } from "./inference-placement.js";
+import { getNodeBundleTunnelDeviceId } from "./node-carrier-binding.js";
 import type { WorkerNodeDesktopCarrier } from "./node-desktop-carrier.js";
 import type { NodeWorkerTunnelManager } from "./node-worker-tunnel.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
@@ -20,30 +22,51 @@ import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.t
 import { WorkerRuntimeRefreshPendingError } from "./provider-runtime-refresh.js";
 import { prepareRepositoryWorkerProjectSource } from "./repository-project-admission.js";
 import type { WorkerDesktopLaunchResult, WorkerDesktopObserveResult } from "./service-contract.js";
+import { requireWorkerProfile } from "./service-validation.js";
 import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
 import {
   joinWorkerTunnelStops,
   type WorkerTunnelRequest,
   type WorkerTunnelStopReason,
+  type WorkerTunnelStatus,
 } from "./tunnel-contract.js";
 import type { WorkerTunnelHandle, WorkerTunnelManager } from "./tunnel.js";
 import { boundedWorkerError as boundedError } from "./worker-error.js";
 
+// Keep the persisted discriminated record named instead of expanding it in every service method.
+type WorkerEnvironmentProjection = WorkerEnvironmentRecord & {
+  startStatus?: WorkerEnvironmentStartStatus;
+  inference?: "worker";
+  preparation:
+    | WorkerEnvironmentRecord["preparation"]
+    | (NonNullable<WorkerEnvironmentRecord["preparation"]> & {
+        project: { label?: string; baseCommit: string };
+      });
+  error?: string;
+  desktopAvailable: boolean;
+  desktopApps: Array<"browser" | "terminal">;
+  tunnelStatus: WorkerTunnelStatus;
+};
+
 const TUNNEL_START_TIMEOUT_MS = 3 * 60_000;
+// Allow one normal 30-second node command to settle, then one native close command.
+const COMPUTER_CLEANUP_TIMEOUT_MS = 2 * 30_000;
 
 export type WorkerEnvironmentNodeTunnel = Pick<
   NodeWorkerTunnelManager,
-  "status" | "start" | "stop" | "stopAll" | "observeProcesses"
+  "status" | "start" | "stop" | "stopAll" | "beginClose" | "observeProcesses"
 >;
 
 /** Lease teardown joins every transport sharing that environment owner. */
 export function createWorkerEnvironmentTransportLifecycle(options: {
+  store: Pick<WorkerEnvironmentStore, "get">;
   tunnelManager?: WorkerTunnelManager;
   nodeTunnelManager?: Pick<NodeWorkerTunnelManager, "stop">;
   nodeDesktopCarrier?: WorkerNodeDesktopCarrier;
   nodePortalCarrier?: import("./portal-node-carrier.js").WorkerNodePortalCarrier;
   closeWorkerPortals?: (environmentId: string, ownerEpoch?: number) => Promise<void>;
   closeEnvironmentComputers?: (environmentId: string, ownerEpoch?: number) => Promise<void>;
+  logger?: { warn: (message: string) => void };
 }) {
   if (
     !options.tunnelManager &&
@@ -53,6 +76,33 @@ export function createWorkerEnvironmentTransportLifecycle(options: {
   ) {
     return undefined;
   }
+  const closeComputers = async (
+    environmentId: string,
+    ownerEpoch?: number,
+    reason?: WorkerTunnelStopReason,
+  ) => {
+    if (!options.closeEnvironmentComputers) {
+      return;
+    }
+    try {
+      await withTimeout(
+        options.closeEnvironmentComputers(environmentId, ownerEpoch),
+        COMPUTER_CLEANUP_TIMEOUT_MS,
+        "Worker computer cleanup",
+      );
+    } catch (error) {
+      const record = options.store.get(environmentId);
+      const providerOwnsMachine = record?.sharedHost === false && record.nodeDeviceId !== null;
+      // A teardown reason does not establish host isolation. Shared or unknown
+      // hosts still need cleanup acknowledgement before their worker can retire.
+      if (reason === undefined || !providerOwnsMachine) {
+        throw error;
+      }
+      options.logger?.warn(
+        `Worker computer cleanup failed (${environmentId}): ${boundedError(error)}; continuing provider teardown. Check the provider lease status and retry Stop if it is still running.`,
+      );
+    }
+  };
   return {
     stop: async (environmentId: string, ownerEpoch?: number, reason?: WorkerTunnelStopReason) => {
       await joinWorkerTunnelStops([
@@ -61,7 +111,7 @@ export function createWorkerEnvironmentTransportLifecycle(options: {
         options.nodeDesktopCarrier?.stop(environmentId, ownerEpoch),
         options.nodePortalCarrier?.stop(environmentId, ownerEpoch),
         options.closeWorkerPortals?.(environmentId, ownerEpoch),
-        options.closeEnvironmentComputers?.(environmentId, ownerEpoch),
+        closeComputers(environmentId, ownerEpoch, reason),
       ]);
     },
   };
@@ -70,7 +120,6 @@ export function createWorkerEnvironmentTransportLifecycle(options: {
 type WorkerEnvironmentAccessOptions = {
   readStartStatus: (record: WorkerEnvironmentRecord) => WorkerEnvironmentStartStatus | undefined;
   store: WorkerEnvironmentStore;
-  getCleanupError: (record: WorkerEnvironmentRecord) => string | undefined;
   getConfig: () => OpenClawConfig;
   projectNamespace?: string;
   prepareCurrentBundle: () => Promise<ExpectedWorkerBuild>;
@@ -102,7 +151,7 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     if (options.getConfig().cloudWorkers?.desktop !== true) {
       throw serviceError(
         "invalid_state",
-        `worker desktop ${operation} is disabled; enable the Desktop lab in Control UI Settings -> Labs (config: cloudWorkers.desktop)`,
+        `worker desktop ${operation} is disabled; enable the Desktop lab under Settings -> Labs in the OpenClaw app (config: cloudWorkers.desktop)`,
       );
     }
     if (policy.signal.aborted) {
@@ -162,8 +211,7 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     throw serviceError("invalid_state", "Worker environment has no desktop transport");
   };
 
-  const project = (record: WorkerEnvironmentRecord) => {
-    const cleanupError = options.getCleanupError(record);
+  const project = (record: WorkerEnvironmentRecord): WorkerEnvironmentProjection => {
     const desktopAvailable =
       options.getConfig().cloudWorkers?.desktop === true &&
       ["ready", "idle", "attached"].includes(record.state) &&
@@ -199,7 +247,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       record.lastError
         ? { error: boundedError(record.lastError) }
         : {}),
-      ...(cleanupError ? { error: cleanupError } : {}),
       desktopAvailable,
       desktopApps: desktopAvailable
         ? (record.desktop?.apps?.map((app) => app.id).toSorted() ?? [])
@@ -238,8 +285,13 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
   };
 
   const bindPreparedWorkspace = async (
-    request: Parameters<NonNullable<WorkerEnvironmentAccessOptions["bindPreparedWorkspace"]>>[0],
+    request: Parameters<NonNullable<WorkerEnvironmentAccessOptions["bindPreparedWorkspace"]>>[0] & {
+      readNativeCredential?: GitHubCredentialReader;
+      retainCredentialCleanup?: (revoke: () => Promise<void>) => void;
+    },
   ) => {
+    // Repository admission belongs to this host owner, not the node transport payload.
+    const { readNativeCredential, retainCredentialCleanup, ...binding } = request;
     const bind = options.bindPreparedWorkspace;
     const assertCurrent = () => {
       request.signal?.throwIfAborted();
@@ -274,6 +326,8 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       // a snapshot is reusable content, never a substitute for repository authority.
       repository = await prepareRepositoryWorkerProjectSource({
         expected: projectSnapshot,
+        readNativeCredential,
+        retainCredentialCleanup,
         namespace: options.projectNamespace,
         getConfig: options.getConfig,
         assertCurrent,
@@ -289,7 +343,7 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       repository?.assertCurrent();
     };
     assertBindingCurrent();
-    const prepared = await bind({ ...request, assertCurrent: assertBindingCurrent });
+    const prepared = await bind({ ...binding, assertCurrent: assertBindingCurrent });
     assertBindingCurrent();
     await repository?.revalidate(request.signal);
     assertBindingCurrent();
@@ -343,12 +397,8 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
         throw new StaleWorkerBuildError();
       }
       request.authorize?.();
-      const nodeDeviceId = record.nodeDeviceId;
-      const nodeBundle =
-        typeof nodeDeviceId === "string" &&
-        !record.sshEndpoint &&
-        record.bootstrapReceipt.installKind === "bundle";
-      if (nodeBundle) {
+      const nodeDeviceId = getNodeBundleTunnelDeviceId(record);
+      if (nodeDeviceId !== undefined) {
         const sessionId = record.attachedSessionIds[0];
         if (
           !nodeTunnels ||
@@ -490,10 +540,10 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     };
   };
 
-  const launchDesktopApp = async (request: {
-    environmentId: string;
-    app: "browser" | "terminal";
-  }): Promise<WorkerDesktopLaunchResult> => {
+  const launchDesktopApp = async (
+    request: { environmentId: string; app: "browser" | "terminal" },
+    authorize?: () => void,
+  ): Promise<WorkerDesktopLaunchResult> => {
     const stopping = options.isStopping();
     const policy = desktopPolicy;
     const assertPolicy = () => requireDesktopPolicy("launch", policy);
@@ -517,6 +567,8 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     const { startup, launchEpoch } = await withLock(request.environmentId, async () => {
       const { app, record, leaseId } = requireLaunchable();
       const transport = desktopTransport(record, leaseId);
+      // Queued launches need current request authority; admitted launches may finish.
+      authorize?.();
       return {
         launchEpoch: record.ownerEpoch,
         startup:
@@ -592,6 +644,15 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
   };
 
   return {
+    resolveExecMemoryBoundary: (environmentId: string) => {
+      const record = store.get(environmentId);
+      if (!record?.leaseId || record.sharedHost !== false) {
+        return undefined;
+      }
+      return options
+        .resolveProvider(record.providerId)
+        ?.resolveExecMemoryBoundary?.(requireWorkerProfile(record.profileSnapshot.settings));
+    },
     bindPreparedWorkspace,
     get: (environmentId: string) => {
       const record = store.get(environmentId);

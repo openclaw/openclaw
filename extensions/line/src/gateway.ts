@@ -29,7 +29,7 @@ export const lineGatewayAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>[
 
     let lineBotLabel = "";
     try {
-      const probe = await (await import("./probe.runtime.js")).probeLineBot(token, 2500);
+      const probe = await (await import("./probe.js")).probeLineBot(token, 2500);
       const displayName = probe.ok ? probe.bot?.displayName?.trim() : null;
       if (displayName) {
         lineBotLabel = ` (${displayName})`;
@@ -51,7 +51,7 @@ export const lineGatewayAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>[
 
     ctx.log?.info(`[${account.accountId}] starting LINE provider${lineBotLabel}`);
 
-    const { monitorLineProvider } = await import("./monitor.runtime.js");
+    const { monitorLineProvider } = await import("./monitor.js");
 
     return await monitorLineProvider({
       channelAccessToken: token,
@@ -59,8 +59,7 @@ export const lineGatewayAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>[
       accountId: account.accountId,
       config: ctx.cfg,
       runtime: ctx.runtime,
-      buildContext: (ctx.channelRuntime as PluginRuntime["channel"] | undefined)?.inbound
-        .buildContext,
+      buildContext: (ctx.channelRuntime as PluginRuntime["channel"]).inbound.buildContext,
       abortSignal: ctx.abortSignal,
       webhookPath: account.config.webhookPath,
       statusSink,

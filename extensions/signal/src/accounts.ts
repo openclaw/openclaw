@@ -68,6 +68,7 @@ export function resolveSignalAccountConfig(
   const channelConfig = cfg.channels?.signal;
   const {
     transport: _transport,
+    implicitMentions: _implicitMentions,
     accounts: _accounts,
     defaultAccount: _defaultAccount,
     ...shared
@@ -81,7 +82,7 @@ export function resolveSignalAccountConfig(
       | undefined,
     accountId,
     channelId: "signal",
-    nestedObjectKeys: ["aliases"],
+    nestedObjectKeys: ["aliases", "implicitMentions"],
   });
   if (accountId === DEFAULT_ACCOUNT_ID && channelConfig?.transport) {
     // Setup and doctor store the default account transport at the channel root.
@@ -106,7 +107,6 @@ function resolveSignalManagedNativePort(params: {
   transport: SignalTransportConfig | undefined;
 }): number {
   if (params.transport?.kind === "managed-native" && params.transport.socketPath !== undefined) {
-    assertSignalSocketTransport(params.transport);
     if (isSignalAccountEnabled(params.cfg, params.accountConfig)) {
       for (const accountId of listSignalAccountIds(params.cfg)) {
         if (normalizeAccountId(accountId) === params.accountId) {
@@ -236,7 +236,7 @@ export function resolveSignalTransport(
     httpPort,
     startupTimeoutMs: managedTransport?.startupTimeoutMs ?? 30_000,
     ...(managedTransport?.receiveMode ? { receiveMode: managedTransport.receiveMode } : {}),
-    ...(typeof managedTransport?.ignoreStories === "boolean"
+    ...(managedTransport?.ignoreStories !== undefined
       ? { ignoreStories: managedTransport.ignoreStories }
       : {}),
   };

@@ -5,10 +5,9 @@ import { PostgresSyncConnection } from "../postgres-sync/connection.js";
 import { isPostgresSqlConnection, type PostgresSqlConnection } from "../sql-connection.js";
 import {
   runSqliteDeferredTransactionSync,
-  runSqliteImmediateTransactionSync,
   runSqliteReadSnapshotSync,
 } from "../sqlite-transaction.js";
-import type { DatabaseEngineAdapter, DatabaseErrorKind } from "./contract.js";
+import type { DatabaseEngineAdapter } from "./contract.js";
 import { observeConnection } from "./observation.js";
 import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_STATEMENT_TIMEOUT_MS } from "./policy.js";
 import {
@@ -16,51 +15,30 @@ import {
   verifyAndRecordPostgresSchema,
   readPostgresSchema,
   verifyPostgresSchema,
+  withPostgresSearchExtensions,
 } from "./postgres-schema.js";
+import { admitPostgresSearch } from "./postgres-search-schema.js";
 import type { DatabaseEngineInput } from "./types.js";
 
-function classifyError(error: unknown): DatabaseErrorKind {
-  if (!(error instanceof Error)) {
-    return "other";
-  }
-  const code = "code" in error ? error.code : undefined;
-  if (code === "outcome-unknown") {
-    return "outcome-unknown";
-  }
-  if (/connection.*lost/i.test(error.message)) {
-    return "connection-lost";
-  }
-  if (/constraint/i.test(error.message)) {
-    return "constraint";
-  }
-  if (/locked|busy|lock timeout/i.test(error.message)) {
-    return "busy";
-  }
-  return "other";
-}
+export { admitStoreSearch } from "./search-admission.js";
 
 export const databaseEngineAdapters: {
-  readonly sqlite: DatabaseEngineAdapter<DatabaseSync>;
-  readonly postgres: DatabaseEngineAdapter<PostgresSyncConnection>;
+  readonly sqlite: Pick<DatabaseEngineAdapter<DatabaseSync>, "openConnection"> & {
+    schema: Pick<DatabaseEngineAdapter<DatabaseSync>["schema"], "bootstrap">;
+  };
+  readonly postgres: Pick<
+    DatabaseEngineAdapter<PostgresSyncConnection>,
+    "openConnection" | "schema"
+  >;
 } = {
   sqlite: {
-    id: "sqlite",
     openConnection: ({ anchor }) => observeConnection(anchor),
-    kysely: getNodeSqliteKysely,
-    transactions: {
-      write: runSqliteImmediateTransactionSync,
-      read: runSqliteDeferredTransactionSync,
-    },
-    capabilities: { fullText: "fts5", vector: "sqlite-vec" },
     schema: {
       // The store's existing SQLite schema/migration owner runs unchanged at open.
       bootstrap: (store) => store.openSqlite(),
-      migrate: (store) => store.openSqlite(),
     },
-    classifyError,
   },
   postgres: {
-    id: "postgres",
     openConnection: (store) => {
       if (!store.input || !store.storeId || !store.namespace) {
         throw new Error("PostgreSQL store is not admitted");
@@ -72,6 +50,8 @@ export const databaseEngineAdapters: {
           store.anchor,
           store.storeId,
           {
+            reuse: store.reusePostgresConnection,
+            readOnly: store.input.readOnly,
             lockTimeoutMs: POSTGRES_LOCK_TIMEOUT_MS,
             statementTimeoutMs: POSTGRES_STATEMENT_TIMEOUT_MS,
           },
@@ -94,18 +74,26 @@ export const databaseEngineAdapters: {
         );
       }
     },
-    kysely: getNodeSqliteKysely,
-    transactions: { write: runSqliteImmediateTransactionSync, read: runSqliteReadSnapshotSync },
-    capabilities: { fullText: "tsvector", vector: null },
     schema: {
       bootstrap: (store, db) => {
         if (!store.schema.postgres) {
           throw new Error("Store has no PostgreSQL schema");
         }
-        db.exec(postgresSchemaSql(store.schema));
-        db.prepare(
-          "INSERT INTO openclaw_schema_meta (store, version, store_id) VALUES (?, ?, ?)",
-        ).run(store.schema.id, store.schema.version, store.storeId!);
+        db.exec(postgresSchemaSql(store.schema, store.namespace!));
+        const minReader = Math.min(
+          store.schema.version,
+          store.schema.minReader ?? store.schema.version,
+        );
+        if (minReader < store.schema.version) {
+          db.exec("ALTER TABLE openclaw_schema_meta ADD COLUMN IF NOT EXISTS min_reader BIGINT");
+          db.prepare(
+            "INSERT INTO openclaw_schema_meta (store, version, store_id, min_reader) VALUES (?, ?, ?, ?)",
+          ).run(store.schema.id, store.schema.version, store.storeId!, minReader);
+        } else {
+          db.prepare(
+            "INSERT INTO openclaw_schema_meta (store, version, store_id) VALUES (?, ?, ?)",
+          ).run(store.schema.id, store.schema.version, store.storeId!);
+        }
       },
       migrate: (store, from, db) => {
         if (from > store.schema.version) {
@@ -122,32 +110,78 @@ export const databaseEngineAdapters: {
               `Missing PostgreSQL ${store.schema.id} migration to version ${version}; use a compatible binary or restore a matching backup.`,
             );
           }
+          const snapshot = readPostgresSchema(db, store.namespace!, store.schema.id);
+          const schema = withPostgresSearchExtensions(store.schema, snapshot);
           verifyPostgresSchema(
             db,
             store.namespace!,
             {
-              ...store.schema,
+              ...schema,
               version: version - 1,
               postgres: migration.fromSchema.postgres,
               postgresFragments: migration.fromSchema.postgresFragments,
+              postgresWithoutOptionalColumn: migration.fromSchema.postgresWithoutOptionalColumn,
+              postgresVectorDecoderVersion: migration.fromSchema.postgresVectorDecoderVersion,
+              postgresVectorSearchVersion: migration.fromSchema.postgresVectorSearchVersion,
+              postgresTextSearchVersion: migration.fromSchema.postgresTextSearchVersion,
             },
-            readPostgresSchema(db, store.namespace!, store.schema.id),
+            snapshot,
+          );
+          if (
+            migration.schema.postgresVectorSearchVersion === 2 &&
+            migration.fromSchema.postgresVectorSearchVersion !== 2
+          ) {
+            for (const definition of [
+              schema.search,
+              ...Object.values(schema.searchExtensions ?? {}),
+            ]) {
+              if (definition) {
+                admitPostgresSearch(db, definition, store.namespace!, 2);
+              }
+            }
+          }
+          store.beforeMigrate?.(
+            db,
+            version - 1,
+            new Set(
+              snapshot.catalog.filter((fact) => fact.kind === "table").map((fact) => fact.table),
+            ),
           );
           db.exec(migration.sql);
-          db.prepare("UPDATE openclaw_schema_meta SET version = ? WHERE store = ?").run(
+          // A step never lowers the floor the store already records.
+          const minReader = Math.min(
             version,
-            store.schema.id,
+            Math.max(
+              snapshot.metadata.min_reader ?? snapshot.metadata.version,
+              migration.minReader ?? version,
+            ),
           );
+          if (minReader < version) {
+            db.exec("ALTER TABLE openclaw_schema_meta ADD COLUMN IF NOT EXISTS min_reader BIGINT");
+          }
+          if (minReader < version || snapshot.metadata.min_reader !== undefined) {
+            db.prepare(
+              "UPDATE openclaw_schema_meta SET version = ?, min_reader = ? WHERE store = ?",
+            ).run(version, minReader < version ? minReader : null, store.schema.id);
+          } else {
+            db.prepare("UPDATE openclaw_schema_meta SET version = ? WHERE store = ?").run(
+              version,
+              store.schema.id,
+            );
+          }
           verifyAndRecordPostgresSchema(db, store.namespace!, {
-            ...store.schema,
+            ...schema,
             version,
             postgres: migration.schema.postgres,
             postgresFragments: migration.schema.postgresFragments,
+            postgresWithoutOptionalColumn: migration.schema.postgresWithoutOptionalColumn,
+            postgresVectorDecoderVersion: migration.schema.postgresVectorDecoderVersion,
+            postgresVectorSearchVersion: migration.schema.postgresVectorSearchVersion,
+            postgresTextSearchVersion: migration.schema.postgresTextSearchVersion,
           });
         }
       },
     },
-    classifyError,
   },
 };
 

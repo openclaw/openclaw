@@ -1,5 +1,7 @@
 import {
   isSyntheticSourceReplyTurn,
+  resolveCommandReplyExpectation,
+  resolveReplyExpectation,
   type ReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
@@ -7,6 +9,7 @@ import { resolveSilentReplySettings } from "../../config/silent-reply.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import type { SessionSendPolicyDecision } from "../../sessions/send-policy.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { classifySilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveCommandTurnContext } from "../command-turn-context.js";
@@ -95,12 +98,24 @@ export function resolveSourceReplyDeliveryMode(params: {
 export function resolveSourceReplyExpectation(params: {
   ctx: SourceReplyDeliveryModeContext;
   cfg: OpenClawConfig;
-  isHeartbeat?: boolean;
+  scheduledAutomation?: boolean;
 }): ReplyExpectation {
+  // Scheduling permits silence even when the saved session has an internal source.
+  if (params.scheduledAutomation) {
+    return "optional";
+  }
+  const commandExpectation = resolveCommandReplyExpectation({
+    cfg: params.cfg,
+    sessionKey: params.ctx.SessionKey,
+    messageChannel: params.ctx.Provider ?? params.ctx.Surface,
+    opts: { inputProvenance: params.ctx.InputProvenance },
+  });
+  if (commandExpectation === "result-required") {
+    return commandExpectation;
+  }
   if (
     isSyntheticSourceReplyTurn({
       inputProvenance: params.ctx.InputProvenance,
-      isHeartbeat: params.isHeartbeat,
     })
   ) {
     return "optional";
@@ -132,22 +147,34 @@ export function resolveSourceReplyExpectation(params: {
   return "required";
 }
 
-export function resolveFollowupReplyExpectation(queued: FollowupRun, cfg: OpenClawConfig) {
-  return (
-    queued.run.terminalReplyExpectation ??
-    resolveSourceReplyExpectation({
-      ctx: {
-        InboundEventKind: queued.currentInboundEventKind,
-        InputProvenance: queued.run.inputProvenance,
-      },
-      cfg,
-    })
-  );
+/** A person who steered into this automatic turn turns its optional policy into an owed answer. */
+export function resolveFollowupReplyExpectation(turn: {
+  queued: FollowupRun;
+  config: OpenClawConfig;
+  operation?: ReplyOperation;
+}) {
+  const { queued } = turn;
+  return resolveReplyExpectation({
+    replyOperation: turn.operation,
+    terminalReplyExpectation:
+      queued.run.terminalReplyExpectation ??
+      resolveSourceReplyExpectation({
+        ctx: {
+          Provider: queued.run.messageProvider,
+          SessionKey: queued.run.sessionKey,
+          InboundEventKind: queued.currentInboundEventKind,
+          InputProvenance: queued.run.inputProvenance,
+        },
+        cfg: turn.config,
+        scheduledAutomation: queued.run.scheduledAutomation !== undefined,
+      }),
+  });
 }
 
 export function resolveSourceReplyVisibilityPolicy(params: {
   cfg: OpenClawConfig;
   ctx: SourceReplyDeliveryModeContext;
+  scheduledAutomation?: boolean;
   requested?: SourceReplyDeliveryMode;
   strictMessageToolOnly?: boolean;
   sendPolicy: SessionSendPolicyDecision;
@@ -159,19 +186,21 @@ export function resolveSourceReplyVisibilityPolicy(params: {
    * Sender-independent availability for the session-stable mode. The stable
    * mode feeds CLI binding facts shared by every turn kind, so a sender-scoped
    * message-tool denial must not downgrade it while sender-less synthetic
-   * turns resolve tool-only — that hash split resets the CLI session (#121485).
+   * turns resolve tool-only — that hash split resets the CLI session.
    */
   sessionStableMessageToolAvailable?: boolean;
   defaultVisibleReplies?: "automatic" | "message_tool";
-  isHeartbeat?: boolean;
 }) {
   const sourceReplyDeliveryMode = resolveSourceReplyDeliveryMode(params);
   const hasStableTurnOverride =
     !isSyntheticSourceReplyTurn({
       inputProvenance: params.ctx.InputProvenance,
-      isHeartbeat: params.isHeartbeat,
+      scheduledAutomation: params.scheduledAutomation,
     }) &&
-    (params.requested !== undefined || isExplicitCommandTurnContext(params.ctx, params.cfg));
+    // Channel room-event requests force tool-only delivery for that turn, but
+    // must not split the session-stable CLI policy hash against mentioned turns.
+    (isExplicitCommandTurnContext(params.ctx, params.cfg) ||
+      (params.requested !== undefined && params.ctx.InboundEventKind !== "room_event"));
   const sessionStableSourceReplyDeliveryMode = hasStableTurnOverride
     ? sourceReplyDeliveryMode
     : resolveSourceReplyDeliveryMode({

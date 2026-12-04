@@ -1,5 +1,35 @@
 import Foundation
 
+extension OpenClawChatDisplayOptions {
+    func isMessageVisible(_ message: OpenClawChatMessage, activeRunIDs: Set<String>) -> Bool {
+        if let shown = self.presetVisibility(of: message, activeRunIDs: activeRunIDs) { return shown }
+        let primaryText = ChatMessageVisibleText.displayText(
+            in: message,
+            includeThinking: self.contains(.reasoning))
+        if message.content.contains(where: \.isInlineAttachment) {
+            return true
+        }
+
+        if message.isToolResult {
+            return self.contains(.toolActivity) && message.hasDisplayableToolActivity
+        }
+
+        if !primaryText.isEmpty {
+            if message.role.lowercased() == "user" {
+                return true
+            }
+            if AssistantTextParser.hasVisibleContent(
+                in: primaryText,
+                includeThinking: self.contains(.reasoning))
+            {
+                return true
+            }
+        }
+
+        return self.contains(.toolActivity) && message.hasDisplayableToolActivity
+    }
+}
+
 /// Plain-text projection of a transcript message: exactly what the reader sees
 /// in the bubble, with tool traces and non-text blocks removed. Shared by the
 /// transcript exporter and the Listen action so exported and spoken text
@@ -40,6 +70,10 @@ public enum ChatMessageVisibleText {
     }
 
     static func displayText(in message: OpenClawChatMessage, includeThinking: Bool) -> String {
+        #if os(macOS)
+        // Shared content stays unchanged for mobile and channel clients.
+        if let summary = message.desktopFailureSummary { return summary }
+        #endif
         let isAssistant = message.role.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased() == "assistant"
         let parts = message.content.compactMap { content -> String? in
@@ -58,10 +92,10 @@ public enum ChatMessageVisibleText {
             }
             return "<think>\n\(thinking)\n</think>"
         }
-        return OpenClawChatMessage.displayText(
+        return ChatInternalContext.strip(OpenClawChatMessage.displayText(
             contentText: parts.joined(separator: "\n"),
             role: message.role,
-            stopReason: message.stopReason,
-            errorMessage: message.errorMessage)
+            stopReason: message.presentationOwnsFooter ? message.stopReason : nil,
+            errorMessage: message.presentationOwnsFooter ? message.errorMessage : nil))
     }
 }

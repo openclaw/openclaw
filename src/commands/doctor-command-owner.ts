@@ -1,4 +1,3 @@
-/** Doctor warning for missing command owners on privileged channel commands. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { note } from "../../packages/terminal-core/src/note.js";
@@ -11,6 +10,8 @@ import {
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PairingChannel } from "../pairing/pairing-store.types.js";
+import { PluginSetupPreparationRequiredError } from "../plugins/plugin-setup-module.js";
+import { normalizeAccountId } from "../routing/account-id.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 
 /** Resolve installed setup contracts without activating channel runtimes during Doctor. */
@@ -27,7 +28,10 @@ export function createCommandOwnerChannelResolver(cfg: OpenClawConfig) {
           includePersistedAuthState: false,
           includeSetupFallbackPlugins: true,
         }).plugins;
-      } catch {
+      } catch (error) {
+        if (error instanceof PluginSetupPreparationRequiredError) {
+          throw error;
+        }
         // Discovery failures already have Doctor diagnostics; never drop an unknown kind.
         plugins = [];
       }
@@ -78,7 +82,6 @@ function resolveConfiguredCommandOwners(cfg: OpenClawConfig): string[] {
   );
 }
 
-/** Returns true when at least one owner sender id is configured. */
 export function hasConfiguredCommandOwners(cfg: OpenClawConfig): boolean {
   return resolveConfiguredCommandOwners(cfg).length > 0;
 }
@@ -86,6 +89,7 @@ export function hasConfiguredCommandOwners(cfg: OpenClawConfig): boolean {
 /** Formats a channel sender id into the commands.ownerAllowFrom entry shape. */
 export function formatCommandOwnerFromChannelSender(params: {
   channel: PairingChannel;
+  accountId?: string | null;
   id: string;
 }): string | null {
   const id = normalizeOptionalString(params.id);
@@ -96,16 +100,21 @@ export function formatCommandOwnerFromChannelSender(params: {
   if (separatorIndex > 0) {
     const prefix = id.slice(0, separatorIndex);
     if (prefix.toLowerCase() === String(params.channel).toLowerCase()) {
-      return id;
+      return params.accountId == null
+        ? id
+        : `account:${params.channel}:${normalizeAccountId(params.accountId)}:${id.slice(separatorIndex + 1)}`;
     }
   }
-  return `${params.channel}:${id}`;
+  return params.accountId == null
+    ? `${params.channel}:${id}`
+    : `account:${params.channel}:${normalizeAccountId(params.accountId)}:${id}`;
 }
 
 /** Gives admitted senders an operator-run command without granting owner authority. */
 export function formatCommandOwnerHint(params: {
   cfg?: OpenClawConfig;
   channel?: string | null;
+  accountId?: string | null;
   id?: string | null;
 }): string {
   if (params.channel === INTERNAL_MESSAGE_CHANNEL) {
@@ -113,7 +122,11 @@ export function formatCommandOwnerHint(params: {
   }
   const owner =
     params.channel && params.id
-      ? formatCommandOwnerFromChannelSender({ channel: params.channel, id: params.id })
+      ? formatCommandOwnerFromChannelSender({
+          channel: params.channel,
+          accountId: params.accountId,
+          id: params.id,
+        })
       : null;
   if (!owner) {
     return "Ask the operator to set commands.ownerAllowFrom to your channel user id.";
@@ -128,19 +141,20 @@ export function formatCommandOwnerHint(params: {
   return `Ask the operator to run \`${command} '${owners}'\` in a terminal to make this sender a command owner.`;
 }
 
-/** Emits setup guidance when privileged command ownership is not configured. */
 export function noteCommandOwnerHealth(cfg: OpenClawConfig): void {
   if (hasConfiguredCommandOwners(cfg)) {
     return;
   }
   note(
     [
-      "No command owner is configured.",
+      "No channel command owner is configured.",
       "A command owner is your trusted human operator account, allowed to update OpenClaw with /update, restart the Gateway, change configuration, and approve commands. Chat allowlists do not grant this authority.",
-      `Run ${formatCliCommand("openclaw channels add")} and complete a channel's setup to choose your operator account, including servers and groups without DM pairing.`,
-      "CLI pairing approval records the first command owner. Control UI pairing approval has a separate owner checkbox.",
-      `Fix: set commands.ownerAllowFrom to your channel user id, for example ${formatCliCommand("openclaw config set commands.ownerAllowFrom '[\"telegram:123456789\"]'")}`,
-      "Restart the gateway after changing this if it is already running.",
+      `Local Control UI/WebChat clients with operator.admin already have owner authority; no channel is required. Run ${formatCliCommand("openclaw dashboard")} on the Gateway host and open its link in your browser (use ${formatCliCommand("openclaw dashboard --json")} on a headless host).`,
+      `If this browser needs administrator access, open Settings > Profile > Your access > Request admin, then run its displayed ${formatCliCommand("openclaw devices approve <requestId>")} command on the Gateway host.`,
+      `For external channels, run ${formatCliCommand("openclaw channels add")} and complete a channel's setup to choose your operator account, including servers and groups without DM pairing.`,
+      "CLI channel pairing approval records the first command owner. Control UI channel-sender approval has a separate owner checkbox.",
+      `For an existing channel sender, set commands.ownerAllowFrom to your channel user id, for example ${formatCliCommand("openclaw config set commands.ownerAllowFrom '[\"telegram:123456789\"]'")}`,
+      "Restart the Gateway after changing commands.ownerAllowFrom if it is already running.",
     ].join("\n"),
     "Command owner",
   );

@@ -1,5 +1,6 @@
 // Legacy config migration bridge for channel doctor compatibility contracts.
 
+import { z } from "zod";
 import { isChannelConfigMetadataKey } from "../../../channels/config-metadata.js";
 import { getBootstrapChannelPlugin } from "../../../channels/plugins/bootstrap-registry.js";
 import { loadBundledChannelDoctorContractApi } from "../../../channels/plugins/doctor-contract-api.js";
@@ -10,17 +11,53 @@ import { discoverConfiguredPluginLoadPaths } from "../../../plugins/discovery.js
 import { applyPluginDoctorCompatibilitySequence } from "../../../plugins/doctor-compatibility-migration.js";
 import type { PluginDoctorCompatibilityNormalizer } from "../../../plugins/doctor-contract-module.js";
 import {
-  applyPluginDoctorCompatibilityMigrations,
-  collectDoctorConfigRepairPluginIds,
+  type PluginDoctorConfigContracts,
   isPluginDoctorMigrationDeferred,
 } from "../../../plugins/doctor-contract-registry.js";
 import { listDoctorConfiguredChannelIds } from "./configured-channel-ids.js";
 import { isRecord, visitChannelEntries } from "./legacy-config-record-shared.js";
-import { HISTORICAL_WEBHOOK_CHANNELS } from "./legacy-webhook-pins.js";
 
 const log = createSubsystemLogger("plugins/doctor-contracts");
 
-function migrateHeartbeatVisibility(raw: Record<string, unknown>, changes: string[]): void {
+export const LegacyHeartbeatVisibilitySchema = z
+  .object({
+    showOk: z.boolean().optional(),
+    showAlerts: z.boolean().optional(),
+    useIndicator: z.boolean().optional(),
+  })
+  .strict()
+  .optional();
+
+/** Feishu owns visibility/intervalMs; only its shared heartbeat keys belong to retirement. */
+export function selectLegacyHeartbeatVisibility(
+  channel: string,
+  entry: Record<string, unknown> | undefined,
+) {
+  if (!entry) {
+    return undefined;
+  }
+  const keys =
+    channel === "feishu"
+      ? (["heartbeatVisibility", "heartbeat"] as const)
+      : (["heartbeatVisibility"] as const);
+  for (const key of keys) {
+    const value = entry[key];
+    if (value === undefined) {
+      continue;
+    }
+    if (
+      channel === "feishu" &&
+      (!isRecord(value) ||
+        !["showOk", "showAlerts", "useIndicator"].some((field) => Object.hasOwn(value, field)))
+    ) {
+      continue;
+    }
+    return { key, value };
+  }
+  return undefined;
+}
+
+export function migrateHeartbeatVisibility(raw: Record<string, unknown>, changes: string[]): void {
   const channels = isRecord(raw.channels) ? raw.channels : null;
   if (!channels) {
     return;
@@ -36,6 +73,13 @@ function migrateHeartbeatVisibility(raw: Record<string, unknown>, changes: strin
       !heartbeat ||
       (preserveEmptyPluginBlock && keys.length === 0) ||
       keys.some((key) => key !== "showOk" && key !== "showAlerts" && key !== "useIndicator")
+    ) {
+      return;
+    }
+    if (
+      preserveEmptyPluginBlock &&
+      entry.heartbeatVisibility !== undefined &&
+      selectLegacyHeartbeatVisibility("feishu", entry)?.key !== "heartbeatVisibility"
     ) {
       return;
     }
@@ -63,8 +107,9 @@ function migrateHeartbeatVisibility(raw: Record<string, unknown>, changes: strin
 
 function resolveBundledChannelCompatibilityNormalizer(
   channelId: string,
+  isDeferred: (pluginId: string) => boolean,
 ): PluginDoctorCompatibilityNormalizer | undefined {
-  if (isPluginDoctorMigrationDeferred(channelId)) {
+  if (isDeferred(channelId)) {
     return undefined;
   }
   const contractNormalizer =
@@ -75,10 +120,17 @@ function resolveBundledChannelCompatibilityNormalizer(
   return getBootstrapChannelPlugin(channelId)?.doctor?.normalizeCompatibilityConfig;
 }
 
+export type ChannelDoctorCompatibilityOptions = {
+  historicalWebhookListeners?: boolean;
+} & (
+  | { pluginContracts: false; pluginCompatibility?: never }
+  | { pluginContracts?: true; pluginCompatibility: PluginDoctorConfigContracts }
+);
+
 /** Apply bundled and plugin channel compatibility migrations to a legacy config object. */
 export function applyChannelDoctorCompatibilityMigrations(
   cfg: Record<string, unknown>,
-  options?: { pluginContracts?: boolean; historicalWebhookListeners?: boolean },
+  options: ChannelDoctorCompatibilityOptions,
 ): {
   next: Record<string, unknown>;
   changes: string[];
@@ -98,37 +150,24 @@ export function applyChannelDoctorCompatibilityMigrations(
   }
   const changes: string[] = [];
   migrateHeartbeatVisibility(cfg, changes);
-  const unresolvedChannelIds: string[] = [];
   const bundled = applyPluginDoctorCompatibilitySequence(
     config,
     listDoctorConfiguredChannelIds(cfg, { configEntryPolicy: "raw", sort: "codepoint" }).map(
-      (channelId) => {
-        const normalizeCompatibilityConfig =
-          resolveBundledChannelCompatibilityNormalizer(channelId);
-        if (!normalizeCompatibilityConfig) {
-          unresolvedChannelIds.push(channelId);
-        }
-        return { pluginId: channelId, normalizeCompatibilityConfig };
-      },
+      (channelId) => ({
+        pluginId: channelId,
+        normalizeCompatibilityConfig: resolveBundledChannelCompatibilityNormalizer(
+          channelId,
+          options.pluginContracts === false
+            ? isPluginDoctorMigrationDeferred
+            : options.pluginCompatibility.isDeferred,
+        ),
+      }),
     ),
   );
-  // State-free previews cannot read the installed-plugin registry from shared state.
-  const pluginIds =
-    options?.pluginContracts === false
-      ? []
-      : [
-          ...new Set([...unresolvedChannelIds, ...collectDoctorConfigRepairPluginIds(cfg)]),
-        ].toSorted();
-  const plugins: ReturnType<typeof applyPluginDoctorCompatibilityMigrations> =
-    pluginIds.length || options?.historicalWebhookListeners
-      ? applyPluginDoctorCompatibilityMigrations(bundled.config, {
-          config,
-          pluginIds: options?.historicalWebhookListeners
-            ? [...new Set([...pluginIds, ...HISTORICAL_WEBHOOK_CHANNELS])]
-            : pluginIds,
-          historicalWebhookListeners: options?.historicalWebhookListeners,
-        })
-      : { config: bundled.config, changes: [] };
+  const plugins =
+    options.pluginContracts === false
+      ? { config: bundled.config, changes: [] }
+      : options.pluginCompatibility.applyCompatibilityMigrations(bundled.config);
   // Bundled and installed contract views can report the same warning-only condition.
   const warnings = [...new Set([...(bundled.warnings ?? []), ...(plugins.warnings ?? [])])];
   return {

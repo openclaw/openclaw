@@ -11,7 +11,11 @@ import {
   resetStaleAutoSaveStatus,
   serializeFormForSubmit,
 } from "./config-draft-model.ts";
-import { teardownFlushConfigDraft, type ConfigSubmission } from "./config-gateway-operations.ts";
+import {
+  teardownFlushConfigDraft,
+  type ConfigSubmission,
+  type ConfigWriteCoordinatorContext,
+} from "./config-gateway-operations.ts";
 import {
   currentConfigConnectionEpoch,
   isCurrentConfigConnection,
@@ -43,10 +47,7 @@ export function createConfigWriteReconciliation({
   state: RuntimeConfigState;
   getFlight: () => ConfigWriteFlight | null;
   invalidateConfigLoad: () => void;
-  refreshConnectionState: (
-    beforeApplySnapshot: () => void,
-    preservePendingChanges: boolean,
-  ) => Promise<boolean>;
+  refreshConnectionState: ConfigWriteCoordinatorContext["refreshConnectionState"];
   refreshSnapshot: () => Promise<unknown>;
   isDisposed: () => boolean;
   pauseAutoSaveDraftConnection: () => void;
@@ -243,7 +244,7 @@ export function createConfigWriteReconciliation({
       // never rebased the originals), so the reload below would replace
       // it with the committed bytes. Capture it for restoration.
       const captureDraft = () => ({
-        form: structuredClone(state.configForm ?? {}),
+        form: state.configForm ?? {},
         raw: state.configRaw,
         mode: state.configFormMode,
         originalRaw: state.configRawOriginal,
@@ -251,9 +252,12 @@ export function createConfigWriteReconciliation({
         submittedRaw: state.configFormDirty ? serializeFormForSubmit(state) : state.configRaw,
       });
       let draftBefore: ReturnType<typeof captureDraft> | null = null;
-      void refreshConnectionState(() => {
-        draftBefore = captureDraft();
-      }, interruptedRaw !== null).then((loaded) => {
+      void refreshConnectionState({
+        beforeApplySnapshot: () => {
+          draftBefore = captureDraft();
+        },
+        preservePendingChanges: interruptedRaw !== null,
+      }).then((loaded) => {
         if (isDisposed()) {
           return;
         }

@@ -27,14 +27,24 @@ export function verifyInstalledPayload(installDir, expectedManifestSha256) {
   const bunKey = "bin/bun.exe";
   const expected = new Map(Object.entries(files));
   assert.ok(expected.has(bunKey));
-  for (const item of fs.readdirSync(root, { withFileTypes: true, recursive: true })) {
-    if (item.isDirectory()) continue;
-    const file = path.join(item.parentPath, item.name);
-    const key = path.relative(root, file).split(path.sep).join("/");
-    assert.ok(item.isFile(), key);
-    if (key === "manifest.json") continue;
-    assert.equal(sha256(fs.readFileSync(file)), expected.get(key), key);
-    expected.delete(key);
+  // Dirent types come from lstat, so symlinks fail isFile() instead of being followed.
+  const pending = [root];
+  while (pending.length) {
+    const directory = pending.pop();
+    for (const item of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, item.name);
+      if (item.isDirectory()) {
+        pending.push(file);
+        continue;
+      }
+      const key = path.relative(root, file).split(path.sep).join("/");
+      assert.ok(item.isFile(), key);
+      if (key === "manifest.json") {
+        continue;
+      }
+      assert.equal(sha256(fs.readFileSync(file)), expected.get(key), key);
+      expected.delete(key);
+    }
   }
   assert.equal(expected.size, 0, "installer omitted runtime files: " + [...expected.keys()].slice(0, 5));
 

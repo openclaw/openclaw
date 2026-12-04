@@ -1,6 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sha256Hex } from "./crypto-digest.js";
 import {
+  encodeUsageCostQuarters,
+  type UsageCostQuarterRow,
+} from "./session-cost-usage-quarters.js";
+import {
   encodeUsageCostRollup,
   type UsageCostRollupEntry,
   type UsageCostRollupEnvelope,
@@ -10,9 +14,15 @@ import {
   mergeSessionUsageRollupBucket,
   type SessionUsageRollupData,
 } from "./session-cost-usage-rollup.js";
+import {
+  sessionUsageRowsFromMonth,
+  sessionUsageRowsFromUntimestamped,
+  type SessionUsageRows,
+} from "./session-cost-usage-rows.js";
 import { resolveZstdCodec } from "./zstd-codec.js";
 
-export const USAGE_COST_PARTITION_SCOPE = "session-cost-usage-projection-v1";
+export const LEGACY_USAGE_COST_PARTITION_SCOPE = "session-cost-usage-projection-v1";
+export const USAGE_COST_PARTITION_SCOPE = "session-cost-usage-projection-v2";
 export const USAGE_COST_QUARTER_MS = 15 * 60 * 1000;
 const codec = resolveZstdCodec();
 
@@ -20,10 +30,24 @@ export type UsageCostPartition = {
   date: string;
   valueJson: string;
   blob: Uint8Array;
+  /** Report summary committed with this partition; absent on partitions read back. */
+  quarters?: UsageCostQuarterRow;
+  /** Report table rows committed with this partition; absent on partitions read back. */
+  rows?: SessionUsageRows;
 };
 
 export function usageCostPartitionKey(sessionFile: string, date: string): string {
-  return `${sessionFile}\0${date}`;
+  // JSON escapes path delimiters and NULs before the key reaches PostgreSQL text.
+  return `${JSON.stringify(sessionFile)}:${date}`;
+}
+
+export function readUsageCostPartitionKey(key: string): { sessionFile: string; date: string } {
+  const separator = key.lastIndexOf(":");
+  const sessionFile: unknown = JSON.parse(key.slice(0, separator));
+  if (typeof sessionFile !== "string") {
+    throw new Error("Invalid usage partition key");
+  }
+  return { sessionFile, date: key.slice(separator + 1) };
 }
 
 function encodeUsageCostPartition(
@@ -31,7 +55,7 @@ function encodeUsageCostPartition(
   rollup: SessionUsageRollupData,
 ): UsageCostPartition & { blob: Uint8Array<ArrayBuffer> } {
   const raw = Buffer.from(JSON.stringify(rollup));
-  const compressed = raw.byteLength >= 1024 ? codec?.compress(raw, 1) : undefined;
+  const compressed = raw.byteLength >= 1024 ? codec.compress(raw, 1) : undefined;
   const useCompressed = compressed !== undefined && compressed.byteLength < raw.byteLength;
   return {
     date,
@@ -84,9 +108,9 @@ export function decodeUsageCostPartition(
     }
     const raw =
       metadata.encoding === "zstd"
-        ? codec?.decompress(blob, metadata.bytes)
+        ? codec.decompress(blob, metadata.bytes)
         : Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength);
-    if (!raw || raw.byteLength !== metadata.bytes || sha256Hex(raw) !== metadata.sha256) {
+    if (raw.byteLength !== metadata.bytes || sha256Hex(raw) !== metadata.sha256) {
       return undefined;
     }
     const value: unknown = JSON.parse(raw.toString("utf8"));
@@ -103,7 +127,8 @@ export function decodeUsageCostPartition(
 export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
   valueJson: string;
   blob: Uint8Array<ArrayBuffer>;
-  partitions: Array<UsageCostPartition & { blob: Uint8Array<ArrayBuffer> }>;
+  partitions: Array<UsageCostPartition & { blob: Uint8Array<ArrayBuffer>; rows: SessionUsageRows }>;
+  untimestampedRows: SessionUsageRows;
 } {
   const months = new Map<string, SessionUsageRollupData>();
   const buckets = Object.values(entry.rollup.buckets).toSorted(
@@ -141,10 +166,16 @@ export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
   const encoded = encodeUsageCostRollup(checkpoint);
   const envelope: UsageCostRollupEnvelope = JSON.parse(encoded.valueJson);
   // Keep the existing envelope shape; report readers accept aggregate rounding.
-  envelope.projection = { version: 2, dates: [...months.keys()], canonicalNumbers: false };
+  envelope.projection = { version: 3, dates: [...months.keys()], canonicalNumbers: false };
   return {
     valueJson: JSON.stringify(envelope),
     blob: encoded.blob,
-    partitions: [...months].map(([date, rollup]) => encodeUsageCostPartition(date, rollup)),
+    partitions: [...months].map(([date, rollup]) =>
+      Object.assign(encodeUsageCostPartition(date, rollup), {
+        quarters: encodeUsageCostQuarters(date, rollup),
+        rows: sessionUsageRowsFromMonth(rollup),
+      }),
+    ),
+    untimestampedRows: sessionUsageRowsFromUntimestamped(entry.rollup.untimestamped),
   };
 }

@@ -4,6 +4,7 @@ import {
   runCliWithExitFinalization,
 } from "../../cli/one-shot-exit.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
+import { throwIfSettledRejected } from "../../infra/error-graph-internal.js";
 import {
   ensureNodeHostPluginRegistry,
   invokeRegisteredNodeHostCommand,
@@ -57,15 +58,7 @@ async function runComputerHost(): Promise<void> {
           })(),
           Promise.resolve().then(() => stopWatching?.()),
         ]);
-        const failures = results.flatMap((result) =>
-          result.status === "rejected" ? [result.reason] : [],
-        );
-        if (failures.length === 1) {
-          throw failures[0];
-        }
-        if (failures.length > 1) {
-          throw new AggregateError(failures, "Computer host cleanup failed");
-        }
+        throwIfSettledRejected(results, "Computer host cleanup failed");
       } finally {
         input.close();
         requestExitAfterOneShotOutput();
@@ -104,6 +97,9 @@ async function runComputerHost(): Promise<void> {
       }
       const pluginIds = message.pluginIds;
       startup = (async () => {
+        const { selectStandaloneProcessDatabaseEngine } =
+          await import("../../commands/config-preflight-snapshot.js");
+        await selectStandaloneProcessDatabaseEngine();
         const config = await captureRuntimeConfigAsyncReader()();
         const context = { config, env: process.env };
         await ensureNodeHostPluginRegistry({

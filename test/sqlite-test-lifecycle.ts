@@ -1,11 +1,13 @@
 import path from "node:path";
 import { normalizeModuleId, type EvaluatedModuleNode } from "vite/module-runner";
 import { vi } from "vitest";
+import { nativeSdkTestGraph } from "./native-sdk-test-graph.ts";
 
 const source = (name: string) => normalizeModuleId(path.resolve(import.meta.dirname, "..", name));
 const agentSource = source("src/state/openclaw-agent-db-lifecycle.ts");
 const agentKey = Symbol.for("openclaw.agentDatabaseLifecycle");
 const brokerKey = Symbol.for("openclaw.sqliteWorkerBroker");
+const stateKey = Symbol.for("openclaw.stateDatabaseLifecycle");
 const diskBudgetKey = Symbol.for("openclaw.sessionDiskBudgetWorkers");
 const sessionStateNoticesKey = Symbol.for("openclaw.sessionStateNotices");
 const resetKey = Symbol.for("openclaw.globalSingletonLifecycleResets");
@@ -13,30 +15,88 @@ const retainedCustodyKey = Symbol.for("openclaw.sqliteTestRetainedCustody");
 
 // These owners retain module closures and each other's lifecycle callbacks.
 // Keep their native custody intact through drainage, then retire the whole generation.
-export const sqliteTestSingletonPublications: ReadonlyMap<string, symbol> = new Map([
-  [source("src/sessions/session-state-notices.ts"), sessionStateNoticesKey],
+export const sqliteTestSingletonPublications: ReadonlyMap<string, readonly symbol[]> = new Map([
+  [source("src/sessions/session-state-notices.ts"), [sessionStateNoticesKey]],
   [
     source("src/cron/store/receipt-authority-owner.ts"),
-    Symbol.for("openclaw.cron.receiptAuthority"),
+    [Symbol.for("openclaw.cron.receiptAuthority")],
   ],
   [
     source("src/state/openclaw-state-worker-owner.ts"),
-    Symbol.for("openclaw.sharedStateWorkerOwner"),
+    [Symbol.for("openclaw.sharedStateWorkerOwner")],
   ],
-  [source("src/infra/sqlite-worker-store.ts"), brokerKey],
-  [source("src/config/sessions/disk-budget-runtime.ts"), diskBudgetKey],
+  [source("src/infra/sqlite-worker-store.ts"), [brokerKey]],
+  [source("src/config/sessions/disk-budget-runtime.ts"), [diskBudgetKey]],
   [
     source("src/infra/device-pairing-publication.ts"),
-    Symbol.for("openclaw.devicePairingPublications"),
+    [Symbol.for("openclaw.devicePairingPublications")],
   ],
-  [source("src/state/openclaw-state-db-cache.ts"), Symbol.for("openclaw.stateDatabaseLifecycle")],
+  // A Gateway still unwinding after a timeout must not lend its retired store to the next file.
+  [
+    source("src/agents/session-placement-admission.ts"),
+    [Symbol.for("openclaw.sessionPlacementAdmissionState")],
+  ],
+  [source("src/state/openclaw-state-db-cache.ts"), [stateKey]],
   [
     source("src/state/openclaw-state-db-snapshot-owner.ts"),
-    Symbol.for("openclaw.stateSnapshotOwners"),
+    [Symbol.for("openclaw.stateSnapshotOwners")],
   ],
-  [source("src/state/openclaw-state-read-worker.ts"), Symbol.for("openclaw.stateReadWorkers")],
-  [source("src/gateway/session-group-catalog.ts"), Symbol.for("openclaw.sessionGroupCatalog")],
-  [agentSource, agentKey],
+  [source("src/state/openclaw-state-read-worker.ts"), [Symbol.for("openclaw.stateReadWorkers")]],
+  [source("src/gateway/session-group-catalog.ts"), [Symbol.for("openclaw.sessionGroupCatalog")]],
+  [agentSource, [agentKey]],
+  [
+    source("src/state/openclaw-agent-db-borrower.ts"),
+    [Symbol.for("openclaw.agentDatabaseBorrowers")],
+  ],
+  // Entry points install a once-per-process role; a later file must not inherit it.
+  [
+    source("src/infra/database-engine/admission-scope.ts"),
+    [Symbol.for("openclaw.databaseProcessRole")],
+  ],
+  [source("src/infra/agent-database-readers.ts"), [Symbol.for("openclaw.agentDatabaseReaders")]],
+  [
+    source("src/infra/sqlite-wal-checkpoint.ts"),
+    [Symbol.for("openclaw.sqliteWalCheckpointListeners")],
+  ],
+  [source("src/infra/device-pairing-worker.ts"), [Symbol.for("openclaw.devicePairSetupChanges")]],
+  [
+    source("src/state/user-model-account-authority.ts"),
+    [
+      Symbol.for("openclaw.stateDomainPublication.personal-model-credentials"),
+      Symbol.for("openclaw.stateDomainPublication.auth-profile-credentials"),
+    ],
+  ],
+  [
+    source("src/state/github-publication-receipts.ts"),
+    [Symbol.for("openclaw.stateDomainPublication.github-publication")],
+  ],
+  [
+    source("src/state/session-repository-workspaces.receipts.ts"),
+    [Symbol.for("openclaw.stateDomainPublication.repository-workspace")],
+  ],
+  [
+    source("src/plugin-state/plugin-state-publication.ts"),
+    [
+      Symbol.for("openclaw.stateDomainPublication.plugin-state"),
+      Symbol.for("openclaw.pluginStatePublication"),
+    ],
+  ],
+  [
+    source("src/plugin-state/plugin-state-namespace-owner.ts"),
+    [Symbol.for("openclaw.pluginStateNamespaceOwner")],
+  ],
+  [
+    source("src/agents/workspace-state-publication.ts"),
+    [Symbol.for("openclaw.stateDomainPublication.workspace-state")],
+  ],
+  [
+    source("src/infra/exec-approvals-publication.ts"),
+    [Symbol.for("openclaw.stateDomainPublication.exec-approvals")],
+  ],
+  [
+    source("src/agents/sandbox/registry-publication.ts"),
+    [Symbol.for("openclaw.stateDomainPublication.sandbox-registry")],
+  ],
 ]);
 
 type AgentLifecycleModule = Pick<
@@ -85,7 +145,9 @@ export async function drainSqliteTestSingletons(
   );
   // Notice callbacks retain their module graph, but must drain before the storage they use.
   const sqliteKeys = new Set(
-    [...sqliteTestSingletonPublications.values()].filter((key) => key !== sessionStateNoticesKey),
+    [...sqliteTestSingletonPublications.values()]
+      .flat()
+      .filter((key) => key !== sessionStateNoticesKey),
   );
   await Promise.all(
     entries
@@ -163,7 +225,7 @@ export async function drainSqliteTestAgentOwner(
   const globalStore = globalThis as Record<PropertyKey, unknown>;
   const owner = globalStore[agentKey] as AgentLifecycleModule["agentDatabaseLifecycle"] | undefined;
   const resources = globalStore[Symbol.for("openclaw.agentDatabaseAsyncResources")] as
-    | { active: Set<unknown>; closing: Map<unknown, unknown>; selections: Set<unknown> }
+    | { active: Set<unknown>; closing: Map<unknown, unknown>; selections: Map<unknown, unknown> }
     | undefined;
   const custody = () => ({
     databases: owner?.databases.size ?? 0,
@@ -207,17 +269,18 @@ export async function settleSqliteTestAgentCloses(): Promise<void> {
   ] as
     | {
         closing: Map<unknown, Promise<void> | undefined>;
-        selections: Map<unknown, Promise<void>>;
+        selections: Map<unknown, Promise<unknown> | undefined>;
       }
     | undefined;
   if (!resources) {
     return;
   }
-  const joined = new Set<Promise<void>>();
+  const joined = new Set<Promise<unknown>>();
   // A settled close can start dependent retirement; wait until nothing new is pending.
   while (true) {
     const pending = [...resources.closing.values(), ...resources.selections.values()].filter(
-      (operation): operation is Promise<void> => operation !== undefined && !joined.has(operation),
+      (operation): operation is Promise<unknown> =>
+        operation !== undefined && !joined.has(operation),
     );
     if (pending.length === 0) {
       return;
@@ -240,6 +303,9 @@ export function retireSqliteTestSingleton(key: symbol, testFiles: string): void 
     }
   }
   if (Object.hasOwn(globalStore, key)) {
+    if (key === stateKey) {
+      nativeSdkTestGraph.generation++;
+    }
     console.warn(`[sqlite-test-lifecycle] ${testFiles}: retiring ${key.description}`);
   }
   Reflect.deleteProperty(globalStore, key);

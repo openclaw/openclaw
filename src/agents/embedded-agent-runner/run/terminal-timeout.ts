@@ -3,6 +3,7 @@ import {
   isHostNoticePayload,
   isReplyPayloadTerminalContent,
 } from "../../../auto-reply/reply-payload.js";
+import { formatDurationHuman } from "../../../infra/format-time/format-duration.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
@@ -21,6 +22,8 @@ import type { EmbeddedRunAttemptResult } from "./types.js";
 
 export function resolveEmbeddedRunTerminalTimeout(input: {
   terminalPrepared: ReturnType<typeof prepareEmbeddedRunTerminal>;
+  /** The per-attempt deadline that may have fired; the message names it. */
+  runParams: { timeoutMs: number };
   attempt: EmbeddedRunAttemptResult;
   terminalState: EmbeddedRunTerminalState;
   resolveReplayInvalid: (incompleteTurnText?: string | null) => boolean;
@@ -29,12 +32,15 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
 }): EmbeddedAgentRunResult | undefined {
   const timeoutFinal = isEmbeddedRunTimeoutFinal(input.attempt);
   const terminalTimedOut = isEmbeddedRunTerminalTimeout(input.terminalState.outcome);
-  const { idleTimedOut, timedOutDuringToolExecution } = projectAgentRunAttemptTerminal(
-    input.attempt.terminal,
-  );
-  const unfinishedToolTimeout =
+  const { idleTimedOut, timedOutDuringToolExecution, timedOutDuringCompaction } =
+    projectAgentRunAttemptTerminal(input.attempt.terminal);
+  const unfinishedWorkTimeout =
     terminalTimedOut &&
-    timedOutDuringToolExecution &&
+    (timedOutDuringToolExecution || timedOutDuringCompaction) &&
+    !(
+      timedOutDuringCompaction &&
+      input.terminalPrepared.hasSuccessfulFinalAssistantAfterPromptTimeout
+    ) &&
     input.terminalPrepared.replyDeliveryState === "missing" &&
     // Tool artifacts are retained for delivery, but cannot complete the source reply.
     !input.terminalPrepared.payloads?.some((payload) => {
@@ -48,20 +54,25 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
     }) &&
     !hasRunContinuationEvidence(input.attempt);
   if (
-    (!input.terminalPrepared.timedOutDuringPrompt && !unfinishedToolTimeout) ||
-    (!unfinishedToolTimeout &&
+    (!input.terminalPrepared.timedOutDuringPrompt && !unfinishedWorkTimeout) ||
+    (!unfinishedWorkTimeout &&
       !timeoutFinal &&
       (input.terminalPrepared.hasSuccessfulFinalAssistantAfterPromptTimeout ||
         hasMessagingToolDeliveryEvidence(input.attempt)))
   ) {
     return undefined;
   }
-  const defaultTimeoutText = idleTimedOut
-    ? "The model did not produce a response before the model idle timeout. " +
-      "Please try again, or increase `models.providers.<id>.timeoutSeconds` for slow local or self-hosted providers. " +
-      "If `agents.defaults.timeoutSeconds` or a run-specific timeout is lower, raise that ceiling too; provider timeouts cannot extend a model attempt budget."
-    : "Request timed out before a response was generated. " +
-      "Please try again, or increase `agents.defaults.timeoutSeconds` in your config.";
+  const defaultTimeoutText = timedOutDuringToolExecution
+    ? "Tool execution timed out with an unknown outcome. Check the current state before repeating the operation."
+    : timedOutDuringCompaction
+      ? "Context compaction timed out before a response was generated. Please try again."
+      : idleTimedOut
+        ? "The model did not produce a response before the model idle timeout. " +
+          "Please try again, or increase `models.providers.<id>.timeoutSeconds` for slow local or self-hosted providers. " +
+          "If `agents.defaults.timeoutSeconds` or a run-specific timeout is lower, raise that ceiling too; provider timeouts cannot extend a model attempt budget."
+        : "Request timed out before a response was generated: the run reached its " +
+          `${formatDurationHuman(input.runParams.timeoutMs)} limit. Please try again, or raise the limit ` +
+          "with `--timeout <seconds>` for `openclaw agent`, or `agents.defaults.timeoutSeconds` in your config.";
   const timeoutText = input.attempt.promptTimeoutOutcome?.message?.trim() || defaultTimeoutText;
   const replayInvalid =
     input.attempt.promptTimeoutOutcome?.replayInvalid ?? input.resolveReplayInvalid(null);
@@ -69,7 +80,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
     input.attempt.promptTimeoutOutcome?.livenessState ??
     resolveRunLivenessState({
       payloadCount:
-        unfinishedToolTimeout || input.terminalPrepared.hasPartialAssistantTextAfterPromptTimeout
+        unfinishedWorkTimeout || input.terminalPrepared.hasPartialAssistantTextAfterPromptTimeout
           ? 0
           : (input.terminalPrepared.payloads?.length ?? 0),
       aborted: false,
@@ -83,6 +94,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
     input.attempt.promptTimeoutOutcome?.providerStarted ??
     input.terminalState.outcome.providerStarted;
   const timeoutAttribution = {
+    ...(unfinishedWorkTimeout && timedOutDuringCompaction ? { stopReason: "timeout" } : {}),
     ...(timeoutPhase ? { timeoutPhase } : {}),
     ...(typeof providerStarted === "boolean" ? { providerStarted } : {}),
   };
@@ -102,6 +114,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
       systemPromptReport: input.attempt.systemPromptReport,
       finalPromptText: input.attempt.finalPromptText,
       finalAssistantVisibleText: input.terminalPrepared.finalAssistantVisibleText,
+      terminalReply: input.terminalPrepared.preparedTerminalReply.terminalReply,
       finalAssistantRawText: input.terminalPrepared.finalAssistantRawText,
       ...(input.terminalPrepared.finalAssistantMessageRawText !== undefined
         ? { finalAssistantMessageRawText: input.terminalPrepared.finalAssistantMessageRawText }
@@ -116,7 +129,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
         message: timeoutText,
         fallbackSafe: false,
       },
-      toolSummary: input.terminalPrepared.attemptToolSummary,
+      toolSummary: input.terminalPrepared.runToolSummary,
       ...(input.terminalPrepared.failureSignal
         ? { failureSignal: input.terminalPrepared.failureSignal }
         : {}),

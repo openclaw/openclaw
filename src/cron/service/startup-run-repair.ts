@@ -1,10 +1,12 @@
 /** Repairs interrupted and finalized cron runs while the service starts. */
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { resolveCronCompletionStatus } from "../completion-status.js";
+import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
 import type { CronRunLogEntry } from "../run-log-types.js";
 import type { InterruptedStartupRun } from "../store/run-recovery.types.js";
 import type { CronJob, CronRunStatus, CronTriggerEvalOutcome } from "../types.js";
+import { isRecurringTimeSchedule } from "./jobs-scheduling.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 import {
   applyJobResult,
@@ -12,8 +14,6 @@ import {
   applyTriggerNoFireResult,
 } from "./timer-outcomes.js";
 import { applyTriggerRunResult } from "./timer-trigger.js";
-
-export const STARTUP_INTERRUPTED_ERROR = "cron: job interrupted by gateway restart";
 
 function resolveOneShotReplacementAtMs(job: CronJob, runningAtMs: number): number | undefined {
   if (job.schedule.kind !== "at" || !job.enabled) {
@@ -33,11 +33,21 @@ export function markInterruptedStartupRun(params: {
   job: CronJob;
   runningAtMs: number;
   preservedOccurrenceAtMs?: number;
+  restartRetryAtMs?: number;
   nowMs: number;
 }): InterruptedStartupRun {
   const { job, runningAtMs, nowMs } = params;
+  // A committed recurring schedule edit owns its next slot across the interruption.
+  const editedSlotAtMs =
+    job.enabled && isRecurringTimeSchedule(job.schedule) && job.state.runningScheduleChangeId
+      ? asDateTimestampMs(job.state.nextRunAtMs)
+      : undefined;
+  // A paused one-shot keeps its borrowed occurrence private until resume.
   const replacementAtMs =
-    params.preservedOccurrenceAtMs ?? resolveOneShotReplacementAtMs(job, runningAtMs);
+    editedSlotAtMs ??
+    (job.enabled ? params.preservedOccurrenceAtMs : undefined) ??
+    resolveOneShotReplacementAtMs(job, runningAtMs) ??
+    params.restartRetryAtMs;
   // An interrupted run remains visible, but is not a failure of the job itself.
   params.state.deps.log.warn(
     { jobId: job.id, runningAtMs },
@@ -46,7 +56,9 @@ export function markInterruptedStartupRun(params: {
 
   job.state.runningAtMs = undefined;
   job.state.runningReceiptId = undefined;
-  delete job.state.runningScheduleChangeId;
+  if (editedSlotAtMs === undefined) {
+    delete job.state.runningScheduleChangeId;
+  }
   job.state.lastRunAtMs = runningAtMs;
   job.state.lastRunStatus = "error";
   job.state.lastStatus = "error";
@@ -61,11 +73,15 @@ export function markInterruptedStartupRun(params: {
   job.state.lastFailureNotificationDeliveryStatus = "not-requested";
   job.state.lastFailureNotificationDeliveryError = undefined;
   job.state.nextRunAtMs = replacementAtMs;
-  job.state.startupCatchupAtMs = undefined;
+  job.state.startupCatchupAtMs =
+    params.restartRetryAtMs === replacementAtMs ? replacementAtMs : undefined;
   job.updatedAtMs = nowMs;
 
   // An uncertain started one-shot is never replayed; a distinct replacement keeps its slot.
   if (job.schedule.kind === "at" && replacementAtMs === undefined) {
+    if (job.enabled) {
+      job.state.oneShotEnded = true;
+    }
     job.enabled = false;
   }
 
@@ -151,6 +167,7 @@ export function restoreFinalizedStartupRun(params: {
     job,
     {
       ...entry,
+      errorReason: entry.errorReason,
       completionStatus,
       // Recovery uses the finished run's fact, never the job's possibly edited route.
       deliveryState: {
@@ -195,6 +212,7 @@ export function restoreFinalizedStartupRun(params: {
       job,
       {
         status: entry.status,
+        completionStatus,
         endedAt,
         triggerEval: params.triggerEval,
       },
@@ -204,11 +222,7 @@ export function restoreFinalizedStartupRun(params: {
   if (params.scriptResult) {
     // The payload script is the final writer when a trigger and payload both
     // update their shared state during the same successful run.
-    applyScriptRunResult(
-      job,
-      { status: entry.status, ...params.scriptResult },
-      { triggerOwnership },
-    );
+    applyScriptRunResult(job, { completionStatus, ...params.scriptResult }, { triggerOwnership });
   }
   state.deps.log.info(
     { jobId: job.id, runningAtMs, status: entry.status },

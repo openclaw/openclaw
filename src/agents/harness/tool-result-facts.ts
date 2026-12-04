@@ -1,10 +1,11 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
 import {
-  HEARTBEAT_RESPONSE_TOOL_NAME,
-  normalizeHeartbeatToolResponse,
-  type HeartbeatToolResponse,
-} from "../../auto-reply/heartbeat-tool-response.js";
+  deliveredMessageTextKey,
+  projectMessagingToolText,
+  type MessagingToolText,
+} from "../embedded-agent-helpers/messaging-dedupe.js";
+import { readDeliveredMessageText } from "../embedded-agent-message-delivery.js";
 import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
@@ -13,11 +14,8 @@ import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
 } from "../embedded-agent-tool-media.js";
-import {
-  isToolResultError,
-  resolveToolResultFailureKind,
-  type ToolResultFailureKind,
-} from "../tool-result-error.js";
+import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
+import { resolveToolResultFailureKind, type ToolResultFailureKind } from "../tool-result-error.js";
 
 export function recordAgentHarnessToolResultTelemetry(params: {
   toolName: string;
@@ -43,11 +41,10 @@ export function recordAgentHarnessToolResultTelemetry(params: {
   if (!params.isError && params.toolName === "cron" && isCronAddAction(params.args)) {
     params.telemetry.successfulCronAdds = (params.telemetry.successfulCronAdds ?? 0) + 1;
   }
-  if (!params.isError && params.toolName === HEARTBEAT_RESPONSE_TOOL_NAME) {
-    const response = normalizeHeartbeatToolResponse(params.result?.details);
-    if (response) {
-      params.telemetry.heartbeatToolResponse = response;
-    }
+  // The reply's sign-in button; the address never enters model text.
+  const connectAction = readMcpConnectAction(params.result);
+  if (connectAction) {
+    params.telemetry.latestMcpConnectAction = connectAction;
   }
   // Only a live invocation may accept new media; committed effects remain evidence.
   if (!params.isError && params.result && !params.signal.aborted) {
@@ -108,6 +105,7 @@ export function recordAgentHarnessToolResultTelemetry(params: {
     : [];
   const record = recordAgentHarnessMessagingDelivery({
     facts: params.telemetry,
+    messageAction: params.toolName === "message" ? params.args.action : undefined,
     text: readFirstString(params.args, ["text", "message", "body", "content"]),
     mediaUrls,
     target: params.messagingTarget ?? {
@@ -116,10 +114,11 @@ export function recordAgentHarnessToolResultTelemetry(params: {
       accountId: readFirstString(params.args, ["accountId", "account_id"]),
       to: readFirstString(params.args, ["to", "target", "recipient"]),
       threadId: readFirstString(params.args, ["threadId", "thread_id", "messageThreadId"]),
+      ...projectMessagingToolText(undefined, readDeliveredMessageText(params.mediaTrustResult)),
     },
     sourceReplyFinal: params.sourceReplyFinal,
   });
-  if (mediaUrls.length > 0) {
+  if (mediaUrls.length > 0 && record) {
     params.telemetry.confirmedMediaDeliveries.push({
       kind: "outbound",
       target: record,
@@ -149,7 +148,7 @@ export function resolveAgentHarnessToolResultPresentation(params: {
       : params.result;
   return {
     result,
-    isError: params.executionIsError || isToolResultError(params.result),
+    isError: params.executionIsError || presentationFailureKind !== undefined,
     failureKind,
   };
 }
@@ -159,13 +158,17 @@ export function recordAgentHarnessMessagingDelivery(
   params: AgentHarnessMessagingDeliveryParams & {
     target: MessagingToolSend;
     sourceReplyPayload?: undefined;
+    messageAction?: undefined;
   },
 ): MessagingToolSend;
+export function recordAgentHarnessMessagingDelivery(
+  params: AgentHarnessMessagingDeliveryParams & { sourceReplyPayload?: undefined },
+): MessagingToolSend | undefined;
 export function recordAgentHarnessMessagingDelivery(
   params: AgentHarnessMessagingDeliveryParams,
 ): MessagingToolSend | MessagingToolSourceReplyPayload | undefined;
 export function recordAgentHarnessMessagingDelivery(
-  params: AgentHarnessMessagingDeliveryParams,
+  params: AgentHarnessMessagingDeliveryParams & { target?: MessagingToolText },
 ): MessagingToolSend | MessagingToolSourceReplyPayload | undefined {
   const { facts, sourceReplyPayload, target, text, mediaUrls = [], sourceReplyFinal } = params;
   facts.didSendViaMessagingTool = true;
@@ -175,16 +178,26 @@ export function recordAgentHarnessMessagingDelivery(
     facts.messagingToolSourceReplyPayloads.push(record);
     return record;
   }
-  if (text) {
-    facts.messagingToolSentTexts.push(text);
+  // An edit or deletion changes an existing post. Its receipt updates that post;
+  // the mutation's arguments never prove a separate message or attachment was sent.
+  if (params.messageAction === "edit" || params.messageAction === "delete") {
+    return undefined;
+  }
+  const sentText = projectMessagingToolText(
+    text ?? target?.text,
+    target?.[deliveredMessageTextKey],
+  );
+  if (sentText.text) {
+    facts.messagingToolSentTexts.push(sentText.text);
   }
   facts.messagingToolSentMediaUrls.push(...mediaUrls);
   if (!target) {
     return undefined;
   }
+  const { text: _requested, ...route } = target;
   const record = {
-    ...target,
-    ...(text ? { text } : {}),
+    ...route,
+    ...sentText,
     ...(mediaUrls.length ? { mediaUrls } : {}),
     ...finality,
   };
@@ -225,6 +238,7 @@ export function recordAgentHarnessToolResultMedia(params: {
 
 type AgentHarnessMessagingDeliveryParams = {
   facts: AgentHarnessMessagingDeliveryFacts;
+  messageAction?: unknown;
   sourceReplyPayload?: MessagingToolSourceReplyPayload;
   target?: MessagingToolSend;
   text?: string;
@@ -257,7 +271,7 @@ export type AgentHarnessToolResultTelemetry = AgentHarnessMessagingDeliveryFacts
       )
     >;
     successfulCronAdds?: number;
-    heartbeatToolResponse?: HeartbeatToolResponse;
+    latestMcpConnectAction?: McpConnectAction;
   };
 
 function readFirstString(record: Record<string, unknown>, keys: string[]): string | undefined {
@@ -273,7 +287,7 @@ function readFirstString(record: Record<string, unknown>, keys: string[]): strin
   return undefined;
 }
 
-function isCronAddAction(args: Record<string, unknown>): boolean {
+export function isCronAddAction(args: Record<string, unknown>): boolean {
   const action = args.action;
   return typeof action === "string" && action.trim().toLowerCase() === "add";
 }

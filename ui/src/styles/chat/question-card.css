@@ -6,6 +6,8 @@
 
 openclaw-chat-question-panel {
   display: block;
+  width: 100%;
+  min-width: 0;
 }
 
 .chat-question-panel {
@@ -15,9 +17,8 @@ openclaw-chat-question-panel {
   overflow-y: auto;
   padding: 14px;
   border: 1px solid var(--chat-composer-hairline, var(--border));
-  border-radius: calc(20px * var(--openclaw-corner-radius-scale));
-  corner-shape: superellipse(1.5);
   background: var(--chat-composer-surface, var(--popover));
+  backdrop-filter: blur(18px) saturate(1.35);
   box-shadow: none;
   color: var(--text);
   outline: none;
@@ -40,13 +41,6 @@ openclaw-chat-question-panel {
   border-color: var(--chat-composer-hairline, var(--border));
   outline: 2px solid var(--ring);
   outline-offset: 2px;
-}
-
-@supports (backdrop-filter: blur(1px)) {
-  .chat-question-panel {
-    backdrop-filter: blur(18px) saturate(1.35);
-    -webkit-backdrop-filter: blur(18px) saturate(1.35);
-  }
 }
 
 .chat-question-panel--collapsed {
@@ -149,10 +143,43 @@ openclaw-chat-question-panel {
   transform: rotate(180deg);
 }
 
+.chat-question-panel__header {
+  display: grid;
+  gap: 2px;
+}
+
+.chat-question-panel__source {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chat-question-panel__heading {
   display: flex;
   align-items: flex-start;
   gap: 10px;
+}
+
+.chat-question-message {
+  min-width: 0;
+  overflow-x: auto;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.chat-question-message > :first-child {
+  margin-block-start: 0;
+}
+
+.chat-question-message > :last-child {
+  margin-block-end: 0;
 }
 
 .chat-question-panel__external {
@@ -255,10 +282,6 @@ openclaw-chat-question-panel {
   font-weight: 700;
 }
 
-.chat-question-panel__option[role="radio"] .chat-question-panel__option-marker {
-  border-radius: var(--radius-full);
-}
-
 .chat-question-panel__option--selected .chat-question-panel__option-marker {
   border-color: var(--accent);
 }
@@ -313,8 +336,6 @@ openclaw-chat-question-panel {
 .chat-question-panel__store {
   display: grid;
   gap: 6px;
-  padding-left: 10px;
-  border-left: 2px solid color-mix(in srgb, var(--accent) 42%, var(--border));
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
   line-height: 1.4;
@@ -502,12 +523,24 @@ openclaw-chat-question-panel {
   width: min(620px, 100%);
   margin: 4px 0;
   padding: 7px 10px;
-  border-left: 2px solid color-mix(in srgb, var(--accent) 42%, var(--border));
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--panel) 62%, transparent);
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
   line-height: 1.4;
+}
+
+.chat-question-summary--async {
+  overflow-wrap: anywhere;
+}
+
+/* The live region wraps the question lines, so it has to keep participating in the parent
+   grid: as a plain block it would collapse every question into a single grid item and drop
+   the row gap between them. */
+.chat-question-summary__announcement {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
 }
 
 .chat-question-summary__item {
@@ -580,4 +613,22 @@ openclaw-chat-question-panel {
 .chat-question-panel__resource-actions {
   display: grid;
   gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.chat-question-panel__resource-actions input[type="file"] {
+  min-width: 0;
+}
+
+.chat-question-panel__selected-resource {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-question-panel__selected-resource > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

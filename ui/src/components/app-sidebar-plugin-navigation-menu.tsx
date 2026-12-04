@@ -1,43 +1,67 @@
 import type { JSX } from "@solidjs/web";
+import { createMemo } from "solid-js";
+import { formatUiError } from "../lib/format-error.ts";
 import { showToast } from "../lib/toast.ts";
-import { renderSidebarPluginNavigationMenu } from "./app-sidebar-nav-menus.tsx";
-import type { SidebarMenusController } from "./sidebar-menus-controller.tsx";
+import { renderSidebarMenuAction, SidebarDropdown } from "./app-sidebar-dropdown.tsx";
+import { isIconName } from "./icon-data.ts";
+import type { SidebarMenusOwner } from "./sidebar-menus-types.ts";
+import type { SidebarMenus } from "./sidebar-menus.tsx";
+import type { MenuItem } from "./solid/menu.tsx";
 
-export function renderSidebarPluginNavigationMenuForController(
-  controller: SidebarMenusController,
+export function renderSidebarPluginNavigationMenuForMenus(
+  menus: SidebarMenus,
+  host: SidebarMenusOwner,
+  position: NonNullable<SidebarMenus["pluginNavigationMenuPosition"]>,
 ): JSX.Element {
-  const position = controller.pluginNavigationMenuPosition;
-  if (!position || position.entry.signal.aborted) {
+  if (position.entry.signal.aborted) {
     return undefined;
   }
   const { entry } = position;
-  const trigger = controller.pluginNavigationMenuTrigger;
+  const trigger = menus.triggers.get("pluginNavigation");
   const actions = entry.value.actions ?? [];
-  return renderSidebarPluginNavigationMenu({
-    get position() {
-      return position;
-    },
-    get item() {
-      return entry.value;
-    },
-    onSelect: async (id) => {
-      if (controller.pluginNavigationMenuPosition !== position) {
-        return;
+  const items = createMemo<MenuItem[]>(() =>
+    (entry.value.actions ?? []).map((action) => {
+      const item = renderSidebarMenuAction(
+        action.id,
+        action.label,
+        isIconName(action.icon) ? action.icon : undefined,
+        { className: action.destructive ? "session-menu__item--destructive" : undefined },
+      );
+      if (action.destructive) {
+        item.variant = "danger";
       }
-      const action = actions.find((candidate) => candidate.id === id);
-      controller.closePositionedMenu("pluginNavigation", { restoreFocus: true });
-      if (!action || entry.signal.aborted || !trigger?.isConnected) {
-        return;
+      return item;
+    }),
+  );
+  const select = async (id: string) => {
+    if (menus.pluginNavigationMenuPosition !== position) {
+      return;
+    }
+    const action = actions.find((candidate) => candidate.id === id);
+    menus.closePositionedMenu("pluginNavigation", { restoreFocus: true });
+    if (!action || entry.signal.aborted || !trigger?.isConnected) {
+      return;
+    }
+    try {
+      await action.run();
+    } catch (error) {
+      if (!entry.signal.aborted) {
+        host.sessionDataContext?.plugins.reportError(entry.pluginId, error);
+        showToast({
+          severity: "error",
+          message: formatUiError(error),
+        });
       }
-      try {
-        await action.run();
-      } catch (error) {
-        if (!entry.signal.aborted) {
-          controller.host.sessionDataContext?.plugins.reportError(entry.pluginId, error);
-          showToast({ message: error instanceof Error ? error.message : String(error) });
-        }
-      }
-    },
-    ...controller.positionedMenuHandlers("pluginNavigation"),
-  });
+    }
+  };
+  return (
+    <SidebarDropdown
+      {...menus.positionedMenuHandlers("pluginNavigation")}
+      position={position}
+      class="sidebar-customize-menu sidebar-plugin-navigation-menu"
+      label={entry.value.label}
+      onSelect={(id) => void select(id)}
+      items={items()}
+    />
+  );
 }

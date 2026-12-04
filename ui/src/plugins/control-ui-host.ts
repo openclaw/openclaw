@@ -1,9 +1,12 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ControlUiDisposer,
   ControlUiHost,
   ControlUiPageNavigationOptions,
   ControlUiPageTarget,
+  ControlUiSession,
 } from "../../../src/plugin-sdk/control-ui.js";
+import { isPluginInlineViewVersion } from "../../../src/shared/plugin-inline-view.js";
 import { serializeSidebarEntry } from "../app-navigation.ts";
 import { isRouteId, pathForRoute, pluginTabLocation } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -21,6 +24,7 @@ import {
   parseAgentSessionKey,
 } from "../lib/sessions/session-key.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
+import { createPluginRecoveryStorage } from "./control-ui-recovery-storage.ts";
 import type { ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
 
 export function createControlUiPluginHost(
@@ -86,6 +90,8 @@ export function createControlUiPluginHost(
     };
   };
   const dock = getContext().assistantDock;
+  let rosterSource: readonly ControlUiSession[] | undefined;
+  let rosterSnapshot: readonly ControlUiSession[] = Object.freeze([]);
   // Only an activation that actually docked a conversation owns a close-on-dispose.
   let dockCloseRetained = false;
   return {
@@ -116,14 +122,31 @@ export function createControlUiPluginHost(
         assistantAgentId: snapshot.assistantAgentId,
       };
     },
+    get recoveryStorage() {
+      return createPluginRecoveryStorage(
+        current().gateway,
+        owner.client,
+        owner.descriptor.pluginId,
+        () => {
+          current();
+        },
+      );
+    },
     request: (method, params = {}) => call(() => owner.client.request(method, params)),
     onEvent(event, listener) {
       return retain(
-        current().gateway.subscribeEvents((frame) => {
-          if (runtime.isCurrent(owner) && frame.event === event) {
-            listener(frame.payload);
-          }
-        }),
+        current().gateway.subscribeEvents(
+          (frame) => {
+            if (
+              runtime.isCurrent(owner) &&
+              frame.event === event &&
+              (event !== "session.message" || asOptionalRecord(frame.payload)?.message != null)
+            ) {
+              listener(frame.payload);
+            }
+          },
+          { includeMessageBodies: event === "session.message" },
+        ),
       );
     },
     subscribe(listener) {
@@ -133,20 +156,37 @@ export function createControlUiPluginHost(
           listener();
         }
       };
+      // The public SDK subscription delivers each owner publication within its activation.
       const stops = [
-        context.gateway.subscribe(notify),
-        context.sessions.subscribe(notify),
-        context.agents.subscribe(notify),
-        context.agentSelection.subscribe(notify),
-        context.theme.subscribe(notify),
-        i18n.subscribe(notify),
-        ...(dock ? [dock.subscribe(notify)] : []),
-      ];
+        context.gateway,
+        context.sessions,
+        context.agents,
+        context.agentSelection,
+        context.theme,
+        i18n,
+        ...(dock ? [dock] : []),
+      ].map((source) => source.subscribe(notify));
       return retain(() => stops.forEach((stop) => stop()));
     },
     sessions: {
       get rows() {
-        return structuredClone(current().sessions.state.result?.sessions ?? []);
+        const rows = current().sessions.state.result?.sessions;
+        if (rows !== rosterSource) {
+          const snapshot = structuredClone(rows ?? []);
+          // The cloned rows are plain RPC data. Freeze them before sharing the snapshot.
+          const pending: object[] = [snapshot];
+          while (pending.length) {
+            const value = Object.freeze(pending.pop()!);
+            for (const child of Object.values(value)) {
+              if (child && typeof child === "object" && !Object.isFrozen(child)) {
+                pending.push(child);
+              }
+            }
+          }
+          rosterSource = rows;
+          rosterSnapshot = snapshot;
+        }
+        return rosterSnapshot;
       },
       get selectedKey() {
         return current().gateway.snapshot.sessionKey;
@@ -203,7 +243,8 @@ export function createControlUiPluginHost(
       open({ sessionKey, agentId }) {
         openPreferredApplicationSession(current(), sessionKey, agentId);
       },
-      create: (params) => call((context) => context.sessions.create(params)),
+      create: (params) =>
+        call((context) => context.sessions.create(params, { signal: owner.abort.signal })),
       patch: ({ sessionKey, agentId }, patch) =>
         call(async (context) => {
           // A plugin query may target another global owner. Its mutation does not
@@ -345,6 +386,12 @@ export function createControlUiPluginHost(
       registerAction: (value) => runtime.register(owner, "actions", value),
       registerAccessory: (value) => runtime.register(owner, "accessories", value),
       registerWidget: (value) => runtime.register(owner, "widgets", value),
+      registerInlineView: (value) => {
+        if (!isPluginInlineViewVersion(value.version)) {
+          throw new Error("Inline view version must be an integer from 1 to 65535.");
+        }
+        return runtime.register(owner, "inlineViews", value, value.id + "@" + value.version);
+      },
       registerReplacement: (value) => runtime.register(owner, "replacements", value),
       selectReplacement(surface, id) {
         current();

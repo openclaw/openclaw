@@ -1,13 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TSchema } from "typebox";
-import { isSilentReplyPayloadText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import {
   resolveProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
 } from "../../plugins/provider-hook-runtime.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import {
   resolveProviderFollowupFallbackRoute,
@@ -21,6 +20,8 @@ import {
   logProviderToolSchemaDiagnostics,
   normalizeProviderToolSchemas,
 } from "../embedded-agent-runner/tool-schema-runtime.js";
+import { resolveModelCyberAccessProgramDefault } from "../model-catalog-access-programs.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveTranscriptPolicy } from "../transcript-policy.js";
 import { buildAgentRuntimeAuthPlan } from "./auth.js";
@@ -87,12 +88,6 @@ export function buildAgentRuntimeDeliveryPlan(
   const config = asOpenClawConfig(params.config);
   const providerRuntimeHandle = resolvePreparedProviderRuntimeHandle(params);
   return {
-    isSilentPayload(payload): boolean {
-      return (
-        isSilentReplyPayloadText(payload.text, SILENT_REPLY_TOKEN) &&
-        !hasReplyPayloadContent({ ...payload, text: undefined }, { trimText: true })
-      );
-    },
     resolveFollowupRoute(routeParams) {
       return resolveProviderFollowupFallbackRoute({
         provider: params.provider,
@@ -121,11 +116,35 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
   const model = asProviderRuntimeModel(params.model);
   const modelApi = params.modelApi ?? params.model?.api ?? undefined;
   const transport = params.resolvedTransport;
+  const harness = params.harnessRuntime ?? params.harnessId ?? "openclaw";
   const toolPlanningMetadataSnapshot = resolvePreparedMetadataSnapshot(params);
   const preparedPlanning = toolPlanningMetadataSnapshot
     ? { metadataSnapshot: toolPlanningMetadataSnapshot }
     : undefined;
   const providerRuntimeHandleForPlugins = resolvePreparedProviderRuntimeHandle(params);
+  // The profile and its lowering policy share one captured owner; absent policy is final too.
+  const profilePolicy = params.preparedModelProfile
+    ? params.preparedModelProfile.policy
+    : resolveProviderModelProfilePolicy({
+        provider: params.provider,
+        runtimeHandle: providerRuntimeHandleForPlugins,
+      });
+  // Native startup may defer its prompt profile; the original selected transport
+  // still needs its own defaults before native prompt selection can change owners.
+  const transportProfile =
+    params.preparedModelProfile?.modelProfile ??
+    params.modelProfile ??
+    prepareCandidateModelProfile({
+      provider: params.provider,
+      modelId: params.modelId,
+      wireModelId: params.model?.id,
+      modelParams: params.model?.params,
+      runtime: harness,
+      policy: profilePolicy,
+    }).modelProfile;
+  const modelProfile = Object.hasOwn(params, "modelProfile")
+    ? params.modelProfile
+    : transportProfile;
   const auth =
     params.preparedAuthPlan ??
     buildAgentRuntimeAuthPlan({
@@ -183,9 +202,10 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
     });
   const resolveTransportExtraParams = (
     overrides: Parameters<AgentRuntimePlan["transport"]["resolveExtraParams"]>[0] = {},
-  ) =>
-    resolvePreparedExtraParams({
+  ) => {
+    const extraParams = resolvePreparedExtraParams({
       cfg: config,
+      transportConfig: asOpenClawConfig(params.transportConfig),
       provider: params.provider,
       modelId: params.modelId,
       agentDir: params.agentDir,
@@ -196,10 +216,26 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       model: asProviderRuntimeModel(overrides.model) ?? model,
       resolvedTransport: overrides.resolvedTransport ?? transport,
       providerRuntimeHandle: providerRuntimeHandleForPlugins,
+      modelProfile: transportProfile,
+      profilePolicy,
       auth: auth.selectedAuthMode
         ? { mode: auth.selectedAuthMode, authFlow: auth.selectedAuthFlow }
         : undefined,
     });
+    if (Object.hasOwn(extraParams, "accessPrograms")) {
+      return extraParams;
+    }
+    const cyber = resolveModelCyberAccessProgramDefault({
+      config,
+      agentId: overrides.agentId ?? params.agentId,
+      provider: params.provider,
+      modelId: params.modelId,
+      runtimeId: params.harnessRuntime ?? params.harnessId ?? "openclaw",
+      route: auth.modelRoute,
+      advertised: params.cyberAccessPrograms,
+    });
+    return cyber === undefined ? extraParams : { ...extraParams, accessPrograms: { cyber } };
+  };
   let memoizedTranscriptPolicy: ReturnType<typeof resolveTranscriptRuntimePolicy> | undefined;
   let memoizedTransportExtraParams: ReturnType<typeof resolveTransportExtraParams> | undefined;
   const providerTextTransforms = resolveProviderTextTransforms({
@@ -223,14 +259,18 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
 
   return {
     resolvedRef,
+    modelProfile,
     providerRuntimeHandle: providerRuntimeHandleForPlugins,
     auth,
     prompt: {
       provider: params.provider,
       modelId: params.modelId,
       textTransforms: providerTextTransforms,
-      resolveSystemPromptContribution(context) {
-        return resolveProviderSystemPromptContribution(systemPromptParams(context));
+      resolveSystemPromptContribution(context, prepared) {
+        return resolveProviderSystemPromptContribution({
+          ...systemPromptParams(context),
+          modelProfile: prepared ? prepared.modelProfile : modelProfile,
+        });
       },
       transformSystemPrompt(context) {
         return transformProviderSystemPrompt(systemPromptParams(context));

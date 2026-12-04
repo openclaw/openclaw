@@ -90,11 +90,14 @@ export async function resolveSlackThreadContextData(params: {
   const isCurrentBotAuthor = (author: { userId?: string; botId?: string }): boolean =>
     isSlackThreadAuthorCurrentBot({ identity: botIdentity, author });
   const resolveThreadUserMap = async (messages: SlackThreadStarter[]) => {
-    const uniqueUserIds = [
-      ...new Set(messages.map((item) => item.userId).filter((id): id is string => Boolean(id))),
-    ];
+    const uniqueUserIds = new Set<string>();
+    for (const message of messages) {
+      if (message.userId && !isCurrentBotAuthor(message)) {
+        uniqueUserIds.add(message.userId);
+      }
+    }
     const { results } = await runTasksWithConcurrency({
-      tasks: uniqueUserIds.map((id) => async () => {
+      tasks: Array.from(uniqueUserIds, (id) => async () => {
         const user = await params.ctx.resolveUserName(id, params.eventScope);
         return user ? ([id, user] as const) : null;
       }),
@@ -153,14 +156,16 @@ export async function resolveSlackThreadContextData(params: {
   const shouldLoadInitialThreadHistory =
     shouldSeedInitialThreadContext || params.forceInitialHistory === true;
 
+  const readThreadContextData = () => ({
+    threadStarterBody,
+    threadHistoryBody,
+    shouldSeedInitialThreadContext,
+    threadLabel,
+    threadStarterMedia,
+  });
+
   if (!params.isThreadReply || !params.threadTs) {
-    return {
-      threadStarterBody,
-      threadHistoryBody,
-      shouldSeedInitialThreadContext,
-      threadLabel,
-      threadStarterMedia,
-    };
+    return readThreadContextData();
   }
 
   const starter = params.threadStarter;
@@ -222,10 +227,6 @@ export async function resolveSlackThreadContextData(params: {
           prependUnavailable: true,
         });
       }
-      if (threadStarterMedia) {
-        const starterPlaceholders = threadStarterMedia.map((item) => item.placeholder).join(", ");
-        logVerbose(`slack: hydrated thread starter file ${starterPlaceholders} from root message`);
-      }
     }
   } else {
     threadLabel = `Slack thread ${params.roomLabel}`;
@@ -244,7 +245,6 @@ export async function resolveSlackThreadContextData(params: {
   } else if (includeBotStarterAsRootContext) {
     const snippet = formatSlackThreadLabelSnippet(starter?.text ?? "").trim();
     threadLabel = `Slack thread ${params.roomLabel}${snippet ? ` (assistant root): ${snippet}` : ""}`;
-    logVerbose("slack: retained current-bot thread starter as assistant root context");
   }
 
   const threadInitialHistoryLimit = Math.min(
@@ -252,7 +252,9 @@ export async function resolveSlackThreadContextData(params: {
     params.historyLimit ?? Number.POSITIVE_INFINITY,
   );
 
-  if (threadInitialHistoryLimit > 0 && shouldLoadInitialThreadHistory) {
+  // A room reply keeps its bot-authored root even when either limit disables history reads.
+  const includeRoomBotRoot = params.historyLimit !== undefined && includeBotStarterAsRootContext;
+  if (shouldLoadInitialThreadHistory && (threadInitialHistoryLimit > 0 || includeRoomBotRoot)) {
     const currentBotRootTs = starter?.ts ?? params.threadTs;
     let historyOmitted = false;
     const threadHistory = await resolveSlackThreadHistory({
@@ -277,56 +279,47 @@ export async function resolveSlackThreadContextData(params: {
         );
       },
     });
-    if (historyOmitted) {
-      return {
-        threadStarterBody,
-        threadHistoryBody,
-        shouldSeedInitialThreadContext,
-        threadLabel,
-        threadStarterMedia,
-      };
+    if (historyOmitted && !includeRoomBotRoot) {
+      return readThreadContextData();
     }
 
     const enrichedStarter =
       starter && threadStarterBody && threadStarterBody !== starter.text
         ? { ...starter, text: threadStarterBody, ts: currentBotRootTs }
         : null;
-    const threadHistoryWithEnrichedRoot =
-      enrichedStarter && !threadHistory.some((entry) => entry.ts === currentBotRootTs)
+    const rootContext =
+      enrichedStarter ??
+      (includeBotStarterAsRootContext && starter ? { ...starter, ts: currentBotRootTs } : null);
+    const threadHistoryWithRoot =
+      rootContext && !threadHistory.some((entry) => entry.ts === currentBotRootTs)
         ? [
-            enrichedStarter,
-            ...(threadHistory.length >= threadInitialHistoryLimit
+            rootContext,
+            ...(enrichedStarter && threadHistory.length >= threadInitialHistoryLimit
               ? threadHistory.slice(1)
               : threadHistory),
           ]
         : threadHistory;
-    const threadHistoryWithBotRoot =
-      includeBotStarterAsRootContext &&
-      starter &&
-      !threadHistoryWithEnrichedRoot.some((entry) => entry.ts === currentBotRootTs)
-        ? [{ ...starter, ts: currentBotRootTs }, ...threadHistoryWithEnrichedRoot]
-        : threadHistoryWithEnrichedRoot;
 
-    if (threadHistoryWithBotRoot.length > 0) {
+    if (threadHistoryWithRoot.length > 0) {
       // MPIM roots stay on the flat group session. Outbound delivery may create
       // the reply-thread session before its first inbound turn, so recover its replies.
       const retainCurrentBotHistory =
         params.isGroupDm && (isMissingThreadSession || isOutboundOnlyThreadSession);
-      const threadHistoryWithoutCurrentBot = threadHistoryWithBotRoot.filter(
+      const threadHistoryWithoutCurrentBot = threadHistoryWithRoot.filter(
         (entry) =>
           !isCurrentBotAuthor(entry) ||
           retainCurrentBotHistory ||
           (includeBotStarterAsRootContext && entry.ts === currentBotRootTs),
       );
       const omittedCurrentBotHistoryCount =
-        threadHistoryWithBotRoot.length - threadHistoryWithoutCurrentBot.length;
+        threadHistoryWithRoot.length - threadHistoryWithoutCurrentBot.length;
 
       const userMapForFilter =
         params.contextVisibilityMode !== "all" &&
         params.allowNameMatching &&
         params.allowFromLower.length > 0
           ? await resolveThreadUserMap(threadHistoryWithoutCurrentBot)
-          : new Map<string, { name?: string }>();
+          : undefined;
       params.assertHistoryCurrent?.();
       const { items: filteredThreadHistory, omitted: omittedHistoryCount } =
         params.contextVisibilityMode === "all"
@@ -339,7 +332,7 @@ export async function resolveSlackThreadContextData(params: {
                 if (isCurrentBotAuthor(historyMsg)) {
                   return true;
                 }
-                const msgUser = historyMsg.userId ? userMapForFilter.get(historyMsg.userId) : null;
+                const msgUser = historyMsg.userId ? userMapForFilter?.get(historyMsg.userId) : null;
                 return resolveSlackUserAllowed({
                   allowList: params.allowFromLower,
                   teamId: params.eventScope?.teamId ?? params.ctx.teamId,
@@ -349,7 +342,7 @@ export async function resolveSlackThreadContextData(params: {
                 });
               },
             });
-      const userMap = await resolveThreadUserMap(filteredThreadHistory);
+      const userMap = userMapForFilter ?? (await resolveThreadUserMap(filteredThreadHistory));
       params.assertHistoryCurrent?.();
       if (omittedHistoryCount > 0 || omittedCurrentBotHistoryCount > 0) {
         logVerbose(
@@ -383,18 +376,9 @@ export async function resolveSlackThreadContextData(params: {
       }
       if (historyParts.length > 0) {
         threadHistoryBody = historyParts.join("\n\n");
-        logVerbose(
-          `slack: populated thread history with ${filteredThreadHistory.length} messages for new session`,
-        );
       }
     }
   }
 
-  return {
-    threadStarterBody,
-    threadHistoryBody,
-    shouldSeedInitialThreadContext,
-    threadLabel,
-    threadStarterMedia,
-  };
+  return readThreadContextData();
 }

@@ -2,6 +2,7 @@ import type {
   WorkboardBoardMetadata,
   WorkboardBoardSummary,
   WorkboardCard,
+  WorkboardCardCursor,
   WorkboardChange,
   WorkboardListResult,
   WorkboardSessionPlacement,
@@ -20,7 +21,9 @@ import type {
   WorkboardSubscriptionStore,
   WorkboardWriteAuthority,
 } from "./persistence-types.js";
+import { sessionReferenceKeys, type SessionReferenceEdits } from "./sessions-board-references.js";
 import { normalizeBoardMetadata } from "./store-board-normalizers.js";
+import { compareCards } from "./store-card-helpers.js";
 import type { WorkboardBoardInput, WorkboardListOptions } from "./store-inputs.js";
 import { normalizeBoardId, normalizeBoardIdRequired } from "./store-normalizers.js";
 import { readCards } from "./store-read.js";
@@ -73,6 +76,7 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   listCards(
     board: unknown,
     sessionKey?: string,
+    after?: WorkboardCardCursor,
   ): Promise<
     WorkboardListResult & {
       boards: WorkboardBoardSummary[];
@@ -83,19 +87,23 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       const boardId = normalizeBoardId(board);
       const writeToken = this.refreshWriteReceipt();
       const revision = this.cardsRevision;
-      const cached = sessionKey === undefined ? this.cardLists.get(boardId) : undefined;
+      const cacheable = sessionKey === undefined && after === undefined;
+      const cached = cacheable ? this.cardLists.get(boardId) : undefined;
       if (cached) {
         return cached;
       }
       const pending: ReturnType<WorkboardBoardStore["listCards"]> = Promise.all([
-        sessionKey === undefined
-          ? this.list({ boardId })
-          : readCards(this.store, { kind: "session-links", sessionKey, boardId }),
+        this.store.entries({ kind: "page", boardId, sessionKey, after, limit: 101 }),
         this.listBoards(),
       ])
-        .then(([cards, { boards }]) => {
+        .then(([entries, { boards }]) => {
+          const cards = entries.slice(0, 100).map(({ value }) => value.card);
+          const last = cards.at(-1);
           const result = {
-            cards: cards.map(redactClaimToken),
+            cards: cards.toSorted(compareCards).map(redactClaimToken),
+            ...(entries.length > 100 && last
+              ? { nextCursor: { position: last.position, createdAt: last.createdAt, id: last.id } }
+              : {}),
             boards,
             statuses: WORKBOARD_STATUSES,
             revision: {
@@ -109,19 +117,38 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
           return result;
         })
         .catch((error: unknown) => {
-          if (sessionKey === undefined) {
+          if (cacheable) {
             this.cardLists.delete(boardId);
           }
           throw error;
         });
-      if (writeToken !== undefined && sessionKey === undefined) {
+      if (writeToken !== undefined && cacheable) {
         this.cardLists.set(boardId, pending);
       }
       return pending;
     });
   }
 
-  async listBoards(): Promise<{ boards: WorkboardBoardSummary[] }> {
+  listBoards(): Promise<{ boards: WorkboardBoardSummary[] }> {
+    return this.runOperation(() => {
+      const writeToken = this.refreshWriteReceipt();
+      if (this.boardList) {
+        return this.boardList;
+      }
+      const pending = this.readBoardSummaries().catch((error: unknown) => {
+        if (this.boardList === pending) {
+          this.boardList = undefined;
+        }
+        throw error;
+      });
+      if (writeToken !== undefined) {
+        this.boardList = pending;
+      }
+      return pending;
+    });
+  }
+
+  private async readBoardSummaries(): Promise<{ boards: WorkboardBoardSummary[] }> {
     const boards = new Map<string, WorkboardBoardSummary>();
     for (const entry of await this.boardStore.entries()) {
       const { createdAt: _createdAt, archivedAt, ...board } = entry.value.board;
@@ -133,9 +160,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
         byStatus: {},
         ...(archivedAt ? { archivedAt } : {}),
       });
-    }
-    if (!boards.has("default")) {
-      boards.set("default", emptyBoardSummary("default"));
     }
     const cardAggregates = await this.store.listBoardAggregates();
     for (const aggregate of cardAggregates) {
@@ -156,11 +180,20 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     };
   }
 
-  async upsertBoard(input: WorkboardBoardInput): Promise<WorkboardBoardMetadata> {
+  async upsertBoard(
+    input: WorkboardBoardInput,
+    checkNewReferences?: (keys: readonly string[]) => Promise<void>,
+  ): Promise<WorkboardBoardMetadata> {
     return await this.enqueueMutation(async () => {
       const id = normalizeBoardIdRequired(input.id);
       const existing = await this.boardStore.lookup(id);
       const board = normalizeBoardMetadata({ ...input, id }, existing?.board);
+      if (!existing && checkNewReferences) {
+        const keys = sessionReferenceKeys(board);
+        if (keys.length) {
+          await checkNewReferences(keys);
+        }
+      }
       await this.boardStore.register(id, { version: 1, board });
       return board.kind === "sessions" ? await this.getSessionsBoard(id) : board;
     });
@@ -174,11 +207,17 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     boardId: string,
     patch: unknown,
     assertCurrent?: () => void,
+    referenceEdits?: SessionReferenceEdits,
   ): Promise<WorkboardSessionsBoard> {
     return this.enqueueMutation(
       () =>
         this.trackMutation(
-          () => this.sessionsBoardStore.update(normalizeBoardIdRequired(boardId), patch),
+          () =>
+            this.sessionsBoardStore.update(
+              normalizeBoardIdRequired(boardId),
+              patch,
+              referenceEdits,
+            ),
           () => true,
           true,
         ),
@@ -238,9 +277,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   async deleteBoard(id: unknown): Promise<{ deleted: boolean }> {
     return await this.enqueueMutation(async () => {
       const boardId = normalizeBoardIdRequired(id);
-      if (boardId === "default") {
-        throw new Error("default board cannot be deleted.");
-      }
       if (await this.store.hasCards(boardId)) {
         throw new Error("board still has cards; archive it or move/delete the cards first.");
       }

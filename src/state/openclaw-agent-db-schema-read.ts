@@ -1,37 +1,75 @@
-import type { DatabaseSync } from "node:sqlite";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
+import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import {
   createNewerSqliteSchemaVersionError,
   readSqliteUserVersion,
+  readSqliteWriterAppVersion,
 } from "../infra/sqlite-user-version.js";
+import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import {
   AGENT_MEDIA_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 } from "./openclaw-agent-db-contract.js";
-import type { ExistingAgentSchemaMeta } from "./openclaw-agent-db-metadata.js";
+import {
+  readExistingAgentSchemaMeta,
+  type ExistingAgentSchemaMeta,
+} from "./openclaw-agent-db-metadata.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
 
 export { readExistingAgentSchemaMeta } from "./openclaw-agent-db-metadata.js";
 
+export function readAgentDatabaseSchemaVersion(db: EngineConnection): number {
+  if (isPostgresSqlConnection(db)) {
+    const facts = getPostgresPhysicalFacts(db);
+    if (!facts) {
+      throw new Error("Agent database has no PostgreSQL schema admission");
+    }
+    return facts.version;
+  }
+  return getAdmittedSqliteSchemaFacts(db)?.userVersion ?? readSqliteUserVersion(db);
+}
+
 export function assertSupportedAgentSchemaVersion(
-  db: DatabaseSync,
+  db: EngineConnection,
   pathname: string,
-  userVersion = getAdmittedSqliteSchemaFacts(db)?.userVersion ?? readSqliteUserVersion(db),
+  userVersion = readAgentDatabaseSchemaVersion(db),
 ): number {
-  if (userVersion > OPENCLAW_AGENT_SCHEMA_VERSION) {
-    throw createNewerSqliteSchemaVersionError(
+  // Writers stamp header and metadata atomically, with min_reader <= writer version.
+  // A supported header needs no floor read; canonical admission still validates metadata.
+  if (userVersion <= OPENCLAW_AGENT_SCHEMA_VERSION) {
+    return userVersion;
+  }
+  let minReader = userVersion;
+  try {
+    const metadata = readExistingAgentSchemaMeta(db);
+    minReader =
+      (isPostgresSqlConnection(db) ? getPostgresPhysicalFacts(db)?.minReader : undefined) ??
+      metadata?.minReader ??
+      Math.max(metadata?.schemaVersion ?? 0, userVersion);
+  } catch {
+    // A newer unreadable catalog cannot prove a lower reader floor.
+  }
+  if (minReader > OPENCLAW_AGENT_SCHEMA_VERSION) {
+    const error = createNewerSqliteSchemaVersionError(
       "OpenClaw agent database",
       pathname,
       userVersion,
       OPENCLAW_AGENT_SCHEMA_VERSION,
+      readSqliteWriterAppVersion(db),
     );
+    error.message += ` Minimum reader schema version is ${minReader}; this build supports ${OPENCLAW_AGENT_SCHEMA_VERSION}.`;
+    throw error;
   }
   return userVersion;
 }
 
-export function hasAgentDatabaseApplicationSchema(db: DatabaseSync): boolean {
+export function hasAgentDatabaseApplicationSchema(db: EngineConnection): boolean {
+  if (isPostgresSqlConnection(db)) {
+    return Boolean(getPostgresPhysicalFacts(db)?.catalog.some((fact) => fact.kind === "table"));
+  }
   const schema = getAdmittedSqliteSchemaFacts(db);
   if (schema) {
     for (const names of [schema.tables, schema.views, schema.indexes, schema.triggers.keys()]) {
@@ -50,17 +88,30 @@ export function hasAgentDatabaseApplicationSchema(db: DatabaseSync): boolean {
 
 /** Persistence gates consume the catalog published by admission or schema maintenance. */
 export function assertCanonicalAgentPersistenceVersion(
-  db: DatabaseSync,
+  db: EngineConnection,
   pathname: string,
-  userVersion = getAdmittedSqliteSchemaFacts(db)?.userVersion ?? readSqliteUserVersion(db),
+  userVersion = readAgentDatabaseSchemaVersion(db),
 ): void {
+  if (getAdmittedSqliteSchemaFacts(db)?.tables.has("openclaw_engine_anchor")) {
+    throw new Error(
+      "This agent store lives in PostgreSQL; set database.engine to postgres and configure database.postgres.connection.",
+    );
+  }
+  assertSupportedAgentSchemaVersion(db, pathname, userVersion);
+  const metadata = readExistingAgentSchemaMeta(db);
+  if (metadata && metadata.schemaVersion !== userVersion) {
+    throw new SqliteSchemaMismatchError(
+      `OpenClaw agent database ${pathname} metadata schema version ${metadata.schemaVersion ?? "invalid"} does not match user version ${userVersion}. Run openclaw doctor --fix before using it.`,
+    );
+  }
   const isNewUnownedDatabase = userVersion === 0 && !hasAgentDatabaseApplicationSchema(db);
   if (userVersion < AGENT_MEDIA_SCHEMA_VERSION && !isNewUnownedDatabase) {
     throw new OpenClawAgentDatabaseMediaMigrationRequiredError(pathname, userVersion);
   }
   if (userVersion < OPENCLAW_AGENT_SCHEMA_VERSION && !isNewUnownedDatabase) {
-    throw new SqliteSchemaMismatchError(
-      `OpenClaw agent database ${pathname} uses schema version ${userVersion}; stop active agents and run openclaw doctor --fix to migrate session identities before using it.`,
+    throw new StartupMaintenanceRequiredError(
+      "state-migrations",
+      `OpenClaw agent database uses schema version ${userVersion}; stop active agents and run openclaw doctor --fix to upgrade it to schema version ${OPENCLAW_AGENT_SCHEMA_VERSION} before using it. Database: ${pathname}`,
     );
   }
 }
@@ -95,6 +146,7 @@ export function assertCurrentAgentSchemaMetadata(
   metadata: ExistingAgentSchemaMeta | null,
   agentId: string,
   pathname: string,
+  expectedVersion = OPENCLAW_AGENT_SCHEMA_VERSION,
 ): void {
   if (!metadata) {
     throw new SqliteSchemaMismatchError(
@@ -102,9 +154,13 @@ export function assertCurrentAgentSchemaMetadata(
     );
   }
   assertExistingAgentSchemaOwner(metadata, agentId, pathname);
-  if (metadata.schemaVersion !== OPENCLAW_AGENT_SCHEMA_VERSION) {
+  if (
+    metadata.schemaVersion === null ||
+    metadata.schemaVersion < expectedVersion ||
+    (metadata.minReader ?? metadata.schemaVersion) > expectedVersion
+  ) {
     throw new SqliteSchemaMismatchError(
-      `OpenClaw agent database ${pathname} metadata schema version ${metadata.schemaVersion ?? "invalid"} does not match ${OPENCLAW_AGENT_SCHEMA_VERSION}; run openclaw doctor --fix before using it.`,
+      `OpenClaw agent database ${pathname} metadata schema version ${metadata.schemaVersion ?? "invalid"} does not match ${expectedVersion}; run openclaw doctor --fix before using it.`,
     );
   }
 }

@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.GATEWAY_TLS_HANDSHAKE_TIMEOUT_REASON
 import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayNodeApprovalActionState
 import ai.openclaw.app.GatewayNodeCapabilityApproval
@@ -129,6 +130,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -455,10 +457,14 @@ fun OnboardingFlow(
       }
     }
 
-    LaunchedEffect(step) {
-      if (step == OnboardingStep.Gateway || step == OnboardingStep.Manual) {
-        viewModel.startGatewayDiscovery()
-      }
+    DisposableEffect(viewModel, step) {
+      val discovery =
+        if (step == OnboardingStep.Gateway || step == OnboardingStep.Manual) {
+          viewModel.startGatewayDiscovery()
+        } else {
+          null
+        }
+      onDispose { discovery?.cancel() }
     }
 
     fun resetNodeApprovalCheck(autoContinue: Boolean = false) {
@@ -647,10 +653,9 @@ fun OnboardingFlow(
     }
 
     fun handleScannedSetupCode(
-      rawValue: String,
+      scanned: GatewayScannedSetupCodeResult,
       inputSource: OnboardingGatewayInputSource,
     ) {
-      val scanned = resolveScannedSetupCodeResult(rawValue)
       if (scanned.setupCode == null) {
         val errorCode =
           when (scanned.error) {
@@ -722,12 +727,12 @@ fun OnboardingFlow(
         setupBarcodeScanner
           .process(image)
           .addOnSuccessListener { barcodes ->
-            val rawValue = barcodes.firstNotNullOfOrNull { barcode -> barcode.rawValue?.takeIf { it.isNotBlank() } }
-            if (rawValue == null) {
+            val scanned = resolveScannedSetupCodeResult(barcodes.asSequence().map { it.rawValue })
+            if (scanned == null) {
               showSetupScanError(OnboardingErrorCode.ImageMissingQr)
               return@addOnSuccessListener
             }
-            handleScannedSetupCode(rawValue, inputSource = OnboardingGatewayInputSource.SetupGallery)
+            handleScannedSetupCode(scanned, inputSource = OnboardingGatewayInputSource.SetupGallery)
           }.addOnFailureListener {
             showSetupScanError(OnboardingErrorCode.ImageQrReadFailed)
           }
@@ -819,7 +824,7 @@ fun OnboardingFlow(
             }
           },
           onRequestCameraPermission = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
-          onCodeScanned = { rawValue -> handleScannedSetupCode(rawValue, inputSource = OnboardingGatewayInputSource.SetupScanner) },
+          onCodeScanned = { rawValue -> handleScannedSetupCode(resolveScannedSetupCodeResult(rawValue), inputSource = OnboardingGatewayInputSource.SetupScanner) },
           onCameraError = {
             showSetupScanError(OnboardingErrorCode.CameraStartFailed)
           },
@@ -901,6 +906,7 @@ fun OnboardingFlow(
           gatewayConnectionProblem = gatewayConnectionProblem,
           onBack = ::goBack,
           onRetry = viewModel::refreshGatewayConnection,
+          onEnterFingerprint = viewModel::enterGatewayFingerprintManually,
           onContinue = ::continueFromGatewayPairing,
         )
       }
@@ -1593,7 +1599,7 @@ private fun analyzeSetupQrFrame(
   scanner
     .process(inputImage)
     .addOnSuccessListener { barcodes ->
-      val rawValue = barcodes.firstNotNullOfOrNull { barcode -> barcode.rawValue?.takeIf { it.isNotBlank() } }
+      val rawValue = resolveScannedSetupCodeResult(barcodes.asSequence().map { it.rawValue })?.setupCode
       if (rawValue != null && scanActive.get() && handledScan.compareAndSet(false, true)) {
         onCodeScanned(rawValue)
       }
@@ -1807,6 +1813,7 @@ private fun GatewayRecoveryScreen(
   gatewayConnectionProblem: GatewayConnectionProblem?,
   onBack: () -> Unit,
   onRetry: () -> Unit,
+  onEnterFingerprint: () -> Unit,
   onContinue: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -1941,6 +1948,11 @@ private fun GatewayRecoveryScreen(
     gatewayNetworkRecoveryHelpUrl(gatewayConnectionProblem)?.let { url ->
       TextButton(onClick = { uriHandler.openUri(url) }) {
         Text(nativeString("Set up Tailscale"), style = ClawTheme.type.body, color = ClawTheme.colors.text)
+      }
+    }
+    if (recoveryState == GatewayRecoveryUiState.Failed && gatewayConnectionProblem?.reason == GATEWAY_TLS_HANDSHAKE_TIMEOUT_REASON) {
+      TextButton(onClick = onEnterFingerprint) {
+        Text(nativeString("Enter fingerprint manually"), style = ClawTheme.type.body, color = ClawTheme.colors.text)
       }
     }
   }
@@ -2329,7 +2341,13 @@ private fun PermissionSetupScreen(
           PermissionRow(row = row, requestPermission = permissionState.requestPermission, enabled = !permissionState.requesting)
         }
         item {
-          TextButton(onClick = { showAdditional = !showAdditional }, modifier = Modifier.fillMaxWidth()) {
+          TextButton(
+            onClick = { showAdditional = !showAdditional },
+            modifier =
+              Modifier.fillMaxWidth().semantics {
+                stateDescription = if (showAdditional) nativeString("Expanded") else nativeString("Collapsed")
+              },
+          ) {
             Text(if (showAdditional) nativeString("Hide additional features") else nativeString("Additional features"))
           }
         }

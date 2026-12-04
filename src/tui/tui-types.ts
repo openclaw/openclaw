@@ -1,6 +1,7 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionProjectionState } from "../../packages/gateway-client/src/session-projection.js";
 import type { AgentSummary as GatewayAgentSummary } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import type { SessionRunStatus } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { SessionGoal } from "../config/sessions/types.js";
 import type { SessionScope } from "../config/types.base.js";
 import type { GatewayAgentRuntime } from "../shared/session-types.js";
@@ -39,10 +40,8 @@ export type TuiGatewayConnectionOptions = Pick<
   suppressEnvAuthFallback?: boolean;
 };
 
-type TuiExitReason = "exit" | "return-to-system-agent";
-
 export type TuiResult = {
-  exitReason: TuiExitReason;
+  exitReason: "exit" | "return-to-system-agent";
   systemAgentMessage?: string;
 };
 
@@ -65,6 +64,7 @@ export type ChatEvent = {
   deltaText?: string;
   replace?: boolean;
   errorMessage?: string;
+  localModelMayStillBeFinishing?: boolean;
 };
 
 export type BtwEvent = {
@@ -100,6 +100,8 @@ export type SessionMessageEvent = {
   message?: unknown;
   messageId?: string;
   messageSeq?: number;
+  /** Recipient-authorized session row the Gateway attaches to each message. */
+  session?: TuiSessionRow;
 };
 
 export type AgentEvent = {
@@ -132,7 +134,7 @@ export type SessionInfo = {
   /**
    * True when `totalTokens` is a known-fresh value (e.g. 0 on a brand-new
    * session) rather than an unknown/stale total. Lets the footer render `0`
-   * instead of `?` for fresh sessions, mirroring the `/status` fix in #93798.
+   * instead of `?` for fresh sessions, matching `/status`.
    */
   totalTokensFresh?: boolean;
   goal?: SessionGoal;
@@ -143,9 +145,38 @@ export type SessionInfo = {
   displayName?: string;
 };
 
+/** Session row the Gateway lists, describes and attaches to session messages. */
+export type TuiSessionRow = Omit<SessionInfo, "effectiveResponseUsage"> & {
+  key: string;
+  sessionId?: string;
+  status?: SessionRunStatus;
+  hasActiveRun?: boolean;
+  hasActiveSubagentRun?: boolean;
+  archived?: boolean;
+  incognito?: boolean;
+  sendPolicy?: string;
+  label?: string;
+  provider?: string;
+  groupChannel?: string;
+  space?: string;
+  subject?: string;
+  chatType?: string;
+  origin?: {
+    label?: string;
+    provider?: string;
+    surface?: string;
+  };
+  lastChannel?: string;
+  lastProvider?: string;
+  lastTo?: string;
+  lastAccountId?: string;
+  derivedTitle?: string;
+  lastMessagePreview?: string;
+};
+
 export type { SessionScope } from "../config/types.base.js";
 
-export type AgentSummary = Pick<GatewayAgentSummary, "id" | "kind" | "name">;
+type AgentSummary = Pick<GatewayAgentSummary, "id" | "kind" | "name">;
 
 export type GatewayStatusSummary = {
   runtimeVersion?: string | null;

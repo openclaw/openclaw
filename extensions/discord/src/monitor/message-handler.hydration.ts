@@ -101,7 +101,7 @@ async function hydrateDiscordReplyReference(
   }
 }
 
-type DiscordMessageHydrationOutcome =
+export type DiscordMessageHydrationOutcome =
   | { kind: "authoritative"; message: Message }
   | { kind: "unavailable"; message: Message };
 
@@ -118,7 +118,6 @@ export async function hydrateDiscordMessageIfNeeded(params: {
         params.messageChannelId,
         params.message.id,
       );
-      logVerbose(`discord: hydrated inbound payload via REST for ${params.message.id}`);
       hydrated = new Message(params.client, {
         ...(params.message.partial ? {} : params.message.rawData),
         ...fetched,

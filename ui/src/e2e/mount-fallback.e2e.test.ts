@@ -1,9 +1,11 @@
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { promisify } from "node:util";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.ts";
+import { inlineControlUiStatusSidebar } from "../../config/control-ui-status-sidebar.ts";
 import { pauseVirtualClock, type ControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -14,63 +16,64 @@ const indexHtmlPath = path.resolve(
 const renderEvent = "openclaw-control-ui-rendered";
 const loadCountKey = "openclaw.control-ui-e2e.mount-fallback-loads";
 const renderCountKey = "openclaw.control-ui-e2e.mount-fallback-renders";
+const pageOptions = { serviceWorkers: "block", viewport: { height: 900, width: 1280 } } as const;
+const counter = (page: Page, key: string) =>
+  page.evaluate((storageKey) => sessionStorage.getItem(storageKey), key);
 let syntheticModuleRenders = false;
 
 async function startRegisteredElementFixture(): Promise<ControlUiE2eServer> {
-  const indexHtml = await readFile(indexHtmlPath, "utf8");
+  const indexHtml = inlineControlUiStatusSidebar(await readFile(indexHtmlPath, "utf8"));
   const server = createServer((request, response) => {
-    const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
-    if (requestUrl.pathname === "/src/main.ts") {
-      response.setHeader("content-type", "text/javascript; charset=utf-8");
-      response.end(
-        syntheticModuleRenders
+    const pathname = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    const module = pathname === "/src/main.ts";
+    const body =
+      pathname === "/src/main.ts"
+        ? syntheticModuleRenders
           ? `customElements.define("openclaw-app", class extends HTMLElement {
               connectedCallback() {
                 this.textContent = "Application rendered";
                 window.dispatchEvent(new Event(${JSON.stringify(renderEvent)}));
               }
             });`
-          : 'customElements.define("openclaw-app", class extends HTMLElement {});',
+          : 'customElements.define("openclaw-app", class extends HTMLElement {});'
+        : pathname === "/"
+          ? indexHtml
+          : undefined;
+    response.statusCode = body === undefined ? 404 : 200;
+    if (body !== undefined) {
+      response.setHeader(
+        "content-type",
+        `${module ? "text/javascript" : "text/html"}; charset=utf-8`,
       );
-      return;
     }
-    if (requestUrl.pathname === "/") {
-      response.setHeader("content-type", "text/html; charset=utf-8");
-      response.end(indexHtml);
-      return;
-    }
-    response.statusCode = 404;
-    response.end();
+    response.end(body);
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  await once(server.listen(0, "127.0.0.1"), "listening");
   const address = server.address();
   if (!address || typeof address === "string") {
     throw new Error("Registered-element fixture did not acquire a loopback port");
   }
   return {
     baseUrl: `http://127.0.0.1:${address.port}/`,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      }),
+    close: promisify(server.close.bind(server)),
   };
 }
 
-async function addLifecycleCounters(page: Page): Promise<void> {
+async function preparePage(page: Page): Promise<void> {
   await page.addInitScript(
     ({ loadKey, renderedEvent, renderKey }) => {
-      const loadCount = Number.parseInt(sessionStorage.getItem(loadKey) ?? "0", 10);
-      sessionStorage.setItem(loadKey, String(loadCount + 1));
-      window.addEventListener(renderedEvent, () => {
-        const renderCount = Number.parseInt(sessionStorage.getItem(renderKey) ?? "0", 10);
-        sessionStorage.setItem(renderKey, String(renderCount + 1));
-      });
+      const increment = (key: string) =>
+        sessionStorage.setItem(
+          key,
+          String(Number.parseInt(sessionStorage.getItem(key) ?? "0", 10) + 1),
+        );
+      increment(loadKey);
+      window.addEventListener(renderedEvent, () => increment(renderKey));
     },
     { loadKey: loadCountKey, renderedEvent: renderEvent, renderKey: renderCountKey },
   );
+  await page.clock.install();
+  await pauseVirtualClock(page);
 }
 
 async function exhaustMountRecovery(page: Page): Promise<void> {
@@ -83,17 +86,15 @@ async function exhaustMountRecovery(page: Page): Promise<void> {
     expect(new URL(response!.url()).searchParams.get("openclaw_mount_recovery")).toBe(
       String(recovery),
     );
-    expect(await page.evaluate((key) => sessionStorage.getItem(key), loadCountKey)).toBe(
-      String(recovery + 1),
-    );
+    expect(await counter(page, loadCountKey)).toBe(String(recovery + 1));
   }
   await page.clock.runFor(12_001);
-  await page.getByRole("heading", { name: "Control UI did not start" }).waitFor();
+  await page.getByRole("heading", { name: "OpenClaw didn’t start" }).waitFor();
   expect(await page.locator("#openclaw-mount-fallback-summary").textContent()).toContain(
-    "A fresh page still could not start the Control UI",
+    "The app didn’t load in this tab",
   );
   await page.clock.runFor(60_000);
-  expect(await page.evaluate((key) => sessionStorage.getItem(key), loadCountKey)).toBe("4");
+  expect(await counter(page, loadCountKey)).toBe("4");
 }
 
 const registeredElementSuite = createControlUiE2eSuite({
@@ -103,143 +104,175 @@ const registeredElementSuite = createControlUiE2eSuite({
 });
 
 registeredElementSuite.define(() => {
-  it.each([false, true])(
-    "preserves a slow module graph (recovery document: %s)",
-    async (recovery) => {
-      syntheticModuleRenders = true;
-      const requested = createDeferred();
-      const release = createDeferred();
-      let moduleRequests = 0;
-      await registeredElementSuite.withPage(
-        { serviceWorkers: "block", viewport: { height: 900, width: 1280 } },
-        async ({ page }) => {
-          await addLifecycleCounters(page);
-          await page.route("**/src/main.ts", async (route) => {
-            const response = await route.fetch();
-            await route.fulfill({ response, body: `import "/slow.js";\n${await response.text()}` });
-          });
-          await page.route("**/slow.js", async (route) => {
-            moduleRequests += 1;
-            requested.resolve();
-            await release.promise;
-            await route.fulfill({
-              contentType: "text/javascript",
-              body: "export const loaded = true;",
-            });
-          });
-          await page.clock.install();
-          await pauseVirtualClock(page);
-          const url = new URL(registeredElementSuite.server.baseUrl);
-          if (recovery) {
-            url.searchParams.set("openclaw_mount_recovery", "1");
-          }
-          url.searchParams.set("session", "synthetic-session");
-          url.hash = "synthetic-fragment";
-          await page.goto(url.href, { waitUntil: "commit" });
-          await requested.promise;
-          await page.clock.runFor(12_001);
-
-          await page.getByRole("heading", { name: "Control UI is still loading" }).waitFor();
-          expect(await page.evaluate((key) => sessionStorage.getItem(key), loadCountKey)).toBe("1");
-          await page.getByRole("button", { name: "Keep waiting" }).click();
-          await page.clock.runFor(12_001);
-          expect(moduleRequests).toBe(1);
-          expect(await page.evaluate((key) => sessionStorage.getItem(key), loadCountKey)).toBe("1");
-
-          release.resolve();
-          await page.getByText("Application rendered", { exact: true }).waitFor();
-          expect(await page.locator("#openclaw-mount-fallback").isHidden()).toBe(true);
-          expect(await page.evaluate((key) => sessionStorage.getItem(key), renderCountKey)).toBe(
-            "1",
-          );
-          expect(new URL(page.url()).searchParams.get("session")).toBe("synthetic-session");
-          expect(new URL(page.url()).hash).toBe("#synthetic-fragment");
-        },
-        async () => release.resolve(),
+  it.each(["dark", "light"] as const)(
+    "uses the saved %s palette for both sidebar surfaces before the app loads",
+    async (themeMode) => {
+      const palette = await readFile(
+        path.join(path.dirname(indexHtmlPath), "public/themes/absolutely.css"),
       );
+      await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
+        await page.addInitScript((mode) => {
+          localStorage.setItem(
+            "openclaw.control.settings.v1",
+            JSON.stringify({ theme: "absolutely", themeMode: mode }),
+          );
+        }, themeMode);
+        await page.route("**/themes/absolutely.css", (route) =>
+          route.fulfill({ contentType: "text/css", body: palette }),
+        );
+        await page.route("**/src/main.ts", (route) => route.abort());
+        await page.goto(registeredElementSuite.server.baseUrl);
+        const sidebar = page.locator("#openclaw-boot-shell .status-sidebar");
+        const { rail, panel, themeRail, themePanel } = await sidebar.evaluate((element) => {
+          const probe = document.createElement("span");
+          element.append(probe);
+          probe.style.color = "var(--sidebar-rail-surface)";
+          const expectedRail = getComputedStyle(probe).color;
+          probe.style.color = "var(--bg)";
+          const expectedPanel = getComputedStyle(probe).color;
+          probe.remove();
+          return {
+            rail: getComputedStyle(element).backgroundColor,
+            panel: getComputedStyle(element.querySelector(".status-sidebar__panel")!)
+              .backgroundColor,
+            themeRail: expectedRail,
+            themePanel: expectedPanel,
+          };
+        });
+        expect(rail).toBe(themeRail);
+        expect(panel).toBe(themePanel);
+      });
     },
   );
 
+  it("keeps the desktop rail in place when the download stalls", async () => {
+    await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
+      await preparePage(page);
+      await page.addInitScript(() => {
+        localStorage.setItem(
+          "openclaw.control.settings.v1",
+          JSON.stringify({ theme: "absolutely", themeMode: "dark" }),
+        );
+      });
+      await page.route("**/themes/absolutely.css*", (route) =>
+        route.fulfill({
+          contentType: "text/css",
+          body: ':root[data-theme="absolutely"] { --bg-content: #1b1b1a; --text-strong: #e8e8e2; }',
+        }),
+      );
+      await page.route("**/src/main.ts", () => {
+        // The entry request stays pending until the browser closes the page.
+      });
+      await page.goto(registeredElementSuite.server.baseUrl, { waitUntil: "commit" });
+      const bootSidebar = page.locator("#openclaw-boot-shell .status-sidebar");
+      const fallbackSidebar = page.locator("#openclaw-mount-fallback .status-sidebar");
+      await bootSidebar.waitFor();
+      await expect
+        .poll(() =>
+          page
+            .locator("#openclaw-boot-shell .connect-splash__main")
+            .evaluate((canvas) => getComputedStyle(canvas).backgroundColor),
+        )
+        .toBe("rgb(27, 27, 26)");
+      const before = await bootSidebar.boundingBox();
+      await page.clock.runFor(12_001);
+      await page.getByRole("heading", { name: "OpenClaw is still loading", exact: true }).waitFor();
+      expect(await fallbackSidebar.boundingBox()).toEqual(before);
+      expect(
+        await page
+          .locator("#openclaw-mount-fallback")
+          .evaluate((fallback) => getComputedStyle(fallback).backgroundColor),
+      ).toBe("rgb(14, 16, 21)");
+      expect(
+        await fallbackSidebar
+          .locator("[data-status-rail-item]")
+          .evaluateAll((slots) => slots.map((slot) => slot.getAttribute("data-status-rail-item"))),
+      ).toEqual(["agent", "sessions", "people", "pages", "search", "home", "inbox", "profile"]);
+      expect(await fallbackSidebar.locator("a, button, [tabindex]").count()).toBe(0);
+
+      await page.setViewportSize({ width: 820, height: 900 });
+      expect(await fallbackSidebar.isHidden()).toBe(true);
+      expect(await page.getByRole("img", { name: "OpenClaw", exact: true }).isVisible()).toBe(true);
+    });
+  });
+
   it("shows the fallback when registration never produces an application render", async () => {
     syntheticModuleRenders = false;
-    await registeredElementSuite.withPage(
-      { serviceWorkers: "block", viewport: { height: 900, width: 1280 } },
-      async ({ page }) => {
-        await addLifecycleCounters(page);
-        await page.clock.install();
-        await pauseVirtualClock(page);
-        await page.goto(registeredElementSuite.server.baseUrl, { waitUntil: "domcontentloaded" });
-        await page.waitForFunction(() => customElements.get("openclaw-app") !== undefined);
+    await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
+      await preparePage(page);
+      await page.goto(registeredElementSuite.server.baseUrl, { waitUntil: "domcontentloaded" });
+      await page.waitForFunction(() => customElements.get("openclaw-app") !== undefined);
 
-        expect(await page.locator("openclaw-app").textContent()).toBe("");
-        expect(
-          await page.evaluate((key) => sessionStorage.getItem(key), renderCountKey),
-        ).toBeNull();
+      expect(await page.locator("#openclaw-boot-shell").isVisible()).toBe(true);
+      expect(
+        await page.locator("#openclaw-boot-shell .loading-skeleton__composer").isVisible(),
+      ).toBe(true);
+      expect(await counter(page, renderCountKey)).toBeNull();
 
-        await exhaustMountRecovery(page);
+      await exhaustMountRecovery(page);
 
-        await page.getByRole("heading", { name: "Control UI did not start" }).waitFor();
-        expect(await page.getByRole("button", { name: "Try again" }).isVisible()).toBe(true);
-        expect(await page.getByRole("button", { name: "Keep waiting" }).isVisible()).toBe(true);
-        expect(
-          await page.evaluate((key) => sessionStorage.getItem(key), renderCountKey),
-        ).toBeNull();
+      expect(await page.getByRole("button", { name: "Reload" }).isVisible()).toBe(true);
+      if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+        await page.screenshot({
+          path: registeredElementSuite.artifactDir + "/bootstrap-manual-reload-desktop.png",
+          animations: "disabled",
+        });
+      }
+      expect(await counter(page, renderCountKey)).toBeNull();
 
-        const drag = await page.evaluate(() => {
-          const fallback = document.getElementById("openclaw-mount-fallback")!;
-          const press = (target: Element, button = 0, handled = false) => {
-            const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button });
-            if (handled) {
-              event.preventDefault();
-            }
-            target.dispatchEvent(event);
-            return event.defaultPrevented;
-          };
-          const withoutBridge = press(fallback);
-          const messages: unknown[] = [];
-          Object.defineProperty(window, "webkit", {
-            configurable: true,
-            value: {
-              messageHandlers: {
-                openclawWindowDrag: { postMessage: (message: unknown) => messages.push(message) },
-              },
-            },
-          });
-          try {
-            const background = press(fallback);
-            const panel = [
-              ".mount-fallback__panel",
-              ".mount-fallback__panel h1",
-              "#openclaw-mount-retry",
-              "#openclaw-mount-wait",
-            ].map((selector) => press(fallback.querySelector(selector)!));
-            const secondary = press(fallback, 2);
-            press(fallback, 0, true);
-            return { withoutBridge, background, panel, secondary, messages };
-          } finally {
-            Reflect.deleteProperty(window, "webkit");
+      const drag = await page.evaluate(() => {
+        const fallback = document.getElementById("openclaw-mount-fallback")!;
+        const press = (target: Element, button = 0, handled = false) => {
+          const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button });
+          if (handled) {
+            event.preventDefault();
           }
+          target.dispatchEvent(event);
+          return event.defaultPrevented;
+        };
+        const withoutBridge = press(fallback);
+        const messages: unknown[] = [];
+        Object.defineProperty(window, "webkit", {
+          configurable: true,
+          value: {
+            messageHandlers: {
+              openclawWindowDrag: { postMessage: (message: unknown) => messages.push(message) },
+            },
+          },
         });
-        expect(drag).toEqual({
-          withoutBridge: false,
-          background: true,
-          panel: [false, false, false, false],
-          secondary: false,
-          messages: [{ type: "window-drag" }],
-        });
+        try {
+          const background = press(fallback);
+          const panel = [
+            ".mount-fallback__panel",
+            ".mount-fallback__panel h1",
+            "#openclaw-mount-retry",
+          ].map((selector) => press(fallback.querySelector(selector)!));
+          const secondary = press(fallback, 2);
+          press(fallback, 0, true);
+          return { withoutBridge, background, panel, secondary, messages };
+        } finally {
+          Reflect.deleteProperty(window, "webkit");
+        }
+      });
+      expect(drag).toEqual({
+        withoutBridge: false,
+        background: true,
+        panel: [false, false, false],
+        secondary: false,
+        messages: [{ type: "window-drag" }],
+      });
 
-        syntheticModuleRenders = true;
-        await Promise.all([
-          page.waitForNavigation({ waitUntil: "domcontentloaded" }),
-          page.getByRole("button", { name: "Try again" }).click(),
-        ]);
-        await page.getByText("Application rendered", { exact: true }).waitFor();
-        await page.clock.runFor(12_001);
+      syntheticModuleRenders = true;
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: "domcontentloaded" }),
+        page.getByRole("button", { name: "Reload" }).click(),
+      ]);
+      await page.getByText("Application rendered", { exact: true }).waitFor();
+      await page.clock.runFor(12_001);
 
-        expect(await page.locator("#openclaw-mount-fallback").isHidden()).toBe(true);
-        expect(await page.evaluate((key) => sessionStorage.getItem(key), renderCountKey)).toBe("1");
-      },
-    );
+      expect(await page.locator("#openclaw-mount-fallback").isHidden()).toBe(true);
+      expect(await counter(page, renderCountKey)).toBe("1");
+    });
   });
 });
 
@@ -250,37 +283,29 @@ const runtimeFailureSuite = createControlUiE2eSuite({
 
 runtimeFailureSuite.define(() => {
   it("does not complete startup when application runtime creation throws", async () => {
-    await runtimeFailureSuite.withPage(
-      { serviceWorkers: "block", viewport: { height: 900, width: 1280 } },
-      async ({ page }) => {
-        await addLifecycleCounters(page);
-        await page.addInitScript(() => {
-          const browserGetComputedStyle = globalThis.getComputedStyle.bind(globalThis);
-          Object.defineProperty(globalThis, "getComputedStyle", {
-            configurable: true,
-            value: (element: Element, pseudoElement?: string | null) => {
-              if (element === document.documentElement) {
-                throw new Error("forced application runtime creation failure");
-              }
-              return browserGetComputedStyle(element, pseudoElement);
-            },
-          });
+    await runtimeFailureSuite.withPage(pageOptions, async ({ page }) => {
+      await preparePage(page);
+      await page.addInitScript(() => {
+        const browserGetComputedStyle = globalThis.getComputedStyle.bind(globalThis);
+        Object.defineProperty(globalThis, "getComputedStyle", {
+          configurable: true,
+          value: (element: Element, pseudoElement?: string | null) => {
+            if (element === document.documentElement) {
+              throw new Error("forced application runtime creation failure");
+            }
+            return browserGetComputedStyle(element, pseudoElement);
+          },
         });
-        await page.clock.install();
-        await pauseVirtualClock(page);
-        const failed = page.waitForEvent("pageerror", {
-          predicate: (error) => error.message === "forced application runtime creation failure",
-        });
-        await page.goto(runtimeFailureSuite.server.baseUrl, { waitUntil: "domcontentloaded" });
-        await failed;
+      });
+      const failed = page.waitForEvent("pageerror", {
+        predicate: (error) => error.message === "forced application runtime creation failure",
+      });
+      await page.goto(runtimeFailureSuite.server.baseUrl, { waitUntil: "domcontentloaded" });
+      await failed;
 
-        await exhaustMountRecovery(page);
+      await exhaustMountRecovery(page);
 
-        await page.getByRole("heading", { name: "Control UI did not start" }).waitFor();
-        expect(
-          await page.evaluate((key) => sessionStorage.getItem(key), renderCountKey),
-        ).toBeNull();
-      },
-    );
+      expect(await counter(page, renderCountKey)).toBeNull();
+    });
   });
 });

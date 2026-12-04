@@ -66,24 +66,121 @@ backend. Shell access is exposed through OpenClaw sandbox-backed dynamic tools
 such as `sandbox_exec` and `sandbox_process` when the normal exec/process tools
 are available.
 
-<Note>
-On Docker-backed OpenClaw sandbox hosts (`agents.defaults.sandbox.mode` set to
-a Docker backend), standalone `openclaw doctor` checks the user namespace with `unshare`.
-These Codex bwrap checks are omitted during `openclaw update`; run
-`openclaw doctor` after the update.
-When Docker sandbox network egress is disabled and a local Codex runtime is
-configured, it also runs the configured Codex binary's own `workspace-write`
-sandbox with network access disabled, exercising Bubblewrap's loopback setup.
-Unrecognized check failures are reported as unverified rather than as a
-namespace diagnosis. Namespace failures usually surface
-as `bwrap: setting up uid map: Permission denied` or
-`bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted` on
-Ubuntu/AppArmor hosts. Fix the reported host namespace policy for the OpenClaw
-service user and restart the gateway; prefer a scoped AppArmor profile for the
-service process over the host-wide
-`kernel.apparmor_restrict_unprivileged_userns=0` fallback, and do not grant
-broader Docker container privileges just to satisfy nested `bwrap`.
-</Note>
+### Linux: Codex tools fail before the command starts
+
+Run `openclaw doctor` as the Gateway service user. Doctor checks the Codex launcher
+selected for a local workspace-write agent or session, including when
+`/codex permissions guardian` overrides a full-access agent default. A separate
+Docker or Podman agent does not hide this local check. A working sandbox produces
+no warning; an unknown failure is reported as unverified rather than blamed on AppArmor.
+
+For a turn using a named network-proxy profile, the Gateway can confirm the host
+namespace denial with a separate read-only, network-disabled command. That check
+does not test the proxy itself or change the permissions of the original turn.
+
+On stock Ubuntu 24.04 with restricted unprivileged user namespaces, the check
+can report `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`.
+Plain interactive Doctor then offers to install and load Ubuntu's packaged
+Bubblewrap AppArmor profile. The default is **No**. Answering **Yes** lets
+Doctor use `sudo` to refresh APT package lists, download `apparmor-profiles` without
+installing it, and install `bubblewrap` if missing. It extracts only
+`bwrap-userns-restrict` from the package, adds the profile for all callers of
+`/usr/bin/bwrap` on this host, and reruns the Codex check. It does not install
+`apparmor-utils` or load the profile collection. If `kernel.unprivileged_userns_clone`
+exists and is disabled, both repair paths stop before changing the host. Installing
+`bubblewrap` can reapply sysctl settings, so the repair also stops if the saved
+configuration would change an enabled switch.
+
+If either profile name (`bwrap` or `unpriv_bwrap`) is already loaded, Doctor
+stops without replacing it. It also respects a disabled, complain-mode, or
+modified local profile. Ask the host administrator to review those cases.
+With `--fix`, `--repair`, `--yes`, or `--non-interactive`, Doctor prints
+the manual commands instead of applying this host change.
+
+To apply the same repair manually on an affected Ubuntu 24.04 host:
+
+```sh
+/usr/bin/sudo -- /usr/bin/env -i \
+PATH=/usr/sbin:/usr/bin HOME=/root LC_ALL=C /bin/sh -eu <<'BWRAP_PROFILE'
+cd /
+umask 022
+die() { echo "$*" >&2; exit 1; }
+clone=/proc/sys/kernel/unprivileged_userns_clone
+if [ -e "$clone" ]; then
+  value=$(/usr/bin/cat "$clone") || die "Cannot read kernel.unprivileged_userns_clone; stopping."
+  [ "$value" = 1 ] || die "kernel.unprivileged_userns_clone=$value: user namespaces are disabled. No repair was applied; ask the host administrator."
+fi
+name=bwrap-userns-restrict
+dir=/etc/apparmor.d
+active=$dir/$name
+awk '/^(bwrap|unpriv_bwrap) \(/ {
+  print "Already loaded: " $0; exit 1
+}' /sys/kernel/security/apparmor/profiles >&2
+for marker in disable force-complain; do
+  file=$dir/$marker/$name
+  if [ -e "$file" ] || [ -L "$file" ]; then die "Refusing $file"; fi
+done
+trusted() {
+  [ "$(find "$1" -maxdepth 0 -type "$2" -uid 0 ! -perm /022)" = "$1" ]
+}
+trusted /etc d || die "Unsafe /etc"
+trusted "$dir" d || die "Unsafe $dir"
+publish=yes
+if [ -e "$active" ] || [ -L "$active" ]; then
+  trusted "$active" f || die "Unsafe $active"
+  publish=no
+fi
+stage=$(mktemp -d "$dir/.openclaw-bwrap.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+cd "$stage" || exit 1
+apt-get update
+apt-get download apparmor-profiles
+dpkg-deb --fsys-tarfile ./apparmor-profiles_*.deb > data.tar
+member=./usr/share/apparmor/extra-profiles/$name
+tar -xOf data.tar "$member" > "$name"
+[ -s "$name" ] || die "Missing packaged profile"
+if [ "$publish" = no ]; then
+  cmp -s "$name" "$active" || die "Local profile differs: $active"
+fi
+names=$(apparmor_parser --skip-cache --names "$stage/$name")
+expected=$(printf '%s\n' bwrap unpriv_bwrap)
+[ "$(printf '%s\n' "$names" | sort)" = "$expected" ] ||
+  die "Unexpected AppArmor profile names: $names"
+[ "$(cat /sys/kernel/security/apparmor/features/policy/set_load)" = yes ] ||
+  die "Kernel cannot add both profiles together"
+apparmor_parser --skip-cache --stdout "$stage/$name" > policy.bin
+[ -s policy.bin ] || die "No compiled Bubblewrap policy"
+if [ ! -x /usr/bin/bwrap ]; then
+  if [ -e "$clone" ]; then
+    settings=$(sysctl --dry-run --system)
+    printf '%s
+' "$settings" | awk '$1 == "kernel.unprivileged_userns_clone" && $3 != 1 { exit 1 }' ||
+      die "Installing bubblewrap would reapply a different kernel.unprivileged_userns_clone setting; stopping."
+  fi
+  set -- --no-upgrade --no-remove --no-install-recommends bubblewrap
+  plan=$(apt-get --simulate install "$@")
+  printf '%s\n' "$plan" | awk '
+    /^(Inst|Conf|Remv) / && ($2 != "bubblewrap" || $3 ~ /^\[/) {
+      print "Refusing additional package work: " $0; exit 1
+    }' >&2
+  NEEDRESTART_SUSPEND=1 apt-get --yes install "$@" </dev/null
+fi
+chmod 0644 "$name"
+apparmor_parser --add --binary policy.bin
+if [ "$publish" = yes ]; then
+  ln -T "$name" "$active" || die "Policy is live but could not be saved to $active"
+fi
+BWRAP_PROFILE
+```
+
+After a manual repair, rerun `openclaw doctor` as the Gateway service user
+and retry the tool.
+
+For Docker or Podman sandboxes, Doctor also checks the user namespace with
+`unshare` and checks Codex's sandbox when a container disables network egress.
+Do not grant a container broader privileges to make a nested sandbox work.
+These diagnostics are omitted during `openclaw update`; run Doctor separately.
 
 ## Sandboxed native execution
 
@@ -91,7 +188,7 @@ The default blocks unsupported execution: active OpenClaw sandboxing disables na
 Codex execution surfaces that would otherwise run from the Codex app-server
 host. Use `appServer.experimental.sandboxExecServer: true` only when you want
 to try Codex's remote environment support with OpenClaw's sandbox backend.
-This preview path uses the pinned Codex `0.161.0` app-server.
+This preview path uses the pinned Codex `0.162.1` app-server.
 
 ```json5
 {

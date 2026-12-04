@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resetFileLockStateForTest } from "../../plugin-sdk/file-lock.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -15,6 +17,7 @@ import {
 } from "../../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
+import { createOAuthRefreshCredential } from "./credential-fixtures.test-support.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { loadPersistedAuthProfileStore } from "./persisted.js";
 import { markAuthProfileSuccess, removeAuthProfilesAcrossOwnerStores } from "./profiles.js";
@@ -31,33 +34,33 @@ import {
   withEnvOnlyAuthProfileStore,
 } from "./store.js";
 import type { AuthProfileStore } from "./types.js";
-import { markAuthProfileBlockedUntil, markAuthProfileFailure } from "./usage.js";
+import { isProfileInCooldown } from "./usage-state.js";
+import {
+  markAuthProfileBlockedUntil,
+  markAuthProfileFailure,
+  prepareAuthProfileModelProbe,
+} from "./usage.js";
 
 const PRIMARY_ID = "openai:primary";
 const BACKUP_ID = "openai:backup";
 const LOCAL_ID = "openai:local";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const saveOptions = { filterExternalAuthProfiles: false, syncExternalCli: false };
 
 function createMainStore(): AuthProfileStore {
   const expires = Date.now() + 30 * 60 * 1000;
   return {
     version: 1,
-    profiles: {
-      [PRIMARY_ID]: {
-        type: "oauth",
-        provider: "openai",
-        access: "primary-access",
-        refresh: "primary-refresh",
-        expires,
-      },
-      [BACKUP_ID]: {
-        type: "oauth",
-        provider: "openai",
-        access: "backup-access",
-        refresh: "backup-refresh",
-        expires,
-      },
-    },
+    profiles: Object.fromEntries(
+      ["primary", "backup"].map((name) => [
+        `openai:${name}`,
+        createOAuthRefreshCredential({
+          access: `${name}-access`,
+          refresh: `${name}-refresh`,
+          expires,
+        }),
+      ]),
+    ),
     order: { openai: [PRIMARY_ID, BACKUP_ID] },
   };
 }
@@ -81,6 +84,7 @@ describe("inherited auth-profile usage persistence", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     clearRuntimeAuthProfileStoreSnapshots();
     closeOpenClawAgentDatabasesForTest();
     await closeOpenClawStateDatabaseAsync();
@@ -89,11 +93,21 @@ describe("inherited auth-profile usage persistence", () => {
     env.restore();
   });
 
-  function writeMainStore(): void {
-    saveAuthProfileStore(createMainStore(), mainAgentDir, {
-      filterExternalAuthProfiles: false,
-      syncExternalCli: false,
-    });
+  function writeMainStore(store = createMainStore()): void {
+    saveAuthProfileStore(store, mainAgentDir, saveOptions);
+  }
+
+  function createChildStore(cooldownUntil: number) {
+    saveAuthProfileStore(
+      {
+        version: 1,
+        profiles: { [LOCAL_ID]: { type: "api_key", provider: "openai", key: "local-key" } },
+        usageStats: { [LOCAL_ID]: { cooldownUntil } },
+      },
+      childAgentDir,
+      saveOptions,
+    );
+    return ensureAuthProfileStore(childAgentDir);
   }
 
   function connectPersonalAccount(ownerProfileId: string): string {
@@ -104,6 +118,167 @@ describe("inherited auth-profile usage persistence", () => {
     }).authProfileId;
   }
 
+  const fail = (
+    store: AuthProfileStore,
+    profileId: string,
+    reason: "rate_limit" | "timeout",
+    agentDir = childAgentDir,
+  ) => markAuthProfileFailure({ store, profileId, reason, agentDir });
+  const succeed = (
+    store: AuthProfileStore,
+    profileId: string,
+    provider = "openai",
+    agentDir = childAgentDir,
+  ) => markAuthProfileSuccess({ store, profileId, provider, agentDir });
+
+  it.each(["shared", "inherited", "personal"] as const)(
+    "keeps a newer %s success over an older exhausted WHAM reply",
+    async (owner) => {
+      writeMainStore();
+      const credential = createMainStore().profiles[PRIMARY_ID]!;
+      const profileId =
+        owner === "personal"
+          ? connectUserModelAccount({
+              ownerProfileId: ensureProfileForEmail("quota@example.test").id,
+              credential,
+              assertCurrent() {},
+            }).authProfileId
+          : PRIMARY_ID;
+      const agentDir = owner === "shared" ? mainAgentDir : childAgentDir;
+      const store = ensureAuthProfileStore(agentDir, { profileId });
+      const readStats = () =>
+        owner === "personal"
+          ? readUserModelAuthProfile(profileId)?.usageStats
+          : loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[profileId];
+      const exhausted = () =>
+        Response.json({
+          rate_limit: {
+            limit_reached: true,
+            primary_window: { used_percent: 100, reset_after_seconds: 3600 },
+          },
+        });
+      const arrived = createDeferredCore();
+      const reply = createDeferredCore<Response>();
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+        arrived.resolve();
+        return reply.promise;
+      });
+      const observedAt = Date.now() - 60_000;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(observedAt);
+      const olderFailure = fail(store, profileId, "rate_limit", agentDir);
+      void olderFailure.catch(() => {});
+      try {
+        await awaitGateBeforeSettlement(arrived.promise, olderFailure, "WHAM probe did not start");
+        clock.mockRestore();
+        await succeed(store, profileId, "openai", agentDir);
+        const success = readStats();
+        expect(success?.lastProbeAt).toBeGreaterThan(observedAt);
+        reply.resolve(exhausted());
+        await olderFailure;
+        expect(readStats()).toEqual(success);
+        expect(store.usageStats?.[profileId]).toEqual(success);
+
+        fetch.mockResolvedValueOnce(exhausted());
+        await fail(store, profileId, "rate_limit", agentDir);
+        expect(readStats()).toMatchObject({
+          blockedReason: "subscription_limit",
+          blockedSource: "wham",
+        });
+      } finally {
+        clock.mockRestore();
+        reply.resolve(exhausted());
+        await olderFailure;
+      }
+    },
+  );
+
+  it("settles only the checked model's cooldown in the inherited credential owner", async () => {
+    const until = Date.now() + 3_600_000;
+    const history = {
+      errorCount: 2,
+      failureCounts: { timeout: 2 },
+      lastRateLimitAt: until - 3_600_000,
+      blockedUntil: until,
+      blockedModel: "other",
+      blockedScope: "model" as const,
+      blockedReason: "subscription_limit" as const,
+    };
+    const cooldown = {
+      cooldownModel: "checked",
+      cooldownReason: "rate_limit" as const,
+      cooldownUntil: until,
+      rateLimitReset: { model: "checked", at: until },
+    };
+    const usageStats = { [PRIMARY_ID]: { ...cooldown, ...history }, [BACKUP_ID]: cooldown };
+    // The persisted SecretRef contains no bearer; the Gateway snapshot materializes it for the request.
+    const token = {
+      type: "token",
+      provider: "openai",
+      tokenRef: { source: "env", provider: "default", id: "FIXTURE_TOKEN" },
+    } as const;
+    const store = createMainStore();
+    store.profiles[PRIMARY_ID] = token;
+    writeMainStore({ ...store, usageStats });
+    const runtime = ensureAuthProfileStore(childAgentDir);
+    runtime.profiles[PRIMARY_ID] = { ...token, token: "synthetic-resolved-value" };
+    const probe = prepareAuthProfileModelProbe({
+      store: runtime,
+      agentDir: childAgentDir,
+      profileId: PRIMARY_ID,
+      modelId: "checked",
+    });
+    assert("settle" in probe, "expected the selected model cooldown to be recoverable");
+    expect(probe.authStore.usageStats?.[PRIMARY_ID]).toEqual(history);
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual(usageStats);
+    const replaced = { ...token, tokenRef: { ...token.tokenRef, id: "REPLACEMENT_TOKEN" } };
+    writeMainStore({
+      ...store,
+      profiles: { ...store.profiles, [PRIMARY_ID]: replaced },
+      usageStats,
+    });
+    await expect(probe.settle()).rejects.toThrow("changed during the check");
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual(usageStats);
+    writeMainStore({ ...store, usageStats });
+    await probe.settle();
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.profiles[PRIMARY_ID]).toEqual(token);
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual({
+      [PRIMARY_ID]: history,
+      [BACKUP_ID]: cooldown,
+    });
+    expect(loadPersistedAuthProfileStore(childAgentDir)?.usageStats?.[PRIMARY_ID]).toBeUndefined();
+  });
+
+  it("retains shared provider floors after an owner reload without cooling sibling models", async () => {
+    const profileId = "anthropic:limited";
+    const modelId = "checked";
+    writeMainStore({
+      version: 1,
+      profiles: { [profileId]: { type: "token", provider: "anthropic", token: "fixture-token" } },
+    });
+    const store = ensureAuthProfileStore(childAgentDir);
+    const target = { store, profileId, modelId, agentDir: childAgentDir };
+    let until = 0;
+    for (const [message, retryAfterMs, shared] of [
+      ["429 Too many requests", 60_000, false],
+      ["429 Workspace request limit exceeded", 0, false],
+      ["429 Workspace request limit exceeded", 30_000, true],
+      ["429 Provider-wide rate limit exceeded", 120_000, true],
+      ["429 Too many requests", 180_000, true],
+    ] as const) {
+      await markAuthProfileFailure({ ...target, reason: "rate_limit", message, retryAfterMs });
+      const reloaded = loadPersistedAuthProfileStore(mainAgentDir)!;
+      const stats = reloaded.usageStats![profileId]!;
+      until = Math.max(until, stats.lastRateLimitAt! + retryAfterMs);
+      expect(stats.cooldownUntil).toBe(until);
+      expect(stats.rateLimitReset).toEqual(shared ? { at: until } : { at: until, model: modelId });
+      expect(isProfileInCooldown(reloaded, profileId, undefined, modelId)).toBe(true);
+      expect(isProfileInCooldown(reloaded, profileId, undefined, "sibling")).toBe(false);
+      const probe = prepareAuthProfileModelProbe({ ...target, store: reloaded });
+      expect(isProfileInCooldown(probe.authStore, profileId, undefined, modelId)).toBe(shared);
+      expect("settle" in probe).toBe(!shared);
+    }
+  });
+
   it("keeps selected personal health in its owner without publishing credentials or selection", async () => {
     writeMainStore();
     const owner = ensureProfileForEmail("alice@example.test");
@@ -113,19 +288,9 @@ describe("inherited auth-profile usage persistence", () => {
     expect(turnStore.profiles[aliceId]?.provider).toBe("anthropic");
     expect(turnStore.profiles[bobId]).toBeUndefined();
 
-    await markAuthProfileFailure({
-      store: turnStore,
-      profileId: aliceId,
-      reason: "timeout",
-      agentDir: childAgentDir,
-    });
+    await fail(turnStore, aliceId, "timeout");
     expect(readUserModelAuthProfile(aliceId)?.usageStats?.cooldownUntil).toBeTypeOf("number");
-    await markAuthProfileSuccess({
-      store: turnStore,
-      profileId: aliceId,
-      provider: "anthropic",
-      agentDir: childAgentDir,
-    });
+    await succeed(turnStore, aliceId, "anthropic");
     expect(readUserModelAuthProfile(aliceId)?.usageStats).toMatchObject({
       errorCount: 0,
       lastUsed: expect.any(Number),
@@ -210,12 +375,7 @@ describe("inherited auth-profile usage persistence", () => {
     replaceRuntimeAuthProfileStoreSnapshots([{ agentDir: mainAgentDir, store: contaminated }]);
     expectSharedOnly(ensureAuthProfileStore(mainAgentDir));
 
-    await markAuthProfileSuccess({
-      store: loaded,
-      profileId,
-      provider: "anthropic",
-      agentDir: mainAgentDir,
-    });
+    await succeed(loaded, profileId, "anthropic", mainAgentDir);
     expect(
       loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[profileId]?.lastUsed,
     ).toBeGreaterThan(1);
@@ -262,18 +422,7 @@ describe("inherited auth-profile usage persistence", () => {
   it("keeps an inherited primary blocked for the next child run", async () => {
     writeMainStore();
     const localCooldownUntil = Date.now() + 30 * 60 * 1000;
-    saveAuthProfileStore(
-      {
-        version: 1,
-        profiles: {
-          [LOCAL_ID]: { type: "api_key", provider: "openai", key: "local-key" },
-        },
-        usageStats: { [LOCAL_ID]: { cooldownUntil: localCooldownUntil } },
-      },
-      childAgentDir,
-      { filterExternalAuthProfiles: false, syncExternalCli: false },
-    );
-    const childStore = ensureAuthProfileStore(childAgentDir);
+    const childStore = createChildStore(localCooldownUntil);
     const blockedUntil = Date.now() + 60 * 60 * 1000;
 
     await markAuthProfileBlockedUntil({
@@ -302,6 +451,44 @@ describe("inherited auth-profile usage persistence", () => {
     });
   });
 
+  it("honors an earlier authenticated quota reset without releasing other profiles", async () => {
+    const now = Date.now();
+    const resetAt = Math.ceil(now / 1000) + 60;
+    const mainStore = createMainStore();
+    mainStore.usageStats = {
+      [PRIMARY_ID]: {
+        blockedUntil: now + 6 * 60 * 60_000,
+        blockedReason: "subscription_limit",
+        blockedSource: "wham",
+      },
+    };
+    writeMainStore(mainStore);
+    const localUntil = now + 12 * 60 * 60_000;
+    const store = createChildStore(localUntil);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({
+        rate_limit: {
+          limit_reached: true,
+          primary_window: { used_percent: 100, reset_at: resetAt },
+        },
+      }),
+    );
+
+    await fail(store, PRIMARY_ID, "rate_limit");
+
+    clearRuntimeAuthProfileStoreSnapshots();
+    const next = ensureAuthProfileStore(childAgentDir);
+    expect(next.usageStats?.[PRIMARY_ID]?.blockedUntil).toBe(resetAt * 1000);
+    expect(isProfileInCooldown(next, PRIMARY_ID, resetAt * 1000 - 1)).toBe(true);
+    expect(isProfileInCooldown(next, PRIMARY_ID, resetAt * 1000)).toBe(false);
+    expect(isProfileInCooldown(next, LOCAL_ID, resetAt * 1000)).toBe(true);
+    expect(next.usageStats?.[LOCAL_ID]?.cooldownUntil).toBe(localUntil);
+    expect(resolveAuthProfileOrder({ store: next, provider: "openai" })[0]).toBe(BACKUP_ID);
+    vi.spyOn(Date, "now").mockReturnValue(resetAt * 1000);
+    expect(resolveAuthProfileOrder({ store: next, provider: "openai" })[0]).toBe(PRIMARY_ID);
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.profiles).toEqual(mainStore.profiles);
+  });
+
   it("clears inherited health without changing selection ownership", async () => {
     const lastUsed = Date.now() - 60_000;
     const mainStore = createMainStore();
@@ -309,36 +496,19 @@ describe("inherited auth-profile usage persistence", () => {
     mainStore.usageStats = {
       [PRIMARY_ID]: {
         lastUsed,
-        errorCount: 2,
+        errorCount: 12,
+        failureCounts: { timeout: 12 },
+        lastRateLimitAt: lastUsed,
         cooldownUntil: Date.now() + 60_000,
         cooldownReason: "rate_limit",
         cooldownClassification: "wham_token_expired",
       },
     };
-    saveAuthProfileStore(mainStore, mainAgentDir, {
-      filterExternalAuthProfiles: false,
-      syncExternalCli: false,
-    });
+    writeMainStore(mainStore);
     const localCooldownUntil = Date.now() + 30_000;
-    saveAuthProfileStore(
-      {
-        version: 1,
-        profiles: {
-          [LOCAL_ID]: { type: "api_key", provider: "openai", key: "local-key" },
-        },
-        usageStats: { [LOCAL_ID]: { cooldownUntil: localCooldownUntil } },
-      },
-      childAgentDir,
-      { filterExternalAuthProfiles: false, syncExternalCli: false },
-    );
-    const childStore = ensureAuthProfileStore(childAgentDir);
+    const childStore = createChildStore(localCooldownUntil);
 
-    await markAuthProfileSuccess({
-      store: childStore,
-      provider: "openai",
-      profileId: PRIMARY_ID,
-      agentDir: childAgentDir,
-    });
+    await succeed(childStore, PRIMARY_ID);
 
     const persistedMain = loadPersistedAuthProfileStore(mainAgentDir);
     expect(persistedMain?.lastGood?.openai).toBe(BACKUP_ID);
@@ -346,10 +516,20 @@ describe("inherited auth-profile usage persistence", () => {
       lastUsed,
       errorCount: 0,
     });
-    expect(persistedMain?.usageStats?.[PRIMARY_ID]?.cooldownUntil).toBeUndefined();
-    expect(persistedMain?.usageStats?.[PRIMARY_ID]?.cooldownClassification).toBeUndefined();
+    for (const field of [
+      "failureCounts",
+      "lastRateLimitAt",
+      "cooldownUntil",
+      "cooldownClassification",
+    ]) {
+      expect(persistedMain?.usageStats?.[PRIMARY_ID]).not.toHaveProperty(field);
+    }
     expect(childStore.usageStats?.[LOCAL_ID]?.cooldownUntil).toBe(localCooldownUntil);
-    expect(childStore.usageStats?.[PRIMARY_ID]?.cooldownUntil).toBeUndefined();
+    expect(childStore.usageStats?.[PRIMARY_ID]).toMatchObject({
+      errorCount: 0,
+      failureCounts: undefined,
+      cooldownUntil: undefined,
+    });
     const persistedChild = loadPersistedAuthProfileStore(childAgentDir);
     expect(persistedChild?.profiles[PRIMARY_ID]).toBeUndefined();
     expect(persistedChild?.usageStats?.[PRIMARY_ID]).toBeUndefined();

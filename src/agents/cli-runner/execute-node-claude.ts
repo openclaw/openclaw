@@ -1,16 +1,16 @@
 import crypto from "node:crypto";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
-import type { invokeNodeClaudeCliRun } from "../../gateway/node-agent-cli-runtime.js";
+import { invokeNodeClaudeCliRun } from "../../gateway/node-agent-cli-runtime.js";
 import { prepareNodeClaudeSkillRuntime } from "../../gateway/node-claude-skill-runtime.js";
 import { createAbortError } from "../../infra/abort-signal.js";
 import type { ExecAsk, ExecSecurity, SystemRunApprovalPlan } from "../../infra/exec-approvals.js";
 import type { RunExit } from "../../process/supervisor/types.js";
-import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
-import type {
+import {
   registerExecApprovalRequestForHostOrThrow,
   resolveRegisteredExecApprovalDecision,
 } from "../bash-tools.exec-approval-request.js";
-import { attachCliReplyBackend, createCliRunCurrentAssertion } from "./execution-target.js";
+import { attachCliReplyBackend } from "./execution-target.js";
 import type { NodeClaudePlacement, PreparedCliRunContext } from "./types.js";
 
 const NODE_CLI_MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000;
@@ -61,17 +61,17 @@ export function stripGatewayLocalClaudeArgs(args: readonly string[]): string[] {
   return result;
 }
 
-function parseNodeClaudeResultPayload(result: { payload?: unknown; payloadJSON?: string | null }): {
-  exitCode: number;
-  stderrTail: string;
-  truncated: boolean;
-  timeoutKind?: "hard" | "idle";
-} {
-  const value = result.payloadJSON ? (JSON.parse(result.payloadJSON) as unknown) : result.payload;
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+function parseNodeClaudePayload(result: {
+  payload?: unknown;
+  payloadJSON?: string | null;
+}): Record<string, unknown> | null {
+  return asNullableRecord(result.payloadJSON ? JSON.parse(result.payloadJSON) : result.payload);
+}
+
+function parseNodeClaudeResultPayload(record: Record<string, unknown> | null) {
+  if (!record) {
     throw new Error("paired node returned an invalid Claude CLI result");
   }
-  const record = value as Record<string, unknown>;
   if (
     !Number.isInteger(record.exitCode) ||
     typeof record.stderrTail !== "string" ||
@@ -96,19 +96,12 @@ type NodeClaudeApprovalRequired = {
   ask: ExecAsk;
 };
 
-function parseNodeClaudeApprovalRequired(result: {
-  ok: boolean;
-  payload?: unknown;
-  payloadJSON?: string | null;
-}): NodeClaudeApprovalRequired | null {
-  if (!result.ok) {
+function parseNodeClaudeApprovalRequired(
+  record: Record<string, unknown> | null,
+): NodeClaudeApprovalRequired | null {
+  if (!record) {
     return null;
   }
-  const value = result.payloadJSON ? (JSON.parse(result.payloadJSON) as unknown) : result.payload;
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
   if (
     record.approvalRequired !== true ||
     !record.systemRunPlan ||
@@ -126,15 +119,12 @@ function parseNodeClaudeApprovalRequired(result: {
   };
 }
 
-export function createCliAbortError(): Error {
-  return createAbortError("CLI run aborted");
+export function createCliAbortError(signal: AbortSignal | undefined): Error {
+  return createAbortError(
+    "CLI run aborted",
+    signal?.aborted ? { cause: signal.reason } : undefined,
+  );
 }
-
-type ExecuteNodeClaudeRunDeps = {
-  invokeNodeClaudeCliRun: typeof invokeNodeClaudeCliRun;
-  registerExecApprovalRequestForHostOrThrow: typeof registerExecApprovalRequestForHostOrThrow;
-  resolveRegisteredExecApprovalDecision: typeof resolveRegisteredExecApprovalDecision;
-};
 
 export async function executeNodeClaudeRun(params: {
   context: PreparedCliRunContext;
@@ -147,7 +137,6 @@ export async function executeNodeClaudeRun(params: {
   noOutputTimeoutMs: number;
   consumeStdout: (chunk: string) => void;
   consumeStderr: (chunk: string) => void;
-  deps: ExecuteNodeClaudeRunDeps;
 }): Promise<{
   result: RunExit;
   nodeRunAbortSignal: AbortSignal;
@@ -158,19 +147,17 @@ export async function executeNodeClaudeRun(params: {
   const hardTimeoutMs = Math.min(contextParams.timeoutMs, NODE_CLI_MAX_TIMEOUT_MS);
   const hardDeadlineAt = startedAt + hardTimeoutMs;
   const nodeAbortController = new AbortController();
-  const nodeRunAbortSignal = nodeAbortController.signal;
-  const assertCurrent = createCliRunCurrentAssertion(contextParams, nodeRunAbortSignal);
+  const nodeRunAbortSignal = contextParams.abortSignal
+    ? AbortSignal.any([contextParams.abortSignal, nodeAbortController.signal])
+    : nodeAbortController.signal;
   let hardDeadlineReached = false;
   const hardDeadlineTimer = setTimeout(() => {
     hardDeadlineReached = true;
     nodeAbortController.abort();
   }, hardTimeoutMs);
-  const abortNodeRun = () => nodeAbortController.abort();
-  contextParams.abortSignal?.addEventListener("abort", abortNodeRun, { once: true });
-  if (contextParams.abortSignal?.aborted) {
-    abortNodeRun();
-  }
-  const detachReplyBackend = attachCliReplyBackend(contextParams, abortNodeRun);
+  const detachReplyBackend = attachCliReplyBackend(contextParams, () =>
+    nodeAbortController.abort(),
+  );
   const hardTimeoutResult = () => ({
     ok: false,
     error: {
@@ -179,10 +166,15 @@ export async function executeNodeClaudeRun(params: {
     },
   });
   let nodeResult: Awaited<ReturnType<typeof invokeNodeClaudeCliRun>>;
+  let nodePayload: Record<string, unknown> | null | undefined;
   let skillRuntime: Awaited<ReturnType<typeof prepareNodeClaudeSkillRuntime>>;
   try {
-    assertCurrent();
+    nodeRunAbortSignal.throwIfAborted();
     skillRuntime = await prepareNodeClaudeSkillRuntime(params.context, nodeRunAbortSignal);
+    const signal = skillRuntime?.signal ?? nodeRunAbortSignal;
+    const systemPrompt = skillRuntime?.skillsPrompt
+      ? [params.nodeSystemPrompt, skillRuntime.skillsPrompt].filter(Boolean).join("\n\n")
+      : params.nodeSystemPrompt;
     const invokeNode = async (approval?: {
       decision: "allow-once" | "allow-always";
       plan: SystemRunApprovalPlan;
@@ -193,47 +185,42 @@ export async function executeNodeClaudeRun(params: {
         nodeAbortController.abort();
         return hardTimeoutResult();
       }
-      assertCurrent();
-      return await runWithAgentToolSourceExecutionScope(assertCurrent, () =>
-        params.deps.invokeNodeClaudeCliRun({
-          assertCurrent,
-          assertReadable: params.context.cliHistoryWriter?.assertReadable,
-          nodeId: params.nodePlacement.nodeId,
-          argv: params.executionArgs,
-          stdin: params.stdinPayload,
-          ...(params.nodePlacement.cwd ? { cwd: params.nodePlacement.cwd } : {}),
-          ...(params.nodeSystemPrompt !== undefined
-            ? { systemPrompt: params.nodeSystemPrompt }
-            : {}),
-          ...(params.nodeEnv ? { env: params.nodeEnv } : {}),
-          ...(params.nodeClearEnv ? { clearEnv: params.nodeClearEnv } : {}),
-          ...(contextParams.agentId ? { agentId: contextParams.agentId } : {}),
-          ...(contextParams.sessionKey ? { sessionKey: contextParams.sessionKey } : {}),
-          ...(approval
-            ? {
-                approvalDecision: approval.decision,
-                systemRunPlan: approval.plan,
-              }
-            : {}),
-          timeoutMs: remainingTimeoutMs,
-          idleTimeoutMs: Math.max(
-            1_000,
-            Math.min(params.noOutputTimeoutMs, NODE_CLI_MAX_IDLE_TIMEOUT_MS),
-          ),
-          onProgress: params.consumeStdout,
-          signal: skillRuntime?.signal ?? nodeAbortController.signal,
-          ...(skillRuntime ? { skillRuntime } : {}),
-        }),
-      );
+      return await invokeNodeClaudeCliRun({
+        nodeId: params.nodePlacement.nodeId,
+        argv: params.executionArgs,
+        stdin: params.stdinPayload,
+        ...(params.nodePlacement.cwd ? { cwd: params.nodePlacement.cwd } : {}),
+        ...(systemPrompt !== undefined ? { systemPrompt } : {}),
+        ...(params.nodeEnv ? { env: params.nodeEnv } : {}),
+        ...(params.nodeClearEnv ? { clearEnv: params.nodeClearEnv } : {}),
+        ...(contextParams.nativeAuthOnly ? { nativeAuthOnly: true } : {}),
+        ...(contextParams.agentId ? { agentId: contextParams.agentId } : {}),
+        ...(contextParams.sessionKey ? { sessionKey: contextParams.sessionKey } : {}),
+        ...(approval
+          ? {
+              approvalDecision: approval.decision,
+              systemRunPlan: approval.plan,
+            }
+          : {}),
+        timeoutMs: remainingTimeoutMs,
+        idleTimeoutMs: Math.max(
+          1_000,
+          Math.min(params.noOutputTimeoutMs, NODE_CLI_MAX_IDLE_TIMEOUT_MS),
+        ),
+        onProgress: params.consumeStdout,
+        signal,
+        ...(skillRuntime ? { skillRuntime } : {}),
+      });
     };
     nodeResult = await invokeNode();
-    const approval = parseNodeClaudeApprovalRequired(nodeResult);
+    nodePayload = nodeResult.ok ? parseNodeClaudePayload(nodeResult) : null;
+    const approval = parseNodeClaudeApprovalRequired(nodePayload);
     if (approval) {
       skillRuntime?.assertCurrent();
       const approvalId = crypto.randomUUID();
       const registration = await racePromiseWithAbortSignal(
         () =>
-          params.deps.registerExecApprovalRequestForHostOrThrow({
+          registerExecApprovalRequestForHostOrThrow({
             approvalId,
             command: approval.systemRunPlan.commandText,
             commandArgv: approval.systemRunPlan.argv,
@@ -250,20 +237,22 @@ export async function executeNodeClaudeRun(params: {
               ? { approvalReviewerDeviceIds: [contextParams.approvalReviewerDeviceId] }
               : {}),
           }),
-        skillRuntime?.signal ?? nodeAbortController.signal,
+        signal,
         createCliAbortError,
       );
       const decision = await racePromiseWithAbortSignal(
         () =>
-          params.deps.resolveRegisteredExecApprovalDecision({
+          resolveRegisteredExecApprovalDecision({
             approvalId: registration.id,
+            expiresAtMs: registration.expiresAtMs,
             preResolvedDecision: registration.finalDecision,
           }),
-        skillRuntime?.signal ?? nodeAbortController.signal,
+        signal,
         createCliAbortError,
       );
       if (decision === "allow-once" || decision === "allow-always") {
         nodeResult = await invokeNode({ decision, plan: approval.systemRunPlan });
+        nodePayload = undefined;
       } else {
         nodeResult = {
           ok: false,
@@ -281,12 +270,11 @@ export async function executeNodeClaudeRun(params: {
     nodeResult = hardTimeoutResult();
   } finally {
     if (skillRuntime?.signal.aborted) {
-      nodeAbortController.abort();
+      nodeAbortController.abort(skillRuntime.signal.reason);
     }
     await skillRuntime?.close();
     clearTimeout(hardDeadlineTimer);
     detachReplyBackend?.();
-    contextParams.abortSignal?.removeEventListener("abort", abortNodeRun);
   }
   if (hardDeadlineReached) {
     nodeResult = hardTimeoutResult();
@@ -294,7 +282,9 @@ export async function executeNodeClaudeRun(params: {
   const errorCode = nodeResult.ok ? undefined : nodeResult.error?.code;
   const failureDurationMs = nodeResult.ok ? undefined : Date.now() - startedAt;
   const payload = nodeResult.ok
-    ? parseNodeClaudeResultPayload(nodeResult)
+    ? parseNodeClaudeResultPayload(
+        nodePayload === undefined ? parseNodeClaudePayload(nodeResult) : nodePayload,
+      )
     : {
         exitCode: 1,
         stderrTail: nodeResult.error?.message ?? "paired-node Claude CLI invocation failed",

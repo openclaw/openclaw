@@ -8,6 +8,7 @@ import {
   observeSqliteWorkerCommittedFacts,
   type SqliteWorkerAdmissionFactory,
 } from "../infra/sqlite-worker-operation-admission.js";
+import { observeSqliteWorkerAdmissionFinish } from "../infra/sqlite-worker-operation-settlement.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import type { GitHubPublicationSessionLifecycle } from "./github-publication-read.types.js";
 import { registerOpenClawStateDatabaseLifecycleListener } from "./openclaw-state-db-cache.js";
@@ -78,6 +79,7 @@ type LifecycleOwner = {
   pending: Set<string>;
   uncertain: boolean;
   pendingDeletion?: boolean;
+  maintenanceKeys?: Promise<string[]>;
 };
 const owners = resolveGlobalMap<string, LifecycleOwner>(
   Symbol.for("openclaw.githubPublicationLifecycleAuthority"),
@@ -98,6 +100,9 @@ githubPublicationReceipts.subscribeFacts((change, deletionPending) => {
     return;
   }
   const owner = ownerFor(identity);
+  if (change.kind === "unknown" || change.kind === "committed") {
+    delete owner.maintenanceKeys;
+  }
   if (change.kind === "pending") {
     // Bindings are immutable: inserts and status writes cannot revoke an existing one.
     // Only deletion must deny use before its tombstone arrives. Unknown outcomes still fence below.
@@ -136,6 +141,31 @@ registerOpenClawStateDatabaseLifecycleListener((event) => {
     }
   }
 });
+
+/** One compact read per physical store until a publication receipt changes. */
+export async function prepareGitHubPublicationMaintenanceRead(
+  admission: OpenClawStateWorkerContext["admission"],
+  read: () => Promise<string[]>,
+) {
+  const identity = admission.identity.key;
+  const owner = ownerFor(identity);
+  const pending = (owner.maintenanceKeys ??= read());
+  try {
+    const sessionKeys = await pending;
+    return {
+      sessionKeys,
+      isCurrent: () =>
+        admission.isCurrent() &&
+        owners.get(identity) === owner &&
+        owner.maintenanceKeys === pending,
+    };
+  } catch (error) {
+    if (owner.maintenanceKeys === pending) {
+      delete owner.maintenanceKeys;
+    }
+    throw error;
+  }
+}
 
 /** Capture before the cold read; this module observes pending even before the first reader. */
 export function captureGitHubPublicationLifecycle(
@@ -246,7 +276,6 @@ function withGitHubPublicationReceipt(
   publish?: (facts: unknown) => void,
 ): SqliteWorkerAdmissionFactory {
   return (operation) => {
-    const owner = createAdmission(operation);
     let pending: ReturnType<typeof publication.begin>;
     const lifecycleOwner = ownerFor(context.admission.identity.key);
     const previousDeletion = lifecycleOwner.pendingDeletion;
@@ -261,23 +290,26 @@ function withGitHubPublicationReceipt(
         // Deletion owns personal/repository tombstones, never shared or replacement rows.
         mutation ? undefined : (key, fact) => isPublicationFact(key, fact, false),
       );
-    } catch (error) {
-      owner.admission.finish();
-      throw error;
     } finally {
       lifecycleOwner.pendingDeletion = previousDeletion;
     }
-    const finish = owner.admission.finish.bind(owner.admission);
-    owner.admission.finish = () => {
+    let owner: ReturnType<SqliteWorkerAdmissionFactory>;
+    try {
+      owner = createAdmission(operation);
+    } catch (error) {
       try {
-        finish();
-      } finally {
-        if (owner.admission.settlement) {
-          const confirmed = owner.admission.settlement.kind === "completed";
-          pending.finish(confirmed, confirmed && !owner.admission.committed);
-        }
+        pending.finish(true, true);
+      } catch {
+        // The writer never started; preserve the original constructor failure.
       }
-    };
+      throw error;
+    }
+    observeSqliteWorkerAdmissionFinish(owner.admission, () => {
+      if (owner.admission.settlement) {
+        const confirmed = owner.admission.settlement.kind === "completed";
+        pending.finish(confirmed, confirmed && !owner.admission.committed);
+      }
+    });
     void operation.settled.then((outcome) => {
       const known = outcome.kind !== "unknown";
       pending.finish(known, known && !owner.admission.committed);

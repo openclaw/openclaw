@@ -4,7 +4,7 @@
 
 ## Tech Stack
 
-- **Runtime**: Node 24.16+ or 26.1+ (Bun also supported for dev/scripts)
+- **Runtime**: Node 24.22.1+ or 26.12.1+ (Bun also supported for dev/scripts)
 - **Language**: TypeScript (ESM, strict mode)
 - **Package Manager**: pnpm (keep `pnpm-lock.yaml` in sync)
 - **Lint/Format**: Oxlint, Oxfmt (`pnpm check`)
@@ -47,7 +47,7 @@
 ## Code Quality
 
 - TypeScript (ESM), strict typing, avoid `any`
-- Keep files under ~700 LOC - extract helpers when larger
+- Keep each module focused on one responsibility; extract helpers when they clarify or share behavior
 - Colocated tests: `*.test.ts` next to source files
 - Run `pnpm check` before commits (production type check + lint + format)
 - Run `pnpm check:test-types` when you need test type coverage, or `pnpm tsgo:all` for a full production plus test type sweep

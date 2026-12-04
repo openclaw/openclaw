@@ -33,6 +33,7 @@ import type {
   ChannelAccountState,
   ChannelDirectoryEntry,
   ChannelGroupContext,
+  ChannelDirectToolPolicyContext,
   ChannelHeartbeatDeps,
   ChannelLegacyStateMigrationPlan,
   ChannelLogSink,
@@ -233,6 +234,8 @@ export type ChannelGatewayAdapter<ResolvedAccount = unknown> = {
   resolveGatewayAuthBypassPaths?: (params: { cfg: OpenClawConfig }) => string[];
   loginWithQrStart?: (params: {
     accountId?: string;
+    /** Revalidate the Gateway's account binding immediately before credential writes. */
+    assertCredentialPersistenceCurrent?: () => void;
     force?: boolean;
     timeoutMs?: number;
     verbose?: boolean;
@@ -379,7 +382,8 @@ export type ChannelCommandAdapter = {
     agentId?: string;
   }) => ReplyPayload["channelData"] | null;
   buildModelsMenuChannelData?: (params: {
-    providers: Array<{ id: string; count: number }>;
+    /** `name` is the provider's display name; `id` is what commands and callbacks carry. */
+    providers: Array<{ id: string; name?: string; count: number }>;
   }) => ReplyPayload["channelData"] | null;
   buildModelsProviderChannelData?: NonNullable<ChannelCommandAdapter["buildModelsMenuChannelData"]>;
   buildModelsAddProviderChannelData?: (params: {
@@ -690,6 +694,10 @@ type ChannelSecurityDmRouteContext<ResolvedAccount> = ChannelSecurityContext<Res
 };
 
 export type ChannelSecurityAdapter<ResolvedAccount = unknown> = {
+  /** Resolve configured direct-conversation permissions once per new execution admission. */
+  resolveDirectToolPolicy?: (
+    ctx: ChannelDirectToolPolicyContext,
+  ) => GroupToolPolicyConfig | undefined;
   applyConfigFixes?: (params: {
     cfg: OpenClawConfig;
     env: NodeJS.ProcessEnv;

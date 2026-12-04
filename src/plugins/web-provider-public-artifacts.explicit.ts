@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { loadBundledPublicArtifactEntries } from "./public-artifact-factories.js";
@@ -19,17 +19,12 @@ const WEB_FETCH_ARTIFACT_CANDIDATES = [
   "web-fetch-provider.js",
   "web-fetch.js",
 ] as const;
-const WEB_FETCH_RUNTIME_ARTIFACT_CANDIDATES = ["web-fetch-provider.js", "web-fetch.js"] as const;
 
 export type BundledExplicitWebProviderParams = {
   onlyPluginIds: readonly string[];
   env?: NodeJS.ProcessEnv;
   manifestRecords?: readonly PluginManifestRecord[];
 };
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
-}
 
 function isWebProviderPlugin(
   value: unknown,
@@ -98,17 +93,6 @@ export function resolveBundledExplicitWebFetchProvidersFromPublicArtifacts(
   return resolveBundledExplicitProviders({
     ...params,
     artifactCandidates: WEB_FETCH_ARTIFACT_CANDIDATES,
-    suffix: "WebFetchProvider",
-    isArtifact: (value): value is WebFetchProviderPlugin => isWebProviderPlugin(value),
-  });
-}
-
-export function resolveBundledExplicitRuntimeWebFetchProvidersFromPublicArtifacts(
-  params: BundledExplicitWebProviderParams,
-): PluginWebFetchProviderEntry[] | null {
-  return resolveBundledExplicitProviders({
-    ...params,
-    artifactCandidates: WEB_FETCH_RUNTIME_ARTIFACT_CANDIDATES,
     suffix: "WebFetchProvider",
     isArtifact: (value): value is WebFetchProviderPlugin => isWebProviderPlugin(value),
   });

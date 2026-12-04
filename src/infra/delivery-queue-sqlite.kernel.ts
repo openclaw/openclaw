@@ -2,7 +2,11 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.js";
 import { chunkItems } from "../utils/chunk-items.js";
-import { failedDeliveryQueueHealthAdmission } from "./delivery-queue-cache.js";
+import {
+  type FailedDeliveryQueueHealth,
+  failedDeliveryQueueHealthAdmission,
+  oldestDeliveryQueueMediaStageAdmission,
+} from "./delivery-queue-cache.js";
 import {
   bindDeliveryQueueEntry,
   deliveryQueueEntriesQuery,
@@ -12,7 +16,6 @@ import {
   pruneDeliveryQueueTombstones,
   terminalizeBoundDeliveryQueueEntry,
   type DeliveryQueueDatabase,
-  type DeliveryQueueReadMode,
   type UpsertDeliveryQueueEntryParams,
   upsertBoundDeliveryQueueEntryInDatabase,
 } from "./delivery-queue-sqlite-bound.js";
@@ -25,7 +28,9 @@ import {
   type DeliveryQueueEntryState,
 } from "./delivery-queue-sqlite.types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
+import { DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME } from "./outbound/delivery-queue-namespaces.js";
 import { publishSqliteDatabaseAdmission } from "./sqlite-database-admission.js";
+import { coerceRequiredSqliteNumber as sqliteNumber } from "./sqlite-number.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 
 export type DeliveryQueueStoredStatus = DeliveryQueueDatabase["delivery_queue_entries"]["status"];
@@ -55,7 +60,6 @@ export function expireStagingAndLoadDeliveryQueueEntriesInDatabase(
   params: {
     expireBeforeMs: number;
     queueNames: readonly string[];
-    stagingQueueName: string;
   },
 ): {
   entries: DeliveryQueueEntryState[];
@@ -68,21 +72,28 @@ export function expireStagingAndLoadDeliveryQueueEntriesInDatabase(
         database.db,
         getNodeSqliteKysely<DeliveryQueueDatabase>(database.db)
           .deleteFrom("delivery_queue_entries")
-          .where("queue_name", "=", params.stagingQueueName)
+          .where("queue_name", "=", DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME)
           .where("status", "=", "pending")
           .where("enqueued_at", "<=", params.expireBeforeMs),
       );
-      const read = (queueNames: readonly string[]) =>
-        executeSqliteQuerySync(
-          database.db,
-          deliveryQueueEntriesQuery(database, queueNames, "unfinished")
-            .orderBy("enqueued_at", "asc")
-            .orderBy("id", "asc"),
-        ).rows;
-      return {
-        entryRows: read(params.queueNames),
-        stagingRows: read([params.stagingQueueName]),
-      };
+      const rows = executeSqliteQuerySync(
+        database.db,
+        deliveryQueueEntriesQuery(
+          database,
+          [...params.queueNames, DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME],
+          "unfinished",
+        )
+          .select("queue_name")
+          .orderBy("enqueued_at", "asc")
+          .orderBy("id", "asc"),
+      ).rows;
+      const oldest = rows.find((row) => row.queue_name === DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME);
+      publishSqliteDatabaseAdmission(
+        database.db,
+        oldestDeliveryQueueMediaStageAdmission,
+        oldest ? sqliteNumber(oldest.enqueued_at) : null,
+      );
+      return rows;
     },
     {
       databaseLabel: "openclaw-state",
@@ -90,8 +101,12 @@ export function expireStagingAndLoadDeliveryQueueEntriesInDatabase(
     },
   );
   return {
-    entries: inflateDeliveryQueueRows(snapshot.entryRows),
-    stagingEntries: inflateDeliveryQueueRows(snapshot.stagingRows),
+    entries: inflateDeliveryQueueRows(
+      snapshot.filter((row) => row.queue_name !== DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME),
+    ),
+    stagingEntries: inflateDeliveryQueueRows(
+      snapshot.filter((row) => row.queue_name === DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME),
+    ),
   };
 }
 
@@ -220,11 +235,10 @@ function selectDeliveryQueueEntryOwners(
 export function loadDeliveryQueueEntriesInDatabase(
   database: OpenClawStateDatabase,
   queueName: string,
-  mode: DeliveryQueueReadMode = "pending",
 ): DeliveryQueueEntryState[] {
   const rows = executeSqliteQuerySync(
     database.db,
-    deliveryQueueEntriesQuery(database, [queueName], mode)
+    deliveryQueueEntriesQuery(database, [queueName], "pending")
       .orderBy("enqueued_at", "asc")
       .orderBy("id", "asc"),
   ).rows;
@@ -255,6 +269,24 @@ export function completeDeliveryQueueEntryInDatabase(
   const now = Date.now();
   const current = loadDeliveryQueueEntryInDatabase(database, queueName, id, "pending");
   completeLoadedDeliveryQueueEntryInDatabase(database, queueName, id, current, now);
+}
+
+function pruneBoundedDeliveryQueueTombstones(
+  database: OpenClawStateDatabase,
+  queueName: string,
+  retention: ReturnType<typeof parseDeliveryQueueCompletionRetention>,
+): void {
+  if (typeof retention === "object") {
+    runSqliteImmediateTransactionSync(
+      database.db,
+      () =>
+        pruneDeliveryQueueTombstones(database.db, Date.now(), {
+          queueName,
+          idPrefix: retention.idPrefix,
+        }),
+      { databaseLabel: "openclaw-state", operationLabel: "read delivery queue status" },
+    );
+  }
 }
 
 /** Shared completion policy; reuse a prior read only while its write transaction remains held. */
@@ -295,9 +327,7 @@ export function completeLoadedDeliveryQueueEntryInDatabase(
     }
     throw deliveryQueueEntryNotFoundError(queueName, id);
   }
-  if (typeof retention === "object") {
-    getDeliveryQueueEntryOwnersInDatabase(database, [queueName], id);
-  }
+  pruneBoundedDeliveryQueueTombstones(database, queueName, retention);
 }
 
 export function updateDeliveryQueueEntryInDatabase(
@@ -363,27 +393,44 @@ export function reserveDeliveryQueueEntryAttemptInDatabase(
   return { status: "reserved", attemptCount: reservedAttemptCount };
 }
 
-export function countFailedDeliveryQueueEntriesInDatabase(database: OpenClawStateDatabase): Array<{
-  queueName: string;
-  count: number;
-  oldestFailedAt?: number;
-}> {
+export function countFailedDeliveryQueueEntriesInDatabase(
+  database: OpenClawStateDatabase,
+): FailedDeliveryQueueHealth {
   const queueDb = getNodeSqliteKysely<DeliveryQueueDatabase>(database.db);
   const rows = executeSqliteQuerySync(
     database.db,
     queueDb
       .selectFrom("delivery_queue_entries")
-      .select((eb) => [
-        "queue_name as queueName",
-        eb.fn.countAll<number>().as("count"),
-        eb.fn.min<number>("failed_at").as("oldestFailedAt"),
-      ])
+      .select((eb) => {
+        const receipt = eb("recovery_state", "in", ["completed_permanent", "completed_bounded"]);
+        return [
+          "queue_name as queueName",
+          eb.fn.countAll<number>().as("count"),
+          eb.fn.min<number>("failed_at").as("oldestFailedAt"),
+          eb.fn.countAll<number>().filterWhere(receipt).as("retainedCount"),
+          eb.fn
+            .min<number>(eb.case().when(receipt).then(null).else(eb.ref("failed_at")).end())
+            .as("oldestUnresolvedAt"),
+        ];
+      })
       .where("status", "=", "failed")
       .groupBy("queue_name")
       .orderBy("queue_name", "asc"),
   ).rows;
-  const health = rows.map(({ oldestFailedAt, ...row }) =>
-    oldestFailedAt == null ? row : Object.assign(row, { oldestFailedAt }),
+  const health = rows.map(
+    ({ queueName, count, oldestFailedAt, retainedCount, oldestUnresolvedAt }) => {
+      const queue: FailedDeliveryQueueHealth[number] = { queueName, count };
+      if (oldestFailedAt != null) {
+        queue.oldestFailedAt = oldestFailedAt;
+      }
+      if (retainedCount > 0) {
+        queue.retainedCount = retainedCount;
+        if (oldestUnresolvedAt != null) {
+          queue.oldestUnresolvedAt = oldestUnresolvedAt;
+        }
+      }
+      return queue;
+    },
   );
   publishSqliteDatabaseAdmission(database.db, failedDeliveryQueueHealthAdmission, health);
   return health;
@@ -408,11 +455,7 @@ export function countPendingDeliveryQueueEntriesInDatabase(
 export function pruneExpiredDeliveryQueueTombstonesInDatabase(
   database: OpenClawStateDatabase,
 ): void {
-  runSqliteImmediateTransactionSync(
-    database.db,
-    () => pruneDeliveryQueueTombstoneAges(database.db, Date.now()),
-    { databaseLabel: "openclaw-state", operationLabel: "expire delivery queue tombstones" },
-  );
+  pruneDeliveryQueueTombstoneAges(database.db, Date.now());
 }
 
 export type TerminalizePendingDeliveryQueueEntryParams = {
@@ -464,8 +507,6 @@ export function terminalizePendingDeliveryQueueEntryInDatabase(
   ) {
     return { status: "not_pending" };
   }
-  if (typeof retention === "object") {
-    getDeliveryQueueEntryOwnersInDatabase(database, [queueName], id);
-  }
+  pruneBoundedDeliveryQueueTombstones(database, queueName, retention);
   return { status: "terminalized", retained: retention !== undefined };
 }

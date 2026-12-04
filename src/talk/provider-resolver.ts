@@ -1,6 +1,4 @@
 /**
- * Realtime voice provider selection and config resolution.
- *
  * This adapter applies the generic capability-provider resolver to Talk
  * providers, including default model injection and per-call config overrides.
  */
@@ -12,16 +10,20 @@ import {
 } from "../plugin-sdk/provider-selection-runtime.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
+import type {
+  RealtimeVoiceBrowserSessionCreateRequest,
+  RealtimeVoiceProviderResolveConfigContext,
+} from "./provider-contexts.js";
 import {
   readInternalRealtimeVoiceProviderApi,
   type InternalRealtimeVoiceProviderCapabilities,
 } from "./provider-internal.js";
-import { getRealtimeVoiceProvider, listRealtimeVoiceProviders } from "./provider-registry.js";
-import type {
-  RealtimeVoiceBrowserSessionCreateRequest,
-  RealtimeVoiceProviderConfig,
-  RealtimeVoiceProviderResolveConfigContext,
-} from "./provider-types.js";
+import {
+  getRealtimeVoiceProvider,
+  listRealtimeVoiceProviders,
+  resolveNamedRealtimeVoiceProvider,
+} from "./provider-registry.js";
+import type { RealtimeVoiceProviderConfig } from "./provider-types.js";
 
 /** Resolved realtime voice provider plus provider-normalized config. */
 export type ResolvedRealtimeVoiceProvider = {
@@ -202,17 +204,23 @@ export async function isRealtimeVoiceProviderConfiguredAsync(
 function prepareRealtimeVoiceProviderSelection(
   params: ResolveConfiguredRealtimeVoiceProviderParams,
 ) {
+  const providerConfigs = params.providerConfigs ?? {};
+  const findInjectedProvider = (id: string) =>
+    params.providers?.find((entry) => entry.id === id) ??
+    params.providers?.find((entry) => entry.aliases?.includes(id));
   return {
     configuredProviderId: params.configuredProviderId,
     providerConfigs: params.providerConfigs,
     cfg: params.cfg,
     cfgForResolve: params.cfgForResolve ?? params.cfg ?? {},
     getConfiguredProvider: (providerId: string | undefined) =>
-      params.providers?.find((entry) => entry.id === providerId) ??
-      getRealtimeVoiceProvider(providerId, params.cfg),
+      (providerId && params.providers
+        ? (findInjectedProvider(providerId) ??
+          resolveNamedRealtimeVoiceProvider(providerId, providerConfigs, findInjectedProvider))
+        : undefined) ?? getRealtimeVoiceProvider(providerId, params.cfg, providerConfigs),
     listProviders: () =>
       params.providers ??
-      listRealtimeVoiceProviders(params.cfg, Object.keys(params.providerConfigs ?? {})),
+      listRealtimeVoiceProviders(params.cfg, Object.keys(providerConfigs), providerConfigs),
     isProviderAvailable: params.isProviderAvailable
       ? ({ provider }: { provider: RealtimeVoiceProviderPlugin }) =>
           params.isProviderAvailable?.(provider) === true
@@ -266,7 +274,7 @@ function requireRealtimeVoiceProvider(
   return resolution;
 }
 
-/** @deprecated Use resolveConfiguredRealtimeVoiceProviderAsync for stored-credential providers. Final compatibility day: 2026-12-31. */
+/** @deprecated Use resolveConfiguredRealtimeVoiceProviderAsync for stored-credential providers. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function resolveConfiguredRealtimeVoiceProvider(
   params: ResolveConfiguredRealtimeVoiceProviderParams,
 ): ResolvedRealtimeVoiceProvider {

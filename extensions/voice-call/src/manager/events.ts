@@ -4,18 +4,26 @@ import { redactIdentifier } from "openclaw/plugin-sdk/logging-core";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { isAllowlistedCaller, normalizePhoneNumber } from "../allowlist.js";
+import {
+  buildCallVoicemailSpeechInstructions,
+  resolveCallVoicemailMessage,
+} from "../call-brief.js";
 import { resolveVoiceCallEffectiveConfig, resolveVoiceCallSessionKey } from "../config.js";
-import { TerminalStates, type CallRecord, type NormalizedEvent } from "../types.js";
-import { buildCallbackMetadata, findRecentOutboundCallback } from "./callbacks.js";
+import { TerminalStates, type CallRecord, type EndReason, type NormalizedEvent } from "../types.js";
+import {
+  buildCallbackMetadata,
+  callbacksAdmitted,
+  findRecentOutboundCallback,
+} from "./callbacks.js";
 import type { CallManagerContext } from "./context.js";
 import { finalizeCall } from "./lifecycle.js";
 import { findCall } from "./lookup.js";
+import { updateCall } from "./mutations.js";
 import { endCall } from "./outbound.js";
 import { appendCallReplayKey, rememberManagerReplayKey } from "./replay-keys.js";
 import { addTranscriptEntry, copyCallRecord, transitionState } from "./state.js";
 import { findCallInStore, persistCallRecord } from "./store.js";
 import { resolveTranscriptWaiter, startMaxDurationTimer } from "./timers.js";
-import { playDetectedCallMessage } from "./voicemail.js";
 
 const log = createSubsystemLogger("voice-call/events");
 
@@ -29,12 +37,16 @@ export type ProcessEventResult =
       waiterResolved: boolean;
     };
 
-function shouldAcceptInbound(
+/** Decides whether a call may be live under the current config: at its first webhook and on restore. */
+export function isCallAdmitted(
   config: CallManagerContext["config"],
-  from: string | undefined,
+  call: { direction?: CallRecord["direction"]; from?: string; isCallback: boolean },
 ): boolean {
+  // Outbound calls come from the Gateway or from whoever controls the webhook URL.
+  if (call.direction !== "inbound" || (call.isCallback && callbacksAdmitted(config))) {
+    return true;
+  }
   const { inboundPolicy: policy, allowFrom } = config;
-
   switch (policy) {
     case "disabled":
       log.info("Inbound call rejected: policy is disabled");
@@ -46,19 +58,106 @@ function shouldAcceptInbound(
 
     case "allowlist":
     case "pairing": {
-      const normalized = normalizePhoneNumber(from);
+      const normalized = normalizePhoneNumber(call.from);
       if (!normalized) {
         log.info("Inbound call rejected: missing caller ID");
         return false;
       }
       const allowed = isAllowlistedCaller(normalized, allowFrom);
       const status = allowed ? "accepted" : "rejected";
-      log.info(`Inbound call ${status}: caller=${redactIdentifier(from)} allowlisted=${allowed}`);
+      log.info(
+        `Inbound call ${status}: caller=${redactIdentifier(call.from)} allowlisted=${allowed}`,
+      );
       return allowed;
     }
 
     default:
       return false;
+  }
+}
+
+async function endDetectedCall(
+  ctx: CallManagerContext,
+  callId: string,
+  reason: EndReason,
+): Promise<void> {
+  const result = await endCall(ctx, callId, { reason });
+  if (!result.success) {
+    log.warn(`Detected-call cleanup failed for ${callId}; inspect voice-call status and logs.`);
+  }
+}
+
+/** Realtime speech owns voicemail when connected; carrier Say/Hangup is the fallback. */
+async function playDetectedCallMessage(
+  ctx: CallManagerContext,
+  call: CallRecord,
+  kind: "voicemail" | "notify",
+): Promise<void> {
+  const current = () =>
+    ctx.activeCalls.get(call.callId) === call &&
+    !TerminalStates.has(call.state) &&
+    !ctx.isStopping();
+  if (!current()) {
+    return;
+  }
+  const statusKey = kind === "voicemail" ? "voicemailStatus" : "notifyStatus";
+  const errorKey = kind === "voicemail" ? "voicemailError" : "notifyError";
+  const message =
+    kind === "voicemail" ? resolveCallVoicemailMessage(call) : call.metadata?.initialMessage;
+  try {
+    if (typeof message !== "string" || !message.trim()) {
+      throw new Error("Call message is unavailable");
+    }
+    if (
+      !(await updateCall(ctx, call, (next) => {
+        next.metadata = { ...next.metadata, [statusKey]: "playing" };
+        delete next.metadata.initialMessage;
+        addTranscriptEntry(next, "bot", message);
+      })) ||
+      !current()
+    ) {
+      return;
+    }
+    const realtimePlayback =
+      kind === "voicemail"
+        ? ctx.playRealtimeVoicemail?.(call.callId, buildCallVoicemailSpeechInstructions(call))
+        : undefined;
+    if (realtimePlayback) {
+      await realtimePlayback;
+      if (!current()) {
+        return;
+      }
+      const ended = await endCall(ctx, call.callId, { reason: "voicemail" });
+      if (!ended.success) {
+        throw new Error(ended.error ?? "Voicemail hangup failed");
+      }
+      return;
+    }
+    await ctx.beforeCarrierPlayback?.(call.callId);
+    if (!current()) {
+      return;
+    }
+    if (!ctx.provider?.playMessageAndHangup || !call.providerCallId) {
+      throw new Error("Carrier message playback is unavailable");
+    }
+    await ctx.provider.playMessageAndHangup({
+      callId: call.callId,
+      providerCallId: call.providerCallId,
+      text: message,
+    });
+  } catch (error) {
+    if (current()) {
+      await updateCall(ctx, call, (next) => {
+        next.metadata = {
+          ...next.metadata,
+          [statusKey]: "failed",
+          [errorKey]: formatErrorMessage(error),
+        };
+      });
+      if (current()) {
+        await endDetectedCall(ctx, call.callId, "error");
+      }
+    }
   }
 }
 
@@ -140,16 +239,14 @@ async function processEventInQueue(
   // true inbound calls and externally-initiated outbound-api calls (e.g. calls
   // placed directly via the Twilio REST API pointing at our webhook URL).
   if (!call && providerCallId && event.direction) {
-    // Apply inbound policy for true inbound calls; external outbound-api calls
-    // are implicitly trusted because the caller controls the webhook URL.
     const callback =
-      event.direction === "inbound" && ctx.config.realtime.enabled
-        ? await findRecentOutboundCallback(ctx, event.from)
-        : undefined;
+      event.direction === "inbound" ? await findRecentOutboundCallback(ctx, event.from) : undefined;
     if (
-      event.direction === "inbound" &&
-      !callback &&
-      !shouldAcceptInbound(ctx.config, event.from)
+      !isCallAdmitted(ctx.config, {
+        direction: event.direction,
+        from: event.from,
+        isCallback: callback !== undefined,
+      })
     ) {
       const pid = providerCallId;
       if (!ctx.provider) {
@@ -314,7 +411,7 @@ async function processEventInQueue(
         activeCall.metadata = { ...activeCall.metadata, voicemailStatus: "hang-up" };
         delete activeCall.metadata.pendingNotifyAmd;
         effects.push(() =>
-          ctx.trackCallWork(endCall(ctx, detectedCall.callId, { reason: "voicemail" })),
+          ctx.trackCallWork(endDetectedCall(ctx, detectedCall.callId, "voicemail")),
         );
       } else if (event.answeredBy.startsWith("machine_end_")) {
         activeCall.metadata = { ...activeCall.metadata, voicemailStatus: "pending" };
@@ -337,9 +434,7 @@ async function processEventInQueue(
         notifyError: "A fax answered the call",
       };
       delete activeCall.metadata.pendingNotifyAmd;
-      effects.push(() =>
-        ctx.trackCallWork(endCall(ctx, detectedCall.callId, { reason: "failed" })),
-      );
+      effects.push(() => ctx.trackCallWork(endDetectedCall(ctx, detectedCall.callId, "failed")));
     }
   }
   const carrierStatusKey =
@@ -411,7 +506,7 @@ async function processEventInQueue(
       prepareLiveDurationTimer();
       transitionState(activeCall, "speaking");
       if (event.type === "call.assistant-speech" && event.transcript.trim()) {
-        addTranscriptEntry(activeCall, "bot", event.transcript);
+        addTranscriptEntry(activeCall, "bot", event.transcript, event.timestamp);
       }
       break;
 
@@ -423,7 +518,7 @@ async function processEventInQueue(
           result = { kind: "ignored" };
           break;
         }
-        addTranscriptEntry(activeCall, "user", event.transcript);
+        addTranscriptEntry(activeCall, "user", event.transcript, event.timestamp);
         const speechResult: Extract<ProcessEventResult, { kind: "final-speech" }> = {
           kind: "final-speech",
           call,

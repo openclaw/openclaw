@@ -13,6 +13,7 @@ export function sqliteSessionStateDeleteSnapshotsEqual(
 ): boolean {
   return (
     left.acpParentStreamEventCount === right.acpParentStreamEventCount &&
+    left.coldArchiveSha256 === right.coldArchiveSha256 &&
     left.generation === right.generation &&
     left.lastSeq === right.lastSeq &&
     left.sessionKey === right.sessionKey &&
@@ -33,8 +34,9 @@ type SessionStateDeleteSnapshotDatabase = Pick<
 
 /** Captures the owner window and canonical child state writable outside the lifecycle queue. */
 export function readSessionStateDeleteSnapshot(
-  database: import("node:sqlite").DatabaseSync,
+  database: import("../../infra/sql-connection.js").EngineConnection,
   sessionId: string,
+  cold?: ReturnType<typeof readSessionColdTranscript> | null,
 ): SessionStateDeleteSnapshot {
   const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
   // The target survives a missing window so orphaned child state still fences deletion.
@@ -79,8 +81,9 @@ export function readSessionStateDeleteSnapshot(
   );
   return {
     acpParentStreamEventCount: sqliteNumber(snapshot?.acp_parent_stream_event_count ?? 0),
-    generation: snapshot?.generation ?? null,
-    lastSeq: snapshot?.last_seq ?? null,
+    ...(cold !== undefined && { coldArchiveSha256: cold?.archive_sha256 ?? null }),
+    generation: snapshot?.generation ?? cold?.generation ?? null,
+    lastSeq: snapshot?.last_seq ?? cold?.last_seq ?? null,
     sessionKey: snapshot?.session_key ?? null,
     sessionUpdatedAt: snapshot?.updated_at ?? null,
     trajectoryLastSeq: snapshot?.trajectory_last_seq ?? null,
@@ -90,27 +93,35 @@ export function readSessionStateDeleteSnapshot(
 
 export function planSessionStateDeleteIfUnreferenced(params: {
   archiveTranscript?: boolean;
+  archiveCold?: boolean;
   archiveDirectory: string;
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">;
   reason?: "deleted" | "reset";
   referencedSessionIds: ReadonlySet<string>;
   sessionId: string;
 }): SessionStateDeletePlan | null {
-  if (
-    params.referencedSessionIds.has(params.sessionId) ||
-    readSessionColdTranscript(params.database.db, params.sessionId)
-  ) {
+  if (params.referencedSessionIds.has(params.sessionId)) {
+    return null;
+  }
+  const cold = readSessionColdTranscript(params.database.db, params.sessionId);
+  const archiveTranscript =
+    params.archiveTranscript !== false &&
+    typeof readOpenClawAgentDatabaseIdentity(params.database).identity === "string";
+  const archiveCold = params.archiveCold && archiveTranscript;
+  if (cold && !archiveCold) {
     return null;
   }
   return {
     agentId: params.database.agentId,
     archiveDirectory: params.archiveDirectory,
-    archiveTranscript:
-      params.archiveTranscript !== false &&
-      typeof readOpenClawAgentDatabaseIdentity(params.database).identity === "string",
+    archiveTranscript,
     databasePath: params.database.path,
     reason: params.reason ?? "deleted",
     sessionId: params.sessionId,
-    snapshot: readSessionStateDeleteSnapshot(params.database.db, params.sessionId),
+    snapshot: readSessionStateDeleteSnapshot(
+      params.database.db,
+      params.sessionId,
+      archiveCold ? (cold ?? null) : undefined,
+    ),
   };
 }

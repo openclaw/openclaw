@@ -1,233 +1,239 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
-import { Value } from "typebox/value";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
+import { expect, it } from "vitest";
+import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
+import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import {
-  type CallGatewayRequest,
+  historyFixture,
+  readHistory,
   readHistoryDetails,
-  readMessageId,
-  requireGatewayRequest,
 } from "./sessions-history-tool.test-support.js";
 
-let createSessionsHistoryTool: typeof import("./sessions-history-tool.js").createSessionsHistoryTool;
-let previousConfigPath: string | undefined;
-let tempDir: string | undefined;
-
-function useLoggingConfig(name: string, logging: Record<string, unknown>): void {
-  if (!tempDir) {
-    throw new Error("tempDir not initialized");
-  }
-  const configPath = path.join(tempDir, name);
-  fs.writeFileSync(configPath, `${JSON.stringify({ logging })}\n`, "utf8");
-  setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
-}
-
-describe("sessions_history anchored byte budget", () => {
-  beforeAll(async () => {
-    previousConfigPath = process.env.OPENCLAW_CONFIG_PATH;
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-sessions-history-redact-"));
-    useLoggingConfig("redaction-off.json", { redactSensitive: "off" });
-    ({ createSessionsHistoryTool } = await import("./sessions-history-tool.js"));
+it("sessions_history preserves Unicode messages in an anchored window", async () => {
+  const messages = Array.from({ length: 3 }, (_, index) => ({
+    role: index % 2 === 0 ? "user" : "assistant",
+    content: `入口 🦊 "message ${index}"\n`,
+    __openclaw: { id: `budget-${index}`, seq: index + 1 },
+  }));
+  const tool = createSessionsHistoryTool({
+    config: {},
+    callGateway: async <T>() => ({ messages, totalMessages: messages.length }) as T,
+  });
+  const stringify = JSON.stringify;
+  const originalMessages = stringify(messages);
+  const result = await tool.execute("anchored-budget", {
+    sessionKey: "main",
+    limit: messages.length,
+    messageId: "budget-1",
   });
 
-  afterAll(() => {
-    if (previousConfigPath === undefined) {
-      deleteTestEnvValue("OPENCLAW_CONFIG_PATH");
-    } else {
-      setTestEnvValue("OPENCLAW_CONFIG_PATH", previousConfigPath);
-    }
-    if (tempDir) {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it("serializes each message once while growing a 512-message anchored window", async () => {
-    const messages = Array.from({ length: 512 }, (_, index) => ({
-      role: index % 2 === 0 ? "user" : "assistant",
-      content: `入口 🦊 "message ${index}"\n`,
-      __openclaw: { id: `budget-${index}`, seq: index + 1 },
-    }));
-    const ids = new Set(messages.map((message) => readMessageId(message)));
-    const requests: CallGatewayRequest[] = [];
-    const tool = createSessionsHistoryTool({
-      config: {},
-      callGateway: async <T = Record<string, unknown>>(request: CallGatewayRequest): Promise<T> => {
-        requests.push(request);
-        return { messages, totalMessages: messages.length } as T;
-      },
-    });
-    const stringify = JSON.stringify;
-    const originalMessages = stringify(messages);
-    const descriptor = expectDefined(
-      Object.getOwnPropertyDescriptor(JSON, "stringify"),
-      "native JSON.stringify descriptor",
-    );
-    let serializedElements = 0;
-    Object.defineProperty(JSON, "stringify", {
-      ...descriptor,
-      value(...args: Parameters<typeof JSON.stringify>) {
-        const [value] = args;
-        if (
-          Array.isArray(value) &&
-          value.length > 0 &&
-          value.every((message) => ids.has(readMessageId(message) ?? ""))
-        ) {
-          serializedElements += value.length;
-        }
-        return stringify(...args);
-      },
-    });
-    let result: Awaited<ReturnType<typeof tool.execute>>;
-    try {
-      result = await tool.execute("anchored-work-budget", {
-        sessionKey: "main",
-        limit: messages.length,
-        messageId: "budget-256",
-      });
-    } finally {
-      Object.defineProperty(JSON, "stringify", descriptor);
-    }
-
-    const expected = {
-      sessionKey: "main",
-      messages,
-      truncated: false,
-      droppedMessages: false,
-      contentTruncated: false,
-      contentRedacted: false,
-      bytes: Buffer.byteLength(originalMessages),
-      totalMessages: messages.length,
-    };
-    expect(result).toEqual({
-      content: [{ type: "text", text: stringify(expected, null, 2) }],
-      details: expected,
-    });
-    expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
-    expect(requireGatewayRequest(requests, "chat.history")).toMatchObject({
-      params: { sessionKey: "main", limit: 512, messageId: "budget-256" },
-    });
-    expect(stringify(messages)).toBe(originalMessages);
-    expect(serializedElements).toBe(messages.length);
-  });
-
-  const cases: Array<{
-    name: string;
-    ids: string[];
-    large: string[];
-    blocks: number;
-    expectedIds: string[];
-    excess?: number;
-    placeholder?: boolean;
-  }> = [
-    {
-      name: "grows older first",
-      ids: ["older", "anchor", "newer"],
-      large: ["older", "anchor", "newer"],
-      blocks: 10,
-      expectedIds: ["older", "anchor"],
-    },
-    {
-      name: "continues newer when older is blocked",
-      ids: ["blocked-older", "anchor", "newer"],
-      large: ["blocked-older"],
-      blocks: 21,
-      expectedIds: ["anchor", "newer"],
-    },
-    {
-      name: "continues older when newer is blocked",
-      ids: ["oldest", "older", "anchor", "blocked-newer", "latest"],
-      large: ["blocked-newer"],
-      blocks: 21,
-      expectedIds: ["oldest", "older", "anchor"],
-    },
-    ...[0, 1].map((excess) => ({
-      name: `pending input budget excess ${excess}`,
-      ids: ["older", "anchor"],
-      large: ["anchor"],
-      blocks: 21,
-      expectedIds: excess === 0 ? ["older", "anchor"] : ["anchor"],
-      excess,
-    })),
-    {
-      name: "retains oversized anchor metadata in a placeholder",
-      ids: ["anchor"],
-      large: ["anchor"],
-      blocks: 21,
-      expectedIds: [],
-      placeholder: true,
-    },
-  ];
-  it.each(cases)("$name", async ({ ids, large, blocks, expectedIds, excess, placeholder }) => {
-    const messages = ids.map((id, index) => ({
-      role: placeholder || (excess !== undefined && id === "older") ? "user" : "assistant",
-      content: large.includes(id)
-        ? Array.from({ length: blocks }, () => ({ type: "text", text: "x".repeat(4_000) }))
-        : id,
-      __openclaw: { id, seq: placeholder ? 7 : index + 1 },
-    }));
-    const pendingInputs =
-      excess === undefined
-        ? undefined
-        : {
-            items: [
-              {
-                id: "queued",
-                acceptedAt: 1,
-                state: "queued",
-                message: { role: "user", content: "next" },
-              },
-            ],
-            total: 1,
-          };
-    const pendingBytes = pendingInputs ? Buffer.byteLength(JSON.stringify(pendingInputs)) : 0;
-    if (excess !== undefined) {
-      const anchor = messages[1]!;
-      if (!Array.isArray(anchor.content)) {
-        throw new Error("Expected anchor text blocks");
-      }
-      anchor.content[20]!.text = "";
-      const padding =
-        80 * 1024 - pendingBytes - Buffer.byteLength(JSON.stringify(messages)) + excess;
-      expect(padding).toBeGreaterThan(0);
-      expect(padding).toBeLessThanOrEqual(4_000);
-      anchor.content[20]!.text = "x".repeat(padding);
-    }
-    const pagination = placeholder ? {} : { totalMessages: messages.length };
-    const pending = pendingInputs ? { pendingInputs } : {};
-    const tool = createSessionsHistoryTool({
-      config: {},
-      callGateway: async <T = Record<string, unknown>>(): Promise<T> =>
-        ({ messages, ...pending, ...pagination }) as T,
-    });
-    const result = await tool.execute("anchored-budget", {
-      sessionKey: "main",
-      messageId: "anchor",
-    });
-    const expectedMessages = placeholder
-      ? [
-          {
-            role: "assistant",
-            content: "[sessions_history omitted: message too large]",
-            __openclaw: { seq: 7, id: "anchor" },
-          },
-        ]
-      : messages.filter((message) => expectedIds.includes(readMessageId(message) ?? ""));
-    const truncated = placeholder === true || expectedMessages.length < messages.length;
-    expect(result.details).toEqual({
-      sessionKey: "main",
-      messages: expectedMessages,
-      truncated,
-      droppedMessages: truncated,
-      contentTruncated: false,
-      contentRedacted: false,
-      bytes: Buffer.byteLength(JSON.stringify(expectedMessages)) + pendingBytes,
-      ...pending,
-      ...pagination,
-    });
-    expect(readHistoryDetails(result).bytes).toBeLessThanOrEqual(80 * 1024);
-  });
+  expect(readHistoryDetails(result).messages).toEqual(messages);
+  expect(stringify(messages)).toBe(originalMessages);
 });
+
+// Shrinking the requested limit preserves the Gateway's centered window. An
+// asymmetric page can continue in either direction; it is not a second local
+// older-first selector. Exercise whole rows and the anchor, not an array budget.
+it.each([
+  [10, 10, 10],
+  [21, 0, 0],
+  [0, 0, 0, 21, 0],
+])("returns a complete anchored window for block sizes %j", async (...blocks) => {
+  const anchorIndex = Math.floor(blocks.length / 2);
+  const messages = blocks.map((count, index) => ({
+    role: "assistant",
+    content: Array.from({ length: count }, () => ({ type: "text", text: "x".repeat(4000) })),
+    __openclaw: { id: String(index), seq: index + 1 },
+  }));
+  const { tool } = historyFixture((request) => {
+    const { limit = messages.length } = request.params as { limit?: number };
+    const start = Math.max(
+      0,
+      Math.min(messages.length - limit, anchorIndex - Math.floor(limit / 2)),
+    );
+    return { messages: messages.slice(start, start + limit), totalMessages: messages.length };
+  });
+  const details = await readHistory(tool, { messageId: String(anchorIndex) });
+  const rows = details.messages as typeof messages;
+  expect(rows).toContainEqual(messages[anchorIndex]);
+  for (const row of rows) {
+    expect(row).toEqual(messages[row["__openclaw"].seq - 1]);
+  }
+  expect(details.bytes).toBe(Buffer.byteLength(JSON.stringify(details)));
+  expect(details.bytes).toBeLessThanOrEqual(80 * 1024);
+});
+
+it("narrows excess pending metadata without changing IDs or losing its continuation", async () => {
+  const items = [1, 2, 3].map((i) => ({
+    id: String(i).padEnd(1700, "x"),
+    state: "cancelled",
+    acceptedAt: i,
+    message: null,
+  }));
+  const { tool } = historyFixture((request) => {
+    const { limit = 3, pendingBefore = 4 } = request.params as {
+      limit?: number;
+      pendingBefore?: number;
+    };
+    const selected = items.filter((i) => i.acceptedAt < pendingBefore).slice(-limit);
+    const first = selected[0]?.acceptedAt;
+    return {
+      messages: [],
+      pendingInputs: {
+        items: selected,
+        total: 3,
+        ...(first && first > 1 ? { nextBefore: first } : {}),
+      },
+    };
+  });
+  const firstPage = await readHistory(tool);
+  expect(firstPage.droppedMessages).toBe(false);
+  const first = firstPage.pendingInputs as {
+    items: typeof items;
+    nextBefore: number;
+  };
+  expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(4096);
+  const second = (await readHistory(tool, { pendingBefore: first.nextBefore })).pendingInputs as {
+    items: typeof items;
+  };
+  expect([...second.items, ...first.items].map((i) => i.id)).toEqual(items.map((i) => i.id));
+  const single = historyFixture({
+    messages: [],
+    pendingInputs: { items: [{ ...items[0], id: "x".repeat(5000) }], total: 1 },
+  });
+  expect(await readHistory(single.tool)).toMatchObject({ status: "error" });
+});
+
+it("finishes the new window at the saved cursor even when older text was clipped", async () => {
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  work.observe(
+    "sessions_list",
+    { details: { sessions: [{ key: "main", updatedAt: 1046 }], hasMore: false } },
+    false,
+  );
+  work.observe(
+    "knowledge_plan_conversations",
+    {
+      details: {
+        pending: ["main"],
+        covered: [],
+        previousCursors: [{ sessionKey: "main", through: 900 }],
+      },
+    },
+    false,
+  );
+  const { tool } = historyFixture(
+    {
+      messages: [
+        { role: "user", timestamp: 900, content: "old".repeat(3000) },
+        { role: "user", timestamp: 1000, content: "new decision" },
+      ],
+      offset: 0,
+      nextOffset: 2,
+      hasMore: true,
+      totalMessages: 20,
+    },
+    { historyAfter: (key) => work.historyAfter(key) },
+  );
+  const page = await tool.execute("after-checkpoint", { sessionKey: "main", offset: 0 });
+  expect(page.details).toMatchObject({
+    messages: [{ timestamp: 1000, content: "new decision" }],
+    truncated: false,
+    hasMore: false,
+  });
+  expect(page.details).not.toHaveProperty("nextOffset");
+  work.observe("sessions_history", page, false);
+  expect(work.publicationWindow("main", 1000)).toBe(1046);
+});
+
+it("continues a reset offset page from its replacement window, not the discarded one", async () => {
+  const offsets: number[] = [];
+  const { tool } = historyFixture((request) => {
+    const { offset } = request.params as { offset: number };
+    offsets.push(offset);
+    return offsets.length === 1
+      ? { windowReset: true, offset: 0, messages: [{ role: "user", content: "€".repeat(40_000) }] }
+      : { offset: 0, messages: [{ role: "user", content: "fresh" }], hasMore: false };
+  });
+  expect(await readHistory(tool, { offset: 30, maxChars: 64_000 })).toMatchObject({
+    windowReset: true,
+    offset: 0,
+    messages: [{ content: "fresh" }],
+  });
+  expect(offsets).toEqual([30, 0]);
+});
+
+it.each([{ offset: 0 }, { messageId: "boundary" }])(
+  "charges exact UTF-8, links and pending bytes for %j",
+  async (selector) => {
+    const message = {
+      role: "user",
+      content: "€".repeat(10_000),
+      timestamp: 1_700_000_000_000,
+      __openclaw: {
+        id: "boundary",
+        seq: 1,
+        transport: { channel: "a2a", messageId: "inbound-42" },
+      },
+    };
+    const { tool } = historyFixture(
+      {
+        messages: [message],
+        offset: 0,
+        totalMessages: 1,
+        hasMore: false,
+        pendingInputs: { items: [], total: 0 },
+      },
+      { sessionLinkBase: "http://127.0.0.1:18789/control" },
+    );
+    const run = async () => {
+      const result = await tool.execute("boundary", {
+        sessionKey: "main",
+        maxChars: 64_000,
+        ...selector,
+      });
+      const details = readHistoryDetails(result);
+      const content = result.content[0];
+      if (content?.type !== "text") {
+        throw new Error("missing history text");
+      }
+      expect(details.bytes).toBe(Buffer.byteLength(content.text));
+      return details;
+    };
+    const limit = 80 * 1024;
+    const baseline = Number((await run()).bytes);
+    message.content += "x".repeat(
+      limit - baseline - (String(limit).length - String(baseline).length),
+    );
+    expect(await run()).toMatchObject({
+      bytes: limit,
+      contentTruncated: false,
+      droppedMessages: false,
+      messages: [message],
+    });
+    message.content += "x";
+    const oversized = await run();
+    expect(oversized).toMatchObject({
+      contentTruncated: true,
+      droppedMessages: true,
+      messages: [
+        {
+          role: "user",
+          timestamp: message.timestamp,
+          __openclaw: { ...message["__openclaw"], reason: "oversized" },
+        },
+      ],
+    });
+    expect(oversized.bytes).toBeLessThanOrEqual(limit);
+
+    message["__openclaw"].transport.messageId = "界".repeat(30_000);
+    const unbounded = await run();
+    expect(unbounded.messages).toMatchObject([
+      { timestamp: message.timestamp, __openclaw: { id: "boundary", seq: 1, reason: "oversized" } },
+    ]);
+    expect(unbounded.messages).not.toHaveProperty("0.__openclaw.transport");
+    expect(unbounded.bytes).toBeLessThanOrEqual(limit);
+  },
+);

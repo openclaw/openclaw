@@ -1,34 +1,46 @@
 /** Manages optional local provider processes; request leases keep shared services alive. */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import path from "node:path";
 import {
   clampPositiveTimerTimeoutMs,
   resolvePositiveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { racePromiseWithAbortSignal, sleepWithAbort } from "@openclaw/retry";
+import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toErrorObject } from "../infra/errors.js";
+import {
+  fetchConfiguredLocalOriginWithSsrFGuard,
+  type GuardedFetchResult,
+} from "../infra/net/fetch-guard.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
+import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import type { Model } from "../llm/types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  assertProviderAuthAuthority,
+  attachProviderAuthAuthority,
+  getProviderAuthAuthority,
+} from "../plugins/provider-auth-authority.js";
 import { shouldDetachChildForProcessTree } from "../process/child-process-tree.js";
 import { prepareOomScoreAdjustedSpawnPreservingExecEnv as prepareLocalServiceSpawn } from "../process/linux-oom-score.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import {
-  appendLocalServiceOutputTail,
-  formatLocalServiceDiagnosticTail,
-  formatLocalServiceExit,
+  captureLocalServiceOutput,
+  createLocalServiceError,
+  createLocalServiceLease,
   type LocalServiceDiagnostics,
-  type LocalServiceExit,
 } from "./provider-local-service-diagnostics.js";
 import {
-  drainLocalServiceOutput,
   forceStopLocalServiceProcess,
   hasLocalServiceProcessExited,
   stopLocalServiceProcess,
   trackLocalServiceProcess,
+  unrefLocalServiceOutput,
   type ManagedLocalServiceProcess,
 } from "./provider-local-service-process.js";
 import { getModelProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
@@ -49,7 +61,7 @@ const PROBE_INTERVAL_MS = 250;
 const MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL = Symbol.for("openclaw.modelProviderLocalService");
 
 type ModelWithProviderLocalService = {
-  [MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL]?: ModelProviderLocalServiceConfig;
+  [MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL]?: ProviderLocalServiceTarget["service"];
 };
 
 type ManagedLocalService = {
@@ -60,7 +72,6 @@ type ManagedLocalService = {
   startupAbort?: AbortController;
   active: number;
   idleTimer?: NodeJS.Timeout;
-  lastExit?: LocalServiceExit;
   diagnostics?: LocalServiceDiagnostics;
 };
 
@@ -80,7 +91,7 @@ export function createConfiguredProviderLocalServiceAcquirer(
 /** Attach local-service startup metadata to a model without mutating the original object. */
 export function attachModelProviderLocalService<TModel extends object>(
   model: TModel,
-  service: ModelProviderLocalServiceConfig | undefined,
+  service: ProviderLocalServiceTarget["service"],
 ): TModel {
   if (!service) {
     return model;
@@ -88,9 +99,7 @@ export function attachModelProviderLocalService<TModel extends object>(
   return { ...model, [MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL]: service };
 }
 
-export function getModelProviderLocalService(
-  model: object,
-): ModelProviderLocalServiceConfig | undefined {
+export function getModelProviderLocalService(model: object): ProviderLocalServiceTarget["service"] {
   return (model as ModelWithProviderLocalService)[MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL];
 }
 
@@ -100,13 +109,16 @@ export async function ensureModelProviderLocalService(
   signal?: AbortSignal | null,
 ): Promise<ProviderLocalServiceLease | undefined> {
   return await ensureProviderLocalService(
-    {
-      providerId: model.provider,
-      baseUrl: model.baseUrl,
-      headers: buildHealthProbeHeaders(model.headers, probeHeaders),
-      service: getModelProviderLocalService(model),
-      reconcile: getModelProviderLocalServiceReconciler(model),
-    },
+    attachProviderAuthAuthority(
+      {
+        providerId: model.provider,
+        baseUrl: model.baseUrl,
+        headers: buildHealthProbeHeaders(omitNullRequestHeaders(model.headers), probeHeaders),
+        service: getModelProviderLocalService(model),
+        reconcile: getModelProviderLocalServiceReconciler(model),
+      },
+      getProviderAuthAuthority(model),
+    ),
     signal,
   );
 }
@@ -122,6 +134,7 @@ export async function ensureProviderLocalService(
   try {
     await target.reconcile({ baseUrl: target.baseUrl, signal: signal ?? undefined });
     throwIfAborted(signal);
+    assertProviderAuthAuthority(target);
   } catch (error) {
     lease.release();
     throw error;
@@ -161,12 +174,25 @@ async function acquireProviderLocalService(
   managed.active += 1;
 
   let released = false;
+  let ownsStartup = false;
+  let credentialRevoked = false;
+  const authority = getProviderAuthAuthority(target);
+  const assertAuthCurrent = authority
+    ? () => {
+        try {
+          authority();
+        } catch (error) {
+          credentialRevoked = true;
+          throw error;
+        }
+      }
+    : undefined;
   const release = () => {
     if (released) {
       return;
     }
     released = true;
-    managed.active = Math.max(0, managed.active - 1);
+    managed.active -= 1;
     scheduleIdleStop(key, managed, service);
   };
 
@@ -178,19 +204,24 @@ async function acquireProviderLocalService(
         currentProcess &&
         !managed.processStop &&
         !hasLocalServiceProcessExited(currentProcess.child)
-          ? await probeHealth(healthUrl, healthHeaders, signal)
+          ? await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)
           : false;
       assertCurrentServiceAcquisition(key, managed, signal);
+      assertAuthCurrent?.();
+      // Startup failure retires the shared process. No caller may acquire a
+      // healthy lease until that startup has settled successfully.
       if (
+        !managed.starting &&
         healthy &&
         currentProcess &&
         managed.process === currentProcess &&
         !managed.processStop &&
         !hasLocalServiceProcessExited(currentProcess.child)
       ) {
-        return { release };
+        return createLocalServiceLease(release, managed.diagnostics, healthHeaders);
       }
       if (!managed.starting) {
+        ownsStartup = true;
         // Concurrent callers share one startup promise for the same service key.
         const startup = {
           key,
@@ -199,6 +230,7 @@ async function acquireProviderLocalService(
           healthUrl,
           healthHeaders,
           managed,
+          assertAuthCurrent,
         };
         managed.starting = runInDetachedAsyncContext(() => {
           const startupAbort = new AbortController();
@@ -214,8 +246,16 @@ async function acquireProviderLocalService(
         });
       }
       await waitForAbort(managed.starting, signal);
+      ownsStartup = false;
       assertCurrentServiceAcquisition(key, managed, signal);
-      return { release };
+      assertAuthCurrent?.();
+      return createLocalServiceLease(
+        release,
+        managed.process && !hasLocalServiceProcessExited(managed.process.child)
+          ? managed.diagnostics
+          : undefined,
+        healthHeaders,
+      );
     } finally {
       target.onReadinessWait?.(false);
     }
@@ -227,7 +267,9 @@ async function acquireProviderLocalService(
         managed.startupAbort?.abort(toAbortError(signal));
         await stopManagedService(key, managed, "startup-aborted");
       }
-    } else {
+    } else if (!credentialRevoked || ownsStartup) {
+      // A rejected credential releases only its own lease. It must not retire a
+      // healthy shared process whose other callers still hold valid leases.
       await stopManagedService(key, managed, "startup-failed");
     }
     throw error;
@@ -253,11 +295,9 @@ export async function stopManagedProviderLocalServices(): Promise<void> {
 }
 
 export function getManagedProviderLocalServiceDiagnosticsForTest(): LocalServiceDiagnostics[] {
-  return structuredClone(
-    [...services.values()]
-      .map((managed) => managed.diagnostics)
-      .filter((value): value is LocalServiceDiagnostics => value !== undefined),
-  );
+  return [...services.values()]
+    .map((managed) => managed.diagnostics)
+    .filter((value): value is LocalServiceDiagnostics => value !== undefined);
 }
 
 function resolveHealthUrl(service: ModelProviderLocalServiceConfig, baseUrl: string): string {
@@ -305,6 +345,7 @@ async function probeHealth(
   url: string,
   headers: HeadersInit | undefined,
   signal?: AbortSignal | null,
+  assertAuthCurrent?: () => void,
 ): Promise<boolean> {
   throwIfAborted(signal);
   // Only the actual health request may materialize retained sentinel headers.
@@ -312,38 +353,57 @@ async function probeHealth(
     headers,
     "to check local model provider health",
   );
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), DEFAULT_PROBE_TIMEOUT_MS);
-  timeout.unref?.();
-  const onAbort = () => controller.abort(toAbortError(signal));
-  signal?.addEventListener("abort", onAbort, { once: true });
-  let response: Response | undefined;
+  let guarded: GuardedFetchResult | undefined;
+  let credentialRevoked = false;
   try {
-    response = await fetch(url, { headers: egressHeaders, signal: controller.signal });
-    return response.ok;
-  } catch {
+    guarded = await fetchConfiguredLocalOriginWithSsrFGuard({
+      url,
+      configuredLocalOriginBaseUrl: url,
+      init: { headers: egressHeaders },
+      signal: signal ?? undefined,
+      timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
+      // Operator-configured health endpoints retain private-network access and
+      // Fetch's 20-hop limit; the guard owns admission on every redirect.
+      policy: { allowPrivateNetwork: true },
+      maxRedirects: 20,
+      capture: false,
+      beforeRequest: () => {
+        try {
+          assertAuthCurrent?.();
+        } catch (error) {
+          credentialRevoked = true;
+          throw error;
+        }
+      },
+    });
+    return guarded.response.ok;
+  } catch (error) {
+    // A failed per-hop admission is terminal, never an unhealthy probe to retry.
+    if (credentialRevoked) {
+      throw error;
+    }
     if (signal?.aborted) {
       throw toAbortError(signal);
     }
     return false;
   } finally {
-    clearTimeout(timeout);
-    signal?.removeEventListener("abort", onAbort);
-    await response?.body?.cancel?.().catch(() => undefined);
+    await guarded?.release();
   }
 }
 
 async function startAndWaitForLocalService(params: {
   key: string;
   provider: string;
-  service: ModelProviderLocalServiceConfig;
+  service: NonNullable<ProviderLocalServiceTarget["service"]>;
   healthUrl: string;
   healthHeaders: HeadersInit | undefined;
   managed: ManagedLocalService;
   signal: AbortSignal;
+  assertAuthCurrent?: () => void;
 }): Promise<void> {
-  const { key, provider, service, healthUrl, healthHeaders, managed, signal } = params;
-  const healthy = await probeHealth(healthUrl, healthHeaders, signal);
+  const { key, provider, service, healthUrl, healthHeaders, managed, signal, assertAuthCurrent } =
+    params;
+  const healthy = await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent);
   assertCurrentServiceAcquisition(key, managed, signal);
   if (healthy) {
     return;
@@ -355,15 +415,16 @@ async function startAndWaitForLocalService(params: {
 
   const startedAt = Date.now();
   const diagnostics: LocalServiceDiagnostics = {
-    providerId: provider,
+    serverName:
+      service.providerName ??
+      provider.replace(/[-_]+/gu, " ").replace(/^local(?: server)?$/iu, "local model"),
     healthUrl,
-    startedAt,
-    stdoutTail: "",
     stderrTail: "",
   };
   managed.diagnostics = diagnostics;
   // Recheck after health/restart so the last lease cannot disappear before spawn.
   assertCurrentServiceAcquisition(key, managed, signal);
+  assertAuthCurrent?.();
   log.info(`starting ${provider} local service: ${service.command}`);
   const serviceEnv = service.env ? mergeProcessEnv([process.env, service.env]) : process.env;
   const preparedSpawn = prepareLocalServiceSpawn(service.command, service.args ?? [], {
@@ -378,38 +439,24 @@ async function startAndWaitForLocalService(params: {
   const owned = trackLocalServiceProcess(child);
   managed.process = owned;
   diagnostics.pid = child.pid;
-  managed.lastExit = undefined;
-  for (const [stream, tail] of [
-    [child.stdout, "stdoutTail"],
-    [child.stderr, "stderrTail"],
-  ] as const) {
-    stream?.setEncoding("utf8");
-    stream?.on("data", (chunk: string) => {
-      diagnostics[tail] = appendLocalServiceOutputTail(
-        diagnostics[tail],
-        chunk,
-        service.env,
-        process.env,
-        service.args,
-        healthHeaders,
-      );
-    });
-  }
+  diagnostics.waitForExit = (waitSignal) => once(child, "exit", { signal: waitSignal });
+  child.stdout?.resume();
+  captureLocalServiceOutput(child, diagnostics, service, healthHeaders);
   child.unref();
   child.once("exit", (code, signalLocal) => {
     const exit = { code, signal: signalLocal };
-    diagnostics.lastExit = exit;
     log.info(
       `${provider} local service exited: ${signalLocal ? `signal=${signalLocal}` : `code=${code ?? 0}`}`,
     );
-    if (managed.process === owned) {
-      managed.lastExit = exit;
-    }
+    // Leases retain this child's facts even if a later request replaces it.
+    diagnostics.exit = exit;
   });
   const spawnError = await waitForSpawnResult(child, signal);
   if (spawnError) {
-    throw new Error(
-      `${provider} local service failed to start: ${spawnError.message}${formatLocalServiceDiagnosticTail(diagnostics)}`,
+    throw createLocalServiceError(
+      diagnostics,
+      `could not start (${spawnError.message})`,
+      spawnError,
     );
   }
   diagnostics.spawnedAt = Date.now();
@@ -418,29 +465,26 @@ async function startAndWaitForLocalService(params: {
     service.readyTimeoutMs,
     DEFAULT_READY_TIMEOUT_MS,
   );
-  const deadline = Date.now() + readyTimeoutMs;
+  // The readiness budget is consumed by real health probes and sleepWithAbort
+  // intervals on the monotonic clock; the deadline must live there too, or a
+  // wall-clock step (NTP correction, VM resume) keeps spawning probes past the
+  // configured readiness bound. Spawn/ready timestamps stay wall-clock facts.
+  const deadline = monotonicNow() + readyTimeoutMs;
   for (;;) {
-    if (await probeHealth(healthUrl, healthHeaders, signal)) {
+    if (await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)) {
       diagnostics.readyAt = Date.now();
-      diagnostics.lastHealthyAt = diagnostics.readyAt;
-      // Drain readiness diagnostics so pipes cannot pin one-shot hosts.
-      diagnostics.stdoutTail = "";
-      diagnostics.stderrTail = "";
-      drainLocalServiceOutput(child);
+      // Retain bounded stderr without letting diagnostic pipes pin one-shot hosts.
+      unrefLocalServiceOutput(child);
       log.info(
         `${provider} local service ready: pid=${diagnostics.pid ?? "unknown"} spawnMs=${diagnostics.spawnedAt - startedAt} readyMs=${diagnostics.readyAt - startedAt}`,
       );
       return;
     }
-    if (managed.lastExit) {
-      throw new Error(
-        `${provider} local service exited before readiness with ${formatLocalServiceExit(
-          managed.lastExit,
-        )}${formatLocalServiceDiagnosticTail(diagnostics)}`,
-      );
+    if (diagnostics.exit) {
+      throw createLocalServiceError(diagnostics, "stopped during startup");
     }
-    if (Date.now() >= deadline) {
-      throw new Error(`${provider} local service did not become ready at ${healthUrl}`);
+    if (monotonicNow() >= deadline) {
+      throw createLocalServiceError(diagnostics, "did not become ready in time");
     }
     await sleepWithAbort(PROBE_INTERVAL_MS, signal, { ref: false });
   }
@@ -482,7 +526,7 @@ function scheduleIdleStop(
       }
     }, idleStopMs),
   );
-  managed.idleTimer.unref?.();
+  managed.idleTimer.unref();
 }
 
 function clearIdleTimer(managed: ManagedLocalService) {
@@ -513,7 +557,7 @@ function stopManagedService(
       }
       // Startup reports its error to its caller; shutdown must still join its tail.
       await starting?.catch(() => {});
-      await stopManagedProcess(managed, new AbortController().signal);
+      await stopManagedProcess(managed);
       if (services.get(key) === managed) {
         services.delete(key);
       }
@@ -530,10 +574,9 @@ function stopManagedService(
   return pending;
 }
 
-async function stopManagedProcess(managed: ManagedLocalService, signal: AbortSignal) {
+async function stopManagedProcess(managed: ManagedLocalService, signal?: AbortSignal) {
   throwIfAborted(signal);
   const owned = managed.process;
-  managed.lastExit = undefined;
   if (!owned) {
     return;
   }
@@ -570,7 +613,7 @@ function installExitHandler() {
     return;
   }
   exitHandlerInstalled = true;
-  process.once("exit", () => {
+  registerProcessExitCleanup(() => {
     for (const [key, managed] of services) {
       forceStopManagedService(key, managed);
     }
@@ -605,9 +648,7 @@ function waitForAbort<T>(promise: Promise<T>, signal?: AbortSignal | null): Prom
   if (!signal) {
     return promise;
   }
-  return racePromiseWithAbortSignal(promise, signal, toAbortError).catch((error: unknown) => {
-    throw toErrorObject(error, "Non-Error rejection");
-  });
+  return racePromiseWithAbortSignal(promise, signal, toAbortError);
 }
 
 function waitForSpawnResult(

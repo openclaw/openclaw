@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { minimatch } from "minimatch";
 import { globSync } from "tinyglobby";
 import { afterEach, describe, expect, it } from "vitest";
@@ -17,6 +18,7 @@ import { createCliProcessVitestConfig } from "./vitest/vitest.cli-process.config
 import { createCliVitestConfig } from "./vitest/vitest.cli.config.ts";
 import { databaseWorkerCoreTestFiles } from "./vitest/vitest.database-worker-core-paths.mjs";
 import { createDatabaseWorkerWatchVitestConfig } from "./vitest/vitest.database-worker-watch.config.ts";
+import { createExtensionBrowserVitestConfig } from "./vitest/vitest.extension-browser.config.ts";
 import { databaseWorkerExtensionTestFiles } from "./vitest/vitest.extension-database-workers-paths.mjs";
 import { createExtensionDatabaseWorkersVitestConfig } from "./vitest/vitest.extension-database-workers.config.ts";
 import { createExtensionMatrixVitestConfig } from "./vitest/vitest.extension-matrix.config.ts";
@@ -294,6 +296,12 @@ describe("scoped vitest configs", () => {
     expect(productionBoundaryConfig.runner).toBeUndefined();
   });
 
+  it("keeps browser listeners out of sibling test processes", () => {
+    expect(requireTestConfig(createExtensionBrowserVitestConfig({})).pool).toBe(
+      diagnosticForksPool,
+    );
+  });
+
   it("isolates Telegram extension mocks while inheriting file scheduling", () => {
     expectDefaultIsolatedRunner(defaultExtensionTelegramConfig);
     expect(requireTestConfig(defaultExtensionTelegramConfig).fileParallelism).toBe(
@@ -327,7 +335,7 @@ describe("scoped vitest configs", () => {
       createOwner: createAgentsVitestConfig,
       workerFiles: databaseWorkerCoreTestFiles,
       names: ["agents", "infra"],
-      existing: "src/agents/memory-write-provenance.test.ts",
+      existing: "src/agents/embedded-agent-runner/run.session-permissions.test.ts",
       createWorker: createInfraVitestConfig,
     },
     {
@@ -450,7 +458,9 @@ describe("scoped vitest configs", () => {
           ...(process.versions.bun
             ? ["--tsconfig-override", path.join(process.cwd(), "tsconfig.json")]
             : ["--import", expect.any(String)]),
-          `--import=${new URL("./vitest/vitest.jsdom-preload.mts", import.meta.url).href}`,
+          process.versions.bun
+            ? `--preload=${fileURLToPath(new URL("./vitest/vitest.jsdom-preload.mts", import.meta.url))}`
+            : `--import=${new URL("./vitest/vitest.jsdom-preload.mts", import.meta.url).href}`,
         ],
       },
       {

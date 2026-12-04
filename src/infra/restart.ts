@@ -1,4 +1,3 @@
-import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { abortPendingChannelReloads } from "../gateway/server-reload-generation.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
@@ -7,11 +6,11 @@ import {
   isGatewayRestartDraining,
   rollbackGatewayRestartSignalFence,
   runWithGatewayIndependentRootWorkAdmission,
-  type GatewayRestartSignalAdmissionLease,
 } from "../process/gateway-work-admission.js";
 import { formatErrorMessage } from "./errors.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "./restart-budget.js";
 import { type GatewayRestartIntent, normalizeRestartIntentReason } from "./restart-intent.js";
+import { pendingGatewayRestart } from "./restart-pending.js";
 import {
   GatewayRestartRequest,
   PendingGatewayRestart,
@@ -51,38 +50,39 @@ let restartAuthorizedCount = 0;
 let restartAuthorizedUntil = 0;
 let externalRestartAllowed = false;
 let preRestartCheck: (() => number) | null = null;
-let restartCycleToken = 0;
-let emittedRestartToken = 0;
-let consumedRestartToken = 0;
+let unhandledRestartSignal = false;
 let emittedRestartReason: string | undefined;
 let emittedRestartIntent: GatewayRestartIntent | undefined;
 // null marks "never emitted": a 0 sentinel would collide with the monotonic
 // clock origin and impose a phantom cooldown during the first RESTART_COOLDOWN_MS
 // of process life.
 let lastRestartEmittedAt: number | null = null;
-let pendingRestartTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingRestartDueAt = 0;
 let pendingRestartReason: string | undefined;
 let pendingRestartSuccessorOwner: GatewayRestartIntent["successorOwner"];
 let pendingRestartRequest: PendingGatewayRestart | undefined;
 let pendingRestartSkipDeferral = false;
 let pendingRestartPreparing = false;
-let pendingRestartSignalAdmission: GatewayRestartSignalAdmissionLease | null = null;
 let restartTransientGeneration = 0;
-const activeDeferralPolls = new Set<ReturnType<typeof setInterval>>();
 
 function shouldPreferRestartReason(next?: string, current?: string): boolean {
   const isUpdateRestart = (reason?: string) => reason === "update.run" || reason === "update.auto";
   return isUpdateRestart(next) && !isUpdateRestart(current);
 }
 
-function hasUnconsumedRestartSignal(): boolean {
-  return emittedRestartToken > consumedRestartToken;
+function coalesceUpdateRunId(
+  current: GatewayRestartIntent["updateRunId"],
+  incoming: GatewayRestartIntent["updateRunId"],
+): GatewayRestartIntent["updateRunId"] {
+  if (current === undefined) {
+    return incoming;
+  }
+  return incoming === undefined || incoming === current ? current : null;
 }
 
 function clearPendingScheduledRestart(): void {
-  clearTimeout(pendingRestartTimer ?? undefined);
-  pendingRestartTimer = null;
+  clearTimeout(pendingGatewayRestart.timer ?? undefined);
+  pendingGatewayRestart.timer = null;
   pendingRestartDueAt = 0;
   pendingRestartReason = undefined;
   pendingRestartSuccessorOwner = undefined;
@@ -93,8 +93,8 @@ function clearPendingScheduledRestart(): void {
 
 /** Releases a signal fence when the run loop rejects or fails to handle the signal. */
 export function rollbackGatewayRestartSignalAdmission(): boolean {
-  const lease = pendingRestartSignalAdmission;
-  pendingRestartSignalAdmission = null;
+  const lease = pendingGatewayRestart.signalAdmission;
+  pendingGatewayRestart.signalAdmission = null;
   if (lease?.rollback()) {
     return true;
   }
@@ -105,12 +105,12 @@ export function rollbackGatewayRestartSignalAdmission(): boolean {
 }
 
 function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
-  pendingRestartTimer = setTimeout(
+  pendingGatewayRestart.timer = setTimeout(
     () => {
       const scheduledReason = pendingRestartReason;
       const scheduledSkipDeferral = pendingRestartSkipDeferral;
       const request = pendingRestartRequest;
-      pendingRestartTimer = null;
+      pendingGatewayRestart.timer = null;
       pendingRestartDueAt = 0;
       pendingRestartReason = undefined;
       pendingRestartSkipDeferral = false;
@@ -138,19 +138,17 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
 }
 
 function clearActiveDeferralPolls(): void {
-  for (const poll of activeDeferralPolls) {
+  for (const poll of pendingGatewayRestart.deferralPolls) {
     clearInterval(poll);
   }
-  activeDeferralPolls.clear();
+  pendingGatewayRestart.deferralPolls.clear();
 }
 
 export function resetGatewayRestartStateForInProcessRestart(): void {
   restartTransientGeneration += 1;
   restartAuthorizedCount = 0;
   restartAuthorizedUntil = 0;
-  restartCycleToken = 0;
-  emittedRestartToken = 0;
-  consumedRestartToken = 0;
+  unhandledRestartSignal = false;
   emittedRestartReason = undefined;
   emittedRestartIntent = undefined;
   lastRestartEmittedAt = null;
@@ -171,15 +169,14 @@ export function setPreRestartDeferralCheck(fn: () => number): void {
 
 /** Emit one authorized restart per cycle; refuse unavailable or duplicate delivery. */
 function emitGatewayRestart(reasonOverride?: string, intent?: GatewayRestartIntent): boolean {
-  if (hasUnconsumedRestartSignal()) {
+  if (unhandledRestartSignal) {
     clearActiveDeferralPolls();
     clearPendingScheduledRestart();
     return false;
   }
   clearActiveDeferralPolls();
   clearPendingScheduledRestart();
-  const cycleToken = ++restartCycleToken;
-  emittedRestartToken = cycleToken;
+  unhandledRestartSignal = true;
   emittedRestartReason = reasonOverride ?? intent?.reason ?? pendingRestartReason;
   emittedRestartIntent = intent;
   authorizeGatewayRestart();
@@ -222,11 +219,11 @@ function emitGatewayRestartWithSignalAdmission(
   reasonOverride?: string,
   intent?: GatewayRestartIntent,
 ): boolean {
-  let signalAdmission = pendingRestartSignalAdmission;
+  let signalAdmission = pendingGatewayRestart.signalAdmission;
   if (!signalAdmission) {
     // Orphan fence: pending without a lease and without a delivered signal.
     // Reopen before acquiring so a lost lease cannot block all future emissions.
-    if (!hasUnconsumedRestartSignal()) {
+    if (!unhandledRestartSignal) {
       rollbackGatewayRestartSignalFence();
     }
     signalAdmission = beginGatewayRestartSignalAdmission();
@@ -234,9 +231,9 @@ function emitGatewayRestartWithSignalAdmission(
       // Another emission owns the fence, or one-way drain already closed admission.
       return false;
     }
-    pendingRestartSignalAdmission = signalAdmission;
+    pendingGatewayRestart.signalAdmission = signalAdmission;
   }
-  const hadUnconsumedRestartSignal = hasUnconsumedRestartSignal();
+  const hadUnconsumedRestartSignal = unhandledRestartSignal;
   const emitted = emitGatewayRestart(reasonOverride, intent);
   if (!emitted && !hadUnconsumedRestartSignal) {
     rollbackGatewayRestartSignalAdmission();
@@ -249,7 +246,7 @@ export function requestGatewayRestartWithSignalAdmission(
   reasonOverride?: string,
   intent?: GatewayRestartIntent,
 ): GatewayRestartEmitResult {
-  const hadUnconsumedRestartSignal = hasUnconsumedRestartSignal();
+  const hadUnconsumedRestartSignal = unhandledRestartSignal;
   if (emitGatewayRestartWithSignalAdmission(reasonOverride, intent)) {
     return { status: "emitted" };
   }
@@ -293,15 +290,15 @@ export function consumeGatewayRestartAuthorization(): boolean {
 }
 
 export function peekGatewayRestartReason(): string | undefined {
-  return hasUnconsumedRestartSignal() ? emittedRestartReason : undefined;
+  return unhandledRestartSignal ? emittedRestartReason : undefined;
 }
 
 /**
  * Reads and clears only the in-memory intent for the current emitted SIGUSR2 cycle.
- * The restart reason and cycle token are advanced by markGatewayRestartHandled().
+ * The restart reason and pending signal are cleared by markGatewayRestartHandled().
  */
 export function consumeGatewayRestartIntent(): GatewayRestartIntent | null {
-  if (!hasUnconsumedRestartSignal()) {
+  if (!unhandledRestartSignal) {
     return null;
   }
   const intent = emittedRestartIntent ?? null;
@@ -315,8 +312,8 @@ export function consumeGatewayRestartIntent(): GatewayRestartIntent | null {
  * consumeGatewayRestartAuthorization().
  */
 export function markGatewayRestartHandled(): void {
-  if (hasUnconsumedRestartSignal()) {
-    consumedRestartToken = emittedRestartToken;
+  if (unhandledRestartSignal) {
+    unhandledRestartSignal = false;
     emittedRestartReason = undefined;
     emittedRestartIntent = undefined;
   }
@@ -327,7 +324,7 @@ export function markGatewayRestartHandled(): void {
 }
 
 function rollBackGatewayRestartEmission(): false {
-  emittedRestartToken = consumedRestartToken;
+  unhandledRestartSignal = false;
   emittedRestartReason = undefined;
   emittedRestartIntent = undefined;
   consumeGatewayRestartAuthorization();
@@ -421,8 +418,8 @@ async function emitPreparedGatewayRestartUnderAdmission(
   // Drain parked emit hooks even when the caller supplies its own. Reload
   // deferral can win the emission race; without this drain the gateway-tool
   // sentinel/continuation is never written and session ownership goes stale.
-  // Keep the pending session key until the slot is fully consumed so
-  // different-session coalesces during preparation still hit the #86742 guard.
+  // Keep the pending session key until the slot is consumed. A request from another
+  // session can coalesce during preparation, but must not replace the owner's continuation.
   // Timing note: with an empty slot this stays await-free; mid-flight intent
   // and deferral consumers observe hookless emission at original latency.
   let nextParked = pendingRestartRequest?.takeEmitHooks();
@@ -502,7 +499,7 @@ async function emitPreparedGatewayRestartUnderAdmission(
     !scheduledRequest?.isCurrent() &&
     !pendingRestartRequest?.isCurrent()
   ) {
-    restartLog.warn("scheduled restart cancelled: requester authority changed");
+    restartLog.warn("scheduled restart cancelled: the requester may no longer restart the Gateway");
     clearPendingScheduledRestart();
     await rejectPreparedRestartHooks(preparedHooksList);
     return { status: "failed" };
@@ -515,12 +512,14 @@ async function emitPreparedGatewayRestartUnderAdmission(
     : undefined;
   const resolvedReason = preferredReason ?? reasonOverride;
   const successorOwner = pendingRestartSuccessorOwner ?? intent?.successorOwner;
+  const updateRunId = coalesceUpdateRunId(pendingRestartRequest?.updateRunId, intent?.updateRunId);
   const resolvedIntent =
-    preferredReason || successorOwner
+    preferredReason || successorOwner || updateRunId !== undefined
       ? {
           ...intent,
           ...(resolvedReason ? { reason: resolvedReason } : {}),
           ...(successorOwner ? { successorOwner } : {}),
+          ...(updateRunId !== undefined ? { updateRunId } : {}),
         }
       : intent;
   const emitResult = emitOwner?.emitRestart
@@ -567,12 +566,12 @@ async function emitPreparedGatewayRestart(
           return false;
         }
         // SIGUSR2 already queued: coalesce. Run loop owns reopen-or-drain.
-        if (hasUnconsumedRestartSignal()) {
+        if (unhandledRestartSignal) {
           return false;
         }
         // Single live lease, multiple attempts may share it (deferred prepare →
         // concurrent emit / retry). Never invent a dead stand-in lease.
-        let signalAdmission = pendingRestartSignalAdmission;
+        let signalAdmission = pendingGatewayRestart.signalAdmission;
         let ownsFenceLease = false;
         if (!signalAdmission) {
           // Orphan fence: pending without a lease and without a delivered signal.
@@ -581,7 +580,7 @@ async function emitPreparedGatewayRestart(
           if (!signalAdmission) {
             return false;
           }
-          pendingRestartSignalAdmission = signalAdmission;
+          pendingGatewayRestart.signalAdmission = signalAdmission;
           ownsFenceLease = true;
         }
         let fenceActive = true;
@@ -590,7 +589,7 @@ async function emitPreparedGatewayRestart(
           // A concurrent emitter may queue SIGUSR2 on this shared lease while we
           // await beforeEmit. Cancel/finally must not reopen over an in-flight
           // signal — the run loop owns reopen-or-drain from here.
-          if (keepFenceForRunLoop || hasUnconsumedRestartSignal()) {
+          if (keepFenceForRunLoop || unhandledRestartSignal) {
             return;
           }
           // Adopters share the lease with a still-active prepare/deferral owner.
@@ -601,8 +600,8 @@ async function emitPreparedGatewayRestart(
           }
           fenceActive = false;
           signalAdmission.rollback();
-          if (pendingRestartSignalAdmission === signalAdmission) {
-            pendingRestartSignalAdmission = null;
+          if (pendingGatewayRestart.signalAdmission === signalAdmission) {
+            pendingGatewayRestart.signalAdmission = null;
           }
         };
         setFenceRollback?.(rollbackFence);
@@ -624,7 +623,7 @@ async function emitPreparedGatewayRestart(
           if (
             emitResult &&
             (emitResult.status === "emitted" ||
-              (emitResult.status === "coalesced" && hasUnconsumedRestartSignal()))
+              (emitResult.status === "coalesced" && unhandledRestartSignal))
           ) {
             // Delivered or already-in-flight signal: run loop owns reopen-or-drain.
             keepFenceForRunLoop = true;
@@ -663,7 +662,6 @@ export function deferGatewayRestartUntilIdle(
     getPendingCount: () => number;
     hooks?: RestartDeferralHooks;
     emitHooks?: RestartEmitHooks;
-    pollMs?: number;
     maxWaitMs?: number;
     reason?: string;
     timeoutIntent?: GatewayRestartIntent;
@@ -676,10 +674,9 @@ export function deferGatewayRestartUntilIdle(
   },
   scheduledRequest?: PendingGatewayRestart,
 ): RestartDeferralHandle {
-  const pollMs = resolveTimerTimeoutMs(opts.pollMs, DEFAULT_DEFERRAL_POLL_MS, 10);
   const maxWaitMs =
     typeof opts.maxWaitMs === "number" && Number.isFinite(opts.maxWaitMs) && opts.maxWaitMs > 0
-      ? Math.max(pollMs, Math.floor(opts.maxWaitMs))
+      ? Math.max(DEFAULT_DEFERRAL_POLL_MS, Math.floor(opts.maxWaitMs))
       : undefined;
   // Idle deferral leaves admission open; only the run loop spends the drain budget.
   const timeoutIntent = { waitMs: resolveGatewayRestartDeferralTimeoutMs(), ...opts.timeoutIntent };
@@ -697,7 +694,7 @@ export function deferGatewayRestartUntilIdle(
   const stopPoll = () => {
     if (poll) {
       clearInterval(poll);
-      activeDeferralPolls.delete(poll);
+      pendingGatewayRestart.deferralPolls.delete(poll);
       poll = null;
     }
   };
@@ -862,8 +859,8 @@ export function deferGatewayRestartUntilIdle(
     }
   };
   const pending = readPendingCount();
-  poll = setInterval(inspectPending, pollMs);
-  activeDeferralPolls.add(poll);
+  poll = setInterval(inspectPending, DEFAULT_DEFERRAL_POLL_MS);
+  pendingGatewayRestart.deferralPolls.add(poll);
   if (pending !== undefined && pending <= 0) {
     attemptEmission(false);
   }
@@ -892,6 +889,7 @@ export function scheduleGatewayRestart(opts?: {
   sessionKey?: string;
   skipDeferral?: boolean;
   successorOwner?: GatewayRestartIntent["successorOwner"];
+  updateRunId?: string;
 }): ScheduledRestart {
   const requestedDelayMs = normalizeGatewayRestartDelayMs(opts?.delayMs);
   const reason = normalizeRestartIntentReason(opts?.reason);
@@ -925,7 +923,7 @@ export function scheduleGatewayRestart(opts?: {
   let nextPendingReason = reason;
   let nextPendingSuccessorOwner = opts?.successorOwner;
 
-  if (hasUnconsumedRestartSignal()) {
+  if (unhandledRestartSignal) {
     if (shouldPreferRestartReason(reason, emittedRestartReason)) {
       emittedRestartReason = reason;
       if (emittedRestartIntent) {
@@ -933,11 +931,16 @@ export function scheduleGatewayRestart(opts?: {
         emittedRestartIntent = { ...emittedRestartIntent, reason };
       }
     }
-    if (opts?.successorOwner) {
+    if (opts?.successorOwner || opts?.updateRunId !== undefined) {
       emittedRestartIntent = {
         ...emittedRestartIntent,
         ...(emittedRestartReason ? { reason: emittedRestartReason } : {}),
-        successorOwner: opts.successorOwner,
+        ...(opts.successorOwner ? { successorOwner: opts.successorOwner } : {}),
+        ...(opts.updateRunId !== undefined
+          ? {
+              updateRunId: coalesceUpdateRunId(emittedRestartIntent?.updateRunId, opts.updateRunId),
+            }
+          : {}),
       };
     }
     restartLog.warn(
@@ -949,9 +952,10 @@ export function scheduleGatewayRestart(opts?: {
 
   const requestOwner = (pendingRestartRequest ??= new PendingGatewayRestart());
   const requester = requestOwner.admit(opts?.emitHooks);
+  requestOwner.updateRunId = coalesceUpdateRunId(requestOwner.updateRunId, opts?.updateRunId);
   let nextPendingEmitHooks = opts?.emitHooks ? requester : undefined;
 
-  if (pendingRestartTimer || pendingRestartPreparing) {
+  if (pendingGatewayRestart.timer || pendingRestartPreparing) {
     const remainingMs = pendingRestartPreparing ? 0 : Math.max(0, pendingRestartDueAt - nowMs);
     // Hookless forced restarts that own no sentinel may preserve an accepted
     // pending hook; update/handoff callers rely on the default clear path.
@@ -959,7 +963,7 @@ export function scheduleGatewayRestart(opts?: {
       opts?.preservePendingEmitHooksOnDeferralBypass === true &&
       opts?.emitHooks === undefined &&
       requestOwner.sessionKey !== undefined;
-    if (pendingRestartPreparing && skipDeferral && activeDeferralPolls.size > 0) {
+    if (pendingRestartPreparing && skipDeferral && pendingGatewayRestart.deferralPolls.size > 0) {
       restartLog.warn(
         `restart request bypassed active deferral reason=${reason ?? "unspecified"} pendingReason=${pendingRestartReason ?? "unspecified"} ${formatRestartAudit(opts?.audit)}`,
       );
@@ -990,8 +994,8 @@ export function scheduleGatewayRestart(opts?: {
         restartLog.warn(
           `restart continuation dropped: another session owns the pending restart (callerSessionKey=${opts?.sessionKey ?? "unspecified"} pendingSessionKey=${requestOwner.sessionKey ?? "unspecified"})`,
         );
-        clearTimeout(pendingRestartTimer ?? undefined);
-        pendingRestartTimer = null;
+        clearTimeout(pendingGatewayRestart.timer ?? undefined);
+        pendingGatewayRestart.timer = null;
         pendingRestartDueAt = requestedDueAt;
         pendingRestartReason = nextPendingReason;
         pendingRestartSuccessorOwner = nextPendingSuccessorOwner;
@@ -1048,4 +1052,3 @@ export function scheduleGatewayRestart(opts?: {
   armPendingRestartTimer(requestedDueAt, nowMs);
   return result(Math.max(0, requestedDueAt - nowMs), false, opts?.emitHooks !== undefined);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

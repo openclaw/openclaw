@@ -1,5 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { copyWithPathPatch } from "../lib/config-form-utils.ts";
+import {
+  objectPropertyKeys,
+  objectPropertySchema,
+  requiredPropertyKeys,
+} from "./config-form.array-items.ts";
 import {
   arrayInputConstraints,
   canApplyArrayCandidate,
@@ -10,9 +16,6 @@ import {
   NO_SAFE_DEFAULT,
   normalizeNumericValue,
   numericInputConstraints,
-  objectPropertyKeys,
-  objectPropertySchema,
-  requiredPropertyKeys,
 } from "./config-form.constraints.ts";
 import { coerceConfigFormNumberString, formatConfigFormNumber } from "./config-form.numeric.ts";
 import type { JsonSchema } from "./config-form.shared.ts";
@@ -79,22 +82,51 @@ describe("config form schema constraints", () => {
     expect(coerceConfigFormNumberString("42.5", true)).toBe("42.5");
   });
 
-  it("compares integer spellings against the exact binary double", () => {
-    const exactLargeInteger = Number("1000000000000000128");
-    expect(coerceConfigFormNumberString("1000000000000000100", true)).toBe("1000000000000000100");
-    expect(coerceConfigFormNumberString("1000000000000000100", false)).toBe("1000000000000000100");
-    expect(coerceConfigFormNumberString("-1000000000000000100", false)).toBe(
-      "-1000000000000000100",
-    );
-    expect(coerceConfigFormNumberString("1000000000000000127", true)).toBe("1000000000000000127");
-    expect(coerceConfigFormNumberString("1000000000000000128", true)).toBe(exactLargeInteger);
-    expect(formatConfigFormNumber(exactLargeInteger)).toBe("1000000000000000128");
+  it.each(Array.from({ length: 11 }, (_, index) => index + 53))(
+    "preserves integer values around 2^%i without rounding",
+    (exponent) => {
+      const base = 1n << BigInt(exponent);
+      const step = 1n << BigInt(exponent - 52);
+      const offsets = new Set([
+        -step - 1n,
+        -step,
+        -step / 2n - 1n,
+        -step / 2n,
+        -1n,
+        0n,
+        1n,
+        step / 2n,
+        step - 1n,
+        step,
+        step + 1n,
+        (3n * step) / 32n,
+      ]);
+      for (const offset of offsets) {
+        // Binary doubles have this spacing above the power of two and half below it.
+        // This oracle does not parse the decimal text whose rounding we are checking.
+        const exact = offset % (offset < 0n ? step / 2n : step) === 0n;
+        for (const sign of [-1n, 1n]) {
+          const value = (sign * (base + offset)).toString();
+          for (const suffix of ["", ".0", "e0"]) {
+            const text = `${value}${suffix}`;
+            for (const integer of [false, true]) {
+              expect(
+                coerceConfigFormNumberString(text, integer),
+                `${text}, integer=${integer}`,
+              ).toBe(exact ? Number(value) : text);
+            }
+          }
+          if (exact) {
+            expect(formatConfigFormNumber(Number(value))).toBe(value);
+          }
+        }
+      }
+    },
+  );
+
+  it("formats signed zero and fractional numbers", () => {
     expect(formatConfigFormNumber(-0)).toBe("0");
     expect(formatConfigFormNumber(0.1)).toBe("0.1");
-    expect(coerceConfigFormNumberString(formatConfigFormNumber(exactLargeInteger), true)).toBe(
-      exactLargeInteger,
-    );
-    expect(coerceConfigFormNumberString("9007199254740994", true)).toBe(9_007_199_254_740_994);
   });
 
   it("aligns native numeric bounds to JSON Schema multiples", () => {
@@ -264,9 +296,9 @@ describe("config form schema constraints", () => {
       const: ["a"],
     } satisfies JsonSchema;
 
-    expect(canApplyArrayCandidate(schema, ["a", "x", "y"], ["a", "x"], false, false)).toBe(true);
-    expect(canApplyArrayCandidate(schema, ["a", "x"], ["a"], false, false)).toBe(true);
-    expect(canApplyArrayCandidate(schema, ["a", "x", "y"], ["x", "y"], false, false)).toBe(false);
+    expect(canApplyArrayCandidate(schema, ["a", "x", "y"], ["a", "x"], false)).toBe(true);
+    expect(canApplyArrayCandidate(schema, ["a", "x"], ["a"], false)).toBe(true);
+    expect(canApplyArrayCandidate(schema, ["a", "x", "y"], ["x", "y"], false)).toBe(false);
   });
 
   it("validates and compares deeply nested config values without depth cutoffs", () => {
@@ -455,27 +487,8 @@ describe("config form schema constraints", () => {
     ).toBe(NO_SAFE_DEFAULT);
   });
 
-  it("clones mutable schema defaults and repeated derived defaults", () => {
-    const expectIndependentCandidates = (
-      schema: JsonSchema,
-      source: { nested: { enabled: boolean } },
-    ) => {
-      const first = defaultValue(schema) as typeof source;
-      const second = defaultValue(schema) as typeof source;
-
-      expect(first).not.toBe(source);
-      expect(second).not.toBe(first);
-      first.nested.enabled = false;
-      expect(second.nested.enabled).toBe(true);
-      expect(source.nested.enabled).toBe(true);
-    };
-    const explicitDefault = { nested: { enabled: true } };
-    expectIndependentCandidates({ type: "object", default: explicitDefault }, explicitDefault);
-    const constant = { nested: { enabled: true } };
-    expectIndependentCandidates({ type: "object", const: constant }, constant);
-    const enumerated = { nested: { enabled: true } };
-    expectIndependentCandidates({ type: "object", enum: [enumerated] }, enumerated);
-
+  it("edits repeated defaults without changing another row or the schema", () => {
+    const tags = ["primary"];
     const repeated = defaultValue({
       type: "array",
       minItems: 2,
@@ -483,15 +496,16 @@ describe("config form schema constraints", () => {
         type: "object",
         required: ["tags"],
         properties: {
-          tags: { type: "array", default: ["primary"] },
+          tags: { type: "array", default: tags },
         },
       },
-    }) as Array<{ tags: string[] }>;
-
-    expect(repeated).toHaveLength(2);
-    expect(repeated[0]).not.toBe(repeated[1]);
-    expect(repeated[0]?.tags).not.toBe(repeated[1]?.tags);
-    repeated[0]?.tags.push("changed");
-    expect(repeated[1]?.tags).toEqual(["primary"]);
+    });
+    const edited = copyWithPathPatch(repeated, [0, "tags", 0], "changed");
+    expect(edited).toEqual({
+      ok: true,
+      value: [{ tags: ["changed"] }, { tags: ["primary"] }],
+    });
+    expect(repeated).toEqual([{ tags: ["primary"] }, { tags: ["primary"] }]);
+    expect(tags).toEqual(["primary"]);
   });
 });

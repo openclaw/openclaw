@@ -2,6 +2,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import type { SessionArchivedFilter } from "./navigation.ts";
 import {
   projectSessionResultRows,
   mapSessionResultRows,
@@ -13,13 +14,6 @@ import {
   type SessionChangedResult,
   type SessionReconcileOptions,
 } from "./reconcile.ts";
-import type {
-  SessionCapability,
-  SessionConnectionOwner,
-  SessionGateway,
-  SessionRowTarget,
-  SessionState,
-} from "./session-capability.ts";
 import type { createSessionDeletions } from "./session-deletions.ts";
 import type { createSessionGitHubPublication } from "./session-github-publication.ts";
 import {
@@ -35,6 +29,16 @@ import type { createSessionPermissionProjection } from "./session-permission-pro
 import type { createSessionRosterRefresh } from "./session-roster-refresh.ts";
 import { sessionChangedSnapshots, type SessionChangedEventInfo } from "./session-row-reconcile.ts";
 import type { createSessionThinkingClaims } from "./session-thinking-claims.ts";
+import type {
+  SessionConnectionOwner,
+  SessionGateway,
+  SessionListScope,
+  SessionRowEventListener,
+  SessionRowListener,
+  SessionRowObservation,
+  SessionRowTarget,
+  SessionState,
+} from "./session-types.ts";
 
 type Host = {
   readState: () => SessionState;
@@ -205,9 +209,9 @@ export function createSessionReconciliation(host: Host) {
   const reconcile = (
     row: GatewaySessionRow | undefined,
     defaults?: SessionsListResult["defaults"],
-    options?: Parameters<SessionCapability["reconcile"]>[2],
+    options?: SessionReconcileOptions & { sourceListScope?: SessionListScope },
     observation?: ReturnType<Host["roster"]["captureReconciliation"]>,
-  ): ReturnType<SessionCapability["reconcile"]> => {
+  ): boolean | "defaults-only" => {
     const state = host.readState();
     const historyAgentId =
       row?.agentId ??
@@ -290,7 +294,11 @@ export function createSessionReconciliation(host: Host) {
     return true;
   };
 
-  const observeRow: SessionCapability["observeRow"] = (target, listener, options) => {
+  const observeRow = (
+    target: SessionRowTarget,
+    listener: SessionRowListener,
+    options?: { onInvalidate?: (reason?: string) => void; onEvent?: SessionRowEventListener },
+  ): SessionRowObservation => {
     const { roster, deletions } = host;
     if (!target.key.trim() || !target.agentId.trim()) {
       throw new Error("A session row observation requires a session key and explicit agent.");
@@ -391,7 +399,7 @@ export function createSessionReconciliation(host: Host) {
   const reconcileChangedEvent = (
     payload: unknown,
     eventObservation: ReturnType<ReturnType<typeof createSessionRosterRefresh>["captureEvent"]>,
-    options?: SessionReconcileOptions,
+    primaryArchivedFilter?: SessionArchivedFilter,
   ): {
     eventInfo: ReturnType<typeof readSessionChangedEvent>;
     reconciled: SessionChangedResult;
@@ -451,9 +459,8 @@ export function createSessionReconciliation(host: Host) {
       );
     // The capability owns the shared roster, so every event consumer must
     // preserve the routed archive regardless of subscriber delivery order.
-    const reconcileOptions = archivesSelectedSession
-      ? { ...options, archivedFilter: "all" as const }
-      : options;
+    const effectiveFilter = (filter: SessionArchivedFilter = "active") =>
+      archivesSelectedSession ? "all" : filter;
     let admittedDescriptorResult:
       | Pick<SessionChangedResult, "applied" | "key" | "row" | "deletedKey">
       | undefined;
@@ -486,14 +493,14 @@ export function createSessionReconciliation(host: Host) {
     };
     const reconcileResult = (
       held: SessionsListResult | null,
-      ownerOptions: SessionReconcileOptions | undefined,
       ownerAgentId: string | null,
+      archivedFilter: SessionArchivedFilter,
     ) => {
       const current = projectSessionResultRows(held, projection.projectRows(held?.sessions ?? []));
       const result = reconcileSessionChanged(
         current,
         payload,
-        ownerOptions,
+        { resultAgentId: ownerAgentId, archivedFilter },
         (row, previousRow, fields, rowInfo) =>
           projectEventFields(row, previousRow, fields, rowInfo.agentId ?? ownerAgentId, rowInfo),
         (info) =>
@@ -507,19 +514,18 @@ export function createSessionReconciliation(host: Host) {
       }
       return result;
     };
-    const reconciled = reconcileResult(previous, reconcileOptions, state.agentId);
+    const primaryFilter = effectiveFilter(primaryArchivedFilter);
+    const reconciled = reconcileResult(previous, state.agentId, primaryFilter);
     const staged = roster.observations.stageManagedResults(
       eventObservation.scope,
       (entry) => {
-        const result = reconcileResult(
-          entry.snapshot.result,
-          {
-            resultAgentId: entry.snapshot.agentId,
-            archivedFilter: archivesSelectedSession ? "all" : entry.scope.archivedFilter,
-          },
-          entry.snapshot.agentId,
-        );
-        return result.result;
+        const { result, agentId } = entry.snapshot;
+        const filter = effectiveFilter(entry.scope.archivedFilter);
+        // A warm return window can hold the exact primary result. Apply its frame once;
+        // independent membership, agent or archive views still reconcile on their own.
+        return result === previous && agentId === state.agentId && filter === primaryFilter
+          ? reconciled.result
+          : reconcileResult(result, agentId, filter).result;
       },
       (entry) => {
         if (!eventInfo && invalidationReason === "runner-availability") {
@@ -615,9 +621,14 @@ export function createSessionReconciliation(host: Host) {
     reconcile,
     reconcileChangedEvent,
     observeRow,
-    captureReconcile(this: void): SessionCapability["reconcile"] {
+    /** Captures request ordering before a supplemental row read begins. */
+    captureReconcile(this: void) {
       const observation = host.roster.captureReconciliation();
-      return (row, defaults, options) => reconcile(row, defaults, options, observation);
+      return (
+        row: GatewaySessionRow | undefined,
+        defaults?: SessionsListResult["defaults"],
+        options?: SessionReconcileOptions & { sourceListScope?: SessionListScope },
+      ) => reconcile(row, defaults, options, observation);
     },
   };
 }

@@ -18,7 +18,7 @@ export class CodexServerRequestResolvedError extends Error {
 export type CodexServerRequestHandler = (
   request: Required<Pick<RpcRequest, "id" | "method">> & { params?: JsonValue },
   signal?: AbortSignal,
-  setExecutionTimeoutMs?: (timeoutMs: number) => void,
+  setExecutionTimeoutMs?: (timeoutMs: number | null) => void,
 ) => Promise<JsonValue | undefined> | JsonValue | undefined;
 
 type ServerRequest = Parameters<CodexServerRequestHandler>[0];
@@ -98,18 +98,22 @@ export class CodexServerRequests {
       }, timeoutMs);
       timeout.unref?.();
     };
-    const setExecutionTimeoutMs = (executionTimeoutMs: number) => {
+    const setExecutionTimeoutMs = (executionTimeoutMs: number | null) => {
       if (
         settled ||
         controller.signal.aborted ||
         executionTimeoutResolved ||
-        !Number.isFinite(executionTimeoutMs) ||
-        executionTimeoutMs <= 0
+        (executionTimeoutMs !== null &&
+          (!Number.isFinite(executionTimeoutMs) || executionTimeoutMs <= 0))
       ) {
         return;
       }
       // The admitted owner sets one execution budget; later progress cannot reset it.
       executionTimeoutResolved = true;
+      if (executionTimeoutMs === null) {
+        clearTimeout(timeout);
+        return;
+      }
       timeoutMs = addSafeTimeoutDelayGraceMs(executionTimeoutMs, 30_000);
       armTimeout();
     };
@@ -173,7 +177,10 @@ export class CodexServerRequests {
 
 function defaultServerRequestResponse(request: ServerRequest): JsonValue {
   if (request.method === "item/tool/call") {
-    return failedToolResponse("OpenClaw did not register a handler for this app-server tool call.");
+    // Native Codex children inherit OpenClaw tool schemas but have no OpenClaw executor.
+    return failedToolResponse(
+      "OpenClaw did not register a handler for this tool call. Native Codex subagents cannot run OpenClaw tools: ask the parent agent to call this tool, or ask it to use sessions_spawn for a worker that needs OpenClaw tools.",
+    );
   }
   if (
     request.method === "item/commandExecution/requestApproval" ||

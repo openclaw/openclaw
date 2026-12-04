@@ -80,7 +80,7 @@ export function collectAgentInternalEventMedia(events: AgentInternalEvent[] | un
       }),
     );
     for (const mediaUrl of [
-      ...(Array.isArray(event.mediaUrls) ? event.mediaUrls : []),
+      ...(event.mediaUrls ?? []),
       ...mediaUrlsFromGeneratedAttachments(event.attachments),
     ]) {
       const normalized = normalizeOptionalString(mediaUrl);
@@ -126,6 +126,7 @@ function formatChildResultDataBlock(value: string): string {
     wrapPromptDataBlock({
       label: "Child result",
       text: value,
+      encoding: "verbatim",
     }) || "Child result: (no output)"
   );
 }
@@ -133,7 +134,6 @@ function formatChildResultDataBlock(value: string): string {
 function formatGeneratedMediaDirectiveLines(
   event: Pick<AgentTaskCompletionInternalEvent, "mediaUrls" | "attachments">,
   raw = false,
-  label = "Generated media:",
 ): string[] {
   const mediaUrls = Array.from(
     new Set(
@@ -146,7 +146,7 @@ function formatGeneratedMediaDirectiveLines(
     return [];
   }
   return [
-    label,
+    "Generated media:",
     ...mediaUrls.map((mediaUrl) => {
       // Delimit literal quotes and suffixes that the unquoted parser treats as serialized output.
       const reference =
@@ -154,6 +154,12 @@ function formatGeneratedMediaDirectiveLines(
       return `MEDIA:${reference}`;
     }),
   ];
+}
+
+function backgroundTaskSummary(event: AgentTaskCompletionInternalEvent): string {
+  return event.source === "subagent" && event.status === "unknown"
+    ? "The Gateway could not confirm a background task's outcome."
+    : "A background task completed.";
 }
 
 function formatTaskCompletionEvent(
@@ -184,7 +190,7 @@ function formatTaskCompletionEvent(
     mode !== "plain"
       ? ["[Internal task completion event]"]
       : [
-          "A background task completed. Use this result to reply to the user in your normal assistant voice.",
+          `${backgroundTaskSummary(event)} Use this result to reply to the user in your normal assistant voice.`,
           "",
         ];
   lines.push(
@@ -228,30 +234,12 @@ export function buildAgentInternalEventContext(
     ...(events ?? []).flatMap((event): RuntimeContextFragment[] => [
       {
         kind: "runtime-instruction",
-        text: "A background task completed. Keep internal details private and use its result to reply in your normal assistant voice.",
+        text: `${backgroundTaskSummary(event)} Keep internal details private and use its result to reply in your normal assistant voice.`,
       },
       { kind: "conversation-data", text: formatTaskCompletionEvent(event, "data") },
       { kind: "runtime-instruction", text: event.replyInstruction },
     ]),
     ...supplemental,
-  ];
-}
-
-export function buildGeneratedMediaDeliveryContext(
-  mediaUrls: string[],
-  retry: boolean,
-): RuntimeContextFragment[] {
-  return [
-    {
-      kind: "runtime-instruction",
-      text: retry
-        ? "Deliver only the generated media listed below. Do not resend any other attachment."
-        : "Deliver the generated media listed below to the user.",
-    },
-    {
-      kind: "conversation-data",
-      text: formatGeneratedMediaDirectiveLines({ mediaUrls, attachments: [] }, true).join("\n"),
-    },
   ];
 }
 
@@ -272,27 +260,20 @@ export function formatAgentInternalEventsForPrompt(events?: AgentInternalEvent[]
   );
 }
 
-/** Build a protected follow-up that can retry only media proven missing from a partial send. */
-export function formatGeneratedMediaDeliveryRetryForPrompt(mediaUrls: string[]): string {
-  const mediaDirectiveLines = formatGeneratedMediaDirectiveLines(
-    { mediaUrls },
-    false,
-    "Generated media still missing:",
-  );
-  if (mediaDirectiveLines.length === 0) {
-    return "";
-  }
+/** Tell a completion turn which generated media the host already delivered. */
+export function formatGeneratedMediaDeliveredForPrompt(mediaUrls: string[]): string {
   return labelRuntimeContextText(
     [
       "This context is runtime-generated, not user-authored. Keep internal details private.",
       "",
-      "[Generated media delivery retry]",
-      "A previous agent turn delivered only part of this generated-media result.",
+      "[Generated media delivered]",
+      "The host already sent this generated media to the original chat:",
+      ...mediaUrls.flatMap((mediaUrl) => {
+        const reference = sanitizeMediaDirectiveValue(mediaUrl);
+        return reference ? [`- ${reference}`] : [];
+      }),
       "",
-      ...mediaDirectiveLines,
-      "",
-      "Action:",
-      "Deliver only the generated media listed above. Do not resend any other attachment.",
+      "Do not send these files again. Your reply goes to the same chat after them.",
     ].join("\n"),
   );
 }

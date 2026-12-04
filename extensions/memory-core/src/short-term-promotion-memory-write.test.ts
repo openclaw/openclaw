@@ -77,6 +77,23 @@ async function setupMemoryFile(originalContent: string, readOnlyParent = false):
   return memoryPath;
 }
 
+const original = "# Long-Term Memory\n\n- existing entry that must survive\n";
+function commit(
+  filePath: string,
+  content: string | null,
+  options: Partial<Parameters<typeof commitMemoryContent>[0]> = {},
+) {
+  return commitMemoryContent({
+    filePath,
+    tempPrefix: `${path.basename(filePath)}.test`,
+    expectedHash: hashMemoryContent(original),
+    expectedContent: original,
+    allowInPlaceFallback: true,
+    content,
+    ...options,
+  });
+}
+
 it.each(["missing/MEMORY.md", ...(process.platform === "win32" ? [] : ["missing/../MEMORY.md"])])(
   "rejects a memory target whose missing suffix is %s",
   async (suffix) => {
@@ -110,82 +127,126 @@ it.runIf(Boolean(process.versions.bun) && process.platform !== "win32")(
 it.runIf(process.platform !== "win32" && readOnlyParentRejectsWrites)(
   "uses the checked in-place fallback when the parent rejects a sibling temp file",
   async () => {
-    const original = "# Long-Term Memory\n\n- existing entry\n";
     const memoryPath = await setupMemoryFile(original, true);
     const replacement = `${original}- replacement entry\n`;
-
-    await commitMemoryContent({
-      filePath: memoryPath,
-      tempPrefix: `${path.basename(memoryPath)}.test`,
-      expectedHash: hashMemoryContent(original),
-      expectedContent: original,
-      allowInPlaceFallback: true,
-      content: replacement,
-    });
-
+    await commit(memoryPath, replacement);
     expect(await fs.readFile(memoryPath, "utf-8")).toBe(replacement);
   },
 );
 
-it.each([
-  { label: "atomic replacement", readOnlyParent: false },
-  ...(readOnlyParentRejectsWrites ? [{ label: "in-place fallback", readOnlyParent: true }] : []),
-])("rejects a changed preimage before $label", async ({ readOnlyParent }) => {
-  const original = "# Long-Term Memory\n\n- original entry\n";
-  const externalEdit = `${original}- external edit\n`;
-  const memoryPath = await setupMemoryFile(externalEdit, readOnlyParent);
-
-  await expect(
-    commitMemoryContent({
-      filePath: memoryPath,
-      tempPrefix: `${path.basename(memoryPath)}.test`,
-      expectedHash: hashMemoryContent(original),
-      expectedContent: original,
-      allowInPlaceFallback: true,
-      content: `${original}- replacement entry\n`,
-    }),
-  ).rejects.toBeInstanceOf(MemoryWriteConflictError);
-
-  expect(await fs.readFile(memoryPath, "utf-8")).toBe(externalEdit);
-});
-
-it("rejects a changed preimage before removing a memory file", async () => {
-  const original = "# Long-Term Memory\n\n- original entry\n";
-  const externalEdit = `${original}- external edit\n`;
-  const memoryPath = await setupMemoryFile(externalEdit);
-
-  await expect(
-    commitMemoryContent({
-      filePath: memoryPath,
-      tempPrefix: `${path.basename(memoryPath)}.test`,
-      expectedContent: original,
-      content: null,
-    }),
-  ).rejects.toBeInstanceOf(MemoryWriteConflictError);
-
-  expect(await fs.readFile(memoryPath, "utf-8")).toBe(externalEdit);
-});
+it.each([[false, false], ...(readOnlyParentRejectsWrites ? [[true, false]] : []), [false, true]])(
+  "rejects changed preimages (read-only=%s, removal=%s)",
+  async (readOnlyParent, removal) => {
+    const externalEdit = `${original}- external edit\n`;
+    const memoryPath = await setupMemoryFile(externalEdit, readOnlyParent);
+    await expect(
+      commit(memoryPath, removal ? null : `${original}- replacement entry\n`),
+    ).rejects.toBeInstanceOf(MemoryWriteConflictError);
+    expect(await fs.readFile(memoryPath, "utf-8")).toBe(externalEdit);
+  },
+);
 
 it.runIf(process.platform !== "win32" && readOnlyParentRejectsWrites)(
   "completes the restore across short writes before truncating",
   async () => {
-    const original = "# Long-Term Memory\n\n- existing entry that must survive\n";
     const memoryPath = await setupMemoryFile(original, true);
     const promoted = `# Long-Term Memory\n\n## 2026-08-19\n${"- promoted entry\n".repeat(200)}`;
     openState.failInPlaceWriteAfterBytes = 1024;
     openState.shortFirstRestoreWrite = true;
 
-    await expect(
-      commitMemoryContent({
-        filePath: memoryPath,
-        tempPrefix: `${path.basename(memoryPath)}.promotion`,
-        expectedHash: hashMemoryContent(original),
-        expectedContent: original,
-        allowInPlaceFallback: true,
-        content: promoted,
-      }),
-    ).rejects.toMatchObject({ code: "EFBIG" });
+    await expect(commit(memoryPath, promoted)).rejects.toMatchObject({ code: "EFBIG" });
 
     expect(await fs.readFile(memoryPath, "utf-8")).toBe(original);
   },
 );
+
+it.each(
+  [
+    { kind: "isolated continuation", bytes: [0x80] },
+    { kind: "invalid leading byte", bytes: [0xff] },
+    { kind: "overlong encoding", bytes: [0xc0, 0xaf] },
+    { kind: "truncated two-byte sequence", bytes: [0xc2] },
+    { kind: "truncated three-byte sequence", bytes: [0xe2, 0x82] },
+    { kind: "truncated four-byte sequence", bytes: [0xf0, 0x9f, 0x92] },
+    { kind: "encoded surrogate", bytes: [0xed, 0xa0, 0x80] },
+    { kind: "code point above Unicode range", bytes: [0xf4, 0x90, 0x80, 0x80] },
+  ].flatMap(({ kind, bytes }) =>
+    (["start", "middle", "end"] as const).flatMap((position) =>
+      (["append", "delete"] as const).map((operation) => ({ kind, bytes, position, operation })),
+    ),
+  ),
+)("preserves $kind at $position during $operation", async ({ bytes, position, operation }) => {
+  const valid = Buffer.from(original);
+  const offset =
+    position === "start" ? 0 : position === "middle" ? Math.floor(valid.length / 2) : valid.length;
+  const malformed = Buffer.concat([
+    valid.subarray(0, offset),
+    Buffer.from(bytes),
+    valid.subarray(offset),
+  ]);
+  const memoryPath = await setupMemoryFile("placeholder");
+  await fs.writeFile(memoryPath, malformed);
+  const lossy = malformed.toString("utf-8");
+
+  const failure = await commit(
+    memoryPath,
+    operation === "delete" ? null : `${lossy}- promoted entry\n`,
+    { expectedHash: hashMemoryContent(lossy), expectedContent: lossy },
+  ).catch((error: unknown) => error);
+
+  await expect(fs.readFile(memoryPath)).resolves.toEqual(malformed);
+  expect(failure).toMatchObject({ message: expect.stringContaining("not valid UTF-8") });
+});
+
+it("preserves malformed UTF-8 when the parent is read-only", async () => {
+  const malformed = Buffer.from([0x61, 0xff, 0x62]);
+  const memoryPath = await setupMemoryFile("placeholder", true);
+  await fs.writeFile(memoryPath, malformed);
+  const lossy = malformed.toString("utf-8");
+
+  await expect(
+    commit(memoryPath, `${lossy}- promoted entry\n`, {
+      expectedHash: hashMemoryContent(lossy),
+      expectedContent: lossy,
+    }),
+  ).rejects.toThrow("not valid UTF-8");
+
+  expect(await fs.readFile(memoryPath)).toEqual(malformed);
+});
+
+it.each(["append", "delete"] as const)(
+  "handles valid non-ASCII memory including a literal replacement character during %s",
+  async (operation) => {
+    // A literal U+FFFD is valid UTF-8; only malformed bytes should block mutation.
+    const unicode = "# Long-Term Memory\n\n- note: 中文 🦀 \uFFFD tail\n";
+    const memoryPath = await setupMemoryFile(unicode);
+    const content = operation === "delete" ? null : `${unicode}- promoted entry\n`;
+
+    await commitMemoryContent({
+      filePath: memoryPath,
+      tempPrefix: `${path.basename(memoryPath)}.promotion`,
+      expectedHash: hashMemoryContent(unicode),
+      expectedContent: unicode,
+      content,
+    });
+
+    if (content === null) {
+      await expect(fs.readFile(memoryPath)).rejects.toMatchObject({ code: "ENOENT" });
+    } else {
+      expect(await fs.readFile(memoryPath)).toEqual(Buffer.from(content));
+    }
+  },
+);
+
+it("still creates a missing memory file (first promotion)", async () => {
+  const memoryPath = await setupMemoryFile("placeholder");
+  await fs.rm(memoryPath);
+
+  await commitMemoryContent({
+    filePath: memoryPath,
+    tempPrefix: `${path.basename(memoryPath)}.promotion`,
+    content: "# Long-Term Memory\n\n- first entry\n",
+  });
+
+  expect(await fs.readFile(memoryPath, "utf-8")).toContain("first entry");
+});

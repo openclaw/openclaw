@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { syncDirectoryIfSupported } from "../../infra/directory-durability.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
-import { runSqliteDeferredTransactionSync } from "../../infra/sqlite-transaction.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   isOpenClawAgentDatabasePathCurrent,
@@ -19,6 +20,7 @@ import {
   deleteAllSessionTranscriptArchivesInTransaction,
   readSessionTranscriptArchiveResetInventory,
 } from "./session-accessor.sqlite-archive-store-kernel.js";
+import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 import { runExclusiveSqliteTranscriptArchiveWorker } from "./session-accessor.sqlite-archive.js";
 import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
 import {
@@ -35,14 +37,47 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
+import { readSessionColdChunks } from "./session-cold-storage-chunks.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
+import {
+  clearRetainedSessionColdFiles,
+  readRetainedSessionColdFiles,
+  retainSessionColdFilesForReset,
+} from "./session-cold-storage-reset-files.js";
+import {
+  findSiblingColdFiles,
+  type SessionResetStorePaths,
+} from "./session-cold-storage-reset-siblings.js";
+import { sessionColdArchiveMetadataColumns } from "./session-cold-storage-state.js";
 import { collectAdmissionProtectedSessionIds } from "./session-history-eviction.js";
 import { deleteSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
+import type { SessionStoreTarget } from "./targets-collision.js";
 
-type SessionStoreResetScope = { agentId: string; storePath: string };
+type SessionStoreResetScope = SessionStoreTarget & { database?: { agentId: string; path: string } };
 
 function readResetInventory(database: OpenClawAgentReadOnlyDatabase) {
   const db = getSessionKysely(database.db);
+  const cold = [];
+  const retained = new Map(
+    readRetainedSessionColdFiles(database).map((file) => [file.archive_name, file]),
+  );
+  for (const archive of executeSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("session_transcript_cold_archives")
+      .select(sessionColdArchiveMetadataColumns)
+      .orderBy("session_id"),
+  ).rows) {
+    const chunks = readSessionColdChunks(database.db, archive);
+    cold.push({ ...archive, chunks });
+    if (archive.storage === "file") {
+      for (const file of chunks.length ? chunks : [archive]) {
+        if (retained.get(file.archive_name)?.archive_sha256 === file.archive_sha256) {
+          retained.delete(file.archive_name);
+        }
+      }
+    }
+  }
   return {
     nodes: executeSqliteQuerySync(
       database.db,
@@ -55,22 +90,31 @@ function readResetInventory(database: OpenClawAgentReadOnlyDatabase) {
       sessionId: session_id,
       snapshot: readSessionStateDeleteSnapshot(database.db, session_id),
     })),
-    cold: executeSqliteQuerySync(
-      database.db,
-      db
-        .selectFrom("session_transcript_cold_archives")
-        .select(["session_id", "generation", "archive_name", "archive_sha256", "storage"])
-        .orderBy("session_id"),
-    ).rows,
+    cold,
+    retainedColdFiles: [...retained.values()],
     archives: readSessionTranscriptArchiveResetInventory(database),
   };
 }
 
 function listResetArtifacts(
   databasePath: string,
-  inventory?: ReturnType<typeof readResetInventory>,
+  inventory: ReturnType<typeof readResetInventory> | undefined,
+  stores: SessionResetStorePaths,
 ) {
   const directory = resolveSessionArtifactDirectory(databasePath);
+  const coldFiles = [
+    ...(inventory?.retainedColdFiles ?? []),
+    ...(inventory?.cold ?? [])
+      .filter((archive) => archive.storage === "file")
+      .flatMap<Pick<SessionColdArchive, "archive_name" | "archive_sha256">>((archive) =>
+        archive.chunks.length ? archive.chunks : [archive],
+      ),
+  ];
+  const { protectedNames, unverifiedSibling } = findSiblingColdFiles(
+    databasePath,
+    coldFiles.map((file) => file.archive_name),
+    stores,
+  );
   const paths = [
     ...(inventory?.archives ?? []).map(({ archive_name, archive_sha256 }) => {
       if (
@@ -82,14 +126,14 @@ function listResetArtifacts(
       }
       return { path: path.join(directory, archive_name), sha256: archive_sha256 };
     }),
-    ...(inventory?.cold ?? [])
-      .filter(({ storage }) => storage === "file")
+    ...coldFiles
+      .filter((file) => !unverifiedSibling && !protectedNames.has(file.archive_name))
       .map(({ archive_name, archive_sha256 }) => ({
         path: resolveSessionColdArchivePath(databasePath, archive_name),
         sha256: archive_sha256,
       })),
   ];
-  return paths
+  const artifacts = paths
     .toSorted((a, b) => a.path.localeCompare(b.path))
     .flatMap(({ path: artifactPath, sha256 }) => {
       const artifact = fs.lstatSync(artifactPath, { throwIfNoEntry: false });
@@ -121,38 +165,55 @@ function listResetArtifacts(
         },
       ];
     });
+  return { artifacts, unverifiedSibling };
 }
 
 /** Offline reset preview never creates or opens the agent database writable. */
-export function previewSessionStoreReset(scope: SessionStoreResetScope) {
-  const resolved = captureLifecycleDatabaseScope(resolveSqliteReadScope(scope));
+export function previewSessionStoreReset(
+  scope: SessionStoreResetScope,
+  stores: SessionResetStorePaths = {},
+) {
+  const resolved = captureLifecycleDatabaseScope(
+    resolveSqliteReadScope(scope, undefined, scope.database),
+  );
   const opened = withOpenClawAgentDatabaseReadOnly(
-    (database) => runSqliteDeferredTransactionSync(database.db, () => readResetInventory(database)),
+    (database) => runSqliteReadSnapshotSync(database.db, () => readResetInventory(database)),
     toDatabaseOptions(resolved),
   );
   const inventory = opened.found ? opened.value : undefined;
+  const { artifacts, unverifiedSibling } = listResetArtifacts(resolved.path, inventory, stores);
   return {
     databasePath: resolved.path,
     sessionKeys: inventory?.nodes.map((node) => node.session_key) ?? [],
     transcriptCount: inventory?.transcripts.length ?? 0,
-    archiveCount: (inventory?.archives.length ?? 0) + (inventory?.cold.length ?? 0),
-    artifactPaths: listResetArtifacts(resolved.path, inventory).map((artifact) => artifact.path),
+    archiveCount:
+      (inventory?.archives.length ?? 0) +
+      (inventory?.cold.length ?? 0) +
+      (inventory?.retainedColdFiles.length ?? 0),
+    artifactPaths: artifacts.map((artifact) => artifact.path),
+    unverifiedSibling,
   };
 }
 
 /** Offline full-history reset preserves auth, memory, and other agent database owners. */
-export async function resetSessionStore(scope: SessionStoreResetScope): Promise<void> {
-  const resolved = captureLifecycleDatabaseScope(resolveSqliteReadScope(scope));
+export async function resetSessionStore(
+  scope: SessionStoreResetScope,
+  stores: Pick<SessionResetStorePaths, "configured"> = {},
+): Promise<void> {
+  const resolved = captureLifecycleDatabaseScope(
+    resolveSqliteReadScope(scope, undefined, scope.database),
+  );
   const options = toDatabaseOptions(resolved);
   const retained = retainOpenClawAgentDatabaseReadOnly(options);
   if (!retained.found) {
     return;
   }
   try {
-    const inventory = runSqliteDeferredTransactionSync(retained.database.db, () =>
+    const inventory = runSqliteReadSnapshotSync(retained.database.db, () =>
       readResetInventory(retained.database),
     );
-    const artifacts = listResetArtifacts(resolved.path, inventory);
+    const plan = listResetArtifacts(resolved.path, inventory, stores);
+    const { artifacts, unverifiedSibling } = plan;
     const assertCurrent = () => {
       retained.claim.assertCurrent();
       if (!isOpenClawAgentDatabasePathCurrent(retained.database)) {
@@ -208,7 +269,7 @@ export async function resetSessionStore(scope: SessionStoreResetScope): Promise<
             async () => {
               assertCurrent();
               assertDeletionCurrent();
-              if (!isDeepStrictEqual(listResetArtifacts(resolved.path, inventory), artifacts)) {
+              if (!isDeepStrictEqual(listResetArtifacts(resolved.path, inventory, stores), plan)) {
                 throw new Error(
                   "Session archives changed during reset; retry after other work stops",
                 );
@@ -230,6 +291,10 @@ export async function resetSessionStore(scope: SessionStoreResetScope): Promise<
                 ) {
                   throw new Error("Cannot reset session history while session work is in flight");
                 }
+                // Preserve live files as retryable cleanup before the window cascade removes their descriptors.
+                for (const archive of inventory.cold) {
+                  retainSessionColdFilesForReset(database, archive, archive.chunks);
+                }
                 for (const { sessionId } of inventory.transcripts) {
                   deleteSessionTranscriptIndexInTransaction(database.db, sessionId);
                 }
@@ -247,6 +312,22 @@ export async function resetSessionStore(scope: SessionStoreResetScope): Promise<
                 );
               }
               removeArtifacts();
+              if (unverifiedSibling) {
+                throw new Error(
+                  `Session history was reset. Cold files were kept for retry. ${unverifiedSibling}`,
+                );
+              }
+              if (
+                inventory.retainedColdFiles.length ||
+                inventory.cold.some((archive) => archive.storage === "file")
+              ) {
+                // Retry the directory sync even when a previous attempt already unlinked the files.
+                const directory = path.join(resolveSessionArtifactDirectory(resolved.path), "cold");
+                if (fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+                  await syncDirectoryIfSupported(directory);
+                }
+              }
+              runSqliteSessionDeletionTransaction(clearRetainedSessionColdFiles, options);
             },
             "session.agent-purge.commit",
           ),

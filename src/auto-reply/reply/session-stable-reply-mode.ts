@@ -29,7 +29,7 @@ import { resolveVisibleRepliesPolicy } from "./dispatch-from-config.harness-defa
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { resolveSourceReplyDeliveryMode } from "./source-reply-delivery-mode.js";
 
-/** Synthetic and chat turns must share messageToolPolicyHash to reuse CLI sessions (#121485). */
+/** Synthetic and chat turns must share messageToolPolicyHash to reuse CLI sessions. */
 export async function resolveSessionStableReplyMode(params: {
   cfg: OpenClawConfig;
   ctx: FinalizedMsgContext;
@@ -41,8 +41,7 @@ export async function resolveSessionStableReplyMode(params: {
   metadataSnapshot?: PluginMetadataSnapshot;
 }): Promise<SourceReplyDeliveryMode> {
   const { cfg, ctx, sessionEntry } = params;
-  const chatType =
-    normalizeChatType(ctx.ChatType) ?? normalizeChatType(sessionEntry?.chatType) ?? undefined;
+  const chatType = normalizeChatType(ctx.ChatType) ?? normalizeChatType(sessionEntry?.chatType);
   // A targetless internal turn uses the session's established reply policy;
   // changing that policy on a wake would invalidate its reusable CLI binding.
   const stableReplyContext = {

@@ -1,10 +1,9 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readString } from "@openclaw/normalization-core/string-coerce";
 import type { NodePermissionRequest } from "../../packages/gateway-protocol/src/node-permissions.js";
-import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
 import { renderExecUpdateText } from "./bash-tools.exec-output.js";
-import type { ExecToolDetails } from "./bash-tools.exec-types.js";
+import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import { readNodePermissionError } from "./node-permission-error.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { callGatewayTool } from "./tools/gateway.js";
@@ -43,10 +42,6 @@ type NodeInvokeFailure =
       nodeCommandDispatched?: boolean;
       requestSent?: boolean;
     };
-
-type NodeSystemRunInvokeResult =
-  | { ok: true; raw: unknown }
-  | { ok: false; failure: NodeInvokeFailure };
 
 /** Only NOT_CONNECTED plus explicit pre-dispatch provenance proves a retry cannot duplicate work. */
 function classifyNodeInvokeFailure(error: unknown): NodeInvokeFailure {
@@ -184,6 +179,7 @@ export function formatNodeInvokeFailureToolResult(params: {
       durationMs: Date.now() - params.startedAt,
       aggregated: text,
       cwd: params.cwd,
+      ...(params.warnings?.length ? { warningText: params.warnings.join("\n") } : {}),
     },
   };
 }
@@ -194,23 +190,15 @@ export async function invokeNodeSystemRun(params: {
   invoke: Record<string, unknown>;
   signal?: AbortSignal;
   scopes?: OperatorScope[];
-  source?: SessionSourceAssertion;
-}): Promise<NodeSystemRunInvokeResult> {
+}): Promise<
+  { ok: true; raw: unknown; ptyWarning?: string } | { ok: false; failure: NodeInvokeFailure }
+> {
   try {
     const callOptions: Parameters<typeof callGatewayTool>[3] =
-      params.scopes || params.signal || params.source
+      params.scopes || params.signal
         ? {
             ...(params.scopes ? { scopes: params.scopes } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
-            ...(params.source
-              ? {
-                  dispatchAuthority: {
-                    version: 2,
-                    kind: "source-bound",
-                    assertCurrent: params.source,
-                  },
-                }
-              : {}),
           }
         : undefined;
     const raw = await callGatewayTool(
@@ -219,7 +207,8 @@ export async function invokeNodeSystemRun(params: {
       params.invoke,
       callOptions,
     );
-    if (typeof asNullableRecord(asNullableRecord(raw)?.payload)?.success !== "boolean") {
+    const payload = asNullableRecord(asNullableRecord(raw)?.payload);
+    if (typeof payload?.success !== "boolean") {
       return {
         ok: false,
         failure: {
@@ -229,7 +218,12 @@ export async function invokeNodeSystemRun(params: {
         },
       };
     }
-    return { ok: true, raw };
+    // Old Gateways strip the request field; old nodes omit the terminal receipt.
+    const ptyWarning =
+      asNullableRecord(params.invoke.params)?.pty === true && payload.pty !== true
+        ? "Warning: No terminal was provided on this paired device. Use a command that does not need one."
+        : undefined;
+    return { ok: true, raw, ptyWarning };
   } catch (error) {
     if (params.signal?.aborted) {
       throw error;

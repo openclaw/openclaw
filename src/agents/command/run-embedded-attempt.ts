@@ -1,21 +1,19 @@
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-handling.model-runtime.js";
-import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
-import { clearAgentRunTerminalWriteContext } from "../../infra/agent-run-terminal-writes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
 } from "../../plugins/hook-agent-context.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import {
   MODEL_SELECTION_LOCKED_MESSAGE,
   ModelSelectionLockedError,
   isModelSelectionLocked,
 } from "../../sessions/model-overrides.js";
-import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import { resolveMessageChannel } from "../../utils/message-channel.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
@@ -23,9 +21,7 @@ import {
   clearAutoFallbackPrimaryProbeSelection,
   entryMatchesAutoFallbackPrimaryProbe,
   markAutoFallbackPrimaryProbe,
-  resolveEffectiveModelFallbacks,
 } from "../agent-scope.js";
-import { isHeartbeatLifecycleRunKind } from "../bootstrap-mode.js";
 import { buildRunEntryTerminal } from "../embedded-agent-runner/run-entry-terminal.js";
 import {
   runEmbeddedAgentEntry,
@@ -33,7 +29,6 @@ import {
 } from "../embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { resolveFastModeState } from "../fast-mode.js";
-import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import { prepareInternalSessionEffectsSession } from "../internal-session-effects.js";
 import { LiveSessionModelSwitchError } from "../live-model-switch.js";
 import {
@@ -41,12 +36,13 @@ import {
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../media-generation-activity.js";
 import { findModelInCatalog, prepareModelRunCapabilities } from "../model-catalog-lookup.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import { resolveEffectiveModelFallbacks } from "../model-selection-config.js";
 import {
   resolveConfiguredThinkingDefault,
   resolveThinkingSelection,
 } from "../model-thinking-default.js";
 import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
-import { PreparedModelRuntimeInitialRunAdmissionError } from "../prepared-model-runtime.errors.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
   createAgentRunRestartAbortError,
@@ -66,10 +62,18 @@ import {
 } from "./attempt-callbacks.js";
 import { persistAgentSession } from "./attempt-execution.shared.js";
 import { createCommandCompactionAccounting } from "./compaction-accounting.js";
-import { createAgentCommandLifecycle } from "./lifecycle.js";
+import { createAgentCommandLifecycle, resolveAgentRunFailureNotice } from "./lifecycle.js";
+import { withCommandThinkingClamp } from "./model-selection.js";
+import {
+  markRunNeverStarted,
+  shouldReportPreStartFailure,
+} from "./run-embedded-attempt-pre-start.js";
 import type { RunEmbeddedAgentAttemptParams } from "./run-embedded-attempt.types.js";
 import { loadAttemptExecutionRuntime, type AgentAttemptResult } from "./runtime-loaders.js";
-import { resolveInternalSessionEffectsSource } from "./session-helpers.js";
+import {
+  prepareCommandUserTurnTranscript,
+  resolveInternalSessionEffectsSource,
+} from "./session-helpers.js";
 const log = createSubsystemLogger("agents/agent-command");
 const MAX_LIVE_SWITCH_RETRIES = 5;
 
@@ -117,6 +121,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     effectiveTurnThinkLevel,
   } = params.modelSelection;
   const thinkingCatalog = params.modelSelection.thinkingCatalog;
+  let effectiveTurnThinkingCatalog = thinkingCatalog;
   let sessionEntry = params.sessionEntry;
   let lifecycleGeneration = params.lifecycleGeneration;
 
@@ -141,7 +146,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
 
   const startedAt = Date.now();
   const attemptLifecycleState: AgentAttemptLifecycleState = {
-    currentTurnUserMessagePersisted: false,
     lifecycleFinishing: false,
     lifecycleEnded: false,
   };
@@ -150,44 +154,10 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     attemptLifecycleState,
     () => {
       executionStarted = true;
-      return params.preparedRunAdmission.onRuntimeTurnStarted();
     },
   );
-  const transcriptMedia = params.opts.transcriptMedia ?? [];
-  const hasTranscriptMedia = transcriptMedia.length > 0;
-  const suppressUserTurnPersistence =
-    params.opts.suppressPromptPersistence === true ||
-    (params.opts.transcriptMessage === "" && !hasTranscriptMedia);
-  const recorderTranscriptText = transcriptBody || undefined;
-  const userTurnTranscriptRecorder =
-    (internalSessionTarget ? undefined : params.opts.userTurnTranscriptRecorder) ??
-    createUserTurnTranscriptRecorder({
-      ...(!suppressUserTurnPersistence && (recorderTranscriptText || hasTranscriptMedia)
-        ? {
-            input: {
-              text: recorderTranscriptText,
-              ...(hasTranscriptMedia ? { media: transcriptMedia } : {}),
-              senderIsOwner: params.opts.senderIsOwner,
-              ...(params.opts.inputProvenance ? { provenance: params.opts.inputProvenance } : {}),
-            },
-          }
-        : {}),
-      target: {
-        sessionId: internalSessionTarget?.sessionId ?? sessionId,
-        agentId: internalSessionTarget?.agentId ?? sessionAgentId,
-        sessionKey: internalSessionTarget?.sessionKey ?? sessionKey ?? sessionId,
-        sessionEntry: internalSessionTarget?.sessionEntry ?? sessionEntry,
-        sessionStore: params.suppressVisibleSessionEffects ? undefined : sessionStore,
-        storePath: internalSessionTarget?.storePath ?? storePath,
-        cwd: cwd ?? workspaceDir,
-        config: cfg,
-      },
-      beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
-      errorContext: "agent command user turn transcript",
-    });
-  if (suppressUserTurnPersistence) {
-    userTurnTranscriptRecorder.markBlocked();
-  }
+  const { suppressUserTurnPersistence, userTurnTranscriptRecorder } =
+    prepareCommandUserTurnTranscript(params, internalSessionTarget, sessionEntry, runContext);
   const lifecycle = createAgentCommandLifecycle({
     runId,
     lifecycleGeneration: () => lifecycleGeneration,
@@ -228,7 +198,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
   let fallbackExhausted = false;
   let terminal: EmbeddedAgentRunEntryTerminal;
   let liveSwitchRetries = 0;
-  let candidateAttempts = 0;
   let autoFallbackPrimaryProbeInterruptedByLiveSwitch = false;
   const fastModeStartedAtMs = Date.now();
   const assertTrajectoryCurrent = () => {
@@ -273,6 +242,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             cfg,
             agentId: sessionAgentId,
             sessionKey,
+            selectedModel: { provider, model },
             hasSessionModelOverride:
               hasExplicitRunOverride || Boolean(storedProviderOverride || storedModelOverride),
             modelOverrideSource: hasExplicitRunOverride ? "user" : storedModelOverrideSource,
@@ -283,7 +253,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           }));
 
       const fallbackRuntimeState: { originRuntime?: "cli" | "embedded" } = {};
-      attemptLifecycleState.currentTurnUserMessagePersisted = false;
       attemptMediaTaskIds = liveSwitchMediaTaskIds;
       const fallbackResult = await runEmbeddedAgentEntry<AgentAttemptResult>({
         preparedRunAdmission: params.preparedRunAdmission,
@@ -312,6 +281,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           requestedRouteResolution: params.modelSelection.requestedRouteResolution,
           agentDir,
           fallbacksOverride: effectiveFallbacksOverride,
+          cyberAccessProgram: sessionEntryForAttempt?.cyberAccessProgram,
           userLockedAuthProfileId:
             resolveSessionAuthProfileOverrideSource(sessionEntryForAttempt) === "user"
               ? sessionEntryForAttempt?.authProfileOverride
@@ -387,8 +357,6 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           fallbackTrajectoryRecorder?.recordEvent("model.fallback_step", step);
         },
         runCandidate: async (providerOverride, modelOverride, runOptions) => {
-          candidateAttempts += 1;
-          clearAgentRunTerminalWriteContext(params.preparedRunAdmission.operationalRunInstance);
           const candidateAccounting = compactionAccounting.beginCandidate(deferredLifecycle.signal);
           maintenanceAuthProfile = undefined;
           attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(sessionKey, sessionAgentId);
@@ -468,7 +436,9 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
                 cfg,
                 catalog: runtimeCatalog,
                 defaultProvider,
-                defaultModel: { provider: defaultProvider, model: defaultModel },
+                ...(defaultModel
+                  ? { defaultModel: { provider: defaultProvider, model: defaultModel } }
+                  : {}),
                 agentId: sessionAgentId,
                 allowManifestNormalization: true,
                 allowPluginNormalization: true,
@@ -476,6 +446,20 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               }).catalog;
             }
           }
+          const thinkingModel = findModelInCatalog(
+            candidateThinkingCatalog ?? [],
+            providerOverride,
+            modelOverride,
+          );
+          const preparedModelProfile = prepareCandidateModelProfile({
+            provider: providerOverride,
+            modelId: modelOverride,
+            wireModelId: thinkingModel?.id,
+            modelParams: thinkingModel?.params,
+            runtime: candidateRuntime,
+            policy: resolveProviderModelProfilePolicy({ provider: providerOverride }),
+            previous: params.modelSelection.preparedModelProfile,
+          });
           const { requestedLevel, level: candidateThinkLevel } = resolveThinkingSelection({
             cfg,
             agentId: sessionAgentId,
@@ -484,19 +468,22 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             level: candidateConfiguredThinkLevel,
             catalog: candidateThinkingCatalog,
             agentRuntime: candidateRuntime,
+            preparedModelProfile,
           });
           effectiveTurnThinkLevel = candidateThinkLevel;
+          effectiveTurnThinkingCatalog = candidateThinkingCatalog;
           try {
             const candidateResult = await attemptExecutionRuntime.runAgentAttempt({
               ...runOptions,
               preparedRunAdmission: params.preparedRunAdmission,
               providerOverride,
               modelOverride,
+              preparedModelProfile,
               ...prepareModelRunCapabilities(
                 [candidateThinkingCatalog, params.prepared.configuredThinkingCatalog],
                 [providerOverride, modelOverride, candidateRuntime],
               ),
-              configuredAuthProfileId,
+              configuredAuthProfileId: runOptions.authProfileId ?? configuredAuthProfileId,
               modelFallbacksOverride: runOptions.modelFallbacksOverride,
               originalProvider: provider,
               cfg,
@@ -510,9 +497,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               cwd,
               body,
               transcriptBody,
-              preserveCliSessionBinding:
-                isHeartbeatLifecycleRunKind(logicalTurnOpts.bootstrapContextRunKind) ||
-                params.preserveUserFacingSessionModelState,
+              preserveCliSessionBinding: params.preserveUserFacingSessionModelState,
               resolvedThinkLevel: candidateThinkLevel,
               thinkingExplicit: candidateConfiguredThinkLevel !== undefined,
               fastMode,
@@ -548,11 +533,8 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               suppressPromptPersistenceOnRetry:
                 suppressUserTurnPersistence ||
                 userTurnTranscriptRecorder.hasPersisted() ||
-                userTurnTranscriptRecorder.isBlocked() ||
-                (runOptions.isFallbackRetry &&
-                  attemptLifecycleState.currentTurnUserMessagePersisted),
+                userTurnTranscriptRecorder.isBlocked(),
               userTurnTranscriptRecorder,
-              onUserMessagePersisted: attemptLifecycleCallbacks.onUserMessagePersisted,
               onCompactionAccounting: candidateAccounting.observe,
               onCompactionRequestBudget: candidateAccounting.observeRequestBudget,
               onSuccessfulAuthProfile: (selection) => {
@@ -564,29 +546,18 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
                 params.onLifecycleGenerationChanged(nextLifecycleGeneration);
               },
               onAgentEvent: attemptLifecycleCallbacks.onAgentEvent,
+              onAttemptStart: attemptLifecycleCallbacks.onAttemptStart,
+              onAttemptTerminalReplaced: attemptLifecycleCallbacks.onAttemptTerminalReplaced,
+              emitLifecycleStart: () => lifecycle.emitStart(),
               deferTerminalLifecycle: true,
               deferredLifecycle,
             });
-            const thinking = candidateResult.meta.requestShaping?.thinking ?? candidateThinkLevel;
-            const thinkingClamp = formatThinkingLevelClampNotice({
-              requested: requestedLevel,
-              effective: thinking,
-              provider: candidateResult.meta.agentMeta?.provider ?? providerOverride,
-              model: candidateResult.meta.agentMeta?.model ?? modelOverride,
+            return withCommandThinkingClamp(candidateResult, {
+              requestedLevel,
+              candidateThinkLevel,
+              provider: providerOverride,
+              model: modelOverride,
             });
-            return thinkingClamp
-              ? {
-                  ...candidateResult,
-                  meta: {
-                    ...candidateResult.meta,
-                    requestShaping: {
-                      ...candidateResult.meta.requestShaping,
-                      thinking,
-                      thinkingClamp,
-                    },
-                  },
-                }
-              : candidateResult;
           } finally {
             await candidateAccounting.finish(sessionEntry);
           }
@@ -606,16 +577,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
       fallbackExhausted = fallbackResult.outcome === "exhausted";
       await fallbackResult.settleSessionOverride();
       if (fallbackResult.attempts.length > 0 && result.meta.agentMeta) {
-        result = {
-          ...result,
-          meta: {
-            ...result.meta,
-            agentMeta: {
-              ...result.meta.agentMeta,
-              fallbackAttempts: fallbackResult.attempts,
-            },
-          },
-        };
+        result.meta.agentMeta.fallbackAttempts = fallbackResult.attempts;
       }
       if (!fallbackExhausted) {
         lifecycle.emitFinishing(terminal);
@@ -623,18 +585,14 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
       break;
     } catch (caught) {
       let err = caught;
-      if (
-        err instanceof PreparedModelRuntimeInitialRunAdmissionError &&
-        candidateAttempts === 1 &&
-        params.opts.deliver === true &&
-        !params.suppressVisibleSessionEffects
-      ) {
+      if (!executionStarted && shouldReportPreStartFailure(params, err)) {
+        const message = err instanceof Error ? err.message : "Agent run failed";
         try {
           assertTrajectoryCurrent();
           deferredLifecycle.signal.throwIfAborted();
           // Keep the execution failed, but give normal finalization custody of its
           // visible failure notice and receipt before the recovery claim is retired.
-          attemptLifecycleState.lifecycleError = err.message;
+          attemptLifecycleState.lifecycleError = message;
           result = {
             payloads: [
               buildTerminalAgentRunFailureReplyPayload({
@@ -652,7 +610,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
             result,
             outcome: buildAgentRunTerminalOutcomeFromLifecycleEvent({
               phase: "error",
-              data: { ...result.meta, error: err.message },
+              data: { ...result.meta, error: message },
             }),
             behavior: {
               kind: "command-rpc",
@@ -722,16 +680,16 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
         );
         continue;
       }
-      const errorLifecycleFields = resolveAgentRunErrorLifecycleFields(
-        err,
-        params.opts.abortSignal,
-      );
       lifecycle.emitBasicError(err instanceof Error ? err : new Error("Agent run failed"), {
-        ...errorLifecycleFields,
+        ...resolveAgentRunErrorLifecycleFields(err, params.opts.abortSignal),
         ...(!executionStarted ? { executionStarted: false, providerStarted: false } : {}),
+        ...resolveAgentRunFailureNotice(err, cfg),
       });
       await fallbackTrajectoryRecorder?.flush();
       await deferredLifecycle.complete();
+      if (!executionStarted) {
+        markRunNeverStarted(err, params.opts.abortSignal);
+      }
       throw err;
     }
   }
@@ -747,6 +705,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
     sessionEntry,
     lifecycleGeneration,
     effectiveTurnThinkLevel,
+    effectiveTurnThinkingCatalog,
     maintenanceAuthProfile,
     compactionAccounting: compactionAccounting.fact,
     compactionRequestBudget: compactionAccounting.requestBudget,

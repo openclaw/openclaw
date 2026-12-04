@@ -13,17 +13,22 @@ import {
   type AuthProfileCredential as ProfileEntry,
   type AuthProfileEligibilityReasonCode,
   externalCliDiscoveryScoped,
-  ensureAuthProfileStore,
+  ensureAuthProfileStoreAsync,
   listProfilesForProvider,
   resolveAuthProfileDisplayLabel,
   resolveAuthProfileEligibility,
+  isProfileInCooldown,
+  resolveProfilesUnavailableReason,
   upsertAuthProfileWithLock,
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileOrderWithMetadata } from "../../agents/auth-profiles/order.js";
 import { getScopedAuthProfileEnv } from "../../agents/auth-profiles/store.js";
+import { prepareAuthProfileModelProbe } from "../../agents/auth-profiles/usage.js";
+import { CONNECTION_CHECK_PROMPT } from "../../agents/connection-check.js";
 import { describeFailoverError } from "../../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as PROBE_STATUS_BY_FAILOVER_REASON } from "../../agents/failover/probe-status.js";
-import type { FailoverReason } from "../../agents/failover/signal.js";
+import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
+import type { RunIsolatedCompletionParams } from "../../agents/isolated-completion-types.js";
 import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
 import {
   hasSyntheticLocalProviderAuthConfig,
@@ -34,9 +39,8 @@ import {
   resolveUsableCustomProviderApiKey,
 } from "../../agents/model-auth.js";
 import { findNormalizedProviderValue, normalizeProviderId } from "../../agents/model-selection.js";
-import { readPreparedModelCatalog } from "../../agents/prepared-model-catalog.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
-import { formatCliCommand } from "../../cli/command-format.js";
+import { prepareLocalCapabilityAccountSecrets } from "../../cli/capability-cli/local-account-secrets.js";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { resolveMergedModelProviderEntry } from "../../config/model-provider-config.js";
 import {
@@ -44,25 +48,24 @@ import {
   copyConfigResolutionFactsExcept,
   resolveConfigSecretRef,
 } from "../../config/resolution-facts.js";
+import type { ModelApi } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   hasConfiguredSecretInput,
   normalizeSecretInputString,
   resolveSecretInputRef,
 } from "../../config/types.secrets.js";
-import type {
-  EmbeddedStateLockHandle,
-  EmbeddedStateSignalProcess,
-} from "../../infra/embedded-state-lock.js";
-import type { GatewayLockIdentity, GatewayLockOptions } from "../../infra/gateway-lock.js";
 import { type SecretRefResolveCache, resolveSecretRefString } from "../../secrets/resolve.js";
 import { appendConfigPathSegment } from "../../shared/dot-path.js";
+import { monotonicNow } from "../../shared/monotonic-time.js";
 import { redactStatusSecrets as redactAuthProbeError } from "../status-all/format.js";
 import { createAuthProbeWork, disposeAuthProbeDirectory } from "./list.probe.cleanup.js";
-import { buildProbeCandidateMap, selectProbeModel } from "./list.probe.models.js";
+import {
+  buildProbeCandidateMap,
+  loadProbeModelCatalog,
+  selectProbeModel,
+} from "./list.probe.models.js";
 import { formatMs } from "./shared.js";
-
-const PROBE_PROMPT = "Reply with OK. Do not use tools.";
 
 export { redactAuthProbeError };
 
@@ -79,11 +82,7 @@ export type AuthProbeStatus =
 /** Reason code for probes that never reached a model call. */
 export type AuthProbeReasonCode =
   | "excluded_by_auth_order"
-  | "missing_credential"
-  | "expired"
-  | "invalid_expires"
-  | "unresolved_ref"
-  | "ineligible_profile"
+  | keyof typeof ELIGIBILITY_PROBE_ERRORS
   | "no_model";
 
 export type AuthProbeResult = {
@@ -104,6 +103,8 @@ type AuthProbeTarget = Pick<
   "provider" | "profileId" | "label" | "source" | "mode"
 > & {
   model?: { provider: string; model: string } | null;
+  /** Only a named Gateway check carries the selected account’s recovery. */
+  recovery?: RunIsolatedCompletionParams["accountProbe"];
   boundValue?: string;
   useRuntimeAuth?: boolean;
 };
@@ -131,32 +132,20 @@ function buildNoModelProbeResult(target: AuthProbeTarget): AuthProbeResult {
   });
 }
 
-export type AuthProbeSummary = {
-  startedAt: number;
-  finishedAt: number;
-  durationMs: number;
-  totalTargets: number;
-  options: Omit<AuthProbeOptions, "includeDirectKeys">;
-  results: AuthProbeResult[];
-};
-
 export type AuthProbeOptions = {
   provider?: string;
   profileIds?: string[];
+  selectedProfileApi?: ModelApi;
   includeDirectKeys?: boolean;
   timeoutMs: number;
   concurrency: number;
-  maxTokens: number;
+  /** Optional output cap; unset sends no cap, matching chat (see CONNECTION_CHECK_PROMPT). */
+  maxTokens?: number;
 };
-
-export function mapFailoverReasonToProbeStatus(reason?: string | null): AuthProbeStatus {
-  return reason
-    ? (PROBE_STATUS_BY_FAILOVER_REASON[reason as FailoverReason] ?? "unknown")
-    : "unknown";
-}
 
 const ELIGIBILITY_PROBE_ERRORS = {
   expired: "token credentials are expired.",
+  refresh_failed: "the OAuth refresh failed; sign in again.",
   invalid_expires: "token expires must be a positive Unix ms timestamp.",
   missing_credential: "no inline credential or SecretRef is configured.",
   unresolved_ref: "configured SecretRef could not be resolved.",
@@ -169,6 +158,7 @@ function mapEligibilityReasonToProbeReasonCode(
   switch (reasonCode) {
     case "missing_credential":
     case "expired":
+    case "refresh_failed":
     case "invalid_expires":
     case "unresolved_ref":
       return reasonCode;
@@ -187,11 +177,6 @@ function resolveProbeSecretRef(profile: ProfileEntry, cfg: OpenClawConfig) {
       .ref;
   }
   return null;
-}
-
-function formatUnresolvedRefProbeError(refLabel: string): string {
-  const legacyLine = "Auth profile credentials are missing or expired.";
-  return `${legacyLine}\n↳ Auth reason [unresolved_ref]: could not resolve SecretRef "${refLabel}".`;
 }
 
 function createProbeConfig(cfg: OpenClawConfig, target: AuthProbeTarget): OpenClawConfig {
@@ -235,59 +220,6 @@ function createProbeConfig(cfg: OpenClawConfig, target: AuthProbeTarget): OpenCl
   return next;
 }
 
-async function resolveConfiguredProbeCredential(params: {
-  cfg: OpenClawConfig;
-  input: unknown;
-  path: string;
-  cache: SecretRefResolveCache;
-}): Promise<string | null> {
-  const ref = resolveConfigSecretRef({
-    config: params.cfg,
-    path: params.path,
-    value: params.input,
-    defaults: params.cfg.secrets?.defaults,
-  });
-  if (!ref) {
-    return normalizeSecretInputString(params.input) ?? null;
-  }
-  try {
-    return await resolveSecretRefString(ref, {
-      config: params.cfg,
-      env: process.env,
-      cache: params.cache,
-    });
-  } catch {
-    return null;
-  }
-}
-
-async function maybeResolveUnresolvedRefIssue(params: {
-  cfg: OpenClawConfig;
-  profile?: ProfileEntry;
-  cache: SecretRefResolveCache;
-}): Promise<{ reasonCode: "unresolved_ref"; error: string } | null> {
-  if (!params.profile) {
-    return null;
-  }
-  const ref = resolveProbeSecretRef(params.profile, params.cfg);
-  if (!ref) {
-    return null;
-  }
-  try {
-    await resolveSecretRefString(ref, {
-      config: params.cfg,
-      env: process.env,
-      cache: params.cache,
-    });
-    return null;
-  } catch {
-    return {
-      reasonCode: "unresolved_ref",
-      error: formatUnresolvedRefProbeError(`${ref.source}:${ref.provider}:${ref.id}`),
-    };
-  }
-}
-
 export async function buildProbeTargets(params: {
   cfg: OpenClawConfig;
   agentId?: string;
@@ -299,7 +231,7 @@ export async function buildProbeTargets(params: {
 }): Promise<{ targets: AuthProbeTarget[]; results: AuthProbeResult[] }> {
   const { cfg, agentDir, providers, modelCandidates, options, workspaceDir } = params;
   const authAliasLookupParams = { config: cfg, workspaceDir };
-  const store = ensureAuthProfileStore(agentDir, {
+  const store = await ensureAuthProfileStoreAsync(agentDir, {
     externalCli: externalCliDiscoveryScoped({
       config: cfg,
       allowKeychainPrompt: false,
@@ -312,21 +244,16 @@ export async function buildProbeTargets(params: {
   const providerFilter = options.provider?.trim();
   const providerFilterKey = providerFilter ? normalizeProviderId(providerFilter) : null;
   const profileFilter = new Set(normalizeUniqueStringEntries(options.profileIds));
+  const { selectedProfileApi } = options;
   const refResolveCache: SecretRefResolveCache = {};
   const candidates = buildProbeCandidateMap(modelCandidates);
-  const providersNeedingCatalog = providers.filter(
-    (provider) => !candidates.has(normalizeProviderId(provider)),
+  const requestedProviders = providerFilterKey
+    ? providers.filter((provider) => normalizeProviderId(provider) === providerFilterKey)
+    : providers;
+  const catalog = await loadProbeModelCatalog(
+    { config: cfg, agentId: params.agentId, agentDir, workspaceDir },
+    requestedProviders.filter((provider) => !candidates.has(normalizeProviderId(provider))),
   );
-  const catalog = providersNeedingCatalog.length
-    ? await readPreparedModelCatalog({
-        config: cfg,
-        ...(params.agentId ? { agentId: params.agentId } : {}),
-        ...(agentDir ? { agentDir } : {}),
-        ...(workspaceDir ? { workspaceDir } : {}),
-        readOnly: true,
-        providerDiscoveryProviderIds: providersNeedingCatalog,
-      })
-    : [];
   const targets: AuthProbeTarget[] = [];
   const results: AuthProbeResult[] = [];
   const appendTarget = (target: AuthProbeTarget) => {
@@ -337,12 +264,9 @@ export async function buildProbeTargets(params: {
     }
   };
 
-  for (const provider of providers) {
+  for (const provider of requestedProviders) {
     const providerKey = normalizeProviderId(provider);
     const authProviderKey = resolveProviderIdForAuth(providerKey, authAliasLookupParams);
-    if (providerFilterKey && providerKey !== providerFilterKey) {
-      continue;
-    }
 
     const model = selectProbeModel({
       provider: providerKey,
@@ -399,12 +323,28 @@ export async function buildProbeTargets(params: {
               provider: providerKey,
               env: process.env,
             })?.apiKey ?? null)
-          : await resolveConfiguredProbeCredential({
-              cfg,
-              input: configuredProvider?.apiKey,
-              path: `${appendConfigPathSegment("models.providers", configuredProviderEntry.providerKey)}.apiKey`,
-              cache: refResolveCache,
-            })
+          : await (async (): Promise<string | null> => {
+              const input = configuredProvider?.apiKey;
+              const configPath = `${appendConfigPathSegment("models.providers", configuredProviderEntry.providerKey)}.apiKey`;
+              const ref = resolveConfigSecretRef({
+                config: cfg,
+                path: configPath,
+                value: input,
+                defaults: cfg.secrets?.defaults,
+              });
+              if (!ref) {
+                return normalizeSecretInputString(input) ?? null;
+              }
+              try {
+                return await resolveSecretRefString(ref, {
+                  config: cfg,
+                  env: process.env,
+                  cache: refResolveCache,
+                });
+              } catch {
+                return null;
+              }
+            })()
         : null;
     const configuredMode =
       configuredProvider?.auth === "oauth" || configuredProvider?.auth === "token"
@@ -436,6 +376,7 @@ export async function buildProbeTargets(params: {
       store,
       provider: providerKey,
       forModel: model?.model,
+      readinessMode: selectedProfileApi ? "read-only" : "execution",
     });
     const allowedProfiles = orderResolution.hasExplicitOrder
       ? new Set(orderResolution.profileIds)
@@ -466,32 +407,87 @@ export async function buildProbeTargets(params: {
         includeConfigKey &&
         configuredReference.kind === "profile" &&
         profileId === configuredReference.profileId;
+      const excludedFromOrder = allowedProfiles && !allowedProfiles.has(profileId);
+      const eligibility =
+        !isConfigBoundProfile && (selectedProfileApi || excludedFromOrder)
+          ? resolveAuthProfileEligibility({ cfg, store, provider: providerKey, profileId })
+          : undefined;
       let issue: { reasonCode: AuthProbeReasonCode; error: string } | null;
       if (!isConfigBoundProfile && explicitOrder && !explicitOrder.includes(profileId)) {
         issue = {
           reasonCode: "excluded_by_auth_order",
           error: "Excluded by auth.order for this provider.",
         };
-      } else if (!isConfigBoundProfile && allowedProfiles && !allowedProfiles.has(profileId)) {
-        const eligibility = resolveAuthProfileEligibility({
-          cfg,
-          store,
-          provider: providerKey,
-          profileId,
-        });
+      } else if (eligibility && (!eligibility.eligible || excludedFromOrder)) {
         const reasonCode = mapEligibilityReasonToProbeReasonCode(eligibility.reasonCode);
         issue = {
           reasonCode,
           error: `Auth profile credentials are missing or expired.\n↳ Auth reason [${reasonCode}]: ${ELIGIBILITY_PROBE_ERRORS[reasonCode]}`,
         };
       } else {
-        issue = await maybeResolveUnresolvedRefIssue({ cfg, profile, cache: refResolveCache });
+        issue = await (async (): Promise<{
+          reasonCode: "unresolved_ref";
+          error: string;
+        } | null> => {
+          if (!profile) {
+            return null;
+          }
+          const ref = resolveProbeSecretRef(profile, cfg);
+          if (!ref) {
+            return null;
+          }
+          if (selectedProfileApi && profile.type === "token") {
+            // The Gateway already materialized this reference for its credential owner.
+            return profile.token
+              ? null
+              : { reasonCode: "unresolved_ref", error: ELIGIBILITY_PROBE_ERRORS.unresolved_ref };
+          }
+          try {
+            await resolveSecretRefString(ref, {
+              config: cfg,
+              env: process.env,
+              cache: refResolveCache,
+            });
+            return null;
+          } catch {
+            const refLabel = `${ref.source}:${ref.provider}:${ref.id}`;
+            const legacyLine = "Auth profile credentials are missing or expired.";
+            return {
+              reasonCode: "unresolved_ref",
+              error: `${legacyLine}\n↳ Auth reason [unresolved_ref]: could not resolve SecretRef "${refLabel}".`,
+            };
+          }
+        })();
       }
       if (issue) {
         results.push(buildProbeResult(target, { status: "unknown", ...issue }));
-      } else {
-        appendTarget(target);
+        continue;
       }
+      if (selectedProfileApi && model) {
+        // Only the pinned, saved Messages route has a verified single-request transport.
+        if (
+          profile?.provider === providerKey &&
+          (profile.type === "oauth" || profile.type === "token") &&
+          !profile.setup?.replacement &&
+          store.runtimePersistedProfileIds?.includes(profileId) &&
+          !store.runtimeExternalProfileIds?.includes(profileId)
+        ) {
+          target.recovery = {
+            ...prepareAuthProfileModelProbe({ store, profileId, modelId: model.model, agentDir }),
+            api: selectedProfileApi,
+          };
+        }
+        const view = target.recovery?.authStore ?? store;
+        if (isProfileInCooldown(view, profileId, undefined, model.model)) {
+          const reason =
+            resolveProfilesUnavailableReason({ store, profileIds: [profileId] }) ?? "unknown";
+          results.push(
+            buildProbeResult(target, { status: PROBE_STATUS_BY_FAILOVER_REASON[reason] }),
+          );
+          continue;
+        }
+      }
+      appendTarget(target);
     }
 
     if (filteredProfiles.length === 0 && profileFilter.size > 0) {
@@ -609,177 +605,8 @@ export async function buildProbeTargets(params: {
   return { targets, results };
 }
 
-async function probeTarget(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  agentDir: string;
-  workspaceDir: string;
-  target: AuthProbeTarget;
-  timeoutMs: number;
-  maxTokens: number;
-  abortSignal?: AbortSignal;
-}): Promise<AuthProbeResult> {
-  const { cfg, agentId, agentDir, workspaceDir, target, timeoutMs, maxTokens } = params;
-  // Marker credentials must be resolved by the runtime from config, but the
-  // "config" probe must reflect only that credential — empty the provider auth
-  // order and isolate the agent dir so stored profiles cannot satisfy it via
-  // failover. Direct bound values instead pin an isolated synthetic profile.
-  const probeConfig = createProbeConfig(cfg, target);
-  if (!target.model) {
-    return buildNoModelProbeResult(target);
-  }
-  const model = target.model;
-
-  let isolatedAgentDir: string | null = null;
-  let isolatedAuthEnv: NodeJS.ProcessEnv | undefined;
-  let isolatedProfileId: string | undefined;
-  let latencyMs: number | undefined;
-
-  const work = await createAuthProbeWork(params.abortSignal);
-  const buildResult = (status: AuthProbeResult["status"], error?: string): AuthProbeResult =>
-    buildProbeResult(target, {
-      status,
-      ...(error ? { error } : {}),
-      ...(latencyMs !== undefined ? { latencyMs } : {}),
-    });
-  try {
-    // A bound credential must not fall back to another stored profile.
-    if (target.boundValue || target.useRuntimeAuth) {
-      // Keep native, worker, and registry locators canonical across macOS's
-      // os.tmpdir() symlink (/var -> /private/var).
-      isolatedAgentDir = await fs.realpath(
-        await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-probe-")),
-      );
-      isolatedAuthEnv = cloneEnvWithPlatformSemantics(getScopedAuthProfileEnv() ?? process.env);
-    }
-    if (target.boundValue && !target.useRuntimeAuth && isolatedAgentDir) {
-      isolatedProfileId = `${target.provider}:probe-${crypto.randomUUID()}`;
-      const value = target.boundValue;
-      const profile: ProfileEntry =
-        target.mode === "oauth"
-          ? {
-              type: "oauth",
-              provider: target.provider,
-              access: value,
-              refresh: "not-a-real",
-              expires: Date.now() + 60 * 60 * 1000,
-            }
-          : target.mode === "token"
-            ? { type: "token", provider: target.provider, token: value }
-            : { type: "api_key", provider: target.provider, key: value };
-      const updated = await upsertAuthProfileWithLock({
-        profileId: isolatedProfileId,
-        credential: profile,
-        agentDir: isolatedAgentDir,
-      });
-      if (!updated) {
-        throw new Error("Could not prepare isolated auth check profile");
-      }
-    }
-    // Keep normal status reads from loading the inference runtime; only --probe needs it.
-    const { runIsolatedCompletion } = await import("../../agents/isolated-completion.js");
-    const result = await work.run(() =>
-      runIsolatedCompletion({
-        config: probeConfig,
-        agentId,
-        agentDir: isolatedAgentDir ?? agentDir,
-        workspaceDir,
-        provider: model.provider,
-        model: model.model,
-        authProfileId: isolatedProfileId ?? target.profileId,
-        ...(isolatedAgentDir ? { preparedModelRuntimeMode: "isolated-read-only" as const } : {}),
-        // Preserve the existing raw transport and persistent credential-refresh owner.
-        agentHarnessRuntimeOverride: "openclaw",
-        systemPrompt: "",
-        prompt: PROBE_PROMPT,
-        timeoutMs,
-        abortSignal: params.abortSignal,
-        thinkLevel: "off",
-        streamParams: { maxTokens },
-        outputTextPolicy: "strict-visible",
-        onRequestComplete: (durationMs) => {
-          latencyMs = Math.round(durationMs);
-        },
-      }),
-    );
-    if (!result.text.trim()) {
-      return buildResult("format", "The provider returned no visible text.");
-    }
-    return buildResult("ok");
-  } catch (err) {
-    const described = describeFailoverError(err);
-    return buildResult(
-      mapFailoverReasonToProbeStatus(described.reason),
-      redactAuthProbeError(described.message),
-    );
-  } finally {
-    await work.settle(async () => {
-      if (isolatedAgentDir) {
-        await disposeAuthProbeDirectory(isolatedAgentDir, isolatedAuthEnv);
-      }
-    });
-  }
-}
-
-async function runTargetsWithConcurrency(params: {
-  cfg: OpenClawConfig;
-  agentId?: string;
-  agentDir?: string;
-  workspaceDir?: string;
-  targets: AuthProbeTarget[];
-  options: AuthProbeOptions;
-  onProgress?: (update: { completed: number; total: number; label?: string }) => void;
-  abortSignal?: AbortSignal;
-}): Promise<AuthProbeResult[]> {
-  const { cfg, targets, options, onProgress } = params;
-  const { timeoutMs, maxTokens } = options;
-  const concurrency = Math.max(1, Math.min(targets.length || 1, options.concurrency));
-
-  const agentId = params.agentId ?? resolveDefaultAgentId(cfg);
-  const agentDir = params.agentDir ?? resolveAgentDir(cfg, agentId);
-  const workspaceDir = params.workspaceDir ?? resolveAgentWorkspaceDir(cfg, agentId);
-
-  await fs.mkdir(workspaceDir, { recursive: true });
-
-  let completed = 0;
-  return await pMap(
-    targets,
-    async (target) => {
-      onProgress?.({
-        completed,
-        total: targets.length,
-        label: `Checking ${target.provider}${target.profileId ? ` (${target.label})` : ""}`,
-      });
-      const result = await probeTarget({
-        cfg,
-        agentId,
-        agentDir,
-        workspaceDir,
-        target,
-        timeoutMs,
-        maxTokens,
-        abortSignal: params.abortSignal,
-      });
-      completed += 1;
-      onProgress?.({ completed, total: targets.length });
-      return result;
-    },
-    {
-      concurrency,
-      stopOnError: true,
-      ...(params.abortSignal ? { signal: params.abortSignal } : {}),
-    },
-  );
-}
-
-function formatActiveGatewayModelsProbeRefusal(identity: GatewayLockIdentity): string {
-  return `A Gateway is running for this state directory (pid ${identity.pid}, port ${identity.port}). Stop the Gateway first (${formatCliCommand("openclaw gateway stop")}), then rerun models status --probe.`;
-}
-
 type AuthProbeStateOwnership = {
   mode: "exclusive";
-  gatewayLockOptions?: GatewayLockOptions;
-  process?: EmbeddedStateSignalProcess;
 };
 
 /** Own canonical state only for direct CLI probes; Gateway RPC probes already run under its lock. */
@@ -790,62 +617,206 @@ export async function withAuthProbeStateOwnership<T>(
   if (!ownership) {
     return await run();
   }
-  const { acquireEmbeddedStateLock, createEmbeddedStateSignalBridge } =
-    await import("../../infra/embedded-state-lock.js");
-  const signalBridge = createEmbeddedStateSignalBridge(ownership.process ?? process);
-  let stateLock: EmbeddedStateLockHandle | null | undefined;
-  let work: Awaited<ReturnType<typeof createAuthProbeWork>> | undefined;
-  try {
-    work = await createAuthProbeWork(signalBridge.signal);
-    stateLock = await acquireEmbeddedStateLock({
-      options: ownership.gatewayLockOptions,
-      signal: signalBridge.signal,
-      formatActiveGatewayRefusal: formatActiveGatewayModelsProbeRefusal,
-    });
-    return await work.run(() => run(signalBridge.signal));
-  } finally {
-    const release = async () => {
+  const { runWithLocalStateOwner } = await import("../../cli/local-state-owner.js");
+  return await runWithLocalStateOwner({
+    method: "models status --probe",
+    params: {},
+    target: "model credentials",
+    onForeignOwner: "refuse",
+    onlineAlternative: "Omit --probe to read status without live checks.",
+    runLocal: async ({ signal }) => {
+      const work = await createAuthProbeWork(signal);
       try {
-        await stateLock?.release();
+        return await work.run(() => run(signal));
       } finally {
-        signalBridge.dispose();
+        // Ownership outlives a failed batch until its in-flight probes settle.
+        await work.settle(async () => {});
+        await work.settled;
       }
-    };
-    if (work) {
-      await work.settle(release);
-    } else {
-      await release();
-    }
-  }
+    },
+  });
 }
 
 export async function runAuthProbes(
   params: Parameters<typeof buildProbeTargets>[0] & {
-    onProgress?: Parameters<typeof runTargetsWithConcurrency>[0]["onProgress"];
+    onProgress?: (update: { completed: number; total: number; label?: string }) => void;
     stateOwnership?: AuthProbeStateOwnership;
   },
-): Promise<AuthProbeSummary> {
+) {
   return await withAuthProbeStateOwnership(params.stateOwnership, async (abortSignal) => {
     const startedAt = Date.now();
+    const startedAtMonotonic = monotonicNow();
     const plan = await buildProbeTargets(params);
 
     const totalTargets = plan.targets.length;
     params.onProgress?.({ completed: 0, total: totalTargets });
 
-    const results = totalTargets
-      ? await runTargetsWithConcurrency({
-          ...params,
-          targets: plan.targets,
-          abortSignal,
-        })
-      : [];
+    let results: AuthProbeResult[] = [];
+    if (totalTargets) {
+      const cfg = params.cfg;
+      const suppliedAgentId = params.agentId;
+      const suppliedAgentDir = params.agentDir;
+      const suppliedWorkspaceDir = params.workspaceDir;
+      const options = params.options;
+      const onProgress = params.onProgress;
+      const targets = plan.targets;
+      const { timeoutMs, maxTokens } = options;
+      const concurrency = Math.max(1, Math.min(targets.length || 1, options.concurrency));
 
-    const finishedAt = Date.now();
+      const agentId = suppliedAgentId ?? resolveDefaultAgentId(cfg);
+      const agentDir = suppliedAgentDir ?? resolveAgentDir(cfg, agentId);
+      const workspaceDir = suppliedWorkspaceDir ?? resolveAgentWorkspaceDir(cfg, agentId);
+
+      if (params.stateOwnership) {
+        await prepareLocalCapabilityAccountSecrets({ cfg, agentId });
+      }
+
+      await fs.mkdir(workspaceDir, { recursive: true });
+
+      let completed = 0;
+      results = await pMap(
+        targets,
+        async (target) => {
+          onProgress?.({
+            completed,
+            total: targets.length,
+            label: `Checking ${target.provider}${target.profileId ? ` (${target.label})` : ""}`,
+          });
+          const result = await (async (): Promise<AuthProbeResult> => {
+            const probeAbortSignal = abortSignal;
+            // Marker credentials must be resolved by the runtime from config, but the
+            // "config" probe must reflect only that credential — empty the provider auth
+            // order and isolate the agent dir so stored profiles cannot satisfy it via
+            // failover. Direct bound values instead pin an isolated synthetic profile.
+            const probeConfig = createProbeConfig(cfg, target);
+            if (!target.model) {
+              return buildNoModelProbeResult(target);
+            }
+            const model = target.model;
+
+            let isolatedAgentDir: string | null = null;
+            let isolatedAuthEnv: NodeJS.ProcessEnv | undefined;
+            let isolatedProfileId: string | undefined;
+            let latencyMs: number | undefined;
+
+            const work = await createAuthProbeWork(probeAbortSignal);
+            const buildResult = (
+              status: AuthProbeResult["status"],
+              error?: string,
+            ): AuthProbeResult =>
+              buildProbeResult(target, {
+                status,
+                ...(error ? { error } : {}),
+                ...(latencyMs !== undefined ? { latencyMs } : {}),
+              });
+            try {
+              // A bound credential must not fall back to another stored profile.
+              if (target.boundValue || target.useRuntimeAuth) {
+                // Keep native, worker, and registry locators canonical across macOS's
+                // os.tmpdir() symlink (/var -> /private/var).
+                isolatedAgentDir = await fs.realpath(
+                  await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-auth-probe-")),
+                );
+                isolatedAuthEnv = cloneEnvWithPlatformSemantics(
+                  getScopedAuthProfileEnv() ?? process.env,
+                );
+              }
+              if (target.boundValue && !target.useRuntimeAuth && isolatedAgentDir) {
+                isolatedProfileId = `${target.provider}:probe-${crypto.randomUUID()}`;
+                const value = target.boundValue;
+                const profile: ProfileEntry =
+                  target.mode === "oauth"
+                    ? {
+                        type: "oauth",
+                        provider: target.provider,
+                        access: value,
+                        refresh: "not-a-real",
+                        expires: Date.now() + 60 * 60 * 1000,
+                      }
+                    : target.mode === "token"
+                      ? { type: "token", provider: target.provider, token: value }
+                      : { type: "api_key", provider: target.provider, key: value };
+                const updated = await upsertAuthProfileWithLock({
+                  profileId: isolatedProfileId,
+                  credential: profile,
+                  agentDir: isolatedAgentDir,
+                });
+                if (!updated) {
+                  throw new Error("Could not prepare isolated auth check profile");
+                }
+              }
+              // Keep normal status reads from loading the inference runtime; only --probe needs it.
+              const { runIsolatedCompletion } = await import("../../agents/isolated-completion.js");
+              const completionResult = await work.run(() =>
+                runIsolatedCompletion({
+                  config: probeConfig,
+                  agentId,
+                  agentDir: isolatedAgentDir ?? agentDir,
+                  workspaceDir,
+                  provider: model.provider,
+                  model: model.model,
+                  authProfileId: isolatedProfileId ?? target.profileId,
+                  accountProbe: target.recovery,
+                  ...(isolatedAgentDir
+                    ? { preparedModelRuntimeMode: "isolated-read-only" as const }
+                    : {}),
+                  // Preserve the existing raw transport and persistent credential-refresh owner.
+                  agentHarnessRuntimeOverride: "openclaw",
+                  systemPrompt: "",
+                  prompt: CONNECTION_CHECK_PROMPT,
+                  timeoutMs,
+                  abortSignal: probeAbortSignal,
+                  thinkLevel: "off",
+                  ...(maxTokens !== undefined ? { streamParams: { maxTokens } } : {}),
+                  outputTextPolicy: "strict-visible",
+                  onRequestComplete: (durationMs) => {
+                    latencyMs = Math.round(durationMs);
+                  },
+                }),
+              );
+              if (!completionResult.text.trim()) {
+                return buildResult("format", "The provider returned no visible text.");
+              }
+              return buildResult("ok");
+            } catch (err) {
+              const described = describeFailoverError(err);
+              if (
+                described.reason === "rate_limit" &&
+                err instanceof IsolatedCompletionError &&
+                err.cause
+              ) {
+                await target.recovery?.recordSharedLimit(err.cause);
+              }
+              return buildResult(
+                described.reason
+                  ? (PROBE_STATUS_BY_FAILOVER_REASON[described.reason] ?? "unknown")
+                  : "unknown",
+                redactAuthProbeError(described.message),
+              );
+            } finally {
+              await work.settle(async () => {
+                if (isolatedAgentDir) {
+                  await disposeAuthProbeDirectory(isolatedAgentDir, isolatedAuthEnv);
+                }
+              });
+            }
+          })();
+          completed += 1;
+          onProgress?.({ completed, total: targets.length });
+          return result;
+        },
+        {
+          concurrency,
+          stopOnError: true,
+          ...(abortSignal ? { signal: abortSignal } : {}),
+        },
+      );
+    }
 
     return {
       startedAt,
-      finishedAt,
-      durationMs: finishedAt - startedAt,
+      finishedAt: Date.now(),
+      durationMs: Math.round(monotonicNow() - startedAtMonotonic),
       totalTargets,
       options: params.options,
       results: [...plan.results, ...results],
@@ -865,10 +836,9 @@ export function sortProbeResults(results: AuthProbeResult[]): AuthProbeResult[] 
   });
 }
 
-export function describeProbeSummary(summary: AuthProbeSummary): string {
+export function describeProbeSummary(summary: Awaited<ReturnType<typeof runAuthProbes>>): string {
   if (summary.totalTargets === 0) {
     return "No check targets.";
   }
   return `Checked ${summary.totalTargets} target${summary.totalTargets === 1 ? "" : "s"} in ${formatMs(summary.durationMs)}`;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

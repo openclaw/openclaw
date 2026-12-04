@@ -55,7 +55,11 @@ export function createAppleFmNative(pluginRoot: string) {
   async function helperPath(env?: NodeJS.ProcessEnv): Promise<string> {
     sourceDigest ??= fs
       .readFile(SOURCE)
-      .then((source) => createHash("sha256").update(source).digest("hex"));
+      .then((source) => createHash("sha256").update(source).digest("hex"))
+      .catch((error: unknown) => {
+        sourceDigest = undefined;
+        throw error;
+      });
     return path.join(
       resolveStateDir(env),
       "tools",
@@ -75,6 +79,19 @@ export function createAppleFmNative(pluginRoot: string) {
       }
       throw error;
     }
+  }
+
+  async function installedHelperState(command: string): Promise<"ready" | "stale" | "missing"> {
+    if (await helperExists(command)) {
+      return "ready";
+    }
+    const root = path.dirname(path.dirname(command));
+    for await (const previous of fs.glob("*-*/helper", { cwd: root })) {
+      if (await helperExists(path.join(root, previous))) {
+        return "stale";
+      }
+    }
+    return "missing";
   }
 
   async function invoke(
@@ -185,7 +202,7 @@ export function createAppleFmNative(pluginRoot: string) {
     }
   }
 
-  /** Only selected setup publishes the helper used by ordinary inference. */
+  /** Setup and upgrade repair publish the helper matching the bundled source and host. */
   async function prepareAppleFm(options: NativeOptions = {}): Promise<AppleFmFacts> {
     options.signal?.throwIfAborted();
     if (!supportsNativeModel()) {
@@ -210,6 +227,18 @@ export function createAppleFmNative(pluginRoot: string) {
     return infoSchema.parse(await invoke(command, ["info"], "", options));
   }
 
+  async function repairStaleHelper(
+    options: NativeOptions & { signal: AbortSignal },
+  ): Promise<void> {
+    options.signal.throwIfAborted();
+    if (
+      supportsNativeModel() &&
+      (await installedHelperState(await helperPath(options.env))) === "stale"
+    ) {
+      await prepareAppleFm(options);
+    }
+  }
+
   async function runAppleFm(request: object, options: NativeOptions = {}): Promise<AppleFmResult> {
     if (!supportsNativeModel()) {
       throw new Error(
@@ -217,13 +246,19 @@ export function createAppleFmNative(pluginRoot: string) {
       );
     }
     const command = await helperPath(options.env);
-    if (!(await helperExists(command))) {
+    const state = await installedHelperState(command);
+    if (state === "missing") {
       throw new Error(SETUP_REQUIRED);
+    }
+    if (state === "stale") {
+      throw new Error(
+        "The Apple Foundation Models helper is out of date. Retry after the Gateway rebuilds it. If repair fails, use Recheck & repair in Models.",
+      );
     }
     return resultSchema.parse(await invoke(command, ["run"], JSON.stringify(request), options));
   }
 
-  return { probe: probeAppleFm, prepare: prepareAppleFm, run: runAppleFm };
+  return { probe: probeAppleFm, prepare: prepareAppleFm, repairStaleHelper, run: runAppleFm };
 }
 
 export type AppleFmNative = ReturnType<typeof createAppleFmNative>;

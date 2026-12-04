@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { getApprovalReviewerId } from "../infra/approval-decision-events.js";
 import { sanitizeApprovalScope } from "../infra/approval-scope.js";
 import {
   sanitizeExecApprovalDisplayText,
@@ -9,6 +10,7 @@ import {
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
 import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
 import { resolvePluginApprovalTimeoutMs } from "../infra/plugin-approvals.js";
+import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.types.js";
 import type { OpenClawPluginNodeInvokePolicyContext } from "../plugins/types.js";
 import type { AgentRuntimeIdentity } from "./agent-runtime-identity-token.js";
 import {
@@ -18,6 +20,7 @@ import {
   type NodeInvokePlacementGrantAuthorization,
 } from "./node-invoke-placement-grant.js";
 import type { NodeSession } from "./node-registry.js";
+import { captureApprovalAuditBinding } from "./server-methods/approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./server-methods/approval-request-delivery.js";
 import { bindApprovalRequesterMetadata } from "./server-methods/approval-shared.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
@@ -44,35 +47,21 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
   nodeSession: NodeSession;
   risk: OpenClawPluginNodeInvokePolicyContext["risk"];
   standingGrantAuthorization: NodeInvokePlacementGrantAuthorization;
-  placementGrantAuthority?: {
-    agentId: string;
-    sessionKey: string;
-    runId: string;
-    assertCurrent: (request: {
-      pluginId: string;
-      command: string;
-      nodeId: string;
-      workspace: {
-        workspaceDir: string;
-        environmentId: string;
-        sessionId: string;
-        ownerEpoch: number;
-        sessionKey: string;
-      };
-    }) => void;
-  };
+  placementGrantAuthority?: NonNullable<
+    PluginRuntimeGatewayRequestScope["nodePlacementGrantAuthority"]
+  >;
   turnSource?: {
     channel?: unknown;
     to?: unknown;
     accountId?: unknown;
     threadId?: unknown;
   };
-  isCurrent: () => boolean;
 }): OpenClawPluginNodeInvokePolicyContext["approvals"] | undefined {
   const manager = params.context.pluginApprovalManager;
   if (!manager) {
     return undefined;
   }
+  const bindAudit = captureApprovalAuditBinding(params.callerIdentity);
   return {
     async request(input) {
       const timeoutMs = resolvePluginApprovalTimeoutMs(input.timeoutMs);
@@ -87,9 +76,6 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
         params.client?.internal?.pluginRuntimeOwnerId === params.pluginId
           ? params.client.internal.nodeInvokeApprovalSessionKey
           : undefined;
-      if (!params.isCurrent()) {
-        throw new Error("agent runtime approval authority is no longer active");
-      }
       const requestedDecisions =
         input.allowedDecisions === undefined
           ? undefined
@@ -126,9 +112,6 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
         risk: params.risk,
         nodeSession: params.nodeSession,
       });
-      if (!params.isCurrent()) {
-        throw new Error("agent runtime approval authority is no longer active");
-      }
       if (placementGrantResolution.kind === "granted") {
         params.standingGrantAuthorization.binding = placementGrantResolution.binding;
         return { id: placementGrantResolution.approvalId, decision: "allow-always" };
@@ -168,6 +151,12 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
       const record = manager.create(request, timeoutMs, `plugin:${randomUUID()}`);
       if (callerIdentity) {
         record.agentRuntimeDelegatedAuthority = callerIdentity.delegatedAuthority;
+        bindAudit?.(record, {
+          kind: "plugin",
+          pluginId: params.pluginId,
+          toolName: request.toolName,
+          toolCallId: callerIdentity.nodeInvokeToolCallId,
+        });
         if (callerIdentity.executionIdentity) {
           record.executionIdentityToken = callerIdentity.executionIdentity;
         }
@@ -194,17 +183,13 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
         getIosPushDelivery: () => params.context.pluginApprovalIosPushDelivery,
         source: "node-policy",
       });
-      let decision = manager.projectDecisionIfActive(record.id, await decisionPromise);
-      if (!params.isCurrent()) {
-        return { id: record.id, decision: null };
-      }
+      const decision = manager.projectDecisionIfActive(record.id, await decisionPromise);
       if (
         decision === "allow-once" &&
         !(await manager.consumeAllowOnce(record.id, `plugin.node.invoke:${record.id}`))
       ) {
         return { id: record.id, decision: null };
       }
-      decision = manager.projectDecisionIfActive(record.id, decision);
       if (
         !(await retainResolvedNodeInvokePlacementGrant({
           runtime: params.context.placementStandingGrants,
@@ -216,7 +201,8 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
       ) {
         return { id: record.id, decision: null };
       }
-      return { id: record.id, decision: params.isCurrent() ? decision : null };
+      const reviewerId = decision ? getApprovalReviewerId(record) : undefined;
+      return { id: record.id, decision, ...(reviewerId ? { reviewerId } : {}) };
     },
   };
 }

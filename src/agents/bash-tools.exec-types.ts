@@ -1,81 +1,46 @@
-import type { NodePermissionRequest } from "../../packages/gateway-protocol/src/node-permissions.js";
-/**
- * Shared type contracts for bash exec tools.
- * Defines defaults, approval follow-up payloads, elevated policy defaults, and
- * tool result details consumed across exec hosts and process controls.
- */
+import type {
+  RecordDeferredShellOutcome,
+  ShellCallReceipt,
+} from "../config/sessions/transcript-shell-receipt.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
-import type {
-  ExecApprovalDecision,
-  ExecAsk,
-  ExecHost,
-  ExecMode,
-  ExecSecurity,
-  ExecTarget,
-} from "../infra/exec-approvals.js";
+import type { ExecAsk, ExecMode, ExecSecurity } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer, ExecAutoReviewTranscript } from "../infra/exec-auto-review.js";
 import type { SafeBinProfileFixture } from "../infra/exec-safe-bin-policy.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
-import type { TerminationReason } from "../process/supervisor/types.js";
 import type { SecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
 import type { OperationalRunInstanceRef } from "./admitted-run-context.js";
+import type {
+  ExecApprovalFollowupOutcome,
+  ExecToolApprovalReview,
+} from "./bash-tools.exec-result.types.js";
+import type { ExecToolRoutingDefaults } from "./bash-tools.exec-routing.types.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import type { EmbeddedFullAccessBlockedReason } from "./embedded-agent-runner/types.js";
+import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import type { ExecReviewerConfig } from "./exec-auto-reviewer.js";
 import type { PreparedGitHubToolEnvironment } from "./github-tool-identity.types.js";
+import type { SpillOwner } from "./sessions/tools/private-temp-file.js";
 
-/** Failure categories used to explain exec process exits. */
-type ExecProcessFailureKind =
-  | "shell-command-not-found"
-  | "shell-not-executable"
-  | "overall-timeout"
-  | "no-output-timeout"
-  | "signal"
-  | "aborted"
-  | "runtime-error";
+/** Restart notification policy captured only for a durable launch. */
+export type DurableExecOptions = { notifyOnExit: boolean; notifyOnExitEmptySuccess: boolean };
 
-export type ExecExitFailureKind = Exclude<ExecProcessFailureKind, "runtime-error">;
-
-/** Normalized result of a spawned exec process. */
-export type ExecProcessOutcome =
-  | {
-      status: "completed";
-      exitCode: number;
-      exitSignal: NodeJS.Signals | number | null;
-      exitReason?: TerminationReason;
-      durationMs: number;
-      aggregated: string;
-      timedOut: false;
-      noOutputTimedOut?: boolean;
-    }
-  | {
-      status: "failed";
-      exitCode: number | null;
-      exitSignal: NodeJS.Signals | number | null;
-      exitReason?: TerminationReason;
-      durationMs: number;
-      aggregated: string;
-      timedOut: boolean;
-      noOutputTimedOut?: boolean;
-      failureKind: ExecProcessFailureKind;
-      oomScoreWrapperSelected?: boolean;
-      reason: string;
-    };
-
-/** Runtime defaults passed into exec/process tool factories. */
-export type ExecToolDefaults = {
+export type ExecToolDefaults = ExecToolRoutingDefaults & {
+  spillOwner?: SpillOwner;
+  /** Host-stamped participation context, never a tool argument. */
+  participation?: boolean;
+  /** Installed only by the managed embedded session that owns restart recovery. */
+  admitShellCall?: (callId: string) => Promise<ShellCallReceipt>;
+  /** Host-owned starting-directory boundary; this does not sandbox command arguments. */
+  participationRoot?: string;
+  /** Retained participant allowlist misses cannot be reopened by a host approval. */
+  participationDenyMisses?: boolean;
+  /** Stable checkout owner, independent of a command's selected working directory. */
+  scratchRoot?: string;
   hasCronTool?: boolean;
-  host?: ExecTarget;
   mode?: ExecMode;
   bypassHostApprovalFloors?: boolean;
-  security?: ExecSecurity;
-  ask?: ExecAsk;
   trigger?: string;
-  continuesConversation?: boolean;
-  node?: string;
-  /** Default working directory for node-host execution only. */
-  nodeCwd?: string;
   pathPrepend?: string[];
   safeBins?: string[];
   strictInlineEval?: boolean;
@@ -86,9 +51,16 @@ export type ExecToolDefaults = {
   config?: OpenClawConfig;
   /** Host-prepared non-secret environment and store projection exclusions. */
   preparedRunEnvironment?: PreparedGitHubToolEnvironment;
+  /** Public tool inputs prepared by the owner of this execution host. */
+  preparedLocalToolEnv?: Readonly<Record<string, string>>;
   /** An explicit snapshot, including an empty one, replaces local store access. */
   preparedStoreEnvironment?: Readonly<SecretStoreExecEnvironment>;
+  /** Host-prepared routing hint; remote workers have no Gateway session database. */
+  preparedSubagentExecution?: boolean;
+  /** Internal provider-attested worker fact; not an exec argument or environment override. */
+  workerMemoryBoundary?: "sandbox";
   autoReviewer?: ExecAutoReviewer;
+  createApprovalTransport?: (toolCallId: string, signal?: AbortSignal) => ExecApprovalTransport;
   /** Reads current attempt context only when a command needs review. */
   reviewTranscript?: () => ExecAutoReviewTranscript | undefined;
   agentId?: string;
@@ -109,6 +81,8 @@ export type ExecToolDefaults = {
   allowBackground?: boolean;
   /** Final run-local availability of the process continuation tool. */
   processToolAvailabilityRef?: { value?: boolean };
+  /** Final run-local availability of sessions_yield, the only way a one-shot run awaits an exit. */
+  sessionsYieldAvailabilityRef?: { value?: boolean };
   scopeKey?: string;
   sessionKey?: string;
   /** Executing session when tool policy is borrowed from a different session. */
@@ -135,6 +109,8 @@ export type ExecToolDefaults = {
   eventRouting?: EventSessionRoutingPolicy;
   messageProvider?: string;
   currentChannelId?: string;
+  /** Conversation reply destination, including a thread created from the arrival channel. */
+  currentMessagingTarget?: string;
   currentThreadTs?: string;
   /** Channel-owned sender/chat metadata. Exec subprocesses receive only sender/chat IDs. */
   channelContext?: PluginHookChannelContext;
@@ -149,11 +125,15 @@ export type ExecToolDefaults = {
 
 /** Request and approval context shared by Gateway and node execution hosts. */
 export type ExecHostCommandParams = {
+  admitShellDispatch?: () => Promise<RecordDeferredShellOutcome | undefined>;
+  spillOwner?: SpillOwner;
+  approvalTransport?: ExecApprovalTransport;
   command: string;
   env: Record<string, string>;
   requestedEnv?: Record<string, string>;
   timeoutSec?: number;
   defaultTimeoutSec: number;
+  participationDenyMisses?: boolean;
   security: ExecSecurity;
   ask: ExecAsk;
   bypassHostApprovalFloors?: boolean;
@@ -165,7 +145,9 @@ export type ExecHostCommandParams = {
   trigger?: string;
   agentId?: string;
   sessionKey?: string;
+  runId?: string;
   toolCallId?: string;
+  onApprovalReview?: (review: ExecToolApprovalReview) => void;
   /** Session UUID active when the approval was requested; pins the followup. */
   sessionId?: string;
   /** Session-store template, so the direct/denied followup can detect a rebind. */
@@ -183,16 +165,6 @@ export type ExecHostCommandParams = {
   approvalRunningNoticeMs: number;
   processContinuationAvailable?: boolean;
   trustedSafeBinDirs?: ReadonlySet<string>;
-};
-
-/** Outcome passed to approval follow-up factories after approved async exec. */
-export type ExecApprovalFollowupOutcome = {
-  status: "completed" | "failed";
-  exitCode: number | null;
-  exitReason?: TerminationReason;
-  timedOut: boolean;
-  aggregated: string;
-  reason?: string;
 };
 
 type ExecApprovalFollowupContext = {
@@ -216,76 +188,16 @@ export type ExecElevatedDefaults = {
   fullAccessBlockedReason?: EmbeddedFullAccessBlockedReason;
 };
 
-/** One model-backed approval review recorded on an exec tool call. */
-export type ExecToolApprovalReview = {
-  id: string;
-  label: string;
-  status: "in_progress" | "approved" | "denied" | "timed_out" | "aborted";
-  riskLevel?: string;
-  rationale?: string;
-};
-
-/** Structured details returned by exec tool calls. */
-export type ExecToolDetails = {
-  permissionMissing?: NodePermissionRequest;
-  approvalReviews?: readonly ExecToolApprovalReview[];
-  approvalReviewOutcome?: "approved" | "denied" | "reviewing";
-} & (
-  | {
-      status: "running";
-      sessionId: string;
-      pid?: number;
-      startedAt: number;
-      cwd?: string;
-      tail?: string;
-      followUp?: string;
-    }
-  | {
-      status: "completed" | "failed";
-      exitCode: number | null;
-      exitSignal?: NodeJS.Signals | number | null;
-      failureKind?: string;
-      reason?: "not-dispatched" | "outcome-unknown" | "policy-denied" | "permission-missing";
-      nodeInvokeFailure?: {
-        failureCode?: string;
-        message: string;
-        nodeCommandDispatched?: boolean;
-        requestSent?: boolean;
-      };
-      exitReason?: TerminationReason;
-      durationMs: number;
-      aggregated: string;
-      timedOut?: boolean;
-      noOutputTimedOut?: boolean;
-      cwd?: string;
-      nodeId?: string;
-    }
-  | {
-      status: "approval-pending";
-      approvalId: string;
-      approvalSlug: string;
-      expiresAtMs: number;
-      allowedDecisions?: readonly ExecApprovalDecision[];
-      host: ExecHost;
-      command: string;
-      cwd?: string;
-      nodeId?: string;
-      warningText?: string;
-    }
-  | {
-      status: "approval-unavailable";
-      reason:
-        | "initiating-platform-disabled"
-        | "initiating-platform-unsupported"
-        | "no-approval-route";
-      channel?: string;
-      channelLabel?: string;
-      accountId?: string;
-      sentApproverDms?: boolean;
-      host: ExecHost;
-      command: string;
-      cwd?: string;
-      nodeId?: string;
-      warningText?: string;
-    }
-);
+export function cloneExecElevatedDefaults(value: ExecElevatedDefaults): ExecElevatedDefaults {
+  return {
+    enabled: value.enabled,
+    allowed: value.allowed,
+    defaultLevel: value.defaultLevel,
+    ...(value.fullAccessAvailable !== undefined
+      ? { fullAccessAvailable: value.fullAccessAvailable }
+      : {}),
+    ...(value.fullAccessBlockedReason !== undefined
+      ? { fullAccessBlockedReason: value.fullAccessBlockedReason }
+      : {}),
+  };
+}

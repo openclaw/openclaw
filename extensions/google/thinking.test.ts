@@ -80,6 +80,12 @@ describe("Google transport thinking config", () => {
       expected: { includeThoughts: true, thinkingLevel: "LOW" },
     },
     {
+      name: "Gemini 3.5 Flash Medium uses native thinking level",
+      model: { id: "gemini-3.5-flash" },
+      options: { reasoning: "medium" },
+      expected: { includeThoughts: true, thinkingLevel: "MEDIUM" },
+    },
+    {
       name: "explicit Gemini 3 budget becomes a level",
       model: { id: "gemini-3-flash-preview" },
       options: { thinking: { enabled: true, budgetTokens: 8192 } },
@@ -155,7 +161,7 @@ describe("google thinking policy", () => {
     ["off", "LOW"],
     ["minimal", "LOW"],
     ["low", "LOW"],
-    ["medium", "HIGH"],
+    ["medium", "MEDIUM"],
     ["adaptive", undefined],
     ["high", "HIGH"],
     ["xhigh", "HIGH"],
@@ -169,8 +175,10 @@ describe("google thinking policy", () => {
   });
 
   it.each([
+    [0, "LOW"],
     [2048, "LOW"],
-    [2049, "HIGH"],
+    [2049, "MEDIUM"],
+    [8193, "HIGH"],
   ] as const)("maps Gemini 3 Pro budget %s to %s", (thinkingBudget, expected) => {
     expect(
       resolveGoogleGemini3ThinkingLevel({

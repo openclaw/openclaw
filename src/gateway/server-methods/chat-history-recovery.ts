@@ -1,60 +1,117 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  resolveActiveEmbeddedRunOwner,
-  resolveActiveEmbeddedRunHandleSessionId,
-} from "../../agents/embedded-agent-runner/runs.js";
+import { resolveActiveEmbeddedRunOwnerForOperation } from "../../agents/embedded-agent-runner/runs.js";
+import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
+import { findSessionControllerEntries } from "../../sessions/session-controller.state.js";
 import { projectInFlightRunSnapshot } from "../chat-inflight-snapshot.js";
-import { chatRunBelongsToSelectedAgent } from "../chat-run-owner.js";
+import { selectInFlightRun } from "../chat-inflight-snapshot.runtime.js";
 import type { ChatRunState } from "../server-chat-state.js";
+import { resolveSessionHistoryUnavailableMessage } from "../session-history-error.js";
+import {
+  captureGatewayScopeMatcher,
+  captureRuntimeSessionTarget,
+  type SessionRuntimeScope,
+} from "../session-runtime-scope.js";
+import type { GatewaySessionRow } from "../session-utils.types.js";
+import type { VisibleActiveSessionRunState } from "./shared-types.js";
 import type { RespondFn } from "./types.js";
 
-export function resolveEmbeddedAgentRunRecoverySnapshot(params: {
-  chatRunState: Pick<ChatRunState, "resolveBuffer" | "runs" | "registry">;
-  requestedSessionKey: string;
-  canonicalSessionKey: string;
-  sessionId?: string;
-  agentId?: string;
-  defaultAgentId?: string;
-}) {
-  const sessionId =
-    params.sessionId ??
-    resolveActiveEmbeddedRunHandleSessionId(params.canonicalSessionKey) ??
-    resolveActiveEmbeddedRunHandleSessionId(params.requestedSessionKey);
-  if (!sessionId) {
-    return undefined;
-  }
-  const owner = resolveActiveEmbeddedRunOwner(sessionId);
+export function selectEmbeddedAgentRecoveryRun(
+  params: SessionRuntimeScope & {
+    chatRunState: Pick<ChatRunState, "registry">;
+    requestedSessionKey: string;
+    canonicalSessionKey: string;
+    agentId?: string;
+    defaultAgentId?: string;
+  },
+) {
+  const matchesGateway = captureGatewayScopeMatcher(params.resolveGatewayContext);
+  const chat = captureRuntimeSessionTarget(params, {
+    sessionKey: params.canonicalSessionKey,
+    aliases: [params.requestedSessionKey],
+    agentId: params.agentId ?? params.defaultAgentId,
+  });
+  // The chat's controller entry owns its active turn; a rewind or reset does not move it.
+  const operations = findSessionControllerEntries(chat.sessionKey, chat).flatMap((entry) =>
+    entry.target !== undefined &&
+    entry.active &&
+    entry.attachment?.projectSessionActive !== false &&
+    matchesGateway(entry.active) &&
+    !entry.active.result
+      ? [entry.active]
+      : [],
+  );
+  const operation = operations.length === 1 ? operations[0] : undefined;
+  const owner = operation && resolveActiveEmbeddedRunOwnerForOperation(operation);
   if (!owner) {
     return undefined;
   }
   // Queued execution has its own runtime ID; history must retain the client
   // identity used by its live events and final reply.
   const registration = params.chatRunState.registry.peek(owner.runId);
-  const runId =
+  const source =
     registration &&
-    (registration.sessionKey === params.requestedSessionKey ||
-      registration.sessionKey === params.canonicalSessionKey) &&
-    chatRunBelongsToSelectedAgent({
-      agentId: registration.agentId,
-      sessionKey: registration.sessionKey,
-      selectedAgentId: params.agentId,
-      defaultAgentId: params.defaultAgentId,
-    })
+    getRpcSourceForGateway(registration.clientRunId, params.resolveGatewayContext, chat);
+  const runId =
+    registration && source?.input.claim?.operation === operation
       ? registration.clientRunId
       : owner.runId;
-  return projectInFlightRunSnapshot({
-    chatRunState: params.chatRunState,
-    runId,
-    startedAtMs: owner.startedAtMs,
-    sessionAbortable: true,
-  });
+  return { runId, startedAtMs: owner.startedAtMs };
+}
+
+/** Retry a history read only when ownership of its live text changed. */
+export function captureHistoryRunCut(
+  scope: Parameters<typeof selectEmbeddedAgentRecoveryRun>[0] & {
+    chatRunState: ChatRunState;
+    captureEventSeq?: Parameters<typeof projectInFlightRunSnapshot>[0]["captureEventSeq"];
+  },
+) {
+  const select = (params: typeof scope) =>
+    selectInFlightRun(params) ?? selectEmbeddedAgentRecoveryRun(params);
+  const bufferFor = (selected: ReturnType<typeof select>) =>
+    selected && scope.chatRunState.runs.get(selected.runId);
+  const before = bufferFor(select(scope));
+  const epoch = before?.liveTextEpoch;
+  const owner = before?.assistantItems ?? (before?.buffer ? before.liveTextGroup : undefined);
+  return (physicalPaths: SessionRuntimeScope["physicalPaths"]) => {
+    const after = select({ ...scope, physicalPaths });
+    const current = bufferFor(after);
+    // First output can join the page. Retry a retirement or the loss of a buffer that already held text.
+    if (
+      epoch !== current?.liveTextEpoch ||
+      (owner && owner !== (current?.assistantItems ?? current?.liveTextGroup))
+    ) {
+      return "run-changed" as const;
+    }
+    return (
+      after &&
+      projectInFlightRunSnapshot({
+        chatRunState: scope.chatRunState,
+        ...after,
+        captureEventSeq: scope.captureEventSeq,
+      })
+    );
+  };
+}
+
+export function applyHistoryActiveRun(
+  sessionInfo: GatewaySessionRow,
+  active: VisibleActiveSessionRunState,
+) {
+  sessionInfo.hasActiveRun = active.active;
+  if (active.runIds !== undefined) {
+    sessionInfo.activeRunIds = active.runIds;
+  }
+  if (active.active) {
+    sessionInfo.status = active.status ?? "running";
+  }
 }
 
 export type ChatHistoryMethod =
   | "chat.history"
   | "chat.startup"
   | "chat.message.get"
-  | "chat.predict";
+  | "chat.predict"
+  | "chat.pendingInputs.dismiss";
 
 export function respondChatHistoryUnavailable(
   method: ChatHistoryMethod,
@@ -70,4 +127,16 @@ export function respondChatHistoryUnavailable(
       retryAfterMs: 250,
     }),
   );
+}
+
+export function respondChatHistoryReadError(
+  method: ChatHistoryMethod,
+  respond: RespondFn,
+  error: unknown,
+): void {
+  const message = resolveSessionHistoryUnavailableMessage(error);
+  if (message === undefined) {
+    throw error;
+  }
+  respondChatHistoryUnavailable(method, respond, message);
 }

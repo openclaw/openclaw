@@ -2,21 +2,24 @@ import { createMemo, Show } from "solid-js";
 import "./chat-attribution.css";
 import { pathForRoute } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { SessionLink } from "../../../components/solid/session-link.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import type { ChatDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
-import { emptyLegacyContent, LitContent } from "../../../lit/solid-content.tsx";
-import { renderForwardedAvatar } from "../chat-avatar.ts";
+import { ForwardedAvatar, type ForwardedAvatarOptions } from "../chat-avatar-view.tsx";
+import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { readAutomationRun } from "../chat-turn-boundary.ts";
 
 registerChatMessageMetadataEnglish();
 
-export type ForwardedAttributionOptions = Parameters<typeof renderForwardedAvatar>[1] & {
+export type ForwardedAttributionOptions = ForwardedAvatarOptions & {
   mainKey?: string;
   basePath?: string;
-  linkSource?: boolean;
   updateCount?: number;
+  sourceOnly?: boolean;
+  displayFacts?: ChatDisplayFacts;
 };
 
 type ForwardedGroup = Pick<MessageGroup, "senderSession"> & Partial<Pick<MessageGroup, "messages">>;
@@ -37,8 +40,7 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
     Boolean(opts.agentId) &&
     sourceParsed.agentId !== opts.agentId;
   // Only agent-prefixed keys are navigable; legacy keys stay plain text.
-  const linkableSourceKey =
-    opts.linkSource !== false && sourceParsed ? sourceSessionKey : undefined;
+  const linkableSourceKey = sourceParsed ? sourceSessionKey : undefined;
   const sourceAgentDisplayName = sourceParsed
     ? opts.agents?.find((agent) => agent.id === sourceParsed.agentId)?.identity?.name?.trim() ||
       sourceParsed.agentId
@@ -65,6 +67,9 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
     sourceIsMainSession,
     sourceLabel,
     sourceAgentPrefix,
+    display: sourceLabel
+      ? undefined
+      : opts.displayFacts?.forRow(persistedMessageEntryId(group.messages?.[0]?.message)),
   };
 }
 
@@ -75,22 +80,21 @@ function ForwardedLink(props: { source: ForwardedSource; basePath?: string }) {
   const initialLabel = createMemo(
     () => props.source.sourceLabel ?? props.source.linkableSourceKey ?? "",
   );
-  const linkClass = createMemo(
-    () =>
-      `markdown-session-link${props.source.sourceLabel ? " markdown-session-link--titled" : ""}${props.source.sourceIsOtherAgent && props.source.sourceIsMainSession ? " markdown-session-link--agent" : ""}`,
-  );
   return (
     <Show
       when={props.source.cronJobId && props.source.cronRunSessionId}
       fallback={
-        <a
-          class={linkClass()}
-          role="link"
-          tabindex="0"
-          data-session-key={props.source.linkableSourceKey}
-        >
-          <span class="session-label" textContent={initialLabel()} />
-        </a>
+        <Show when={props.source.linkableSourceKey} keyed>
+          {(_sessionKey) => (
+            <SessionLink
+              sessionKey={props.source.linkableSourceKey}
+              label={initialLabel()}
+              titled={Boolean(props.source.sourceLabel)}
+              agent={Boolean(props.source.sourceIsOtherAgent && props.source.sourceIsMainSession)}
+              display={props.source.display}
+            />
+          )}
+        </Show>
       }
     >
       <a
@@ -117,17 +121,20 @@ export function ForwardedAttribution(props: {
   const initialPlainLabel = createMemo(
     () => source().sourceLabel ?? source().sourceSessionKey ?? "",
   );
-  const plainClass = createMemo(() =>
-    source().sourceLabel ? "markdown-session-link--titled" : undefined,
-  );
   const avatarAgentId = () =>
-    source().sourceIsOtherAgent && props.options.updateCount === undefined
+    source().sourceIsOtherAgent &&
+    !props.options.sourceOnly &&
+    props.options.updateCount === undefined
       ? source().sourceParsed?.agentId
       : undefined;
-  const avatar = createMemo(() => {
+  const hasAvatar = () => {
     const agentId = avatarAgentId();
-    return agentId ? renderForwardedAvatar(agentId, props.options) : emptyLegacyContent;
-  });
+    return Boolean(
+      agentId &&
+      (agentId === props.options.agentId ||
+        props.options.agents?.some((agent) => agent.id === agentId)),
+    );
+  };
   const from = () =>
     props.options.updateCount === undefined
       ? t("chat.messages.forwardedFrom")
@@ -147,6 +154,7 @@ export function ForwardedAttribution(props: {
         fallback={
           <Show
             when={source().sourceSessionKey}
+            keyed
             fallback={
               <span>
                 {props.options.updateCount === undefined
@@ -166,25 +174,14 @@ export function ForwardedAttribution(props: {
               </span>
             }
           >
-            <span>{from()}</span>{" "}
-            <Show when={source().sourceAgentPrefix}>
-              {(prefix) => (
-                <>
-                  <span>{prefix()} ·</span>{" "}
-                </>
-              )}
-            </Show>
-            <span
-              data-session-title-only={
-                source().sourceParsed && !source().cronJobId ? "" : undefined
-              }
-              data-session-key={
-                source().sourceParsed && !source().cronJobId ? source().sourceSessionKey : undefined
-              }
-              class={plainClass()}
-            >
-              <span class="session-label" textContent={initialPlainLabel()} />
-            </span>
+            {(_sessionKey) => (
+              <>
+                <span>{from()}</span>{" "}
+                <span class={{ "markdown-session-link--titled": Boolean(source().sourceLabel) }}>
+                  <span class="session-label" textContent={initialPlainLabel()} />
+                </span>
+              </>
+            )}
           </Show>
         }
       >
@@ -194,9 +191,9 @@ export function ForwardedAttribution(props: {
           fallback={<ForwardedLink source={source()} basePath={props.options.basePath} />}
         >
           <span class="chat-reply-attribution__agent">
-            <Show when={avatar() !== emptyLegacyContent}>
+            <Show when={hasAvatar()}>
               <span class="chat-reply-attribution__agent-avatar" aria-hidden="true">
-                <LitContent value={avatar()} />
+                <ForwardedAvatar agentId={avatarAgentId()} options={props.options} />
               </span>
             </Show>
             <Show

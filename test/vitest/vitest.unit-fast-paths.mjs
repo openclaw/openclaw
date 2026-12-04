@@ -9,6 +9,7 @@ import {
   gatewayDatabaseWorkerTestFiles,
   gatewayPluginTestFiles,
 } from "./vitest.gateway-server-paths.mjs";
+import { markdownTestFiles } from "./vitest.markdown-paths.mjs";
 import { pluginSdkLightTestFiles } from "./vitest.plugin-sdk-paths.mjs";
 import { isToolingIsolatedTestFile } from "./vitest.tooling-isolated-paths.mjs";
 import { getRepositoryFileInventory } from "./vitest.ui-paths.mjs";
@@ -83,6 +84,7 @@ export const forcedUnitFastTestFiles = [
   "src/acp/translator.prompt-prefix.test.ts",
   "src/acp/persistent-bindings.test.ts",
   "src/acp/server.startup.test.ts",
+  "src/agents/tools/web-search.clawrouter-perplexity.test.ts",
   "src/browser-lifecycle-cleanup.test.ts",
   "src/system-agent/assistant.configured.test.ts",
   "src/system-agent/system-agent.test.ts",
@@ -94,6 +96,8 @@ export const forcedUnitFastTestFiles = [
   "src/entry.version-fast-path.test.ts",
   "src/entry.test.ts",
   "src/flows/doctor-startup-channel-maintenance.test.ts",
+  // This source guard does not use Gateway runtime fixtures.
+  "src/gateway/client-callsites.guard.test.ts",
   "src/image-generation/openai-compatible-image-provider.test.ts",
   "src/install-sh-version.test.ts",
   "src/logger.test.ts",
@@ -101,12 +105,12 @@ export const forcedUnitFastTestFiles = [
   "src/mcp/openclaw-tools-serve.test.ts",
   "src/media-generation/registry.test.ts",
   "src/node-host/plugin-node-host.test.ts",
+  "src/node-host/invoke-system-run-plan.cwd.test.ts",
   "src/node-host/invoke-system-run-plan.test.ts",
   "src/pairing/setup-code.test.ts",
   "src/plugin-activation-boundary.test.ts",
   "src/proxy-capture/runtime.test.ts",
   "src/proxy-capture/store.sqlite.test.ts",
-  "src/security/audit-config-basics.test.ts",
   "src/security/audit-exec-surface.test.ts",
   "src/security/audit-extra.sync.test.ts",
   "src/security/audit-sandbox-docker-config.test.ts",
@@ -125,7 +129,6 @@ export const forcedUnitFastTestFiles = [
   "src/trajectory/metadata.test.ts",
   "src/tts/openai-compatible-speech-provider.test.ts",
   "src/tts/tts.test.ts",
-  "src/tts/status-config.test.ts",
   "src/tts/tts-config.test.ts",
   "packages/terminal-core/src/restore.test.ts",
   "packages/terminal-core/src/table.test.ts",
@@ -133,6 +136,7 @@ export const forcedUnitFastTestFiles = [
   "src/test-utils/temp-home.test.ts",
   "src/utils.test.ts",
   "src/version.test.ts",
+  "src/wizard/i18n/index.test.ts",
   "test/scripts/pr-ci-sweeper.reopen-timer.test.ts",
 ];
 const forcedUnitFastTestFileSet = new Set(forcedUnitFastTestFiles);
@@ -143,6 +147,7 @@ const broadUnitFastCandidatePatterns = prepareGlobPatterns(
   directoryPrefixForGlob,
 );
 const ownerRoutedUnitTestPatterns = [
+  ...markdownTestFiles,
   // This family proof belongs to the PostgreSQL conformance owner.
   "src/infra/database-engine/port-provider.postgres.test.ts",
   ...gatewayPluginTestFiles,
@@ -176,11 +181,10 @@ const ownerRoutedUnitTestPatterns = [
   "src/infra/update-managed-service-handoff-triage.test.ts",
   // Command compaction tests need the scoped runtime registry even when their
   // mocks live in a shared helper.
-  // Completion custody tests use real session/task SQLite and process-scoped state cleanup.
-  "src/agents/agent-harness-completion-delivery.test.ts",
-  "src/agents/agent-harness-completion-ownership.test.ts",
   "src/agents/agent-command.compaction-rotation.test.ts",
   "src/agents/agent-command.embedded-maintenance.test.ts",
+  "src/agents/agent-command.operator-direct-root.test.ts",
+  "src/agents/agent-command.sessions-send-system-events.test.ts",
   // Source plugin workers retain the agent runtime owner after test extraction.
   "src/agents/code-mode-quickjs.integration.test.ts",
   "src/agents/tool-surface-plan.provider-catalog.integration.test.ts",
@@ -219,7 +223,6 @@ const broadUnitFastCandidateSkipPatterns = prepareGlobPatterns(
     "src/proxy-capture/runtime.test.ts",
     "src/plugins/install.npm-spec.test.ts",
     "src/plugins/contracts/**/*.test.ts",
-    "src/pairing/pairing-store.test.ts",
     "src/plugin-sdk/browser-subpaths.test.ts",
     "src/security/**/*.test.ts",
     "src/secrets/**/*.test.ts",
@@ -276,12 +279,12 @@ const disqualifyingPatterns = [
   {
     code: "runtime-singleton-state",
     pattern:
-      /\b(?:drainGlobalSingletonLifecycleState|setActivePluginRegistry|resetPluginRuntimeStateForTest|reset.*ForTest)\s*\(/u,
+      /\b(?:drainGlobalSingletonLifecycleState|createPluginRegistryOwner|setActivePluginRegistry|resetPluginRuntimeStateForTest|reset.*ForTest)\s*\(/u,
   },
 ];
 
 const statefulTestHelperImportPattern =
-  /\bfrom\s+["']([^"']*(?:test-support|\.harness|\.test-mocks|prepared-model-runtime\.test-harness|message-action-runner\.test-helpers|computer-tool\.test-helpers)(?:\.js|\.ts)?)["']/gu;
+  /\bfrom\s+["']([^"']*(?:test-support|\.harness|\.(?:test|e2e)-mocks|\.test-harness|message-action-runner\.test-helpers|computer-tool\.test-helpers)(?:\.js|\.ts)?)["']/gu;
 const statefulTestHelperByKey = new Map();
 
 function importsStatefulTestHelper(cwd, file, source) {
@@ -369,15 +372,29 @@ function collectRepoTestFiles(cwd, selected) {
   if (cached) {
     return cached;
   }
-  const inventory = getRepositoryFileInventory(cwd, selected);
+  const roots = ["src/", "packages/", "test/"];
+  let inventory = new Set();
+  // A single glob per root filters non-test files before Git checks deleted-file
+  // metadata, while retaining untracked tests and each root's directory prefix.
+  for (const scope of selected ? [selected] : roots.map((root) => [`${root}**/*.test.ts`])) {
+    const files = getRepositoryFileInventory(cwd, scope, selected ? "literal" : "glob");
+    if (!files) {
+      inventory = null;
+      break;
+    }
+    for (const file of files) {
+      inventory.add(file);
+    }
+  }
   const files = inventory
     ? [...inventory]
         .map(normalizeRepoPath)
         .filter((file) => /^(?:src|packages|test)\//u.test(file) && file.endsWith(".test.ts"))
-    : (selected ??
-      ["src", "packages", "test"]
-        .flatMap((directory) => walkFiles(path.join(cwd, directory)))
-        .map((file) => normalizeRepoPath(path.relative(cwd, file))));
+    : selected?.every((file) => file.endsWith(".test.ts"))
+      ? selected
+      : roots
+          .flatMap((directory) => walkFiles(path.join(cwd, directory)))
+          .map((file) => normalizeRepoPath(path.relative(cwd, file)));
   walkedTestFilesByCwd.set(key, files);
   return files;
 }
@@ -402,6 +419,30 @@ function collectUnitFastCandidateInventory(cwd, selected) {
   // Git inventory and routing constants are stable for the lifetime of a config process.
   unitFastCandidateInventoryByCwd.set(cacheKey, inventory);
   return inventory;
+}
+
+export function prepareUnitFastTestFileInventory(files) {
+  const cwd = normalizeRepoPath(process.cwd());
+  if (unitFastCandidateInventoryByCwd.has(JSON.stringify([cwd, undefined]))) {
+    return;
+  }
+  const selected = [...new Set(files.map(normalizeRepoPath))].filter(
+    (file) =>
+      isUnitFastCandidateFile(file) &&
+      !unitFastCandidateInventoryByCwd.has(JSON.stringify([cwd, [file]])),
+  );
+  if (selected.length < 2) {
+    return;
+  }
+  const inventory = new Set(collectUnitFastCandidateInventory(cwd, selected));
+  // Carry this batch's membership into the existing per-file process snapshot.
+  // Do not analyze bodies or seed a full inventory for a partial selection.
+  for (const file of selected) {
+    unitFastCandidateInventoryByCwd.set(
+      JSON.stringify([cwd, [file]]),
+      inventory.has(file) ? [file] : [],
+    );
+  }
 }
 
 function normalizeScopedDir(dir) {
@@ -586,11 +627,19 @@ export function getUnitFastTestFilesForIncludePatterns(includePatterns, options 
     return [];
   }
   const compiledPatterns = prepareGlobPatterns(patterns);
+  const directories = [...new Set(patterns.map(directoryPrefixForGlob))];
   const candidates = patterns.every(
     (pattern) => pattern.endsWith(".test.ts") && literalGlobPrefix(pattern) === pattern,
   )
     ? collectUnitFastCandidateInventory(cwd, patterns)
-    : collectUnitFastCandidateInventory(cwd);
+    : directories.every(Boolean)
+      ? [
+          ...new Set(
+            // Git applies --deleted's metadata filter early only for one pathspec.
+            directories.flatMap((directory) => collectUnitFastCandidateInventory(cwd, [directory])),
+          ),
+        ]
+      : collectUnitFastCandidateInventory(cwd);
 
   const files = candidates
     .filter((file) => {
@@ -698,6 +747,10 @@ export function resolveUnitFastTestIncludePattern(file) {
   if (isUnitFastTestFile(normalized)) {
     return normalized;
   }
+  // An explicit test must not borrow another test file's lane.
+  if (normalized.endsWith(".test.ts")) {
+    return null;
+  }
   const siblingTestFile = normalized.replace(/\.ts$/u, ".test.ts");
   if (isUnitFastTimerTestFile(siblingTestFile)) {
     return null;
@@ -713,6 +766,9 @@ export function resolveUnitFastTimerTestIncludePattern(file) {
   if (isUnitFastTimerTestFile(normalized)) {
     return normalized;
   }
+  if (normalized.endsWith(".test.ts")) {
+    return null;
+  }
   const siblingTestFile = normalized.replace(/\.ts$/u, ".test.ts");
   return isUnitFastTimerTestFile(siblingTestFile) ? siblingTestFile : null;
 }
@@ -721,6 +777,9 @@ export function resolveUnitFastIsolatedTestIncludePattern(file) {
   const normalized = normalizeRepoPath(file);
   if (isUnitFastIsolatedTestFile(normalized)) {
     return normalized;
+  }
+  if (normalized.endsWith(".test.ts")) {
+    return null;
   }
   const siblingTestFile = normalized.replace(/\.ts$/u, ".test.ts");
   return isUnitFastIsolatedTestFile(siblingTestFile) ? siblingTestFile : null;

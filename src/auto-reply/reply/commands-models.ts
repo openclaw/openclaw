@@ -1,16 +1,15 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { resolveAgentDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
-import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import {
   resolveModelAuthLabel,
   resolveModelAuthLabelAsync,
 } from "../../agents/model-auth-label.js";
 import { normalizeProviderId } from "../../agents/model-selection.js";
-import { listOpenAIAuthProfileProvidersForAgentRuntime } from "../../agents/openai-routing.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
 } from "../../agents/prepared-model-runtime.errors.js";
+import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
@@ -98,48 +97,30 @@ function parseModelsArgs(raw: string): ParsedModelsCommand {
 type ProviderLabelParams = {
   provider: string;
   cfg: OpenClawConfig;
-  agentId?: string;
   agentDir?: string;
   workspaceDir?: string;
   sessionEntry?: ModelsCommandSessionEntry;
 };
 
-function resolveProviderLabelParams(params: ProviderLabelParams) {
-  const harnessPolicy = resolveAgentHarnessPolicy({
-    config: params.cfg,
-    provider: params.provider,
-    agentId: params.agentId,
-  });
-  const acceptedProviderIds = listOpenAIAuthProfileProvidersForAgentRuntime({
-    provider: params.provider,
-    harnessRuntime: harnessPolicy.runtime,
-    config: params.cfg,
-  });
-  return {
-    provider: params.provider,
-    acceptedProviderIds,
-    cfg: params.cfg,
-    sessionEntry: params.sessionEntry,
-    agentDir: params.agentDir,
-    workspaceDir: params.workspaceDir,
-  };
+function formatProviderLabel(params: ProviderLabelParams, authLabel: string | undefined): string {
+  const name = resolveProviderDisplayName(params.provider, { config: params.cfg });
+  if (!authLabel || authLabel === "unknown") {
+    return name;
+  }
+  return `${name} · 🔑 ${authLabel}`;
 }
 
-function formatProviderLabel(provider: string, authLabel: string | undefined): string {
-  if (!authLabel || authLabel === "unknown") {
-    return provider;
-  }
-  return `${provider} · 🔑 ${authLabel}`;
+/** A provider list entry keeps the id people type in `/models <provider>` beside its name. */
+function formatProviderEntry(provider: string, name: string, count?: number): string {
+  const details = [name === provider ? undefined : provider, count?.toString()].filter(Boolean);
+  return details.length ? `${name} (${details.join(", ")})` : name;
 }
 
 async function resolveProviderLabelAsync(params: ProviderLabelParams): Promise<string> {
-  return formatProviderLabel(
-    params.provider,
-    await resolveModelAuthLabelAsync(resolveProviderLabelParams(params)),
-  );
+  return formatProviderLabel(params, await resolveModelAuthLabelAsync(params));
 }
 
-/** @deprecated Use formatModelsAvailableHeaderAsync. Supported through 2026-12-31. */
+/** @deprecated Use formatModelsAvailableHeaderAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
 export function formatModelsAvailableHeader(params: {
   provider: string;
   total: number;
@@ -155,10 +136,7 @@ export function formatModelsAvailableHeader(params: {
     method: "formatModelsAvailableHeader",
     replacement: "formatModelsAvailableHeaderAsync",
   });
-  const providerLabel = formatProviderLabel(
-    params.provider,
-    resolveModelAuthLabel(resolveProviderLabelParams(params)),
-  );
+  const providerLabel = formatProviderLabel(params, resolveModelAuthLabel(params));
   return formatModelsHeader(params, providerLabel);
 }
 
@@ -235,7 +213,8 @@ async function buildModelsCommandReply(
   parsed: ParsedModelsCommand,
   data: PreparedModelsProviderData,
 ): Promise<ReplyPayload & { text: string }> {
-  const { byProvider, providers } = data;
+  const { byProvider, providers, providerNames } = data;
+  const nameOf = (provider: string) => providerNames?.get(provider) ?? provider;
   const availability =
     parsed.action === "list" && parsed.provider
       ? data.modelMenu?.byProvider.get(parsed.provider)
@@ -252,12 +231,13 @@ async function buildModelsCommandReply(
     ?.filter(
       (provider) => parsed.action !== "list" || !parsed.provider || parsed.provider === provider,
     )
-    .map((provider) => `${provider}: checking models…`)
+    .map((provider) => `${nameOf(provider)}: checking models…`)
     .join("\n");
   const withAvailability = (text: string) => [text, notice, checking].filter(Boolean).join("\n\n");
   const commandPlugin = params.surface ? getChannelPlugin(params.surface) : null;
   const providerInfos = providers.map((provider) => ({
     id: provider,
+    name: nameOf(provider),
     count: byProvider.get(provider)?.size ?? 0,
   }));
 
@@ -279,7 +259,10 @@ async function buildModelsCommandReply(
       text: withAvailability(
         [
           "Providers:",
-          ...providers.map((provider) => `- ${provider} (${byProvider.get(provider)?.size ?? 0})`),
+          ...providers.map(
+            (provider) =>
+              `- ${formatProviderEntry(provider, nameOf(provider), byProvider.get(provider)?.size ?? 0)}`,
+          ),
           "",
           "Use: /models <provider>",
           "Switch: /model <provider/model>",
@@ -308,7 +291,7 @@ async function buildModelsCommandReply(
         `Unknown provider: ${provider}`,
         "",
         "Available providers:",
-        ...providers.map((entry) => `- ${entry}`),
+        ...providers.map((entry) => `- ${formatProviderEntry(entry, nameOf(entry))}`),
         "",
         "Use: /models <provider>",
       ].join("\n"),
@@ -365,13 +348,14 @@ async function buildModelsCommandReply(
   const effectivePageSize = all ? total : pageSize;
   const pageCount = Math.ceil(total / effectivePageSize);
   const safePage = all ? 1 : Math.max(1, Math.min(page, pageCount));
+  const pageSizeSuffix = pageSize === PAGE_SIZE_DEFAULT ? "" : ` limit=${pageSize}`;
 
   if (!all && page !== safePage) {
     return {
       text: [
         `Page out of range: ${page} (valid: 1-${pageCount})`,
         "",
-        `Try: /models list ${provider} ${safePage}`,
+        `Try: /models list ${provider} ${safePage}${pageSizeSuffix}`,
         `All: /models list ${provider} all`,
       ].join("\n"),
     };
@@ -391,7 +375,7 @@ async function buildModelsCommandReply(
   }
   lines.push("", "Switch: /model <provider/model>");
   if (!all && safePage < pageCount) {
-    lines.push(`More: /models list ${provider} ${safePage + 1}`);
+    lines.push(`More: /models list ${provider} ${safePage + 1}${pageSizeSuffix}`);
   }
   if (!all) {
     lines.push(`All: /models list ${provider} all`);

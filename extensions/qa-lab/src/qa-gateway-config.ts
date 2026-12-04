@@ -28,12 +28,12 @@ import type { QaRuntimeSelection, RuntimeId } from "./runtime-id.js";
 
 export { normalizeQaThinkingLevel, type QaThinkingLevel } from "./qa-thinking.js";
 
-const DEFAULT_QA_CONTROL_UI_ALLOWED_ORIGINS = Object.freeze([
+const DEFAULT_QA_CONTROL_UI_ALLOWED_ORIGINS: readonly string[] = [
   "http://127.0.0.1:18789",
   "http://localhost:18789",
   "http://127.0.0.1:43124",
   "http://localhost:43124",
-]);
+];
 
 // External runtimes such as ACPX must be selected by the fixture that needs them.
 export const QA_BASE_RUNTIME_PLUGIN_IDS = Object.freeze(["memory-core"]);
@@ -159,15 +159,16 @@ export function buildQaGatewayConfig(params: {
     ]),
   ];
   const resolveModelEntry = (modelRef: string) => {
-    // Codex owns its app-server transport. OpenClaw provider params would make
-    // the forced parity cell an authored route that Codex correctly rejects.
+    const runtimePolicy =
+      params.runtimeSelection === "configured" && params.forcedRuntime
+        ? { agentRuntime: { id: params.forcedRuntime } }
+        : {};
+    // Codex owns its app-server transport. Authored provider parameters can trigger fallback.
     if (params.forcedRuntime === "codex") {
-      if (params.runtimeSelection === "configured") {
-        return { agentRuntime: { id: "codex" as const } };
-      }
-      return {};
+      return runtimePolicy;
     }
     return {
+      ...runtimePolicy,
       params: provider.resolveModelParams({
         modelRef,
         fastMode: params.fastMode,

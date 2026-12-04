@@ -1,21 +1,202 @@
-import type { DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
-import { expressionBuilder } from "kysely";
+import type { Generated } from "kysely";
+import { sql } from "kysely";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
+import {
+  ensureSessionUsageTables,
+  SESSION_USAGE_TABLES,
+} from "../state/openclaw-agent-session-usage-schema.js";
+import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { chunkItems } from "../utils/chunk-items.js";
+import { engineIndexHint } from "./database-engine/index-hint.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "./kysely-sync.js";
+import { boundedUsageCacheColumn, usageCacheJsonText } from "./session-cost-usage-expressions.js";
 import {
   USAGE_COST_PARTITION_SCOPE,
+  readUsageCostPartitionKey,
   usageCostPartitionKey,
   type UsageCostPartition,
 } from "./session-cost-usage-partitions.js";
+import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import { USAGE_COST_ROLLUP_SCOPE } from "./session-cost-usage-rollup-codec.js";
+import { UNTIMESTAMPED_USAGE_QUARTER, type SessionUsageRows } from "./session-cost-usage-rows.js";
+import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
+type Owned<T> = T & { source_id: number };
+/** First-use SQLite tables outside the generated agent schema (`ensureSessionUsageTables`). */
+type UsageTablesDatabase = CacheDatabase & {
+  session_usage_sources: {
+    source_id: Generated<number>;
+    rollup_key: string;
+    pricing_fingerprint: string;
+    rollup_updated_at: number;
+  };
+  session_usage_quarters: Owned<SessionUsageRows["quarters"][number]>;
+  session_usage_models: Owned<SessionUsageRows["models"][number]>;
+  session_usage_tools: Owned<SessionUsageRows["tools"][number]>;
+};
+// Quarter rows share partition keys and lifetime; every partition deletion removes both.
+const PARTITION_SCOPES = [USAGE_COST_PARTITION_SCOPE, USAGE_COST_QUARTER_SCOPE];
+const USAGE_ROW_TABLES = [
+  "session_usage_tools",
+  "session_usage_models",
+  "session_usage_quarters",
+] as const;
+
+/** Quarter-time range of a `YYYY-MM-01` partition month. */
+function usageMonthRange(date: string): [number, number] {
+  const year = Number(date.slice(0, 4));
+  const month = Number(date.slice(5, 7)) - 1;
+  return [Date.UTC(year, month, 1), Date.UTC(year, month + 1, 1)];
+}
+
+export type SessionUsageRowsWrite = {
+  rollupId: string;
+  pricingFingerprint: string;
+  /** The rollup row's `updated_at`; readers count rows only while both match. */
+  updatedAt: number;
+  /** Months to rewrite, or every month when `replace` is set. */
+  months: ReadonlyArray<{ date: string; rows: SessionUsageRows }>;
+  removedDates?: readonly string[];
+  replace: boolean;
+  untimestamped: SessionUsageRows;
+};
+
+/**
+ * Replace a source's report rows for the months its refresh rewrote, in the
+ * rollup's own write transaction, and record the rollup update they belong to.
+ */
+export function writeSessionUsageRowsInDatabase(
+  db: EngineConnection,
+  params: readonly SessionUsageRowsWrite[],
+): void {
+  if (params.length === 0 || !ensureSessionUsageTables(db)) {
+    return;
+  }
+  assertUsagePartitionWorker();
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  for (const write of params) {
+    const sourceId = executeSqliteQuerySync(
+      db,
+      kysely
+        .insertInto("session_usage_sources")
+        .values({
+          rollup_key: write.rollupId,
+          pricing_fingerprint: write.pricingFingerprint,
+          rollup_updated_at: write.updatedAt,
+        })
+        .onConflict((conflict) =>
+          conflict.column("rollup_key").doUpdateSet((eb) => ({
+            pricing_fingerprint: eb.ref("excluded.pricing_fingerprint"),
+            rollup_updated_at: eb.ref("excluded.rollup_updated_at"),
+          })),
+        )
+        .returning("source_id"),
+    ).rows[0]!.source_id;
+    const ranges: Array<[number, number]> = write.replace
+      ? [[Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]]
+      : [
+          [UNTIMESTAMPED_USAGE_QUARTER, UNTIMESTAMPED_USAGE_QUARTER + 1],
+          ...[...write.months.map(({ date }) => date), ...(write.removedDates ?? [])].map(
+            usageMonthRange,
+          ),
+        ];
+    for (const table of USAGE_ROW_TABLES) {
+      for (const [start, end] of ranges) {
+        executeSqliteQuerySync(
+          db,
+          kysely
+            .deleteFrom(table)
+            .where("source_id", "=", sourceId)
+            .where("quarter_time", ">=", start)
+            .where("quarter_time", "<", end),
+        );
+      }
+    }
+    const rows = [write.untimestamped, ...write.months.map((month) => month.rows)];
+    const owned = <T>(values: T[]) => values.map((value) => ({ ...value, source_id: sourceId }));
+    // Parents first: model and tool rows reference their quarter row.
+    for (const batch of chunkItems(
+      rows.flatMap((month) => month.quarters),
+      100,
+    )) {
+      executeSqliteQuerySync(db, kysely.insertInto("session_usage_quarters").values(owned(batch)));
+    }
+    for (const batch of chunkItems(
+      rows.flatMap((month) => month.models),
+      100,
+    )) {
+      executeSqliteQuerySync(db, kysely.insertInto("session_usage_models").values(owned(batch)));
+    }
+    for (const batch of chunkItems(
+      rows.flatMap((month) => month.tools),
+      100,
+    )) {
+      executeSqliteQuerySync(db, kysely.insertInto("session_usage_tools").values(owned(batch)));
+    }
+  }
+}
+
+/** Whether this store holds report usage rows yet (SQLite, after the first usage write). */
+function hasSessionUsageTables(db: EngineConnection): boolean {
+  return (
+    !isPostgresSqlConnection(db) && SESSION_USAGE_TABLES.every((table) => tableExists(db, table))
+  );
+}
+
+/**
+ * Rollup update each source's report rows belong to; readers compare it with the rollup row.
+ * Undefined on PostgreSQL, which keeps no report rows.
+ */
+export function readSessionUsageSourceUpdatesInDatabase(
+  db: EngineConnection,
+  rollupIds?: readonly string[],
+): Map<string, number> | undefined {
+  if (isPostgresSqlConnection(db)) {
+    return undefined;
+  }
+  const updates = new Map<string, number>();
+  if (!hasSessionUsageTables(db)) {
+    return updates;
+  }
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  for (const ids of rollupIds ? chunkItems([...new Set(rollupIds)], 100) : [undefined]) {
+    const query = kysely
+      .selectFrom("session_usage_sources")
+      .select(["rollup_key", "rollup_updated_at"])
+      .$if(ids !== undefined, (current) => current.where("rollup_key", "in", ids!));
+    for (const row of iterateSqliteQuerySync(db, query)) {
+      updates.set(row.rollup_key, row.rollup_updated_at);
+    }
+  }
+  return updates;
+}
+
+/** Remove the report rows of rollups whose rows the caller deletes. */
+function deleteSessionUsageSourcesInDatabase(db: EngineConnection, rollupIds: readonly string[]) {
+  if (!hasSessionUsageTables(db)) {
+    return;
+  }
+  const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
+  for (const batch of chunkItems(rollupIds, 100)) {
+    const sources = kysely
+      .selectFrom("session_usage_sources")
+      .select("source_id")
+      .where("rollup_key", "in", batch);
+    for (const table of USAGE_ROW_TABLES) {
+      executeSqliteQuerySync(db, kysely.deleteFrom(table).where("source_id", "in", sources));
+    }
+    executeSqliteQuerySync(
+      db,
+      kysely.deleteFrom("session_usage_sources").where("rollup_key", "in", batch),
+    );
+  }
+}
 
 function assertUsagePartitionWorker(): void {
   if (isMainThread) {
@@ -23,39 +204,53 @@ function assertUsagePartitionWorker(): void {
   }
 }
 
+function indexedUsageCacheEntries(db: EngineConnection) {
+  // Keep range probes indexed even when statistics still describe a one-row cache.
+  return (
+    /* kysely-allow-raw: SQLite's table index hint follows the alias; PostgreSQL omits it. */
+    sql<DB["cache_entries"]>`"cache_entries"`.as<"cache_entries">(
+      sql`"cache_entries" ${engineIndexHint(db, "sqlite_autoindex_cache_entries_1")}`,
+    )
+  );
+}
+
 export function deleteSessionCostUsagePartitionsInDatabase(
-  db: DatabaseSync,
-  params: {
+  db: EngineConnection,
+  params: readonly {
     rollupId: string;
     removedDates?: string[];
     replacePartitions?: boolean;
-  },
+  }[],
 ): void {
   assertUsagePartitionWorker();
   const kysely = getNodeSqliteKysely<CacheDatabase>(db);
-  if (params.replacePartitions) {
+  const entries = indexedUsageCacheEntries(db);
+  // Combining ranges lets stale small-table statistics turn a refresh into a full scan.
+  for (const row of params.filter((param) => param.replacePartitions)) {
     executeSqliteQuerySync(
       db,
       kysely
-        .deleteFrom("cache_entries")
-        .where("scope", "=", USAGE_COST_PARTITION_SCOPE)
-        .where("key", ">=", `${params.rollupId}\0`)
-        .where("key", "<", `${params.rollupId}\u0001`),
+        .deleteFrom(entries)
+        .where("scope", "in", PARTITION_SCOPES)
+        .where("key", ">=", usageCostPartitionKey(row.rollupId, ""))
+        .where("key", "<=", usageCostPartitionKey(row.rollupId, "\uffff")),
     );
   }
-  for (const date of params.removedDates ?? []) {
+  const removedKeys = params.flatMap((row) =>
+    row.replacePartitions
+      ? []
+      : (row.removedDates ?? []).map((date) => usageCostPartitionKey(row.rollupId, date)),
+  );
+  for (const key of removedKeys) {
     executeSqliteQuerySync(
       db,
-      kysely
-        .deleteFrom("cache_entries")
-        .where("scope", "=", USAGE_COST_PARTITION_SCOPE)
-        .where("key", "=", usageCostPartitionKey(params.rollupId, date)),
+      kysely.deleteFrom(entries).where("scope", "in", PARTITION_SCOPES).where("key", "=", key),
     );
   }
 }
 
 export function readSessionCostUsagePartitionsInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   filePaths: readonly string[],
   startMs = Number.NEGATIVE_INFINITY,
   endMs = Number.POSITIVE_INFINITY,
@@ -70,51 +265,27 @@ export function readSessionCostUsagePartitionsInDatabase(
   const kysely = getNodeSqliteKysely<CacheDatabase>(db);
   for (const paths of chunkItems([...new Set(filePaths)], 100)) {
     throwIfCancelled?.();
-    const query = kysely
-      .selectFrom("cache_entries")
-      .select("key")
-      .select((eb) => [
-        (budget
-          ? eb
-              .case()
-              .when(eb.fn<number>("length", [eb.cast("value_json", "blob")]), "<=", 64 * 1024)
-              .then(eb.ref("value_json"))
-              .else(null)
-              .end()
-          : eb.ref("value_json")
-        ).as("value_json"),
-        (budget
-          ? eb
-              .case()
-              .when(
-                eb.fn<number>("length", ["blob"]),
-                "<=",
-                Math.min(1024 * 1024, budget.remainingBytes),
-              )
-              .then(eb.ref("blob"))
-              .else(null)
-              .end()
-          : eb.ref("blob")
-        ).as("blob"),
-        eb.fn<number>("length", [eb.cast("value_json", "blob")]).as("header_bytes"),
-        eb.fn<number>("length", ["blob"]).as("body_bytes"),
-      ])
-      .where((eb) =>
-        eb.or(
-          paths.map((filePath) =>
-            eb.and([
-              eb("scope", "=", USAGE_COST_PARTITION_SCOPE),
-              eb("key", ">=", usageCostPartitionKey(filePath, start)),
-              eb("key", "<=", usageCostPartitionKey(filePath, end)),
-            ]),
-          ),
-        ),
+    const query = paths
+      .map((filePath) =>
+        kysely
+          .selectFrom(indexedUsageCacheEntries(db))
+          .select("key")
+          .select((eb) => [
+            boundedUsageCacheColumn("value_json", budget).as("value_json"),
+            boundedUsageCacheColumn("blob", budget).as("blob"),
+            eb.fn<number>("octet_length", ["value_json"]).as("header_bytes"),
+            eb.fn<number>("length", ["blob"]).as("body_bytes"),
+          ])
+          .where("scope", "=", USAGE_COST_PARTITION_SCOPE)
+          .where("key", ">=", usageCostPartitionKey(filePath, start))
+          .where("key", "<=", usageCostPartitionKey(filePath, end)),
       )
+      // Separate ranges retain indexed access; merging their rows preserves budget order.
+      .reduce((ranges, next) => ranges.unionAll(next))
       .orderBy("key", "asc");
     for (const row of iterateSqliteQuerySync(db, query)) {
       throwIfCancelled?.();
-      const separator = row.key.lastIndexOf("\0");
-      const filePath = row.key.slice(0, separator);
+      const { sessionFile: filePath, date } = readUsageCostPartitionKey(row.key);
       if (invalidPaths.has(filePath)) {
         continue;
       }
@@ -138,7 +309,7 @@ export function readSessionCostUsagePartitionsInDatabase(
       }
       const partitions = byPath.get(filePath) ?? [];
       partitions.push({
-        date: row.key.slice(separator + 1),
+        date,
         valueJson: row.value_json,
         blob: row.blob,
       });
@@ -149,11 +320,10 @@ export function readSessionCostUsagePartitionsInDatabase(
 }
 
 export function readSessionCostUsageRollupWithPartitionsInDatabase(
-  db: DatabaseSync,
-  snapshot: { key: string; updatedAt: number; valueJson: string },
+  db: EngineConnection,
+  key: string,
 ): { blob: Uint8Array | null; partitions: UsageCostPartition[] } | undefined {
   assertUsagePartitionWorker();
-  // Refresh yields before this read; a replacement's partitions cannot join the old checkpoint.
   const rows = executeSqliteQuerySync(
     db,
     getNodeSqliteKysely<CacheDatabase>(db)
@@ -161,16 +331,11 @@ export function readSessionCostUsageRollupWithPartitionsInDatabase(
       .select(["scope", "key", "value_json", "blob"])
       .where((eb) =>
         eb.or([
-          eb.and([
-            eb("scope", "=", USAGE_COST_ROLLUP_SCOPE),
-            eb("key", "=", snapshot.key),
-            eb("updated_at", "=", snapshot.updatedAt),
-            eb("value_json", "=", snapshot.valueJson),
-          ]),
+          eb.and([eb("scope", "=", USAGE_COST_ROLLUP_SCOPE), eb("key", "=", key)]),
           eb.and([
             eb("scope", "=", USAGE_COST_PARTITION_SCOPE),
-            eb("key", ">=", `${snapshot.key}\0`),
-            eb("key", "<", `${snapshot.key}\u0001`),
+            eb("key", ">=", usageCostPartitionKey(key, "")),
+            eb("key", "<=", usageCostPartitionKey(key, "\uffff")),
           ]),
         ]),
       )
@@ -186,7 +351,7 @@ export function readSessionCostUsageRollupWithPartitionsInDatabase(
       row.scope === USAGE_COST_PARTITION_SCOPE && row.value_json !== null && row.blob !== null
         ? [
             {
-              date: row.key.slice(snapshot.key.length + 1),
+              date: readUsageCostPartitionKey(row.key).date,
               valueJson: row.value_json,
               blob: row.blob,
             },
@@ -197,17 +362,12 @@ export function readSessionCostUsageRollupWithPartitionsInDatabase(
 }
 
 export function pruneSessionCostUsagePartitionsInDatabase(
-  db: DatabaseSync,
+  db: EngineConnection,
   existing: readonly { key: string; valueJson: string | Uint8Array; updatedAt: number }[],
 ): void {
   assertUsagePartitionWorker();
   const kysely = getNodeSqliteKysely<CacheDatabase>(db);
-  const expression = expressionBuilder<CacheDatabase, "cache_entries">();
   for (const row of existing) {
-    const value =
-      typeof row.valueJson === "string"
-        ? row.valueJson
-        : expression.cast<string>(expression.val(row.valueJson), "text");
     const current = executeSqliteQuerySync(
       db,
       kysely
@@ -215,7 +375,7 @@ export function pruneSessionCostUsagePartitionsInDatabase(
         .select("key")
         .where("scope", "=", USAGE_COST_ROLLUP_SCOPE)
         .where("key", "=", row.key)
-        .where("value_json", "=", value)
+        .where("value_json", "=", usageCacheJsonText(row.valueJson))
         .where("updated_at", "=", row.updatedAt),
     ).rows[0];
     if (current) {
@@ -223,10 +383,11 @@ export function pruneSessionCostUsagePartitionsInDatabase(
         db,
         kysely
           .deleteFrom("cache_entries")
-          .where("scope", "=", USAGE_COST_PARTITION_SCOPE)
-          .where("key", ">=", `${row.key}\0`)
-          .where("key", "<", `${row.key}\u0001`),
+          .where("scope", "in", PARTITION_SCOPES)
+          .where("key", ">=", usageCostPartitionKey(row.key, ""))
+          .where("key", "<=", usageCostPartitionKey(row.key, "\uffff")),
       );
+      deleteSessionUsageSourcesInDatabase(db, [row.key]);
     }
   }
 }

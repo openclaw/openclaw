@@ -2,7 +2,10 @@ import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { isContainerEnvironment } from "../infra/container-environment.js";
 import { isTruthyEnvValue } from "../infra/env.js";
-import { isGatewayExternallySupervised } from "../infra/gateway-supervision.js";
+import {
+  isGatewayExternallySupervised,
+  resolveGatewayPlatformSupervisor,
+} from "../infra/gateway-supervision.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 import {
   UPDATE_IN_PROGRESS_ENV,
@@ -41,13 +44,18 @@ export function resolveUpdateParentGatewayActivation(env: NodeJS.ProcessEnv): bo
   return policy === undefined ? undefined : isTruthyEnvValue(policy);
 }
 
+export async function hasOperatorDisabledGateway(env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (process.platform !== "darwin") {
+    return false;
+  }
+  const { isLaunchAgentOperatorDisabled } = await import("../daemon/launchd-operator-disable.js");
+  return isLaunchAgentOperatorDisabled(env);
+}
+
 export async function shouldManageGatewayService(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
-  if (
-    isGatewayExternallySupervised(env) ||
-    (env.KUBERNETES_SERVICE_HOST?.trim() && env.KUBERNETES_SERVICE_PORT?.trim())
-  ) {
+  if (resolveGatewayPlatformSupervisor(env)) {
     return false;
   }
   if (!isContainerEnvironment()) {
@@ -75,18 +83,25 @@ export async function shouldManageGatewayService(
 export function resolveServiceRepairPolicy(
   env: NodeJS.ProcessEnv = process.env,
 ): ServiceRepairPolicy {
-  // Published updater parents already set this marker. Finalization owns the
-  // backed-up installer rewrite; Doctor must not publish an earlier definition.
-  if (env[SERVICE_REPAIR_POLICY_ENV]?.trim().toLowerCase() === "external") {
+  // Published updaters also inject "external" to reserve Gateway refresh.
+  // Their update marker distinguishes that deferral from external supervision.
+  if (isGatewayExternallySupervised(env)) {
     return "external";
   }
-  return isTruthyEnvValue(env[UPDATE_IN_PROGRESS_ENV]) ? "update" : "auto";
+  if (isTruthyEnvValue(env[UPDATE_IN_PROGRESS_ENV])) {
+    return "update";
+  }
+  return env[SERVICE_REPAIR_POLICY_ENV]?.trim().toLowerCase() === "external" ? "external" : "auto";
 }
 
 export function isServiceRepairExternallyManaged(
-  policy: ServiceRepairPolicy = resolveServiceRepairPolicy(),
+  policy?: ServiceRepairPolicy,
+  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return policy === "external" || isGatewayExternallySupervised();
+  return (
+    (policy ?? env[SERVICE_REPAIR_POLICY_ENV]?.trim().toLowerCase()) === "external" ||
+    isGatewayExternallySupervised(env)
+  );
 }
 
 /** Maintenance inspection remains separate from publishing or activating a service. */

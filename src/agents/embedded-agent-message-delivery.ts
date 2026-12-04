@@ -1,6 +1,7 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
   listMessageReceiptSourceTargets,
   resolveMessageReceiptPrimaryId,
@@ -8,10 +9,83 @@ import {
 import type { MessageReceipt } from "../channels/message/types.js";
 import type { MessageActionResult } from "../infra/outbound/message-action-contracts.js";
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
+import {
+  readSourceReplyProgress,
+  type ReplyOperation,
+} from "../sessions/session-controller.contracts.js";
+import {
+  deliveredMessageTextKey,
+  getProgressPost,
+  visibleMessageText,
+  progressPostKey,
+  type ProgressPost,
+  type MessagingToolEvidence,
+} from "./embedded-agent-helpers/messaging-dedupe.js";
+import {
+  applyProgressPostMutation,
+  readMessageReceiptTeamId,
+} from "./embedded-agent-messaging-evidence.js";
+import { MAX_MESSAGING_HISTORY_ENTRIES } from "./embedded-agent-messaging-history.js";
 import { normalizeMessageDeliveryStatus } from "./embedded-agent-messaging-status.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { markFinalSourceReplyResult } from "./tool-source-reply-completion.js";
 
-type EmbeddedMessageDeliveryFact = {
+export function readDeliveredMessageText(result: unknown): string | undefined {
+  const fact = asOptionalRecord(
+    asOptionalRecord(asOptionalRecord(result)?.details)?.messageDelivery,
+  );
+  return fact &&
+    deliveredMessageTextKey in fact &&
+    typeof fact[deliveredMessageTextKey] === "string"
+    ? fact[deliveredMessageTextKey]
+    : undefined;
+}
+
+const sentPostKey = Symbol.for("openclaw.messageAction.sentPost");
+
+function confirmedSendPost(
+  result: Extract<MessageActionResult, { kind: "send" }>,
+  delivery: EmbeddedMessageDeliveryFact,
+) {
+  if (result.handledBy === "plugin") {
+    const native = result.toolResult;
+    const post =
+      native && sentPostKey in native ? asOptionalRecord(native[sentPostKey]) : undefined;
+    if (
+      !post ||
+      typeof post.text !== "string" ||
+      typeof post.channelId !== "string" ||
+      !Array.isArray(post.messageIds) ||
+      !post.messageIds.every((id): id is string => typeof id === "string")
+    ) {
+      return undefined;
+    }
+    return {
+      channelId: post.channelId,
+      teamId: typeof post.teamId === "string" ? post.teamId.toUpperCase() : undefined,
+      messageIds: post.messageIds,
+      text: post.text,
+    };
+  }
+  if (result.deliveredText === undefined) {
+    return undefined;
+  }
+  const physical = result.sendResult?.result;
+  const receipt = physical && "receipt" in physical ? physical.receipt : undefined;
+  const target = physical && "target" in physical ? physical.target : undefined;
+  return {
+    channelId: target?.kind === "channel" ? target.id : undefined,
+    teamId: readMessageReceiptTeamId(receipt?.parts[0]),
+    messageIds: receipt?.platformMessageIds.length
+      ? receipt.platformMessageIds
+      : delivery.primaryPlatformMessageId
+        ? [delivery.primaryPlatformMessageId]
+        : [],
+    text: result.deliveredText,
+  };
+}
+
+export type EmbeddedMessageDeliveryFact = {
   status: "settled" | "suppressed" | "dryRun" | "failed";
   sourceReplyDelivered?: true;
   primaryPlatformMessageId?: string;
@@ -19,6 +93,71 @@ type EmbeddedMessageDeliveryFact = {
   partialDelivery: boolean;
   createdThreadIds: string[];
 };
+
+/** Mutate the captured input's history only after the platform operation settles. */
+export function recordSourceReplySettlement({
+  result,
+  delivery,
+  currentSourceReply,
+  final,
+  operation,
+  progress: posts,
+}: {
+  result: MessageActionResult;
+  delivery: (EmbeddedMessageDeliveryFact & MessagingToolEvidence) | undefined;
+  currentSourceReply: boolean;
+  final: boolean | undefined;
+  operation: ReplyOperation | undefined;
+  progress: ProgressPost[] | undefined;
+}) {
+  if (result.dryRun) {
+    return;
+  }
+  if (result.kind === "action" && posts) {
+    applyProgressPostMutation(
+      posts,
+      result.action,
+      result.channel,
+      result.accountId,
+      result.toolResult,
+    );
+  }
+  if (!currentSourceReply || delivery?.status !== "settled" || delivery.partialDelivery) {
+    return;
+  }
+  if (final !== false) {
+    // A later stall cannot erase a final answer that the transport already confirmed.
+    delivery.sourceReplyDelivered = true;
+    operation?.markSourceReplyDelivered();
+  }
+  if (result.kind !== "send") {
+    return;
+  }
+  const confirmed = confirmedSendPost(result, delivery);
+  if (!confirmed) {
+    return;
+  }
+  // Empty means no whole text was proven; callers must not fall back to the requested text.
+  delivery[deliveredMessageTextKey] = confirmed.text;
+  if (!posts || final !== false || !confirmed.text) {
+    return;
+  }
+  const text = readSourceReplyProgress(operation) === posts ? confirmed.text : "";
+  const post: ProgressPost = {
+    ...confirmed,
+    channel: result.channel,
+    accountId: result.accountId,
+    ...visibleMessageText(text),
+  };
+  if (text) {
+    posts.push(post);
+    const expired = posts.length > MAX_MESSAGING_HISTORY_ENTRIES ? posts.shift() : undefined;
+    if (expired) {
+      Object.assign(expired, visibleMessageText(""));
+    }
+  }
+  delivery[progressPostKey] = post;
+}
 
 const NON_DELIVERY_IDS = new Set(["skipped", "suppressed"]);
 const NON_DELIVERY_STATUSES = new Set(["failed", ...NON_DELIVERY_IDS]);
@@ -189,10 +328,11 @@ export function pluginEnvelopeHas(value: unknown, signal: keyof typeof PLUGIN_SI
   return visitPluginEnvelope(value, PLUGIN_SIGNALS[signal]);
 }
 
-function readPluginDeliveryIdentity(value: unknown) {
+function readPluginDeliveryIdentity(records: readonly Record<string, unknown>[]) {
   let primaryPlatformMessageId: string | undefined;
   const deliveredTargets = new Set<string>();
-  visitPluginEnvelope(value, (record) => {
+  const createdThreadIds = new Set<string>();
+  for (const record of records) {
     primaryPlatformMessageId ??= [
       record.messageId,
       record.pollId,
@@ -203,36 +343,60 @@ function readPluginDeliveryIdentity(value: unknown) {
     for (const target of listMessageReceiptSourceTargets(record)) {
       deliveredTargets.add(target);
     }
-    return false;
-  });
+    // Adapter receipts can report the thread a send created or landed in.
+    const receipt = asOptionalRecord(record.receipt);
+    const parts = Array.isArray(receipt?.parts) ? receipt.parts : [];
+    for (const id of [
+      record.topicId,
+      record.threadId,
+      record.messageThreadId,
+      asOptionalRecord(record.thread)?.id,
+      receipt?.threadId,
+      ...parts.map((part) => asOptionalRecord(part)?.threadId),
+    ]) {
+      if (hasNonEmptyString(id)) {
+        createdThreadIds.add(id.trim());
+      } else if (typeof id === "number" && Number.isFinite(id)) {
+        createdThreadIds.add(String(id));
+      }
+    }
+  }
   return {
     ...(primaryPlatformMessageId ? { primaryPlatformMessageId } : {}),
     ...(deliveredTargets.size ? { deliveredTargets: [...deliveredTargets] } : {}),
+    createdThreadIds: [...createdThreadIds],
   };
 }
 
 export function projectPluginMessageDeliveryFact(
   value: unknown,
 ): EmbeddedMessageDeliveryFact | undefined {
-  if (pluginEnvelopeHas(value, "dryRun")) {
+  const envelopes: Array<{ record: Record<string, unknown>; status: string | undefined }> = [];
+  visitPluginEnvelope(value, (record, status) => {
+    envelopes.push({ record, status });
+    return false;
+  });
+  const has = (signal: keyof typeof PLUGIN_SIGNALS) =>
+    envelopes.some(({ record, status }) => PLUGIN_SIGNALS[signal](record, status));
+  if (has("dryRun")) {
     return { status: "dryRun", ...EMPTY_DELIVERY_FACT };
   }
-  if (pluginEnvelopeHas(value, "partial")) {
+  if (has("partial")) {
     return { status: "settled", partialDelivery: true, createdThreadIds: [] };
   }
-  if (pluginEnvelopeHas(value, "nonDelivery")) {
+  if (has("nonDelivery")) {
     return { status: "suppressed", ...EMPTY_DELIVERY_FACT };
   }
-  if (pluginEnvelopeHas(value, "noOp") || pluginEnvelopeHas(value, "failure")) {
+  if (has("noOp") || has("failure")) {
     return { status: "failed", ...EMPTY_DELIVERY_FACT };
   }
-  if (!pluginEnvelopeHas(value, "delivery") && !pluginEnvelopeHas(value, "ok")) {
+  if (!has("delivery") && !has("ok")) {
     return undefined;
   }
   return {
-    status: "settled",
-    ...readPluginDeliveryIdentity(value),
     ...EMPTY_DELIVERY_FACT,
+    ...readPluginDeliveryIdentity(envelopes.map(({ record }) => record)),
+    status: "settled",
   };
 }
 
@@ -253,7 +417,10 @@ export function pluginBroadcastHasDelivery(value: unknown): boolean {
   );
 }
 
-function projectSend(result: MessageSendResult): EmbeddedMessageDeliveryFact {
+function projectSend(
+  result: MessageSendResult,
+  deliveredText?: string,
+): EmbeddedMessageDeliveryFact {
   const delivery = result.result;
   const fact = projectReceiptDelivery(delivery);
   const partialDelivery =
@@ -270,7 +437,14 @@ function projectSend(result: MessageSendResult): EmbeddedMessageDeliveryFact {
         : result.deliveryStatus === "sent" || fact.primaryPlatformMessageId
           ? "settled"
           : "failed";
-  return { ...fact, status, partialDelivery };
+  return {
+    ...fact,
+    status,
+    partialDelivery,
+    ...(status === "settled" && !partialDelivery && deliveredText
+      ? { [deliveredMessageTextKey]: deliveredText }
+      : {}),
+  };
 }
 
 function projectPoll(result: MessagePollResult): EmbeddedMessageDeliveryFact {
@@ -287,13 +461,11 @@ export function projectEmbeddedMessageDeliveryFact(
     : projectPluginMessageDeliveryFact(result.payload);
   const partialDelivery = payloadDelivery?.partialDelivery ? payloadDelivery : undefined;
   if (currentSourceReply && result.handledBy === "plugin") {
-    return result.dryRun
-      ? { status: "dryRun", ...EMPTY_DELIVERY_FACT }
-      : projectPluginMessageDeliveryFact(result.payload);
+    return result.dryRun ? { status: "dryRun", ...EMPTY_DELIVERY_FACT } : payloadDelivery;
   }
   if (result.kind === "send") {
     return result.handledBy === "core" && result.sendResult
-      ? projectSend(result.sendResult)
+      ? projectSend(result.sendResult, result.deliveredText)
       : result.handledBy === "internal-source"
         ? {
             status: result.dryRun ? "dryRun" : "settled",
@@ -362,7 +534,10 @@ export function attachEmbeddedMessageDeliveryFact(
     const { messageDelivery: _reserved, ...rest } = details;
     return { ...result, details: rest };
   }
-  return { ...result, details: { ...details, messageDelivery: fact } };
+  const delivered = { ...result, details: { ...details, messageDelivery: fact } };
+  return fact.sourceReplyDelivered === true && fact.status === "settled" && !fact.partialDelivery
+    ? markFinalSourceReplyResult(delivered)
+    : delivered;
 }
 
 export function isDeliveredCoreCurrentChannelWidgetResult(params: {
@@ -400,9 +575,7 @@ export function readEmbeddedMessageDeliveryFact(
   value: unknown,
 ): EmbeddedMessageDeliveryFact | undefined {
   const fact = asOptionalRecord(value);
-  const createdThreadIds = Array.isArray(fact?.createdThreadIds)
-    ? fact.createdThreadIds.filter((id): id is string => typeof id === "string")
-    : [];
+  const createdThreadIds = filterStringEntries(fact?.createdThreadIds);
   if (
     !fact ||
     !isDeliveryStatus(fact.status) ||
@@ -414,8 +587,10 @@ export function readEmbeddedMessageDeliveryFact(
   ) {
     return undefined;
   }
+  const post = getProgressPost(fact);
   return {
     status: fact.status,
+    ...(post ? { [progressPostKey]: post } : {}),
     ...(fact.status === "settled" && !fact.partialDelivery && fact.sourceReplyDelivered === true
       ? { sourceReplyDelivered: true as const }
       : {}),

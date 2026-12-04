@@ -1,5 +1,10 @@
 import { asOptionalObjectRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
+import type {
+  ExplainToolAvailabilityParams,
+  ToolAvailabilityReport,
+} from "../agents/tool-availability-explanation.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {
   OpenKeyedStoreOptions,
@@ -28,17 +33,26 @@ type EmbeddingProviderSetupInspectionResult =
   | Awaited<ReturnType<InspectEmbeddingProviderSetup>>
   | undefined;
 
+type CodexSandboxProbe = (params: {
+  cfg: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+  localAgentIds?: readonly string[];
+  sessionAgentIds?: readonly string[];
+  hasLocalSession?: (
+    agentId: string,
+    matches: (row: { sessionKey: string; entry: SessionEntry }) => boolean,
+  ) => boolean | Promise<boolean>;
+}) => Promise<
+  | { status: "ok"; command: string }
+  | { status: "skipped"; reason: string }
+  | { status: "denied"; command: string; denial: string }
+  | { status: "inconclusive"; command?: string; reason: string }
+>;
+
 // Bridges bundled plugin doctor checks into the core health registry.
 type BundledHealthApi = {
-  probeCodexWorkspaceWriteSandbox?: (params: {
-    cfg: OpenClawConfig;
-    env?: NodeJS.ProcessEnv;
-  }) => Promise<
-    | { status: "ok"; command: string }
-    | { status: "skipped"; reason: string }
-    | { status: "denied"; command: string; denial: string }
-    | { status: "inconclusive"; command?: string; reason: string }
-  >;
+  probeCodexWorkspaceWriteSandbox?: CodexSandboxProbe;
+  probeLocalCodexWorkspaceWriteSandbox?: CodexSandboxProbe;
   registerCodexManagedAppServerDoctorChecks?: (host: {
     getHealthCheck: typeof getHealthCheck;
     registerHealthCheck: typeof registerHealthCheck;
@@ -56,6 +70,17 @@ type BundledHealthApi = {
     memoryCoreActive: boolean;
   }) => void;
   registerPolicyDoctorChecks?: (host: { registerHealthCheck: typeof registerHealthCheck }) => void;
+  registerOpenAIDoctorChecks?: (host: {
+    getHealthCheck: typeof getHealthCheck;
+    registerHealthCheck: typeof registerHealthCheck;
+  }) => void;
+  registerSkillWorkshopDoctorChecks?: (host: {
+    getHealthCheck: typeof getHealthCheck;
+    registerHealthCheck: typeof registerHealthCheck;
+    explainToolAvailability: (
+      params: ExplainToolAvailabilityParams,
+    ) => Promise<ToolAvailabilityReport>;
+  }) => void;
 };
 
 type WorkerProviderHealthApi = {
@@ -88,31 +113,17 @@ type BundledHealthCheckParams = {
   ) => Promise<T>;
 };
 
-function defineHealthCheckRegistration(
-  register: (
-    params: BundledHealthCheckParams,
-    registerCheck: typeof registerHealthCheck,
-  ) => HealthFinding[] | void,
-  updateReadiness?: "post-plugin",
-) {
-  // Owners retain callback and check identities when refreshing their registration state.
-  // Declare phase ownership before loading their implementation, then carry it onto each check.
-  const registerCheck = updateReadiness
-    ? (check: Parameters<typeof registerHealthCheck>[0]) =>
-        registerHealthCheck(Object.assign(check, { updateReadiness }))
-    : registerHealthCheck;
-  return {
-    updateReadiness,
-    register: (params: BundledHealthCheckParams) => register(params, registerCheck),
-  };
-}
-
-const HEALTH_CHECK_REGISTRATIONS = [
-  defineHealthCheckRegistration(registerMemoryCoreHealthChecks, "post-plugin"),
-  defineHealthCheckRegistration(registerCodexHealthChecks),
-  defineHealthCheckRegistration(registerPolicyHealthChecks),
-  defineHealthCheckRegistration(registerCuaHealthChecks),
-  defineHealthCheckRegistration(registerBundledWorkerProviderHealthChecks),
+const HEALTH_CHECK_REGISTRATIONS: readonly ((
+  params: BundledHealthCheckParams,
+  registerCheck: typeof registerHealthCheck,
+) => HealthFinding[] | void)[] = [
+  registerMemoryCoreHealthChecks,
+  registerCodexHealthChecks,
+  registerPolicyHealthChecks,
+  registerOpenAIHealthChecks,
+  registerCuaHealthChecks,
+  registerSkillWorkshopHealthChecks,
+  registerBundledWorkerProviderHealthChecks,
 ];
 
 function loadMemoryCoreHealthApi(): BundledHealthApi {
@@ -156,17 +167,13 @@ export function resolveBundledHealthCheckPluginStateMode(
 export function registerBundledHealthChecks(
   params: BundledHealthCheckParams & { updateReadiness?: "post-plugin" },
 ): HealthFinding[] {
-  const findings: HealthFinding[] = [];
-  for (const registration of HEALTH_CHECK_REGISTRATIONS) {
-    if (
-      params.updateReadiness !== undefined &&
-      registration.updateReadiness !== params.updateReadiness
-    ) {
-      continue;
-    }
-    findings.push(...(registration.register(params) ?? []));
+  // Plugin-owned checks never gate an update; their findings surface after restart.
+  if (params.updateReadiness !== undefined) {
+    return [];
   }
-  return findings;
+  return HEALTH_CHECK_REGISTRATIONS.flatMap(
+    (register) => register(params, registerHealthCheck) ?? [],
+  );
 }
 
 function registerMemoryCoreHealthChecks(
@@ -207,7 +214,9 @@ type CodexHealthApiSelection =
       status: "available";
       api: Pick<
         BundledHealthApi,
-        "registerCodexManagedAppServerDoctorChecks" | "probeCodexWorkspaceWriteSandbox"
+        | "registerCodexManagedAppServerDoctorChecks"
+        | "probeCodexWorkspaceWriteSandbox"
+        | "probeLocalCodexWorkspaceWriteSandbox"
       >;
     };
 
@@ -309,6 +318,37 @@ function registerPolicyHealthChecks(
       artifactBasename: "api.js",
     }).registerPolicyDoctorChecks?.({ registerHealthCheck: registerCheck });
   }
+}
+
+function registerOpenAIHealthChecks(
+  _params: BundledHealthCheckParams,
+  registerCheck: typeof registerHealthCheck,
+): void {
+  // Inspect retained model references even when no OpenAI runtime is active.
+  loadBundledPluginPublicArtifactModuleSync<BundledHealthApi>({
+    dirName: "openai",
+    artifactBasename: "doctor-health-api.js",
+  }).registerOpenAIDoctorChecks?.({ getHealthCheck, registerHealthCheck: registerCheck });
+}
+
+function registerSkillWorkshopHealthChecks(
+  _params: BundledHealthCheckParams,
+  registerCheck: typeof registerHealthCheck,
+): void {
+  // Registered even while the plugin is disabled: the check reports that plugin switch. A
+  // package without the plugin has no Workshop tool to diagnose, so a missing artifact is skipped.
+  loadBundledPluginPublicArtifactModuleFromCandidatesSync<BundledHealthApi>({
+    dirName: "skill-workshop",
+    artifactCandidates: ["doctor-health-api.js"],
+  })?.registerSkillWorkshopDoctorChecks?.({
+    getHealthCheck,
+    registerHealthCheck: registerCheck,
+    async explainToolAvailability(params) {
+      const { explainToolAvailability } =
+        await import("../agents/tool-availability-explanation.js");
+      return await explainToolAvailability(params);
+    },
+  });
 }
 
 function registerCuaHealthChecks(

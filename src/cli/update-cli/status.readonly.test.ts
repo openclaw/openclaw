@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -11,6 +10,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../../test-utils/port-claims.js";
+import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { updateStatusCommand } from "./status.js";
 
 const runtime = vi.hoisted(() => ({
@@ -60,19 +60,16 @@ afterEach(async () => {
 });
 
 it.each([true, false])(
-  "keeps newer-schema bytes, mtimes, and sidecars unchanged through the real Gateway probe (JSON: %s)",
+  "keeps newer-schema bytes, mtimes, and sidecars unchanged during update inspection (JSON: %s)",
   async (json) => {
     const stateDir = tempDirs.make("openclaw-update-status-readonly-");
     const configPath = path.join(stateDir, "openclaw.json");
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-    fs.writeFileSync(
-      configPath,
-      JSON.stringify({
-        gateway: { mode: "local", auth: { mode: "none" }, port: gatewayPort.port },
-        plugins: { enabled: false },
-      }),
-    );
+    writeFixtureJsonSync(configPath, {
+      gateway: { mode: "local", auth: { mode: "none" }, port: gatewayPort.port },
+      plugins: { enabled: false },
+    });
     const databasePath = openOpenClawStateDatabase().path;
     await closeOpenClawStateDatabaseAsync();
     writeUnreadableNewerStateSchema(databasePath);

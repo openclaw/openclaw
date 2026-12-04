@@ -4,14 +4,13 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { assertUpdateDoctorConfigInputHash } from "../infra/update-doctor-result.js";
+import { assertUpdateDoctorConfigInputHash } from "../infra/update-doctor-config-capture.js";
 import { isPathInside } from "../security/scan-paths.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import {
   applyConfigEnvVars,
   cloneEnvWithPlatformSemantics,
   createConfigRuntimeEnvBase,
-  getPublishedConfigRuntimeEnvState,
   withConfigReadEnvChanges,
 } from "./config-env-vars.js";
 import {
@@ -44,7 +43,10 @@ import {
 } from "./io.js";
 import { hasWebhookMigrationProgress } from "./io.meta.js";
 import { containsConfigIncludeDirective, hashConfigRaw } from "./io.read-helpers.js";
-import { resolveManagedRuntimeEnvBaseline } from "./io.runtime-env.js";
+import {
+  assertManagedRuntimeEnvPublicationCurrent,
+  resolveManagedRuntimeEnvBaseline,
+} from "./io.runtime-env.js";
 import { configWriteCommittedSnapshot } from "./io.types.js";
 import { recoverConfigWriteFailure } from "./io.write-errors.js";
 import {
@@ -53,6 +55,7 @@ import {
   projectConfigWriteSource,
 } from "./io.write-prepare.js";
 import { projectIncludeModelPolicyWrite } from "./model-policy-allowlist-migration.js";
+import { reportCommittedBillingRouteChanges } from "./mutate.billing-route.js";
 import {
   assertIncludeGraphStillMatchesSnapshot,
   formatJsonFileValue,
@@ -62,7 +65,11 @@ import {
   writeRootBoundJsonFile,
 } from "./mutate.include-io.js";
 import type { ConfigMutationIO } from "./mutate.io.types.js";
-import { readConfigSnapshotForMutation } from "./mutate.snapshot.js";
+import {
+  assertBaseHashMatches,
+  assertExpectedConfigPathMatches,
+  readConfigSnapshotForMutation,
+} from "./mutate.snapshot.js";
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import type { ConfigMutationBase } from "./mutation-types.js";
 import { resolveConfigPath } from "./paths.js";
@@ -87,10 +94,7 @@ import {
 } from "./runtime-write-application.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 import { validateConfigObjectWithPlugins } from "./validation.js";
-import {
-  composeConfigWriteAssertions,
-  createConfigWriteAuthorityGuard,
-} from "./write-authority.js";
+import { createConfigWriteAuthorityGuard, mergeConfigWriteOptions } from "./write-authority.js";
 import {
   captureConfigWriteLockGuard,
   markActiveConfigMutationPath,
@@ -111,6 +115,8 @@ export type ConfigReplaceResult = {
   persistedSourceConfig?: OpenClawConfig;
   afterWrite: ConfigWriteAfterWrite;
   followUp: ConfigWriteFollowUp;
+  /** Billing-route moves this write made; the commit already logged them. */
+  billingRouteWarnings?: string[];
 };
 
 type ConfigMutationWriteResult = Omit<ConfigWriteResult, "persistedHash"> & {
@@ -177,33 +183,6 @@ type ConfigMutationOwnership = Pick<
   "expectedConfigPath" | "ownedConfigPathForWrite" | "assertConfigPathForWrite"
 >;
 
-function assertManagedRuntimeEnvGeneration(generation: number): void {
-  if (getPublishedConfigRuntimeEnvState().generation !== generation) {
-    throw new ConfigMutationConflictError(
-      "active config environment changed while preparing write",
-    );
-  }
-}
-
-function assertBaseHashMatches(snapshot: ConfigFileSnapshot, expectedHash?: string): string | null {
-  const currentHash = resolveConfigSnapshotHash(snapshot) ?? null;
-  if (expectedHash !== undefined && expectedHash !== currentHash) {
-    throw new ConfigMutationConflictError("config changed since last load");
-  }
-  return currentHash;
-}
-
-function assertExpectedConfigPathMatches(
-  snapshot: ConfigFileSnapshot,
-  expectedConfigPath?: string,
-): void {
-  if (expectedConfigPath !== undefined && expectedConfigPath !== snapshot.path) {
-    throw new ConfigMutationConflictError("config path changed since last load", {
-      retryable: false,
-    });
-  }
-}
-
 /** Serialize config writers without requiring a schema-valid snapshot. */
 export async function withConfigMutationLock<T>(
   params: { io?: ConfigMutationIO; lockPath?: string; assertCurrent?: () => void },
@@ -225,17 +204,7 @@ function mergeConfigMutationWriteOptions(
   prepared: ConfigWriteOptions,
   caller?: ConfigWriteOptions,
 ): ConfigWriteOptions {
-  const merged = copyRuntimeConfigWriteApplication(caller, { ...prepared, ...caller });
-  const capturedGuard = prepared.assertConfigPathForWrite;
-  const callerGuard = caller?.assertConfigPathForWrite;
-  // Caller authority narrows the captured destination; it must never replace
-  // that ownership check through retries and post-write validation.
-  if (capturedGuard && callerGuard && capturedGuard !== callerGuard) {
-    merged.assertConfigPathForWrite = composeConfigWriteAssertions(capturedGuard, callerGuard);
-  } else if (capturedGuard) {
-    merged.assertConfigPathForWrite = capturedGuard;
-  }
-  return merged;
+  return copyRuntimeConfigWriteApplication(caller, mergeConfigWriteOptions(prepared, caller));
 }
 
 function createConfigMutationOwnership(
@@ -364,7 +333,7 @@ function resolveIncludeOwnedWriteCandidate(params: {
       ? getLegacyTopLevelIncludeBoundary({ snapshot: params.snapshot, changed })
       : resolveIncludeWriteBoundary({ provenance: params.snapshot.includeProvenance, changed });
   // A removed section belongs to the root writer, never a rewrite from an absent value.
-  if (!boundary || getConfigValueAtPath(nextConfig, [...boundary.boundaryPath]) === undefined) {
+  if (!boundary || getConfigValueAtPath(nextConfig, boundary.boundaryPath) === undefined) {
     return null;
   }
   // Explicit local overrides belong beside the include, not in its shared source.
@@ -510,7 +479,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
           ) {
             throw new ConfigMutationConflictError("included config changed since last load");
           }
-          const includedValueToWrite = getConfigValueAtPath(nextConfig, [...boundaryPath]);
+          const includedValueToWrite = getConfigValueAtPath(nextConfig, boundaryPath);
           if (previousIncludeRaw !== null) {
             let authoredIncludeValue: unknown;
             let parsedInclude = false;
@@ -536,11 +505,9 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               );
               // Read-time compatibility migrations can add keys the authored include file
               // does not carry, so compare against the pre-migration source when present.
-              const authoredSnapshotSource =
+              const authoredSource =
                 params.snapshot.sourceConfigBeforeMigrations ?? params.snapshot.sourceConfig;
-              const snapshotIncludedValue = getConfigValueAtPath(authoredSnapshotSource, [
-                ...boundaryPath,
-              ]);
+              const snapshotIncludedValue = getConfigValueAtPath(authoredSource, boundaryPath);
               if (!isDeepStrictEqual(currentIncludedValue, snapshotIncludedValue)) {
                 throw new ConfigMutationConflictError("included config changed since last load");
               }
@@ -584,7 +551,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               runtimeConfigToWrite,
               params.writeOptions?.runtimeRefresh,
             );
-            assertManagedRuntimeEnvGeneration(runtimeEnvBaseline.generation);
+            assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
           } else {
             runtimePreflightResult = await preflightRuntimeSnapshotWrite({
               nextSourceConfig: runtimeConfigToWrite,
@@ -610,9 +577,11 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             });
           const pathProof = await writeRootBoundJsonFile({
             env: writeEnv,
+            databaseAccess: params.writeOptions?.databaseAccess,
             deferredPluginMigrations: params.deferredPluginMigrations,
             configPath: params.snapshot.path,
             includePath,
+            includeBoundaryPath: boundaryPath,
             allowedRoots,
             expectedTargetPath: expectedIncludeTarget,
             value: includedValueToWrite,
@@ -624,7 +593,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               },
               targets: {
                 ...params.writeOptions?.includeFileTargetsForWrite,
-                [params.snapshot.path]: fsNode.realpathSync(params.snapshot.path),
+                [params.snapshot.path]: fsNode.realpathSync.native(params.snapshot.path),
               },
             },
             assertIncludeGraphForWrite,
@@ -632,11 +601,12 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
               assertScopedOwner();
               assertConfigPathForWrite();
               if (runtimeEnvBaseline) {
-                assertManagedRuntimeEnvGeneration(runtimeEnvBaseline.generation);
+                assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
               }
             },
             assertOwnerForRollback: assertScopedOwner,
             beforeCommit: params.writeOptions?.beforeCommit,
+            assertBeforePublish: params.writeOptions?.assertBeforePublish,
             skipOutputLogs: params.writeOptions?.skipOutputLogs,
             preCommitRuntimePreflight: async () => {
               await callerPreCommit?.(runtimeConfigToWrite);
@@ -650,7 +620,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
           try {
             assertPostCommitCurrent();
             if (runtimeEnvBaseline) {
-              assertManagedRuntimeEnvGeneration(runtimeEnvBaseline.generation);
+              assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
             }
             if (
               params.writeOptions?.skipRuntimeSnapshotRefresh &&
@@ -711,10 +681,10 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                 afterWrite: params.afterWrite,
               });
             };
-            // A managed listener may accept this write and advance its own environment
-            // generation. Check the prepared generation before that owned transition.
+            // A managed listener may accept this write and publish its own environment.
+            // Check the prepared publication before that owned transition.
             if (runtimeEnvBaseline) {
-              assertManagedRuntimeEnvGeneration(runtimeEnvBaseline.generation);
+              assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
             }
             await finalizeRuntimeSnapshotWrite({
               assertCurrent: assertPostCommitCurrent,
@@ -807,8 +777,11 @@ async function replaceConfigFileUnlocked(
         writeOptions: params.writeOptions,
       });
   const { snapshot, writeOptions } = prepared;
-  const deferredPluginMigrations = await readConfigWriteMigrationFacts(snapshot, params.io?.env);
   const mergedWriteOptions = mergeConfigMutationWriteOptions(writeOptions, params.writeOptions);
+  const deferredPluginMigrations =
+    mergedWriteOptions.databaseAccess === "none"
+      ? undefined
+      : await readConfigWriteMigrationFacts(snapshot, params.io?.env);
   const nextConfig = preserveDeferredPluginMigrationConfig({
     sourceConfig: snapshot.sourceConfig,
     nextConfig: params.sourceConfig ?? params.nextConfig,
@@ -877,6 +850,15 @@ async function replaceConfigFileUnlocked(
       persistedSourceConfig: written?.persistedSourceConfig,
     };
   }
+  // Auth stores may live in the database; writes that may not touch it skip the comparison.
+  // Doctor compares its own repairs once the auth stores are migrated, and reports them itself.
+  const billingRouteWarnings =
+    mergedWriteOptions.databaseAccess === "none" || mergedWriteOptions.auditOrigin === "doctor"
+      ? []
+      : await reportCommittedBillingRouteChanges({
+          before: snapshot.sourceConfig,
+          after: nextConfig,
+        });
   return {
     path: snapshot.path,
     previousHash,
@@ -886,6 +868,7 @@ async function replaceConfigFileUnlocked(
     persistedSourceConfig: writeResult.persistedSourceConfig,
     afterWrite,
     followUp: resolveConfigWriteFollowUp(afterWrite),
+    billingRouteWarnings,
   };
 }
 
@@ -1069,11 +1052,7 @@ export async function mutateConfigFile<T = void>(
 }
 
 export async function mutateConfigFileWithRetry<T = void>(
-  params: MutateConfigFileParams<T> & { maxAttempts?: number },
+  params: MutateConfigFileParams<T>,
 ): Promise<ConfigMutationResult<T>> {
-  return await transformConfigFileWithRetry<T>({
-    ...configMutationTransform(params),
-    maxAttempts: params.maxAttempts,
-  });
+  return await transformConfigFileWithRetry<T>(configMutationTransform(params));
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

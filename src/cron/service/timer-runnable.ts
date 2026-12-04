@@ -1,19 +1,21 @@
 import { parseAbsoluteTimeMs } from "../parse.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
-import type { CronJob, CronRunStatus } from "../types.js";
+import type { CronJob } from "../types.js";
 import {
   computeJobPreviousRunAtOrBeforeMs,
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   hasActiveCronRun,
   hasScheduledNextRunAtMs,
-  HEARTBEAT_SKIP_DISABLED,
   isJobEnabled,
   isTimeScheduledJob,
   resolveJobErrorBackoffUntilMs,
   resolveJobLastRunEndedAtMs,
   resolveJobLastRunStatus,
 } from "./jobs-scheduling.js";
-import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
+import {
+  pendingOneShotFollowUpAtMs,
+  resolveForcePreservedOneShotAtMs,
+} from "./one-shot-schedule.js";
 import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
 
 /**
@@ -35,15 +37,22 @@ export function hasMissedCronSlotSinceLastRun(job: CronJob, nowMs: number): bool
       ? coveredThroughMs
       : Math.max(coveredThroughMs ?? lastTriggerEvalAtMs, lastTriggerEvalAtMs);
   const nextRunAtMs = job.state.nextRunAtMs;
-  // Pacing supersedes intervening natural slots. Both startup admission and
-  // backoff repair must retain that occurrence instead of inventing a miss.
+  // A rate-limited scheduled run can skip natural slots until its provider resets.
+  // A later schedule edit owns its own slots.
+  const rateLimitedSchedule =
+    lastRunStatus === "error" &&
+    job.state.lastErrorReason === "rate_limit" &&
+    (job.state.lastRunAtMs ?? 0) >= (job.state.scheduleActivatedAtMs ?? 0);
   if (
     typeof lastRunAtMs !== "number" ||
     !Number.isFinite(lastRunAtMs) ||
     hasPendingCronTriggerInterval(job, nowMs) ||
     (hasScheduledNextRunAtMs(nextRunAtMs) &&
-      job.state.pacedNextRunAtMs === nextRunAtMs &&
-      nowMs < nextRunAtMs)
+      nowMs < nextRunAtMs &&
+      // A manual run retains the exact pending occurrence, including a provider retry.
+      (job.state.pacedNextRunAtMs === nextRunAtMs ||
+        job.state.forcePreservedNextRunAtMs === nextRunAtMs ||
+        rateLimitedSchedule))
   ) {
     return false;
   }
@@ -53,16 +62,12 @@ export function hasMissedCronSlotSinceLastRun(job: CronJob, nowMs: number): bool
   } catch {
     return false;
   }
-  if (
-    typeof previousRunAtMs !== "number" ||
-    !Number.isFinite(previousRunAtMs) ||
-    previousRunAtMs <= lastRunAtMs
-  ) {
+  if (previousRunAtMs === undefined || previousRunAtMs <= lastRunAtMs) {
     return false;
   }
   // Slots computed from freshly edited scheduling inputs never existed before
   // those inputs took effect, so they are not missed runs. lastRunAtMs belongs
-  // to the retired schedule and would otherwise stay stale forever (#91944).
+  // to the retired schedule and would otherwise stay stale forever.
   const activatedAtMs = job.state.scheduleActivatedAtMs;
   if (typeof activatedAtMs !== "number" || !Number.isFinite(activatedAtMs)) {
     return true;
@@ -91,7 +96,11 @@ export function isRunnableJob(params: {
   if (params.forced) {
     return true;
   }
-  if (!isJobEnabled(job) || !isTimeScheduledJob(job)) {
+  if (
+    !isJobEnabled(job) ||
+    !isTimeScheduledJob(job) ||
+    nowMs < (job.state.admissionDeferred?.retryAtMs ?? 0)
+  ) {
     return false;
   }
   const next = job.state.nextRunAtMs;
@@ -126,12 +135,8 @@ export function isRunnableJob(params: {
     ) {
       return nowMs >= nextRun;
     }
-    // Other terminal one-shots stay consumed unless their owner explicitly
-    // scheduled a failed/skipped retry (#24355, #91775).
-    if (isScheduledTerminalOneShotRetry(job, lastRunStatus, lastRun, nextRun)) {
-      return typeof nextRun === "number" && nowMs >= nextRun;
-    }
-    return false;
+    const followUp = pendingOneShotFollowUpAtMs(job, lastRunStatus);
+    return followUp !== undefined && nowMs >= followUp;
   }
   if (isErrorBackoffPending(job, nowMs, lastRunStatus)) {
     // Error retry windows are anchored at run end; persisted start-based
@@ -161,37 +166,12 @@ export function isRunnableJob(params: {
       return false;
     }
     const lastEndedAtMs = resolveJobLastRunEndedAtMs(job) ?? lastRunAtMs;
-    return typeof latestRunAtMs === "number" && latestRunAtMs > lastEndedAtMs;
+    return latestRunAtMs !== undefined && latestRunAtMs > lastEndedAtMs;
   }
   if (!params.allowCronMissedRunByLastRun || job.schedule.kind !== "cron") {
     return false;
   }
   return hasMissedCronSlotSinceLastRun(job, nowMs);
-}
-
-function isScheduledTerminalOneShotRetry(
-  job: CronJob,
-  lastRunStatus: CronRunStatus,
-  lastRun: unknown,
-  nextRun: unknown,
-): boolean {
-  if (
-    !isJobEnabled(job) ||
-    typeof nextRun !== "number" ||
-    typeof lastRun !== "number" ||
-    nextRun <= lastRun
-  ) {
-    return false;
-  }
-  if (lastRunStatus === "error") {
-    return true;
-  }
-  return (
-    lastRunStatus === "skipped" &&
-    job.sessionTarget === "main" &&
-    job.wakeMode === "now" &&
-    job.state.lastError === HEARTBEAT_SKIP_DISABLED
-  );
 }
 
 function isErrorBackoffPending(

@@ -1,6 +1,5 @@
 import type { SlackCommandMiddlewareArgs } from "@slack/bolt";
 import type {
-  AppHomeOpenedEvent,
   ChannelIDChangedEvent,
   ChannelRenameEvent,
   MemberJoinedChannelEvent,
@@ -17,11 +16,10 @@ import type { ChatCommandDefinition, CommandArgs } from "openclaw/plugin-sdk/com
 import type { OpenClawConfig, SlackSlashCommandConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginCommandReplyOptions } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
-import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
-import type { SlackAppContext } from "../agent-context.js";
 import type { SlackMessageEvent } from "../types.js";
 import type { SlackEventScope } from "./event-scope.js";
+import type { getSlackSessionRuns } from "./session-run-targets.js";
 
 export type SlackCommandInvocation = {
   command: Pick<
@@ -32,9 +30,8 @@ export type SlackCommandInvocation = {
   threadTs?: string;
   eventTs?: string;
   builtInCommand?: "stop";
-  sessionTarget?: ResolvedAgentRoute;
+  sessionTarget?: ReturnType<typeof getSlackSessionRuns>[number];
   onAdmitted?: () => boolean | void;
-  isSessionTargetCurrent?: () => boolean;
   ack: SlackCommandMiddlewareArgs["ack"];
   respond: (message: Parameters<SlackCommandMiddlewareArgs["respond"]>[0]) => Promise<unknown>;
   responseTransport?: "response-url" | "web-api";
@@ -61,8 +58,6 @@ export type MonitorSlackOpts = {
   slashCommand?: SlackSlashCommandConfig;
   /** Callback to update app-level channel account activity (e.g. lastEventAt). */
   setStatus?: (next: Record<string, unknown>) => void;
-  /** Callback to read the current channel account status snapshot. */
-  getStatus?: () => Record<string, unknown>;
 };
 
 type LooseSlackEvent<Event extends { type: string }> = Event extends unknown
@@ -77,9 +72,6 @@ export type SlackChannelRenamedEvent = Omit<LooseSlackEvent<ChannelRenameEvent>,
   channel?: Partial<ChannelRenameEvent["channel"]>;
 };
 export type SlackChannelIdChangedEvent = LooseSlackEvent<ChannelIDChangedEvent>;
-export type SlackAppHomeOpenedEvent = Omit<LooseSlackEvent<AppHomeOpenedEvent>, "context"> & {
-  context?: SlackAppContext;
-};
 export type SlackPinEvent = LooseSlackEvent<PinAddedEvent | PinRemovedEvent>;
 
 type SlackMessageSubtypeMessage = Pick<

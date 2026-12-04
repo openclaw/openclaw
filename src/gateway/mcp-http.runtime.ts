@@ -1,5 +1,3 @@
-// MCP loopback runtime scope cache.
-// Resolves Gateway-visible tools for MCP clients with short-lived schema caching.
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import {
   readAdmittedRunOperatorAuthority,
@@ -7,24 +5,27 @@ import {
 } from "../agents/admitted-run-context.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import {
   loadPairedComputerUseAvailabilityForSurface,
   type PairedComputerUseAvailability,
 } from "../agents/computer-use-node-capabilities.js";
-import {
-  isCoreCodingSurfaceToolName,
-  listCoreToolFactoryDescriptors,
-} from "../agents/core-tool-factory-descriptors.js";
 import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
 import { prepareSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
+import {
+  isCoreCodingSurfaceToolName,
+  listCoreToolFactoryDescriptors,
+} from "../agents/tool-catalog.js";
 import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "../agents/tool-policy.js";
+import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
 import { hasSessionControlAuthority } from "../agents/tools/sessions-operator-authority.js";
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DirectoryCache } from "../infra/outbound/directory-cache.js";
+import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
@@ -69,9 +70,13 @@ type McpLoopbackScopeParams = {
   authProfileStore?: AuthProfileStore;
   authProfileStoreAgentDir?: string;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+  /** Run-owned configured MCP tools; only an exclusive CLI run supplies them. */
+  bundledTools?: readonly AnyAgentTool[];
   /** Host-selected coding owners for pre-grant projection only. */
   defaultMediatedToolNames?: readonly string[];
   messageActionTurnCapability?: string;
+  /** Memory audience of the authenticating run-bound grant; cached per grant token. */
+  memoryAudience?: MemoryAudience;
   grantToken?: string;
   /**
    * Liveness of the authenticating client grant. Deliberately absent from the
@@ -112,6 +117,13 @@ async function captureMcpLoopbackScope(params: McpLoopbackScopeParams) {
   });
   return {
     ...params,
+    // Keep the snapshot used for factory construction in the existing catalog key.
+    // A pre-steer lookup may finish later, but cannot repopulate the mixed-input slot.
+    context:
+      params.context.recordedInputProvenance?.kind === "external_user" &&
+      hasMixedCliInput(params.admittedRunContext?.operationalRunInstance)
+        ? { ...params.context, recordedInputProvenance: undefined }
+        : params.context,
     projection,
     assertCurrent: prepared.read,
     [Symbol.dispose]: prepared.release,
@@ -313,8 +325,9 @@ async function constructMcpLoopbackTools(
   // Restricted CLI grants use OpenClaw's implementations for coding tools;
   // native CLI tools bypass path, approval, sandbox, and exec policy.
   const mediatedNativeTools =
-    context.trustedInternalHandoff ||
-    toolPolicyRestrictsTools(pickSandboxToolPolicy(context.conversationToolPolicy))
+    toolsAllow === undefined &&
+    (context.trustedInternalHandoff ||
+      toolPolicyRestrictsTools(pickSandboxToolPolicy(context.conversationToolPolicy)))
       ? new Set(NATIVE_TOOL_EXCLUDE)
       : resolveMediatedNativeTools(toolsAllow, mode);
   for (const toolName of params.defaultMediatedToolNames ?? []) {
@@ -331,16 +344,16 @@ async function constructMcpLoopbackTools(
   if (includeNodeExecTool) {
     excludeToolNames.delete("exec");
   }
-  const skillWorkshop = params.skillLibraryAuthoring
-    ? { libraryAuthoring: params.skillLibraryAuthoring }
-    : undefined;
   const scopeOptions: Parameters<typeof resolveGatewayScopedTools>[0] = {
     ...context,
     messageActionTurnCapability: params.messageActionTurnCapability,
+    memoryAudience: params.memoryAudience,
+    toolsAllow,
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,
-    skillWorkshop,
+    skillLibraryAuthoring: params.skillLibraryAuthoring,
+    bundledTools: params.bundledTools,
     nativeCronCreatorToolAllowlist: context.nativeCronCreatorToolAllowlist ?? undefined,
     agentDir: params.authProfileStoreAgentDir,
     conversationReadOrigin: "delegated",
@@ -356,17 +369,19 @@ async function constructMcpLoopbackTools(
   };
   const scoped = await resolveGatewayScopedTools(scopeOptions, params.assertCurrent);
   params.assertCurrent();
+  const permissionTools = scoped.permissionTools ?? scoped.tools;
   const tools =
     mode === "exact"
-      ? applyGrantToolsAllow(scoped.tools, toolsAllow)
-      : applyPolicyToolsAllow(scoped.tools, toolsAllow);
+      ? applyGrantToolsAllow(permissionTools, toolsAllow)
+      : applyPolicyToolsAllow(permissionTools, toolsAllow);
   const toolSchema = buildMcpToolSchema(tools);
   scoped.captureFinalCronCreatorTools?.(new Set(toolSchema.map((tool) => tool.name)));
+  const presentedNames = new Set(scoped.tools.map((tool) => tool.name));
   return {
     agentId: scoped.agentId,
     workspaceDir: scoped.workspaceDir,
-    tools,
-    toolSchema,
+    tools: tools.filter((tool) => presentedNames.has(tool.name)),
+    toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
     sessionFacts,
   };
 }
@@ -460,7 +475,7 @@ function buildMcpLoopbackToolCacheKey(params: McpLoopbackScopeParams): string {
       requireExplicitMessageTarget: context.requireExplicitMessageTarget === true,
       nodeExecAllowed: context.nodeExecAllowed === true,
       delegationCapability:
-        context.delegationCapability === "report_only" ? "report_only" : undefined,
+        context.delegationCapability === "full" ? undefined : context.delegationCapability,
     },
     admittedRunInstance: params.admittedRunContext?.operationalRunInstance,
     defaultMediatedToolNames: params.defaultMediatedToolNames,

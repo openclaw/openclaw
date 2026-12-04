@@ -1,5 +1,6 @@
 import { isAgentRunWaitingForCapacity } from "../../../infra/agent-run-capacity-wait.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { SUBAGENT_ENDED_REASON_GATEWAY_RESTART } from "./subagent-lifecycle-events.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRun, recordLatestSubagentRun } from "./subagent-run-generation.js";
@@ -19,6 +20,30 @@ export type SubagentExecutionObservation = {
     pendingCount?: number;
   };
 };
+
+/**
+ * Age of a pause that only an external continuation can end. The yield records
+ * the pause as `execution.endedAt`, so the age is read from that persisted fact.
+ * Absent unless the run is a continuable yielded leaf: orchestrators waiting on
+ * children, collectors, running runs, and ordinary finished runs report nothing.
+ */
+export function resolveYieldedLeafPausedForMs(
+  entry: SubagentRunRecord,
+  observation: SubagentExecutionObservation,
+  now: number,
+): number | undefined {
+  const pausedAt = entry.execution.endedAt;
+  if (
+    observation.wait?.kind !== "external" ||
+    entry.collect ||
+    entry.execution.status !== "terminal" ||
+    typeof pausedAt !== "number" ||
+    !Number.isFinite(pausedAt)
+  ) {
+    return undefined;
+  }
+  return Math.max(0, now - pausedAt);
+}
 
 /** Project recorded execution separately from completion and requester delivery. */
 export function observeSubagentExecution(
@@ -64,7 +89,9 @@ export function observeSubagentExecution(
     };
   }
   if (hasSubagentRunEnded(entry)) {
-    return { state: "finished" };
+    return {
+      state: entry.endedReason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART ? "unknown" : "finished",
+    };
   }
   if (entry.execution.status === "interrupted") {
     return { state: "unknown" };

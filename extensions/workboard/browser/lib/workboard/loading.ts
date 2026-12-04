@@ -1,11 +1,13 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { t } from "../../i18n/index.ts";
 import { setWorkboardCards } from "./card-state.ts";
 import { normalizeWorkboardChange } from "./change-payload.ts";
 import { formatError } from "./normalization-utils.ts";
-import { normalizeCardsPayload } from "./normalization.ts";
+import { normalizeCardPayload, normalizeCardsPayload } from "./normalization.ts";
 import {
   getWorkboardRuntime,
   getWorkboardState,
+  notifyWorkboard,
   workboardHasActiveWrites,
   type WorkboardClientContext,
 } from "./runtime.ts";
@@ -13,8 +15,11 @@ import type { WorkboardRefreshSource, WorkboardUiState } from "./types.ts";
 
 type LoadWorkboardParams = WorkboardClientContext & {
   force?: boolean;
+  more?: boolean;
   refreshDiagnostics?: boolean;
+  includeCardId?: string;
   preserveError?: boolean;
+  publishRefreshStatus?: (refreshed: boolean) => void;
 };
 
 export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolean> {
@@ -24,7 +29,8 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
     !params.client ||
     state.dispatching ||
     workboardHasActiveWrites(state) ||
-    (!params.force && (state.loaded || state.loadAttempted))
+    (params.more && !state.nextCursor) ||
+    (!params.force && !params.more && (state.loaded || state.loadAttempted))
   ) {
     return false;
   }
@@ -49,7 +55,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
     state.error = null;
   }
   state.lastRefreshError = null;
-  params.requestUpdate?.();
+  notifyWorkboard(params.host);
   const loadPromise: Promise<boolean> = Promise.resolve().then(async () => {
     try {
       if (params.refreshDiagnostics) {
@@ -63,18 +69,78 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
       }
       const payload = await client.request(
         "workboard.cards.list",
-        runtime.cardsRevision ? { sinceRevision: runtime.cardsRevision } : {},
+        params.more
+          ? { after: state.nextCursor }
+          : runtime.cardsRevision
+            ? { sinceRevision: runtime.cardsRevision }
+            : {},
       );
       if (runtime.loadPromise !== loadPromise) {
         return false;
       }
       const unchanged = isRecord(payload) && payload.unchanged === true;
       const normalized = unchanged ? state : normalizeCardsPayload(payload);
+      if (!unchanged && !params.more) {
+        // Refresh the held window through bounded pages; do not collapse a reader
+        // back to the first page after every live write.
+        const windowSize =
+          state.cards.length -
+          Number(state.cards.some((card) => card.id === runtime.outsideWindowCardId));
+        while (normalized.nextCursor && normalized.cards.length < windowSize) {
+          const page = normalizeCardsPayload(
+            await client.request("workboard.cards.list", { after: normalized.nextCursor }),
+          );
+          if (runtime.loadPromise !== loadPromise) {
+            return false;
+          }
+          normalized.cards.push(...page.cards);
+          normalized.nextCursor = page.nextCursor;
+        }
+      }
       if (params.preserveError && shouldDeferWorkboardLiveRefresh(state)) {
         return false;
       }
-      runtime.cardsRevision = normalizeWorkboardChange(isRecord(payload) ? payload.revision : null);
-      setWorkboardCards(state, normalized.cards);
+      // A linked card may be beyond the held window. Read that one exact card and
+      // keep it available to its open drawer on refresh; never scan later pages.
+      const includeId = params.includeCardId ?? state.editingCardId ?? state.detailCardId;
+      let outsideWindowCardId = runtime.outsideWindowCardId;
+      if (
+        !unchanged &&
+        (!params.more || normalized.cards.some((card) => card.id === runtime.outsideWindowCardId))
+      ) {
+        outsideWindowCardId = undefined;
+      }
+      let cards = normalized.cards;
+      if (
+        !params.more &&
+        normalized.nextCursor &&
+        includeId &&
+        !cards.some((card) => card.id === includeId)
+      ) {
+        const extra = normalizeCardPayload(
+          await client.request("workboard.cards.runs", { id: includeId }),
+        );
+        if (runtime.loadPromise !== loadPromise) {
+          return false;
+        }
+        if (extra?.id === includeId) {
+          cards = [...cards, extra];
+          outsideWindowCardId = extra.id;
+        }
+      }
+      if (!params.more) {
+        runtime.cardsRevision = normalizeWorkboardChange(
+          isRecord(payload) ? payload.revision : null,
+        );
+      }
+      runtime.outsideWindowCardId = outsideWindowCardId;
+      setWorkboardCards(
+        state,
+        params.more
+          ? [...new Map([...state.cards, ...cards].map((card) => [card.id, card])).values()]
+          : cards,
+      );
+      state.nextCursor = normalized.nextCursor;
       state.boards = normalized.boards;
       state.statuses = normalized.statuses;
       const recoveredLoadError = runtime.loadError;
@@ -86,6 +152,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
       // save payload after canonical state may have changed.
       state.mutationReadiness = state.editingCardId ? "stale_edit_draft" : "ready";
       state.loaded = true;
+      params.publishRefreshStatus?.(true);
       return true;
     } catch (error) {
       if (runtime.loadPromise === loadPromise) {
@@ -96,6 +163,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
           runtime.loadError = formattedError;
           state.error = formattedError;
         }
+        params.publishRefreshStatus?.(false);
       }
       return false;
     } finally {
@@ -105,7 +173,7 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
         }
         delete runtime.loadPromise;
       }
-      params.requestUpdate?.();
+      notifyWorkboard(params.host);
     }
   });
   runtime.loadPromise = loadPromise;
@@ -116,6 +184,7 @@ export async function refreshWorkboard(
   params: WorkboardClientContext & {
     source: WorkboardRefreshSource;
     refreshDiagnostics?: boolean;
+    includeCardId?: string;
   },
 ): Promise<boolean> {
   const state = getWorkboardState(params.host);
@@ -124,27 +193,27 @@ export async function refreshWorkboard(
     return false;
   }
   state.lastRefreshError = null;
-  params.requestUpdate?.();
+  notifyWorkboard(params.host);
   if (!params.client) {
-    state.lastRefreshError = "Gateway client unavailable";
-    params.requestUpdate?.();
+    state.lastRefreshError = t("workboard.gatewayUnavailable");
+    notifyWorkboard(params.host);
     return false;
   }
-  const refreshed = await loadWorkboard({
+  return await loadWorkboard({
     host: params.host,
     client: params.client,
-    requestUpdate: params.requestUpdate,
     force: true,
     refreshDiagnostics: params.refreshDiagnostics,
+    includeCardId: params.includeCardId,
     preserveError: passive,
+    publishRefreshStatus(refreshed) {
+      if (!passive && state.error) {
+        state.lastRefreshError = state.error;
+      } else if (refreshed) {
+        state.lastRefreshAt = Date.now();
+      }
+    },
   });
-  if (!passive && state.error) {
-    state.lastRefreshError = state.error;
-  } else if (refreshed) {
-    state.lastRefreshAt = Date.now();
-  }
-  params.requestUpdate?.();
-  return refreshed;
 }
 
 export function shouldDeferWorkboardLiveRefresh(state: WorkboardUiState): boolean {

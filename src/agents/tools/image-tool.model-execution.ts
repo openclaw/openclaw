@@ -2,8 +2,8 @@ import { findCapabilityProviderById } from "../../../packages/media-generation-c
 import { normalizeMediaProviderId } from "../../../packages/media-understanding-common/src/provider-id.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MediaUnderstandingModelConfig } from "../../config/types.tools.js";
-import { DEFAULT_TIMEOUT_SECONDS } from "../../media-understanding/defaults.js";
-import { matchesMediaEntryCapability } from "../../media-understanding/entry-capabilities.js";
+import { MEDIA_CAPABILITY_DEFAULTS } from "../../media-understanding/defaults.constants.js";
+import { matchesImageEntryCapability } from "../../media-understanding/entry-capabilities.js";
 import {
   describeImageWithModel,
   describeImagesWithModel,
@@ -12,8 +12,11 @@ import {
   buildMediaUnderstandingRegistry,
   getMediaUnderstandingProvider,
 } from "../../media-understanding/provider-registry.js";
-import { resolveTimeoutMs } from "../../media-understanding/resolve.js";
-import type { MediaUnderstandingProvider } from "../../media-understanding/types.js";
+import type { MediaUnderstandingProvider } from "../../media-understanding/provider-types.js";
+import {
+  resolveImageRequestEndpoint,
+  resolveTimeoutMs,
+} from "../../media-understanding/resolve.js";
 import type { ImageCompressionPolicy } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
@@ -48,6 +51,7 @@ export function resolveImageModelConfigForOverride(params: {
 export async function prepareImageCompressionPolicy(params: {
   abortSignal?: AbortSignal;
   cfg?: OpenClawConfig;
+  /** Model references already resolved by the image tool. */
   imageModelConfig?: ImageModelConfig | null;
   modelOverride?: string;
   imageCount: number;
@@ -56,17 +60,8 @@ export async function prepareImageCompressionPolicy(params: {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<ImageCompressionPolicy> {
-  const overrideConfig = resolveImageModelConfigForOverride({
-    cfg: params.cfg,
-    modelOverride: params.modelOverride,
-  });
-  const configuredImageModelConfig = params.imageModelConfig
-    ? resolveConfiguredImageModelRefs({
-        cfg: params.cfg,
-        imageModelConfig: params.imageModelConfig,
-      })
-    : null;
-  const effectiveImageModelConfig = overrideConfig ?? configuredImageModelConfig;
+  const overrideConfig = resolveImageModelConfigForOverride(params);
+  const effectiveImageModelConfig = overrideConfig ?? params.imageModelConfig;
   const effectiveCfg = effectiveImageModelConfig
     ? applyAgentDefaultModelConfig(params.cfg, "imageModel", effectiveImageModelConfig)
     : params.cfg;
@@ -97,7 +92,7 @@ export async function prepareImageCompressionPolicy(params: {
   };
 }
 
-function matchesImageTimeoutEntry(params: {
+function matchesImageModelEntry(params: {
   entry: MediaUnderstandingModelConfig;
   provider: string;
   model: string;
@@ -108,11 +103,7 @@ function matchesImageTimeoutEntry(params: {
   if (
     !configuredProvider ||
     configuredProvider !== selectedProvider ||
-    !matchesMediaEntryCapability({
-      entry: params.entry,
-      capability: "image",
-      providerRegistry: params.providerRegistry,
-    })
+    !matchesImageEntryCapability(params)
   ) {
     return false;
   }
@@ -141,12 +132,7 @@ export async function runImagePrompt(params: {
   signal?: AbortSignal;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   assertCurrent?: () => void;
-}): Promise<{
-  text: string;
-  provider: string;
-  model: string;
-  attempts: Array<{ provider: string; model: string; error: string }>;
-}> {
+}) {
   const effectiveCfg = applyAgentDefaultModelConfig(
     params.cfg,
     "imageModel",
@@ -200,12 +186,13 @@ export async function runImagePrompt(params: {
           providerCfg,
           preparedProviders ?? [],
         );
-        const sharedEntry = providerCfg.tools?.media?.models?.find((entry) =>
-          matchesImageTimeoutEntry({ entry, provider, model: modelId, providerRegistry }),
+        const media = providerCfg.tools?.media;
+        const sharedEntry = media?.models?.find((entry) =>
+          matchesImageModelEntry({ entry, provider, model: modelId, providerRegistry }),
         );
         const timeoutMs = resolveTimeoutMs(
-          sharedEntry?.timeoutSeconds ?? providerCfg.tools?.media?.image?.timeoutSeconds,
-          DEFAULT_TIMEOUT_SECONDS.image,
+          sharedEntry?.timeoutSeconds ?? media?.image?.timeoutSeconds,
+          MEDIA_CAPABILITY_DEFAULTS.image.timeoutSeconds,
         );
         const imageProvider = getMediaUnderstandingProvider(provider, providerRegistry);
         const request = {
@@ -214,6 +201,7 @@ export async function runImagePrompt(params: {
           prompt: params.prompt,
           maxTokens: 4096,
           timeoutMs,
+          requestEndpoint: resolveImageRequestEndpoint(media?.image, sharedEntry),
           ...(signal ? { signal } : {}),
           cfg: providerCfg,
           ...(params.agentId ? { agentId: params.agentId } : {}),

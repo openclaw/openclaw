@@ -1,4 +1,5 @@
 // Cron doctor repair planning helpers for previewing and merging legacy rows.
+import { decodeStoredCronJobConfig } from "../../../cron/store/job-config-codec.js";
 import { countLabel as pluralize } from "../../doctor-state-integrity-format.js";
 import {
   IMAGE_INSPECTION_TOOL_NAME_MIGRATION,
@@ -100,6 +101,8 @@ export function formatLegacyIssuePreview(issues: CronLegacyIssueCounts): string[
       "can recover scheduled account authority from persisted owner identity",
     reconciledOwnerAccount:
       "can reconcile its owner account from persisted creator identity without changing tool permissions",
+    backfilledHumanOwner: "can save its recorded creator profile as its automation owner",
+    pausedUnprovenHumanOwner: "will be paused because its recorded creator profile has no ID",
     invalidSchedule: "has an invalid persisted schedule and will be removed",
     invalidPayload: "has an invalid persisted payload and will be removed",
   };
@@ -114,7 +117,7 @@ export function mergeRuntimeEntryIntoConfigJob(params: {
   runtimeEntry?: { updatedAtMs?: number; state?: Record<string, unknown> };
 }): Record<string, unknown> {
   return {
-    ...params.job,
+    ...decodeStoredCronJobConfig(params.job),
     ...(params.runtimeEntry?.updatedAtMs !== undefined
       ? { updatedAtMs: params.runtimeEntry.updatedAtMs }
       : {}),

@@ -1,4 +1,7 @@
-import type { ChatImageRenditionWidth } from "../../../../../src/shared/chat-image-renditions.js";
+import {
+  CHAT_IMAGE_RENDITION_VERSION,
+  type ChatImageRenditionWidth,
+} from "../../../../../src/shared/chat-image-renditions.js";
 import { fetchControlUiResource, subscribeBrowserAuthRestored } from "../../../app/browser-http.ts";
 import { buildChatMediaFetchHeaders } from "./chat-media-playback.ts";
 import {
@@ -44,6 +47,10 @@ function managedImageResourceIdentity(
     : undefined;
   const authToken = opts?.authToken?.trim() ?? "";
   const artifactKey = artifactId?.trim() ?? "";
+  const artifactSessionKey =
+    artifactKey && opts?.resolveArtifactDownload && source
+      ? resolveManagedOutgoingMediaSessionKey(source)
+      : undefined;
   const cacheKey = JSON.stringify([
     opts?.connectionEpoch,
     opts?.resourceBasePath,
@@ -51,7 +58,7 @@ function managedImageResourceIdentity(
     opts?.agentId,
     opts?.policyKey,
     authToken,
-    variantUrl,
+    artifactSessionKey ?? variantUrl,
     artifactKey,
     variant,
     variant === "thumbnail" ? previewWidth : undefined,
@@ -92,7 +99,7 @@ export function resolveManagedImageResource(
   const resource = observeChatMediaResource<string | null>(
     "managed-image",
     cacheKey,
-    opts?.onRequestUpdate,
+    opts?.onMediaChange,
     subscriberScope,
   );
   if (resource.subscribers.size > 0 && !resource.releaseAuthRecovery) {
@@ -174,7 +181,7 @@ function buildManagedOutgoingImageVariantUrl(
     parsed.pathname = parsed.pathname.replace(/\/(?:full|thumbnail)$/u, `/${variant}`);
     if (variant === "thumbnail") {
       // Thumbnails are immutable in HTTP caches; replace pre-byte-limit renditions.
-      parsed.searchParams.set("v", "4");
+      parsed.searchParams.set("v", CHAT_IMAGE_RENDITION_VERSION);
       parsed.searchParams.set("width", String(previewWidth));
     }
     if (/^https?:\/\//iu.test(source)) {

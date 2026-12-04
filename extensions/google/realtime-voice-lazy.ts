@@ -2,7 +2,6 @@ import { createLazyRuntimeSurface } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   RealtimeVoiceBridge,
   RealtimeVoiceBridgeCreateRequest,
-  RealtimeVoiceProviderConfig,
   RealtimeVoiceProviderPlugin,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { createRealtimeVoiceAudioQueue } from "openclaw/plugin-sdk/realtime-voice-audio-queue";
@@ -13,39 +12,16 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleEnvApiKey } from "./gemini-auth.js";
-import { GOOGLE_REALTIME_VOICE_METADATA } from "./realtime-voice-metadata.js";
+import {
+  GOOGLE_REALTIME_VOICE_METADATA,
+  isGoogleLiveTranslateModel,
+  withGoogleLiveCapabilities,
+} from "./realtime-voice-metadata.js";
 
 const loadGoogleRealtimeVoiceProvider = createLazyRuntimeSurface(
   () => import("./realtime-voice-provider.js"),
   (mod) => mod.buildGoogleRealtimeVoiceProvider(),
 );
-
-function resolveGoogleRealtimeProviderConfig(
-  rawConfig: RealtimeVoiceProviderConfig,
-  cfg?: { models?: { providers?: { google?: { apiKey?: unknown } } } },
-): RealtimeVoiceProviderConfig {
-  const providers = asOptionalRecord(rawConfig.providers);
-  const raw =
-    asOptionalRecord(providers?.google) ?? asOptionalRecord(rawConfig.google) ?? rawConfig;
-  return {
-    ...raw,
-    ...(raw.apiKey === undefined
-      ? cfg?.models?.providers?.google?.apiKey === undefined
-        ? {}
-        : {
-            apiKey: normalizeResolvedSecretInputString({
-              value: cfg.models.providers.google.apiKey,
-              path: "models.providers.google.apiKey",
-            }),
-          }
-      : {
-          apiKey: normalizeResolvedSecretInputString({
-            value: raw.apiKey,
-            path: "plugins.entries.voice-call.config.realtime.providers.google.apiKey",
-          }),
-        }),
-  };
-}
 
 const GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGES = 128;
 const GOOGLE_REALTIME_LAZY_MAX_PENDING_USER_MESSAGE_BYTES = 256 * 1024;
@@ -54,7 +30,6 @@ function createLazyGoogleRealtimeVoiceBridge(
   req: RealtimeVoiceBridgeCreateRequest,
 ): RealtimeVoiceBridge {
   let bridgeReady = false;
-  let latestMediaTimestamp: number | undefined;
   let pendingGreeting: string | undefined;
   // Lazy startup keeps the newest microphone tail when loading stalls.
   const pendingAudio = createRealtimeVoiceAudioQueue("drop-oldest");
@@ -70,7 +45,6 @@ function createLazyGoogleRealtimeVoiceBridge(
       pendingUserMessages.length = 0;
       pendingUserMessageBytes = 0;
       pendingGreeting = undefined;
-      latestMediaTimestamp = undefined;
     },
     onProviderReady: (bridge) => {
       if (bridge) {
@@ -90,9 +64,6 @@ function createLazyGoogleRealtimeVoiceBridge(
     if (!lifecycle.isActive()) {
       return;
     }
-    if (typeof latestMediaTimestamp === "number") {
-      loadedBridge.setMediaTimestamp(latestMediaTimestamp);
-    }
     for (const audio of pendingAudio.drain()) {
       loadedBridge.sendAudio(audio);
     }
@@ -108,6 +79,14 @@ function createLazyGoogleRealtimeVoiceBridge(
     }
   };
   return {
+    get outputAudioMode() {
+      return (
+        lifecycle.bridge?.outputAudioMode ??
+        (isGoogleLiveTranslateModel(normalizeOptionalString(req.providerConfig.model) ?? "")
+          ? "continuous"
+          : "response")
+      );
+    },
     get supportsToolResultContinuation() {
       return lifecycle.bridge?.supportsToolResultContinuation ?? false;
     },
@@ -124,13 +103,7 @@ function createLazyGoogleRealtimeVoiceBridge(
       }
       pendingAudio.enqueue(audio);
     },
-    setMediaTimestamp: (ts) => {
-      if (!lifecycle.isActive()) {
-        return;
-      }
-      latestMediaTimestamp = ts;
-      lifecycle.bridge?.setMediaTimestamp(ts);
-    },
+    setMediaTimestamp: () => {},
     sendUserMessage: (text) => {
       if (!lifecycle.isActive()) {
         return;
@@ -175,11 +148,7 @@ function createLazyGoogleRealtimeVoiceBridge(
       }
       return requireBridge().submitToolResult(callId, result, options);
     },
-    acknowledgeMark: () => {
-      if (lifecycle.isActive()) {
-        requireBridge().acknowledgeMark();
-      }
-    },
+    acknowledgeMark: () => {},
     close: lifecycle.close,
     isConnected: () => lifecycle.isActive() && (lifecycle.bridge?.isConnected() ?? false),
   };
@@ -189,14 +158,36 @@ export function createLazyGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPl
   const resolveConfig: NonNullable<RealtimeVoiceProviderPlugin["resolveConfig"]> = ({
     cfg,
     rawConfig,
-  }) => resolveGoogleRealtimeProviderConfig(rawConfig, cfg);
+  }) => {
+    const providers = asOptionalRecord(rawConfig.providers);
+    const raw =
+      asOptionalRecord(providers?.google) ?? asOptionalRecord(rawConfig.google) ?? rawConfig;
+    return {
+      ...raw,
+      ...(raw.apiKey === undefined
+        ? cfg?.models?.providers?.google?.apiKey === undefined
+          ? {}
+          : {
+              apiKey: normalizeResolvedSecretInputString({
+                value: cfg.models.providers.google.apiKey,
+                path: "models.providers.google.apiKey",
+              }),
+            }
+        : {
+            apiKey: normalizeResolvedSecretInputString({
+              value: raw.apiKey,
+              path: "plugins.entries.voice-call.config.realtime.providers.google.apiKey",
+            }),
+          }),
+    };
+  };
   const isConfigured: RealtimeVoiceProviderPlugin["isConfigured"] = ({ cfg, providerConfig }) =>
     Boolean(
       normalizeOptionalString(providerConfig.apiKey) ??
       normalizeOptionalString(cfg?.models?.providers?.google?.apiKey) ??
       resolveGoogleEnvApiKey(),
     );
-  return {
+  return withGoogleLiveCapabilities({
     ...GOOGLE_REALTIME_VOICE_METADATA,
     // Retained for public synchronous SDK calls through 2026-12-31.
     resolveConfig,
@@ -211,5 +202,5 @@ export function createLazyGoogleRealtimeVoiceProvider(): RealtimeVoiceProviderPl
       }
       return await provider.createBrowserSession(req);
     },
-  };
+  });
 }

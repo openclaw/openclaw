@@ -10,7 +10,12 @@ import type {
 import { isImageWithMediaPayload } from "./media-payload.js";
 import { preparedRequestSuffix } from "./provider-options.js";
 import { transformProviderMessages as transformMessages } from "./provider-transcript-transform.js";
-import type { ProviderMessage } from "./provider-types.js";
+import {
+  NATIVE_HISTORICAL_TOOL_CALL,
+  type ProviderContext,
+  type ProviderMessage,
+  type ProviderModel,
+} from "./provider-types.js";
 import {
   describeToolResultMediaPlaceholder,
   extractToolResultText,
@@ -20,15 +25,13 @@ import {
   hasRuntimeContextMarker,
   isRuntimeContextMessage,
   runtimeContextContentToText,
-  type Context,
-  type Model,
+  type PreparedSystemPrompt,
   type ThinkingContent,
   type ToolCall,
 } from "./types.js";
 import { sanitizeSurrogates } from "./utils/sanitize-unicode.js";
 import {
-  splitSystemPromptRelocatableBoundary,
-  stripSystemPromptCacheBoundary,
+  prepareSystemPrompt,
   stripSystemPromptRelocatableBoundary,
 } from "./utils/system-prompt-cache-boundary.js";
 
@@ -37,30 +40,21 @@ type ChatCompletionContentPartVideo = {
   video_url: { url: string };
 };
 
-/** Whether replayed messages require a tools marker for proxy compatibility. */
-export function hasToolCallHistory(messages: Context["messages"]): boolean {
-  return messages.some(
-    (message) =>
-      message.role === "toolResult" ||
-      (message.role === "assistant" &&
-        Array.isArray(message.content) &&
-        message.content.some((block) => block.type === "toolCall")),
-  );
-}
-
 /** Convert a normalized transcript to OpenAI Chat Completions messages. */
 export function convertMessages(
-  model: Model<"openai-completions">,
-  context: Context,
+  model: ProviderModel,
+  context: ProviderContext,
   compat: ResolvedOpenAICompletionsCompat,
   options: {
     cacheOptOutIndexes?: Set<number>;
     preserveSystemPromptCacheBoundary?: boolean;
     supportsTools?: boolean;
+    declaredToolNames?: ReadonlySet<string>;
   } = {},
 ): ChatCompletionMessageParam[] {
   const params: ChatCompletionMessageParam[] = [];
   const supportsTools = options.supportsTools !== false;
+  const nativeToolCalls = new Map<string, boolean>();
 
   const normalizeToolCallId = (id: string): string => {
     // Responses ids can contain a pipe plus a long provider item id. Chat
@@ -84,24 +78,26 @@ export function convertMessages(
 
   // Local chat templates can place tools after system content. Move only the
   // bounded Runtime facts so session identifiers do not split that prefix.
-  let relocatableSplit: { remainingPrompt: string; relocatable: string } | undefined;
-  let systemParamIndex: number | undefined;
+  let prompt: PreparedSystemPrompt | undefined;
+  let systemMessage: { role: "developer" | "system"; content: string } | undefined;
   if (context.systemPrompt) {
     const useDeveloperRole = model.reasoning && compat.supportsDeveloperRole;
     const role = useDeveloperRole ? "developer" : "system";
-    let systemPrompt: string;
-    if (options.preserveSystemPromptCacheBoundary) {
-      // Explicit message breakpoints retain the existing system layout.
-      systemPrompt = stripSystemPromptRelocatableBoundary(context.systemPrompt);
-    } else {
-      const split = splitSystemPromptRelocatableBoundary(context.systemPrompt);
-      if (split && split.relocatable.length > 0) {
-        relocatableSplit = split;
-      }
-      systemPrompt = stripSystemPromptCacheBoundary(context.systemPrompt);
-    }
-    systemParamIndex = params.length;
-    params.push({ role, content: sanitizeSurrogates(systemPrompt) });
+    prompt = options.preserveSystemPromptCacheBoundary
+      ? undefined
+      : prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);
+    // Verified Anthropic routes preserve the seam until checkpoint placement.
+    systemMessage = {
+      role,
+      content: prompt
+        ? ""
+        : sanitizeSurrogates(
+            compat.cacheControlSharedSystem
+              ? context.systemPrompt
+              : stripSystemPromptRelocatableBoundary(context.systemPrompt),
+          ),
+    };
+    params.push(systemMessage);
   }
 
   let lastRole: string | null = null;
@@ -157,7 +153,7 @@ export function convertMessages(
         }
         userParam = { role: "user", content } as ChatCompletionMessageParam;
       }
-      if (hasRuntimeContextMarker(msg)) {
+      if (hasRuntimeContextMarker(msg) || msg.cacheCheckpoint === false) {
         options.cacheOptOutIndexes?.add(params.length);
       }
       params.push(userParam);
@@ -176,7 +172,12 @@ export function convertMessages(
         } else if (block.type === "thinking" && block.thinking.trim().length > 0) {
           nonEmptyThinkingBlocks.push(block);
         } else if (block.type === "toolCall") {
-          if (supportsTools) {
+          const native =
+            !options.declaredToolNames ||
+            options.declaredToolNames.has(block.name) ||
+            Reflect.get(block, NATIVE_HISTORICAL_TOOL_CALL) === true;
+          nativeToolCalls.set(block.id, native);
+          if (supportsTools && native) {
             toolCalls.push(block);
           } else {
             assistantTexts.push(
@@ -260,6 +261,7 @@ export function convertMessages(
       const imageContentParts: Array<
         ChatCompletionContentPartText | { type: "image_url"; image_url: { url: string } }
       > = [];
+      const textResults: string[] = [];
       let j = i;
 
       while (j < transformedMessages.length) {
@@ -272,16 +274,18 @@ export function convertMessages(
         const mediaPlaceholder = describeToolResultMediaPlaceholder(toolMsg.content);
         const images = toolMsg.content.filter(isImageWithMediaPayload);
         const content = textResult.trim() ? textResult : (mediaPlaceholder ?? "(no output)");
-        if (supportsTools) {
+        const normalizedId = normalizeToolCallId(toolMsg.toolCallId);
+        const isNativeResult =
+          nativeToolCalls.get(toolMsg.toolCallId) ??
+          nativeToolCalls.get(normalizedId) ??
+          (preparedRequestSuffix.hasToolCall(context, toolMsg.toolCallId) ||
+            preparedRequestSuffix.hasToolCall(context, normalizedId));
+        if (supportsTools && isNativeResult) {
           const toolResultMsg: ChatCompletionToolMessageParam = {
             role: "tool",
             content,
             tool_call_id: preparedRequestSuffix.has(context)
-              ? preparedRequestSuffix.toolCallId(
-                  context,
-                  toolMsg.toolCallId,
-                  normalizeToolCallId(toolMsg.toolCallId),
-                )
+              ? preparedRequestSuffix.toolCallId(context, toolMsg.toolCallId, normalizedId)
               : toolMsg.toolCallId,
           };
           if (compat.requiresToolResultName && toolMsg.toolName) {
@@ -289,18 +293,11 @@ export function convertMessages(
           }
           params.push(toolResultMsg);
         } else {
-          const text = sanitizeSurrogates(
-            `[tool result id=${toolMsg.toolCallId} name=${toolMsg.toolName}] ${content}`,
+          textResults.push(
+            sanitizeSurrogates(
+              `[tool result id=${toolMsg.toolCallId} name=${toolMsg.toolName}] ${content}`,
+            ),
           );
-          // Collapse before recording later cache exclusions and strict-key shaping.
-          const previous = params.at(-1);
-          if (previous?.role !== "assistant") {
-            params.push({ role: "assistant", content: text });
-          } else if (Array.isArray(previous.content)) {
-            previous.content.push({ type: "text", text });
-          } else {
-            previous.content = previous.content ? `${previous.content}\n${text}` : text;
-          }
         }
 
         if (images.length > 0 && model.input.includes("image")) {
@@ -321,9 +318,26 @@ export function convertMessages(
       }
 
       i = j - 1;
+      if (textResults.length > 0) {
+        // Native results must stay contiguous; collapse text before later cache indexes are recorded.
+        const previous = params.at(-1);
+        const text = textResults.join("\n");
+        if (previous?.role !== "assistant") {
+          params.push({ role: "assistant", content: text });
+        } else if (Array.isArray(previous.content)) {
+          previous.content.push(
+            ...textResults.map((result): ChatCompletionContentPartText => ({
+              type: "text",
+              text: result,
+            })),
+          );
+        } else {
+          previous.content = previous.content ? `${previous.content}\n${text}` : text;
+        }
+      }
 
       if (imageContentParts.length > 0) {
-        if (supportsTools && compat.requiresAssistantAfterToolResult) {
+        if (supportsTools && textResults.length === 0 && compat.requiresAssistantAfterToolResult) {
           params.push({ role: "assistant", content: "I have processed the tool results." });
         }
         params.push({
@@ -332,7 +346,7 @@ export function convertMessages(
         });
         lastRole = "user";
       } else {
-        lastRole = supportsTools ? "toolResult" : "assistant";
+        lastRole = supportsTools && textResults.length === 0 ? "toolResult" : "assistant";
       }
       continue;
     }
@@ -340,52 +354,30 @@ export function convertMessages(
     lastRole = msg.role;
   }
 
-  if (relocatableSplit !== undefined && systemParamIndex !== undefined) {
-    relocateNonBehavioralRegion({
-      params,
-      systemParamIndex,
-      split: relocatableSplit,
-      cacheOptOutIndexes: options.cacheOptOutIndexes,
-    });
+  if (prompt && systemMessage) {
+    const relocation = prompt.relocation;
+    const parts =
+      relocation === undefined ? prepareSystemPrompt(prompt.text).relocation : relocation;
+    if (parts) {
+      const { relocatable: text, remainingPrompt } = parts;
+      // A trailing carrier would rewrite the earlier user turn on every follow-up.
+      for (let index = 1; index < params.length; index++) {
+        const param = params[index];
+        if (param?.role !== "user") {
+          continue;
+        }
+        param.content =
+          typeof param.content === "string"
+            ? `${param.content}\n\n${text}`
+            : [...param.content, { type: "text", text }];
+        systemMessage.content = remainingPrompt;
+        // The turn now carries volatile text, so it must not anchor a cache breakpoint.
+        options.cacheOptOutIndexes?.add(index);
+        return params;
+      }
+    }
+    systemMessage.content = prompt.instructions;
   }
 
   return params;
-}
-
-/** Commit relocation only after finding an emitted carrier. */
-function relocateNonBehavioralRegion(args: {
-  params: ChatCompletionMessageParam[];
-  systemParamIndex: number;
-  split: { remainingPrompt: string; relocatable: string };
-  cacheOptOutIndexes?: Set<number>;
-}): void {
-  const text = sanitizeSurrogates(stripSystemPromptCacheBoundary(args.split.relocatable));
-  // A trailing carrier would rewrite the earlier user turn on every follow-up.
-  for (let index = args.systemParamIndex + 1; index < args.params.length; index++) {
-    const param = args.params[index];
-    if (!param || param.role !== "user") {
-      continue;
-    }
-    if (typeof param.content === "string") {
-      param.content = `${param.content}\n\n${text}`;
-    } else if (Array.isArray(param.content)) {
-      param.content = [
-        ...param.content,
-        { type: "text", text } satisfies ChatCompletionContentPartText,
-      ];
-    } else {
-      continue;
-    }
-    // Shrink the system message only once a carrier turn is secured, so a
-    // projected-away user turn leaves the region where it already is.
-    const systemParam = args.params[args.systemParamIndex];
-    if (systemParam) {
-      systemParam.content = sanitizeSurrogates(
-        stripSystemPromptCacheBoundary(args.split.remainingPrompt),
-      );
-    }
-    // The turn now carries volatile text, so it must not anchor a cache breakpoint.
-    args.cacheOptOutIndexes?.add(index);
-    return;
-  }
 }

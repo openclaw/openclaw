@@ -1,11 +1,11 @@
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
+import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
 import { formatUiError } from "../../../lib/format-error.ts";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME,
   submitRealtimeTalkAgentControl,
   submitRealtimeTalkConsult,
-  type RealtimeTalkEventInput,
   type RealtimeTalkTransportContext,
 } from "./shared.ts";
 
@@ -25,7 +25,6 @@ export type GoogleLiveFunctionCall = {
 
 type GoogleLiveToolOwnerOptions = {
   ctx: RealtimeTalkTransportContext;
-  emitTalkEvent: (input: RealtimeTalkEventInput) => void;
   isClosed: () => boolean;
   failConnection: (detail: string) => void;
   isDescribeViewActive: () => boolean;
@@ -35,12 +34,17 @@ type GoogleLiveToolOwnerOptions = {
 export class GoogleLiveToolOwner {
   private readonly pendingCalls = new Map<string, GoogleLivePendingToolCall>();
   private readonly seenCallIds = new Set<string>();
+  private readonly detachController = new AbortController();
 
   constructor(private readonly options: GoogleLiveToolOwnerOptions) {}
 
-  release(): void {
-    for (const call of this.pendingCalls.values()) {
-      call.controller?.abort();
+  release(disposition: RealtimeVoiceCloseOptions["disposition"] = "detach"): void {
+    if (disposition === "abort") {
+      for (const call of this.pendingCalls.values()) {
+        call.controller?.abort();
+      }
+    } else {
+      this.detachController.abort();
     }
     this.pendingCalls.clear();
     this.seenCallIds.clear();
@@ -80,25 +84,16 @@ export class GoogleLiveToolOwner {
       name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
     ) {
       const message = `Tool "${name}" is not available in browser Talk`;
-      if (!this.submitResult(callId, { error: message })) {
-        return;
-      }
-      this.options.emitTalkEvent({
-        type: "tool.error",
-        callId,
-        final: true,
-        payload: { name, message },
-      });
+      this.submitResult(callId, { error: message });
       return;
     }
 
-    this.options.emitTalkEvent({
-      type: "tool.call",
-      callId,
-      payload: { name, args: call.args ?? {} },
-    });
     if (name === REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME) {
-      this.submitDescribeView(callId);
+      const active = this.options.isDescribeViewActive();
+      this.submitResult(
+        callId,
+        active ? { ok: true, cameraStreamActive: true } : { ok: false, error: "camera is off" },
+      );
       return;
     }
     await this.runAgentTool(pending, callId, call.args);
@@ -132,6 +127,7 @@ export class GoogleLiveToolOwner {
       const activeContext: RealtimeTalkTransportContext = {
         ...ctx,
         callbacks: {
+          ...ctx.callbacks,
           onStatus: (status, detail) => {
             if (!this.options.isClosed()) {
               ctx.callbacks.onStatus?.(status, detail);
@@ -144,7 +140,6 @@ export class GoogleLiveToolOwner {
         callId,
         args: args ?? {},
         signal: abortController.signal,
-        emitTalkEvent: this.options.emitTalkEvent,
         submit: (toolCallId: string, result: unknown) => {
           this.submitResult(toolCallId, result);
         },
@@ -152,7 +147,11 @@ export class GoogleLiveToolOwner {
       if (call.name === REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME) {
         await submitRealtimeTalkAgentControl(params);
       } else {
-        await submitRealtimeTalkConsult({ ...params, submitAbortResult: false });
+        await submitRealtimeTalkConsult({
+          ...params,
+          detachSignal: this.detachController.signal,
+          submitAbortResult: false,
+        });
       }
     } finally {
       if (call.cancelled) {
@@ -168,39 +167,17 @@ export class GoogleLiveToolOwner {
     }
   }
 
-  private submitDescribeView(callId: string): void {
-    const active = this.options.isDescribeViewActive();
-    if (
-      !this.submitResult(
-        callId,
-        active ? { ok: true, cameraStreamActive: true } : { ok: false, error: "camera is off" },
-      )
-    ) {
-      return;
-    }
-    this.options.emitTalkEvent({
-      type: active ? "tool.result" : "tool.error",
-      callId,
-      final: true,
-      payload: {
-        name: REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME,
-        cameraStreamActive: active,
-      },
-    });
-  }
-
-  private submitResult(callId: string, result: unknown): boolean {
+  private submitResult(callId: string, result: unknown): void {
     const call = this.pendingCalls.get(callId);
     if (!call || call.cancelled) {
-      return false;
+      return;
     }
     try {
       this.options.sendResult(callId, call.name, result);
     } catch (error) {
       this.options.failConnection(formatUiError(error));
-      return false;
+      return;
     }
     this.pendingCalls.delete(callId);
-    return true;
   }
 }

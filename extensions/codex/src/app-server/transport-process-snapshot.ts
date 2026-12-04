@@ -1,6 +1,13 @@
 import { execFile } from "node:child_process";
-import { closeSync, constants, openSync, readSync } from "node:fs";
+import { open, readdir, readFile } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
+import {
+  DarwinProcessInspectionError,
+  readDarwinProcessSnapshot,
+  readDarwinProcessTree,
+  readDarwinProcessCommandLine,
+} from "openclaw/plugin-sdk/process-runtime";
+import { withTimeout } from "./timeout.js";
 
 export type PosixProcess = {
   pid: number;
@@ -8,6 +15,7 @@ export type PosixProcess = {
   pgid: number;
   state: string;
   startedAt: string;
+  startTimeMicros?: number;
 };
 
 /** A zombie leader can still own running threads, reported by the ps-style l flag. */
@@ -18,60 +26,16 @@ export function isDeadProcessState(state: string): boolean {
 const PROCESS_COLUMNS = "pid=,ppid=,pgid=,stat=,lstart=";
 const MAX_PROCESS_CONTAINMENT_MS = 2_000;
 const PROCESS_INSPECTION_MAX_BYTES = 8 * 1024 * 1024;
-const PROCFS_COMMAND_PERMISSION_EXIT = 77;
-// Keep cmdline kernel waits and whole-table filesystem work outside the Gateway.
-const PROCFS_READER = `
-const fs = require("node:fs");
-const [target, limit] = process.argv.slice(-2);
-const maxBytes = Number(limit);
-const buffer = Buffer.alloc(4096);
-let bytes = 0;
-function read(file) {
-  const fd = fs.openSync(file, "r");
-  const chunks = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, maxBytes - bytes + 1), null);
-      if (count === 0) break;
-      bytes += count;
-      if (bytes > maxBytes) throw new Error("Process inspection byte limit exceeded");
-      chunks.push(Buffer.from(buffer.subarray(0, count)));
-      size += count;
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
-  return Buffer.concat(chunks, size);
-}
-try {
-  if (target === "snapshot") {
-    const rows = [read("/proc/sys/kernel/random/boot_id").toString()];
-    for (const pid of fs.readdirSync("/proc")) {
-      if (!/^\\d+$/.test(pid)) continue;
-      try {
-        rows.push(pid, read("/proc/" + pid + "/stat").toString());
-      } catch (error) {
-        if (!["ENOENT", "ESRCH"].includes(error?.code)) throw error;
-      }
-    }
-    process.stdout.end(rows.join("\\0"));
-  } else {
-    process.stdout.end(read("/proc/" + target + "/cmdline"));
-  }
-} catch (error) {
-  process.exitCode = ["EACCES", "EPERM", "ERR_ACCESS_DENIED"].includes(error?.code)
-    ? ${PROCFS_COMMAND_PERMISSION_EXIT} : 1;
-}
-`;
+const PROC_STAT_BATCH_SIZE = 128;
 
 export class ProcessInspectionError extends Error {
   constructor(readonly reason: "deadline" | "permission" | "unavailable") {
     const detail = {
       deadline: "Process inspection exceeded its deadline. Retry when the host is responsive.",
-      permission: "Check process inspection permissions (/proc on Linux, ps on macOS), then retry.",
+      permission:
+        "Check process inspection permissions (/proc on Linux, native process inspection on macOS), then retry.",
       unavailable:
-        "Process identity is unavailable or invalid. Check /proc on Linux or ps on macOS, then retry.",
+        "Process identity is unavailable or invalid. Check /proc on Linux or native process inspection on macOS, then retry.",
     }[reason];
     super(`Cannot inspect Codex processes. ${detail}`);
     this.name = "ProcessInspectionError";
@@ -89,11 +53,18 @@ function remainingInspectionTime(deadline: number): number {
   return remainingMs;
 }
 
+function procErrorCode(error: unknown): unknown {
+  return error && typeof error === "object" && "code" in error ? error.code : undefined;
+}
+
 function inspectionFailure(error: unknown): ProcessInspectionError {
+  if (error instanceof DarwinProcessInspectionError) {
+    return new ProcessInspectionError(error.reason);
+  }
   if (error instanceof ProcessInspectionError) {
     return error;
   }
-  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  const code = procErrorCode(error);
   // Every abort signal in this reader is owned by its inspection deadline.
   return new ProcessInspectionError(
     code === "ABORT_ERR"
@@ -105,23 +76,25 @@ function inspectionFailure(error: unknown): ProcessInspectionError {
 }
 
 function isMissingProcess(error: unknown): boolean {
-  return (
-    error !== null &&
-    typeof error === "object" &&
-    "code" in error &&
-    (error.code === "ENOENT" || error.code === "ESRCH")
-  );
+  const code = procErrorCode(error);
+  return code === "ENOENT" || code === "ESRCH";
 }
 
 export async function readCodexAppServerProcessSnapshot(
   deadline = performance.now() + MAX_PROCESS_CONTAINMENT_MS,
   pids?: readonly number[],
+  treeRoots?: readonly number[],
 ): Promise<PosixProcess[]> {
   // Registration proves only known owners. Containment still needs the full tree.
   // Include the observer so an empty selected ps result cannot prove disappearance.
   const selected = pids === undefined ? undefined : [...new Set([process.pid, ...pids])];
-  const rows = await readProcesses(selected, deadline, selected !== undefined);
-  if (selected && !rows.some((row) => row.pid === process.pid)) {
+  const rows =
+    treeRoots && process.platform === "darwin"
+      ? await readDarwinProcessTree(deadline, treeRoots).catch((error: unknown) => {
+          throw inspectionFailure(error);
+        })
+      : await readProcesses(selected, deadline, selected !== undefined);
+  if ((selected || treeRoots) && !rows.some((row) => row.pid === process.pid)) {
     throw new ProcessInspectionError("unavailable");
   }
   return rows;
@@ -138,19 +111,21 @@ export async function readCodexAppServerProcess(
 export async function readCodexAppServerProcessCommand(
   observed: PosixProcess,
   deadline: number,
+  purpose?: "startup",
 ): Promise<string> {
   let output: string;
   if (process.platform === "linux") {
+    const buffer = Buffer.allocUnsafe(4096);
     let pending = false;
     do {
-      remainingInspectionTime(deadline);
-      const command = await readProcessOutput(
-        { kind: "procfs-command", pid: observed.pid },
-        deadline,
-      );
+      const command = await withinInspectionDeadline(deadline, () =>
+        readProcFile(`/proc/${observed.pid}/cmdline`, deadline, buffer),
+      ).catch((error: unknown) => {
+        throw inspectionFailure(error);
+      });
       // Linux can expose zero command bytes during exec startup. Wait only for
       // that state, with the original identity and deadline, including the final read.
-      if (!command || pending) {
+      if (command.length === 0 || pending) {
         const current = await readCodexAppServerProcess(observed.pid, deadline);
         if (
           !current ||
@@ -162,20 +137,22 @@ export async function readCodexAppServerProcessCommand(
           throw new ProcessInspectionError("unavailable");
         }
       }
-      output = command.split("\0").join(" ").trim();
+      output = command.toString("utf8").split("\0").join(" ").trim();
       pending = command.length === 0;
       if (pending) {
         await setImmediate();
       }
     } while (pending);
+  } else if (process.platform === "darwin") {
+    output = await readDarwinProcessCommandLine(
+      purpose === "startup" ? observed : observed.pid,
+      deadline,
+    ).catch((error: unknown) => {
+      throw inspectionFailure(error);
+    });
   } else {
     output =
-      (
-        await readProcessOutput(
-          { kind: "ps", args: ["-o", "command=", "-p", String(observed.pid)] },
-          deadline,
-        )
-      )
+      (await readProcessOutput(["-o", "command=", "-p", String(observed.pid)], deadline))
         .split("\n")[0]
         ?.trim() ?? "";
   }
@@ -194,19 +171,27 @@ function readProcesses(
   if (process.platform === "linux") {
     return readLinuxProcesses(pids, deadline);
   }
+  if (process.platform === "darwin") {
+    return readDarwinProcessSnapshot(deadline, pids)
+      .then((rows) =>
+        rows.map(({ pid, ppid, pgid, state, startedAt, startTimeMicros }) => ({
+          pid,
+          ppid,
+          pgid,
+          state,
+          startedAt,
+          startTimeMicros,
+        })),
+      )
+      .catch((error: unknown) => {
+        throw inspectionFailure(error);
+      });
+  }
   const args = pids ? ["-o", PROCESS_COLUMNS, "-p", pids.join(",")] : ["-axo", PROCESS_COLUMNS];
-  return readProcessOutput({ kind: "ps", args }, deadline).then((output) =>
-    parseProcesses(output, selected),
-  );
+  return readProcessOutput(args, deadline).then((output) => parseProcesses(output, selected));
 }
 
-async function readProcessOutput(
-  command:
-    | { kind: "ps"; args: string[] }
-    | { kind: "procfs-command"; pid: number }
-    | { kind: "procfs-snapshot" },
-  deadline: number,
-): Promise<string> {
+async function readProcessOutput(args: string[], deadline: number): Promise<string> {
   const remainingMs = remainingInspectionTime(deadline);
   return await new Promise<string>((resolve, reject) => {
     let settled = false;
@@ -222,33 +207,20 @@ async function readProcessOutput(
         resolve(output);
       }
     };
-    const procfs = command.kind !== "ps";
     const inspector = execFile(
-      procfs ? process.execPath : "ps",
-      procfs
-        ? [
-            ...(process.versions.bun ? ["--no-env-file", "--config=/dev/null"] : []),
-            "-e",
-            PROCFS_READER,
-            command.kind === "procfs-command" ? String(command.pid) : "snapshot",
-            String(PROCESS_INSPECTION_MAX_BYTES),
-          ]
-        : command.args,
+      "ps",
+      args,
       {
         encoding: "utf8",
         maxBuffer: PROCESS_INSPECTION_MAX_BYTES,
-        // Runtime helpers must not load ambient preloads or project configuration.
-        cwd: procfs ? "/" : undefined,
-        env: procfs ? {} : { ...process.env, LC_ALL: "C", TZ: "UTC" },
+        env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
       },
       (error, stdout) => {
         settle(
           performance.now() >= deadline
             ? new ProcessInspectionError("deadline")
             : error
-              ? procfs && error.code === PROCFS_COMMAND_PERMISSION_EXIT
-                ? new ProcessInspectionError("permission")
-                : inspectionFailure(error)
+              ? inspectionFailure(error)
               : stdout,
         );
       },
@@ -303,26 +275,68 @@ function parseProcesses(output: string, selected: boolean): PosixProcess[] {
 
 // Linux exposes stronger start identities in procfs; BusyBox ps on supported
 // Alpine installs has no lstart. Boot identity prevents reuse across reboots.
-async function readLinuxProcesses(
+function readLinuxProcesses(
   selected: readonly number[] | undefined,
   deadline: number,
 ): Promise<PosixProcess[]> {
-  if (selected !== undefined) {
-    return readSelectedLinuxProcesses(selected, deadline);
-  }
-  const output = await readProcessOutput({ kind: "procfs-snapshot" }, deadline);
-  // procfs comm may contain newlines and ')', but never a NUL byte.
-  const [boot, ...fields] = output.split("\0");
-  const bootId = parseLinuxBootId(boot ?? "");
-  const rows: PosixProcess[] = [];
-  for (let index = 0; index < fields.length; index += 2) {
-    const row = parseLinuxProcess(fields[index + 1]!, fields[index]!, bootId, false);
-    if (row) {
-      rows.push(row);
+  return withinInspectionDeadline(deadline, async () => {
+    const bootId = parseLinuxBootId(
+      (await readFile("/proc/sys/kernel/random/boot_id")).toString("utf8"),
+    );
+    remainingInspectionTime(deadline);
+    const entries = (selected?.map(String) ?? (await readdir("/proc"))).filter((entry) =>
+      /^\d+$/.test(entry),
+    );
+    let remainingBytes = PROCESS_INSPECTION_MAX_BYTES;
+    const readStat = async (entry: string) => {
+      remainingInspectionTime(deadline);
+      try {
+        // proc_pid_stat emits a bounded task name and a fixed number of integer
+        // fields, so one read can collect the entire kernel record.
+        const stat = await readFile(`/proc/${entry}/stat`);
+        if (stat.length > remainingBytes) {
+          throw new ProcessInspectionError("unavailable");
+        }
+        remainingBytes -= stat.length;
+        return parseLinuxProcess(stat.toString("utf8"), entry, bootId, selected !== undefined);
+      } catch (error) {
+        // A process can exit between enumeration and read; denial never proves exit.
+        if (isMissingProcess(error)) {
+          return undefined;
+        }
+        throw error;
+      }
+    };
+    const rows: PosixProcess[] = [];
+    // Bound descriptors and scratch space while sharing wakeups across independent reads.
+    let batchSize = PROC_STAT_BATCH_SIZE;
+    for (let offset = 0; offset < entries.length;) {
+      const batch = entries.slice(offset, offset + batchSize);
+      offset += batch.length;
+      const results = await Promise.allSettled(batch.map(readStat));
+      for (const [slot, result] of results.entries()) {
+        let row: PosixProcess | undefined;
+        if (result.status === "fulfilled") {
+          row = result.value;
+        } else {
+          const code = procErrorCode(result.reason);
+          if (batch.length === 1 || (code !== "EMFILE" && code !== "ENFILE")) {
+            throw result.reason;
+          }
+          // The batch has closed its handles. A host with one spare descriptor
+          // can finish the same census serially, within its original deadline.
+          batchSize = 1;
+          row = await readStat(batch[slot]!);
+        }
+        if (row) {
+          rows.push(row);
+        }
+      }
     }
-  }
-  remainingInspectionTime(deadline);
-  return rows;
+    return rows;
+  }).catch((error: unknown) => {
+    throw inspectionFailure(error);
+  });
 }
 
 function parseLinuxBootId(value: string): string {
@@ -374,73 +388,52 @@ function parseLinuxProcess(
   return undefined;
 }
 
-/** Known procfs identities must not queue behind unrelated libuv filesystem work. */
-function readSelectedProcFile(
-  file: string,
-  deadline: number,
-  maxBytes = PROCESS_INSPECTION_MAX_BYTES,
-): Buffer {
+/** A queued or blocked filesystem operation must not hold its caller past the deadline. */
+async function withinInspectionDeadline<T>(deadline: number, read: () => Promise<T>): Promise<T> {
+  const remainingMs = remainingInspectionTime(deadline);
+  const value = await withTimeout(
+    read(),
+    remainingMs,
+    "Process inspection deadline",
+    () => new ProcessInspectionError("deadline"),
+  );
   remainingInspectionTime(deadline);
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
-  const chunks: Buffer[] = [];
-  const buffer = Buffer.alloc(Math.min(4096, maxBytes + 1));
-  let bytes = 0;
-  try {
-    for (;;) {
-      remainingInspectionTime(deadline);
-      const count = readSync(fd, buffer, {
-        offset: 0,
-        length: Math.min(buffer.length, maxBytes - bytes + 1),
-        position: null,
-      });
-      remainingInspectionTime(deadline);
-      if (count === 0) {
-        return Buffer.concat(chunks, bytes);
-      }
-      bytes += count;
-      if (bytes > maxBytes) {
-        throw new ProcessInspectionError("unavailable");
-      }
-      chunks.push(Buffer.from(buffer.subarray(0, count)));
-    }
-  } finally {
-    closeSync(fd);
-  }
+  return value;
 }
 
-function readSelectedLinuxProcesses(selected: readonly number[], deadline: number): PosixProcess[] {
+async function readProcFile(file: string, deadline: number, scratch: Buffer): Promise<Buffer> {
+  // No runtime launch: procfs reads cannot load ambient preloads or project config.
+  remainingInspectionTime(deadline);
+  const handle = await open(file, "r");
   try {
-    const bootId = parseLinuxBootId(
-      readSelectedProcFile("/proc/sys/kernel/random/boot_id", deadline).toString("utf8"),
-    );
-    const rows: PosixProcess[] = [];
+    let buffer = scratch;
     let bytes = 0;
-    for (const entry of selected.map(String)) {
-      if (!/^\d+$/.test(entry)) {
-        continue;
+    for (;;) {
+      remainingInspectionTime(deadline);
+      const { bytesRead } = await handle.read(
+        buffer,
+        bytes,
+        Math.min(buffer.length - bytes, PROCESS_INSPECTION_MAX_BYTES - bytes + 1),
+        null,
+      );
+      remainingInspectionTime(deadline);
+      if (bytesRead === 0) {
+        return buffer.subarray(0, bytes);
       }
-      let stat: Buffer;
-      try {
-        stat = readSelectedProcFile(
-          `/proc/${entry}/stat`,
-          deadline,
-          PROCESS_INSPECTION_MAX_BYTES - bytes,
+      bytes += bytesRead;
+      if (bytes > PROCESS_INSPECTION_MAX_BYTES) {
+        throw new ProcessInspectionError("unavailable");
+      }
+      if (bytes === buffer.length) {
+        const next = Buffer.allocUnsafe(
+          Math.min(buffer.length * 2, PROCESS_INSPECTION_MAX_BYTES + 1),
         );
-      } catch (error) {
-        if (isMissingProcess(error)) {
-          continue;
-        }
-        throw error;
-      }
-      bytes += stat.length;
-      const row = parseLinuxProcess(stat.toString("utf8"), entry, bootId, true);
-      if (row) {
-        rows.push(row);
+        buffer.copy(next);
+        buffer = next;
       }
     }
-    remainingInspectionTime(deadline);
-    return rows;
-  } catch (error) {
-    throw inspectionFailure(error);
+  } finally {
+    // A timed-out syscall can finish later; its descriptor still belongs to this read.
+    await handle.close();
   }
 }

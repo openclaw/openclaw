@@ -1,6 +1,8 @@
 import { stripInboundMetadata } from "openclaw/plugin-sdk/qa-runtime";
+import { resolveCompactionRecoverySummary } from "./mock-openai-compaction-summaries.js";
 import {
   type MockAssistantMessageSpec,
+  type MockCompactionSummaryFaultMode,
   type StreamEvent,
   parseJsonObjectBody,
   QA_TELEGRAM_LONG_FINAL_THREE_CHUNK_PROMPT_RE,
@@ -9,6 +11,21 @@ import {
 } from "./mock-openai-contracts.js";
 import { MockResponseStream } from "./mock-openai-stream.js";
 import { buildMockFunctionCall } from "./mock-openai-tooling.js";
+
+export function buildCompactionSummaryEvents(
+  inputText: string,
+  fault: MockCompactionSummaryFaultMode,
+) {
+  if (fault === "reasoning-only-output-once") {
+    return buildReasoningOnlyEvents(
+      "Compaction summary reasoning completed without final summary text.",
+      "reasoning_compaction_summary_fault",
+    );
+  }
+  return buildAssistantEvents(
+    fault === "empty-output-once" ? "" : resolveCompactionRecoverySummary(inputText),
+  );
+}
 
 export function buildRemoteCompactionV2Events(): StreamEvent[] {
   const stream = new MockResponseStream("resp_mock_compaction_1");
@@ -346,7 +363,6 @@ export function buildReasoningOnlyEvents(summaryText: string, id: string): Strea
 export function buildReasoningAndAssistantEvents(params: {
   reasoningId: string;
   answerText: string;
-  answerId?: string;
 }): StreamEvent[] {
   const reasoningItem = {
     type: "reasoning",
@@ -356,7 +372,7 @@ export function buildReasoningAndAssistantEvents(params: {
   const stream = new MockResponseStream(`resp_${params.reasoningId}`);
   stream.item(reasoningItem);
   stream.message({
-    id: params.answerId ?? "msg_mock_reasoned_answer",
+    id: "msg_mock_reasoned_answer",
     phase: "final_answer",
     streamDeltas: [params.answerText],
     text: params.answerText,

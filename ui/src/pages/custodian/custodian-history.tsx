@@ -1,6 +1,7 @@
 import type { SystemChangeEntry } from "@openclaw/gateway-protocol";
-import { For, Show } from "solid-js";
-import { SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
+import { createMemo, For, isPending, latest, Show } from "solid-js";
+import { RetryAction, SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
+import { formatUiError } from "../../lib/format-error.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import "../../styles/settings.css";
@@ -53,50 +54,53 @@ function HistoryCard(props: { entry: SystemChangeEntry }) {
   );
 }
 
-export function CustodianChangeHistory(props: {
+export type HistorySnapshot = {
   entries: SystemChangeEntry[];
   error: string | null;
   loaded: boolean;
-  loading: boolean;
-  loadingMore: boolean;
   nextCursor: string | null;
+};
+
+export function CustodianChangeHistory(props: {
+  request: { reset: boolean; result: Promise<HistorySnapshot> } | null;
+  previous: HistorySnapshot;
   onLoad: (reset: boolean) => void;
 }) {
+  const read = createMemo(() => props.request?.result ?? props.previous, {
+    loadingValue: undefined,
+  });
+  const snapshot = () => latest(read) ?? props.previous;
+  const pending = () => latest(read) === undefined || isPending(read);
+  const initialLoading = () =>
+    pending() && !snapshot().entries.length && (!snapshot().loaded || Boolean(snapshot().error));
   return (
-    <section class="custodian__history" aria-label={t("custodian.history.title")}>
+    <section
+      class="custodian__history"
+      aria-label={t("custodian.history.title")}
+      aria-busy={pending() ? "true" : "false"}
+    >
       <div class="custodian__history-heading">
         <strong>{t("custodian.history.title")}</strong>
         <span>{t("custodian.history.description")}</span>
       </div>
-      <Show when={props.error}>
-        <div class="custodian__history-error" role="alert">
-          <span>{props.error}</span>
-          <button class="btn btn--sm" type="button" onClick={() => props.onLoad(true)}>
-            {t("common.retry")}
-          </button>
-        </div>
+      <Show when={!pending() && snapshot().error}>
+        {(error) => (
+          <div class="custodian__history-error" role="alert">
+            <span>{formatUiError(error())}</span>
+            <RetryAction type="button" onRetry={() => props.onLoad(true)} />
+          </div>
+        )}
       </Show>
       <Show
-        when={props.loading && props.entries.length === 0}
+        when={initialLoading()}
         fallback={
           <div class="custodian__change-list">
-            <For each={props.entries}>{(entry) => <HistoryCard entry={entry} />}</For>
-            <Show
-              when={props.loading}
-              fallback={
-                <Show when={props.loaded && props.entries.length === 0 && !props.error}>
-                  <div class="custodian__history-state" role="status">
-                    {t("custodian.history.empty")}
-                  </div>
-                </Show>
-              }
-            >
-              <div
-                class="custodian__history-state"
-                role="status"
-                aria-label={t("custodian.history.loading")}
-              >
-                <span class="custodian__history-spinner" aria-hidden="true" />
+            <For each={snapshot().entries} keyed={(entry) => entry.id}>
+              {(entry) => <HistoryCard entry={entry()} />}
+            </For>
+            <Show when={snapshot().loaded && !snapshot().entries.length && !snapshot().error}>
+              <div class="custodian__history-state" role="status">
+                {t("custodian.history.empty")}
               </div>
             </Show>
           </div>
@@ -104,14 +108,18 @@ export function CustodianChangeHistory(props: {
       >
         <SettingsLoadingSkeleton label={t("custodian.history.loading")} />
       </Show>
-      <Show when={props.nextCursor}>
+      <Show when={snapshot().nextCursor}>
         <button
           class="btn btn--ghost custodian__history-more"
           type="button"
-          disabled={props.loadingMore}
+          disabled={pending()}
           onClick={() => props.onLoad(false)}
         >
-          {t(props.loadingMore ? "custodian.history.loadingMore" : "custodian.history.loadMore")}
+          {t(
+            pending() && props.request?.reset === false
+              ? "custodian.history.loadingMore"
+              : "custodian.history.loadMore",
+          )}
         </button>
       </Show>
     </section>
