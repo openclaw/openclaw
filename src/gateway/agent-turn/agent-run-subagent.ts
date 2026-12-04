@@ -154,7 +154,6 @@ export async function prepareGatewaySubagentRun(params: {
           // Persist the actual execution owner before acknowledging a plugin dispatch.
           try {
             await registerPluginSubagentRunFromGateway({
-              cfg: params.cfg,
               runId: params.runId,
               childSessionKey: sessionKey,
               childAgentId: params.activeSessionAgentId,

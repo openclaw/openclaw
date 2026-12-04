@@ -194,6 +194,7 @@
 
 .sessions-transcript-search__result {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   text-decoration: none;
   gap: 5px;
   width: 100%;

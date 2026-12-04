@@ -346,6 +346,16 @@ export function rawMessageTimestamp(message: unknown): number | null {
   return asFiniteNumber(asRecord(message)?.timestamp) ?? null;
 }
 
+export function buildActivityBoundary(item: Extract<ChatItem, { kind: "message" }>): ChatItem {
+  return {
+    kind: "notice",
+    key: `activity-boundary:${item.key}`,
+    text: "",
+    timestamp: rawMessageTimestamp(item.message) ?? 0,
+    activityBoundary: true,
+  };
+}
+
 function chatItemTimestamp(item: ChatItem): number | null {
   switch (item.kind) {
     case "message":
@@ -378,7 +388,7 @@ export function timestampAfterVisibleItems(items: ChatItem[], desiredTimestamp: 
 // (history, queued sends, canvas previews, etc.) by visible timestamp. Stable
 // rows keep their relative order; only tool cards and stream segments are
 // repositioned. This avoids reordering optimistic user bubbles or final
-// assistant replies when their timestamps come from different clocks (#112943).
+// assistant replies when their timestamps come from different clocks.
 export type TurnInsertionBounds = { afterKey?: string; beforeKey?: string };
 
 export type ChatProjection<Item extends ChatItem = ChatItem> = {

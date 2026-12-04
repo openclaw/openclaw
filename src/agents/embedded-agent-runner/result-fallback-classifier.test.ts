@@ -252,7 +252,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
         "openai/gpt-5.5 ended with a provider error: You've reached your Codex subscription usage limit. Next reset in 32 minutes, Jun 20 at 3:44 PM EDT. Wait until the reset time, use another Codex account if available, or switch to another configured model/provider.",
     },
     {
-      // HTTP 500 is a server failure, not the timeout classification from #143649.
+      // HTTP 500 is a server failure, not a timeout.
       name: "treats a provider 500 error payload as a fallback-eligible server_error",
       provider: "custom",
       model: "llama-3.1",

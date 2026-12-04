@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { withStateDatabaseColdAdmissionAsync } from "../infra/gateway-state-owner-cold-admission.js";
 import {
   throwSqliteLifecycleErrors,
   SqliteSnapshotCleanupError,
@@ -8,6 +9,7 @@ import {
 import type { PreparedSqliteReadOnlyLocation } from "../infra/sqlite-readonly-location.types.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 
 export const artifactPreservingReads = resolveGlobalSingleton(
   Symbol.for("openclaw.artifactPreservingStateReads"),
@@ -42,6 +44,21 @@ export function isLiveStateRead(): boolean {
 
 export function isStartupConfigStateRead(): boolean {
   return liveStateReads.getStore() === "startup-config";
+}
+
+/** Capture startup's wait policy before admission runs on a queued worker turn. */
+export function prepareStateReadAdmission<T>(
+  databasePath: string,
+  signal: AbortSignal,
+  prepare: () => Promise<T>,
+): () => Promise<T> {
+  return isStartupConfigStateRead()
+    ? () =>
+        withStateDatabaseColdAdmissionAsync(
+          { databasePath, signal, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
+          prepare,
+        )
+    : prepare;
 }
 
 /**

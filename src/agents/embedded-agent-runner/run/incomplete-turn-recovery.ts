@@ -70,8 +70,8 @@ const REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
   "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
 const READ_ONLY_TOOL_CONTINUATION_INSTRUCTION =
   "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.";
-const OUTPUT_LIMIT_FINALIZATION_INSTRUCTION =
-  "Your previous turn was cut off at the output token limit before it finished, so the task may be incomplete. Report only what the tool results show was done, and say plainly what was not finished. Do not describe unfinished steps as done.";
+const LENGTH_LIMIT_FINALIZATION_INSTRUCTION =
+  "Your previous turn reached a length limit, so the task may be incomplete. Report only what the tool results show was done, and say plainly what was not finished. Do not describe unfinished steps as done.";
 
 type IncompleteTurnRecoveryParams = {
   provider?: string;
@@ -372,8 +372,8 @@ export function resolveSettledToolBatchEvidence(
   };
 }
 
-/** True when the settled turn ended at the output token limit rather than by choice. */
-export function isSettledTurnCutOffByOutputLimit(
+/** A length stop does not distinguish a full context window from an output cap. */
+export function isSettledTurnCutOffByLengthLimit(
   attempt: Pick<
     EmbeddedRunAttemptResult,
     "currentAttemptAssistant" | "currentAttemptCompletedAssistant"
@@ -464,7 +464,7 @@ export function resolveSettledToolTerminalContinuation(
     ? `${READ_ONLY_TOOL_CONTINUATION_INSTRUCTION}${resultRequired ? " NO_REPLY is not allowed." : ""}`
     : `${resultRequired ? REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION : SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION}${
         // A tool-free summary of a cut-off turn cannot finish the work, so it must not certify it.
-        isSettledTurnCutOffByOutputLimit(attempt) ? ` ${OUTPUT_LIMIT_FINALIZATION_INSTRUCTION}` : ""
+        isSettledTurnCutOffByLengthLimit(attempt) ? ` ${LENGTH_LIMIT_FINALIZATION_INSTRUCTION}` : ""
       }`;
   return {
     // An earlier failure the turn never recovered from may not block the summary,

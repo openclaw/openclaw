@@ -94,7 +94,7 @@ export function resolveIncompleteTurnPayloadText(params: {
   const hasTerminalOutput = hasAttemptTerminalState(completionAttempt);
   // Tool-use expects a post-tool continuation, so partial visible text completes
   // nothing. A length stop that did produce visible text is a partial answer and
-  // is delivered with a truncation notice instead. (#76477)
+  // is delivered with a truncation notice instead.
   const incompleteTerminalAssistant = isIncompleteTerminalAssistantTurn({
     hasAssistantVisibleText: payloadCount > 0,
     hasTerminalOutput,
@@ -102,7 +102,7 @@ export function resolveIncompleteTurnPayloadText(params: {
   });
   // Thinking payloads can count toward payloadCount but carry no user-visible
   // content; bypass the visible-text guard when thinking was the only output
-  // so that incomplete-turn stall detection fires below. (#89787, #91953)
+  // so that incomplete-turn stall detection fires below.
   const thinkingOnlyTerminal =
     payloadCount !== 0 &&
     params.attempt.keptAnswer === undefined &&
@@ -313,7 +313,7 @@ export const TRUNCATED_REPLY_NOTICE_TEXT =
   "⚠️ Reply truncated at the model's output token limit. The text above is partial — ask to continue it.";
 
 export const CUT_OFF_SUMMARY_NOTICE_TEXT =
-  "⚠️ The model was cut off at its output token limit, so the summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";
+  "⚠️ The model reached a length limit. The summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";
 
 /**
  * Marks replay invalid whenever the recorded attempt might not be safe to

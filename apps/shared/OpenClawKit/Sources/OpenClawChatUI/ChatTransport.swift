@@ -313,25 +313,29 @@ public struct OpenClawChatTransportRouteLease: Sendable {
         _ thinking: String,
         _ idempotencyKey: String,
         _ attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    public typealias RequestTargetedHistory = @Sendable (
+    public typealias RequestHistoryWithReceipts = @Sendable (
         _ sessionKey: String,
-        _ agentID: String?) async throws -> OpenClawChatHistoryPayload
+        _ agentID: String?,
+        _ inputRunIDs: [String]) async throws -> OpenClawChatHistoryPayload
 
     private let sendTargetedMessageImpl: SendTargetedMessage
-    private let requestTargetedHistoryImpl: RequestTargetedHistory
+    private let requestTargetedHistoryImpl: RequestHistoryWithReceipts
     public let sessionRoutingContract: String?
     public let supportsSessionSettingsCAS: Bool
+    public let supportsInputCustody: Bool
 
     public init(
         sendTargetedMessage: @escaping SendTargetedMessage,
-        requestTargetedHistory: @escaping RequestTargetedHistory,
+        requestHistoryWithReceipts: @escaping RequestHistoryWithReceipts,
         sessionRoutingContract: String? = nil,
-        supportsSessionSettingsCAS: Bool = false)
+        supportsSessionSettingsCAS: Bool = false,
+        supportsInputCustody: Bool = false)
     {
+        self.sendTargetedMessageImpl = sendTargetedMessage
+        self.requestTargetedHistoryImpl = requestHistoryWithReceipts
         self.sessionRoutingContract = sessionRoutingContract
         self.supportsSessionSettingsCAS = supportsSessionSettingsCAS
-        self.sendTargetedMessageImpl = sendTargetedMessage
-        self.requestTargetedHistoryImpl = requestTargetedHistory
+        self.supportsInputCustody = supportsInputCustody
     }
 
     public func sendMessage(
@@ -370,9 +374,10 @@ public struct OpenClawChatTransportRouteLease: Sendable {
 
     public func requestHistory(
         sessionKey: String,
-        agentID: String? = nil) async throws -> OpenClawChatHistoryPayload
+        agentID: String? = nil,
+        inputRunIDs: [String] = []) async throws -> OpenClawChatHistoryPayload
     {
-        try await self.requestTargetedHistoryImpl(sessionKey, agentID)
+        try await self.requestTargetedHistoryImpl(sessionKey, agentID, inputRunIDs)
     }
 }
 
@@ -738,14 +743,6 @@ public struct OpenClawChatModelCatalogSnapshot: Sendable, Equatable {
     public let refreshFailed: Bool
     public let modelSelectionPolicy: OpenClawChatModelSelectionPolicy?
 
-    public var message: String? {
-        if !self.availabilityIsSessionScoped {
-            return String(
-                localized: "Update your Gateway to use session model choices. Slash commands are still available.")
-        }
-        return nil
-    }
-
     public init(
         choices: [OpenClawChatModelChoice],
         availabilityIsSessionScoped: Bool,
@@ -857,6 +854,8 @@ public protocol OpenClawChatTransport: Sendable {
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload
     func requestHistory(sessionKey: String, cursor: String) async throws -> OpenClawChatHistoryPayload
+    func requestHistory(sessionKey: String, cursor: String?, inputRunIDs: [String]) async throws
+        -> OpenClawChatHistoryPayload
     /// Tri-state hello-catalog negotiation: true/false when the connected
     /// gateway's advertised method set answers, nil when no catalog is known
     /// (disconnected, pre-catalog gateway, or non-gateway transport).
@@ -1006,6 +1005,13 @@ public protocol OpenClawChatTransport: Sendable {
 }
 
 extension OpenClawChatTransport {
+    public func requestHistory(sessionKey: String, cursor: String?, inputRunIDs _: [String]) async throws
+        -> OpenClawChatHistoryPayload
+    {
+        if let cursor { return try await self.requestHistory(sessionKey: sessionKey, cursor: cursor) }
+        return try await self.requestHistory(sessionKey: sessionKey)
+    }
+
     public func requestHistory(sessionKey: String, cursor _: String) async throws -> OpenClawChatHistoryPayload {
         try await self.requestHistory(sessionKey: sessionKey)
     }
@@ -1148,8 +1154,8 @@ extension OpenClawChatTransport {
                     idempotencyKey: idempotencyKey,
                     attachments: attachments)
             },
-            requestTargetedHistory: { sessionKey, _ in
-                try await self.requestHistory(sessionKey: sessionKey)
+            requestHistoryWithReceipts: { sessionKey, _, runIDs in
+                try await self.requestHistory(sessionKey: sessionKey, cursor: nil, inputRunIDs: runIDs)
             }))
     }
 

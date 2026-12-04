@@ -12,10 +12,15 @@ import {
   resolveCronAuthenticatedChannelRequester,
 } from "../tools-allow-provenance.js";
 import type { CronJob, CronStoredJob } from "../types.js";
-import { findJobOrThrow, isJobEnabled } from "./jobs-scheduling.js";
+import { findJobOrThrow, isJobEnabled, isTimeScheduledJob } from "./jobs-scheduling.js";
 import { cronJobMessageActionAuthorityInputsEqual } from "./jobs-tool-policy.js";
 import { publishCronRunReceiptMutation } from "./run-receipts.js";
-import { emit, type CronServiceState, type CronAddOptions } from "./state.js";
+import {
+  discardCommittedJobNotices,
+  emit,
+  type CronServiceState,
+  type CronAddOptions,
+} from "./state.js";
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
 
 export async function persistUpdatedJob(params: {
@@ -57,6 +62,10 @@ export async function persistUpdatedJob(params: {
         resolveCronAuthenticatedCallerOrigin(previousJob) ||
         resolveCronAuthenticatedCallerOrigin(nextJob),
       ));
+  if (!isJobEnabled(previousJob) && isJobEnabled(nextJob)) {
+    // Clear any notices left by an older Gateway before this job can receive new ones.
+    await state.deps.discardDeferredSessionEvents?.(nextJob.id);
+  }
   await persistCronJobMutation({
     state,
     source: params.source,
@@ -113,5 +122,20 @@ export async function persistUpdatedJob(params: {
       });
     },
   });
-  return findJobOrThrow(state, nextJob.id);
+  const committedJob = findJobOrThrow(state, nextJob.id);
+  const fromMs = previousJob.state.nextRunAtMs;
+  const toMs = committedJob.state.nextRunAtMs;
+  if (!isJobEnabled(committedJob)) {
+    await discardCommittedJobNotices(state, committedJob.id);
+  } else if (
+    isTimeScheduledJob(previousJob) &&
+    previousJob.schedule.kind === committedJob.schedule.kind &&
+    !isDeepStrictEqual(previousJob.schedule, committedJob.schedule) &&
+    fromMs !== undefined &&
+    toMs !== undefined &&
+    fromMs !== toMs
+  ) {
+    await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
+  }
+  return committedJob;
 }

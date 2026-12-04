@@ -1,6 +1,7 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { isCoreCodingSurfaceToolName, isRunGrantedCoreToolId } from "./core-tool-facts.js";
 import { compactCompleteToolInputHint } from "./tool-schema-hints.js";
 import {
@@ -16,6 +17,7 @@ import {
   TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES,
   TOOL_SEARCH_RAW_TOOL_NAME,
   type CatalogVisibilityOptions,
+  type ToolSearchConfig,
   type ToolSearchMode,
 } from "./tool-search-protocol.js";
 import type {
@@ -54,11 +56,12 @@ const MCP_TOOL_DIRECTORY_GUIDED = `For a name marked ${MCP_INSTRUCTIONS_ROW_MARK
 export function applyToolSchemaDirectoryCatalog(params: {
   tools: AnyAgentTool[];
   config?: Parameters<typeof resolveToolSearchConfig>[0];
+  toolSearchConfig?: ToolSearchConfig;
   catalogRef?: ToolSearchCatalogRef;
   toolHookContext?: Parameters<typeof applyToolCatalogCompaction>[0]["toolHookContext"];
   directToolNames?: Iterable<string>;
 }) {
-  const config = resolveToolSearchConfig(params.config);
+  const config = params.toolSearchConfig ?? resolveToolSearchConfig(params.config);
   if (!config.enabled || !params.tools.some((tool) => tool.name === TOOL_SEARCH_RAW_TOOL_NAME)) {
     return applyToolCatalogCompaction({
       ...params,
@@ -87,7 +90,7 @@ export function buildToolSchemaDirectoryPrompt(
     usageRanking?: ToolUsageRankingSnapshot;
   },
 ): string {
-  const config = resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
+  const config = ctx.toolSearchConfig ?? resolveToolSearchConfig(ctx.runtimeConfig ?? ctx.config);
   const catalog = resolveCatalog(ctx);
   const contextTokens = options?.contextTokenBudget;
   // At four characters per token, the listing gets 2.5% of the active window.
@@ -131,9 +134,9 @@ export function buildToolSchemaDirectoryPrompt(
 }
 
 /**
- * A run-granted core tool exists only on turns whose requester granted it, so a
- * system-started wake of the same session lacks it. The cached directory omits
- * these rows; the granting turn lists them beside its own input instead.
+ * A run-granted core tool is callable only on turns whose requester granted it; a session
+ * lists it on every turn and refuses the call elsewhere. The cached directory omits these
+ * rows; a turn that can call one lists it beside its own input instead.
  */
 function isRunGrantedDirectoryEntry(entry: ToolSearchCatalogEntry): boolean {
   return entry.source === "openclaw" && isRunGrantedCoreToolId(entry.name);
@@ -149,7 +152,12 @@ export function buildRunGrantedToolDirectory(
     nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
   }
   const rows = entries
-    .filter((entry) => !entry.directVisible && isRunGrantedDirectoryEntry(entry))
+    .filter(
+      (entry) =>
+        !entry.directVisible &&
+        isRunGrantedDirectoryEntry(entry) &&
+        isAgentToolExecutionAvailable(entry.tool),
+    )
     .map((entry) => {
       const row = prepareToolDirectoryRow(entry);
       // A bare name that collides or needs an exact id would fail lookup; list the id.

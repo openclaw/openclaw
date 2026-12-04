@@ -1376,4 +1376,3 @@ export function startGatewayConfigReloader(
     hotReloadStatus: () => (initialized ? source.status() : undefined),
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

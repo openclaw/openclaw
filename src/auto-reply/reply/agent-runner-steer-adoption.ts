@@ -119,7 +119,7 @@ export async function runActiveReplySteer(
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user");
   // Steer against the operation that owns THIS session's run slot. A native
-  // command continuation whose slot adoption was skipped (#104844) still
+  // command continuation whose slot adoption was skipped still
   // carries a source-keyed reservation; steering by its stale sessionId
   // would miss the live target run.
   const activeReplyOperation = params.providedReplyOperation;

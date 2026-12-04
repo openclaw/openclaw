@@ -1,5 +1,6 @@
 // Runs an `openclaw agent --local` turn in this process and writes its output the way the
 // Gateway route does.
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { measureAgentStartup } from "../agents/startup-timing.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
 import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
@@ -67,7 +68,22 @@ export async function runLocalAgentCliTurn(
 ) {
   const runTurn = async () => await runEmbeddedAgentCommand(opts, runtime);
   if (!opts.json) {
-    const result = await runTurn();
+    const { onAgentEventForRun } = await import("../infra/agent-events.js");
+    const runId = opts.runId?.trim();
+    const stopEvents = runId
+      ? onAgentEventForRun(runId, (event) => {
+          if (
+            event.stream === "run_status" &&
+            event.data.phase === "retrying" &&
+            event.data.reason === "route_unavailable" &&
+            typeof event.data.message === "string"
+          ) {
+            runtime.error(sanitizeTerminalText(event.data.message));
+            stopEvents?.();
+          }
+        })
+      : undefined;
+    const result = await runTurn().finally(stopEvents);
     markAgentRunExitCode(readAgentRunTerminalOutcome(result));
     return result;
   }
@@ -104,7 +120,7 @@ export async function runLocalAgentCliTurn(
       sessionKey,
       connection: opts.abortSignal,
       // The owner agent.wait reads, in this process, with agent.wait's default wait.
-      readRun: async (runId) => {
+      readRun: async ({ runId }) => {
         const snapshot = await waitForAgentJob({
           runId,
           timeoutMs: AGENT_WAIT_DEFAULT_TIMEOUT_MS,

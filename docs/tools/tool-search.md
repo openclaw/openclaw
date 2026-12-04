@@ -125,15 +125,17 @@ run:
 At execution time every real tool call returns to OpenClaw, where the normal
 policy, approval, hook, logging, and result handling still apply.
 
-Network-backed results use the active model's normal tool-result budget, including
-the external-content wrapper and sanitization overhead. Tool Search does not
-apply a separate 20,000-character ceiling. Each structured control call carries
-the network provenance of its own result or error.
+`dispatch_action` shows the model the target tool's own content blocks, the same
+text a direct call returns; network text blocks are framed as external content.
+A page sized for a direct call therefore fits a dispatched call. Each structured
+control call carries the network provenance of its own result or error.
 
-If a complete network result cannot fit, Tool Search omits the payload rather than
-showing a partial page with a misleading continuation cursor. For a read-only
-operation, request a smaller page from the same starting position. The original
-operation has already run; do not repeat a mutation just to recover its output.
+If a result cannot fit, it is bounded like any other tool result: the model gets
+the sanitized start and end of the result inline, and the full text goes to a
+private file named in a `Full output:` footer that the agent can read with `read`
+or search. The notice says the inline text is incomplete, so a continuation
+cursor in it must not be followed. A reader that cannot open Gateway files (for
+example a sandboxed or remote agent) gets the same notice without a path.
 
 ## Modes
 
@@ -449,8 +451,8 @@ description, including `outputSchema`, for runtime consumers.
 ### Call
 
 `dispatch_action` accepts a tool `id` and its target `args`, calls the selected tool
-through OpenClaw, and returns the `{ tool, result }` envelope. The model-facing
-`result` contains the target's content and model-relevant status fields.
+through OpenClaw, and returns the target's own content blocks to the model. The
+tool-call details keep the `{ tool, result }` record with the full target result.
 OpenClaw validates a trusted core or plugin tool's declared input schema before
 execution. Missing required arguments, incorrect types, and forbidden
 properties return actionable tool errors instead of executing the tool;

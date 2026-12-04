@@ -10,11 +10,15 @@ import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
 import {
   findCliTerminalStopError,
   resolveFailoverClassificationFromError,
 } from "../../failover-error.js";
-import { failoverReasonFromClassification } from "../../failover/classification-rules.js";
+import {
+  failoverReasonFromClassification,
+  isRefusedProviderRoute,
+} from "../../failover/classification-rules.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { getFailoverErrorCode } from "../../failover/error.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
@@ -47,7 +51,10 @@ import type { prepareAndDispatchEmbeddedRunAttempt } from "./run-attempt-dispatc
 import type { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
-import { recoverEmbeddedRunTimeout } from "./timeout-context-recovery.js";
+import {
+  MAX_TIMEOUT_COMPACTION_ATTEMPTS,
+  recoverEmbeddedRunTimeout,
+} from "./timeout-context-recovery.js";
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
 type Dispatch = Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
@@ -428,21 +435,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     prepareCompactedTranscriptRetry: sessionPromptState.prepareCompactedTranscriptRetry,
     usageAccumulator: input.usageAccumulator,
   };
-  if (
-    (currentAttemptReplaySafe || canContinueSettledMidTurnOverflow) &&
-    (await recoverEmbeddedRunTimeout({
-      ...commonRecoveryInput,
-      timedOut,
-      signalOwnedInterruption,
-      timedOutDuringCompaction,
-      timedOutDuringToolExecution,
-      timedOutByRunBudget,
-      lastRunPromptUsage: input.lastRunPromptUsage,
-    }))
-  ) {
-    recordRecoveryDecision("accepted", "timeout_recovery");
-    return retry();
-  }
   const emitRetryStatus = async ({
     attempt: retryAttempt,
     maxRetries,
@@ -459,11 +451,13 @@ export async function recoverEmbeddedRunAttempt(input: {
       data: {
         phase: "retrying",
         message:
-          reason === "rate_limit"
-            ? `Waiting for rate limit… ${Math.ceil(delayMs / 1_000)}s (attempt ${retryAttempt + 1}/${maxRetries + 1}).`
-            : reason === "output_limit" || reason === DEGENERATE_OUTPUT_ERROR_CODE
-              ? `Retrying… ${retryAttempt + 1}/${maxRetries + 1}`
-              : `Provider temporarily unavailable. Retrying in ${Math.ceil(delayMs / 1_000)}s (${retryAttempt}/${maxRetries}).`,
+          reason === "route_unavailable" && attemptAssistant
+            ? `${formatUserFacingAssistantErrorText(attemptAssistant, { providerOwner: runtime.providerRuntimeHandle?.plugin })} Retrying…`
+            : reason === "rate_limit"
+              ? `Waiting for rate limit… ${Math.ceil(delayMs / 1_000)}s (attempt ${retryAttempt + 1}/${maxRetries + 1}).`
+              : reason === "output_limit" || reason === DEGENERATE_OUTPUT_ERROR_CODE
+                ? `Retrying… ${retryAttempt + 1}/${maxRetries + 1}`
+                : `Provider temporarily unavailable. Retrying in ${Math.ceil(delayMs / 1_000)}s (${retryAttempt}/${maxRetries}).`,
         retryAttempt,
         maxRetries,
         delayMs,
@@ -476,6 +470,27 @@ export async function recoverEmbeddedRunAttempt(input: {
     emitAgentEvent({ runId: params.runId, sessionKey: params.sessionKey, ...event });
     await params.onAgentEvent?.(event);
   };
+  if (
+    (currentAttemptReplaySafe || canContinueSettledMidTurnOverflow) &&
+    (await recoverEmbeddedRunTimeout({
+      ...commonRecoveryInput,
+      timedOut,
+      signalOwnedInterruption,
+      timedOutDuringCompaction,
+      timedOutDuringToolExecution,
+      timedOutByRunBudget,
+      lastRunPromptUsage: input.lastRunPromptUsage,
+    }))
+  ) {
+    recordRecoveryDecision("accepted", "timeout_recovery");
+    await emitRetryStatus({
+      attempt: input.contextRecoveryState.timeoutCompactionAttempts,
+      maxRetries: MAX_TIMEOUT_COMPACTION_ATTEMPTS,
+      delayMs: 0,
+      reason: "timeout",
+    });
+    return retry();
+  }
   // The failed call never ran. Resume from the settled batch, not the original
   // prompt, so a new model response can finish the task without repeating tools.
   if (
@@ -544,7 +559,9 @@ export async function recoverEmbeddedRunAttempt(input: {
     recoveryReason &&
     (await failoverRetryController.maybeRetryTransient({
       reason: recoveryReason,
-      sameModelRetry: retryFailure?.kind === "reason" ? retryFailure.sameModelRetry : undefined,
+      sameModelRetry:
+        (!promptError && isRefusedProviderRoute(failureReason, assistantSignal)) ||
+        (retryFailure?.kind === "reason" ? retryFailure.sameModelRetry : undefined),
       code: retryCode,
       message: retryMessage,
       retryAfterMs: promptError

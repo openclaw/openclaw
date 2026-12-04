@@ -526,7 +526,9 @@ function* readSessionTranscriptSearch(
           .selectFrom("hits")
           .crossJoin("session_transcript_fts")
           .where((eb) => eb(fullText.identity(textIndex), "=", eb.ref("hits.fts_rowid")))
-          .where(match)
+          // FTS5 needs its MATCH cursor to render snippets. PostgreSQL reads the
+          // already-selected row by identity in the same statement snapshot.
+          .$if(!postgres, (builder) => builder.where(match))
           .select([
             "hits.session_key",
             "session_transcript_fts.session_id",

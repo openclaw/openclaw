@@ -1,5 +1,9 @@
 import path from "node:path";
 import {
+  attachInternalToolResultContentSource,
+  type ObservedToolResultContentSource,
+} from "../../packages/agent-core/src/internal-hooks.js";
+import {
   diagnosticErrorCategory,
   diagnosticHttpStatusCode,
 } from "../infra/diagnostic-error-metadata.js";
@@ -36,7 +40,7 @@ import {
   resolveSkillTelemetrySourceValue,
 } from "../skills/loading/source.js";
 import { recordRunSkillUsage } from "../skills/runtime/run-usage.js";
-import { prepareSkillReadIndex } from "../skills/runtime/skill-read-index.js";
+import { resolveSkillReadIndex } from "../skills/runtime/skill-read-index.js";
 import type { SkillSnapshot, SkillTelemetrySource } from "../skills/types.js";
 import { isWorkspaceSkillReadPath } from "../skills/workspace-skill-read-path.js";
 import { isPlainObject, truncateUtf16Safe } from "../utils.js";
@@ -49,7 +53,7 @@ import { resolveAgentRunAbortLifecycleFields } from "./run-termination.js";
 import { expandFileToolPath, resolveLocalPathToCwd } from "./sessions/tools/path-utils.js";
 import { getSkillInstructionFingerprint } from "./skill-instruction-result.js";
 import { resolveToolExecutionErrorKind } from "./tool-execution-error.js";
-import type { ToolOutcomeObserver } from "./tool-outcome-observation.js";
+import type { ToolOutcomeObservation, ToolOutcomeObserver } from "./tool-outcome-observation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { readToolResultStatus, resolveToolResultFailureKind } from "./tool-result-error.js";
 import { getToolTerminalPresentation } from "./tool-terminal-presentation.js";
@@ -391,7 +395,7 @@ export function findSkillUsageMatch(params: {
     return undefined;
   }
   if (params.ctx?.skillsSnapshot?.resolvedSkills?.length) {
-    const skill = prepareSkillReadIndex(params.ctx.skillsSnapshot).get(candidate);
+    const skill = resolveSkillReadIndex(params.ctx.skillsSnapshot).get(candidate);
     return skill ? resolvedSkillUsageMatch({ activation: "read", skill }) : undefined;
   }
   const match = params.ctx?.skillUsagePaths?.findLast(
@@ -540,14 +544,23 @@ export function summarizeToolParams(params: unknown): DiagnosticToolParamsSummar
 export function observeToolOutcome(args: {
   ctx?: HookContext;
   toolName: string;
-  resultContentSource?: AnyAgentTool["resultContentSource"];
+  resultContentSource?: ObservedToolResultContentSource;
   toolCallOrdinal?: number;
   terminalPresentation?: string;
 }): void {
-  args.ctx?.onToolOutcome?.({
+  if (!args.ctx?.onToolOutcome) {
+    return;
+  }
+  const observation: ToolOutcomeObservation = {
     toolName: args.toolName,
-    ...(args.resultContentSource ? { resultContentSource: args.resultContentSource } : {}),
+    ...(args.resultContentSource === "network"
+      ? { resultContentSource: args.resultContentSource }
+      : {}),
     ...(args.toolCallOrdinal !== undefined ? { toolCallOrdinal: args.toolCallOrdinal } : {}),
     ...(args.terminalPresentation ? { terminalPresentation: args.terminalPresentation } : {}),
-  });
+  };
+  if (args.resultContentSource === "untrusted-memory") {
+    attachInternalToolResultContentSource(observation, args.resultContentSource);
+  }
+  args.ctx.onToolOutcome(observation);
 }

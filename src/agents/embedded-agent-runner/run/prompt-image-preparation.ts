@@ -1,5 +1,5 @@
-import { getAgentScopedMediaLocalRoots } from "../../../media/local-roots.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
+import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import type { SandboxContext } from "../../sandbox/types.js";
 import { detectAndLoadPromptImages, formatPromptImageHydrationError } from "./images.js";
@@ -40,7 +40,6 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
   }
 
   const { attempt } = input;
-  let localRoots: readonly string[] | undefined;
   const result = await detectAndLoadPromptImages({
     prompt: input.prompt,
     workspaceDir: input.effectiveWorkspace,
@@ -54,11 +53,11 @@ export async function prepareEmbeddedAttemptPromptExecution(input: {
     workspaceOnly: input.effectiveFsWorkspaceOnly,
     localRoots: input.effectiveFsWorkspaceOnly
       ? undefined
-      : () =>
-          (localRoots ??= getAgentScopedMediaLocalRoots(
-            attempt.config ?? {},
-            input.mediaOwnerAgentId,
-          )),
+      : sessionMediaLocalRoots({
+          cfg: attempt.config,
+          agentId: input.mediaOwnerAgentId,
+          sessionWorkspaceDir: input.effectiveWorkspace,
+        }),
     sandbox:
       input.sandbox?.enabled && input.sandbox.fsBridge
         ? { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge }
