@@ -8,6 +8,7 @@ import type {
   ChatHistoryResponsePage,
 } from "../config/sessions/session-history-types.js";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
+import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { isTranscriptOnlyOpenClawAssistantModel } from "../shared/transcript-only-openclaw-assistant.js";
 import { isNormalizedMessageChannel } from "../utils/message-channel-core.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
@@ -112,16 +113,26 @@ function selectChatHistoryResponsePage(
     maxHistoryBytes,
     responseHistoryBytes = maxHistoryBytes,
     messageId,
+    pendingFailureRunIds,
   }: Pick<
     ChatHistoryPageParams,
-    "entry" | "compactionMetrics" | "maxHistoryBytes" | "responseHistoryBytes" | "messageId"
+    | "entry"
+    | "compactionMetrics"
+    | "maxHistoryBytes"
+    | "responseHistoryBytes"
+    | "messageId"
+    | "pendingFailureRunIds"
   >,
   messageSequences: MessageSequences | undefined = historyPage.pagination?.messageSequences ??
     historyPage.anchor?.messageSequences,
   measureJsonBytes = jsonUtf8Bytes,
 ) {
   const normalized = enrichChatHistoryCompactionMarkers(
-    historyPage.messages,
+    pendingFailureRunIds
+      ? historyPage.messages.filter(
+          (message) => !pendingFailureRunIds.includes(readRunFailureNotice(message)?.runId ?? ""),
+        )
+      : historyPage.messages,
     historyEntry,
     compactionMetrics,
   );

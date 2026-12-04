@@ -15,6 +15,7 @@ import { onTrustedMessageAuditEvent } from "../audit/message-audit-events.js";
 import { configureRuntimeActionDecisionSink } from "../audit/runtime-action-decision.js";
 import { createChannelAdmissionAudit } from "../channels/message-access/admission-evidence.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { resolveSessionLifecycleTerminal } from "../config/sessions/session-run-lifecycle-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   type AgentEventRuntimePayload,
@@ -45,6 +46,10 @@ import {
   onSessionLifecycleEvent,
 } from "../sessions/session-lifecycle-events.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import {
+  isProviderRefusalNoticeText,
+  resolvePublicLifecycleErrorNotice,
+} from "../shared/assistant-error-format.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -262,6 +267,10 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             clearTrackedActiveRun,
             settleTrackedTerminal,
             trackTrackedRunTerminalPersistence,
+            deferredChatFailure: (event) => {
+              const presentation = getScopedRpcSource(event.runId)?.adapter.chatFailurePresentation;
+              return presentation?.event === event ? presentation : undefined;
+            },
             delegateChatError: (runId) => {
               const entry = getScopedRpcSource(runId);
               if (!entry || entry.adapter.kind === "agent") {
@@ -433,6 +442,24 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           ? (evt.terminalPersistence ?? captureAgentRunTerminalPersistence(evt.runId))
           : {};
         const prepareLifecyclePersistence = (sessionKey: string, agentId = sessionAgentId) => {
+          const presentation = trackedEntry?.adapter.chatFailurePresentation;
+          if (
+            presentation &&
+            clientRunId === evt.runId &&
+            definitiveTerminal &&
+            terminalOwnerCurrent &&
+            trackedIdentity?.sessionKey === sessionKey &&
+            trackedIdentity.agentId === agentId &&
+            resolveSessionLifecycleTerminal(evt).status === "failed" &&
+            evt.data.suppressErrorNotice !== true &&
+            evt.data.errorKind !== "state_contention" &&
+            resolvePublicLifecycleErrorNotice(evt.data)?.source !== "policy" &&
+            ![evt.data.error, evt.data.errorNotice].some(
+              (text) => typeof text === "string" && isProviderRefusalNoticeText(text),
+            )
+          ) {
+            presentation.event = evt;
+          }
           const persistence = sessionLifecyclePersistence.observe({
             sessionKey,
             ...(agentId ? { agentId } : {}),

@@ -29,6 +29,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -53,6 +54,7 @@ import {
 } from "../infra/agent-run-terminal-writes.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { amendGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { abortChatRunById, registerChatAbortController, type ChatAbortOps } from "./chat-abort.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
@@ -137,6 +139,46 @@ function terminalHarness(id: string) {
 }
 
 describe("durable pre-reply run failure", () => {
+  it("keeps the original failure before delivery and amends the same receipt after a rewrite", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const original = "Choose another model.";
+      await persistGatewaySessionLifecycleEvent({
+        ...target,
+        event: {
+          ...event,
+          data: { ...event.data, errorNotice: original, desktopErrorNotice: original },
+        },
+      });
+      const [before] = await reports();
+      assert(isRecord(before));
+      expect(before).toMatchObject({ content: original, details: { runId, error } });
+      const notice = "Please try this request again later.";
+      await amendGatewaySessionRunFailure({
+        target: { ...target, storePath: resolveSessionStorePathCore(undefined, target) },
+        runId,
+        notice,
+        afterSeq: 1,
+        assertCurrent() {},
+      });
+      expect(await reports()).toEqual([
+        expect.objectContaining({
+          id: before.id,
+          content: notice,
+          details: { runId, error, summaryAsTitle: true },
+        }),
+      ]);
+      expect(loadSessionEntry(target)).toMatchObject({
+        lastRunId: runId,
+        lastRunError: notice,
+        status: "failed",
+        endedAt: event.ts,
+        goal: { status: "paused" },
+      });
+    });
+  });
+
   it.each(["embedded", "command-rpc"] as const)(
     "keeps an internal missing result failed without blaming the prior successful user request through %s",
     async (route) => {

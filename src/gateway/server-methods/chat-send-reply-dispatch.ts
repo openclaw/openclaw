@@ -24,6 +24,7 @@ import { retainSessionHistoryWorkerDatabase } from "../../config/sessions/sessio
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import { getOwnedSessionTranscriptReader } from "../../config/sessions/transcript-write-context.js";
 import { createChannelMessageReplyPipeline } from "../../plugin-sdk/channel-outbound.js";
+import { amendGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import {
@@ -674,6 +675,59 @@ export function createChatSendReplyDispatch(params: {
     notePreparedSession,
     deliveredReplies,
     dispatcherOptions,
+    async amendFailureNotice() {
+      const start = assistantTranscriptRewriteState;
+      if (!start?.sessionId || agentRunId !== clientRunId) {
+        return;
+      }
+      const rewritten = deliveredReplies.findLast(({ kind, input }) => {
+        const payload = readChatSendReplyPayload(input);
+        const rewrite = getReplyPayloadMetadata(payload)?.rewrittenFailure;
+        return (
+          kind === "final" &&
+          rewrite?.runId === clientRunId &&
+          payload.text !== rewrite.originalText
+        );
+      });
+      const notice = rewritten && readChatSendReplyPayload(rewritten.input).text?.trim();
+      if (!notice) {
+        return;
+      }
+      const { entry, storePath, capturedReadSource } = await readCurrentSession();
+      const originalSource = session.sessionTarget?.readSource;
+      if (
+        entry?.sessionId !== start.sessionId ||
+        entry.lifecycleRevision !== start.lifecycleRevision ||
+        (originalSource &&
+          (originalSource.databaseIdentity !== capturedReadSource?.databaseIdentity ||
+            originalSource.path !== capturedReadSource?.path)) ||
+        (entry.activeWriterRunId !== undefined && entry.activeWriterRunId !== clientRunId)
+      ) {
+        return;
+      }
+      const amended = await amendGatewaySessionRunFailure({
+        target: {
+          agentId: session.agentId,
+          sessionKey: session.sessionKey,
+          sessionId: start.sessionId,
+          storePath: capturedReadSource?.path ?? storePath,
+          expectedLifecycleRevision: start.lifecycleRevision,
+          expectedOwner: {
+            lifecycleRevision: start.lifecycleRevision,
+            activeWriterRunId: entry.activeWriterRunId,
+          },
+        },
+        readSource: capturedReadSource,
+        runId: clientRunId,
+        afterSeq: start.afterSeq,
+        notice,
+        assertCurrent: () => {
+          params.abortSignal?.throwIfAborted();
+          (assertRetainedSourceCurrent ?? params.assertWorkCurrent)?.();
+        },
+      });
+      return amended ? notice : undefined;
+    },
     hasAppendedWebchatAgentMedia: () => finalizedAgentMediaTranscriptKeys.size > 0,
     onModelSelected,
     prepareAssistantTranscriptMessage: commentaryMedia.prepareAssistantTranscriptMessage,

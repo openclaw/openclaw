@@ -183,6 +183,19 @@ export async function handleChatHistoryRequest({
     };
     const isCurrentSession = sessionId === entry?.sessionId;
     const historyEntry = isCurrentSession ? entry : undefined;
+    const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
+    const readActiveRun = (physicalPaths: SessionRowReadView["physicalPaths"]) =>
+      resolveVisibleActiveSessionRunState({
+        ...runtimeScope,
+        physicalPaths,
+        requestedKey: sessionKey,
+        canonicalKey,
+        sessionId,
+        ...(sessionAgentId ? { agentId: sessionAgentId } : {}),
+        defaultAgentId: compatibilityOwnerAgentId,
+        // History stays active until the terminal row is queryable or its write fails.
+        includeTerminalPersistence: true,
+      });
     const resolvedSessionModel = resolveSessionModelRef(cfg, entry, sessionAgentId, {
       allowPluginNormalization: false,
     });
@@ -203,6 +216,7 @@ export async function handleChatHistoryRequest({
       readChatHistoryRequestPage(
         {
           encodeResponse,
+          pendingFailureRunIds,
           deflateResponse,
           includePluginSteering: controlUi,
           includeCommentaryLineRanges: hasGatewayClientCap(
@@ -226,7 +240,11 @@ export async function handleChatHistoryRequest({
         },
         { cfg, method, respond, signal, deltaCursor, projectMentions },
       );
-    const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
+    const { pendingFailureRunIds } = readActiveRun(rowProjection.physicalPaths);
+    const sameFailureHold = (current: typeof pendingFailureRunIds) =>
+      current === pendingFailureRunIds ||
+      (current?.length === pendingFailureRunIds?.length &&
+        current?.every((id) => pendingFailureRunIds?.includes(id)));
     const readInFlightRun = captureHistoryRunCut({
       ...runtimeScope,
       chatRunState: context.chatRunState,
@@ -296,18 +314,6 @@ export async function handleChatHistoryRequest({
           : {}),
       };
     };
-    const readActiveRun = (read: SessionRowReadView) =>
-      resolveVisibleActiveSessionRunState({
-        ...runtimeScope,
-        physicalPaths: read.physicalPaths,
-        requestedKey: sessionKey,
-        canonicalKey,
-        sessionId,
-        ...(sessionAgentId ? { agentId: sessionAgentId } : {}),
-        defaultAgentId: compatibilityOwnerAgentId,
-        // History stays active until the terminal row is queryable or its write fails.
-        includeTerminalPersistence: true,
-      });
     const [unsavedAcpMeta] = entry
       ? []
       : await readAcpSessionMetaForEntries({
@@ -354,7 +360,10 @@ export async function handleChatHistoryRequest({
         );
         return undefined;
       }
-      const activeRunState = readActiveRun(read);
+      const activeRunState = readActiveRun(read.physicalPaths);
+      if (!sameFailureHold(activeRunState.pendingFailureRunIds)) {
+        return "run-changed" as const;
+      }
       if (sessionInfo) {
         Object.assign(sessionInfo, currentSharing);
         applyHistoryActiveRun(sessionInfo, activeRunState);
@@ -428,7 +437,7 @@ export async function handleChatHistoryRequest({
         sessionInfo && sessionId && storePath && !resolveClaudeCliHistoryBinding(entry);
       if (deltaCursor !== undefined) {
         return async () => {
-          if (!supportsDelta) {
+          if (!supportsDelta || pendingFailureRunIds) {
             respond(true, { kind: "reset" });
             return undefined;
           }
@@ -494,10 +503,14 @@ export async function handleChatHistoryRequest({
             }
             if (
               inFlightRun ||
+              delta.messages.length > 0 ||
               sessionInfo.hasActiveRun ||
               (sessionInfo.lastRunId && isTerminalSessionStatus(sessionInfo.status))
             ) {
-              const current = readActiveRun(publicationRead);
+              const current = readActiveRun(publicationRead.physicalPaths);
+              if (!sameFailureHold(current.pendingFailureRunIds)) {
+                return "run-changed" as const;
+              }
               if (current.active) {
                 // The cursor read may have crossed a start or a queued successor.
                 sessionInfo.activeRunIds = current.runIds;
@@ -575,7 +588,7 @@ export async function handleChatHistoryRequest({
         ...responseFields,
         pendingInputs,
         ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),
-        ...(supportsDelta && historyPage.deltaCursor
+        ...(supportsDelta && !pendingFailureRunIds && historyPage.deltaCursor
           ? { deltaCursor: historyPage.deltaCursor }
           : {}),
         ...(historyPage.windowReset ? { windowReset: true } : {}),

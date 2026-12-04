@@ -34,7 +34,7 @@ import {
 import { createSessionWorkStartChangedError } from "./work-start-error.js";
 
 type ExpectedSession = Pick<SessionEntry, "sessionId"> &
-  Partial<Pick<SessionEntry, "lifecycleRevision" | "activeWriterRunId">>;
+  Partial<Pick<SessionEntry, "lifecycleRevision" | "activeWriterRunId" | "lastRunId">>;
 
 export type SessionEntryBookkeepingReducer =
   | { kind: "activity"; updatedAt: number }
@@ -271,6 +271,7 @@ export function reduceSessionEntryPatch(
     (expected &&
       (!expectedEntry ||
         expectedEntry.sessionId !== expected.sessionId ||
+        (Object.hasOwn(expected, "lastRunId") && expectedEntry.lastRunId !== expected.lastRunId) ||
         (Object.hasOwn(expected, "lifecycleRevision") &&
           expectedEntry.lifecycleRevision !== expected.lifecycleRevision) ||
         (Object.hasOwn(expected, "activeWriterRunId") &&

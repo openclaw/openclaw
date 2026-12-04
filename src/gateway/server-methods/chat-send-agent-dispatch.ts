@@ -21,6 +21,7 @@ import {
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
@@ -31,6 +32,7 @@ import {
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
+import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
@@ -343,7 +345,18 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             }
             // A bound runtime can start on a different transcript than the source chat.
             agentRunStarted = true;
-            replyDispatch.captureAgentTranscriptStart(runId, transcriptStart);
+            const hasTranscript = replyDispatch.captureAgentTranscriptStart(runId, transcriptStart);
+            if (
+              hasTranscript &&
+              !options &&
+              runId === clientRunId &&
+              activeRunAbort.entry.adapter.controlUiVisible !== false &&
+              !progressRefresh &&
+              isInternalSourceReplyChannel(ctx) &&
+              getGlobalHookRunner()?.hasHooks("reply_payload_sending")
+            ) {
+              activeRunAbort.entry.adapter.chatFailurePresentation = {};
+            }
             emitServerTiming(
               "agent-run-started",
               runId !== clientRunId ? { agentRunId: runId } : undefined,
@@ -514,6 +527,29 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         },
       ).catch(dispatchErrorLifecycle.captureUnstartedFailure),
     )
+    .finally(async () => {
+      const presentation = activeRunAbort.entry.adapter.chatFailurePresentation;
+      if (!presentation?.event) {
+        return;
+      }
+      let notice: string | undefined;
+      try {
+        // Join the native write, never the other way around. If dispatch dies before
+        // the hook settles, the original receipt and its diagnostic are already durable.
+        await waitForChatAbortTerminalPersistence(activeRunAbort.entry);
+        delete activeRunAbort.entry.adapter.chatErrorDispatchOwned;
+        if (isRunCurrent()) {
+          notice = await replyDispatch.amendFailureNotice();
+        }
+      } catch (error) {
+        context.logGateway.warn(`webchat failure correction failed: ${formatForLog(error)}`);
+      } finally {
+        delete activeRunAbort.entry.adapter.chatFailurePresentation;
+        if (isRunCurrent()) {
+          presentation.publish?.(notice);
+        }
+      }
+    })
     .then(async (dispatchResult) => {
       diagnostics.finish(dispatchDisposition);
       if (dispatchResult.deferredToActiveRun === "followup" && queuedFollowup.isEnqueued()) {

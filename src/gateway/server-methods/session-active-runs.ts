@@ -19,6 +19,7 @@ import {
   listActiveSessionRunKeys,
 } from "../../sessions/session-controller.queries.js";
 import {
+  getRpcSourceIdentity,
   getRpcSourceProjectSessionActive,
   isRpcSourceWaitingForTurn,
   listRpcSourceEntries,
@@ -49,6 +50,7 @@ type TrackedActiveSessionRun = {
   runId: string;
   /** The chat this run belongs to: its source's controller entry. */
   owner: SessionControllerEntry;
+  pendingFailureSessionId?: string;
   terminalPersistence?: boolean;
   progress?: "queued" | "running";
 };
@@ -74,10 +76,17 @@ function collectTrackedActiveSessionRuns(
       getRpcSourceProjectSessionActive(ref) === false &&
       active.projectSessionTerminalPending === true;
     const progress = resolveRpcSourceSessionProgressState(ref);
-    if ((progress || terminalPersistence) && active.controlUiVisible !== false) {
+    const pendingFailureSessionId = active.chatFailurePresentation?.event
+      ? getRpcSourceIdentity(ref).sessionId
+      : undefined;
+    if (
+      (progress || terminalPersistence || pendingFailureSessionId) &&
+      active.controlUiVisible !== false
+    ) {
       runs.push({
         runId,
         owner: ref.input.mailbox.owner,
+        pendingFailureSessionId,
         ...(progress ? { progress } : {}),
         ...(terminalPersistence ? { terminalPersistence: true } : {}),
       });
@@ -173,6 +182,7 @@ export function resolveVisibleActiveSessionRunState(
     params.trackedActiveRuns ??
     collectTrackedActiveSessionRuns(params.includeTerminalPersistence, undefined, matchesGateway);
   const runIds: string[] = [];
+  let pendingFailureRunIds: string[] | undefined;
   let hasTerminalPersistence = false;
   let trackedRunning = false;
   let trackedQueued = false;
@@ -180,9 +190,11 @@ export function resolveVisibleActiveSessionRunState(
     if (!owners.has(active.owner)) {
       continue;
     }
+    if (sessionId && active.pendingFailureSessionId === sessionId)
+      (pendingFailureRunIds ??= []).push(active.runId);
     if (active.terminalPersistence) {
       hasTerminalPersistence = true;
-    } else {
+    } else if (active.progress) {
       runIds.push(active.runId);
     }
     trackedRunning ||= active.progress === "running" && !isAgentRunWaitingForCapacity(active.runId);
@@ -271,6 +283,7 @@ export function resolveVisibleActiveSessionRunState(
     !hasTerminalPersistence;
   return {
     active,
+    ...(pendingFailureRunIds ? { pendingFailureRunIds } : {}),
     ...(identitiesComplete ? { runIds: runIds.toSorted() } : {}),
     ...(active &&
     !running &&
