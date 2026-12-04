@@ -234,7 +234,9 @@ export async function selectLiveRestartResumeSessions(
       add({ runId, sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
     }
   }
-  inputs.push(...listYieldWaitingSessions());
+  for await (const input of listYieldWaitingSessions(cfg)) {
+    add(input);
+  }
   // Register independent owners with their original custody before resolving delegated edges.
   for (const input of inputs.toSorted(
     (a, b) => Number(Boolean(b.directChat)) - Number(Boolean(a.directChat)),

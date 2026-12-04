@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
@@ -11,6 +12,7 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { decideChannelOwnerPrincipal } from "./operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
+import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
@@ -29,13 +31,15 @@ it.for([
   "stale-requester",
   "current-completed",
   "retired-completed",
+  "retired-with-stale-wake",
+  "retired-with-stale-own-wait",
   "stopped",
   "interrupted",
 ] as const)("recovers a parked dashboard root from its recorded wake source (%s)", (source) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = {
       agents: { entries: { main: {} } },
-      commands: { ownerAllowFrom: ["discord:111"] },
+      commands: { ownerAllowFrom: ["discord:111", "discord:222"] },
     };
     setRuntimeConfigSnapshot(cfg);
     const principal = expectDefined(
@@ -52,6 +56,8 @@ it.for([
       ),
       "parked requester source",
     );
+    const withStale =
+      source === "retired-with-stale-wake" || source === "retired-with-stale-own-wait";
     const target = {
       agentId: "main",
       sessionKey: "agent:main:dashboard:parked-root",
@@ -102,13 +108,15 @@ it.for([
     const childRevision = "parked-child-revision";
     const recovery = [
       "retired-completed",
+      "retired-with-stale-wake",
+      "retired-with-stale-own-wait",
       "retired-message",
       "nested-retired-message",
       "stopped",
       "lost",
       "interrupted",
     ].includes(source);
-    const completed = source === "current-completed" || source === "retired-completed";
+    const completed = source === "current-completed" || source === "retired-completed" || withStale;
     const child = createSubagentRunRecord({
       runId: childRunId,
       childSessionKey,
@@ -140,8 +148,64 @@ it.for([
       },
     });
     subagentRuns.set(childRunId, child);
-    if (source === "retired-completed" || source === "retired-message") {
+    if (source === "retired-completed" || source === "retired-message" || withStale) {
       subagentRuns.retireCompletionAuthority(child);
+    }
+    const staleRunId = "parked-previous-turn-run";
+    if (withStale) {
+      const stalePrincipal = expectDefined(
+        decideChannelOwnerPrincipal(cfg, {
+          channelId: "discord",
+          accountId: "default",
+          senderId: "222",
+        }),
+        "previous requester",
+      );
+      const staleSource = expectDefined(
+        captureQueuedOperatorRecoverySource(
+          captureChannelOperatorRunAuthority({ ...stalePrincipal, getRuntimeConfig: () => cfg }),
+        ),
+        "previous requester source",
+      );
+      const ownWait = source === "retired-with-stale-own-wait";
+      subagentRuns.set(
+        staleRunId,
+        createSubagentRunRecord({
+          runId: staleRunId,
+          childSessionKey: ownWait ? target.sessionKey : "agent:main:dashboard:previous-child",
+          childAgentId: target.agentId,
+          childSessionIdentity: {
+            sessionId: ownWait ? target.sessionId : "previous-child",
+            lifecycleRevision: ownWait ? lifecycleRevision : "previous-child-revision",
+          },
+          requesterSessionKey: ownWait
+            ? "agent:main:dashboard:previous-requester"
+            : target.sessionKey,
+          requesterAgentId: target.agentId,
+          requesterOperatorSource: staleSource,
+          ...(ownWait
+            ? {}
+            : {
+                completionRequesterSessionId: target.sessionId,
+                completionRequesterLifecycleRevision: lifecycleRevision,
+              }),
+          expectsCompletionMessage: !ownWait,
+          endedAt: 90,
+          ...(ownWait
+            ? { pauseReason: "sessions_yield" as const, waitForMessage: true }
+            : {
+                outcome: { status: "ok" as const },
+                endedReason: "subagent-complete" as const,
+                requesterSettleWake: {
+                  status: "pending" as const,
+                  attemptCount: 0,
+                  requesterYieldBatch: true,
+                  requesterRunId: "older-root-run",
+                  batchRunIds: [staleRunId],
+                },
+              }),
+        }),
+      );
     }
     const grandchildRunId = "parked-grandchild-run";
     if (source === "nested-message" || source === "nested-retired-message") {
@@ -173,15 +237,34 @@ it.for([
         subagentRuns.retireCompletionAuthority(subagentRuns.get(grandchildRunId)!);
       }
     }
-    const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
-      accepted: Promise.resolve({ ok: true }),
-      id: "restart-input",
-      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
-      cancel: () => false,
-    });
+    const resumedSources: Array<QueuedOperatorRecoverySource | undefined> = [];
+    const resume = vi
+      .spyOn(sessionEvents, "enqueueSessionEventForHost")
+      .mockImplementation((text, options) => {
+        resumedSources.push(
+          captureQueuedOperatorRecoverySource(
+            prepareSessionEventInput(text, options).operatorAuthority,
+          ),
+        );
+        return {
+          accepted: Promise.resolve({ ok: true }),
+          id: "restart-input",
+          settled: Promise.resolve({
+            status: "completed",
+            executionStarted: true,
+            delivered: false,
+          }),
+          cancel: () => false,
+        };
+      });
     try {
       await persistRunningSessionsForRestart({ cfg });
-      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({ operatorSource });
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
+        operatorSource:
+          source === "stale-requester"
+            ? { kind: "unavailable", reason: "no-source" }
+            : operatorSource,
+      });
       if (source === "lost") {
         subagentRuns.delete(childRunId);
       }
@@ -218,6 +301,9 @@ it.for([
         expect(restored.lastRunError).toBeUndefined();
       }
       expect(resume).toHaveBeenCalledTimes(recovery ? 1 : 0);
+      if (withStale) {
+        expect(resumedSources).toEqual([operatorSource]);
+      }
       if (recovery) {
         expect(resume.mock.calls[0]?.[1]).toMatchObject({
           sessionKey: target.sessionKey,
@@ -228,6 +314,7 @@ it.for([
       resume.mockRestore();
       subagentRuns.delete(childRunId);
       subagentRuns.delete(grandchildRunId);
+      subagentRuns.delete(staleRunId);
     }
   }),
 );

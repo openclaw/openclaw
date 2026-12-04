@@ -14,6 +14,7 @@ import {
   resolveRecordedRequester,
   resolveSubagentChildAgentId,
 } from "./subagent-child-owner-match.js";
+import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import {
   getRecordedSubagentChildAuthority,
   getSubagentActivationRuns,
@@ -43,7 +44,10 @@ import {
   prepareSubagentSessionListReadCache,
 } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { owesRequesterCompletion } from "./subagent-requester-settle-identity.js";
+import {
+  isRequesterSettleWakeForRun,
+  owesRequesterCompletion,
+} from "./subagent-requester-settle-identity.js";
 import { compareSubagentRunGeneration, latestSubagentRun } from "./subagent-run-generation.js";
 import {
   isSubagentRunLive,
@@ -161,6 +165,52 @@ function isWaitingSubagentRun(entry: SubagentRunRecord): boolean {
 }
 
 type YieldWaitSource = "waiting" | "resume" | undefined;
+type YieldSession = Pick<
+  InternalSessionEntry,
+  | "sessionId"
+  | "lifecycleRevision"
+  | "lifecycleRunId"
+  | "lastRunId"
+  | "activeWriterRunId"
+  | "archivedAt"
+  | "incognito"
+  | "status"
+  | "endedAt"
+  | "pendingFinalDelivery"
+>;
+
+function isCurrentRequesterYield(child: SubagentRunRecord, agentId: string, runId: string) {
+  return (
+    resolveRecordedRequester(child) === agentId &&
+    child.requesterSettleWake?.requesterYieldBatch === true &&
+    (!child.requesterSettleWake.requesterRunId ||
+      child.requesterSettleWake.requesterRunId === runId)
+  );
+}
+
+function resolveOwnYieldWait(sessionKey: string, session: YieldSession, agentId: string) {
+  return getLatestLiveSubagentRunByChildSessionKey(
+    sessionKey,
+    (run) =>
+      run.runId === session.lifecycleRunId &&
+      (!session.activeWriterRunId || session.activeWriterRunId === run.runId) &&
+      isWaitingSubagentRun(run) &&
+      matchesSubagentChildSessionIdentity(run, session),
+    agentId,
+  );
+}
+
+function isYieldedRequesterSession(
+  session: YieldSession,
+): session is YieldSession & { lifecycleRunId: string } {
+  return Boolean(
+    session.lifecycleRunId &&
+    session.status === undefined &&
+    Number.isFinite(session.endedAt) &&
+    !session.pendingFinalDelivery &&
+    (!session.activeWriterRunId || session.activeWriterRunId === session.lifecycleRunId),
+  );
+}
 
 function resolveYieldWaitingChild(
   sessionKey: string,
@@ -170,12 +220,7 @@ function resolveYieldWaitingChild(
 ): YieldWaitSource {
   let source: YieldWaitSource;
   for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-    if (
-      resolveRecordedRequester(child) !== agentId ||
-      child.requesterSettleWake?.requesterYieldBatch !== true ||
-      (child.requesterSettleWake.requesterRunId &&
-        child.requesterSettleWake.requesterRunId !== runId)
-    ) {
+    if (!isCurrentRequesterYield(child, agentId, runId)) {
       continue;
     }
     const childSource = subagentRuns.isCompletionAuthorityRetired(child)
@@ -215,40 +260,109 @@ export function resolveSubagentYieldWaitSource(
     : undefined;
 }
 
-/** Yield owners retain their task across restart, without retaining an execution. */
-export function* listYieldWaitingSessions(): Generator<
-  SubagentRootRequester & {
-    runId?: string;
+/** Yield owners retain their current task across restart, not earlier turns' wakes. */
+export async function* listYieldWaitingSessions(cfg: OpenClawConfig): AsyncGenerator<
+  Required<SubagentRootRequester> & {
     sessionId?: string;
     parked: true;
     operatorSource: QueuedOperatorRecoverySource;
   }
 > {
+  const candidates = new Map<
+    string,
+    { owner: Required<SubagentRootRequester>; requesterRuns: SubagentRunRecord[] }
+  >();
+  const add = async (owner: SubagentRootRequester, requesterRun?: SubagentRunRecord) => {
+    if (!owner.agentId) {
+      return;
+    }
+    const storePath = await preparePhysicalSessionStorePath(owner, cfg).catch((error: unknown) => {
+      subagentRegistryLog.warn("failed to resolve parked restart store", {
+        sessionKey: owner.sessionKey,
+        error,
+      });
+      return undefined;
+    });
+    if (!storePath) {
+      return;
+    }
+    const target = { ...owner, agentId: owner.agentId, storePath };
+    const key = restartSessionOwnerKey(target);
+    let candidate = candidates.get(key);
+    if (!candidate) {
+      candidate = { owner: target, requesterRuns: [] };
+      candidates.set(key, candidate);
+    }
+    if (requesterRun) {
+      candidate.requesterRuns.push(requesterRun);
+    }
+  };
   for (const entry of getSubagentActivationRuns(subagentRuns)) {
     if (isWaitingSubagentRun(entry)) {
-      yield {
-        runId: entry.runId,
-        sessionKey: entry.childSessionKey,
-        agentId: entry.childAgentId,
-        sessionId: entry.childSessionIdentity?.sessionId,
-        parked: true,
-        operatorSource: entry.requesterOperatorSource ?? {
-          kind: "unavailable",
-          reason: "no-source",
-        },
-      };
+      await add({ sessionKey: entry.childSessionKey, agentId: resolveSubagentChildAgentId(entry) });
     }
     if (entry.requesterSettleWake?.requesterYieldBatch) {
-      yield {
-        sessionKey: entry.requesterSessionKey,
-        agentId: resolveRecordedRequester(entry),
-        storePath: entry.requesterStorePath,
-        sessionId: entry.completionRequesterSessionId,
-        parked: true,
-        operatorSource: entry.requesterOperatorSource ?? {
-          kind: "unavailable",
-          reason: "no-source",
+      await add(
+        {
+          sessionKey: entry.requesterSessionKey,
+          agentId: resolveRecordedRequester(entry),
+          storePath: entry.requesterStorePath,
         },
+        entry,
+      );
+    }
+  }
+  for (const { owner, requesterRuns } of candidates.values()) {
+    const session = await readSessionEntryReadOnlyInWorker({ ...owner, projection: "list" }).catch(
+      (error: unknown) => {
+        subagentRegistryLog.warn("failed to read parked restart session", {
+          sessionKey: owner.sessionKey,
+          error,
+        });
+        return undefined;
+      },
+    );
+    if (!session || !resolveSessionYieldWait(owner.sessionKey, session, owner.agentId)) {
+      continue;
+    }
+    const ownWait = resolveOwnYieldWait(owner.sessionKey, session, owner.agentId);
+    const interruptedRunId = session.lifecycleRunId ?? session.lastRunId;
+    const announce = interruptedRunId?.startsWith("announce:requester-settle:");
+    const runsById = announce
+      ? new Map(
+          [...getSubagentRunsForRequesterSession(owner.sessionKey)].map((run) => [run.runId, run]),
+        )
+      : undefined;
+    const current = ownWait
+      ? [ownWait]
+      : requesterRuns.filter(
+          (entry) =>
+            (!entry.completionRequesterSessionId ||
+              entry.completionRequesterSessionId === session.sessionId) &&
+            (!entry.completionRequesterLifecycleRevision ||
+              entry.completionRequesterLifecycleRevision === session.lifecycleRevision) &&
+            (runsById && interruptedRunId
+              ? isRequesterSettleWakeForRun({
+                  entry,
+                  runId: interruptedRunId,
+                  requesterSessionKey: owner.sessionKey,
+                  requesterAgentId: owner.agentId,
+                  runsById,
+                })
+              : isYieldedRequesterSession(session) &&
+                isCurrentRequesterYield(entry, owner.agentId, session.lifecycleRunId)),
+        );
+    // Registry custody can survive a rebuilt settlement cohort. Without an exact
+    // source, retain the recovery marker but never borrow an earlier requester.
+    const operatorSources = current.length
+      ? current.map((entry) => entry.requesterOperatorSource)
+      : [undefined];
+    for (const operatorSource of operatorSources) {
+      yield {
+        ...owner,
+        sessionId: session.sessionId,
+        parked: true,
+        operatorSource: operatorSource ?? { kind: "unavailable", reason: "no-source" },
       };
     }
   }
@@ -256,19 +370,7 @@ export function* listYieldWaitingSessions(): Generator<
 
 export function resolveSessionYieldWait(
   sessionKey: string,
-  session: Pick<
-    InternalSessionEntry,
-    | "sessionId"
-    | "lifecycleRevision"
-    | "lifecycleRunId"
-    | "lastRunId"
-    | "activeWriterRunId"
-    | "archivedAt"
-    | "incognito"
-    | "status"
-    | "endedAt"
-    | "pendingFinalDelivery"
-  >,
+  session: YieldSession,
   agentId: string,
 ): YieldWaitSource | "unreachable" {
   if (session.archivedAt !== undefined || session.incognito) {
@@ -287,28 +389,14 @@ export function resolveSessionYieldWait(
       }
     }
   }
-  const ownWait = getLatestLiveSubagentRunByChildSessionKey(
-    sessionKey,
-    (run) =>
-      run.runId === session.lifecycleRunId &&
-      (!session.activeWriterRunId || session.activeWriterRunId === run.runId) &&
-      isWaitingSubagentRun(run) &&
-      matchesSubagentChildSessionIdentity(run, session),
-    agentId,
-  );
+  const ownWait = resolveOwnYieldWait(sessionKey, session, agentId);
   if (ownWait) {
     // Its requester owns reconciliation; paused children are never independently replayed.
     return resolveSubagentYieldWaitSource(ownWait) ? "waiting" : "unreachable";
   }
   // The lifecycle owner records only a yield as an ended execution without a
   // terminal status. A running or replaced turn must not inherit an older wait.
-  if (
-    !session.lifecycleRunId ||
-    session.status !== undefined ||
-    !Number.isFinite(session.endedAt) ||
-    session.pendingFinalDelivery ||
-    (session.activeWriterRunId && session.activeWriterRunId !== session.lifecycleRunId)
-  ) {
+  if (!isYieldedRequesterSession(session)) {
     return undefined;
   }
   const source = resolveYieldWaitingChild(sessionKey, agentId, session.lifecycleRunId, new Set());
