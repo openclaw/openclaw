@@ -134,7 +134,6 @@ vi.mock("./auth-profiles.runtime.js", async () => {
   return {
     ...authRuntimeMock.runtime,
     getSoonestCooldownExpiry: usage.getSoonestCooldownExpiry,
-    getStoredRateLimitResetAt: usage.getStoredRateLimitResetAt,
     isProfileInCooldown: usage.isProfileInCooldown,
     resolveProfilesUnavailableReason: usage.resolveProfilesUnavailableReason,
   };
@@ -326,8 +325,7 @@ function createFallbackOnlyRun() {
   });
 }
 
-// Issue-backed Anthropic/OpenAI-compatible insufficient_quota payload under HTTP 400:
-// https://github.com/openclaw/openclaw/issues/23440
+// Reported Anthropic/OpenAI-compatible insufficient_quota payload under HTTP 400.
 const INSUFFICIENT_QUOTA_PAYLOAD =
   '{"type":"error","error":{"type":"insufficient_quota","message":"Your account has insufficient quota balance to run this request."}}';
 
@@ -513,7 +511,7 @@ describe("runWithModelFallback", () => {
   );
 
   // Transport harnesses preserve provider ceiling figures only in rawError after replacing
-  // the visible message with context-overflow copy (#130096).
+  // the visible message with context-overflow copy.
   const GROQ_REQUEST_CEILING_413 =
     "413 Request too large for model `openai/gpt-oss-120b` in organization `org_x` " +
     "service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested 8098, " +
@@ -1098,6 +1096,35 @@ describe("runWithModelFallback", () => {
     ]);
   });
 
+  it("keeps distinct proxy model IDs in the requested route and configured fallbacks", () => {
+    const model = "openai/gpt-5.5";
+    const fallback = "openai/openai/gpt-5.5";
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { model: { fallbacks: ["openai/" + fallback] } } },
+      models: {
+        providers: {
+          openai: {
+            api: "openai-responses",
+            baseUrl: "https://proxy.example/v1",
+            models: [model, fallback].map((id) => ({
+              id,
+              name: id,
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 4_096,
+            })),
+          },
+        },
+      },
+    };
+    expect(resolveFallbackCandidateRefs({ cfg, provider: "openai", model })).toEqual([
+      { provider: "openai", model },
+      { provider: "openai", model: fallback },
+    ]);
+  });
+
   it("does not reuse provider-order-sensitive configured fallback candidates", () => {
     const resolve = (cfg: OpenClawConfig) =>
       resolveFallbackCandidateRefs({ cfg, provider: "", model: "", fallbacksOverride: [] });
@@ -1223,8 +1250,6 @@ it("runWithImageModelFallback preserves cancellation without starting a fallback
 
   expect(run).toHaveBeenCalledOnce();
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("model fallback live selection", () => {
   const switchTarget = { provider: "anthropic", model: "claude-sonnet-4-6" };

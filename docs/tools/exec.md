@@ -8,7 +8,7 @@ title: "Exec tool"
 
 Run shell commands in the workspace. `exec` is a mutating shell surface: commands can create, edit, or delete files wherever the selected host or sandbox filesystem permits. Disabling OpenClaw filesystem tools such as `write`, `edit`, or `apply_patch` does not make `exec` read-only.
 
-Gateway, sandbox, and worker-local execution support foreground and background execution via `process`. On Linux, Gateway-hosted background commands can opt into [durable execution](/gateway/background-process#durable-processes) to survive Gateway restarts. Remote `host=node` execution uses synchronous `system.run` and never creates a `process` session, even when `process` is enabled. If `process` is disallowed, local `exec` also runs synchronously and ignores `yieldMs`/`background`; durable execution is refused. Background sessions are scoped to their originating session. Child sessions can also manage ancestor processes within the same agent; unrelated session trees and other agents cannot access them.
+Gateway, sandbox, and worker-local execution support foreground and background execution via `process`. On Linux, Gateway-hosted background commands can opt into [durable execution](/gateway/background-process#durable-processes) to survive Gateway restarts. Remote `host=node` execution uses synchronous `system.run` and never creates a `process` session, even when `process` is enabled. If `process` is disallowed, local `exec` also runs synchronously and ignores `yieldMs`/`background`; durable execution is refused. Background sessions are scoped to their originating session. Child sessions can also manage ancestor processes within the same agent; unrelated session trees and other agents cannot access them. A sandboxed child can manage an ancestor’s process only when it runs in the child’s sandbox runtime.
 
 Completed calls return command output directly. Use `process` only when `exec` reports that a command is still running and provides a `sessionId`; an identifier printed by the command is ordinary output, not a process handle.
 
@@ -105,7 +105,13 @@ On Linux the process uses a transient systemd user service; on macOS a transient
 </ParamField>
 
 <ParamField path="timeoutSeconds" type="number" default="tools.exec.timeoutSeconds">
-Limit the command's total lifetime, in **seconds**, overriding the configured exec timeout for this call. Expiry terminates the process even after `background` or `yieldMs` returns a session ID. `yieldMs` controls how long the tool waits before backgrounding. The `process` tool's `timeout` controls how long a poll waits, also in milliseconds.
+Seconds before this call returns. What happens then depends on whether the call can return a running handle:
+
+- **Handle available** (gateway or sandbox host, `process` tool available, no `awaitResults`): a value below the configured exec timeout only ends the wait. The call returns the running session's handle and the command keeps running until the configured exec timeout. A value above it extends the kill deadline for this call.
+- **No handle** (node host, `awaitResults: true`, no `process` tool): the command is stopped at that time, as a bound on the wait.
+- **`background: true`**: the call returns at once, so the value is the service lifetime.
+
+Expiry of the kill deadline terminates the process even after `background` or `yieldMs` returns a session ID. `yieldMs` controls how long the tool waits before backgrounding. The `process` tool's `timeout` controls how long a poll waits, also in milliseconds.
 
 Applies to gateway, sandbox, and node `system.run` execution. `timeoutSeconds: 0` disables the exec process timeout for that call. For a persistent service on the gateway or in a sandbox, use `background: true` with `timeoutSeconds: 0`, then stop it with `process` action `kill` when finished. Surviving a Gateway restart additionally requires `durable: true`; disabling the timeout alone does not extend the host or worker lifetime.
 
@@ -117,7 +123,7 @@ See [Codex timeouts](/plugins/codex-harness-reference/timeouts).
 
 <ParamField path="pty" type="boolean" default="false">
 Run in a pseudo-terminal when available. Use for TTY-only CLIs, coding agents, and terminal UIs.
-Sandbox execution does not support PTYs. An explicit request runs without a PTY and returns a warning; use a noninteractive command in the sandbox.
+On a paired Linux node that supports PTYs, the command gets a terminal and returns its combined output. It cannot receive follow-up input. In a sandbox or on an unsupported paired device, the command runs without a PTY and returns a warning.
 </ParamField>
 
 <ParamField path="host" type="'auto' | 'sandbox' | 'gateway' | 'node'" default="auto">
@@ -131,7 +137,7 @@ The baseline ask mode is derived from `tools.exec.mode` and host approvals. For 
 </ParamField>
 
 <ParamField path="node" type="string">
-Node id/name. With `host` omitted, `node` implies `host=node` and follows the same host policy and approvals. An explicit host other than `node` (including `auto`) conflicts and is rejected before execution; omit `host` or set it to `node`.
+Node id/name. With `host` omitted, `node` implies `host=node` and follows the same host policy and approvals. An explicit host other than `node` (including `auto`) conflicts and is rejected before execution; omit `node` to run on the configured host, or omit `host` or set it to `node`.
 </ParamField>
 
 <ParamField path="elevated" type="boolean" default="false">
@@ -147,10 +153,10 @@ Notes:
 - `elevated` escapes the sandbox onto the configured host path: `gateway` by default, or `node` when `tools.exec.host=node` (or the session default is `host=node`). It is only available when elevated access is enabled for the current session/provider.
 - `gateway`/`node` approvals are controlled by the host approvals file.
 - In Gateway allowlist mode, `exec denied: executable could not be resolved` means static analysis could not locate an executable. Check command spelling and the Gateway's `PATH`, or use an installed executable's absolute path. Authorization is still required; the diagnostic does not establish whether a shell function or builtin exists.
-- `node` requires a paired, connected node that supports `system.run` (companion app or headless node host). With no target set, exec selects the sole eligible node. If multiple eligible nodes are connected, set `exec.node`, `tools.exec.node`, or `/exec node=...` to select one. It never uses the active Canvas target. An explicit or bound target must itself be connected and executable. Completed results identify the selected node alongside command output.
+- `node` requires a paired, connected node that supports `system.run` (companion app or headless node host). With no target set, exec selects the sole eligible node. If multiple eligible nodes are connected, set `exec.node`, `tools.exec.node`, or `/exec node=...` to select one. It never uses the active Canvas target. An explicit or bound target must itself be connected and executable. Completed results identify the selected node alongside command output. When the run cannot reach a Gateway to list nodes, such as `openclaw agent --local` with no Gateway running, a `host=node` call is refused and never runs on the local machine; omit `node` and `host` to run on the configured exec host instead (this machine unless `tools.exec.host` is `node`).
 - Remote `host=node` calls ignore `background`/`yieldMs` and return output when `system.run` finishes. Explicit `background: true` or `yieldMs` requests produce a warning with the execution result, not while approval is pending. No process `sessionId` is returned. For background work on a paired device, use an [OpenClaw worker session](/nodes/session-hosting) with worker-local `exec` and `process`; see [Worker environments](/gateway/background-process#worker-environments).
 - `exec host=node` is the remote shell-execution path for nodes. The legacy `nodes.run` wrapper was removed in 2026.3.31.
-- On non-Windows hosts, exec uses `SHELL` when set. If `SHELL` is `fish`, it prefers `bash` (or `sh`) from `PATH` to avoid fish-incompatible bashisms, then falls back to `SHELL` if neither exists.
+- On non-Windows hosts, exec uses `SHELL` when set. If `SHELL` is unset or a non-interactive placeholder (`/usr/sbin/nologin`, `/usr/bin/false`, common for service users), exec uses `bash` from `PATH`, then `sh`. If `SHELL` is `fish`, it prefers `bash` (or `sh`) from `PATH` to avoid fish-incompatible bashisms, then falls back to `SHELL` if neither exists. The `shell=` field in the agent's runtime prompt names the shell host exec runs; sandboxed and node sessions omit it.
 - On Windows hosts, exec prefers PowerShell 7 (`pwsh`) discovery: Program Files, ProgramW6432, then PATH. It falls back to Windows PowerShell 5.1.
 - On non-Windows gateway hosts, bash and zsh exec commands use a startup snapshot. OpenClaw captures sourceable aliases/functions and a small safe environment set from shell startup files into `$OPENCLAW_STATE_DIR/cache/shell-snapshots/`, then sources that snapshot before each exec command. Secret-looking variables are excluded. The in-memory cache keeps up to 128 recently used snapshot keys; evicted keys can reuse fresh snapshots on disk without launching another validation shell. New captures are validated before atomic publication. Sandbox and node exec do not use this snapshot. Set `OPENCLAW_EXEC_SHELL_SNAPSHOT=0` in the Gateway process environment to disable this snapshot path.
 - Host execution (`gateway`/`node`) rejects `env.PATH` and loader overrides (`LD_*`/`DYLD_*`) to prevent binary hijacking or injected code.
@@ -174,9 +180,9 @@ Notes:
 - Exec does not read or lint script files. Python and Node report their own errors. When a shell chain, pipeline or wrapper starts a Python or Node program from a file or stdin, the command text does not show which program runs. On the Gateway host, approval policy treats such a command as an allowlist miss where it asks (`security=allowlist` with `ask=on-miss`), when it can bind the command for approval. With `security=full`, with `ask=off`, or in a sandbox, the command runs. This fact never refuses a command.
 - For long-running work that starts now, start it once. When enabled, automatic completion wake can happen after the command exits. New output while the command is still running does not start another turn. Use `process` for logs, status, input, or intervention. Do not emulate scheduling with sleep loops, timeout loops, or repeated polling.
 - When the command's exit will start a turn in this conversation, the running result says so, shows the deadline (`times out in 29m59s`) and tells the agent to end the turn if only waiting remains, instead of polling or starting another command for the same result. Every exit wakes the conversation, including a success with no output. To wait for a condition or a time, the agent runs one command that loops until it holds, exits non-zero on failure states and prints the result. To wait on a change it caused, it pins the expected state, for example the exact commit it pushed, and exits non-zero if that state moved. An idle `process poll` of such a command repeats the guidance. The running result also lists the other background commands still running in the same conversation, because the turn-start snapshot does not show commands started later in the same turn.
-- The exit wake carries the exit code, the duration and the last 2,000 characters of output, so the woken turn does not need `process log`. When the output is longer, the wake ends with `Full output: <path> (<N> bytes)`. Read only the part you need from that file with `read`.
-- Gateway-host commands write all stdout and stderr, in arrival order, to an owner-only file in the OS temp directory while they run. The file has a hard limit of 64 MiB; later output is discarded and the wake says so. OpenClaw keeps the file only when a result or wake omits some of its output. The file survives a Gateway restart and the OS temp-directory cleanup removes it, the same as `web_fetch` spill files. A foreground result that lost output at the in-memory retention cap names the same file.
-- Sandbox, node and durable commands keep no such file, because a sandboxed `read` cannot reach host temp files and a node runs on another machine. Their wake says how much output was omitted, and `process log` has the rest up to the retention cap. With `tools.fs.workspaceOnly`, `read` cannot reach the temp directory either; use `exec` to read the file.
+- The exit wake carries the exit code, the duration and the last 2,000 characters of output, so the woken turn does not need `process log`. For ordinary Gateway-host commands with longer output, the wake ends with `Full output: <path> (<N> bytes)`. Read only the part you need from that file with `read`.
+- Gateway-host commands write all stdout and stderr, in arrival order, to an owner-only file in the conversation's folder of the OS temp directory while they run. The file has a hard limit of 64 MiB; later output is discarded and the wake says so. OpenClaw keeps the file only when a result or wake omits some of its output. The file survives a Gateway restart and is removed when the conversation is deleted with its transcript (or by the OS temp-directory cleanup), the same as `web_fetch` spill files. A foreground result that lost output at the in-memory retention cap names the same file.
+- Durable commands use their existing saved log instead of a temp file. If earlier output no longer fits in memory, the exit wake names that log. Sandbox and node commands have no Gateway output file; `process log` retains output up to the in-memory cap. With `tools.fs.workspaceOnly`, `read` still opens the conversation's own output files.
 - With `tools.exec.notifyOnExitEmptySuccess=false`, a silent success does not wake the conversation. The running result then gives manual-collection guidance, because only output or a failure would wake it.
 
 - When `tools.exec.notifyOnExit=false`, a running result gives manual-collection guidance in both its text and structured `followUp`. Later `process poll`, `log`, and `list` results preserve that guidance while the command is running, using the policy captured when it started. If the task needs the result, collect it with `process poll` and a timeout before ending the turn, unless another continuation is already arranged. A running process or active session goal does not arrange that continuation.
@@ -191,22 +197,22 @@ Notes:
 
 ## Config
 
-| Key                                  | Default                  | Notes                                                                                                                                                              |
-| ------------------------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `tools.exec.timeoutSeconds`          | `1800`                   | Default per-command exec timeout in seconds. Per-call `timeoutSeconds` overrides it; per-call `timeoutSeconds: 0` disables the exec process timeout.               |
-| `tools.exec.host`                    | `auto`                   | Resolves to `sandbox` when a sandbox runtime is active, `gateway` otherwise.                                                                                       |
-| `tools.exec.mode`                    | host-derived             | Saved execution mode. See [Modes](#modes) below.                                                                                                                   |
-| `tools.exec.reviewer.model`          | configured agent primary | Optional provider/model override for `mode=auto` review.                                                                                                           |
-| `tools.exec.reviewer.timeoutMs`      | `30000`                  | Per-stage timeout for reviewer model preparation and completion before human fallback.                                                                             |
-| `tools.exec.node`                    | unset                    | Selects which paired node runs `host=node` commands, by id, name, or IP. Only needed when more than one eligible node is connected; see [Parameters](#parameters). |
-| `tools.exec.notifyOnExit`            | `true`                   | When true, backgrounded host exec sessions continue through an ordinary turn in their originating session on exit.                                                 |
-| `tools.exec.approvalRunningNoticeMs` | `10000`                  | Emit a single "running" notice when an approval-gated exec runs longer than this (`0` disables).                                                                   |
-| `tools.exec.strictInlineEval`        | `false`                  | See [Inline eval](#inline-eval-strictinlineeval).                                                                                                                  |
-| `tools.exec.commandHighlighting`     | `false`                  | When true, approval prompts can highlight parser-derived command spans in the command text. Set globally or per agent; does not change approval policy.            |
-| `tools.exec.pathPrepend`             | unset                    | Directories to prepend to `PATH` for gateway, sandbox, and owned local native Codex commands.                                                                      |
-| `tools.exec.safeBins`                | unset                    | Stdin-only safe binaries that can run without explicit allowlist entries. See [Safe bins](/tools/exec-approvals-advanced#safe-bins-stdin-only).                    |
-| `tools.exec.safeBinTrustedDirs`      | `/bin`, `/usr/bin`       | Additional explicit directories trusted for `safeBins` path checks. `PATH` entries are never auto-trusted.                                                         |
-| `tools.exec.safeBinProfiles`         | unset                    | Optional custom argv policy per safe bin (`minPositional`, `maxPositional`, `allowedValueFlags`, `deniedFlags`).                                                   |
+| Key                                  | Default                  | Notes                                                                                                                                                                                                                                                                                    |
+| ------------------------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tools.exec.timeoutSeconds`          | `1800`                   | Default per-command exec timeout in seconds. A shorter per-call `timeoutSeconds` returns a handle and leaves this deadline in place when a handle is available; otherwise (node host, `awaitResults`, no `process` tool) it stops the command. A longer one extends it; `0` disables it. |
+| `tools.exec.host`                    | `auto`                   | Resolves to `sandbox` when a sandbox runtime is active, `gateway` otherwise.                                                                                                                                                                                                             |
+| `tools.exec.mode`                    | host-derived             | Saved execution mode. See [Modes](#modes) below.                                                                                                                                                                                                                                         |
+| `tools.exec.reviewer.model`          | configured agent primary | Optional provider/model override for `mode=auto` review.                                                                                                                                                                                                                                 |
+| `tools.exec.reviewer.timeoutMs`      | `30000`                  | Per-stage timeout for reviewer model preparation and completion before human fallback.                                                                                                                                                                                                   |
+| `tools.exec.node`                    | unset                    | Selects which paired node runs `host=node` commands, by id, name, or IP. Only needed when more than one eligible node is connected; see [Parameters](#parameters).                                                                                                                       |
+| `tools.exec.notifyOnExit`            | `true`                   | When true, backgrounded host exec sessions continue through an ordinary turn in their originating session on exit.                                                                                                                                                                       |
+| `tools.exec.approvalRunningNoticeMs` | `10000`                  | Emit a single "running" notice when an approval-gated exec runs longer than this (`0` disables).                                                                                                                                                                                         |
+| `tools.exec.strictInlineEval`        | `false`                  | See [Inline eval](#inline-eval-strictinlineeval).                                                                                                                                                                                                                                        |
+| `tools.exec.commandHighlighting`     | `false`                  | When true, approval prompts can highlight parser-derived command spans in the command text. Set globally or per agent; does not change approval policy.                                                                                                                                  |
+| `tools.exec.pathPrepend`             | unset                    | Directories to prepend to `PATH` for gateway, sandbox, and owned local native Codex commands.                                                                                                                                                                                            |
+| `tools.exec.safeBins`                | unset                    | Stdin-only safe binaries that can run without explicit allowlist entries. See [Safe bins](/tools/exec-approvals-advanced#safe-bins-stdin-only).                                                                                                                                          |
+| `tools.exec.safeBinTrustedDirs`      | `/bin`, `/usr/bin`       | Additional explicit directories trusted for `safeBins` path checks. `PATH` entries are never auto-trusted.                                                                                                                                                                               |
+| `tools.exec.safeBinProfiles`         | unset                    | Optional custom argv policy per safe bin (`minPositional`, `maxPositional`, `allowedValueFlags`, `deniedFlags`).                                                                                                                                                                         |
 
 No-approval host exec is the default for gateway and node (`mode=full`) — this comes from the host-policy defaults, not from `host=auto`. If you want approvals/allowlist behavior, set `tools.exec.mode` and tighten the host approvals file. See [Exec approvals](/tools/exec-approvals#yolo-mode-no-approval). To force gateway or node routing regardless of sandbox state, set `tools.exec.host` or use `/exec host=...`.
 
@@ -398,6 +404,8 @@ Run noninteractive work that survives a Gateway restart on a supported Linux hos
 
 Use `process poll` for on-demand status and bounded waits when no automatic completion wake is available. Avoid rapid status loops; pass a timeout (at most 30000 ms) while waiting for a result the current task needs. If only waiting remains and the exit wakes this conversation, end the turn instead of polling. New output while it is still running does not wake the session.
 
+In Code Mode, `process poll` returns the ordinary poll text in `output`, including unread stdout and stderr and any omission notice. `aggregated` is the rolling combined log. A short stderr diagnostic can still be in `output` after later stdout has pushed it out of `aggregated`.
+
 Send keys (tmux-style):
 
 ```json
@@ -405,6 +413,8 @@ Send keys (tmux-style):
 {"tool":"process","action":"send-keys","sessionId":"<id>","keys":["C-c"]}
 {"tool":"process","action":"send-keys","sessionId":"<id>","keys":["Up","Up","Enter"]}
 ```
+
+When a terminal starts, wait for its first output before sending arrow keys, Home, or End. OpenClaw uses normal cursor keys unless the program requests application mode.
 
 For text, use `literal`. For exact input bytes, use `hex`. A mixed request sends literal UTF-8 text, hex bytes, then named keys, in that order:
 
@@ -425,7 +435,9 @@ Submit (send CR only):
 { "tool": "process", "action": "submit", "sessionId": "<id>" }
 ```
 
-Paste (bracketed by default):
+Paste sends plain text unless the terminal requests bracketed paste or the text
+contains a control character, such as a newline or tab. Set `bracketed: true` to
+always add paste markers, or `bracketed: false` to send the text unchanged.
 
 ```json
 { "tool": "process", "action": "paste", "sessionId": "<id>", "text": "line1\nline2\n" }

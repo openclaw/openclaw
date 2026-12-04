@@ -3,6 +3,7 @@ import path from "node:path";
 import * as channelInbound from "openclaw/plugin-sdk/channel-inbound";
 import {
   addTestHook,
+  createPluginRuntimeMock,
   createTestInboundDebounceFlush,
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -255,10 +256,17 @@ describe("iMessage plugin payload attachments", () => {
         }
         return nativeClient as never;
       });
+      // Only the host context builder comes from the plugin runtime; delivery stays real.
+      const pluginRuntime = createPluginRuntimeMock().channel;
+      const channelRuntime = {
+        runtimeContexts: pluginRuntime.runtimeContexts,
+        inbound: { buildContext: channelInbound.buildChannelInboundEventContext },
+      };
 
       try {
         await withPluginRuntimeRegistryScope(registry, () =>
           monitorIMessageProvider({
+            channelRuntime,
             scheduler: createTestPluginServiceScheduler(),
             config: {
               plugins: { slots: { memory: "none" } },
@@ -291,7 +299,7 @@ describe("iMessage plugin payload attachments", () => {
         return;
       }
       expect(dispatch).toHaveBeenCalledOnce();
-      // Destination-history routing resolves chat_id selectors after the confirmed send (#182329).
+      // Destination-history routing resolves chat_id selectors after the confirmed send.
       expect(nativeClient.request.mock.calls).toEqual([
         ["send", expect.objectContaining({ chat_id: 123, text }), expect.any(Object)],
         ["chats.list", { limit: 1000 }, expect.any(Object)],

@@ -99,7 +99,7 @@ export function resolveSelectedNodeTestRunner(
         [BUNDLED_NODE_TEST_RUNNER, DEFAULT_NODE_TEST_RUNNER].includes(group.runner) &&
         (group.env?.OPENCLAW_VITEST_MAX_WORKERS === "2" ||
           (group.env?.OPENCLAW_VITEST_MAX_WORKERS === undefined &&
-            group.fallbackMaxWorkers === 2)) &&
+            (job.env?.OPENCLAW_VITEST_MAX_WORKERS === "2" || group.fallbackMaxWorkers === 2))) &&
         (group.minTotalMemoryBytes === undefined || isQualifiedBoardStore) &&
         !group.requiresDist &&
         !group.pretestBuildMode &&

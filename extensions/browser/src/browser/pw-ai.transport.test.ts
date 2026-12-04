@@ -102,7 +102,12 @@ it.each(["e", ""])("uses %s refs on the selected target over one connection", as
   const p2 = createPage("T2", text);
   createBrowser([p1.page, p2.page]);
 
-  const res = await snapshotRoleViaPlaywright({ refsMode: "aria", cdpUrl, targetId: "T2" });
+  const res = await snapshotRoleViaPlaywright({
+    cdpPolicy: {},
+    refsMode: "aria",
+    cdpUrl,
+    targetId: "T2",
+  });
   expect(res.snapshot).toBe(text);
   expect(res.refs).toEqual({
     [buttonRef]: { role: "button", name: "OK" },
@@ -112,7 +117,7 @@ it.each(["e", ""])("uses %s refs on the selected target over one connection", as
   expect(p2.session.detach).toHaveBeenCalled();
   expect(p2.page.off).toHaveBeenCalledWith("framenavigated", expect.any(Function));
   expect(p2.page.off).toHaveBeenCalledWith("framedetached", expect.any(Function));
-  await clickViaPlaywright({ cdpUrl, targetId: "T2", ref: buttonRef });
+  await clickViaPlaywright({ cdpPolicy: {}, cdpUrl, targetId: "T2", ref: buttonRef });
 
   expect(p2.locator).toHaveBeenCalledWith(`aria-ref=${buttonRef}`);
   expect(p2.click).toHaveBeenCalledTimes(1);

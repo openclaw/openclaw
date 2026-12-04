@@ -42,6 +42,7 @@ export async function evictManagedWorktree(params: {
   record: ManagedWorktreeRecord;
   reason: WorktreeEvictionReason;
   retryDeferred?: boolean;
+  foregroundEviction?: boolean;
   guard: WorktreeAllocationGuard;
   getConfig: () => OpenClawConfig;
 }): Promise<WorktreeEvictionReason | "dirty-purged"> {
@@ -114,6 +115,7 @@ export async function evictManagedWorktree(params: {
                 env,
                 reason: `capacity-${params.reason}`,
                 provisionedPaths,
+                foregroundEviction: params.foregroundEviction,
                 git,
                 signal: guard.signal,
                 assertCurrent: beforeRun,
@@ -207,6 +209,7 @@ export async function evictManagedWorktree(params: {
               { type: "worktree.eviction-purge", input: { record, live } },
               {
                 assertCurrent: assertEffectCurrent,
+                foregroundWorktreeEviction: params.foregroundEviction,
                 onEffect: async (effect, { signal }) => {
                   // Admitted deletion keeps the worker deadline while caller cancellation joins settlement.
                   const effectSignal =

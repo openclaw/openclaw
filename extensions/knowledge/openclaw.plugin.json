@@ -257,7 +257,7 @@
     "knowledge_record": { "profiles": ["coding"] },
     "knowledge_records": { "profiles": ["coding"] },
     "knowledge_relink": { "profiles": ["coding"] },
-    "knowledge_remember": { "profiles": ["coding"] },
+    "knowledge_remember": { "profiles": ["coding"], "sideEffecting": true },
     "knowledge_resume": { "profiles": ["coding"] },
     "knowledge_revision": { "profiles": ["coding"] },
     "knowledge_save_page": { "profiles": ["coding"] },

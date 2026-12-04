@@ -93,6 +93,32 @@ it("stages the launcher through the backup owner without restarting, preserving 
   );
 });
 
+it("replaces an older per-build Bun with the given service runtime and pins it", async () => {
+  mocks.readCommand.mockResolvedValue({
+    ...command,
+    programArguments: [
+      "/state/runtime/old-build/bin/bun",
+      "/global/openclaw/dist/index.js",
+      "gateway",
+    ],
+  });
+  await stageReleaseService({ ...params, runtime: "/state/runtime/service/bun" });
+  expect(mocks.stage).toHaveBeenCalledWith(
+    expect.objectContaining({
+      programArguments: [
+        "/state/runtime/service/bun",
+        "/private/state/git-install/openclaw-launcher.mjs",
+        "gateway",
+      ],
+      runtimePinUpdate: {
+        expected: mocks.pin,
+        pin: { runtime: "bun", path: "/state/runtime/service/bun" },
+        requireDefinitionMatch: true,
+      },
+    }),
+  );
+});
+
 it("leaves system-owned and foreign definitions on their forwarding entries", async () => {
   mocks.readCommand.mockResolvedValue({
     ...command,

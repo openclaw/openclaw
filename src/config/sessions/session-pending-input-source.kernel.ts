@@ -68,7 +68,7 @@ export function readPendingInputSourceInDatabase(
     source?.current_session_id !== input.sessionId ||
     (source.pending_bytes === null && source.committed_bytes === null)
   ) {
-    // A later accepted input belongs to the next submit/recovery lookup (#182334).
+    // A later accepted input belongs to the next submit/recovery lookup.
     return { kind: "source", current: source?.current_session_id === input.sessionId };
   }
   return runSqliteReadSnapshotSync(database.db, () => {

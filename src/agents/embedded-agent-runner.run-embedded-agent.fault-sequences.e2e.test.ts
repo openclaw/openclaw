@@ -8,6 +8,7 @@ import type { ContextEngine } from "../context-engine/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { installScriptedRunnerMocks } from "./embedded-agent-runner.mock-test-support.js";
+import { replayMetadataFromState } from "./embedded-agent-runner/replay-state.js";
 import {
   classifyEmbeddedAgentRunResultForModelFallback,
   mergeEmbeddedAgentRunResultForModelFallbackExhaustion,
@@ -31,7 +32,7 @@ type ProviderFault =
   | { status: 402 }
   | { status: 413; history: EmbeddedRunAttemptResult["messagesSnapshot"] }
   | { status: 429; window: "short" | "long" }
-  // Anthropic's header-only session-window shape (#148558/#143274).
+  // Anthropic's header-only session-window shape.
   | { status: 429; window: "header-floor"; retryAfterSeconds: number; maxRetryDelayMs: number }
   // A rate limit that rotates at once, so only the prompt or assistant failure writer records it.
   | { status: 429; window: "rotate"; stage: "prompt" | "assistant"; message: string }
@@ -590,7 +591,7 @@ it.each(["model fallback", "auth profile", "exhausted profiles"] as const)(
         if (exhausted) {
           const error = expectError(outcome);
           expect(error).toMatchObject({ reason: "rate_limit" });
-          expect(error.message).toContain("openai/mock-1 is rate-limited.");
+          expect(error.message).toContain("OpenAI (mock-1) is rate-limited.");
           expect(error.message).toContain("retry in 3 hours");
           expect(error.message).toContain("model picker");
         } else {
@@ -701,60 +702,66 @@ it.each(["context-overflow", "fresh-chat", "unanswered-chat", "established-chat"
   },
 );
 
-it("compacts a provider overflow after settled writes and continues their recorded results", async () => {
-  await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
-    const { resolveLogicalTurnContextEngines } = await import("../context-engine/registry.js");
-    const {
-      appendSessionTranscriptMessageByIdentity: appendMessage,
-      readVisibleSessionTranscriptMessageEntries: readMessages,
-    } = await import("../plugin-sdk/session-transcript-runtime.js");
-    const runId = "provider-overflow-after-write";
-    const target = {
-      agentId: "test",
-      sessionId: `session:${runId}`,
-      sessionKey: `agent:test:${runId}`,
-      storePath: path.join(agentDir, "openclaw-agent.sqlite"),
-    };
-    const user = { role: "user" as const, content: "hello", timestamp: 1 };
-    const write = buildEmbeddedRunnerAssistant({
-      stopReason: "toolUse",
-      content: [{ type: "toolCall", id: "write-once", name: "write", arguments: {} }],
-    });
-    const written = makeTextToolResult("write-once", "write", "The change is saved.", false, 3);
-    const overflow = buildEmbeddedRunnerAssistant({
-      stopReason: "error",
-      errorMessage:
-        "Your input exceeds the context window of this model. Please adjust your input and try again.",
-    });
-    const messages = [user, write, written, overflow];
-    const compact = vi.fn<ContextEngine["compact"]>(async ({ sessionTarget }) => {
-      expect(sessionTarget).toMatchObject({ sessionId: target.sessionId });
-      expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
-      return {
-        ok: true,
-        compacted: true,
-        result: {
-          summary: "The requested change is saved; report the result.",
-          tokensBefore: 16_001,
-          tokensAfter: 4_000,
-        },
+it.each(["provider overflow", "mid-turn compaction then over-cap 429"] as const)(
+  "continues recorded writes after %s",
+  async (scenario) => {
+    const precheck = scenario === "mid-turn compaction then over-cap 429";
+    await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
+      const { resolveLogicalTurnContextEngines } = await import("../context-engine/registry.js");
+      const {
+        appendSessionTranscriptMessageByIdentity: appendMessage,
+        readVisibleSessionTranscriptMessageEntries: readMessages,
+      } = await import("../plugin-sdk/session-transcript-runtime.js");
+      const runId = "provider-overflow-after-write";
+      const target = {
+        agentId: "test",
+        sessionId: `session:${runId}`,
+        sessionKey: `agent:test:${runId}`,
+        storePath: path.join(agentDir, "openclaw-agent.sqlite"),
       };
-    });
-    const engine: ContextEngine = {
-      info: { id: "legacy", name: "Legacy Context Engine" },
-      ingest: async () => ({ ingested: false }),
-      assemble: async ({ messages: context }) => ({ messages: context, estimatedTokens: 0 }),
-      compact,
-    };
-    const ref = { engine, registeredId: "legacy" };
-    vi.mocked(resolveLogicalTurnContextEngines).mockResolvedValueOnce({
-      configured: ref,
-      configuredId: "legacy",
-      fallback: ref,
-    });
-    writeProfiles(agentDir, { openai: 2, groq: true });
-    runEmbeddedAttemptMock
-      .mockImplementationOnce(async (params) => {
+      const user = { role: "user" as const, content: "hello", timestamp: 1 };
+      const writeBatch = (id: string, text: string, timestamp: number) =>
+        [
+          buildEmbeddedRunnerAssistant({
+            stopReason: "toolUse",
+            content: [{ type: "toolCall", id, name: "write", arguments: {} }],
+          }),
+          makeTextToolResult(id, "write", text, false, timestamp),
+        ] as const;
+      const [write, written] = writeBatch("write-once", "The change is saved.", 3);
+      const overflow = buildEmbeddedRunnerAssistant({
+        stopReason: "error",
+        errorMessage:
+          "Your input exceeds the context window of this model. Please adjust your input and try again.",
+      });
+      const messages = [user, write, written, ...(precheck ? [] : [overflow])];
+      const compact = vi.fn<ContextEngine["compact"]>(async ({ sessionTarget }) => {
+        expect(sessionTarget).toMatchObject({ sessionId: target.sessionId });
+        expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
+        return {
+          ok: true,
+          compacted: true,
+          result: {
+            summary: "The requested change is saved; report the result.",
+            tokensBefore: 16_001,
+            tokensAfter: 4_000,
+          },
+        };
+      });
+      const engine: ContextEngine = {
+        info: { id: "legacy", name: "Legacy Context Engine" },
+        ingest: async () => ({ ingested: false }),
+        assemble: async ({ messages: context }) => ({ messages: context, estimatedTokens: 0 }),
+        compact,
+      };
+      const ref = { engine, registeredId: "legacy" };
+      vi.mocked(resolveLogicalTurnContextEngines).mockResolvedValueOnce({
+        configured: ref,
+        configuredId: "legacy",
+        fallback: ref,
+      });
+      writeProfiles(agentDir, { openai: 2, groq: true });
+      runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
         for (const message of messages) {
           await appendMessage({ ...target, message });
         }
@@ -762,13 +769,48 @@ it("compacts a provider overflow after settled writes and continues their record
         return makeEmbeddedRunnerAttempt({
           sessionIdUsed: params.sessionId,
           messagesSnapshot: messages,
-          lastAssistant: overflow,
-          currentAttemptCompletedAssistant: overflow,
+          lastAssistant: precheck ? write : overflow,
+          ...(precheck
+            ? {
+                terminal: {
+                  kind: "failed",
+                  source: "precheck",
+                  error: new Error("Context overflow: prompt too large"),
+                } as const,
+                preflightRecovery: {
+                  route: "compact_only",
+                  pressure: "overflow",
+                  source: "mid-turn",
+                } as const,
+              }
+            : { currentAttemptCompletedAssistant: overflow }),
           toolMetas: [{ toolName: "write", toolCallId: "write-once", replaySafe: false }],
           itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
         });
-      })
-      .mockImplementationOnce(async (params) => {
+      });
+      if (precheck) {
+        runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
+          expect(compact).toHaveBeenCalledOnce();
+          const [second, result] = writeBatch("second-write", "Second change saved.", 5);
+          const limited = buildEmbeddedRunnerAssistant({
+            stopReason: "error",
+            errorMessage: "429 rate limit reached; Retry-After: 120 seconds",
+          });
+          for (const message of [second, result, limited]) {
+            await appendMessage({ ...target, message });
+            messages.push(message);
+          }
+          return makeEmbeddedRunnerAttempt({
+            sessionIdUsed: params.sessionId,
+            messagesSnapshot: [...messages],
+            lastAssistant: limited,
+            toolMetas: [{ toolName: "write", toolCallId: "second-write", replaySafe: false }],
+            itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+            providerRetryMaxDelayMs: 60_000,
+          });
+        });
+      }
+      runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
         expect(params.prompt).not.toBe(user.content);
         expect(params.suppressNextUserMessagePersistence).toBe(true);
         expect(params.initialReplayState).toMatchObject({
@@ -789,49 +831,61 @@ it("compacts a provider overflow after settled writes and continues their record
         });
       });
 
-    const outcome = expectResult(
-      await runScenario({
-        agentDir,
-        workspaceDir,
-        config: makeProviderConfig(["groq/mock-2"]),
-        runId,
-      }),
-    );
-
-    expect(compact).toHaveBeenCalledOnce();
-    expect(runEmbeddedAttemptMock.mock.calls.map(([params]) => params)).toEqual(
-      Array.from({ length: 2 }, () =>
-        expect.objectContaining({
-          provider: "openai",
-          modelId: "mock-1",
-          authProfileId: "openai:p1",
+      const outcome = expectResult(
+        await runScenario({
+          agentDir,
+          workspaceDir,
+          config: makeProviderConfig(["groq/mock-2"]),
+          runId,
         }),
-      ),
-    );
-    expect(outcome.attempts).toEqual([]);
-    expect(outcome.result.meta.error).toBeUndefined();
-    expect(outcome.result.payloads).toEqual([
-      expect.objectContaining({ text: "The change is saved." }),
-    ]);
-    const transcript = await readMessages(target);
-    expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
-    expect(transcript.filter(({ message }) => message.role === "toolResult")).toHaveLength(1);
-    expect(transcript.at(-1)?.message).toMatchObject({
-      role: "assistant",
-      content: [{ type: "text", text: "The change is saved." }],
-    });
-  });
-});
+      );
 
-it.each([false, true])(
-  "continues settled tool work on the model fallback after an over-cap shared 429 (unsettled=%s)",
-  async (unsettled) => {
+      expect(compact).toHaveBeenCalledOnce();
+      expect(outcome.provider).toBe(precheck ? "groq" : "openai");
+      expect(outcome.attempts).toHaveLength(precheck ? 1 : 0);
+      expect(runEmbeddedAttemptMock.mock.calls.map(([params]) => params)).toEqual(
+        Array.from({ length: 2 }, () =>
+          expect.objectContaining({
+            provider: "openai",
+            modelId: "mock-1",
+            authProfileId: "openai:p1",
+          }),
+        ).concat(
+          precheck ? [expect.objectContaining({ provider: "groq", modelId: "mock-2" })] : [],
+        ),
+      );
+      expect(outcome.result.meta.error).toBeUndefined();
+      expect(outcome.result.payloads).toEqual([
+        expect.objectContaining({ text: "The change is saved." }),
+      ]);
+      const transcript = await readMessages(target);
+      expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
+      expect(transcript.filter(({ message }) => message.role === "toolResult")).toHaveLength(
+        precheck ? 2 : 1,
+      );
+      expect(transcript.at(-1)?.message).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "The change is saved." }],
+      });
+    });
+  },
+);
+
+it.each([
+  { retryFirst: false, tool: "settled" },
+  { retryFirst: false, tool: "unsettled" },
+  { retryFirst: true, tool: "settled" },
+  { retryFirst: true, tool: "unsettled" },
+  { retryFirst: true, tool: "approval-pending" },
+] as const)(
+  "continues settled tool work on the model fallback after an over-cap shared 429 (tool=$tool, retryFirst=$retryFirst)",
+  async ({ retryFirst, tool }) => {
     await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
       const {
         appendSessionTranscriptMessageByIdentity: appendMessage,
         readVisibleSessionTranscriptMessageEntries: readMessages,
       } = await import("../plugin-sdk/session-transcript-runtime.js");
-      const runId = `shared-429-after-exec-${unsettled ? "unsettled" : "settled"}`;
+      const runId = `shared-429-after-exec-${retryFirst ? "retry" : "direct"}-${tool}`;
       const target = {
         agentId: "test",
         sessionId: `session:${runId}`,
@@ -843,55 +897,109 @@ it.each([false, true])(
         stopReason: "toolUse",
         content: [{ type: "toolCall", id: "exec-once", name: "exec", arguments: {} }],
       });
-      const executed = makeTextToolResult("exec-once", "exec", "Deployed.", false, 3);
+      const approval =
+        tool === "approval-pending"
+          ? {
+              status: "approval-pending" as const,
+              approvalId: "12345678-1234-1234-1234-123456789012",
+              approvalSlug: "12345678",
+              host: "gateway",
+              command: "echo example",
+              expiresAtMs: Date.now() + 60_000,
+            }
+          : undefined;
+      const executed = {
+        ...makeTextToolResult(
+          "exec-once",
+          "exec",
+          approval ? "Approval required." : "Deployed.",
+          false,
+          3,
+        ),
+        ...(approval ? { details: approval } : {}),
+      };
       // The shared provider gate rejects the next request before it streams anything.
       const limited = buildEmbeddedRunnerAssistant({
         stopReason: "error",
         errorMessage:
           "429 Shared model rate limit. Retry-After: 30467.4 seconds exceeds maxRetryDelayMs=60000.",
       });
-      const messages = [user, exec, executed, limited];
+      const firstLimit = retryFirst
+        ? buildEmbeddedRunnerAssistant({
+            stopReason: "error",
+            errorMessage: "429 Too Many Requests: rate limit reached; Retry-After: 1 second",
+          })
+        : limited;
+      const messages = [user, exec, executed, firstLimit];
       writeProfiles(agentDir, { openai: 1, groq: true });
-      runEmbeddedAttemptMock
-        .mockImplementationOnce(async (params) => {
-          for (const message of messages) {
-            await appendMessage({ ...target, message });
-          }
-          params.onUserMessagePersisted?.(user);
-          return makeEmbeddedRunnerAttempt({
-            sessionIdUsed: params.sessionId,
-            messagesSnapshot: messages,
-            lastAssistant: limited,
-            currentAttemptAssistant: limited,
-            providerRetryMaxDelayMs: 60_000,
-            toolMetas: [{ toolName: "exec", toolCallId: "exec-once", replaySafe: false }],
-            itemLifecycle: { startedCount: 1, completedCount: unsettled ? 0 : 1, activeCount: 0 },
-          });
-        })
-        .mockImplementationOnce(async (params) => {
-          // The fallback continues the recorded transcript; it neither resubmits
-          // the user request nor runs the exec again.
-          expect(params.prompt).not.toBe(user.content);
-          expect(params.suppressNextUserMessagePersistence).toBe(true);
-          expect(params.initialReplayState).toMatchObject({
-            replayInvalid: true,
-            hadPotentialSideEffects: true,
-          });
-          expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
-          const assistant = buildEmbeddedRunnerAssistant({
-            provider: params.provider,
-            model: params.modelId,
-            content: [{ type: "text", text: "The deploy finished." }],
-          });
-          await appendMessage({ ...target, message: assistant });
-          return makeEmbeddedRunnerAttempt({
-            sessionIdUsed: params.sessionId,
-            lastAssistant: assistant,
-            currentAttemptCompletedAssistant: assistant,
-            assistantTexts: ["The deploy finished."],
-            assistantTranscriptOwned: true,
-          });
+      runEmbeddedAttemptMock.mockImplementationOnce(async (params) => {
+        for (const message of messages) {
+          await appendMessage({ ...target, message });
+        }
+        params.onUserMessagePersisted?.(user);
+        const attempt = makeEmbeddedRunnerAttempt({
+          sessionIdUsed: params.sessionId,
+          messagesSnapshot: [...messages],
+          lastAssistant: firstLimit,
+          providerRetryMaxDelayMs: 60_000,
+          toolMetas: [{ toolName: "exec", toolCallId: "exec-once", replaySafe: false }],
+          didSendDeterministicApprovalPrompt: Boolean(approval),
+          itemLifecycle: {
+            startedCount: 1,
+            completedCount: tool === "unsettled" ? 0 : 1,
+            activeCount: 0,
+          },
         });
+        return { ...attempt, currentAttemptReplayMetadata: attempt.replayMetadata };
+      });
+
+      // Neither continuation executes a tool. Its own attempt is replay-safe; the
+      // logical turn still carries the runner's replay state from the original exec.
+      const continueWithoutTools = async (
+        params: EmbeddedRunAttemptParams,
+        assistant: typeof limited,
+        fields: Partial<EmbeddedRunAttemptResult>,
+      ) => {
+        expect(params.prompt).not.toBe(user.content);
+        expect(params.suppressNextUserMessagePersistence).toBe(true);
+        expect(params.sessionTarget).toMatchObject(target);
+        assert(params.initialReplayState);
+        expect(params.initialReplayState).toMatchObject({
+          replayInvalid: true,
+          hadPotentialSideEffects: true,
+        });
+        expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
+        await appendMessage({ ...target, message: assistant });
+        messages.push(assistant);
+        const attempt = makeEmbeddedRunnerAttempt({
+          sessionIdUsed: params.sessionId,
+          lastAssistant: assistant,
+          messagesSnapshot: [...messages],
+          ...fields,
+        });
+        return {
+          ...attempt,
+          currentAttemptReplayMetadata: attempt.replayMetadata,
+          replayMetadata: replayMetadataFromState(params.initialReplayState),
+        };
+      };
+      if (retryFirst) {
+        runEmbeddedAttemptMock.mockImplementationOnce((params) =>
+          continueWithoutTools(params, limited, { providerRetryMaxDelayMs: 60_000 }),
+        );
+      }
+      runEmbeddedAttemptMock.mockImplementationOnce((params) => {
+        const assistant = buildEmbeddedRunnerAssistant({
+          provider: params.provider,
+          model: params.modelId,
+          content: [{ type: "text", text: "The deploy finished." }],
+        });
+        return continueWithoutTools(params, assistant, {
+          currentAttemptCompletedAssistant: assistant,
+          assistantTexts: ["The deploy finished."],
+          assistantTranscriptOwned: true,
+        });
+      });
 
       const outcome = expectResult(
         await runScenario({
@@ -902,22 +1010,25 @@ it.each([false, true])(
         }),
       );
 
-      expect(retryDelays()).toEqual([]);
-      const transcript = await readMessages(target);
-      expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
-      expect(transcript.filter(({ message }) => message.role === "toolResult")).toHaveLength(1);
-      if (unsettled) {
-        // Unproven tool settlement keeps the existing surfaced rate-limit error.
-        expect(runEmbeddedAttemptMock).toHaveBeenCalledOnce();
-        expect(outcome).toMatchObject({ provider: "openai", model: "mock-1", attempts: [] });
-        return;
+      expect(retryDelays()).toEqual(retryFirst ? [1_000] : []);
+      if (approval) {
+        expect(approval.expiresAtMs).toBeGreaterThan(Date.now());
       }
       expect(
         runEmbeddedAttemptMock.mock.calls.map(([params]) => [params.provider, params.modelId]),
       ).toEqual([
         ["openai", "mock-1"],
-        ["groq", "mock-2"],
+        ...(retryFirst ? [["openai", "mock-1"]] : []),
+        ...(tool === "settled" ? [["groq", "mock-2"]] : []),
       ]);
+      const transcript = await readMessages(target);
+      expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
+      expect(transcript.filter(({ message }) => message.role === "toolResult")).toHaveLength(1);
+      if (tool !== "settled") {
+        // A tool-free retry cannot turn unproven settlement into permission to fall back.
+        expect(outcome).toMatchObject({ provider: "openai", model: "mock-1", attempts: [] });
+        return;
+      }
       expect(outcome).toMatchObject({
         provider: "groq",
         model: "mock-2",

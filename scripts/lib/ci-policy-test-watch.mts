@@ -4,7 +4,7 @@ import { matchesGlob, resolve } from "node:path";
 import { vitestDeclaredInputs } from "../../test/vitest/vitest.declared-inputs.ts";
 import { isPlainRepoRelativePath } from "../../test/vitest/vitest.include-patterns.ts";
 import { resolveUiTypeScriptPath } from "../../test/vitest/vitest.ui-paths.mjs";
-import { isTestFileTarget } from "./changed-path-facts.mjs";
+import { isTestFileTarget, isTestOnlyPath } from "./changed-path-facts.mjs";
 import {
   NODE_WORKER_E2E_OWNER_GLOBS,
   NODE_WORKER_E2E_TEST_FILES,
@@ -13,6 +13,7 @@ import { UI_E2E_OWNER_WATCHES } from "./ci-ui-e2e-owner-inventory.mts";
 
 type PolicyTestWatch = {
   addedOnly?: boolean;
+  excludeTestOnly?: boolean;
   includeDotPaths?: boolean;
   missingOnly?: boolean;
   ownerGlobs?: readonly string[];
@@ -29,6 +30,30 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   ...vitestDeclaredInputs.map(([testFile, input]): PolicyTestWatch => ({
     testFile,
     watchGlobs: [input],
+  })),
+  // The generator checks bundle freshness and the observer checks the reviewed digest.
+  ...[
+    "test/scripts/runtime-script-assets.test.ts",
+    "test/scripts/installed-terminal-observer.test.ts",
+  ].map((testFile): PolicyTestWatch => ({
+    testFile,
+    watchGlobs: [
+      "scripts/generate-runtime-script-assets.mjs",
+      "cli-invocation.mjs",
+      "cli-parent-lifetime.mjs",
+      "gateway-shutdown-budget.mjs",
+      "node-runtime-env.mjs",
+      "node-sqlite-capabilities.mjs",
+      "src/infra/bun-sqlite-library.ts",
+      "src/infra/bun-sqlite-library-probe{,.entry,.generated}.ts",
+      "src/infra/daemon-runtime-probe{,.entry}.ts",
+      "src/infra/daemon-runtime-probe.generated.mjs",
+      "src/infra/runtime-process-entrypoints.ts",
+      "src/infra/runtime-process-manifest.ts",
+      "src/infra/runtime-process-script-file.ts",
+      "src/infra/sqlite-runtime-version.ts",
+      "src/shared/global-singleton.ts",
+    ],
   })),
   {
     // A Node-only suite must execute, not silently skip, when its runtime policy changes.
@@ -110,7 +135,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   ...NODE_WORKER_E2E_TEST_FILES.map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: NODE_WORKER_E2E_OWNER_GLOBS,
-    sourceOnly: true,
+    // Packaged processes do not consume the unit fixtures under these owners.
+    excludeTestOnly: true,
   })),
   // Busy fixture hubs stop the aggressive import walk at one hop. These
   // consumers enter through the manifest fixture, so retain their second hop.
@@ -2267,11 +2293,13 @@ export function resolvePolicyTestTargets(
     literal: isPlainRepoRelativePath(changedPath),
   }));
   return policyTestWatches
-    .filter(({ watchGlobs, ownerGlobs, sourceOnly, includeDotPaths, missingOnly, addedOnly }) => {
+    .filter((watch) => {
+      const { watchGlobs, ownerGlobs, sourceOnly, includeDotPaths, missingOnly, addedOnly } = watch;
       const matchingPaths = paths.filter(
         ({ changedPath, literal }) =>
           (!addedOnly || literal) &&
           (!sourceOnly || !isTestFileTarget(changedPath)) &&
+          (!watch.excludeTestOnly || !isTestOnlyPath(changedPath)) &&
           watchGlobs.some((watchGlob) =>
             matchesPolicyPattern(changedPath, watchGlob, literal, includeDotPaths),
           ) &&

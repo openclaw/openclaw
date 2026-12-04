@@ -14,6 +14,7 @@ import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
 import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
+import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
@@ -93,7 +94,7 @@ function applyCronReceiptMutation(
     if (current?.state.runningAtMs !== undefined) {
       // Each committed edit must remain distinct when a passive editor observed an older run.
       nextJob.state.runningScheduleChangeId = randomUUID();
-    } else if (nextJob.schedule.kind !== "every") {
+    } else if (!isRecurringTimeSchedule(nextJob.schedule)) {
       delete nextJob.state.runningScheduleChangeId;
     }
   }

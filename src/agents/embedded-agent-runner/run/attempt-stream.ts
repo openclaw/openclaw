@@ -12,6 +12,7 @@ import {
   readRunOperatorAuthority,
 } from "../../admitted-run-context.js";
 import { shouldAllowProviderOwnedThinkingReplay } from "../../embedded-agent-helpers/turns.js";
+import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { StreamFn } from "../../runtime/index.js";
@@ -441,7 +442,11 @@ export function installEmbeddedAttemptStreamGuards(
     diagnosticOwner: callbacks.diagnosticOwner,
     onAgentEvent: attempt.onAgentEvent,
     onSucceeded: contextGuards.recordCacheTouch,
-    onOutputDelta: attempt.onMemoryFlushModelProgress,
+    onOutputDelta:
+      attempt.onMemoryFlushModelProgress ??
+      (attempt.modelRun
+        ? modelRunOutputObservers.get(attempt.admittedRunContext.operationalRunInstance)
+        : undefined),
     onTerminal: () => {
       modelResponseTerminal = true;
     },

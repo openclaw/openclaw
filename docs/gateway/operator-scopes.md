@@ -43,6 +43,12 @@ require the `node` role.
 | `operator.talk`           | Creating, steering, and closing Talk sessions without general Gateway write access. `operator.write` also satisfies this scope.                                                 |
 | `operator.talk.secrets`   | Reading Talk configuration with secrets included.                                                                                                                               |
 
+`config.get` answers by scope. With `operator.admin`, it returns the redacted
+snapshot, including `raw` source text. Without it, it returns only a fixed set of
+display and policy values (appearance, session keys, agent models and tool policy,
+MCP server names and origins, plugin activation) in `config` and `runtimeConfig`,
+with `raw` and `parsed` set to `null`.
+
 `operator.cron` allows a fresh authenticated conversation turn to create automations
 and manage jobs owned by that conversation and account. It does not make the
 requester a Gateway owner. Combine it with `operator.sessions.write` when the
@@ -432,19 +438,25 @@ administrative session access.
 
 Connection scopes and draft/incognito restrictions remain in force.
 
-A collaborator whose role has `sessions.others: "invited"` and who holds a
-session membership may only tighten that session's permission mode
+A collaborator whose role has `sessions.others: "invited"` or
+`sessions.maxInvitedAccess` and who holds a session membership may only tighten
+that session's permission mode
 (`read-only` < `guarded` < `workspace` < `full`). They cannot clear an explicit
 override to Default; from an unset default, only `read-only` is provably tighter.
-This restriction does not apply to the creator, administrators, or teammates
-with role-wide `view`, `suggest`, or `write` access, even if they are also members.
+This restriction does not apply to the creator, administrators, teammates with
+role-wide `write` access, or members whose `view` or `suggest` role has no
+`maxInvitedAccess`.
 Existing scope checks still apply: `full` and `sandboxMode` changes require
 `operator.admin`. See [Session permission modes](/gateway/permission-modes).
 
 The opt-in Participate policy adds `sessions.maxInvitedAccess` (`"read"`,
-`"suggest"`, or `"send"`) only to roles with `sessions.others: "invited"`.
-Its per-session resolver uses the lower of the stored invitation level and this
-ceiling, treating an unspecified invitation level as `"read"`. Omitting the field
+`"suggest"`, or `"send"`) to roles with `sessions.others` set to `"invited"`,
+`"view"`, or `"suggest"`. Its per-session resolver uses the lower of the stored
+invitation level and this ceiling, treating an unspecified invitation level as
+`"read"`. On a `"view"` or `"suggest"` role, the ceiling applies only to
+sessions where the person is a member; other sessions keep the role-wide
+access. A `"suggest"` role keeps the suggestion flow in member sessions whose
+visibility allows it. Omitting the field
 preserves existing membership behavior. A `"send"` invitation permits bounded
 participation with a session-read scope, not general operator write authority.
 
@@ -467,11 +479,11 @@ level. The role's own unsandboxed sessions remain blocked; roles without this
 opt-in keep the existing sandbox requirement for all sessions.
 
 Set `sessions.invitedTools` to replace the participant tool defaults, or
-`sessions.invitedAlsoAllow` to add to them. Both require `maxInvitedAccess` and
-`sessions.others: "invited"`. Configuring both fields is an error, even if either
+`sessions.invitedAlsoAllow` to add to them. Both require `maxInvitedAccess`.
+Configuring both fields is an error, even if either
 list is empty. With neither field set, the defaults are:
 `read`, `write`, `edit`, `apply_patch`, `ls`, `exec`, `process`, `sessions_spawn`,
-`sessions_yield`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
+`sessions_yield`, `session_project`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
 `web_fetch`, `tool_search`, `tool_describe`, `dispatch_action`, `view_image`, and
 `progress_card`. `invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps
 the defaults.
@@ -593,7 +605,8 @@ To enable invitation-only discovery, set the guest role's `sessions.others` to
 `"invited"` after upgrading. Existing role definitions keep their current behavior.
 Assign the intended profiles to that role, then reconnect them. The creator or an
 admin can add members directly or select a human @mention in an ordinary chat.
-The committed message grants membership to recipients with `"invited"` access.
+The committed message grants membership to recipients with `"invited"` access
+or with a `"view"` or `"suggest"` role that sets `maxInvitedAccess`.
 Removing a member revokes access; replaying the old message cannot regrant it.
 
 Explicitly published sessions remain readable through their sanitized public
@@ -620,10 +633,23 @@ described under [Method scope is only the first gate](#method-scope-is-only-the-
 omitting the field keeps that behavior unchanged, and callers with
 `operator.write` already reach every project. A granted project appears in
 `projects.list` and can be opened with `sessions.create`, native background
-spawns, and inherited child checkouts. When the grant is the only reason a
+spawns, inherited child checkouts, and [conversation moves](/tools/session-project). When the grant is the only reason a
 caller can use a project, the Gateway always creates an isolated managed
 worktree, even if the request asks for the current checkout. Grants do not
 extend folder browsing, `cwd`, `projectGitUrl`, or `projects.searchRemote`.
+A grant admits local checkouts and projects whose origin is not on GitHub as
+before. For a private GitHub repository, the grant admits only people whose own
+GitHub account can read it: the person needs a verified GitHub account on their
+profile, and the Gateway asks GitHub, with its GitHub service credential
+(`gateway.controlUi.github.token`, or `GH_TOKEN` / `GITHUB_TOKEN`), whether that
+account has at least read permission on the repository. That credential must be
+able to read the repository's collaborator permissions. No verified GitHub
+account, no repository permission, no credential, or no answer from GitHub
+(outage or rate limit) means no access through the grant. Verified accounts are
+github.com accounts, so with a GitHub Enterprise `gateway.github.host` a grant
+does not admit private repositories on that host. Answers are cached like
+visibility: listings may lag for up to 10 minutes, and every source handoff
+asks GitHub again.
 Unknown or removed project IDs are ignored. Grant edits apply to the next
 request without reconnecting clients or stopping runs: background runs read the
 driving person's current grant when they spawn or inherit a checkout. Removing a
@@ -680,8 +706,17 @@ per-member migration marker prevents later starts or admissions from restoring a
 cleared assignment. Removing and inviting a member again assigns the new invite's
 role. Role changes immediately disconnect the person's connections, including
 tunnels, and revoke their active runs, queued input, child runs, and resumed runs.
-An individual request already admitted may finish. Automations and other fresh
-starts recheck their saved source before running. Owner-device authority is unchanged.
+An individual request already admitted may finish, including a pending history
+or file read. An open history stream can receive later canonical messages, and a
+previously issued connection-bound file ticket may start a later HTTP read within
+its resource, ingress, visibility, and expiry limits. A session membership change
+stops selected work only in the original agent, physical session store, and session
+incarnation; the same person may keep working in another conversation. General
+config reloads and role-policy edits apply to the next request. An admitted request
+may issue an assistant-media ticket after credential rotation, or replace a newer
+Gateway authentication credential using the current config revision. Fresh requests
+must authenticate again and satisfy their method scopes. Automations and other fresh starts
+recheck their saved source before running. Owner-device authority is unchanged.
 
 Enabling OpenClaw ID, or starting a Gateway with it enabled, installs missing
 `admin`, `operator`, `viewer`, and `guest` presets. Existing definitions, defaults, and assignments
@@ -856,6 +891,15 @@ not establish which model a native runtime actually uses. Isolated prompt-only
 completions keep their separate exact-route contract and bind the selected model
 through completion and cleanup.
 
+Talk realtime sessions (`talk.client.create`, and `talk.session.create` in
+realtime mode) check the realtime voice model the same way when the call starts,
+whether the request, Talk configuration, or the provider default chose it. A
+denied model is refused with the role refusal before any provider session is
+opened; the Gateway does not substitute another voice model. A policy without
+`allow` follows the source agent's text models, which do not include realtime
+voice models, so a role that may start voice calls lists them in `allow`, for
+example `openai/gpt-realtime-*`.
+
 Progress narration uses the turn's role: execution skips utility models the role
 refuses, and a role that refuses every utility model gets no narration. Session
 observer digests use the session owner's role, resolved once when a run's
@@ -1028,6 +1072,12 @@ actions. Session restrictions do not turn that scope into a per-person
 isolation boundary. Use separate Gateways when mutually untrusted people must
 not share diagnostics or control-plane write authority.
 
+A linked channel sender always runs under its role. When that role has no scopes,
+or its access policy refuses the person, a message that would start a turn (a
+mention, a direct message or a command) gets one refusal and runs nothing; other
+group messages get no reply. A sender in `commands.ownerAllowFrom` keeps owner
+authority.
+
 ## Identity scope grants
 
 `gateway.auth.identityScopes` grants operator scopes to verified user
@@ -1105,7 +1155,8 @@ dispatch so authorization failures have one standard structured response:
 - Callers without `operator.write` (for example the `guest` and `contributor`
   roles) only see and open agent-workspace projects, registry projects whose
   origin is a public GitHub repository on the configured host, and registry
-  projects granted by their current role's `projects` field (see
+  projects granted by their current role's `projects` field (private GitHub
+  repositories only when their verified GitHub account can read them; see
   [Project grants](#project-grants)). Other GitHub `private` and Enterprise
   `internal` repositories, non-GitHub origins, and failed or rate-limited
   visibility lookups are hidden. This applies to
@@ -1277,7 +1328,9 @@ non-operator roles is admin-only even when those sessions can otherwise use
 
 For paired-device token sessions, management is self-scoped unless the caller
 has `operator.admin`: a non-admin caller sees only its own pairing entries, and
-can approve, reject, rotate, revoke, or remove only its own device entry.
+can approve, reject, rotate, revoke, or remove only its own device entry. This
+holds on every transport: a device token used as the bearer on a Gateway HTTP
+plugin route such as `/api/v1/admin/rpc` gets the same answers as over WebSocket.
 
 ## Node pairing approvals
 

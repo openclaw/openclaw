@@ -2,6 +2,7 @@ import type { TUI } from "@earendil-works/pi-tui";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString, type FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
+import type { ChatInputReceipts } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { resolveSessionInfoModelSelection } from "../agents/model-selection-display.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
@@ -43,7 +44,7 @@ import {
 } from "./tui-session-projection.js";
 import { describeTuiStop, sendTuiStop, TUI_TURN_ONLY_STOP } from "./tui-session-stop.js";
 import * as submit from "./tui-submit-state.js";
-import { renderTuiHistoryToolResult } from "./tui-tool-activity.js";
+import { includeTuiHistoryMessage, renderTuiHistoryToolResult } from "./tui-tool-activity.js";
 import type {
   TuiHistoryLoadResult,
   TuiOptions,
@@ -274,7 +275,7 @@ export function createSessionActions(context: SessionActionContext) {
     } else if (entry?.totalTokensFresh === true) {
       // Fresh session: the total is known to be 0. The gateway strips the 0 via
       // resolvePositiveNumber but still flags it fresh, so render 0 (not "?"),
-      // mirroring the /status fix in #93798. See followup to #93771.
+      // matching /status.
       next.totalTokens = 0;
       next.totalTokensFresh = true;
     }
@@ -417,7 +418,19 @@ export function createSessionActions(context: SessionActionContext) {
     return true;
   };
 
-  const loadHistory = async (): Promise<TuiHistoryLoadResult> => {
+  const dropPendingRun = (runId: string) => {
+    reduceTuiSessionProjection(state, {
+      type: "sendFailed",
+      runId,
+      scope: readTuiSessionProjectionScope(state),
+    });
+    chatLog.dropPendingUser(runId);
+  };
+
+  const loadHistory = async ({
+    preserveBtw = false,
+  }: { preserveBtw?: boolean } = {}): Promise<TuiHistoryLoadResult> => {
+    const incarnation = preserveBtw ? captureTuiSessionIncarnation(state) : undefined;
     // History rebuilds mutate shared UI state after multiple awaits. Only the
     // latest request may render, or a slow reload can replace a newer selection.
     const generation = ++historyLoadGeneration;
@@ -434,6 +447,7 @@ export function createSessionActions(context: SessionActionContext) {
         agentId: selection.agentId,
         homeSessionKey: resolveSessionSelection(undefined, selection.agentId).key,
         limit: opts.historyLimit ?? 200,
+        pendingRunId: state.pendingSubmit?.runId,
         isCurrent: isCurrentLoad,
       });
       if (!read || !isCurrentLoad()) {
@@ -441,6 +455,7 @@ export function createSessionActions(context: SessionActionContext) {
       }
       const record = read.history as {
         messages?: unknown[];
+        inputReceipts?: ChatInputReceipts;
         activity?: AgentHistoryActivity[];
         sessionId?: string;
         sessionInfo?: SessionInfoEntry &
@@ -488,6 +503,15 @@ export function createSessionActions(context: SessionActionContext) {
           return { loaded: false };
         }
       }
+      for (const receipt of record.inputReceipts ?? []) {
+        if (
+          receipt.state === "pending" &&
+          receipt.cancelled &&
+          submit.clearPendingSubmit(state, receipt.runId)
+        ) {
+          dropPendingRun(receipt.runId);
+        }
+      }
       const pendingRunIds = new Set(
         getTuiSessionProjection(state).entries.flatMap((entry) =>
           entry.pending && entry.pendingRunId ? [entry.pendingRunId] : [],
@@ -499,12 +523,10 @@ export function createSessionActions(context: SessionActionContext) {
         scope: readTuiSessionProjectionScope(state),
         options: {
           shouldIncludeMessage: (message) =>
-            Boolean(message) &&
-            typeof message === "object" &&
-            ((message as { role?: unknown }).role !== "toolResult" ||
-              (state.sessionInfo.verboseLevel ?? "off") !== "off"),
+            includeTuiHistoryMessage(message, state.sessionInfo.verboseLevel),
         },
       });
+      const restoreBtw = incarnation?.isCurrent() ? chatLog.captureBtw() : undefined;
       chatLog.clearAll();
       btw.clear();
       chatLog.addSystem(`session ${state.currentSessionKey}`);
@@ -580,6 +602,7 @@ export function createSessionActions(context: SessionActionContext) {
           `runtime prewarm failed: ${record.runtimePluginsPrewarm.error ?? "unknown"}`,
         );
       }
+      restoreBtw?.();
       void rememberSessionKey?.(state.currentSessionKey);
       tui.requestRender(true);
       const status = sessionInfo?.status;
@@ -639,14 +662,6 @@ export function createSessionActions(context: SessionActionContext) {
     const pendingRunId = submit.getPendingSubmitAcceptedRunId(state);
     const pendingSubmissionId = state.pendingSubmit?.runId;
     const activeRunId = state.activeChatRunId;
-    const dropPendingRun = (runId: string) => {
-      reduceTuiSessionProjection(state, {
-        type: "sendFailed",
-        runId,
-        scope: readTuiSessionProjectionScope(state),
-      });
-      chatLog.dropPendingUser(runId);
-    };
     try {
       // Session-scoped abort is the only reliable TUI stop contract: queued
       // chat.send calls can terminalize before the queue drains, so their run

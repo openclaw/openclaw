@@ -33,7 +33,7 @@ it("records explicit Code Mode Stop at debug and a separate timeout at error", a
     const { tools } = createCatalogCodeModeHarness();
     const exec = tools[0]!;
     for (const [id, reason] of [
-      ["explicit-stop", createAgentRunDirectAbortError(true)],
+      ["explicit-stop", createAgentRunDirectAbortError("user-stop")],
       ["timeout", new DOMException("timed out", "TimeoutError")],
     ] as const) {
       const result = await exec.execute(id, { code: "return 1;" }, AbortSignal.abort(reason));
@@ -276,6 +276,45 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
     const details = await run('await exec({command: "printf bad\\0command"});', "nul-command");
     expectFailure(details, "bridge", "invalid_input", dispatched);
     expect(details.error).toContain("NUL bytes. Remove them and retry.");
+  });
+
+  it("identifies rejected inputs in the warning without logging supplied content", async () => {
+    const file = path.join(tempDirs.make("code-mode-input-"), "gateway.log");
+    setLoggerOverride({ level: "trace", consoleLevel: "silent", file });
+    try {
+      const shell = createExecTool({ host: "gateway", security: "full", ask: "off" });
+      const { run } = createCatalogCodeModeHarness([shell], { codeMode: { executor } });
+      await run('try { await exec({ env: { PRIVATE_KEY_NAME: "private value" } }); } catch {}');
+      await run(
+        'try { await exec({ command: "", env: { PRIVATE_KEY_NAME: { private: "private value" } } }); } catch {}',
+      );
+      await run('try { await exec({ command: "private value\\0command" }); } catch {}');
+      await flushLogger();
+      const warnings = (await fs.readFile(file, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter((record) => record["1"]?.failurePhase === "bridge");
+      expect(JSON.stringify(warnings)).not.toMatch(/PRIVATE_KEY_NAME|private value/);
+      expect(
+        warnings.map((record) => {
+          const { failureCode, callableName, validationReason, schemaField } = record["1"];
+          return [
+            record._meta.logLevelName,
+            failureCode,
+            callableName,
+            validationReason,
+            schemaField,
+          ];
+        }),
+      ).toEqual([
+        ["WARN", "input_contract", "exec", "missing_field", "command"],
+        ["WARN", "input_contract", "exec", "invalid_value", "env"],
+        ["WARN", "invalid_input", "exec", undefined, undefined],
+      ]);
+    } finally {
+      setLoggerOverride(null);
+    }
   });
 
   it.each([false, true])("logs the original bridge cause once (caught: %s)", async (caught) => {

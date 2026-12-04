@@ -26,6 +26,7 @@ import {
   isOllamaEmbeddingOnlyModel,
   isOllamaRemoteModel,
   queryOllamaModelShowInfo,
+  queryOllamaModelShowInfoCached,
   resolveOllamaApiBase,
   type OllamaModelWithContext,
   type OllamaTagModel,
@@ -150,6 +151,11 @@ function applyOllamaProviderConfig(
   };
 }
 
+function normalizeOllamaSetupBaseUrl(value: string): string {
+  const trimmed = value.trim();
+  return trimmed && !/^[a-z][a-z\d+.-]*:\/\//iu.test(trimmed) ? `http://${trimmed}` : trimmed;
+}
+
 async function promptForOllamaBaseUrl(
   prompter: WizardPrompter,
   env: NodeJS.ProcessEnv = process.env,
@@ -160,9 +166,11 @@ async function promptForOllamaBaseUrl(
     // Prefilling the default makes typed input append to it; hint it and use it for blank input.
     placeholder: defaultBaseUrl,
     validate: (value) =>
-      isHostedOllamaCloud(value.trim()) ? OLLAMA_HOSTED_BASE_URL_MESSAGE : undefined,
+      isHostedOllamaCloud(normalizeOllamaSetupBaseUrl(value))
+        ? OLLAMA_HOSTED_BASE_URL_MESSAGE
+        : undefined,
   });
-  return resolveOllamaApiBase((baseUrlRaw.trim() || defaultBaseUrl).replace(/\/+$/, ""));
+  return resolveOllamaApiBase(normalizeOllamaSetupBaseUrl(baseUrlRaw) || defaultBaseUrl);
 }
 
 export async function promptAndConfigureOllama(params: {
@@ -293,25 +301,42 @@ export async function promptAndConfigureOllama(params: {
   };
 }
 
-async function checkRequestedCloudModel(
+async function resolveNonInteractiveOllamaModels(
   baseUrl: string,
   name: string | undefined,
   models: OllamaTagModel[],
-): Promise<OllamaCloudAuth | undefined> {
-  if (!name) {
-    return undefined;
+): Promise<{ models: OllamaTagModel[]; requestedCloudAuth?: OllamaCloudAuth }> {
+  if (name) {
+    const key = getOllamaLatestDedupeKey(name);
+    const requestedNeedsCloud =
+      isOllamaCloudModel(name) ||
+      models.some(
+        (model) =>
+          getOllamaLatestDedupeKey(model.name) === key && isHostedOllamaCloud(model.remote_host),
+      );
+    return {
+      models,
+      requestedCloudAuth: requestedNeedsCloud ? await checkOllamaCloudAuth(baseUrl) : undefined,
+    };
   }
-  const key = getOllamaLatestDedupeKey(name);
-  if (
-    isOllamaCloudModel(name) ||
-    models.some(
-      (model) =>
-        getOllamaLatestDedupeKey(model.name) === key && isHostedOllamaCloud(model.remote_host),
-    )
-  ) {
-    return await checkOllamaCloudAuth(baseUrl);
+  const needsCloud = (model: OllamaTagModel) =>
+    isOllamaCloudModel(model.name) || isHostedOllamaCloud(model.remote_host);
+  if (models.some(needsCloud) && (await checkOllamaCloudAuth(baseUrl)).status === "signed-out") {
+    const available = models.filter((model) => !needsCloud(model));
+    for (const model of available) {
+      // Older daemons report capabilities only in /api/show. Check before either
+      // pulling a suggested default or allowing a destructive reset.
+      const capabilities =
+        model.capabilities ?? (await queryOllamaModelShowInfoCached(baseUrl, model)).capabilities;
+      if (!isOllamaEmbeddingOnlyModel({ name: model.name, capabilities })) {
+        return { models: available };
+      }
+    }
+    throw new Error(
+      "No Ollama chat models are available while this host is signed out. Run `ollama signin` or pull a local chat model on the configured Ollama host and retry.",
+    );
   }
-  return undefined;
+  return { models };
 }
 
 /** Checks existing host models without pulling or mutating state before reset. */
@@ -319,7 +344,9 @@ export async function validateOllamaNonInteractive(
   ctx: Parameters<NonNullable<ProviderAuthMethod["validateNonInteractive"]>>[0],
 ): Promise<boolean> {
   const configuredBaseUrl =
-    typeof ctx.opts.customBaseUrl === "string" ? ctx.opts.customBaseUrl.trim() : undefined;
+    typeof ctx.opts.customBaseUrl === "string"
+      ? normalizeOllamaSetupBaseUrl(ctx.opts.customBaseUrl)
+      : undefined;
   const baseUrl = resolveOllamaApiBase(configuredBaseUrl || resolveOllamaSetupDefaultBaseUrl());
   if (isHostedOllamaCloud(baseUrl)) {
     throw new Error(OLLAMA_HOSTED_BASE_URL_MESSAGE);
@@ -334,8 +361,12 @@ export async function validateOllamaNonInteractive(
   const requestedModel = normalizeOllamaModelName(
     typeof ctx.opts.customModelId === "string" ? ctx.opts.customModelId : undefined,
   );
-  const availableModelNames = discovery.models.map((model) => model.name);
-  const cloudAuth = await checkRequestedCloudModel(baseUrl, requestedModel, discovery.models);
+  const { models, requestedCloudAuth: cloudAuth } = await resolveNonInteractiveOllamaModels(
+    baseUrl,
+    requestedModel,
+    discovery.models,
+  );
+  const availableModelNames = models.map((model) => model.name);
   if (cloudAuth?.status === "unavailable") {
     throw new Error(OLLAMA_CLOUD_AUTH_UNAVAILABLE);
   }
@@ -370,7 +401,7 @@ export async function validateOllamaNonInteractive(
         `Ollama model ${requestedModel} was not found at ${baseUrl}.\nAvailable models: ${availableModelNames.join(", ")}`,
       );
     }
-    const listedModel = discovery.models.find((model) => model.name === availableName);
+    const listedModel = models.find((model) => model.name === availableName);
     const inspectedModel = await queryOllamaModelShowInfo(baseUrl, availableName);
     if (
       isOllamaEmbeddingOnlyModel({
@@ -382,7 +413,7 @@ export async function validateOllamaNonInteractive(
         `Ollama model ${availableName} only supports embeddings. Choose a chat model instead.`,
       );
     }
-  } else if (discovery.models.every(isOllamaEmbeddingOnlyModel)) {
+  } else if (models.every(isOllamaEmbeddingOnlyModel)) {
     throw new Error(
       `No Ollama chat models are available at ${baseUrl}.\nPull a chat model first, then re-run setup.`,
     );
@@ -397,18 +428,23 @@ export async function configureOllamaNonInteractive(params: {
   agentDir?: string;
 }): Promise<OpenClawConfig> {
   const baseUrl = resolveOllamaApiBase(
-    (params.opts.customBaseUrl?.trim() || resolveOllamaSetupDefaultBaseUrl()).replace(/\/+$/, ""),
+    normalizeOllamaSetupBaseUrl(params.opts.customBaseUrl ?? "") ||
+      resolveOllamaSetupDefaultBaseUrl(),
   );
   if (isHostedOllamaCloud(baseUrl)) {
     throw new Error(OLLAMA_HOSTED_BASE_URL_MESSAGE);
   }
-  const { reachable, models } = await fetchOllamaModels(baseUrl);
+  const { reachable, models: listedModels } = await fetchOllamaModels(baseUrl);
   if (!reachable) {
     throw new Error(buildOllamaUnreachableLines(baseUrl, false).join("\n"));
   }
 
   const explicitModel = normalizeOllamaModelName(params.opts.customModelId);
-  const cloudAuth = await checkRequestedCloudModel(baseUrl, explicitModel, models);
+  const { models, requestedCloudAuth: cloudAuth } = await resolveNonInteractiveOllamaModels(
+    baseUrl,
+    explicitModel,
+    listedModels,
+  );
   if (cloudAuth?.status === "signed-out") {
     throw new Error(
       `Ollama cannot use ${explicitModel} while signed out. Run \`ollama signin\` on the configured Ollama host and retry.`,
@@ -439,7 +475,14 @@ export async function configureOllamaNonInteractive(params: {
 
   if (requestedCloudModel) {
     availableModelNames.add(requestedDefaultModelId);
-  } else if (!availableDefaultModelId) {
+  } else if (
+    !availableDefaultModelId &&
+    // The suggested name may refer to an installed but excluded Cloud alias.
+    !findAvailableOllamaModelName(
+      requestedDefaultModelId,
+      listedModels.map((model) => model.name),
+    )
+  ) {
     pulledRequestedModel = await pullOllamaModelNonInteractive(
       baseUrl,
       requestedDefaultModelId,

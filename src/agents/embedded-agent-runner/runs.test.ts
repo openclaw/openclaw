@@ -182,6 +182,23 @@ describe("embedded run ownership", () => {
     unused(applyPermissionMode);
   });
 
+  it("saves permissions beside a turn that cannot apply them, queued or running", () => {
+    const target = captureSessionTarget({
+      storeScope: "/tmp/store",
+      sessionKey,
+      incarnation: sessionId,
+    });
+    const queued = createReplyOperation({ sessionId, sessionKey, resetTriggered: false, target });
+    expect(queued.phase).toBe("queued");
+    expect(prepareEmbeddedRunPermissionChange(target).kind).toBe("idle");
+    queued.complete();
+    // A started run without live permission support finishes on its mode; the next turn reads the saved one.
+    const running = setActiveEmbeddedRun(sessionId, createRunHandle());
+    const runningTarget = getSessionControllerEntryForOperation(running).target;
+    assert(runningTarget, "expected a physical permission target");
+    expect(prepareEmbeddedRunPermissionChange(runningTarget).kind).toBe("idle");
+  });
+
   it("skips failed compaction probes when aborting", () => {
     const unknown = vi.fn(),
       compacting = vi.fn(),

@@ -229,7 +229,7 @@ function decodeQuotedRemoteFileName(value: string): string {
   return value.replace(/\\"/gu, '"');
 }
 
-function parseContentDispositionFileName(header?: string | null): string | undefined {
+export function parseContentDispositionFileName(header?: string | null): string | undefined {
   if (!header) {
     return undefined;
   }

@@ -25,6 +25,11 @@ import { getSessionControllerOperation } from "../../sessions/session-controller
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { isSessionRunActive } from "../../sessions/session-controller.queries.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import { createProcessSessionFixture } from "../bash-process-registry.test-helpers.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
@@ -39,6 +44,7 @@ import {
 import { createResourceLoader } from "../sessions/agent-session-loop-resource-loader.test-support.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
+import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import {
   expectCall,
   expectRecordFields,
@@ -82,6 +88,7 @@ import {
   resolveSandboxContextMock,
   resolveSkillsPromptMock,
   resolveSessionAgentIdsMock,
+  sanitizeSessionHistoryMock,
   runCliAgentMock,
   selectAgentHarnessForPreparedModelProvidersMock,
   sessionMessages,
@@ -844,6 +851,24 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     toolOptions: () => mockCallArg(createOpenClawCodingToolsMock),
   });
 
+  it("keeps refused compaction definitions without granting replay access", async () => {
+    const source = createStubTool("exec");
+    const refused = markAgentToolExecutionUnavailable(
+      copyAgentToolMetadata(source, gateAgentToolExecution(source, "Unavailable on this turn")),
+    );
+    createOpenClawCodingToolsMock.mockReturnValueOnce([createStubTool("read"), refused]);
+
+    const result = await compactWorkspace();
+
+    expect(result.ok).toBe(true);
+    expect(mockCallArg(createAgentSessionMock)).toMatchObject({
+      customTools: expect.arrayContaining([expect.objectContaining({ name: "exec" })]),
+    });
+    expect(mockCallArg(sanitizeSessionHistoryMock)).toMatchObject({
+      allowedToolNames: new Set(["read"]),
+    });
+  });
+
   it("keeps manifest-profiled plugin tools executable during compaction", async () => {
     const toolName = "profiled_plugin_tool";
     const metadataSnapshot = {
@@ -1150,7 +1175,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       });
     });
 
-    // #164246: automatic summary timeouts still commit deterministic reduction.
+    // Automatic summary timeouts still commit deterministic reduction.
     it("commits automatic reduction at the operation ceiling", async () => {
       const prepMs = 5_000;
       const run = await compactWhileStreaming(Number.POSITIVE_INFINITY, "done", {
@@ -1184,10 +1209,10 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       ...config.agents?.defaults,
       compaction: { model: "anthropic/reloaded-summary" },
     });
+    // A reloaded compaction model is a different route; the session's codex binding stays off it.
     expect(plannedCompactionPluginSelections(admittedConfig)).toContainEqual({
       ...fallback,
       modelId: "reloaded-summary",
-      runtime: "codex",
     });
   });
 
@@ -2473,4 +2498,3 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
