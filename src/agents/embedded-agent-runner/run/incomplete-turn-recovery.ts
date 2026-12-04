@@ -514,7 +514,7 @@ function resolveEmptyResponseRetryInstruction(
   }
 
   if (params.attempt.textToolCallAttempt) {
-    return TEXT_TOOL_CALL_RETRY_INSTRUCTION;
+    return params.attempt.textToolCallName ? TEXT_TOOL_CALL_RETRY_INSTRUCTION : null;
   }
 
   // A tool-use stop with no structured call executed nothing; its text is not an answer.
