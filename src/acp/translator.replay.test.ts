@@ -20,3 +20,49 @@ it("replays user and assistant text without unsupported roles, empty text, or no
     { sessionUpdate: "agent_message_chunk", text: "Answer" },
   ]);
 });
+
+it.each([false, true])(
+  "replays every offset page unless an older message changes: %s",
+  async (changed) => {
+    const page = (content: string, nextOffset?: number, olderCursor?: string) => ({
+      messages: [{ role: "user", content }],
+      hasMore: nextOffset !== undefined,
+      nextOffset,
+      olderCursor,
+    });
+    let oldest = "Oldest";
+    let readTime = 0;
+    const request = vi.fn().mockImplementation((method, { offset = 0, cursor }) => {
+      if (method === "chat.message.get") {
+        return { ok: true, message: { role: "user", content: "Newest" } };
+      }
+      if (cursor) {
+        return { messages: [] };
+      }
+      if (offset === 0) {
+        const timestamp = ++readTime;
+        const marker = { role: "system", __openclaw: { kind: "compaction" }, timestamp };
+        const reference = {
+          role: "user",
+          __openclaw: { id: "newest", truncated: true },
+          timestamp,
+        };
+        return { messages: [reference, marker], hasMore: true, nextOffset: 1 };
+      }
+      if (offset === 1) {
+        return page("Middle", 2, "older");
+      }
+      const result = page(oldest);
+      if (changed) {
+        oldest = "Replacement";
+      }
+      return result;
+    });
+    const replay = readSessionReplayChunks(createAcpGateway(request), "session");
+    if (changed) {
+      await expect(replay).rejects.toThrow(/confirm the replay window/);
+    } else {
+      expect((await replay).map((chunk) => chunk.text)).toEqual(["Oldest", "Middle", "Newest"]);
+    }
+  },
+);
