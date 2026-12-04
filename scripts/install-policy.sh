@@ -483,6 +483,19 @@ checkout_git_openclaw_ref() {
     return 1
 }
 
+use_dirty_git_checkout() {
+    local repo_dir="$1" ref="$2"
+    if [[ "$ref" =~ ^[[:xdigit:]]{40}$ ]]; then
+        installer_error "Cannot install commit $ref: the checkout has local changes. Commit or stash them (including untracked files), or choose a clean --git-dir."
+        return 1
+    fi
+    if git -C "$repo_dir" symbolic-ref --quiet HEAD >/dev/null; then
+        GIT_REF_KIND="moving"
+    else
+        GIT_REF_KIND="immutable"
+    fi
+}
+
 git_install_lockfile_flag() {
     if [[ "$1" == "moving" ]]; then
         echo "--no-frozen-lockfile"

@@ -1259,13 +1259,9 @@ install_openclaw_from_git() {
       emit_json step name git-update status ok
     fi
   else
+    use_dirty_git_checkout "$repo_dir" "$git_ref" || return 1
     log "Repo is dirty; skipping git checkout/update"
     emit_json step name git-update status warn reason dirty
-    if git -C "$repo_dir" symbolic-ref --quiet HEAD >/dev/null; then
-      GIT_REF_KIND="moving"
-    else
-      GIT_REF_KIND="immutable"
-    fi
   fi
 
   if [[ -n "${REQUIRED_COMPATIBLE_VERSION:-}" ]]; then
