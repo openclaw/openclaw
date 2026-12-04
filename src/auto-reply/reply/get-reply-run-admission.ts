@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { clearAutoFallbackPrimaryProbeSelection } from "../../agents/agent-scope.js";
 import { resolveSessionAuthSelection } from "../../agents/auth-profiles/session-override.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { hasResolvedThinkingCatalogEntry } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
@@ -397,10 +398,15 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         )
       : undefined;
   const resolveRuntimeAuthProfile = async () => {
-    // A scheduled run's explicit pin: its `model@profile`, or a selection an older release recorded.
+    const job = opts?.scheduledAutomation?.job;
+    const payloadModel = job?.payload.kind === "agentTurn" ? job.payload.model : undefined;
+    const payloadPin = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
+    // The job's own pin (`model@profile`, or an older explicit selection) outranks a configured
+    // default account, as in an isolated run.
     const configuredProfileId =
-      params.configuredProfileId ??
-      resolveCronLegacyPinnedProfileId(opts?.scheduledAutomation?.job, provider);
+      (payloadPin === params.configuredProfileId ? payloadPin : undefined) ??
+      resolveCronLegacyPinnedProfileId(job, provider) ??
+      params.configuredProfileId;
     if (
       useFastReplyRuntime &&
       !configuredProfileId &&
@@ -454,7 +460,6 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       // channel senders read as observations and resolve to undefined here.
       requesterProfileId: readSessionInputProfileId(ctx),
     }).catch((error: unknown) => {
-      const job = opts?.scheduledAutomation?.job;
       throw job ? refuseMissingCronPinnedAccount(job, error) : error;
     });
     return {
