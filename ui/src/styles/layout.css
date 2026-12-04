@@ -2318,25 +2318,6 @@ div.shell.shell--onboarding {
   background: var(--danger);
 }
 
-/* New automation results count on the clock in neutral tones, apart from the failure dot. */
-.nav-item__count {
-  position: absolute;
-  inset: auto 1px 1px auto;
-  display: inline-flex;
-  min-width: 14px;
-  height: 14px;
-  align-items: center;
-  justify-content: center;
-  padding: 0 3px;
-  border-radius: var(--radius-full);
-  background: var(--muted);
-  color: var(--bg);
-  font-size: calc(9px * var(--control-ui-text-scale));
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
-
 .sidebar-automations__row > .session-run-spinner {
   margin-block-start: calc(
     var(--sidebar-automations-row-pad) + (var(--sidebar-automations-name-line) - 12px) / 2

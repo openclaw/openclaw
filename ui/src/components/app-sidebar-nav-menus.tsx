@@ -72,7 +72,11 @@ export function renderSidebarNavLink(params: {
         />
       </Show>
       <Show when={params.count}>
-        <span class="nav-item__count" aria-hidden="true">
+        <span
+          class="sidebar-issues-button__count"
+          style="inset:auto 1px 1px auto;background:var(--muted);color:var(--bg)"
+          aria-hidden="true"
+        >
           {params.count?.value}
         </span>
       </Show>
