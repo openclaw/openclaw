@@ -344,15 +344,23 @@ test.each(["chat.abort", "sessions.abort"])(
 );
 
 test("preserves controller-less native Stop", async () => {
-  const owner = await openOperator("recovered-owner");
+  const writer = await openOperator("recovered-writer");
+  const admin = await openOperator("recovered-admin", ["operator.admin"]);
   const sessionKey = "agent:main:recovered";
   const runId = "native-recovered";
   const stopped = createDeferred();
   const abort = vi.fn(() => stopped.resolve());
   const handle = createEmbeddedRunHandle({ runId, abort });
   setActiveEmbeddedRun("recovered-session", handle, sessionKey);
-  const request = rpcReq(owner.ws, "sessions.abort", { key: sessionKey, runId });
+  let request: ReturnType<typeof rpcReq> | undefined;
   try {
+    // Recovery has no recorded owner. Only an admin may stop this native run.
+    expect(await rpcReq(writer.ws, "sessions.abort", { key: sessionKey, runId })).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: "unauthorized" },
+    });
+    expect(abort).not.toHaveBeenCalled();
+    request = rpcReq(admin.ws, "sessions.abort", { key: sessionKey, runId });
     const first = await Promise.race([
       stopped.promise.then(() => "stopped"),
       request.then((result) => ({ result })),
@@ -366,7 +374,8 @@ test("preserves controller-less native Stop", async () => {
     });
   } finally {
     clearActiveEmbeddedRun("recovered-session", handle, sessionKey);
-    owner.ws.close();
-    await request.catch(() => {});
+    writer.ws.close();
+    admin.ws.close();
+    await request?.catch(() => {});
   }
 });
