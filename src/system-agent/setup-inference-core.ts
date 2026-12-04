@@ -8,6 +8,7 @@ import type { AgentRunResultView } from "../agents/agent-run-result.js";
 import type { AgentExecutionAuthBinding } from "../agents/execution-auth-binding.js";
 import { describeFailoverError } from "../agents/failover-error.js";
 import { FAILOVER_PROBE_STATUS as SETUP_STATUS_BY_FAILOVER_REASON } from "../agents/failover/probe-status.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../agents/workspace-default.js";
 import type { InferenceBackendKind } from "../commands/onboard-inference.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
@@ -249,6 +250,23 @@ export type ActivateSetupInferenceParams = {
   /** Finish application or recovery only after releasing the Gateway setup queue. */
   onActivationCompletion?: (complete: () => Promise<boolean>) => void;
 };
+
+/**
+ * A credential or config change can replace the agent's prepared model runtime while setup still
+ * holds the previous publication. That race is transient, so setup retries it against the current
+ * generation instead of reporting the runtime's internal message as a terminal setup failure.
+ * Only this class is retryable, and it spends the same budget the auth-publication owner spends on
+ * a fresh-generation retry.
+ */
+export const SETUP_INFERENCE_SUPERSESSION_RETRIES = 2;
+
+/** Setup never shows the runtime's internal supersession text; this is the whole user-facing state. */
+export const SETUP_INFERENCE_SUPERSEDED_ERROR =
+  "Setup was interrupted by a configuration change. Check again to retry.";
+
+export function isSetupInferenceSuperseded(error: unknown): boolean {
+  return error instanceof PreparedModelRuntimePublicationSupersededError;
+}
 
 export class SetupInferenceCancelledError extends Error {
   constructor() {

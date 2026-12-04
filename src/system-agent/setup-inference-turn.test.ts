@@ -7,6 +7,7 @@ import { FailoverError } from "../agents/failover-error.js";
 import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
 import { resolveAgentHarnessSelectionDecision } from "../agents/harness/selection-decision.js";
 import * as modelAuth from "../agents/model-auth.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import { createFixtureProviderModels } from "../agents/test-helpers/model-fallback-config-fixture.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAgentEventTestHarness } from "../gateway/server-chat.agent-events.test-harness.js";
@@ -621,4 +622,57 @@ describe("setup probe projection", () => {
       }
     },
   );
+});
+
+describe("setup inference supersession", () => {
+  const superseded = (route: SystemAgentConfiguredRoute) =>
+    new PreparedModelRuntimePublicationSupersededError(
+      `prepared model runtime publication was superseded for ${route.agentDir}`,
+    );
+
+  it("re-prepares against the current generation when the publication is superseded", async () => {
+    const route = embeddedRoute("openclaw");
+    const run = vi
+      .spyOn(embeddedAgent, "runEmbeddedAgent")
+      .mockClear()
+      .mockRejectedValueOnce(superseded(route))
+      .mockImplementation(async () => probeReply(route));
+    const result = await runProbe(route);
+    expect(result, result.ok ? undefined : result.error).toMatchObject({ ok: true, text: "OK" });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops after the retry budget without showing the runtime's internal message", async () => {
+    const route = embeddedRoute("openclaw");
+    const run = vi
+      .spyOn(embeddedAgent, "runEmbeddedAgent")
+      .mockClear()
+      .mockRejectedValue(superseded(route));
+    const result = await runProbe(route);
+    expect(result).toMatchObject({
+      ok: false,
+      status: "unavailable",
+      error: "Setup was interrupted by a configuration change. Check again to retry.",
+    });
+    if (!result.ok) {
+      expect(result.error).not.toContain("prepared model runtime publication was superseded");
+      expect(result.error).not.toContain(route.agentDir);
+    }
+    // One attempt plus the bounded supersession retries; never an unbounded loop.
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps every other probe failure terminal", async () => {
+    const route = embeddedRoute("openclaw");
+    const run = vi
+      .spyOn(embeddedAgent, "runEmbeddedAgent")
+      .mockClear()
+      .mockRejectedValue(new Error("provider refused probe"));
+    const result = await runProbe(route);
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("provider refused probe"),
+    });
+    expect(run).toHaveBeenCalledOnce();
+  });
 });

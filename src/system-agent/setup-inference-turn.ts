@@ -16,6 +16,7 @@ import {
   requiresAgentHarnessPluginSelection,
   type AgentHarnessPluginSelection,
 } from "../agents/harness/runtime-plugin-load-plan.js";
+import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
 import { SessionManager } from "../agents/sessions/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -42,6 +43,9 @@ import { isLocalSystemAgentRoute } from "./route-locality.js";
 import {
   type BoundVerifySetupInferenceResult,
   describeSetupInferenceError,
+  isSetupInferenceSuperseded,
+  SETUP_INFERENCE_SUPERSEDED_ERROR,
+  SETUP_INFERENCE_SUPERSESSION_RETRIES,
   invalidSetupConfigError,
   parseInferenceRef,
   redactSetupInferenceError,
@@ -77,8 +81,50 @@ import {
  * Runs one bounded, tool-free turn through the exact configured route. The turn is evidence,
  * never a mutation: auth state stays read-only and the prepared runtime stays isolated so a
  * staged config can be tested before it is written.
+ *
+ * A config or credential change can supersede the prepared model runtime publication this probe
+ * holds. That race is transient, so the probe re-prepares against the current generation a bounded
+ * number of times; an exhausted budget reports the actionable setup state, never the runtime's
+ * internal message.
  */
 export async function runSetupInferenceTurn(params: {
+  route: SystemAgentConfiguredRoute;
+  prompt?: string;
+  timeoutMs?: number;
+  requireExecutionOwner: boolean;
+  assertSourceCurrent?: () => void;
+  signal?: AbortSignal;
+  runtime?: RuntimeEnv;
+}): Promise<SetupTurnSuccess | SetupTurnFailure> {
+  for (let retries = 0; ; retries += 1) {
+    try {
+      // A retry re-prepares against the current generation the same way the prepared-runtime
+      // owners do: outside any inherited prepared-model-runtime plugin generation scope, so
+      // admission binds to the successor publication instead of the superseded one.
+      return await (retries === 0
+        ? runSetupInferenceTurnAttempt(params)
+        : runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+            runSetupInferenceTurnAttempt(params),
+          ));
+    } catch (error) {
+      if (!isSetupInferenceSuperseded(error)) {
+        throw error;
+      }
+      if (retries < SETUP_INFERENCE_SUPERSESSION_RETRIES) {
+        continue;
+      }
+      setupInferenceLog.warn("Inference setup check was superseded by a model runtime change.", {
+        event: "setup_inference_probe_superseded",
+        provider: params.route.provider,
+        model: params.route.model,
+        runner: params.route.runner,
+      });
+      return { ok: false, status: "unavailable", error: SETUP_INFERENCE_SUPERSEDED_ERROR };
+    }
+  }
+}
+
+async function runSetupInferenceTurnAttempt(params: {
   route: SystemAgentConfiguredRoute;
   prompt?: string;
   timeoutMs?: number;
@@ -247,6 +293,10 @@ export async function runSetupInferenceTurn(params: {
         : {}),
     };
   } catch (error) {
+    if (isSetupInferenceSuperseded(error)) {
+      // Only the retry owner sees this class; it re-prepares against the current generation.
+      throw error;
+    }
     const described = describeSetupInferenceError(error, route);
     return failed(described.status, described.error);
   } finally {
@@ -629,6 +679,9 @@ export async function verifySetupInferenceConfig(
         }),
       );
     } catch (error) {
+      if (isSetupInferenceSuperseded(error)) {
+        return { ok: false, status: "unavailable", error: SETUP_INFERENCE_SUPERSEDED_ERROR };
+      }
       return {
         ok: false,
         status: "unavailable",

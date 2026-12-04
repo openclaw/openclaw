@@ -31,6 +31,8 @@ import {
   supportsSetupTextInference,
 } from "./setup-inference-auth-options.js";
 import {
+  isSetupInferenceSuperseded,
+  SETUP_INFERENCE_SUPERSEDED_ERROR,
   type SaveSetupCredentialParams,
   type StagedCandidate,
   type StageContext,
@@ -426,6 +428,10 @@ export async function stageProviderAutoCandidate(
         });
       } catch (error) {
         throwIfSetupInferenceCancelled(ctx.params);
+        if (isSetupInferenceSuperseded(error)) {
+          // Replaying discovery would repeat a finished sign-in; report the actionable state instead.
+          return { error: SETUP_INFERENCE_SUPERSEDED_ERROR };
+        }
         return { error: formatErrorMessage(error) };
       }
       if (!prepared || normalizeAgentModelRefForConfig(prepared.defaultModel ?? "") !== modelRef) {
@@ -697,6 +703,11 @@ export async function stageProviderAuthCandidate(
       } catch (error) {
         if (error instanceof SetupInferenceCancelledError || params.signal?.aborted) {
           return { error: "Provider login was cancelled." };
+        }
+        if (isSetupInferenceSuperseded(error)) {
+          // Replaying this sign-in would ask the person to authenticate again; keep the runtime's
+          // internal message out of the dialog.
+          return { error: SETUP_INFERENCE_SUPERSEDED_ERROR };
         }
         return {
           error: `${loaded.provider.label} could not prepare this ${interactive ? "login" : "credential"} for app-guided setup: ${formatErrorMessage(error)}`,

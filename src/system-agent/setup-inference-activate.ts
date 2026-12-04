@@ -7,6 +7,7 @@ import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { loadManifestModelCatalog } from "../agents/model-catalog.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import {
   ANTHROPIC_API_DEFAULT_MODEL_REF,
   CLAUDE_CLI_DEFAULT_MODEL_REF,
@@ -37,6 +38,8 @@ import { describeClaudeCliAuthFailure } from "./setup-inference-claude-cli.js";
 import { stageCodexCandidate } from "./setup-inference-codex.js";
 import {
   type ActivateSetupInferenceParams,
+  isSetupInferenceSuperseded,
+  SETUP_INFERENCE_SUPERSEDED_ERROR,
   type StagedCandidate,
   type StageContext,
   type StageFailure,
@@ -216,6 +219,8 @@ async function withSetupInferenceErrorRedaction<T>(
         SetupInferenceActivationUnavailableError,
         SetupInferenceOwnerDriftError,
         SetupInferenceActivationIndeterminateError,
+        // Setup maps this transient class to its own actionable state instead of a raw message.
+        PreparedModelRuntimePublicationSupersededError,
       ].find((ErrorType) => error instanceof ErrorType) ?? Error;
     throw new RedactedError(redacted);
   }
@@ -258,6 +263,10 @@ export async function activateSetupInference(
     }
     if (error instanceof SetupInferenceOwnerDriftError) {
       return { ok: false, status: "auth", error: error.message };
+    }
+    if (isSetupInferenceSuperseded(error)) {
+      // A superseded publication outside the probe cannot be replayed without a new sign-in.
+      return { ok: false, status: "unavailable", error: SETUP_INFERENCE_SUPERSEDED_ERROR };
     }
     throw error;
   }
