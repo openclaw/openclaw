@@ -59,18 +59,6 @@ import {
 
 const SESSION_BACKFILL_QUERY_PREFIX = "__dreaming_session_backfill__";
 
-export type MemorySessionBackfillOptions = {
-  agent?: string;
-  from?: string;
-  to?: string;
-  limitDays?: number;
-  rem?: boolean;
-  apply?: boolean;
-  rollback?: boolean;
-  archiveFiles?: string[];
-  json?: boolean;
-};
-
 type SessionBackfillScan = {
   stateKey: string;
   revision: string;

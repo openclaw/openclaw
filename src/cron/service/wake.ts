@@ -25,7 +25,7 @@ import {
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import type { CronServiceState } from "./state.js";
 
-function resolveDeferredReceiverRunAt(
+export function resolveDeferredReceiverRunAt(
   job: CronJob,
   nowMs: number,
   userTimezone?: string,

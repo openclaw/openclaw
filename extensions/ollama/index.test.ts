@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ProviderAuthMethod, ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -98,12 +99,13 @@ function registerProvider(pluginConfig: Record<string, unknown> = {}) {
   return registerProviders(pluginConfig).find((provider) => provider.id === "ollama");
 }
 
-function registerProviders(pluginConfig: Record<string, unknown>) {
+function registerProviders(pluginConfig: Record<string, unknown>, config: OpenClawConfig = {}) {
   const registerProviderMock = vi.fn();
   plugin.register(
     createTestPluginApi({
       id: "ollama",
       pluginConfig,
+      config,
       runtime: createPluginRuntimeMock(),
       registerProvider: registerProviderMock,
     }),
@@ -129,6 +131,68 @@ describe("Ollama unknown-model hints", () => {
       }),
     ).toBeUndefined();
     expect(provider?.buildUnknownModelHint({ ...context, env: {} })).toContain(authHint);
+  });
+});
+
+describe("ollama missing-model recovery", () => {
+  const modelId = "qwen3:8b";
+  const missingModel = (detail: string, status = 404) => ({
+    provider: "ollama",
+    modelId,
+    status,
+    errorMessage: `${status} ${JSON.stringify({ error: detail })}`,
+  });
+
+  it.each([
+    "model 'qwen3:8b' not found",
+    "model 'qwen3:8b' not found, try pulling it first",
+    'model "qwen3:8b" not found',
+    'model "qwen3:8b" not found, try pulling it first',
+  ])("suggests pulling a missing model: %s", (detail) => {
+    expect(registerProvider().formatUserFacingError?.(missingModel(detail))).toBe(
+      'Ollama model "qwen3:8b" was not found. Run `ollama pull qwen3:8b` on the configured Ollama host. Choose another model in the OpenClaw app instead.',
+    );
+  });
+
+  it.each(["Team Model", "-preview"])("does not print an ambiguous pull command for %s", (id) => {
+    const copy = registerProvider().formatUserFacingError?.({
+      ...missingModel("model not found"),
+      modelId: id,
+    });
+    expect(copy).toContain("Pull the model on the configured Ollama host.");
+    expect(copy).not.toContain("`ollama pull");
+  });
+
+  it.each([missingModel("route not found"), missingModel("model 'qwen3:8b' not found", 500)])(
+    "leaves unrelated errors to core: $errorMessage",
+    (error) => {
+      expect(registerProvider().formatUserFacingError?.(error)).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { provider: "ollama-cloud", baseUrl: undefined },
+    { provider: "ollama", baseUrl: "https://ollama.com" },
+    { provider: "ollama", baseUrl: "https://api.ollama.com/v1" },
+  ])("does not suggest a pull on hosted $provider at $baseUrl", ({ provider, baseUrl }) => {
+    const config = baseUrl ? ollamaConfig({ baseUrl, models: [] }) : {};
+    const owner = registerProviders({}, config).find((entry) => entry.id === provider);
+    expect(
+      owner.formatUserFacingError?.({
+        ...missingModel("model 'qwen3:8b' not found"),
+        provider,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("suggests pulling on a configured remote Ollama host", () => {
+    const owner = registerProviders(
+      {},
+      ollamaConfig({ baseUrl: "http://gpu-box:11434", models: [] }),
+    ).find((entry) => entry.id === "ollama");
+    expect(owner.formatUserFacingError?.(missingModel("model 'qwen3:8b' not found"))).toContain(
+      "Run `ollama pull qwen3:8b` on the configured Ollama host.",
+    );
   });
 });
 
@@ -1204,6 +1268,122 @@ describe("ollama plugin", () => {
         providerId: "Ollama-GPU",
         acquire: expect.any(Function),
       },
+    });
+  });
+});
+
+describe("Ollama runtime context discovery", () => {
+  it.each([
+    { name: "listed model", listed: true, window: 16_384, expected: 16_384 },
+    { name: "show-only model", listed: false, window: 16_384, expected: 16_384 },
+    {
+      name: "show-only model with a larger window",
+      listed: false,
+      window: 65_536,
+      expected: 32_768,
+    },
+  ])("bounds discovered context by the configured window: $name", async (testCase) => {
+    const provider = expectDefined(registerProvider(), "Ollama provider");
+    const model = createModel("qwen-tool", "Qwen Tool", { contextWindow: 131_072 });
+    mockDiscovery(testCase.listed ? [{ ...model, contextTokens: 32_768 }] : []);
+    if (!testCase.listed) {
+      mockShow(["completion"], 131_072);
+    }
+    const context = dynamicContext(
+      model.id,
+      ollamaConfig({
+        api: "ollama",
+        baseUrl: localBaseUrl,
+        apiKey: "ollama-local",
+        models: [{ ...model, contextWindow: testCase.window, params: { keep_alive: "15m" } }],
+      }),
+    );
+    expect(provider.preferRuntimeResolvedModel?.(context)).toBe(true);
+    await expect(provider.prepareDynamicModel?.(context)).resolves.toMatchObject({
+      contextWindow: 131_072,
+      contextTokens: testCase.expected,
+    });
+  });
+
+  it.each([
+    { name: "only keep_alive", model: {}, expected: true },
+    { name: "explicit contextTokens", model: { contextTokens: 8_192 }, expected: false },
+    { name: "explicit num_ctx", model: { params: { num_ctx: 6_144 } }, expected: false },
+    {
+      name: "different model endpoint",
+      model: { baseUrl: "http://localhost:12434" },
+      expected: false,
+    },
+    { name: "a compatible route", model: { api: "openai-completions" as const }, expected: false },
+    { name: "disabled discovery", model: {}, disabled: true, expected: false },
+  ])("opts in configured native models without a context cap: $name", (testCase) => {
+    const provider = expectDefined(registerProvider(), "Ollama provider");
+    const config = {
+      ...ollamaConfig({
+        baseUrl: localBaseUrl,
+        api: "ollama",
+        models: [
+          { id: "qwen-tool", name: "qwen-tool", params: { keep_alive: "15m" }, ...testCase.model },
+        ],
+      }),
+      ...(testCase.disabled
+        ? { plugins: { entries: { ollama: { config: { discovery: { enabled: false } } } } } }
+        : {}),
+    };
+    expect(
+      provider.preferRuntimeResolvedModel?.({
+        provider: "ollama",
+        modelId: "qwen-tool",
+        config,
+      }),
+    ).toBe(testCase.expected);
+  });
+});
+
+describe("Ollama runtime thinking map precedence", () => {
+  const model = createModel("qwen-tool", "Qwen Tool", { reasoning: true });
+  const serverMap = { low: "low", high: "high" };
+  const configuredMap = { high: "low" };
+
+  it.each([
+    {
+      name: "listed model",
+      listed: true,
+      thinkingLevelMap: configuredMap,
+      expected: configuredMap,
+    },
+    {
+      name: "show-only model",
+      listed: false,
+      thinkingLevelMap: configuredMap,
+      expected: configuredMap,
+    },
+    { name: "unconfigured map", listed: true, thinkingLevelMap: undefined, expected: serverMap },
+  ])("retains context and the correct thinking map for a $name", async (testCase) => {
+    const provider = expectDefined(registerProvider(), "Ollama provider");
+    mockDiscovery(testCase.listed ? [{ ...model, thinkingLevelMap: serverMap }] : []);
+    if (!testCase.listed) {
+      showMock.mockResolvedValueOnce({
+        contextWindow: 131_072,
+        capabilities: ["completion", "thinking"],
+        thinkingLevelMap: serverMap,
+      });
+    }
+    const context = dynamicContext(
+      model.id,
+      ollamaConfig({
+        api: "ollama",
+        baseUrl: localBaseUrl,
+        apiKey: "ollama-local",
+        models: [
+          { ...model, thinkingLevelMap: testCase.thinkingLevelMap, params: { keep_alive: "15m" } },
+        ],
+      }),
+    );
+    expect(provider.preferRuntimeResolvedModel?.(context)).toBe(true);
+    await expect(provider.prepareDynamicModel?.(context)).resolves.toMatchObject({
+      contextTokens: 32_768,
+      thinkingLevelMap: testCase.expected,
     });
   });
 });

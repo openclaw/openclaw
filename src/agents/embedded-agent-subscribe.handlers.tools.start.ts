@@ -274,6 +274,7 @@ export function handleToolExecutionStart(
       args,
       hideFromChannelProgress: evt.hideFromChannelProgress,
       parentToolCallId: evt.parentToolCallId,
+      issuingAssistant: ctx.state.lastAssistant,
       ...(ctx.params.hasRepliedRef
         ? { hasRepliedRef: { value: ctx.params.hasRepliedRef.value } }
         : {}),

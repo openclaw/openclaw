@@ -214,7 +214,7 @@ Add `--custom-api-key` if the server requires authentication. Discovery uses tha
         baseUrl: "http://127.0.0.1:8000/v1",
         apiKey: "sk-local",
         api: "openai-completions",
-        timeoutSeconds: 300,
+        timeoutSeconds: 600,
         models: [
           {
             id: "my-local-model",

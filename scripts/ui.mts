@@ -497,14 +497,14 @@ async function buildAndPublishUi(
         return result;
       }
     }
-    for (const call of [
-      validator("check-control-ui-precompressed-assets.mts", staging),
-      // The report measures bundle bytes and never fails; a hit reuses bytes it already
-      // measured, and the identity refresh above changes only release metadata.
-      ...(!reuseOutput
-        ? [validator("check-control-ui-performance.mts", "--report-only", "--dist", staging)]
-        : []),
-    ]) {
+    const validators = [validator("check-control-ui-precompressed-assets.mts", staging)];
+    const enforceBudgets = env.OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS === "1";
+    // A cache hit can skip a repeated report, but not an enforcement decision.
+    if (enforceBudgets || !reuseOutput) {
+      const mode = enforceBudgets ? [] : ["--report-only"];
+      validators.push(validator("check-control-ui-performance.mts", ...mode, "--dist", staging));
+    }
+    for (const call of validators) {
       const result = await run(call);
       if (result.status !== 0) {
         return result;

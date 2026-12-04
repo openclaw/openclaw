@@ -120,7 +120,7 @@ Configure explicitly when vLLM runs on a different host or port, you want to pin
         baseUrl: "http://127.0.0.1:8000/v1",
         apiKey: "${VLLM_API_KEY}",
         api: "openai-completions",
-        timeoutSeconds: 300, // Optional: extend request timeout for slow local models
+        timeoutSeconds: 600, // Optional: allow ten minutes for cold starts
         models: [
           {
             id: "your-model-id",
@@ -412,7 +412,7 @@ migration.
             baseUrl: "http://192.168.1.50:9000/v1",
             apiKey: "${VLLM_API_KEY}",
             api: "openai-completions",
-            timeoutSeconds: 300,
+            timeoutSeconds: 600,
             models: [
               {
                 id: "my-custom-model",
@@ -446,7 +446,7 @@ migration.
             baseUrl: "http://192.168.1.50:8000/v1",
             apiKey: "${VLLM_API_KEY}",
             api: "openai-completions",
-            timeoutSeconds: 300,
+            timeoutSeconds: 600,
             models: [{ id: "your-model-id", name: "Local vLLM Model" }],
           },
         },
@@ -454,7 +454,7 @@ migration.
     }
     ```
 
-    `timeoutSeconds` applies to vLLM model HTTP requests only: connection setup, response headers, body streaming, and the total guarded-fetch abort. It also raises the LLM idle/stream watchdog ceiling above the implicit ~120s default for this provider. Prefer this over increasing `agents.defaults.timeoutSeconds`, which controls each model attempt's execution budget. A lower agent or run-specific timeout still caps the attempt; each configured fallback gets a fresh budget.
+    Self-hosted vLLM defaults to 300s for the first event. Loopback, private LAN, tailnet and `.local` endpoints have no default chunk-gap limit; other self-hosted endpoints use 300s. `remote: true` selects hosted timing. `timeoutSeconds: 600` allows ten minutes for connect, first event and chunk gaps, not total duration. Lower agent or run timeouts still cap each attempt; each fallback gets a fresh budget.
 
   </Accordion>
 
