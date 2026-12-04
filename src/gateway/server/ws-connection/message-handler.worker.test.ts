@@ -196,6 +196,49 @@ describe("dedicated worker websocket protocol", () => {
     expect(harness.advanceHandshakePhase.mock.calls.flat().includes("ready")).toBe(!tooLarge);
   });
 
+  it("admits a hello whose tool surface carries an enrolled side-effect budget (compiled predicate)", async () => {
+    // #204076 regression: `sideEffect` (projected definition) and
+    // `sideEffectBudget` (plugin metadata) must be present in the CHECKED-IN
+    // compiled predicates used by validateWorkerAdmissionResponseFrame. When
+    // predicates.js was generated before those fields existed, admission of an
+    // otherwise valid Lobster hello failed as invalid-handshake even though
+    // the TypeBox schema accepted it — this validator does not fall back.
+    const enrolled = {
+      type: "res",
+      id: "connect-1",
+      ok: true,
+      payload: {
+        ...buildWorkerHello(ATTACHED_IDENTITY),
+        toolSurface: {
+          generation: "surface-budget",
+          policy: prepareCoreToolPolicy({}),
+          presentation: createToolSurfacePresentationForTest(),
+          tools: [
+            {
+              id: "lobster",
+              execution: "gateway" as const,
+              plugin: {
+                pluginId: "lobster",
+                optional: false,
+                sideEffecting: true,
+                sideEffectBudget: 1,
+              },
+              definition: {
+                name: "lobster",
+                label: "Lobster",
+                description: "Runs lobster pipelines",
+                parameters: {},
+                // Matches projectAgentToolDefinition's enrolled projection.
+                sideEffect: true,
+              },
+            },
+          ],
+        },
+      },
+    };
+    expect(validateWorkerAdmissionResponseFrame(enrolled)).toBe(true);
+  });
+
   it("does not finish hello after its socket closes while preparing tools", async () => {
     vi.useFakeTimers();
     const harness = attachHarness({ identity: ATTACHED_IDENTITY });
