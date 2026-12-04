@@ -2036,7 +2036,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       "contains(format(' {0} ', needs.preflight.outputs.docker_seed_lanes), ' published-upgrade-survivor ')",
     );
     expect(baseline.env).toEqual({
-      TARGET_CONTEXT_REF: "${{ inputs.target_context_ref || github.base_ref || github.ref_name }}",
+      TARGET_CONTEXT_REF: jobs["published-driver-update"].with.target_context_ref,
       QUALIFICATION_BASELINES_JSON: "${{ inputs.qualification_baselines_json }}",
       FROZEN_TARGET: "${{ needs.preflight.outputs.frozen_target }}",
     });

@@ -321,6 +321,17 @@ it.each([
       JSON.stringify({ version: callerVersion ?? candidateVersion }),
     );
     writeExecutable(path.join(bin, "npm"), ["#!/bin/sh", `echo '"2026.11.5"'`]);
+    const callerContext = callerVersion
+      ? evaluateWorkflowExpression(
+          readWorkflow(".github/workflows/ci.yml").jobs["published-driver-update"].with
+            .target_context_ref,
+          {
+            ...baseContext,
+            ref: "refs/heads/extended-stable/update-fix",
+            inputs: { pull_request_merge_sha: "b".repeat(40) },
+          },
+        )
+      : targetContextRef;
     const result = runWorkflowShellScript(driver.run, {
       cwd: root,
       env: {
@@ -328,7 +339,7 @@ it.each([
         SystemRoot: process.env.SystemRoot,
         BASH_ENV: "",
         ENV: "",
-        TARGET_CONTEXT_REF: targetContextRef,
+        TARGET_CONTEXT_REF: callerContext,
         CANDIDATE_VERSION: callerVersion ? candidateVersion : "",
         QUALIFICATION_BASELINES_JSON: JSON.stringify({
           upgradeBaseline: "openclaw@2026.9.37",

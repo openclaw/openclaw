@@ -181,6 +181,7 @@ export function evaluateWorkflowExpression(
       (token: string, property: string | undefined) =>
         property?.includes("-") ? `[${JSON.stringify(property)}]` : token,
     );
+  const ref = context.ref ?? "refs/heads/main";
   const effectiveRunnerBackend = (context.runnerBackend ?? context.runnerProfile) || "blacksmith";
   const globals = {
     always: () => true,
@@ -211,7 +212,8 @@ export function evaluateWorkflowExpression(
       repository: context.repository,
       repository_owner: context.repository.split("/")[0],
       server_url: "https://github.com",
-      ref: context.ref ?? "refs/heads/main",
+      ref,
+      ref_name: ref.replace(/^refs\/[^/]+\//u, ""),
       run_attempt: context.runAttempt,
       run_id: context.runId,
       run_number: context.runNumber,

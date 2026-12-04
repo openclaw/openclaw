@@ -6919,7 +6919,7 @@ jobs:
       candidate_artifact_id: ${{ needs.build-artifacts.outputs.published_driver_artifact_id }}
       candidate_sha256: ${{ needs.build-artifacts.outputs.published_driver_sha256 }}
       candidate_version: ${{ inputs.pull_request_merge_sha && fromJSON(needs.build-artifacts.outputs.published_driver_version_json) || '' }}
-      target_context_ref: ${{ inputs.target_context_ref || github.base_ref || github.ref_name }}
+      target_context_ref: &upgrade_target_context_ref ${{ inputs.pull_request_merge_sha && 'main' || inputs.target_context_ref || github.base_ref || github.ref_name }}
       qualification_baselines_json: ${{ inputs.qualification_baselines_json }}
 
   docker-seed-e2e:
@@ -6951,7 +6951,7 @@ jobs:
       - name: Resolve published Docker seed upgrade baseline
         if: contains(format(' {0} ', needs.preflight.outputs.docker_seed_lanes), ' published-upgrade-survivor ')
         env:
-          TARGET_CONTEXT_REF: ${{ inputs.target_context_ref || github.base_ref || github.ref_name }}
+          TARGET_CONTEXT_REF: *upgrade_target_context_ref
           QUALIFICATION_BASELINES_JSON: ${{ inputs.qualification_baselines_json }}
           FROZEN_TARGET: *frozen_target
         run: |
