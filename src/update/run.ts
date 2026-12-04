@@ -10,6 +10,8 @@ import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
   assertGlobalUpdateOwner,
   assertMacosGitForUnownedCheckout,
+  ensureGitCheckout,
+  resolveGitInstallDir,
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
@@ -20,6 +22,7 @@ import { gitCommandArgv } from "../infra/git-exec.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
+import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
@@ -34,15 +37,22 @@ import type {
   UpdateRunStep,
 } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
+import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
   finishUpdateRunAsync,
   recordUpdateRunPhaseAsync,
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
-import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
+import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
+import {
+  SystemPackageOwnershipError,
+  type SystemPackageOwnershipInspection,
+} from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { defaultRuntime } from "../runtime.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
+import { VERSION } from "../version.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import { checkRelease } from "./check-release.js";
 import {
@@ -68,13 +78,106 @@ import {
   publishStaging,
   readTrial,
   resolvePrefix,
+  type Trial,
 } from "./store.js";
 import {
   gitTargetIsCurrent,
   gitTargetSupportsReleaseUpdates,
+  isForwardDevSwitch,
   resolveTarget,
-  type GitUpdateTarget,
+  type UpdateTarget,
 } from "./target.js";
+
+/** Both installers consume the chosen revision, never a second resolution of a moving branch. */
+export async function resolveFirstDevSwitch(
+  params: {
+    discoveredRoot: string;
+    pkgOwnership: SystemPackageOwnershipInspection;
+    timeoutMs?: number;
+  },
+  devTarget: DevUpdateTarget | undefined,
+  trial: Trial | null,
+  resources: AsyncDisposableStack,
+) {
+  const deadline = Date.now() + (params.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS);
+  const remaining = () => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) {
+      throw new Error(
+        "The update timed out while selecting the Git target. The installation was not switched.",
+      );
+    }
+    return ms;
+  };
+  await checkUpdateInstallationSlot(params.discoveredRoot);
+  const serving = await captureServingRelease({
+    runningRoot: params.discoveredRoot,
+    runningVersion: VERSION,
+    prefix: resolvePrefix(),
+    trial,
+    env: process.env,
+  });
+  const dir = resolveGitInstallDir();
+  await params.pkgOwnership.assertUnowned(dir);
+  const unsupported = await describeUnsupportedGit(runCommandWithTimeout, {
+    cwd: params.discoveredRoot,
+    timeoutMs: remaining(),
+  });
+  if (unsupported) {
+    throw new UpdatePreMutationError("git-version-unsupported", unsupported);
+  }
+  const { checkoutDir, step } = await ensureGitCheckout({ dir, timeoutMs: remaining() });
+  if (step && step.exitCode !== 0) {
+    throw new UpdatePreMutationError(
+      "git-clone-failed",
+      step.stderrTail ||
+        "Could not clone the OpenClaw checkout. The current version is still running.",
+    );
+  }
+  const staging = await allocateStaging({ kind: "git" });
+  resources.defer(() => discardCandidate(staging.releaseRoot, checkoutDir));
+  const target = await resolveTarget({
+    kind: "git",
+    checkout: checkoutDir,
+    channel: "dev",
+    devTarget,
+    staging: staging.path,
+    timeoutMs: remaining(),
+    onReplaySkipped: async (detail) => defaultRuntime.error(detail),
+  });
+  if (target.kind !== "git") {
+    throw new Error("Expected a Git update target.");
+  }
+  const forward =
+    (await isForwardDevSwitch(target, serving, remaining())) &&
+    (await gitTargetSupportsReleaseUpdates(checkoutDir, target.sha, remaining()));
+  if (!forward) {
+    await resources.disposeAsync();
+  }
+  if (params.timeoutMs !== undefined) {
+    params.timeoutMs = remaining();
+  }
+  return { target, serving, staging, forward };
+}
+
+/** Only retire Git's registration at the exact abandoned path; published worktrees have moved. */
+async function discardCandidate(root: string, checkout?: string) {
+  try {
+    if (checkout && (await fs.stat(root).catch(ignoreMissingPath))) {
+      const removed = await runCommandWithTimeout(
+        gitCommandArgv(checkout, ["worktree", "remove", "--force", "--force", root]),
+        { timeoutMs: 30_000, killProcessTree: true },
+      );
+      if (removed.code !== 0 || removed.killed || removed.signal) {
+        defaultRuntime.error(
+          `Warning: could not remove the temporary Git worktree ${root}: ${removed.stderr.trim()}`,
+        );
+      }
+    }
+  } finally {
+    await fs.rm(path.dirname(root), { recursive: true, force: true });
+  }
+}
 
 /** Preparation budget; an overrun keeps custody until its owner releases or exits. */
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
@@ -91,7 +194,7 @@ export type UpdateRunOutcome =
 export async function prepareUpdate(params: {
   runId: string;
   runningRoot: string;
-  firstDevSwitch?: { target: GitUpdateTarget; serving: ServingRelease };
+  firstDevSwitch?: Awaited<ReturnType<typeof resolveFirstDevSwitch>>;
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
@@ -254,27 +357,23 @@ export async function prepareUpdate(params: {
           "The serving installation changed during target selection. Run the update again.",
         );
       }
-      gitCheckout =
-        params.firstDevSwitch?.target.checkout ??
-        (install.kind === "git" ? install.checkout : undefined);
-      let target;
+      const destination = params.firstDevSwitch?.target ?? install;
+      gitCheckout = destination.kind === "git" ? destination.checkout : undefined;
+      staging = params.firstDevSwitch?.staging ?? (await allocateStaging(destination, prefix));
+      let target: UpdateTarget | undefined = params.firstDevSwitch?.target;
       try {
-        const kind = gitCheckout ? "git" : "package";
-        staging = await allocateStaging({ kind }, prefix);
-        target =
-          params.firstDevSwitch?.target ??
-          (await resolveTarget({
-            kind,
-            channel: params.channel,
-            checkout: gitCheckout,
-            tag: params.tag,
-            sha: params.sha,
-            timeoutMs: remainingMs(),
-            staging: staging.path,
-            onReplaySkipped: async (detail) => {
-              await recordStep({ step: "prepare:local-replay", status: "completed", detail });
-            },
-          }));
+        target ??= await resolveTarget({
+          kind: destination.kind,
+          channel: params.channel,
+          checkout: gitCheckout,
+          tag: params.tag,
+          sha: params.sha,
+          timeoutMs: remainingMs(),
+          staging: staging.path,
+          onReplaySkipped: async (detail) => {
+            await recordStep({ step: "prepare:local-replay", status: "completed", detail });
+          },
+        });
       } catch (error) {
         return error instanceof UpdatePreMutationError
           ? await fail(error.reason, error.message)
@@ -534,18 +633,10 @@ export async function prepareUpdate(params: {
       // Trial publication can succeed before its directory sync reports an error.
       if (
         abandonedRoot &&
+        !(staging && params.firstDevSwitch) &&
         (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
       ) {
-        if (gitCheckout) {
-          // Retire Git's registration before deleting a candidate without a pending trial.
-          await runCommandWithTimeout(
-            gitCommandArgv(gitCheckout, ["worktree", "remove", "--force", abandonedRoot]),
-            { timeoutMs: 30_000, killProcessTree: true },
-          ).catch(() => undefined);
-        }
-        await fs
-          .rm(staging?.path ?? path.dirname(abandonedRoot), { recursive: true, force: true })
-          .catch(() => undefined);
+        await discardCandidate(abandonedRoot, gitCheckout).catch(() => undefined);
       }
       await lock.release().catch(() => undefined);
     }

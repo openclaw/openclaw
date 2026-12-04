@@ -304,7 +304,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   // update.run cannot carry an explicit package target or the CLI's checkout destination.
   const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch);
   try {
-    await checkUpdateInstallationSlot(opts.runningRoot);
+    if (!opts.firstDevSwitch) {
+      await checkUpdateInstallationSlot(opts.runningRoot);
+    }
   } catch (error) {
     if (
       !(error instanceof UnverifiedForegroundUpdateOwnerError) ||
