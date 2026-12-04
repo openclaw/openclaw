@@ -28,6 +28,12 @@ import { resolvePrefix } from "../../update/store.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { resolveGatewayScopedTools } from "../tool-resolution.js";
 
+// This suite represents a stable install even when the checkout is a beta release.
+vi.mock("../../version.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../version.js")>()),
+  VERSION: "2026.12.1",
+}));
+
 const prepareUpdate = vi.hoisted(() => vi.fn(async () => ({ status: "failed" })));
 const install = vi.hoisted((): { root: string; kind: "git" | "package" | "unknown" } => ({
   root: "/tmp/openclaw-checkout",
