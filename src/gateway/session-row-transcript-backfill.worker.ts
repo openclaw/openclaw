@@ -1,7 +1,9 @@
-import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "../config/sessions/session-accessor.sqlite-active-events-read.js";
+import {
+  readSessionRowPreviewEventsFromProjection,
+  readSessionTranscriptBoundedMessageTailPageFromProjection,
+} from "../config/sessions/session-accessor.sqlite-active-events-read.js";
 import { withCurrentProjectionSnapshot } from "../config/sessions/session-accessor.sqlite-active-projection.js";
 import { preserveSessionEntryCacheAcrossWrite } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
-import { readSessionTranscriptHistoryEventPageFromProjection } from "../config/sessions/session-accessor.sqlite-history-query.js";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { SessionTranscriptColdError } from "../config/sessions/session-transcript-cold-error.js";
 import {
@@ -38,16 +40,10 @@ export function backfillSessionRowTranscriptFieldsInDatabase(
           offset: 0,
         };
         // Saved-message presence and terminal model describe messages, not display markers.
-        const mixed = projection.state.activeEventCount !== projection.state.activeMessageCount;
-        const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(
-          projection,
-          mixed
-            ? { ...options, maxMessages: 1, maxBytes: SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES }
-            : options,
-        );
+        const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, options);
         const terminalEvent = tail.newestContiguousEventCount
           ? tail.events.at(-1)?.event
-          : !mixed && tail.totalMessages
+          : tail.totalMessages
             ? readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
                 maxMessages: 1,
                 maxBytes: SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES,
@@ -60,14 +56,9 @@ export function backfillSessionRowTranscriptFieldsInDatabase(
           terminalModel: readSessionTranscriptTerminalModel(terminalEvent),
           indexedSeq: projection.state.indexedSeq < 0 ? null : projection.state.indexedSeq,
         };
-        // Older text cannot stand in for an oversized message skipped at the newest edge.
-        const events = mixed
-          ? readSessionTranscriptHistoryEventPageFromProjection(projection, options).events
-          : tail.newestContiguousEventCount
-            ? tail.events.slice(-tail.newestContiguousEventCount)
-            : [];
+        const events = readSessionRowPreviewEventsFromProjection(projection, tail, options);
         for (const event of events.toReversed()) {
-          const projected = projectSessionDisplayMessage(sessionRowPreviewMessage(event.event), {
+          const projected = projectSessionDisplayMessage(sessionRowPreviewMessage(event), {
             flattenMarkdown: true,
           });
           if (!projected) {
@@ -75,10 +66,7 @@ export function backfillSessionRowTranscriptFieldsInDatabase(
           }
           fields.lastMessagePreview ??= Buffer.from(projected.text, "utf16le").toString("utf16le");
           if (projected.role === "assistant") {
-            fields.lastAssistantMessage = projectSessionRowAssistantMessage(
-              event.event,
-              projected.text,
-            );
+            fields.lastAssistantMessage = projectSessionRowAssistantMessage(event, projected.text);
             break;
           }
         }

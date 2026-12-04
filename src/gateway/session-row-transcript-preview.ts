@@ -80,12 +80,13 @@ export function sessionRowPreviewMessage(event: unknown): unknown {
 /** Undefined needs a bounded tail lookup; a complete projection can include empty fields. */
 export function projectSessionRowTranscriptFields(
   event: unknown,
+  message: unknown,
   serializedBytes: number,
   indexedSeq: number,
   previousAssistantMessage: SessionRowAssistantMessageUpdate,
+  markerFacts: Pick<SessionRowTranscriptProjection, "hasMessages" | "terminalModel"> | undefined,
 ): SessionRowTranscriptProjection | undefined {
-  const message = sessionRowPreviewMessage(event);
-  if (!message) {
+  if (!message || (isRecord(event) && event.type === "custom_message" && !markerFacts)) {
     return undefined;
   }
   const projected =
@@ -96,7 +97,7 @@ export function projectSessionRowTranscriptFields(
     return undefined;
   }
   return {
-    hasMessages: true,
+    hasMessages: markerFacts ? markerFacts.hasMessages : true,
     lastMessagePreview: projected
       ? Buffer.from(projected.text, "utf16le").toString("utf16le")
       : null,
@@ -105,8 +106,9 @@ export function projectSessionRowTranscriptFields(
       : projected.role === "assistant"
         ? projectSessionRowAssistantMessage(event, projected.text)
         : previousAssistantMessage,
-    terminalModel:
-      serializedBytes <= SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES
+    terminalModel: markerFacts
+      ? markerFacts.terminalModel
+      : serializedBytes <= SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES
         ? readSessionTranscriptTerminalModel(event)
         : null,
     indexedSeq,
