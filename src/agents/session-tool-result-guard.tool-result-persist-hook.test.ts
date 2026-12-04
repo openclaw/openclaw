@@ -289,6 +289,15 @@ describe("session persistence hooks", () => {
       await sm.flushPendingToolResultsAsync?.();
       await expectFullOutputSaved(sm);
     });
+
+    // A writer that records a result without the live bound (a harness mirror, a replay)
+    // keeps the full text: no cut runs before the bound.
+    it("result recorded without a hook", async () => {
+      const sm = boundedSession();
+      await sm.appendMessageAsync(callRead);
+      await sm.appendMessageAsync(makeTextToolResult("call_1", "read", huge, false, 1));
+      await expectFullOutputSaved(sm);
+    });
   });
 
   it("refreshes skipped write hooks when reusing a session manager", () => {
