@@ -194,10 +194,12 @@ export async function discoverOllamaModelsForSetup(params: {
   baseUrl: string;
   includeRemoteModels?: boolean;
   inspectTools?: boolean;
+  discoveryMode?: "strict";
   signal?: AbortSignal;
 }) {
   const { reachable, models: listedModels } = await fetchOllamaModels(params.baseUrl, {
     signal: params.signal,
+    discoveryMode: params.discoveryMode,
   });
   // Filter before probe caps so remote stubs cannot crowd out Local only models.
   const models =
