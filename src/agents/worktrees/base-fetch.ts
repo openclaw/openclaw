@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { ignoreMissingPath } from "../../infra/errno.js";
 import { quoteGitConfig, requireGitCommandOutput } from "../../infra/git-exec.js";
 import { appendGitConfig } from "../../infra/git-maintenance-env.js";
 import { withGitObjectStoreTransport } from "../../infra/git-object-store-transport.js";
@@ -9,6 +10,7 @@ import {
   hasCommandProcessCleanupError,
   readCommandProcessFailure,
 } from "../../process/exec-result.js";
+import { isPidAlive } from "../../shared/pid-alive.js";
 import { escapeRegExp } from "../../shared/regexp.js";
 import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import { commandError, requireGit, runGit } from "./git.js";
@@ -215,8 +217,27 @@ export async function withIsolatedWorktreeGitTransport<T>(
     transportRoot,
     (cwd, command) => requireGit(cwd, command, options),
     async (staging, objects) => {
+      // A killed process leaves its private directory; finish its publish once that owner is gone.
+      for (const name of await fs.readdir(objects)) {
+        const dead = /^tmp_objdir-openclaw-fetch-(\d+)-/u.exec(name);
+        if (dead && !isPidAlive(Number(dead[1]))) {
+          // Claim it under this pid first, so only one fetch moves its files.
+          const claimed = path.join(
+            objects,
+            `tmp_objdir-openclaw-fetch-${process.pid}-${name.slice(dead[0].length)}`,
+          );
+          if (
+            await fs.rename(path.join(objects, name), claimed).then(() => true, ignoreMissingPath)
+          ) {
+            await publishFetchedObjects(claimed, objects);
+            await fs.rm(claimed, { recursive: true, force: true });
+          }
+        }
+      }
       // Git writes this fetch's temporary packs here, so a failed fetch removes only its own files.
-      const quarantine = await fs.mkdtemp(path.join(objects, "tmp_objdir-openclaw-fetch-"));
+      const quarantine = await fs.mkdtemp(
+        path.join(objects, `tmp_objdir-openclaw-fetch-${process.pid}-`),
+      );
       let retainQuarantine = false;
       try {
         // Keep resolved transport policy in protected config scope, never proportional-size env.
@@ -254,28 +275,7 @@ export async function withIsolatedWorktreeGitTransport<T>(
           ),
         };
         const result = await run(transport);
-        // Publish finished packs and loose objects; temporary files stay behind.
-        for (const directory of await fs.readdir(quarantine)) {
-          const pack = directory === "pack";
-          if (!pack && !/^[0-9a-f]{2}$/u.test(directory)) {
-            continue;
-          }
-          const names = (await fs.readdir(path.join(quarantine, directory)))
-            .filter((name) =>
-              (pack ? /^pack-[0-9a-f]+\.(?!keep$)\w+$/u : /^[0-9a-f]+$/u).test(name),
-            )
-            // Readers find a pack through its index, so the index is published last.
-            .toSorted(
-              (left, right) => Number(left.endsWith(".idx")) - Number(right.endsWith(".idx")),
-            );
-          await fs.mkdir(path.join(objects, directory), { recursive: true });
-          for (const name of names) {
-            await fs.rename(
-              path.join(quarantine, directory, name),
-              path.join(objects, directory, name),
-            );
-          }
-        }
+        await publishFetchedObjects(quarantine, objects);
         return result;
       } catch (error) {
         // A Git process that may still run can still write here.
@@ -290,4 +290,29 @@ export async function withIsolatedWorktreeGitTransport<T>(
       }
     },
   );
+}
+
+/** Move finished packs and loose objects into the store; temporary files stay behind. */
+async function publishFetchedObjects(quarantine: string, objects: string) {
+  for (const directory of await fs.readdir(quarantine)) {
+    const pack = directory === "pack";
+    if (!pack && !/^[0-9a-f]{2}$/u.test(directory)) {
+      continue;
+    }
+    const entries = await fs.readdir(path.join(quarantine, directory));
+    const names = entries
+      .filter((name) =>
+        pack
+          ? // index-pack writes the index last, and it moves last here: a pack without one is unfinished.
+            /^pack-[0-9a-f]+\.(?!keep$)\w+$/u.test(name) &&
+            entries.includes(name.replace(/\.\w+$/u, ".idx"))
+          : /^[0-9a-f]+$/u.test(name),
+      )
+      // Git opens a pack through its index and reads .pack/.promisor/.keep then, so the index goes last.
+      .toSorted((left, right) => Number(left.endsWith(".idx")) - Number(right.endsWith(".idx")));
+    await fs.mkdir(path.join(objects, directory), { recursive: true });
+    for (const name of names) {
+      await fs.rename(path.join(quarantine, directory, name), path.join(objects, directory, name));
+    }
+  }
 }

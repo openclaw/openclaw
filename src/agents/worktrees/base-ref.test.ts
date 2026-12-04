@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -250,7 +250,7 @@ describe("worktree default-base preparation", () => {
     expect(network.slice(-4)).toEqual(["ls-remote", "fetch", "ls-remote", "fetch"]);
   });
 
-  it("removes only its own temporary packs when a default fetch fails", async () => {
+  it("removes only its own temporary packs when a default fetch fails, then finishes a killed fetch's publish", async () => {
     const remote = await createRemote();
     await git(repo, "fetch", "-q", "origin");
     const head = await git(repo, "rev-parse", "HEAD");
@@ -298,11 +298,33 @@ describe("worktree default-base preparation", () => {
       "advanced",
     );
     await git(remote, "update-ref", "refs/heads/main", advanced);
+    // A killed fetch left its private directory with a finished pack and a temporary pack.
+    const orphaned = await git(
+      remote,
+      ...gitIdentity,
+      "commit-tree",
+      tree,
+      "-p",
+      head,
+      "-m",
+      "killed",
+    );
+    const killed = path.join(objects, `tmp_objdir-openclaw-fetch-${spawnSync("true").pid}-abc123`);
+    await fs.mkdir(path.join(killed, "pack"), { recursive: true });
+    await fs.writeFile(path.join(killed, "pack/tmp_pack_killed"), "partial");
+    execFileSync(
+      "git",
+      ["-C", remote, "pack-objects", "-q", "--revs", path.join(killed, "pack/pack")],
+      {
+        input: `${orphaned}\n^${head}\n`,
+      },
+    );
     await expect(resolveWorktreeBase(repo)).resolves.toMatchObject({
       commit: advanced,
       fetchSucceeded: true,
     });
     expect(await git(repo, "cat-file", "-t", blob)).toBe("blob");
+    expect(await git(repo, "cat-file", "-t", orphaned)).toBe("commit");
     expect(
       [...(await fs.readdir(objects)), ...(await fs.readdir(path.join(objects, "pack")))].filter(
         (name) => name.startsWith("tmp_"),
