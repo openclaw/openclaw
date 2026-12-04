@@ -109,6 +109,80 @@ export type AcpElicitationHandler = (
   context: AcpElicitationContext,
 ) => Promise<AcpElicitationResponse>;
 
+export type AcpPermissionToolKind =
+  | "read"
+  | "edit"
+  | "delete"
+  | "move"
+  | "search"
+  | "execute"
+  | "fetch"
+  | "switch_mode"
+  | "think"
+  | "other";
+
+export type AcpPermissionOptionKind =
+  | "allow_once"
+  | "allow_always"
+  | "reject_once"
+  | "reject_always";
+
+export type AcpPermissionToolCallStatus = "pending" | "in_progress" | "completed" | "failed";
+
+export type AcpPermissionToolCallLocation = {
+  path: string;
+  line?: number | null;
+  _meta?: { [key: string]: unknown } | null;
+};
+
+export type AcpPermissionOption = {
+  optionId: string;
+  name: string;
+  kind: AcpPermissionOptionKind;
+  _meta?: { [key: string]: unknown } | null;
+};
+
+export type AcpPermissionToolCall = {
+  toolCallId: string;
+  title?: string | null;
+  kind?: AcpPermissionToolKind | null;
+  status?: AcpPermissionToolCallStatus | null;
+  name?: string | null;
+  locations?: Array<AcpPermissionToolCallLocation> | null;
+  rawInput?: unknown;
+  rawOutput?: unknown;
+  _meta?: { [key: string]: unknown } | null;
+};
+
+/** Structural ACP permission-request boundary owned by an active prompt turn. */
+export type AcpPermissionRequest = {
+  sessionId: string;
+  raw: {
+    sessionId: string;
+    toolCall: AcpPermissionToolCall;
+    options: AcpPermissionOption[];
+    _meta?: { [key: string]: unknown } | null;
+  };
+  inferredKind: AcpPermissionToolKind | undefined;
+};
+
+export type AcpPermissionDecision =
+  | { outcome: "selected"; optionId: string }
+  | { outcome: "allow_once" }
+  | { outcome: "allow_always" }
+  | { outcome: "reject_once" }
+  | { outcome: "reject_always" }
+  | { outcome: "cancel" };
+
+export type AcpPermissionContext = {
+  signal: AbortSignal;
+};
+
+export type AcpPermissionHandler = (
+  request: AcpPermissionRequest,
+  context: AcpPermissionContext,
+) => Promise<AcpPermissionDecision | undefined>;
+
 export type AcpRuntimeTurnInput = {
   handle: AcpRuntimeHandle;
   text: string;
@@ -118,6 +192,8 @@ export type AcpRuntimeTurnInput = {
   signal?: AbortSignal;
   /** Handles provider-neutral user input requests owned by this exact turn. */
   onElicitation?: AcpElicitationHandler;
+  /** Handles ACP session/request_permission prompts owned by this exact turn. */
+  onPermissionRequest?: AcpPermissionHandler;
 };
 
 export type AcpRuntimeCapabilities = {

@@ -458,6 +458,30 @@ export async function runManagerTurn(params: {
               signal.addEventListener("abort", onTurnAborted, { once: true });
               const eventGate = { open: true };
               const reportProgress = createAcpTurnProgressReporter(operation?.watchdog, signal);
+              const turnTimeoutMs = resolveTurnTimeoutMs({
+                cfg: input.cfg,
+                meta,
+              });
+              const onPermissionRequest = input.onPermissionRequest
+                ? async (
+                    ...[request, context]: Parameters<NonNullable<typeof input.onPermissionRequest>>
+                  ) => {
+                    const wait = operation?.watchdog.beginWait({
+                      kind: "approval",
+                      deadlineAtMs: Date.now() + Math.max(turnTimeoutMs, 610_000),
+                      isCurrent: () =>
+                        !signal.aborted && !context.signal.aborted && params.isCurrentActor(),
+                    });
+                    try {
+                      return await input.onPermissionRequest!(request, context);
+                    } finally {
+                      wait?.close();
+                      if (!signal.aborted && params.isCurrentActor()) {
+                        operation?.watchdog.progress("semantic", "acp:approval_settled");
+                      }
+                    }
+                  }
+                : undefined;
               const turnPromise = consumeAcpTurnStream({
                 runtime,
                 source: composeSessionSourceAssertion([assertSignalAdmission], (assertSource) => {
@@ -474,6 +498,7 @@ export async function runManagerTurn(params: {
                   requestId: input.requestId,
                   signal,
                   onElicitation: input.onElicitation,
+                  ...(onPermissionRequest ? { onPermissionRequest } : {}),
                 },
                 eventGate,
                 onBeforePrompt: async () => {
@@ -530,10 +555,6 @@ export async function runManagerTurn(params: {
                     }
                   }
                 },
-              });
-              const turnTimeoutMs = resolveTurnTimeoutMs({
-                cfg: input.cfg,
-                meta,
               });
               const sessionMode = meta.mode;
               const turnOutcome = await awaitTurnWithTimeout({

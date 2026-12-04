@@ -417,3 +417,25 @@ it.each([
       expect(runEmbeddedAgentSpy).not.toHaveBeenCalled();
     }, acpOverrides),
 );
+
+it("attaches onPermissionRequest for ACP turns and omits it for swarmCollector turns", () =>
+  withAcpSession(async () => {
+    const runTurn = vi.fn(async (params: acpManagerModule.AcpRunTurnInput) => {
+      await params.onEvent?.({ type: "text_delta", text: "ok" });
+      await params.onEvent?.({ type: "done", stopReason: "stop" });
+    });
+    mockAcpManager({ runTurn });
+
+    await runCommand({
+      approvalReviewerDeviceId: "device-reviewer-1",
+    });
+    expect(runTurn).toHaveBeenCalledTimes(1);
+    expect(typeof runTurn.mock.calls[0]?.[0]?.onPermissionRequest).toBe("function");
+
+    runTurn.mockClear();
+    await runCommand({
+      swarmCollector: true,
+    });
+    expect(runTurn).toHaveBeenCalledTimes(1);
+    expect(runTurn.mock.calls[0]?.[0]?.onPermissionRequest).toBeUndefined();
+  }));

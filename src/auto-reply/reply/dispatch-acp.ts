@@ -56,6 +56,7 @@ import type {
 import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { resolveAcpChannelAnswerScope } from "./acp-channel-answer-scope.js";
 import { createLazyAcpElicitationHandler } from "./acp-elicitation-handler-lazy.js";
+import { createLazyAcpPermissionHandler } from "./acp-permission-handler-lazy.js";
 import { createAcpReplyProjector } from "./acp-projector.js";
 import { resolveAcpProjectionSettings } from "./acp-stream-settings.js";
 import {
@@ -580,6 +581,10 @@ export async function tryDispatchAcpReplyCore(
     }).admit("acp");
     recordAcceptedSessionParticipantInput(params.ctx, participantTarget);
     const turnAdmission = admittedRunContext;
+    const isTurnActive = () =>
+      params.abortSignal?.aborted !== true &&
+      admittedRunContext === turnAdmission &&
+      getAdmittedRunDelegatedAuthority(turnAdmission) !== undefined;
     const onElicitation = createLazyAcpElicitationHandler({
       channelAnswerScope: resolveAcpChannelAnswerScope(params.ctx),
       sourceSessionKey: sessionKey,
@@ -588,10 +593,24 @@ export async function tryDispatchAcpReplyCore(
       agentId: acpAgentId,
       runId: auditRunId,
       delivery,
-      isActive: () =>
-        params.abortSignal?.aborted !== true &&
-        admittedRunContext === turnAdmission &&
-        getAdmittedRunDelegatedAuthority(turnAdmission) !== undefined,
+      isActive: isTurnActive,
+    });
+    const onPermissionRequest = createLazyAcpPermissionHandler({
+      admittedRunContext: turnAdmission,
+      cfg: params.cfg,
+      canonicalSessionKey,
+      acpAgentId,
+      resolvedAcpAgent,
+      meta: acpResolution.kind === "ready" ? acpResolution.meta : undefined,
+      entry: acpResolution.kind === "ready" ? acpResolution.entry : undefined,
+      turnSource: {
+        channel: params.ctx.OriginatingChannel ?? params.ctx.Provider,
+        to: params.ctx.OriginatingTo ?? params.ctx.To,
+        accountId: params.ctx.AccountId,
+        threadId: params.ctx.MessageThreadId,
+      },
+      ...(params.abortSignal ? { signal: params.abortSignal } : {}),
+      isActive: isTurnActive,
     });
     // ACP can act before its terminal transcript arrives. Consume accepted input
     // before submission while leaving final assistant/outcome persistence below.
@@ -632,6 +651,7 @@ export async function tryDispatchAcpReplyCore(
         });
       },
       onElicitation,
+      onPermissionRequest,
       onLifecycle: recordUnsupportedNativeActionEvidence,
       onEvent: async (event) => {
         auditRuntime.emitAcpRuntimeEvent({
