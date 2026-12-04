@@ -14,7 +14,8 @@ import {
 import type { ProviderReviewTerminalFact } from "../../sessions/provider-review-terminal.js";
 import { buildUpdatedSessionGoalStatus } from "./goals-transitions.js";
 import {
-  createRestartResumeMarker,
+  createLiveRestartResumeMarker,
+  isRestartResumeEntryOutOfScope,
   resolveRestartResumeScope,
 } from "./session-restart-resume-scope.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
@@ -462,8 +463,17 @@ export function projectSessionLifecyclePatch(
       params.event.data?.executionStarted === true && entry.lifecycleRunId === eventRunId
         ? eventRunId
         : undefined;
-    const marker = entry.resumeAfterRestart ?? createRestartResumeMarker({});
-    patch.resumeAfterRestart = sourceRunId ? { ...marker, sourceRunId } : marker;
+    const retained =
+      eventRunId &&
+      entry.lifecycleRunId === eventRunId &&
+      entry.resumeAfterRestart?.sourceRunId === eventRunId &&
+      !isRestartResumeEntryOutOfScope(entry)
+        ? entry.resumeAfterRestart
+        : undefined;
+    patch.resumeAfterRestart = createLiveRestartResumeMarker(entry, {
+      ...retained,
+      sourceRunId,
+    });
   }
   const stopped =
     patch.status === "killed" &&

@@ -33,6 +33,7 @@ it.for([
   "retired-completed",
   "retired-with-stale-wake",
   "retired-with-stale-own-wait",
+  "announce-yielded-again",
   "stopped",
   "interrupted",
 ] as const)("recovers a parked dashboard root from its recorded wake source (%s)", (source) =>
@@ -64,9 +65,11 @@ it.for([
       sessionId: "parked-root",
     };
     const runId =
-      source === "message"
-        ? `announce:requester-settle:main:${target.sessionKey}:parked-child-run`
-        : "parked-root-run";
+      source === "announce-yielded-again"
+        ? `announce:requester-settle:main:${target.sessionKey}:previous-child-run`
+        : source === "message"
+          ? `announce:requester-settle:main:${target.sessionKey}:parked-child-run`
+          : "parked-root-run";
     const lifecycleRevision = "parked-root-revision";
     replaceSessionEntrySync(target, {
       sessionId: target.sessionId,
@@ -110,13 +113,18 @@ it.for([
       "retired-completed",
       "retired-with-stale-wake",
       "retired-with-stale-own-wait",
+      "announce-yielded-again",
       "retired-message",
       "nested-retired-message",
       "stopped",
       "lost",
       "interrupted",
     ].includes(source);
-    const completed = source === "current-completed" || source === "retired-completed" || withStale;
+    const completed =
+      source === "current-completed" ||
+      source === "retired-completed" ||
+      source === "announce-yielded-again" ||
+      withStale;
     const child = createSubagentRunRecord({
       runId: childRunId,
       childSessionKey,
@@ -148,7 +156,12 @@ it.for([
       },
     });
     subagentRuns.set(childRunId, child);
-    if (source === "retired-completed" || source === "retired-message" || withStale) {
+    if (
+      source === "retired-completed" ||
+      source === "retired-message" ||
+      source === "announce-yielded-again" ||
+      withStale
+    ) {
       subagentRuns.retireCompletionAuthority(child);
     }
     const staleRunId = "parked-previous-turn-run";
@@ -301,7 +314,7 @@ it.for([
         expect(restored.lastRunError).toBeUndefined();
       }
       expect(resume).toHaveBeenCalledTimes(recovery ? 1 : 0);
-      if (withStale) {
+      if (withStale || source === "announce-yielded-again") {
         expect(resumedSources).toEqual([operatorSource]);
       }
       if (recovery) {

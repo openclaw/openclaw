@@ -27,11 +27,20 @@ const setScope = (scope: string | undefined) =>
   vi.stubEnv("OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE", scope);
 
 it("retains the interrupted source across shutdown only within the same pending continuation", () => {
-  const entry = { resumeAfterRestart: { scope: "first", sourceRunId: "original" } };
+  const operatorSource = { kind: "unavailable" } as const;
+  const missingSource = { kind: "unavailable", reason: "no-source" };
+  const entry = {
+    resumeAfterRestart: { scope: "first", sourceRunId: "original", operatorSource },
+  };
   try {
     setScope("first");
     expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBe("original");
+    expect(createLiveRestartResumeMarker(entry, {}).operatorSource).toEqual(operatorSource);
     const active = { ...entry, lifecycleRunId: "replacement" };
+    expect(createLiveRestartResumeMarker(active, {}).operatorSource).toEqual(missingSource);
+    expect(createLiveRestartResumeMarker(active, { operatorSource }).operatorSource).toEqual(
+      operatorSource,
+    );
     expect(
       createLiveRestartResumeMarker(active, { sourceRunId: "original" }).sourceRunId,
     ).toBeUndefined();
@@ -40,6 +49,8 @@ it("retains the interrupted source across shutdown only within the same pending 
     );
     setScope("second");
     expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBeUndefined();
+    expect(createLiveRestartResumeMarker(entry, {}).operatorSource).toEqual(missingSource);
+    expect(createLiveRestartResumeMarker({}, {}).operatorSource).toEqual(missingSource);
   } finally {
     vi.unstubAllEnvs();
   }

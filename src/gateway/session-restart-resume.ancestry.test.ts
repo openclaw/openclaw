@@ -13,6 +13,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { ensureGatewayOwnerProfile } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "./chat-abort.js";
@@ -382,7 +383,9 @@ it.each(["delegated", "ordinary"] as const)(
           directChat: true,
         });
         expect(loadExactSessionEntry(other)?.entry.resumeAfterRestart).toEqual(
-          kind === "delegated" ? undefined : {},
+          kind === "delegated"
+            ? undefined
+            : { operatorSource: { kind: "unavailable", reason: "no-source" } },
         );
         expect(loadExactSessionEntry(parent)?.entry.resumeAfterRestart).toEqual(
           kind === "delegated" ? { operatorSource: source } : undefined,
@@ -501,3 +504,92 @@ it.each([false, true])("isolates failed ancestry (direct owner: %s)", (directOwn
     }
   }),
 );
+
+it("persists a healthy chat before a parked store read is released", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const healthy = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:healthy-write",
+      sessionId: "healthy-write",
+      storePath: state.statePath("healthy-write.sqlite"),
+    };
+    const parked = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:parked-write",
+      sessionId: "parked-write",
+      storePath: state.statePath("parked-write.sqlite"),
+    };
+    const requester = recordedRequester(cfg);
+    replaceSessionEntrySync(healthy, { sessionId: healthy.sessionId, updatedAt: 1 });
+    replaceSessionEntrySync(parked, {
+      sessionId: parked.sessionId,
+      updatedAt: 1,
+      lifecycleRunId: "parked-turn",
+      activeWriterRunId: "parked-turn",
+      endedAt: 2,
+    });
+    const childRunId = "blocked-store-child";
+    subagentRuns.set(
+      childRunId,
+      createSubagentRunRecord({
+        runId: childRunId,
+        childSessionKey: "agent:main:subagent:blocked-store-child",
+        childAgentId: "main",
+        requesterSessionKey: parked.sessionKey,
+        requesterAgentId: "main",
+        requesterStorePath: parked.storePath,
+        completionRequesterSessionId: parked.sessionId,
+        requesterOperatorSource: requester.source,
+        expectsCompletionMessage: true,
+        endedAt: 2,
+        outcome: { status: "ok" },
+        requesterSettleWake: {
+          status: "pending",
+          attemptCount: 0,
+          requesterYieldBatch: true,
+          requesterRunId: "parked-turn",
+          batchRunIds: [childRunId],
+        },
+      }),
+    );
+    const release = createDeferredCore();
+    const read = sessionEntryReads.readSessionEntryReadOnlyInWorker;
+    const reads = vi
+      .spyOn(sessionEntryReads, "readSessionEntryReadOnlyInWorker")
+      .mockImplementation(async (scope) => {
+        if (scope.sessionKey === parked.sessionKey) {
+          await release.promise;
+        }
+        return read(scope);
+      });
+    try {
+      await withSessionTurn(healthy, async (operation) => {
+        const active = expectDefined(operation, "healthy operation");
+        await active.bindToolAuthoritySnapshotAsync({
+          personalToolOwner: { operatorAuthority: requester.authority },
+          fingerprint: () => "restart-policy",
+          fingerprintAsync: async () => "restart-policy",
+          project: () => "restart-policy",
+          projectAsync: async () => "restart-policy",
+        });
+        const saving = persistRunningSessionsForRestart({ cfg });
+        try {
+          await expect
+            .poll(() => loadExactSessionEntry(healthy)?.entry.resumeAfterRestart, {
+              timeout: 10_000,
+            })
+            .toEqual({ operatorSource: requester.source });
+        } finally {
+          release.resolve();
+          await saving;
+        }
+      });
+      expect(loadExactSessionEntry(parked)?.entry.resumeAfterRestart).toBeDefined();
+    } finally {
+      release.resolve();
+      reads.mockRestore();
+      subagentRuns.delete(childRunId);
+    }
+  }));

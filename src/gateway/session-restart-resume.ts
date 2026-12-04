@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
+import {
+  resolveSessionYieldRestartSource,
+  resolveSessionYieldWait,
+} from "../agents/subagents/registry/subagent-registry-read.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
 import {
   captureSessionEventTargetForHost,
@@ -160,7 +163,15 @@ async function persistRunningSessions(
             const marker = createLiveRestartResumeMarker(entry, {
               sourceRunId: session.sourceRunId,
               ...(directChat ? { directChat: true } : {}),
-              operatorSource: session.operatorSource,
+              operatorSource:
+                !session.independentOperatorSource && session.parkedRequesterRuns
+                  ? (resolveSessionYieldRestartSource(
+                      sessionKey,
+                      entry,
+                      session.agentId,
+                      session.parkedRequesterRuns,
+                    ) ?? session.operatorSource)
+                  : session.operatorSource,
             });
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             // The callback belongs to the uniquely selected live run, never to a stored route.

@@ -56,8 +56,10 @@ export function createLiveRestartResumeMarker(
   { sourceRunId: liveRunId, ...marker }: Omit<RestartResumeMarker, "scope">,
 ): RestartResumeMarker {
   const scope = resolveRestartResumeScope();
+  const pendingContinuation =
+    !entry.lifecycleRunId && !isRestartResumeEntryOutOfScope(entry, scope);
   let sourceRunId = liveRunId;
-  if (!entry.lifecycleRunId && !isRestartResumeEntryOutOfScope(entry, scope)) {
+  if (pendingContinuation) {
     sourceRunId = entry.resumeAfterRestart?.sourceRunId;
   } else if (sourceRunId !== entry.lifecycleRunId) {
     sourceRunId = undefined;
@@ -66,7 +68,12 @@ export function createLiveRestartResumeMarker(
     {
       ...marker,
       ...(sourceRunId ? { sourceRunId } : {}),
-      operatorSource: marker.operatorSource ?? entry.resumeAfterRestart?.operatorSource,
+      // Missing current custody must not become a legacy session-principal marker.
+      operatorSource: marker.operatorSource ??
+        (pendingContinuation ? entry.resumeAfterRestart?.operatorSource : undefined) ?? {
+          kind: "unavailable",
+          reason: "no-source",
+        },
     },
     scope,
   );

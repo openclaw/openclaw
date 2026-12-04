@@ -82,7 +82,9 @@ it("requests original recorded custody only at the actual marked restart admissi
     });
     await persistRunningSessionsForRestart({ cfg });
     releaseAgentRunContext("restart-source-live", claim);
-    expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({});
+    expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
+      operatorSource: { kind: "unavailable", reason: "no-source" },
+    });
     const context = createContext([], () => cfg);
     const admission = vi
       .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
@@ -488,9 +490,10 @@ it.each([false, true])(
         : undefined;
       try {
         await persistRunningSessionsForRestart({ cfg: {} });
-        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
-          concurrent ? {} : { sourceRunId: runId },
-        );
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
+          ...(concurrent ? {} : { sourceRunId: runId }),
+          operatorSource: { kind: "unavailable", reason: "no-source" },
+        });
       } finally {
         if (other) {
           releaseAgentRunContext("another-live-root", other);
@@ -527,7 +530,9 @@ it.each(["restart", "user", "completed"] as const)(
         }
         await persistRunningSessionsForRestart({ cfg: {} });
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
-          ending === "restart" ? {} : undefined,
+          ending === "restart"
+            ? { operatorSource: { kind: "unavailable", reason: "no-source" } }
+            : undefined,
         );
       } finally {
         release();
@@ -655,7 +660,9 @@ it("marks ordinary conversations without inheriting cron or external execution o
           sessionKey,
         })?.entry;
         expect(entry).toBeDefined();
-        expect(entry?.resumeAfterRestart, sessionKey).toEqual(resumable ? {} : undefined);
+        expect(entry?.resumeAfterRestart, sessionKey).toEqual(
+          resumable ? { operatorSource: { kind: "unavailable", reason: "no-source" } } : undefined,
+        );
       }
     } finally {
       for (const [runId, claim] of claims) {
@@ -961,8 +968,7 @@ it.for([
         assertCurrent() {},
       });
       assert(queued, "Queued fixture input was not admitted");
-      // Resume admission starts with the session principal's authority. Stop there:
-      // reaching it is the resume decision under test.
+      // Stop at admission: reaching it is the restart-scope decision under test.
       const admission = vi
         .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
         .mockRejectedValue(new Error("Stop after observing restart admission"));
@@ -973,9 +979,10 @@ it.for([
       try {
         setScope(written);
         await persistRunningSessionsForRestart({ cfg });
-        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
-          written ? { scope: written } : {},
-        );
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
+          ...(written ? { scope: written } : {}),
+          operatorSource: { kind: "unavailable", reason: "no-source" },
+        });
         // The process ends: its run, turn and queued sender are gone.
         if (claim !== undefined) {
           releaseAgentRunContext(runId, claim);
@@ -1018,6 +1025,9 @@ it.for([
         admission.mockRestore();
         resume.mockRestore();
         dispatch.mockRestore();
+        releaseAgentRunContext(runId, claim);
+        turn?.release();
+        await turn?.operation.ownerSettlement;
         queued.finish("interrupted", "failed");
         await queued.settled?.();
       }

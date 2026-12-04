@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { preparePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
@@ -14,7 +15,6 @@ import {
   resolveRecordedRequester,
   resolveSubagentChildAgentId,
 } from "./subagent-child-owner-match.js";
-import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import {
   getRecordedSubagentChildAuthority,
   getSubagentActivationRuns,
@@ -48,7 +48,11 @@ import {
   isRequesterSettleWakeForRun,
   owesRequesterCompletion,
 } from "./subagent-requester-settle-identity.js";
-import { compareSubagentRunGeneration, latestSubagentRun } from "./subagent-run-generation.js";
+import {
+  compareSubagentRunGeneration,
+  isSameSubagentRunOwner,
+  latestSubagentRun,
+} from "./subagent-run-generation.js";
 import {
   isSubagentRunLive,
   isSubagentRunQueued,
@@ -260,112 +264,85 @@ export function resolveSubagentYieldWaitSource(
     : undefined;
 }
 
-/** Yield owners retain their current task across restart, not earlier turns' wakes. */
-export async function* listYieldWaitingSessions(cfg: OpenClawConfig): AsyncGenerator<
-  Required<SubagentRootRequester> & {
-    sessionId?: string;
-    parked: true;
-    operatorSource: QueuedOperatorRecoverySource;
-  }
+/** Enumerate parked owners without reading their stores ahead of independent writes. */
+export function* listYieldWaitingSessions(): Generator<
+  SubagentRootRequester & { parked: true; parkedRequesterRun?: SubagentRunRecord }
 > {
-  const candidates = new Map<
-    string,
-    { owner: Required<SubagentRootRequester>; requesterRuns: SubagentRunRecord[] }
-  >();
-  const add = async (owner: SubagentRootRequester, requesterRun?: SubagentRunRecord) => {
-    if (!owner.agentId) {
-      return;
-    }
-    const storePath = await preparePhysicalSessionStorePath(owner, cfg).catch((error: unknown) => {
-      subagentRegistryLog.warn("failed to resolve parked restart store", {
-        sessionKey: owner.sessionKey,
-        error,
-      });
-      return undefined;
-    });
-    if (!storePath) {
-      return;
-    }
-    const target = { ...owner, agentId: owner.agentId, storePath };
-    const key = restartSessionOwnerKey(target);
-    let candidate = candidates.get(key);
-    if (!candidate) {
-      candidate = { owner: target, requesterRuns: [] };
-      candidates.set(key, candidate);
-    }
-    if (requesterRun) {
-      candidate.requesterRuns.push(requesterRun);
-    }
-  };
   for (const entry of getSubagentActivationRuns(subagentRuns)) {
     if (isWaitingSubagentRun(entry)) {
-      await add({ sessionKey: entry.childSessionKey, agentId: resolveSubagentChildAgentId(entry) });
+      yield {
+        sessionKey: entry.childSessionKey,
+        agentId: resolveSubagentChildAgentId(entry),
+        parked: true,
+      };
     }
     if (entry.requesterSettleWake?.requesterYieldBatch) {
-      await add(
-        {
-          sessionKey: entry.requesterSessionKey,
-          agentId: resolveRecordedRequester(entry),
-          storePath: entry.requesterStorePath,
-        },
-        entry,
-      );
-    }
-  }
-  for (const { owner, requesterRuns } of candidates.values()) {
-    const session = await readSessionEntryReadOnlyInWorker({ ...owner, projection: "list" }).catch(
-      (error: unknown) => {
-        subagentRegistryLog.warn("failed to read parked restart session", {
-          sessionKey: owner.sessionKey,
-          error,
-        });
-        return undefined;
-      },
-    );
-    if (!session || !resolveSessionYieldWait(owner.sessionKey, session, owner.agentId)) {
-      continue;
-    }
-    const ownWait = resolveOwnYieldWait(owner.sessionKey, session, owner.agentId);
-    const interruptedRunId = session.lifecycleRunId ?? session.lastRunId;
-    const announce = interruptedRunId?.startsWith("announce:requester-settle:");
-    const runsById = announce
-      ? new Map(
-          [...getSubagentRunsForRequesterSession(owner.sessionKey)].map((run) => [run.runId, run]),
-        )
-      : undefined;
-    const current = ownWait
-      ? [ownWait]
-      : requesterRuns.filter(
-          (entry) =>
-            (!entry.completionRequesterSessionId ||
-              entry.completionRequesterSessionId === session.sessionId) &&
-            (!entry.completionRequesterLifecycleRevision ||
-              entry.completionRequesterLifecycleRevision === session.lifecycleRevision) &&
-            (runsById && interruptedRunId
-              ? isRequesterSettleWakeForRun({
-                  entry,
-                  runId: interruptedRunId,
-                  requesterSessionKey: owner.sessionKey,
-                  requesterAgentId: owner.agentId,
-                  runsById,
-                })
-              : isYieldedRequesterSession(session) &&
-                isCurrentRequesterYield(entry, owner.agentId, session.lifecycleRunId)),
-        );
-    // Registry custody can survive a rebuilt settlement cohort. Without an exact
-    // source, retain the recovery marker but never borrow an earlier requester.
-    const operatorSources = current.length
-      ? current.map((entry) => entry.requesterOperatorSource)
-      : [undefined];
-    for (const operatorSource of operatorSources) {
       yield {
-        ...owner,
-        sessionId: session.sessionId,
+        sessionKey: entry.requesterSessionKey,
+        agentId: resolveRecordedRequester(entry),
+        storePath: entry.requesterStorePath,
         parked: true,
-        operatorSource: operatorSource ?? { kind: "unavailable", reason: "no-source" },
+        parkedRequesterRun: entry,
       };
     }
   }
+}
+
+/** Resolve source custody against the entry already held by its marker writer. */
+export function resolveSessionYieldRestartSource(
+  sessionKey: string,
+  session: YieldSession,
+  agentId: string,
+  requesterRuns: readonly SubagentRunRecord[],
+): QueuedOperatorRecoverySource | undefined {
+  if (!resolveSessionYieldWait(sessionKey, session, agentId)) {
+    return undefined;
+  }
+  const ownWait = resolveOwnYieldWait(sessionKey, session, agentId);
+  if (ownWait) {
+    return ownWait.requesterOperatorSource ?? { kind: "unavailable", reason: "no-source" };
+  }
+  const current = requesterRuns.flatMap((expected) => {
+    const entry = subagentRuns.get(expected.runId);
+    return entry &&
+      isSameSubagentRunOwner(entry, expected) &&
+      entry.requesterSessionKey === sessionKey &&
+      resolveRecordedRequester(entry) === agentId &&
+      (!entry.completionRequesterSessionId ||
+        entry.completionRequesterSessionId === session.sessionId) &&
+      (!entry.completionRequesterLifecycleRevision ||
+        entry.completionRequesterLifecycleRevision === session.lifecycleRevision)
+      ? [entry]
+      : [];
+  });
+  // A completion turn can itself yield another cohort. Its own yielded work
+  // precedes the incoming completion whose generated ID happens to name the turn.
+  const yielded = isYieldedRequesterSession(session)
+    ? current.filter((entry) => isCurrentRequesterYield(entry, agentId, session.lifecycleRunId))
+    : [];
+  let sources = yielded.map((entry) => entry.requesterOperatorSource);
+  const interruptedRunId = session.lifecycleRunId ?? session.lastRunId;
+  if (!yielded.length && interruptedRunId?.startsWith("announce:requester-settle:")) {
+    const runsById = new Map(
+      [...getSubagentRunsForRequesterSession(sessionKey)].map((entry) => [entry.runId, entry]),
+    );
+    sources = current
+      .filter((entry) =>
+        isRequesterSettleWakeForRun({
+          entry,
+          runId: interruptedRunId,
+          requesterSessionKey: sessionKey,
+          requesterAgentId: agentId,
+          runsById,
+        }),
+      )
+      .map((entry) => entry.requesterOperatorSource);
+  }
+  const unavailable: QueuedOperatorRecoverySource = { kind: "unavailable", reason: "no-source" };
+  const first = sources[0] ?? unavailable;
+  return sources.every((source) => isDeepStrictEqual(source ?? unavailable, first))
+    ? first
+    : { kind: "unavailable" };
 }
 
 export function resolveSessionYieldWait(

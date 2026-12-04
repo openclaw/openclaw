@@ -7,6 +7,7 @@ import {
   listYieldWaitingSessions,
   resolveRootSubagentRequester,
   restartSessionOwnerKey,
+  type SubagentRunRecord,
 } from "../agents/subagents/registry/subagent-registry-read.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
@@ -67,6 +68,8 @@ export type SessionIdentity = {
   sourceRunId?: string;
   scheduledAutomation?: boolean;
   parked?: boolean;
+  parkedRequesterRuns?: SubagentRunRecord[];
+  independentOperatorSource?: boolean;
   directChat?: boolean;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
 };
@@ -78,7 +81,11 @@ export async function selectLiveRestartResumeSessions(
 ): Promise<Map<string, SessionIdentity>> {
   const sessions = new Map<string, SessionIdentity>();
   const chatRoots = new Set<string>();
-  type Input = Partial<SessionIdentity> & { sessionKey: string; runId?: string };
+  type Input = Partial<SessionIdentity> & {
+    sessionKey: string;
+    runId?: string;
+    parkedRequesterRun?: SubagentRunRecord;
+  };
   const inputs: Input[] = [];
   const operationInputs = new Map<ReplyOperation, Input>();
   const sources = new Map<
@@ -116,9 +123,9 @@ export async function selectLiveRestartResumeSessions(
     if (input.directChat) {
       chatRoots.add(key);
     }
-    if (input.needsResume !== false && !input.scheduledAutomation) {
+    if (!input.parked && input.needsResume !== false && !input.scheduledAutomation) {
       const source = input.operatorSource ?? delegatedSource;
-      const independent = root === start && !input.parked;
+      const independent = root === start;
       const previous = sources.get(key);
       if (!previous || (independent && !previous.independent)) {
         sources.set(key, { independent, source });
@@ -150,6 +157,13 @@ export async function selectLiveRestartResumeSessions(
         (existing.needsResume || (!input.parked && input.needsResume !== false));
       if (root === start) {
         existing.sessionId ??= input.sessionId;
+      }
+    }
+    if (input.parked) {
+      const selected = sessions.get(key)!;
+      selected.parkedRequesterRuns ??= [];
+      if (input.parkedRequesterRun) {
+        selected.parkedRequesterRuns.push(input.parkedRequesterRun);
       }
     }
   };
@@ -234,9 +248,7 @@ export async function selectLiveRestartResumeSessions(
       add({ runId, sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
     }
   }
-  for await (const input of listYieldWaitingSessions(cfg)) {
-    add(input);
-  }
+  inputs.push(...listYieldWaitingSessions());
   // Register independent owners with their original custody before resolving delegated edges.
   for (const input of inputs.toSorted(
     (a, b) => Number(Boolean(b.directChat)) - Number(Boolean(a.directChat)),
@@ -249,7 +261,9 @@ export async function selectLiveRestartResumeSessions(
     });
   }
   for (const session of sessions.values()) {
-    session.operatorSource = sources.get(restartSessionOwnerKey(session))?.source;
+    const selectedSource = sources.get(restartSessionOwnerKey(session));
+    session.operatorSource = selectedSource?.source;
+    session.independentOperatorSource = selectedSource?.independent;
     // A promoted child has no requester incarnation of its own and cannot donate its tool receipts.
     if (session.sessionId) {
       session.sourceRunId =

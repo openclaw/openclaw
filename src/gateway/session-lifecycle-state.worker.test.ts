@@ -85,7 +85,9 @@ it("retains missed shutdown markers in terminal writes without marking resets or
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     const f = createSessionCompoundWorkerFixture();
-    const retained = { sourceRunId: "previous" };
+    const operatorSource = { kind: "unavailable" } as const;
+    const missingSource = { kind: "unavailable", reason: "no-source" } as const;
+    const retained = { sourceRunId: "previous", operatorSource };
     const cases: Array<{
       name: string;
       key?: string;
@@ -97,12 +99,36 @@ it("retains missed shutdown markers in terminal writes without marking resets or
       entry?: Partial<SessionEntry>;
       marker?: SessionEntry["resumeAfterRestart"];
     }> = [
-      { name: "missing", shutdown: true, marker: { sourceRunId: "running" } },
+      {
+        name: "missing",
+        shutdown: true,
+        marker: { sourceRunId: "running", operatorSource: missingSource },
+      },
       {
         name: "replaced-execution",
         shutdown: true,
         entry: { resumeAfterRestart: retained },
-        marker: { sourceRunId: "running" },
+        marker: { sourceRunId: "running", operatorSource: missingSource },
+      },
+      {
+        name: "matching-execution",
+        shutdown: true,
+        entry: { resumeAfterRestart: { sourceRunId: "running", operatorSource } },
+        marker: { sourceRunId: "running", operatorSource },
+      },
+      {
+        name: "unbound-previous-source",
+        shutdown: true,
+        entry: { resumeAfterRestart: { operatorSource } },
+        marker: { sourceRunId: "running", operatorSource: missingSource },
+      },
+      {
+        name: "different-restart-scope",
+        shutdown: true,
+        entry: {
+          resumeAfterRestart: { scope: "previous", sourceRunId: "running", operatorSource },
+        },
+        marker: { sourceRunId: "running", operatorSource: missingSource },
       },
       { name: "reset" },
       { name: "stop", shutdown: true, stopReason: "aborted" },
@@ -113,7 +139,7 @@ it("retains missed shutdown markers in terminal writes without marking resets or
         shutdown: true,
         unstarted: true,
         unstartedRunId: "running",
-        marker: {},
+        marker: { operatorSource: missingSource },
       },
       {
         name: "pending-continuation",
@@ -141,7 +167,9 @@ it("retains missed shutdown markers in terminal writes without marking resets or
         replaceSessionEntrySync(scope, initial);
         if (test.entry?.resumeAfterRestart) {
           replaceSessionEntrySync(scope, initial);
-          expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toEqual(retained);
+          expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toEqual(
+            test.entry.resumeAfterRestart,
+          );
         }
         routing.load.mockReturnValue({
           ...scope,

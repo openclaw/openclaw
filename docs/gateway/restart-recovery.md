@@ -21,8 +21,9 @@ replay the old execution. For a captured interrupted turn, the shutdown marker
 retains its original requester's bounded authentication source. Startup revalidates
 that source and current session access before admitting the continuation; a shared
 session's owner or another participant cannot replace it. A revoked or unavailable
-source fails recovery rather than falling back to another person. Older markers
-without a captured source keep the session-principal recovery policy.
+source fails recovery rather than falling back to another person. New shutdown
+markers record an unavailable source when the requester cannot be captured.
+Older markers without a captured source keep the session-principal recovery policy.
 
 When only delegated work remains active, the root's recovery input retains the
 original child's requester. If several unfinished children have different
