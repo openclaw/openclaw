@@ -22,6 +22,7 @@ import type { ModelProviderRequestTransportOverrides } from "../agents/provider-
 import { sleepWithAbort } from "../infra/backoff.js";
 import type { GuardedFetchMode, GuardedFetchResult } from "../infra/net/fetch-guard.js";
 import { fetchWithSsrFGuard, GUARDED_FETCH_MODE } from "../infra/net/fetch-guard.js";
+import { responseWithRelease } from "../infra/net/guarded-body-stream.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import type { LookupFn, PinnedDispatcherPolicy, SsrFPolicy } from "../infra/net/ssrf.js";
 import type { ModelRequestHeaders } from "../llm/types.js";
@@ -308,7 +309,8 @@ export async function pollProviderOperationJson<TPayload>(
 export async function fetchProviderOperationResponse(
   params: Omit<Parameters<typeof fetchProviderOperation>[0], "guardedOptions">,
 ): Promise<Response> {
-  return releaseWithResponseBody(await fetchProviderOperation(params));
+  const { response, release } = await fetchProviderOperation(params);
+  return responseWithRelease(response, release);
 }
 
 /**
@@ -361,52 +363,19 @@ export async function fetchProviderDownloadResponse(
       timeoutMs: params.timeoutMs,
       label: params.requestFailedMessage,
     });
-  return releaseWithResponseBody(
-    await fetchProviderDownload({
-      url: params.url,
-      init: params.init,
-      timeoutMs: createProviderOperationTimeoutResolver({
-        deadline,
-        defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_GUARDED_HTTP_TIMEOUT_MS,
-      }),
-      fetchFn: params.fetchFn,
-      provider: params.provider,
-      requestFailedMessage: params.requestFailedMessage,
-      retry: params.retry,
+  const { response, release } = await fetchProviderDownload({
+    url: params.url,
+    init: params.init,
+    timeoutMs: createProviderOperationTimeoutResolver({
+      deadline,
+      defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_GUARDED_HTTP_TIMEOUT_MS,
     }),
-  );
-}
-
-function releaseWithResponseBody({ response, release }: GuardedFetchResult): Response {
-  const reader = response.body?.getReader();
-  if (!reader) {
-    void release();
-    return response;
-  }
-  const body = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const chunk = await reader.read();
-        if (!chunk.done) {
-          controller.enqueue(chunk.value);
-          return;
-        }
-        controller.close();
-      } catch (error) {
-        controller.error(error);
-      }
-      await release();
-    },
-    async cancel(reason) {
-      await reader.cancel(reason);
-      await release();
-    },
+    fetchFn: params.fetchFn,
+    provider: params.provider,
+    requestFailedMessage: params.requestFailedMessage,
+    retry: params.retry,
   });
-  return new Response(body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
+  return responseWithRelease(response, release);
 }
 
 function resolveGuardedHttpTimeoutMs(timeoutMs: number | undefined): number {
