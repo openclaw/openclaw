@@ -26,15 +26,15 @@ export function publishedDriverFixtureVersion(candidateVersion, driverVersion) {
 }
 
 /**
- * @param {import("../../../../src/infra/update-run-record.js").UpdateRunRecord["verification"] | undefined} verification
+ * @param {{booted?: boolean, serviceRunning?: boolean, coreReady?: boolean, versionMatch?: boolean, runningVersion?: string, runningBuildId?: string} | undefined} verification
  * @param {{version: string, buildId?: string}} build
  */
 export function assertPublishedDriverResidentVerification(verification, build) {
   assert(
-    verification?.booted &&
-      verification.serviceRunning &&
-      verification.coreReady &&
-      verification.versionMatch,
+    verification?.booted === true &&
+      verification.serviceRunning === true &&
+      verification.coreReady === true &&
+      verification.versionMatch === true,
     "Resident update did not verify the managed Gateway",
   );
   assert.equal(
