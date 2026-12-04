@@ -51,7 +51,7 @@ it("refuses before staging when npm is on PATH but not beside the selected Node"
   try {
     openOpenClawStateDatabase({ env: process.env });
     const run = await createUpdateRunAsync({ trigger: "cli" });
-    const npm = npmBesideNode(node);
+    const npm = path.join("~", path.relative(root, npmBesideNode(node)));
     const outcome = await prepareUpdate({
       runId: run.runId,
       runningRoot,
