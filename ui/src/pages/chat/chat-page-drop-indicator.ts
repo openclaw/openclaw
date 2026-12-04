@@ -1,11 +1,16 @@
 import { createSignal, onSettled } from "solid-js";
+import { formatComposerSessionLink } from "../../lib/chat/composer-session-link.ts";
 import {
   focusComposerInput,
   readComposerEditor,
   selectComposerInput,
 } from "../../lib/composer-input.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { readSessionDragData, sessionDragActive } from "../../lib/sessions/drag.ts";
+import {
+  readSessionDragData,
+  readSessionDragTitle,
+  sessionDragActive,
+} from "../../lib/sessions/drag.ts";
 import type { ChatPaneElement } from "./chat-pane-elements.ts";
 import {
   resolveSplitDropZone,
@@ -50,6 +55,7 @@ function resolveDropIndicator(
 export function createChatPageDropIndicator(
   host: HTMLElement,
   options: {
+    basePath: () => string;
     sessionSplitAvailable: () => boolean;
     narrow: () => boolean;
     applySessionDrop: (sessionKey: string, paneId: string, zone: SplitDropZone) => void;
@@ -91,7 +97,9 @@ export function createChatPageDropIndicator(
     }
     // Append the address, never the transcript. Reading it still uses normal session-tool access.
     const end = input.value.length;
-    const text = `${/\S$/u.test(input.value) ? " " : ""}${key} `;
+    const title = readSessionDragTitle(event.dataTransfer);
+    const reference = title ? formatComposerSessionLink(title, key, options.basePath()) : key;
+    const text = `${/\S$/u.test(input.value) ? " " : ""}${reference} `;
     focusComposerInput(input, { preventScroll: true });
     const editor = readComposerEditor(input);
     if (editor) {

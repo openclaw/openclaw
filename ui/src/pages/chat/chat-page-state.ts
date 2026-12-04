@@ -121,6 +121,7 @@ export function createChatPageState(
   });
   const retention = projectOwner(retainedSessions, (owner) => owner);
   const sessionDrop = createChatPageDropIndicator(host, {
+    basePath: () => context().basePath,
     sessionSplitAvailable,
     narrow: () => state.narrow,
     applySessionDrop,

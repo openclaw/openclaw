@@ -81,16 +81,22 @@ suite.define(() => {
     );
   });
 
-  it("drops a sidebar session into the current message without opening it", async () => {
+  it.each([
+    "Design notes",
+    "Design notes [release]: cover selection and accessibility feedback for the final review",
+  ])("drops a sidebar session into the current message without opening it: %s", async (title) => {
     const current = "agent:main:release-review";
     const source = "agent:main:design-notes";
     const { page, gateway } = await chatFixture(
       suite,
       {
         sessionKey: current,
-        sessions: [sessionRow(current, "Release review", 2), sessionRow(source, "Design notes", 1)],
+        sessions: [
+          sessionRow(current, "Release review", 2),
+          sessionRow(source, title, 1, { displayName: title }),
+        ],
         sessionTranscripts: {
-          [current]: { messages: [timedText("assistant", "What should we check before release?")] },
+          [current]: { messages: [timedText("assistant", `For the release, see ${source}.`)] },
           [source]: { messages: [timedText("assistant", "Use the amber cover.")] },
         },
       },
@@ -108,15 +114,55 @@ suite.define(() => {
     await page.getByText("Add to message", { exact: true }).waitFor();
     await captureUiProof(suite, page, "session-reference", "hover.png");
     await page.mouse.up();
-    await captureUiProof(suite, page, "session-reference", "dropped.png");
+    const chip = page.locator(".chat-composer-editor .markdown-session-link--titled");
+    const label = chip.getByText(title, { exact: true });
+    await label.waitFor({ timeout: 6500 });
+    const sent = page
+      .locator(".chat-text a.markdown-session-link--titled")
+      .filter({ hasText: title })
+      .first();
+    await sent.waitFor();
+    const appearance = (node: Element) => {
+      const style = getComputedStyle(node);
+      return [
+        style.backgroundColor,
+        style.color,
+        style.fontWeight,
+        style.borderRadius,
+        getComputedStyle(node, "::before").maskImage,
+      ];
+    };
+    expect(await chip.evaluate(appearance)).toEqual(await sent.evaluate(appearance));
+    expect(await label.textContent()).toBe(title);
+    expect(await label.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(
+      title !== "Design notes",
+    );
+    expect(await label.evaluate((node) => getComputedStyle(node).textOverflow)).toBe("ellipsis");
+    await page.mouse.move(24, 790);
+    await captureUiProof(
+      suite,
+      page,
+      "session-reference",
+      title === "Design notes" ? "named.png" : "long.png",
+    );
     expect(new URL(page.url()).pathname).toBe(controlUiSessionPath(current));
     await expectCount(page.locator("openclaw-chat-pane:visible"), 1);
-    expect((await field.inputValue()).trim()).toBe(`${question} ${source}`);
+    const editor = page.locator("[data-composer-editor]");
+    expect(await editor.textContent()).not.toContain(source);
+    const message = (await field.inputValue()).trim();
+    expect(message).toContain(question);
+    expect(message).toContain("/chat?session=" + source);
+    await editor.press("End");
+    await editor.press("Backspace"); // trailing space
+    await editor.press("Backspace"); // the entire session reference
+    expect((await field.inputValue()).trim()).toBe(question);
+    await editor.press("ControlOrMeta+z");
+    await label.waitFor();
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     await page.getByRole("button", { name: "Send message", exact: true }).click();
     expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
       sessionKey: current,
-      message: `${question} ${source}`,
+      message,
     });
   });
 
