@@ -19,14 +19,13 @@ export async function hasMissingBundledDependencies(tarballPath: string): Promis
   const manifest: Buffer[] = [];
   await listTar({
     file: tarballPath,
-    onReadEntry(entry) {
+    async onEntry(entry) {
       entries.add(entry.path);
       if (entry.path === "package/package.json") {
-        entry.on("data", (chunk: Buffer) => {
-          manifest.push(chunk);
-        });
+        for await (const chunk of entry.body) {
+          manifest.push(Buffer.from(chunk));
+        }
       }
-      entry.resume();
     },
   });
   // A linked bundle's dependencies packed at their pnpm store path cannot resolve after install.

@@ -154,9 +154,8 @@ function fixture(
   );
   writeFileSync(join(packageDir, "openclaw.plugin.json"), JSON.stringify({ id: packageId }));
   const tarballPath = join(artifactDir, `${packageId}.tgz`);
-  tar.create(
+  tar.createSync(
     {
-      sync: true,
       cwd: directory,
       file: tarballPath,
       gzip: true,

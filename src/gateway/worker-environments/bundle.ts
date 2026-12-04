@@ -308,10 +308,8 @@ async function writeTarball(params: {
         noMtime: true,
         portable: true,
         strict: true,
-        onWriteEntry: ({ stat }) => {
-          if (stat) {
-            stat.mode = (stat.mode & ~0o777) | WORKER_BUNDLE_ARTIFACT_MODE;
-          }
+        onWriteEntry: (entry) => {
+          entry.mode = WORKER_BUNDLE_ARTIFACT_MODE;
         },
       },
       params.entries.map((entry) => entry.path),
