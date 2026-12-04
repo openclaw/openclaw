@@ -141,6 +141,15 @@ it("groups failures under Needs attention and links ended one-shots from History
       { id: "stopped", name: "Stopped", enabled: false, updatedAtMs: 0, autoDisabled: true },
       { id: "paused", name: "Resting", enabled: false, updatedAtMs: 0, ...missedDelivery },
       {
+        id: "retained",
+        name: "Sent once",
+        enabled: false,
+        updatedAtMs: 2000,
+        lastRunAtMs: 2000,
+        oneShotEnded: true,
+        ...missedDelivery,
+      },
+      {
         id: "ended",
         name: "Release check",
         enabled: false,
@@ -149,7 +158,7 @@ it("groups failures under Needs attention and links ended one-shots from History
         lastRunStatus: "error",
       },
     ],
-    total: 6,
+    total: 7,
     offset: 0,
     hasMore: false,
     nextOffset: null,
@@ -182,6 +191,7 @@ it("groups failures under Needs attention and links ended one-shots from History
     expect(groupFailureIndicator("Active")).toBeNull();
     group("Paused")!.querySelector("button")!.click();
     await waitForSolid(() => expect(groupNames("Paused")).toEqual(["Resting"]));
+    expect(group("Paused")?.textContent).not.toContain("Not delivered");
     groupFailureIndicator("History")!.click();
     expect(onNavigate).toHaveBeenCalledWith("cron", { search: "?job=ended" });
     await waitForSolid(() =>
@@ -189,6 +199,9 @@ it("groups failures under Needs attention and links ended one-shots from History
         group("History")?.querySelector(".sidebar-automations__row")?.getAttribute("href"),
       ).toContain("?job=ended"),
     );
+    const retained = group("History")?.querySelector("a[href$='?job=retained']");
+    expect(retained?.textContent).toContain("Not delivered · Last run");
+    expect(retained?.querySelector("[aria-label='Failed']")).toBeNull();
   } finally {
     inventory.read.mockImplementation(pages);
   }

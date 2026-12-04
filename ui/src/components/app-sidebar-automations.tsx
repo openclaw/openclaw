@@ -35,9 +35,8 @@ const formatLaterDay = createMsFormatter({ month: "short", day: "numeric" });
 const sidebarGroups = ["attention", ...automationGroups] as const;
 type SidebarGroup = (typeof sidebarGroups)[number];
 
-function needsDeliveryAttention(job: CronCompactJob): boolean {
+function hasMissedDelivery(job: CronCompactJob): boolean {
   return (
-    job.enabled &&
     job.lastRunStatus === "ok" &&
     job.lastDeliveryStatus === "not-delivered" &&
     job.deliverySuppressionReason === undefined &&
@@ -48,10 +47,16 @@ function needsDeliveryAttention(job: CronCompactJob): boolean {
 /** When it runs next, then how often: "Today 5:05 PM · Every 20 minutes", "Nov 21 · Weekly",
     or the last run for an ended one-shot. */
 function automationByline(job: CronCompactJob, group: SidebarGroup): string {
+  const delivery =
+    (job.enabled || group === "history") && job.runningAtMs === undefined && hasMissedDelivery(job)
+      ? t("cron.runs.deliveryNotDelivered")
+      : undefined;
   if (group === "history") {
-    return job.lastRunAtMs == null
-      ? t("cron.form.noNextRun")
-      : t("cron.jobState.lastRunAt", { at: formatLastRun(job.lastRunAtMs) });
+    const last =
+      job.lastRunAtMs == null
+        ? t("cron.form.noNextRun")
+        : t("cron.jobState.lastRunAt", { at: formatLastRun(job.lastRunAtMs) });
+    return [delivery, last].filter(Boolean).join(" · ");
   }
   const cadence = job.schedule ? formatCronCadence({ schedule: job.schedule }) : undefined;
   const nextMs = job.enabled ? job.nextRunAtMs : undefined;
@@ -64,10 +69,6 @@ function automationByline(job: CronCompactJob, group: SidebarGroup): string {
           ? t("cron.scheduleLabel.today", { time: formatTimeToday(nextMs) })
           : formatLaterDay(nextMs)
         : undefined;
-  const delivery =
-    job.runningAtMs === undefined && needsDeliveryAttention(job)
-      ? t("cron.runs.deliveryNotDelivered")
-      : undefined;
   return [delivery, next, cadence].filter(Boolean).join(" · ");
 }
 
@@ -187,7 +188,8 @@ export function SidebarAutomations(props: {
   });
   const failedOrStopped = (job: CronCompactJob) =>
     job.autoDisabled || job.lastRunStatus === "error";
-  const failing = (job: CronCompactJob) => failedOrStopped(job) || needsDeliveryAttention(job);
+  const failing = (job: CronCompactJob) =>
+    failedOrStopped(job) || (job.enabled && hasMissedDelivery(job));
   const groups = createMemo(() => {
     const rows: Record<SidebarGroup, CronCompactJob[]> = {
       attention: [],
