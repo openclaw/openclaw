@@ -23,16 +23,22 @@ export function captureSessionRestartOperatorSource(
       );
     }
     const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
-    const sources =
-      claim?.operation === operation && !claim.released && !claim.releaseRequested
-        ? claim.sources
-        : [];
-    return sources.length === 1
-      ? (captureQueuedOperatorRecoverySource(sources[0]?.operatorAuthority) ?? {
-          kind: "unavailable",
-          reason: "no-source",
-        })
-      : { kind: "unavailable", reason: "no-source" };
+    if (claim?.operation !== operation || claim.released || claim.releaseRequested) {
+      return { kind: "unavailable", reason: "no-source" };
+    }
+    const sources = claim.sources;
+    const authority =
+      sources.length === 1
+        ? sources[0]?.operatorAuthority
+        : sources.length === 0 && claim.inputs.length === 1
+          ? claim.inputs[0]?.sourceAdapter?.admittedOperatorAuthority
+          : undefined;
+    return (
+      captureQueuedOperatorRecoverySource(authority) ?? {
+        kind: "unavailable",
+        reason: "no-source",
+      }
+    );
   } catch {
     return { kind: "unavailable", reason: "no-source" };
   }

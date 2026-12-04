@@ -30,6 +30,11 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
+const MISSING_REQUESTER_NOTICE =
+  "I did not resume this run after the Gateway restarted. " +
+  "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
+  "Send a new message to start the task with your current permissions.";
+
 it
   .skipIf(process.platform === "win32")
   .for([
@@ -51,6 +56,7 @@ it
   { timeout: 180_000 },
   async (kind, { signal, onTestFailed, onTestFinished }) => {
     const interruptAnnounce = kind.includes("announcing");
+    const refusesInterruptedAnnounce = kind.endsWith("-crash");
     const preparingAnnounce = kind === "preparing-announcing";
     const rewriteRequesterMarkers =
       kind === "unmarked-requester" || kind === "stale-settle-requester";
@@ -75,6 +81,7 @@ it
     let childStarted = false;
     let childRunId: string | undefined;
     let capturedRunId: string | undefined;
+    let crashedRequesterRunId: string | undefined;
     let finishCaptured: (() => void) | undefined;
     let finishChild: (() => void) | undefined;
     let heldResponse: ServerResponse | undefined;
@@ -439,7 +446,23 @@ it
           event.type === "message" && isRecord(event.message) && event.message.role === "user"
             ? event.message
             : undefined;
-        return message && JSON.stringify(message.content).includes("CAPTURED_CUSTODY_RESULT");
+        // Restart context can repeat a result. Count only its actual completion input.
+        const provenance = asRecord(message?.provenance);
+        const completions = asRecord(message?.["__openclaw"]).subagentCompletions;
+        return (
+          message &&
+          provenance.kind === "inter_session" &&
+          (provenance.sourceTool === "subagent_settle" ||
+            provenance.sourceTool === "subagent_announce") &&
+          Array.isArray(completions) &&
+          completions.some(
+            (completion) =>
+              isRecord(completion) &&
+              completion.runId === capturedRunId &&
+              completion.sessionKey === siblingKey,
+          ) &&
+          JSON.stringify(message.content).includes("CAPTURED_CUSTODY_RESULT")
+        );
       });
     let client: GatewayClient | undefined;
     let phase = "startup";
@@ -630,7 +653,16 @@ it
         if (kind === "nested") {
           expect(readRun(childRunId)).toMatchObject({ pauseReason: "sessions_yield" });
         }
-        if (kind.endsWith("-crash") || retryingRequester) {
+        if (refusesInterruptedAnnounce) {
+          const requesterRunId = readRestartSession(
+            instance.state.agentDir("main"),
+            rootKey,
+          )?.lifecycleRunId;
+          assert(typeof requesterRunId === "string");
+          crashedRequesterRunId = requesterRunId;
+          expect(crashedRequesterRunId).toMatch(/^announce:/);
+        }
+        if (refusesInterruptedAnnounce || retryingRequester) {
           await instance.crashGateway();
         } else {
           const stopping = instance.stopGateway();
@@ -740,7 +772,16 @@ it
             const history = await client!.request<{ messages: unknown[] }>("chat.history", {
               sessionKey: rootKey,
             });
-            if (!retryingRequester && !queuedPrivateAnnounce) {
+            if (refusesInterruptedAnnounce) {
+              const notices = history.messages.filter(
+                (message) => isRecord(message) && message.customType === "run-failed-before-reply",
+              );
+              expect(notices).toHaveLength(1);
+              expect(notices[0]).toMatchObject({
+                content: expect.stringContaining(MISSING_REQUESTER_NOTICE),
+                openclawRunError: { runId: `restart-resume:${crashedRequesterRunId}` },
+              });
+            } else if (!retryingRequester && !queuedPrivateAnnounce) {
               expect(JSON.stringify(history.messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
               expect(history.messages).not.toEqual(
                 expect.arrayContaining([
@@ -773,7 +814,7 @@ it
               ).toBe(true);
             }
             if (interruptAnnounce && !unconsumedAnnounce) {
-              expect(rootReceivedRecovery).toBe(!spawnedRequester);
+              expect(rootReceivedRecovery).toBe(!spawnedRequester && !refusesInterruptedAnnounce);
             }
             // Later child partitions legitimately run with earlier results in history.
             // Join those turns before the second restart tests settled-receipt idempotence.
@@ -784,6 +825,22 @@ it
           },
           { timeout: 30_000 },
         );
+        if (refusesInterruptedAnnounce) {
+          // The saved completion stays in history; a new authenticated request can use it.
+          const followup = await client.request<{ runId: string }>("chat.send", {
+            sessionKey: rootKey,
+            message: "Continue from the child result you already received.",
+            idempotencyKey: randomUUID(),
+            deliver: false,
+          });
+          await vi.waitFor(
+            async () =>
+              expect(
+                await client!.request("agent.wait", { runId: followup.runId, timeoutMs: 1_000 }),
+              ).toMatchObject({ status: "ok" }),
+            { timeout: 30_000 },
+          );
+        }
         phase = "delivered receipt survives another restart";
         await instance.stopGateway();
         await client.stopAndWait();
@@ -797,6 +854,13 @@ it
           expect(JSON.stringify(after.messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
         }
         expect(readRun(capturedRunId)).toMatchObject({ delivery: { status: "delivered" } });
+        if (refusesInterruptedAnnounce) {
+          expect(
+            after.messages.filter(
+              (message) => isRecord(message) && message.customType === "run-failed-before-reply",
+            ),
+          ).toHaveLength(1);
+        }
         expect(instance.logs()).not.toContain("idempotency key conflicts");
         if (kind === "stale-settle-requester") {
           expect(
