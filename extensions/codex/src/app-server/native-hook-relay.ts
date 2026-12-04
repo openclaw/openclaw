@@ -726,8 +726,9 @@ function buildCodexNativeToolMatcher(toolNames: readonly string[] | undefined): 
     }
   }
   const sortedNames = Array.from(nativeNames).toSorted();
-  if (!hasCustomToolName && sortedNames.every((toolName) => /^[A-Za-z0-9_]+$/.test(toolName))) {
+  const spawnPattern = nativeNames.has("spawn_agent") ? "|[a-z0-9_-]+spawn_agent" : "";
+  if (!hasCustomToolName && !spawnPattern && sortedNames.every((n) => /^[A-Za-z0-9_]+$/.test(n))) {
     return sortedNames.join("|");
   }
-  return `(?i)^(?:${sortedNames.map(escapeRegExp).join("|")})$`;
+  return `(?i)^(?:${sortedNames.map(escapeRegExp).join("|")}${spawnPattern})$`;
 }
