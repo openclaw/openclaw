@@ -98,7 +98,13 @@ it("retains the notice until adoption, not preparation, and never replays it aft
   }
 });
 
-it.each(["at", "cron", "every"])("keeps %s notices for the edited slot", async (kind) => {
+const scheduleEdits = [
+  ["at", "at"],
+  ["cron", "cron"],
+  ["every", "every"],
+  ["every", "at"],
+] as const;
+it.each(scheduleEdits)("keeps notices when editing %s to %s", async (from, to) => {
   const adapter = gateway();
   const earlier = Date.parse("2030-01-02T11:00:00Z");
   const later = earlier + 3_600_000;
@@ -112,7 +118,7 @@ it.each(["at", "cron", "every"])("keeps %s notices for the edited slot", async (
       nowMs: () => now,
     }),
   );
-  const schedule = (ms: number) => {
+  const schedule = (kind: typeof from, ms: number) => {
     if (kind === "every") {
       return { kind: "every" as const, everyMs: ms - now };
     }
@@ -125,9 +131,9 @@ it.each(["at", "cron", "every"])("keeps %s notices for the edited slot", async (
           staggerMs: 0,
         };
   };
-  const job = await cron.add(cronTestInput({ ...receiver, schedule: schedule(later) }));
+  const job = await cron.add(cronTestInput({ ...receiver, schedule: schedule(from, later) }));
   await adapter.deferSessionEvent("Bring the umbrella", job, undefined, () => {}, later);
-  const edited = await cron.update(job.id, { schedule: schedule(earlier) });
+  const edited = await cron.update(job.id, { schedule: schedule(to, earlier) });
   expect(await occurrenceNotices(edited, earlier - 1, false, adapter)).toEqual([]);
   expect(await occurrenceNotices(edited, earlier, false, adapter)).toEqual(["Bring the umbrella"]);
   resetSystemEventsForTest();
