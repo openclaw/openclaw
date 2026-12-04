@@ -15,6 +15,7 @@ import type { CliBackendExecuteContext } from "../../plugins/cli-backend.types.j
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { rememberCliForkRequester, readLiveCliForkRequester } from "../cli-fork-requester.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
 import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
 import { SessionManager } from "../sessions/session-manager.js";
@@ -216,15 +217,24 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
   );
   if (requesterId) {
     // Same copied transcript, but message policy invalidated its native checkpoint.
-    const fresh = (reason: "message-policy" | "auth-unknown" = "message-policy") =>
+    const fresh = (
+      reason: "message-policy" | "auth-unknown" = "message-policy",
+      child = target,
+      opener = requesterId,
+    ) =>
       loadCliSessionPromptContext({
         ...context.params,
+        ...child,
+        sessionTarget: child,
         rawTranscriptReseedReason: reason,
         allowRawTranscriptReseed: true,
-        forkRequesterUserEntryId: requesterId,
+        forkRequesterUserEntryId: opener,
+        liveForkRequester: opener
+          ? readLiveCliForkRequester(child, "claude-cli", opener)
+          : undefined,
         forkImageInput: { workspaceDir: dir },
         userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-          target: { ...target, sessionEntry: undefined },
+          target: { ...child, sessionEntry: undefined },
           input: { text: "read the screenshot" },
         }),
       });
@@ -237,6 +247,7 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     context.reusableCliSession = { mode: "none" };
     context.params.cliSessionResumeAt = undefined;
     context.resumeContext = opening.resumeContext;
+    context.freshImageSources = opening.freshImageSources;
     // The task can quote the complete handoff. Only the screened, private copy counts.
     context.params.prompt = opening.resumeContext;
     context.beforeModelRequest = async ({ prompt, prependContext }) => {
@@ -245,11 +256,36 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     };
     await executePreparedCliRun(context, undefined, { forkImages: opening.forkImages });
     expect(execute.mock.calls.at(-1)?.[0].promptContext?.forkInputImages).toBeUndefined();
-    await SessionManager.appendMessageToTranscriptAsync(
+    const taskId = await SessionManager.appendMessageToTranscriptAsync(
       target,
-      makeUserMessage("Later turn", Date.now()),
+      makeUserMessage("Delegate reading the screenshot", Date.now()),
     );
     expect((await fresh()).forkImages).toBeUndefined();
+    const leafKey = "agent:main:leaf";
+    const nested = await forkSessionFromParentTranscript({
+      ...target,
+      parentEntry: { sessionId: target.sessionId, updatedAt: 1 },
+      parentSessionKey: sessionKey,
+      sessionKey: leafKey,
+    });
+    assert(nested.status === "created");
+    const leaf = { ...target, sessionKey: leafKey, sessionId: nested.transcript.sessionId };
+    await upsertSessionEntryCore(leaf, { sessionId: leaf.sessionId, updatedAt: 1 });
+    execute.mockImplementationOnce(async function* () {
+      rememberCliForkRequester(
+        {
+          ...leaf,
+          canonicalKey: leafKey,
+          readSource: { agentId: leaf.agentId, path: leaf.storePath },
+        },
+        leaf,
+        { userEntryId: taskId, run: context.params.admittedRunContext.operationalRunInstance },
+      );
+      yield SUCCESS_RESULT;
+    });
+    context.beforeModelRequest = undefined;
+    await executePreparedCliRun(context, undefined, { forkImages: opening.forkImages });
+    expect((await fresh("message-policy", leaf, taskId)).forkImages).toEqual(opening.forkImages);
   }
   expect(quoted.match(/old stopped reply/gu) ?? []).toHaveLength(
     checkpoint === "compaction summary" ? 1 : 0,

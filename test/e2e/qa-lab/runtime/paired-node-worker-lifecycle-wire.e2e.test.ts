@@ -998,7 +998,7 @@ describe("paired node worker lifecycle wire", () => {
         );
         expect(await describePlacement(gateway, removalKey)).toMatchObject({
           state: "failed",
-          recoveryError: expect.stringContaining("not connected"),
+          recoveryError: expect.stringContaining("Reconnect the original device"),
         });
         await expect(workerNode.publishInventory()).rejects.toBeTruthy();
         await vi.waitFor(

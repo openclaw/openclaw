@@ -447,32 +447,35 @@ describe("applyPatch", () => {
         await fs.writeFile(outsideTarget, "outside\n", "utf8");
       }
       await createRebindableDirectoryAlias({ aliasPath: slot, targetPath: inside });
-      const patch =
-        operation === "remove"
-          ? buildDeletePatch("slot/target.txt")
-          : buildAddFilePatch("slot/nested/deep/file.txt", "safe");
-      const checkedPath =
-        operation === "remove" ? ["slot"] : ["slot", "nested", "deep", "file.txt"];
+      if (operation === "mkdir") {
+        await expect(
+          applyPatch(buildAddFilePatch("slot/nested/deep/file.txt", "safe"), {
+            cwd: dir,
+            workspaceOnly: true,
+            // Inject the rebind after queue admission, before the guarded write.
+            prepareHostFileMutation: async () => {
+              await createRebindableDirectoryAlias({ aliasPath: slot, targetPath: outside });
+              return { assertCurrent: () => {} };
+            },
+          }),
+        ).rejects.toSatisfy(isHostRootEscapeError);
+        await expect(fs.readlink(slot)).resolves.toBe(outside);
+        await expectMissingPath(fs.stat(path.join(outside, "nested")));
+        return;
+      }
       await withRealpathSymlinkRebindRace({
-        realpathApi: operation === "remove" ? "native-sync" : undefined,
-        shouldFlip: (input) => input.endsWith(path.join(...checkedPath)),
+        realpathApi: "native-sync",
+        shouldFlip: (input) => input.endsWith(path.join(path.sep, "slot")),
         symlinkPath: slot,
         symlinkTarget: outside,
         timing: "before-realpath",
         run: async () => {
-          const pending = applyPatch(patch, { cwd: dir, workspaceOnly: true });
-          if (operation === "remove") {
-            await expect(pending).rejects.toSatisfy(isHostRootEscapeError);
-          } else {
-            await expect(pending).rejects.toMatchObject({ name: "FsSafeError", code: "symlink" });
-          }
+          await expect(
+            applyPatch(buildDeletePatch("slot/target.txt"), { cwd: dir, workspaceOnly: true }),
+          ).rejects.toSatisfy(isHostRootEscapeError);
         },
       });
-      if (operation === "remove") {
-        await expect(fs.readFile(outsideTarget, "utf8")).resolves.toBe("outside\n");
-      } else {
-        await expectMissingPath(fs.stat(path.join(outside, "nested")));
-      }
+      await expect(fs.readFile(outsideTarget, "utf8")).resolves.toBe("outside\n");
     },
   );
 
