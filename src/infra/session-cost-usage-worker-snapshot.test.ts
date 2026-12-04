@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { SESSION_USAGE_TABLES_SQL } from "../state/openclaw-agent-session-usage-schema.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import {
   createUsageCheckpoint,
@@ -77,7 +78,7 @@ function cacheDatabase() {
   db.exec(`CREATE TABLE cache_entries (
     scope TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT, blob BLOB,
     expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
-  )`);
+  ); ${SESSION_USAGE_TABLES_SQL}`);
   return db;
 }
 function reportFile(filePath: string, inode: number): UsageCostTranscriptFile {
@@ -129,6 +130,11 @@ function writeRollup(
     ON CONFLICT (scope, key) DO UPDATE SET
       value_json = excluded.value_json, blob = excluded.blob, updated_at = excluded.updated_at`);
   upsert.run(USAGE_COST_ROLLUP_SCOPE, key, encoded.valueJson, encoded.blob, timestamp);
+  // Report rows are not read here; the source row marks them current for this rollup.
+  db.prepare(
+    `INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at)
+     VALUES (?, ?, ?) ON CONFLICT (rollup_key) DO UPDATE SET rollup_updated_at = excluded.rollup_updated_at`,
+  ).run(key, pricingFingerprint, timestamp);
   for (const partition of encoded.partitions ?? []) {
     const dated = usageCostPartitionKey(key, partition.date);
     upsert.run(USAGE_COST_PARTITION_SCOPE, dated, partition.valueJson, partition.blob, timestamp);
