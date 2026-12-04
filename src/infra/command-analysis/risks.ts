@@ -26,7 +26,10 @@ import {
   buildCommandPayloadArgvCandidates,
   commandArgvKey,
   stripLeadingEnvAssignments,
+  walkPayloadArgvs,
   type CommandPayloadArgvCandidates,
+  type PayloadWalkLevel,
+  type PayloadWalkStep,
 } from "./payload-walk.js";
 
 type CommandCarrierHit = {
@@ -292,78 +295,31 @@ export type GuardedPayloadCandidates = {
   incomplete: boolean;
 };
 
-/**
- * The guard's own payload walk. Beyond the carrier/shell-wrapper set it sees through the
- * transparent wrappers the guard-scoped grammar tables, and it treats an `eval`/`flock -c`
- * shell string as a line (returned in `shellLines` for `explainShellCommand`) rather than
- * flattening it with `splitShellArgs`. Reaching `MAX_WRAPPER_PAYLOAD_DEPTH` is reported as
- * `incomplete`, never as a complete candidate set.
- */
-export function buildGuardedPayloadCandidates(
-  argv: string[],
-  seenArgv = new Set<string>(),
-  depth = 0,
-  maxDepth = MAX_WRAPPER_PAYLOAD_DEPTH,
-): GuardedPayloadCandidates {
-  const key = commandArgvKey(argv);
-  if (seenArgv.has(key)) {
-    return { candidates: argv.length > 0 ? [argv] : [], shellLines: [], incomplete: false };
-  }
-  seenArgv.add(key);
-  const candidates: string[][] = [];
-  const shellLines: string[] = [];
-  const seenCandidates = new Set<string>();
-  let incomplete = false;
-  const addCandidate = (candidate: string[]): void => {
-    if (candidate.length === 0) {
-      return;
-    }
-    const candidateKey = commandArgvKey(candidate);
-    if (seenCandidates.has(candidateKey)) {
-      return;
-    }
-    seenCandidates.add(candidateKey);
-    candidates.push(candidate);
-  };
-  const merge = (nested: GuardedPayloadCandidates): void => {
-    for (const candidate of nested.candidates) {
-      addCandidate(candidate);
-    }
-    for (const line of nested.shellLines) {
-      shellLines.push(line);
-    }
-    incomplete = incomplete || nested.incomplete;
-  };
-  const descend = (inner: string[]): void => {
-    if (depth >= maxDepth) {
-      incomplete = true;
-      return;
-    }
-    merge(buildGuardedPayloadCandidates(inner, seenArgv, depth + 1, maxDepth));
-  };
-
+/** One guard level: the executed argv plus the payloads its own grammar sees through. */
+function visitGuardedLevel(argv: string[]): PayloadWalkLevel {
   const assignmentStrippedArgv = stripLeadingEnvAssignments(argv);
   const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv);
   const executableArgv = carriedArgv ?? assignmentStrippedArgv;
-  addCandidate(executableArgv);
+  const steps: PayloadWalkStep[] = [];
   if (carriedArgv) {
-    descend(carriedArgv);
+    steps.push({ walkArgv: carriedArgv });
   }
   const wrapperPayloadArgv = resolveWrapperPayloadCommandArgv(executableArgv);
   if (wrapperPayloadArgv) {
-    descend(wrapperPayloadArgv);
+    steps.push({ walkArgv: wrapperPayloadArgv });
   }
+  let incomplete = false;
   const shellStringPayload = resolveShellStringCarrierPayload(executableArgv);
   if (shellStringPayload !== null) {
     if (SHELL_SYNTAX_PAYLOAD_PATTERN.test(shellStringPayload)) {
-      shellLines.push(shellStringPayload);
+      steps.push({ shellLine: shellStringPayload });
     } else {
       const innerArgv = splitShellArgs(shellStringPayload);
       if (innerArgv === null) {
         // Broken quoting hides the payload; nothing can be ruled out.
         incomplete = true;
       } else if (innerArgv.length > 0) {
-        descend(innerArgv);
+        steps.push({ walkArgv: innerArgv });
       }
       // A blank or comment-only payload splits to no words: it runs nothing, so the walk
       // is complete. Such a payload must not feed the raw fail-closed rule.
@@ -373,12 +329,39 @@ export function buildGuardedPayloadCandidates(
   if (shellWrapperPayload) {
     const innerArgv = splitShellArgs(shellWrapperPayload);
     if (innerArgv) {
-      descend(innerArgv);
+      steps.push({ walkArgv: innerArgv });
     } else {
-      addCandidate([shellWrapperPayload]);
+      steps.push({ literalCandidates: [[shellWrapperPayload]] });
     }
   }
-  return { candidates, shellLines, incomplete };
+  return { candidates: executableArgv.length > 0 ? [executableArgv] : [], steps, incomplete };
+}
+
+/**
+ * The guard's own payload walk. Beyond the carrier/shell-wrapper set it sees through the
+ * transparent wrappers the guard-scoped grammar tables, and it treats an `eval`/`flock -c`
+ * shell string as a line (returned in `shellLines` for `explainShellCommand`) rather than
+ * flattening it with `splitShellArgs`. Reaching `MAX_WRAPPER_PAYLOAD_DEPTH` is reported as
+ * `incomplete`, never as a complete candidate set. It runs on the same iterative engine as
+ * the policy walk, so it cannot exhaust the process stack either.
+ */
+export function buildGuardedPayloadCandidates(
+  argv: string[],
+  seenArgv = new Set<string>(),
+  depth = 0,
+  maxDepth = MAX_WRAPPER_PAYLOAD_DEPTH,
+): GuardedPayloadCandidates {
+  const result = walkPayloadArgvs(argv, {
+    seenArgv,
+    startDepth: depth,
+    maxDepth,
+    visit: visitGuardedLevel,
+  });
+  return {
+    candidates: result.candidates,
+    shellLines: result.shellLines,
+    incomplete: result.incomplete,
+  };
 }
 
 type ShellPositionalCarrierPlan = { kind: "all" } | { kind: "indexes"; indexes: number[] };

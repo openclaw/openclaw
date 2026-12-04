@@ -33,6 +33,18 @@ function expectGuardCandidates(argv: string[], expectedPayloadArgv: string[]): v
   expect(buildGuardedPayloadCandidates(argv).candidates).toContainEqual(expectedPayloadArgv);
 }
 
+// The reduced-stack probe below runs the repo's own tsx loader (this repo resolves `.js`
+// specifiers to `.ts`), so it needs the checkout root next to the test file:
+// `src/infra/command-analysis` → three levels up. There is no cwd fallback: without the loader
+// the probe cannot run at all, so a missing root fails the test instead of choosing another.
+function resolveRepoRoot(): string {
+  const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+  if (!existsSync(join(repoRoot, "scripts", "tsx.mjs"))) {
+    throw new Error(`command-analysis reduced-stack probe needs the checkout root: ${repoRoot}`);
+  }
+  return repoRoot;
+}
+
 function expectGuarded(
   argv: string[],
   expectedCandidates: string[][],
@@ -255,26 +267,27 @@ describe("command-analysis risks", () => {
   });
 
   it("returns the same bounded walk under a reduced process stack", () => {
-    // One frame per chain level, no JS stack frame per level: a reduced process stack must
-    // not change the verdict. The recursive walk this replaced overflowed right here.
-    const repoRoot = [
-      process.cwd(),
-      fileURLToPath(new URL("../../../../", import.meta.url)),
-      fileURLToPath(new URL("../../", import.meta.url)),
-    ].find((directory) => existsSync(join(directory, "scripts", "tsx.mjs")));
-    expect(repoRoot).toBeDefined();
-    const probePath = join(tmpdir(), `command-payload-walk-${process.pid}-${Date.now()}.mts`);
+    // One frame per chain level, no JS stack frame per level: a reduced process stack must not
+    // change either walk's verdict. The recursive walks this replaced overflowed right here —
+    // the policy walk on deep carrier chains, the guard walk inside the guard path.
+    const repoRoot = resolveRepoRoot();
+    const probePath = join(tmpdir(), `payload-walk-${process.pid}-${Date.now()}.mts`);
     const moduleUrl = new URL("./risks.ts", import.meta.url).href;
+    const guardModuleUrl = new URL("../exec-control-command-guard.ts", import.meta.url).href;
     writeFileSync(
       probePath,
       [
-        `const { buildCommandPayloadArgvCandidates } = await import(${JSON.stringify(moduleUrl)});`,
+        `const { buildCommandPayloadArgvCandidates, buildGuardedPayloadCandidates } = await import(${JSON.stringify(moduleUrl)});`,
+        `const { detectUnsafeExecControlShellCommand } = await import(${JSON.stringify(guardModuleUrl)});`,
         `const chain = (count) => [...Array(count).fill("env"), "sqlite3", "db"];`,
         `const report = [];`,
         `for (const count of [512, 513, 2000, 16384]) {`,
         `  const walk = buildCommandPayloadArgvCandidates(chain(count));`,
         "  report.push(`${count}:${walk.candidates.length}:${walk.incomplete}`);",
         `}`,
+        `const guarded = buildGuardedPayloadCandidates(chain(600), new Set(), 0, 512);`,
+        "  report.push(`guard-walk:${guarded.candidates.length}:${guarded.incomplete}`);",
+        `report.push(\`guard-path:\${await detectUnsafeExecControlShellCommand("env ".repeat(600) + "sqlite3 db .tables")}\`);`,
         `console.log(report.join(" "));`,
       ].join("\n"),
     );
@@ -282,15 +295,17 @@ describe("command-analysis risks", () => {
       const probe = spawnSync(
         process.execPath,
         ["--stack-size=96", "--import", join(repoRoot, "scripts", "tsx.mjs"), probePath],
-        { cwd: repoRoot, encoding: "utf8", timeout: 120_000 },
+        { cwd: repoRoot, encoding: "utf8", timeout: 180_000 },
       );
       expect(probe.stderr).not.toContain("RangeError");
-      expect(probe.stdout.trim()).toBe("512:512:false 513:513:true 2000:513:true 16384:513:true");
+      expect(probe.stdout.trim()).toBe(
+        "512:512:false 513:513:true 2000:513:true 16384:513:true guard-walk:514:true guard-path:null",
+      );
       expect(probe.status).toBe(0);
     } finally {
       rmSync(probePath, { force: true });
     }
-  }, 180_000);
+  }, 300_000);
 
   it("pins the exact depth boundary of the policy walk", () => {
     const chain = (count: number): string[] => [
