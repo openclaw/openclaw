@@ -352,7 +352,9 @@ run_update_smoke() {
   assert_update_smoke_offline
   # The idle container owns no Gateway service; exercise the baseline updater
   # before checking the candidate's already-current idle behavior independently.
+  local resident_update=""
   run_update_candidate "$UPDATE_BASELINE_VERSION" applied --no-restart
+  assert_update_smoke_offline
   echo "==> Verify candidate already-current no-op without a Gateway service"
   run_update_candidate "$UPDATE_EXPECT_VERSION" already-current
   assert_update_smoke_offline
@@ -399,6 +401,56 @@ NODE
   [[ "$fresh_version" == "$UPDATE_EXPECT_VERSION" ]]
 }
 
+# A resident updater's --no-restart receipt proves preparation, not an installed update.
+# Start the same PATH entry a user would, then stop it before the idle no-op probe.
+activate_resident_update() (
+  local prepared="$1" log_dir gateway_pid deadline result
+  log_dir="$(mktemp -d)"
+  trap 'if [[ -n "${gateway_pid:-}" ]]; then
+    kill "$gateway_pid" 2>/dev/null || true
+    wait "$gateway_pid" || true
+  fi
+  rm -rf "$log_dir"' EXIT
+  export OPENCLAW_ALLOW_ROOT=1
+  OPENCLAW_GATEWAY_TOKEN="$(node -p 'require("node:crypto").randomBytes(24).toString("hex")')"
+  export OPENCLAW_GATEWAY_TOKEN
+  echo "==> Start foreground Gateway to activate the prepared release"
+  openclaw gateway run --bind loopback --allow-unconfigured >"$log_dir/gateway.log" 2>&1 &
+  gateway_pid=$!
+  deadline=$((SECONDS + INSTALL_COMMAND_TIMEOUT))
+  while (( SECONDS < deadline )) && kill -0 "$gateway_pid" 2>/dev/null; do
+    if timeout --kill-after=2s 15s openclaw update status --json --timeout 10 \
+      >"$log_dir/status.json" 2>"$log_dir/status.err" && [[ -s "$log_dir/status.json" ]]; then
+      result=0
+      node - "$prepared" "$log_dir/status.json" "$UPDATE_EXPECT_VERSION" <<'NODE' || result=$?
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { runId, buildId } = JSON.parse(process.argv[2]);
+const { activeRun, lastRun, releaseStatus } = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const version = process.argv[4];
+if (activeRun?.runId === runId || !lastRun) process.exit(2);
+assert.equal(lastRun.runId, runId, "installer smoke observed a different update run");
+assert.equal(lastRun.phase, "finished");
+assert.equal(lastRun.status, "succeeded", "installer update did not activate successfully");
+assert.equal(releaseStatus?.selectedRelease?.version, version);
+assert.equal(releaseStatus?.selectedRelease?.build, buildId);
+if (releaseStatus.gateway?.kind !== "responding") process.exit(2);
+assert.equal(releaseStatus.gateway.version, version);
+assert.equal(releaseStatus.gateway.buildId, buildId);
+NODE
+      if [[ "$result" == "0" ]]; then
+        echo "==> Verified resident update activation: $UPDATE_EXPECT_VERSION"
+        return 0
+      fi
+      [[ "$result" == "2" ]] || break
+    fi
+    sleep 1
+  done
+  echo "ERROR: resident update did not reach verified activation" >&2
+  cat "$log_dir/gateway.log" "$log_dir/status.json" "$log_dir/status.err" >&2
+  return 1
+)
+
 run_update_candidate() {
   local UPDATE_BASELINE_VERSION="$1"
   local expected_outcome="$2"
@@ -434,7 +486,14 @@ run_update_candidate() {
     fi
   fi
 
-  UPDATE_JSON="$UPDATE_JSON" \
+  local selected_status="" verified_result
+  if [[ "$expected_outcome" == "already-current" && -n "${resident_update:-}" ]]; then
+    selected_status="$(OPENCLAW_ALLOW_ROOT=1 timeout --kill-after=2s 15s openclaw update status --json --timeout 10)"
+  fi
+  verified_result="$(
+    RESIDENT_UPDATE="${resident_update:-}" \
+    SELECTED_STATUS="$selected_status" \
+    UPDATE_JSON="$UPDATE_JSON" \
     UPDATE_EXPECT_VERSION="$UPDATE_EXPECT_VERSION" \
     UPDATE_BASELINE_VERSION="$UPDATE_BASELINE_VERSION" \
     UPDATE_EXPECT_OUTCOME="$expected_outcome" \
@@ -487,7 +546,28 @@ if (!["applied", "already-current"].includes(expectedOutcome)) {
   throw new Error(`unknown expected update outcome ${expectedOutcome}`);
 }
 const noOp = expectedOutcome === "already-current";
+if (!noOp && payload.status === "running" && payload.phase === "activating") {
+  const { runId, target, before, after, steps } = payload;
+  if (!runId || typeof runId !== "string" || before?.version !== baselineVersion ||
+      target?.kind !== "package" || target.version !== expectedVersion ||
+      after?.version !== expectedVersion || typeof after.buildId !== "string" || !after.buildId ||
+      !Array.isArray(steps) || !["prepare:pack", "prepare:install", "candidate-release-check"].every(
+        (name) => steps.some((step) => step.step === name && step.status === "completed"),
+      )) {
+    throw new Error("invalid preparation receipt for resident installer update");
+  }
+  process.stdout.write(JSON.stringify({ runId, buildId: after.buildId }));
+  process.exit(0);
+}
 function verifyInstalledBuild(expectedBuild = process.env.INSTALLED_BUILD_BEFORE) {
+  if (process.env.RESIDENT_UPDATE) {
+    const { buildId } = JSON.parse(process.env.RESIDENT_UPDATE);
+    const selected = JSON.parse(process.env.SELECTED_STATUS).releaseStatus?.selectedRelease;
+    if (selected?.version !== expectedVersion || selected.build !== buildId) {
+      throw new Error("already-current update changed or omitted installed build identity");
+    }
+    return;
+  }
   const fs = require("node:fs");
   const before = String(process.env.INSTALLED_BUILD_BEFORE || "");
   const after = JSON.parse(fs.readFileSync(String(process.env.BUILD_INFO || ""), "utf8")).buildId;
@@ -524,7 +604,7 @@ if (wrappedRun) {
   }
 } else if (noOp && typeof payload.runId === "string") {
   // Release-aware updaters (src/update) can report the bare update run record.
-  if (payload.status !== "skipped" || payload.reason !== "already-current") {
+  if (payload.phase !== "finished" || payload.status !== "skipped" || payload.reason !== "already-current") {
     throw new Error(
       `expected skipped already-current update record, got ${JSON.stringify([payload.status, payload.reason, payload.phase])}`,
     );
@@ -612,6 +692,15 @@ if (!doctorSucceeded && !doctorWasAdvisory) {
   throw new Error(`openclaw doctor step failed: ${JSON.stringify(doctorStep)}`);
 }
 NODE
+  )"
+  if [[ -n "$verified_result" ]]; then
+    if [[ "$expected_outcome" == "applied" ]]; then
+      activate_resident_update "$verified_result"
+      resident_update="$verified_result"
+    else
+      printf '%s\n' "$verified_result"
+    fi
+  fi
 
   echo "==> Verify updated version"
   print_install_audit "updated install"

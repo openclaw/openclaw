@@ -352,7 +352,7 @@ function runUpdateJson(
   return runCommand(testNodeExecPath, ["-"], {
     input: extractScript(
       SMOKE_RUNNER_PATH,
-      /UPDATE_JSON="\$UPDATE_JSON" \\\n[\s\S]*?node - <<'NODE'\n([\s\S]*?)\nNODE\n\n {2}echo "==> Verify updated version"/u,
+      /UPDATE_JSON="\$UPDATE_JSON" \\\n[\s\S]*?node - <<'NODE'\n([\s\S]*?)\nNODE\n/u,
     ),
     env: {
       ...process.env,
