@@ -191,6 +191,7 @@ beforeAll(async () => {
     agents: {
       defaults: {
         workspace: state.workspaceDir,
+        sandbox: { workspaceRoot: state.path("sandboxes") },
         skipBootstrap: true,
         model: { primary: "claude-cli/sonnet" },
       },
@@ -473,7 +474,7 @@ it.for(["personal", "workspace"] as const)(
     };
     const completionTurn = await prepareTurn(name, true, signal);
     expect(humanDefinitions.library).toBeDefined();
-    expect(humanDefinitions.workshop !== undefined).toBe(defaultTarget === "workspace");
+    expect(humanDefinitions.workshop).toBeDefined();
     // Same definitions on the completion turn keep Claude's cached prefix.
     expect({
       library: await workshopDefinition(completionTurn, "skill_library"),
@@ -485,9 +486,12 @@ it.for(["personal", "workspace"] as const)(
       text: expect.stringContaining("needs a fresh message from the person"),
     });
     expect(personalCalls).toEqual([]);
-    if (defaultTarget === "workspace") {
+    const workshop = await completionTurn.call("skill_workshop", { action: "list" });
+    if (defaultTarget === "personal") {
+      expect(workshop.text).toContain("authors only their personal library");
+    } else {
       // Unsandboxed workspace Workshop calls keep the ordinary no-grant rule.
-      expect((await completionTurn.call("skill_workshop", { action: "list" })).isError).toBe(false);
+      expect(workshop.isError).toBe(false);
     }
   },
 );
