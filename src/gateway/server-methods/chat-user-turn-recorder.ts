@@ -143,13 +143,14 @@ export function createGatewayChatUserTurnController(params: {
     !mentionClient?.internal?.syntheticClient &&
     (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user");
   const sourceClients = humanInput ? normalizeMessageClientSources([request.clientInfo]) : [];
-  const senderTimeZone = humanInput
-    ? resolveReportedTimeZone(
-        recoveredInput
-          ? asOptionalRecord(recoveredInput.target.message["__openclaw"]?.transport)?.senderTimeZone
-          : request.clientInfo?.timeZone,
-      )
-    : undefined;
+  const recordedZone = asOptionalRecord(
+    recoveredInput?.target.message["__openclaw"]?.transport,
+  )?.senderTimeZone;
+  const senderTimeZone = recoveredInput
+    ? recordedZone === null
+      ? null
+      : resolveReportedTimeZone(recordedZone)
+    : admission.senderTimeZone;
   const baseInput: UserTurnInput = {
     ...params.transcript,
     ...(request.goalOperation?.action === "resume" ? { display: false } : {}),

@@ -195,6 +195,7 @@ export async function admitChatSend(
   let replyTargets: ReturnType<typeof captureChatSendReplyTargets> | undefined;
   let gatewayWorkAdmission: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
   let localGoalAdmission = false;
+  let senderTimeZone: string | null | undefined;
   let localInputAdmission = false;
   let commitInitialInput = false;
   let runtimeGoal: "local" | "worker" | undefined;
@@ -323,6 +324,7 @@ export async function admitChatSend(
           throw new Error(SESSION_INCARNATION_CHANGED);
         }
         admittedSessionEntry = latestEntry;
+        senderTimeZone = latestSession.senderTimeZone;
         const requestConflict = resolveChatSendRequestConflict(
           { ...params, session: { ...session, entry: latestEntry } },
           retryComparison,
@@ -654,6 +656,7 @@ export async function admitChatSend(
       armOperatorRunCancellation: capturedOperator.armCancellation,
       retireOperatorRunCancellation: capturedOperator.retireCancellation,
       admittedSessionSettings,
+      senderTimeZone,
       admittedSessionId,
       expectedActiveReplyOperation: replyTargets?.expectedActiveReplyOperation,
       sourceRef,

@@ -17,6 +17,7 @@ import {
 } from "../../config/sessions/transcript-write-context.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import {
   isCompetingSessionControllerWorkActive,
@@ -31,9 +32,11 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
+import { isBrowserOperatorUiClient, isWebchatClient } from "../../utils/message-channel.js";
 import type { registerChatAbortController } from "../chat-abort.js";
 import { ExpectedProfileMismatchError } from "../expected-profile.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
+import { hasInvitedSessionWriter } from "../session-sharing-read.js";
 import { captureGatewayClientUploadCommitGuard } from "../upload-policy.js";
 import { formatForLog } from "../ws-log.js";
 import { readPreRegisteredRun, writePreRegisteredChatAbort } from "./chat-abort-authorization.js";
@@ -127,18 +130,33 @@ export async function withCurrentChatSendRetry(
   },
   ownPendingAttemptId: string,
   consume: (
-    session: Parameters<Parameters<typeof withCurrentChatSendSession>[0]["consume"]>[0],
+    session: Parameters<Parameters<typeof withCurrentChatSendSession>[0]["consume"]>[0] & {
+      senderTimeZone?: string | null;
+    },
     comparison: ChatSendRetryComparison | undefined,
   ) => void,
 ) {
+  const webchat =
+    isBrowserOperatorUiClient(params.request.clientInfo) ||
+    isWebchatClient(params.request.clientInfo);
   const withCurrent = <T>(read: (session: Parameters<typeof consume>[0]) => T) =>
     withCurrentChatSendSession({
       session: params.session,
       getRuntimeConfig: params.context.getRuntimeConfig,
-      includeMembership: Boolean(params.withPreparedCurrent),
+      includeMembership: webchat || Boolean(params.withPreparedCurrent),
       includeActivePath: params.request.p.queueMode !== "steer",
       consume: (latest, membership, assertSourceCurrent) => {
-        const consumeCurrent = () => read(latest);
+        const members = membership.get(latest.legacyKey ?? latest.canonicalKey) ?? [];
+        const consumeCurrent = () =>
+          read(
+            webchat && hasInvitedSessionWriter(latest, members)
+              ? {
+                  ...latest,
+                  senderTimeZone:
+                    resolveReportedTimeZone(params.request.clientInfo?.timeZone) ?? null,
+                }
+              : latest,
+          );
         if (params.withPreparedCurrent) {
           return params.withPreparedCurrent(
             {
@@ -147,7 +165,7 @@ export async function withCurrentChatSendRetry(
               sessionKey: latest.canonicalKey,
               entry: latest.entry,
               readSource: latest.capturedReadSource,
-              members: membership.get(latest.legacyKey ?? latest.canonicalKey) ?? [],
+              members,
             },
             consumeCurrent,
             assertSourceCurrent,

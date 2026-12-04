@@ -519,7 +519,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
         },
       },
       extra: {
-        SenderTimeZone: conversationRef.timezone,
+        SenderTimeZone: isDirectMessage ? undefined : conversationRef.timezone,
         GroupSubject: !isDirectMessage ? conversationType : undefined,
         ReplyToIsQuote: quoteInfo ? true : undefined,
       },

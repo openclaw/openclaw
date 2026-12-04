@@ -295,6 +295,11 @@ describe("buildInboundUserContext", () => {
       },
     },
     {
+      name: "distinguishes an unknown shared sender zone from the ordinary direct clock",
+      context: { SenderTimeZone: null },
+      expected: { sender_time_zone: null },
+    },
+    {
       name: "omits invalid timestamps instead of throwing",
       context: { ChatType: "group", MessageSid: "msg-with-bad-ts", Timestamp: 1e20 },
       expected: { timestamp: undefined },

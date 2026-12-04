@@ -433,7 +433,8 @@ export function buildInboundUserContext(
         ? senderIdentity
         : undefined,
     timestamp: timestampStr,
-    sender_time_zone: senderTimeZone,
+    sender_time_zone:
+      senderTimeZone ?? (!isDirect || ctx.SenderTimeZone === null ? null : undefined),
     source_modality: resolveInboundSourceModality(ctx),
     group_subject: normalizePromptMetadataString(ctx.GroupSubject),
     group_channel: normalizePromptMetadataString(ctx.GroupChannel),
