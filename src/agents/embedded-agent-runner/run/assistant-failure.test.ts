@@ -3,7 +3,12 @@ import type { AddressInfo } from "node:net";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../../../packages/ai/src/types.js";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
+import {
+  buildExternalRunFailureReply,
+  resolveReplyFailureSummary,
+} from "../../../auto-reply/reply/agent-runner-failure-reply.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   type AssistantMessage,
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
@@ -15,6 +20,7 @@ import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-
 import { createApiKeyCredential } from "../../auth-profiles/credential-fixtures.test-support.js";
 import { classifyAssistantFailoverReason } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { FailoverError } from "../../failover-error.js";
+import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
 import { resolveAgentRunErrorLifecycleFields } from "../../run-termination.js";
 import {
@@ -281,6 +287,46 @@ describe("handleEmbeddedAssistantFailure", () => {
     });
     expect(fixture.advanceAuthProfile).not.toHaveBeenCalled();
     expect(fixture.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+  });
+
+  it("shows a refused local Ollama as not responding in the reply", async () => {
+    const input = makeAssistantFailureInput(
+      {
+        provider: "ollama",
+        model: "local-test",
+        content: [],
+        errorMessage: "connect ECONNREFUSED",
+        errorCode: "ECONNREFUSED",
+        errorType: "local_daemon_connection_refused",
+      },
+      { fallbackConfigured: false },
+    );
+    input.providerOwner = {
+      id: "ollama",
+      classifyFailoverReason: (error) =>
+        error.errorType === "local_daemon_connection_refused" ? "route_unavailable" : undefined,
+    };
+    const error = await runWithModelFallback({
+      cfg: {},
+      provider: "ollama",
+      model: "local-test",
+      skipAuthProfileRuntime: true,
+      run: async () => {
+        await handleEmbeddedAssistantFailure(input);
+        throw new Error("expected the refused route to surface");
+      },
+    }).catch((err: unknown) => err);
+    const message = formatErrorMessage(error);
+    const failoverFacts = resolveReplyFailoverFacts(error, message);
+    expect(
+      buildExternalRunFailureReply(
+        { message, error },
+        {
+          failoverFacts,
+          failureSummary: resolveReplyFailureSummary({ error, message, facts: failoverFacts }),
+        },
+      ).text,
+    ).toBe("Ollama isn’t responding. Check that it’s running.");
   });
 
   it("surfaces storage failure without replaying the run or rotating credentials", async () => {
