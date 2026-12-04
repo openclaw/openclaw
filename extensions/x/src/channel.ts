@@ -25,9 +25,14 @@ import { normalizeXReplyTarget } from "./target.js";
 
 const send = async (params: Parameters<typeof sendXDelivery>[0]) =>
   (await import("./send.js")).sendXDelivery(params);
+const sendRouted = async (params: Parameters<typeof sendXDelivery>[0]) =>
+  send({ ...params, routedReply: params.routedReply ?? {} });
 const senderGuidance =
   "X turns come from verified users and guests. Every turn starts with a host-generated sender line. Verified users may request work sessions; guests receive repository answers only.";
-const message = defineChannelMessageAdapter({ id: "x", send: { text: send, media: send } });
+const message = defineChannelMessageAdapter({
+  id: "x",
+  send: { text: sendRouted, media: sendRouted },
+});
 
 export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
   id: "x",
@@ -175,15 +180,19 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
     // Keep a reply's images on one post; `payload` is declared only to enable that grouping.
     sendPayloadGroupsMedia: true,
     deliveryCapabilities: { durableFinal: { payload: true } },
-    sendText: send,
-    sendMedia: send,
+    sendText: sendRouted,
+    sendMedia: sendRouted,
     // The native sender chunks the complete payload once, preserving its reply chain and signature.
     sendPayload: async (ctx) => {
-      const result = await send({
+      const result = await sendRouted({
         ...ctx,
         text: ctx.payload.text ?? "",
         mediaUrl: ctx.payload.mediaUrl,
         mediaUrls: ctx.payload.mediaUrls,
+        routedReply: {
+          isError: ctx.payload.isError,
+          isStatusNotice: ctx.payload.isStatusNotice,
+        },
       });
       await ctx.onDeliveryResult?.(result);
       return result;
