@@ -1,5 +1,6 @@
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
+import { isSubagentCompletionSourceId } from "../agents/subagents/registry/subagent-controller-inputs.js";
 import { subagentRegistryLog } from "../agents/subagents/registry/subagent-registry-lifecycle-log.js";
 import {
   listLiveSubagentSessions,
@@ -18,7 +19,9 @@ import {
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
+import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { getRpcSourceForSignal } from "../sessions/session-controller.rpc-sources.js";
@@ -40,6 +43,10 @@ export type SessionIdentity = {
   scheduledAutomation?: boolean;
   parked?: boolean;
   directChat?: boolean;
+  /** The live root owns its captured requester, even before a backend run starts. */
+  interruptedOperation?: ReplyOperation;
+  /** Registry-owned completion preparation is not a later yielded root's requester. */
+  completionInput?: true;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
 };
 
@@ -52,9 +59,7 @@ export async function selectLiveRestartResumeSessions(
   const independentRoots = new Set<string>();
   const promotedChildRuns = new Map<string, Set<string>>();
   const chatRoots = new Set<string>();
-  const inputs: Array<
-    Partial<SessionIdentity> & { sessionKey: string; ownsInterruptedTurn?: boolean }
-  > = [];
+  const inputs: Array<Partial<SessionIdentity> & { sessionKey: string }> = [];
   const add = (input: (typeof inputs)[number]) => inputs.push(input);
   const select = async (input: (typeof inputs)[number]) => {
     const inputAgentId =
@@ -87,10 +92,10 @@ export async function selectLiveRestartResumeSessions(
       chatRoots.add(key);
     }
     const existing = sessions.get(key);
-    const independentSource = root === start && input.ownsInterruptedTurn === true;
+    const independentSource = root === start && input.interruptedOperation !== undefined;
     const operatorSource =
       root === start
-        ? input.ownsInterruptedTurn && input.needsResume === false
+        ? input.interruptedOperation && input.needsResume === false
           ? undefined
           : input.operatorSource
         : root.operatorSource;
@@ -119,6 +124,8 @@ export async function selectLiveRestartResumeSessions(
     const selected = sessions.get(key)!;
     if (independentSource && input.needsResume !== false) {
       selected.operatorSource = operatorSource;
+      selected.interruptedOperation = input.interruptedOperation;
+      selected.completionInput = input.completionInput;
       independentRoots.add(key);
     } else if (!independentRoots.has(key) && root.sourceChildRunId) {
       const children = promotedChildRuns.get(key) ?? new Set<string>();
@@ -168,7 +175,12 @@ export async function selectLiveRestartResumeSessions(
       sessionId: operation.sessionId,
       storePath: target?.physicalStorePath ?? target?.storeScope,
       operatorSource: captureSessionRestartOperatorSource(operation),
-      ownsInterruptedTurn: true,
+      interruptedOperation: operation,
+      ...(input?.continuationCaller ||
+      isSubagentCompletionSourceId(input?.sourceTurnId) ||
+      isCompletionReportInputProvenance(provenance)
+        ? { completionInput: true as const }
+        : {}),
       directChat: Boolean(directChat),
       scheduledAutomation,
       // Completed replies can retain execution custody only to settle workspace uploads.

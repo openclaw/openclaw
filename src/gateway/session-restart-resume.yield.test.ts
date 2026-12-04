@@ -204,6 +204,7 @@ it.for([
     try {
       await persistRunningSessionsForRestart({ cfg });
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
+        sourceRunId: runId,
         operatorSource: requesterSource,
       });
       if (source === "lost") {

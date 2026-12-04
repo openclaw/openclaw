@@ -242,6 +242,22 @@ export function* listYieldWaitingSessions() {
   }
 }
 
+/** Only a yielded execution keeps its current lifecycle after recording an end. */
+export function resolveSessionYieldedRequesterRunId(
+  session: Pick<
+    InternalSessionEntry,
+    "lifecycleRunId" | "activeWriterRunId" | "status" | "endedAt" | "pendingFinalDelivery"
+  >,
+): string | undefined {
+  return session.lifecycleRunId &&
+    session.status === undefined &&
+    Number.isFinite(session.endedAt) &&
+    !session.pendingFinalDelivery &&
+    (!session.activeWriterRunId || session.activeWriterRunId === session.lifecycleRunId)
+    ? session.lifecycleRunId
+    : undefined;
+}
+
 export function resolveSessionYieldWait(
   sessionKey: string,
   session: Pick<
@@ -290,16 +306,11 @@ export function resolveSessionYieldWait(
   }
   // The lifecycle owner records only a yield as an ended execution without a
   // terminal status. A running or replaced turn must not inherit an older wait.
-  if (
-    !session.lifecycleRunId ||
-    session.status !== undefined ||
-    !Number.isFinite(session.endedAt) ||
-    session.pendingFinalDelivery ||
-    (session.activeWriterRunId && session.activeWriterRunId !== session.lifecycleRunId)
-  ) {
+  const requesterRunId = resolveSessionYieldedRequesterRunId(session);
+  if (!requesterRunId) {
     return undefined;
   }
-  const source = resolveYieldWaitingChild(sessionKey, agentId, session.lifecycleRunId, new Set());
+  const source = resolveYieldWaitingChild(sessionKey, agentId, requesterRunId, new Set());
   if (source) {
     return source;
   }
