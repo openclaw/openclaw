@@ -12,6 +12,7 @@ export function nodeWorkerLaunchSecrets(
   const access = endpoint.kind === "websocket" ? endpoint.cloudflareAccess : undefined;
   const secrets = [
     descriptor.admission.credential,
+    ...(endpoint.kind === "unix" ? [endpoint.socketPath] : []),
     ...(managedIdentityTransport ? [managedIdentityTransport.header] : []),
     ...(access ? [access.clientId, access.clientSecret] : []),
     ...(descriptor.assignment.github ? [descriptor.assignment.github.token] : []),

@@ -20,6 +20,7 @@ import {
   type NodeWorkerManagedIdentityTransport,
   type NodeWorkerPlatformTrust,
 } from "./node-worker-environment.js";
+import type { NodeWorkerGatewayProxy } from "./node-worker-gateway-proxy.js";
 import type { NodeWorkerTerminalOutcome } from "./node-worker-launch-observation.js";
 import type {
   NodeWorkerContainerIdentity,
@@ -242,6 +243,7 @@ export function createNodeWorkerObservedTerminal(
 export type NodeWorkerActiveOwnership = NodeWorkerRunningChild | NodeWorkerObservedTerminal;
 
 export type NodeWorkerSupervisorOptions = {
+  gatewayProxy?: NodeWorkerGatewayProxy;
   bundleRoot?: string;
   env?: NodeJS.ProcessEnv;
   capacity?: number;
