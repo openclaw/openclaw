@@ -47,11 +47,7 @@ const LEGACY_PINS = {
 
 /** Feature restrictions must fail closed when managed config pins the feature on. */
 export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtures): void {
-  const run = (
-    restriction: string,
-    configRead: unknown,
-    requirements: unknown,
-  ) => {
+  const run = (restriction: string, configRead: unknown, requirements: unknown) => {
     const { sessionFile, workspaceDir } = fixtures.createPaths();
     const params = fixtures.createParams(sessionFile, workspaceDir);
     if (restriction === "leaf") {

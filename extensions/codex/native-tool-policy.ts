@@ -23,9 +23,7 @@ export function collectCodexSafeDenyRequiredDisabledFeatures(
   safeDeniedTools: readonly string[] | undefined,
 ): string[] {
   return [
-    ...new Set(
-      safeDeniedTools?.flatMap((name) => CODEX_SAFE_DENY_NATIVE_FEATURES.get(name) ?? []),
-    ),
+    ...new Set(safeDeniedTools?.flatMap((name) => CODEX_SAFE_DENY_NATIVE_FEATURES.get(name) ?? [])),
   ];
 }
 
