@@ -20,6 +20,7 @@ import { ensureProfileForEmail } from "../../../state/user-profiles.js";
 import { resolveRealtimeVoiceAgentConsultToolsAllow } from "../../../talk/agent-consult-tool.js";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../talk/describe-view-tool.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { decideTurnGrant } from "../../operator-admission.js";
 import { resolveChatSendCallerContext } from "../../server-methods/gateway-client-identity.js";
 import { fixedStoreOwnershipConfig } from "../../server-methods/sessions-fixed-store.test-support.js";
 import type { GatewayClient, GatewayRequestHandlerOptions } from "../../server-methods/types.js";
@@ -930,9 +931,10 @@ describe("talk.session unified handlers", () => {
       mocks.createTalkRealtimeRelaySession.mockReturnValue({ relaySessionId: "role-realtime" });
       const config: OpenClawConfig = {};
       const operatorRunAuthority = createAdmittedRunOperatorAuthority({
+        canonicalIdentity: null,
         profileId: "guest",
         scopes: ["operator.talk"],
-        assertCurrent: () => {},
+        grant: decideTurnGrant(["operator.talk"]),
         modelPolicy: prepareOperatorModelPolicy({
           cfg: config,
           policy: { sourceAgent: "main", allow: ["acme/voice-small"] },
