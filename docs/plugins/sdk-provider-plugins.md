@@ -290,6 +290,9 @@ not retain or close the shared pool; the Gateway owns its shutdown.
       "name": "Acme AI",
       "description": "Acme AI model provider",
       "providers": ["acme-ai"],
+      "providerNames": {
+        "acme-ai": "Acme AI"
+      },
       "modelSupport": {
         "modelPrefixes": ["acme-"]
       },
@@ -325,6 +328,8 @@ not retain or close the shared pool; the Gateway owns its shutdown.
     ```
     </CodeGroup>
 
+    `providerNames` is the name people see for each provider id, in error
+    messages and model pickers, instead of the id.
     `setup.providers[].envVars` lets OpenClaw detect credentials without
     loading your plugin runtime. Add `providerAuthAliases` when a provider
     variant should reuse another provider id's auth. `modelSupport` is
@@ -695,6 +700,24 @@ it belongs to the same account. This capability does not retry HTTP 401, replay
 conversations, or transfer refresh grants to a transport.
 
 ## Provider stream decorators
+
+Provider model-profile policy has two optional synchronous hooks, also available
+from the existing `provider-policy-api` artifact:
+
+- `resolveModelProfileClasses` receives the selected provider and original model
+  ID, runtime, task, and existing classes. Return replacement classes or
+  `undefined` to preserve them. Preserve unrelated classes. This runs before one
+  profile selection; it does not select a provider, model, or credential.
+- `prepareModelProfileExtraParams` receives validated common chat defaults and
+  configured params after alias normalization. Return the full params object.
+  Lower defaults only when neither accepted spelling is an own property;
+  explicit `undefined`, `null`, and `false` retain their existing meaning.
+  Per-call overrides are applied afterward. This hook must not perform I/O.
+
+The host binds these hooks during selected-owner preparation and carries the
+resolved profile into request preparation. Status uses the same lightweight
+policy and profile resolver without starting a harness. A native prompt profile
+does not replace the original transport profile or provider owner.
 
 `wrapStreamFn` receives optional request context for provider-owned behavior:
 

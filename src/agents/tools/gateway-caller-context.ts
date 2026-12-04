@@ -48,6 +48,7 @@ import {
   captureActiveEmbeddedRunPersonalToolParticipants,
   type EmbeddedRunToolAuthorityBinding,
 } from "../embedded-agent-runner/run-state.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import {
   captureRequesterOrigin,
   requesterCreatorProfileId,
@@ -80,6 +81,8 @@ type GatewayToolCallerIdentity = {
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   /** Follow-ups cannot add automatic delivery to a message-tool-only source. */
   sessionEventDelivery?: false;
+  /** The producing turn's model; its follow-ups run on it instead of the agent default. */
+  sessionEventModel?: ModelRef;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   /** Prepared requesting-tool posture; absent authority never bypasses approvals. */
   fullPermission?: boolean;
@@ -171,6 +174,8 @@ type AdmittedGatewayToolCallerParams = {
   mintCronRequesterGrant?: GatewayToolCallerIdentity["mintCronRequesterGrant"];
   approvalSignals?: readonly AbortSignal[];
   agentId?: string;
+  /** The admitted run's selected model; its follow-ups run on it instead of the agent default. */
+  sessionEventModel?: ModelRef;
   sessionKey?: string;
   turnSourceChannel?: string;
   turnSourceLocal?: true;
@@ -222,6 +227,7 @@ export function createAdmittedGatewayToolCallerIdentity(
       params.receiptAuthority,
     ),
     ...(params.receiptAdmission ? { receiptAdmissions: [params.receiptAdmission] } : {}),
+    ...(params.sessionEventModel ? { sessionEventModel: params.sessionEventModel } : {}),
     ...(params.approvalSignals?.length ? { approvalSignals: params.approvalSignals } : {}),
     ...(params.mintCronRequesterGrant
       ? { mintCronRequesterGrant: params.mintCronRequesterGrant }
@@ -245,7 +251,7 @@ export function captureGatewayForkRequester(sessionKey: string, agentId: string)
   }
   return {
     userEntryId: caller.userTurnEntryId,
-    runId: caller.agentId === agentId ? caller.operationalRunInstance?.runId : undefined,
+    run: caller.agentId === agentId ? caller.operationalRunInstance : undefined,
   };
 }
 
@@ -523,6 +529,7 @@ export async function withGatewayToolCallerIdentity<T>(
               identity.sessionEventSettings,
             )
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
+      sessionEventModel: inheritedValue("sessionEventModel"),
       ...inheritSessionEventToolPolicy(identity, inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
       workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),

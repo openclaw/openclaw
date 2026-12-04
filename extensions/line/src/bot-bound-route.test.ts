@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -89,6 +90,7 @@ it.each([
     );
     const receive = () =>
       handleLineWebhookEvents([event], {
+        buildContext: buildChannelInboundEventContext,
         cfg,
         account,
         runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },

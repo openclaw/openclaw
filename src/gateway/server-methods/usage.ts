@@ -30,6 +30,7 @@ import {
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import type { projectSessionActor } from "../session-identity-projection.js";
+import { readSessionMemberProfile } from "../session-member-profile.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import {
   getSessionRowProjection,
@@ -461,7 +462,7 @@ export const usageHandlers: GatewayRequestHandlers = {
                   !currentFilter(
                     session.key,
                     current,
-                    Boolean(profileId && membership?.has(profileId)),
+                    readSessionMemberProfile(profileId, membership).present,
                   ))
               : currentSessionCap === "none" || currentSessionCap === "invited"
           ) {

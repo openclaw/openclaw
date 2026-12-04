@@ -63,15 +63,13 @@ function RosterLoadMore(props: {
           ref={setButton}
           type="button"
           class="sidebar-session-pagination__button"
-          aria-label={
-            props.loading ? t("common.loading") : t("chat.selectors.loadMoreRosterSessions")
-          }
+          aria-label={props.loading ? t("common.loading") : t("chat.selectors.loadMoreSessions")}
           disabled={props.loading}
           aria-busy={props.loading ? "true" : "false"}
           onClick={() => void props.host.loadMoreSidebarSessions()}
         >
           {props.loading ? <span class="session-run-spinner" aria-hidden="true" /> : undefined}
-          {props.loading ? t("common.loading") : t("chat.selectors.loadMoreRosterSessions")}
+          {props.loading ? t("common.loading") : t("chat.selectors.loadMoreSessions")}
         </button>
       </div>
     </Show>

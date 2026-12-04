@@ -129,7 +129,8 @@ struct ChatHistoryDividerRow: View {
             ChatSystemLine(
                 systemImage: self.divider.systemImage,
                 label: self.divider.label,
-                metric: self.divider.metric)
+                metric: self.divider.metric,
+                keepsCase: self.divider.keepsCase)
             if let description = self.divider.description {
                 Text(description)
                     .font(OpenClawChatTypography.caption)

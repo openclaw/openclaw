@@ -1,12 +1,19 @@
 import { Type, type Static } from "typebox";
 import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
-import { compareSessionTranscriptSearchHits } from "../../config/sessions/session-transcript-search-policy.js";
+import {
+  boundSessionTranscriptSearchSnippet,
+  compareSessionTranscriptSearchHits,
+} from "../../config/sessions/session-transcript-search-policy.js";
+import {
+  snippetMatchRanges,
+  transcriptSearchPhrases,
+  type Phrase,
+} from "../../config/sessions/session-transcript-search-tokens.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
-import { truncateUtf16Safe } from "../../utils.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { optionalPositiveIntegerSchema, requesterProfileSchema } from "../schema/typebox.js";
 import {
@@ -152,10 +159,6 @@ function sanitizeHit(params: {
   ) {
     return undefined;
   }
-  const snippet =
-    hit.snippet.length > SESSIONS_SEARCH_SNIPPET_MAX_CHARS
-      ? `${truncateUtf16Safe(hit.snippet, SESSIONS_SEARCH_SNIPPET_MAX_CHARS)}…`
-      : hit.snippet;
   return {
     sessionKey: resolveDisplaySessionKey({
       key: hit.sessionKey,
@@ -164,20 +167,33 @@ function sanitizeHit(params: {
     }),
     timestamp: hit.timestamp,
     role: hit.role,
-    snippet,
+    snippet: hit.snippet,
     score: hit.score,
     ...(typeof hit.sessionId === "string" ? { sessionId: hit.sessionId } : {}),
     ...(typeof hit.messageId === "string" ? { messageId: hit.messageId } : {}),
   };
 }
 
-function capSearchHits(items: SanitizedSearchHit[]): {
+function capSearchHits(
+  items: SanitizedSearchHit[],
+  query: string,
+): {
   items: SanitizedSearchHit[];
   truncated: boolean;
 } {
   const selected: SanitizedSearchHit[] = [];
   let bytes = 2;
+  let phrases: Phrase[] | undefined;
   for (const item of items) {
+    if (item.snippet.length > SESSIONS_SEARCH_SNIPPET_MAX_CHARS) {
+      phrases ??= transcriptSearchPhrases(query);
+      item.snippet = boundSessionTranscriptSearchSnippet(
+        item.snippet,
+        { ranges: snippetMatchRanges(item.snippet, phrases) },
+        undefined,
+        SESSIONS_SEARCH_SNIPPET_MAX_CHARS,
+      ).snippet;
+    }
     const itemBytes = jsonUtf8Bytes(item);
     const separatorBytes = selected.length > 0 ? 1 : 0;
     if (bytes + separatorBytes + itemBytes > SESSIONS_SEARCH_MAX_BYTES) {
@@ -441,7 +457,7 @@ export function createSessionsSearchTool(opts?: {
         }
         visibleHits.sort(compareSessionTranscriptSearchHits);
         const limited = visibleHits.slice(0, limit);
-        const capped = capSearchHits(limited);
+        const capped = capSearchHits(limited, query);
         const warnings = [
           indexing ? SESSIONS_SEARCH_INDEXING_WARNING : undefined,
           archivedTranscriptsExcluded > 0

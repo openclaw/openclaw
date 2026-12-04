@@ -15,6 +15,7 @@ const suite = createControlUiE2eSuite({
 });
 const key = "agent:main:field-planning";
 const sessionId = "field-notes-november";
+const previousId = "earlier-field-notes";
 const time = Date.parse("2026-11-23T12:00:00Z");
 const row = createControlUiSessionRow(key, "Field trip planning", time, { sessionId });
 const entry = (id: string, seq: number, content: string, role = "assistant") => ({
@@ -171,6 +172,45 @@ suite.define(() => {
     const title = page.getByRole("option").filter({ hasText: "Field trip planning" });
     await expect.poll(() => title.getAttribute("href")).toBe("/dashboard/main/field-planning");
   });
+  it.each([sessionId, previousId])("opens an original from %s in Review", async (transcript) => {
+    const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
+    const page = await context.newPage();
+    const original = earlier[1]!;
+    const matched = {
+      ...hit(original),
+      sessionId: transcript,
+      snippet: "Travel budget approved",
+    };
+    const current = {
+      messages:
+        transcript === sessionId ? later : [entry(matched.messageId, 1, "New budget"), ...later],
+      sessionId,
+      hasMore: false,
+    };
+    await installMockGateway(page, {
+      ...scenario,
+      methodResponses: {
+        "sessions.search": { results: [matched] },
+        "chat.startup": current,
+        "chat.history": {
+          cases: [
+            {
+              match: { messageId: matched.messageId, sessionId: transcript },
+              response: { messages: [original], sessionId: transcript, sessionInfo: row },
+            },
+            { response: current },
+          ],
+        },
+      },
+    });
+    await page.goto(suite.server.baseUrl + "sessions");
+    await (await results(page, "sessions")).filter({ hasText: matched.snippet }).click();
+    await page
+      .locator(".sidebar-markdown-reader")
+      .getByText(original.content, { exact: true })
+      .waitFor();
+    expect(await page.locator(".chat-thread").getByText(original.content).count()).toBe(0);
+  });
   it.each(["missing", "denied", "replaced"])(
     "does not reveal a substitute when the result is %s",
     async (kind) => {
@@ -184,6 +224,11 @@ suite.define(() => {
       }
       if (kind === "replaced") {
         matched.sessionId = "old-transcript";
+        await gw.setMethodResponse("chat.history", {
+          sessionId: matched.sessionId,
+          messages: earlier,
+          sessionInfo: { ...row, sessionId: "replacement" },
+        });
       }
       await gw.setMethodResponse("sessions.search", { results: [matched] });
       if (kind === "denied") {

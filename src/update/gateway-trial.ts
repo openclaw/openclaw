@@ -61,6 +61,7 @@ export function schedulePluginMaintenance(): void {
           root,
           node: process.execPath,
           env: process.env,
+          windowsBoot: process.platform === "win32",
           channel: resolveEffectiveUpdateChannel({
             configChannel: storedChannel,
             currentVersion: VERSION,

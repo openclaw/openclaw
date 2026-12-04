@@ -1,4 +1,5 @@
 import type { webhook } from "@line/bot-sdk";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
@@ -180,6 +181,7 @@ describe("LINE admission facts on the dispatched turn", () => {
         async () => {},
       );
       await handleLineWebhookEvents([event], {
+        buildContext: buildChannelInboundEventContext,
         cfg,
         account,
         runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },

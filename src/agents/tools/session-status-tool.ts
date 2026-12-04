@@ -35,6 +35,7 @@ import {
   resolveAgentWorkspaceDir,
   resolveSessionAgentIds,
 } from "../agent-scope.js";
+import type { EmbeddedRunFastModeParam } from "../embedded-agent-runner/run/types.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { resolveThinkingDefault } from "../model-thinking-default.js";
 import { loadPublishedPreparedModelCatalog } from "../prepared-model-catalog.js";
@@ -195,6 +196,8 @@ export function createSessionStatusTool(opts?: {
   sandboxed?: boolean;
   activeModelProvider?: string;
   activeModelId?: string;
+  requesterThinkingLevel?: ThinkLevel;
+  requesterFastMode?: EmbeddedRunFastModeParam;
   metadataSnapshot?: PluginMetadataSnapshot;
   callGateway?: AgentToolGatewayRequestCaller;
   /** Active live-run route, kept separate from the persisted/origin delivery route. */
@@ -636,6 +639,14 @@ export function createSessionStatusTool(opts?: {
               : {}),
           });
           const { buildStatusText } = await loadCommandsStatusRuntime();
+          const runSessionKey = opts?.runSessionKey?.trim();
+          const isLiveRunSession =
+            agentId === requesterAgentId &&
+            (runSessionKey
+              ? scopedResolved.key.trim() === runSessionKey
+              : liveSessionKeys.has(scopedResolved.key.trim()));
+          const runModes = isLiveRunSession && modelRaw === undefined ? opts : undefined;
+          const runFastMode = runModes?.requesterFastMode;
           const statusText = await buildStatusText({
             cfg,
             agentId,
@@ -649,8 +660,12 @@ export function createSessionStatusTool(opts?: {
             provider: providerForCard,
             model: defaultModelForCard,
             thinkingCatalog,
-            resolvedThinkLevel: statusSessionEntry.thinkingLevel as ThinkLevel | undefined,
-            resolvedFastMode: statusSessionEntry.fastMode,
+            resolvedThinkLevel:
+              runModes?.requesterThinkingLevel ??
+              (statusSessionEntry.thinkingLevel as ThinkLevel | undefined),
+            resolvedFastMode:
+              (typeof runFastMode === "function" ? runFastMode() : runFastMode) ??
+              statusSessionEntry.fastMode,
             resolvedVerboseLevel: (statusSessionEntry.verboseLevel ?? "off") as VerboseLevel,
             resolvedReasoningLevel: (statusSessionEntry.reasoningLevel ?? "off") as ReasoningLevel,
             resolvedElevatedLevel: statusSessionEntry.elevatedLevel as ElevatedLevel | undefined,
@@ -671,17 +686,11 @@ export function createSessionStatusTool(opts?: {
           });
           const resultOverrideProvider = statusSessionEntry.providerOverride?.trim();
           const resultOverrideModel = statusSessionEntry.modelOverride?.trim();
-          const activeRouteRunSessionKey = opts?.runSessionKey?.trim();
-          const isLiveRouteSession =
-            agentId === requesterAgentId &&
-            (activeRouteRunSessionKey
-              ? scopedResolved.key.trim() === activeRouteRunSessionKey
-              : liveSessionKeys.has(scopedResolved.key.trim()));
           const routeDetails = buildSessionStatusRouteDetails({
             entry: statusSessionEntry,
             sessionKey: scopedResolved.key,
             activeDeliveryContext: opts?.activeDeliveryContext,
-            isLiveRunSession: isLiveRouteSession,
+            isLiveRunSession,
           });
           const routeContextText = Object.keys(routeDetails).length
             ? `Route context:

@@ -44,6 +44,7 @@ import {
   sha256File,
   UnsupportedLlamaServerHostError,
 } from "./llama-server-install.js";
+import { MissingLlamaServerLibraryError } from "./runtime-error.js";
 
 type FileHandle = Awaited<ReturnType<typeof fs.open>>;
 const tempRoots: string[] = [];
@@ -636,6 +637,7 @@ describe("ensureLlamaServerInstalled", () => {
         throw new Error(detail);
       });
       const failure = await ensureLlamaServerInstalled().catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(MissingLlamaServerLibraryError);
       expect(failure).toBeInstanceOf(Error);
       for (const text of [detail, runtime, remedy, "rerun llama.cpp setup"]) {
         expect(failure).toMatchObject({ message: expect.stringContaining(text) });
