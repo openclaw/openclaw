@@ -278,15 +278,9 @@ The automation stays enabled on its normal schedule. Configured fallback models 
 
 To explicitly choose Claude CLI's native login for an agent-turn automation, use
 `anthropic/<model>@anthropic:claude-cli` as its model selection.
-OpenClaw does not forward a stored inference profile on the native-only path.
-Known provider-auth environment variables and the backend's credential exclusions
-are removed after environment overrides, even when the live-test preserve-env
-option is set. Runtime settings, such as the context window, are retained.
-For paired-node runs, the Gateway withholds host credentials on every node. Nodes
-advertising native-only auth support also use their own provider inventory to
-remove credentials. Older nodes retain their existing local environment behavior
-and receive no new invocation parameter. Update the node and approve its new
-capability to apply node-side filtering.
+OpenClaw does not forward a stored inference profile on the native-login path.
+The CLI process gets the same environment as an interactive turn on that backend,
+including any credentials set in the backend's `env` configuration.
 
 Native runtime-owned jobs retain their runtime's existing authorization checks.
 An explicit update from an authorized native creator can adopt its runtime authority.
