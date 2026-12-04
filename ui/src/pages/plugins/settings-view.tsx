@@ -23,7 +23,10 @@ import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import type { PluginDiscoveryDetailResult, PluginsInspectResult } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { renderPluginReadme } from "./catalog-detail.tsx";
-import { renderPluginDetailShell as PluginDetailShell } from "./detail-shell.tsx";
+import {
+  renderPluginDetailBreadcrumb,
+  renderPluginDetailShell as PluginDetailShell,
+} from "./detail-shell.tsx";
 import "./custom-elements.ts";
 import type { InstalledPluginDetailTab } from "./detail-tabs.ts";
 import { PluginInstallAction, type PluginInstallActionProps } from "./install-action.tsx";
@@ -300,9 +303,17 @@ export function renderPluginSettingsDetail(props: DetailProps): JSX.Element {
               props.settingsContext.gateway.snapshot.hello?.auth ?? null,
             )}
             fallback={
-              <SettingsSection carapace={true}>
-                <SettingsUnavailable message={t("configView.readRestricted")} />
-              </SettingsSection>
+              <>
+                {renderPluginDetailBreadcrumb({
+                  name: t("pluginsPage.detailSettings"),
+                  backHref: props.backHref,
+                  backLabel: plugin()?.name ?? props.pluginId,
+                  onBack: props.onBack,
+                })}
+                <SettingsSection carapace={true}>
+                  <SettingsUnavailable message={t("configView.readRestricted")} />
+                </SettingsSection>
+              </>
             }
           >
             <PluginSettingsEditor

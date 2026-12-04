@@ -909,21 +909,14 @@ suite.define(() => {
 
       await page.goto(`${suite.server.baseUrl}settings/plugins`);
       await page.getByRole("tab", { name: "Advanced", exact: true }).click();
-      const advancedTitles = page.locator(".settings-row__title");
-      await advancedTitles.getByText("Plugin system enabled", { exact: true }).waitFor();
-      await advancedTitles.getByText("Allowed plugin IDs", { exact: true }).waitFor();
-      await advancedTitles.getByText("Blocked plugin IDs", { exact: true }).waitFor();
-      for (const closed of await page.locator("details.cfg-object:not([open]) > summary").all()) {
-        await closed.click();
-      }
-      await advancedTitles.getByText("Additional plugin load paths", { exact: true }).waitFor();
-      await expect
-        .poll(() =>
-          page
-            .locator("input")
-            .evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value)),
-        )
-        .toEqual(expect.arrayContaining(["legacy-plugin", "/opt/openclaw/plugins"]));
+      // A read-scope config.get carries no plugin load paths or entry config: no default form.
+      const managed = page.getByText("These settings are managed by Gateway operators.", {
+        exact: true,
+      });
+      await managed.waitFor();
+      expect(
+        await page.locator(".settings-row__title").getByText("Plugin system enabled").count(),
+      ).toBe(0);
 
       await page.getByRole("tab", { name: "Installed", exact: true }).click();
       await page.locator('[data-plugin-id="workboard"]').click();
@@ -942,8 +935,8 @@ suite.define(() => {
         .locator(".plugin-catalog-detail__actions")
         .getByRole("link", { name: "Settings", exact: true })
         .click();
-      const workspace = page.getByLabel("Workspace label", { exact: true });
-      expect(await workspace.isDisabled()).toBe(true);
+      await managed.waitFor();
+      expect(await page.getByLabel("Workspace label", { exact: true }).count()).toBe(0);
       await page.getByRole("link", { name: "Workboard", exact: true }).click();
       const uninstall = page.getByRole("button", {
         name: /(?:Remove|Uninstall) Workboard/iu,

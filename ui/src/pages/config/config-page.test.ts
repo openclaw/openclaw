@@ -750,7 +750,9 @@ it.each([
     if (managed) {
       await waitForSolid(() => expect(container.textContent).toContain(message));
     } else {
-      await flush();
+      await waitForSolid(() =>
+        expect(container.querySelector("#config-section-panel")).not.toBeNull(),
+      );
       expect(container.textContent).not.toContain(message);
     }
   },
