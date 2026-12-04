@@ -10,14 +10,9 @@ import type {
   AdmittedRunOperatorRoleFacts,
   TurnGrant,
 } from "../agents/admitted-run-operator-authority.types.js";
-import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
-import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
 import {
-  captureOperatorModelPolicySnapshot,
   prepareOperatorModelPolicy,
   readOperatorModelPolicyMembership,
-  resolveOperatorModelDefault,
   restoreOperatorModelPolicySnapshot,
   type PreparedOperatorModelPolicy,
 } from "../agents/operator-model-policy.js";
@@ -40,7 +35,6 @@ import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authori
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getCanonicalGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
-import { resolveStoredModelOverrideCore } from "../sessions/stored-model-overrides.js";
 import {
   intersectOperatorScopes,
   operatorScopeSatisfied,
@@ -122,59 +116,16 @@ export function admitOperatorSessionTarget(
 }
 
 /**
- * A role that leaves the turn's agent no model refuses the turn here, once, instead of failing
- * model selection. The row's own retained model counts; a role wildcard can match models only
- * the live catalog lists, so a policy with one is left to model selection.
+ * The turn's model must be one its role allows: no permitted model, or a locked model the role
+ * denies, is a decision about the person, not a transient failure. Refuse the turn once so the
+ * channel settles it.
  */
-export function admitOperatorSessionModel(
+export function admitOperatorTurnModel<Model extends { provider: string; model: string }>(
   authority: AdmittedRunOperatorAuthority | undefined,
-  target: { cfg: OpenClawConfig; agentId: string; entry?: SessionEntry },
-): void {
+  selection: Model | undefined,
+): asserts selection is Model {
   const policy = authority?.modelPolicy;
-  if (!policy || captureOperatorModelPolicySnapshot(policy)?.allowed.wildcards.length !== 0) {
-    return;
-  }
-  const { cfg, agentId, entry } = target;
-  const manifestPlugins = getProcessGatewayPluginMetadataSnapshot() ?? [];
-  const primary = resolveDefaultModelForAgent({
-    cfg,
-    agentId,
-    manifestPlugins,
-    allowPluginNormalization: false,
-  });
-  const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
-  // The stored-model owner normalizes retained identities the way model selection reads them.
-  const retained = resolveStoredModelOverrideCore({
-    sessionEntry: entry,
-    defaultProvider,
-    manifestPlugins,
-    allowPluginNormalization: false,
-  });
-  // With no model selected, policy has nothing to admit: commands still run, as in model selection.
-  if (
-    !(primary ?? retained) ||
-    (retained &&
-      policy.allows({ provider: retained.provider ?? defaultProvider, model: retained.model }))
-  ) {
-    return;
-  }
-  const visibility = createModelVisibilityPolicy({
-    cfg,
-    agentId,
-    manifestPlugins,
-    catalog: [],
-    defaultProvider,
-    defaultModel: primary,
-  });
-  const model = resolveOperatorModelDefault({
-    cfg,
-    agentId,
-    manifestPlugins,
-    policy,
-    model: undefined,
-    allows: visibility.allows,
-  });
-  if (!model) {
+  if (!selection || (policy && !policy.allows(selection))) {
     throw new OperatorRefusalError("role-denies");
   }
 }

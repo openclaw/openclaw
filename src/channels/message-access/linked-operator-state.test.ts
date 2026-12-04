@@ -5,8 +5,7 @@ import {
   getRequesterProfile,
   readChannelOperatorRefusal,
 } from "../../auto-reply/requester-profile.js";
-import { admitOperatorSessionModel } from "../../gateway/operator-admission.js";
-import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ingressInput, ingressMessage } from "./host-ingress.test-support.js";
 import {
@@ -25,18 +24,6 @@ const testRoles: typeof roles = {
       agents: "*",
       sessions: { others: "view" },
       modelPolicy: { allow: [] },
-    },
-    wrongmodel: {
-      scopes: ["operator.read", "operator.write"],
-      agents: "*",
-      sessions: { others: "view" },
-      modelPolicy: { allow: ["stub/unlisted-model"] },
-    },
-    guest: {
-      scopes: ["operator.read", "operator.write"],
-      agents: "*",
-      sessions: { others: "view" },
-      modelPolicy: { allow: ["stub/guest-model"] },
     },
     gated: {
       scopes: ["operator.read", "operator.write"],
@@ -102,57 +89,6 @@ it.each(["empty", "nomodel"])(
       });
     }),
 );
-
-it("refuses at turn admission a linked sender whose role leaves the agent no model", () =>
-  withAdminIngress(async ({ admins, activatePolicy, cfg, context }) => {
-    cfg.agents = {
-      defaults: {
-        model: { primary: "stub/restricted-model" },
-        modelPolicy: { allow: ["stub/restricted-model", "stub/guest-model"] },
-      },
-    };
-    await activatePolicy({ roles: testRoles });
-    const wrong = expectDefined(admins[0], "wrong-model member");
-    const guest = expectDefined(admins[1], "guest member");
-    setUserProfileRole(wrong.profile.id, "wrongmodel");
-    setUserProfileRole(guest.profile.id, "guest");
-
-    const wrongAuthority = prepareInternalGetReplyOptions(
-      undefined,
-      await context(wrong.identity.senderId),
-    )?.operatorAuthority;
-    expect(() => admitOperatorSessionModel(wrongAuthority, { cfg, agentId: "main" })).toThrow(
-      new OperatorRefusalError("role-denies"),
-    );
-    // A model the session already holds and the role allows is left to model selection,
-    // including an automatic pin stored with a redundant provider prefix.
-    for (const modelOverride of ["unlisted-model", "stub/unlisted-model"]) {
-      const entry = {
-        sessionId: "retained",
-        updatedAt: 0,
-        providerOverride: "stub",
-        modelOverride,
-        modelOverrideSource: "auto" as const,
-      };
-      expect(() =>
-        admitOperatorSessionModel(wrongAuthority, { cfg, agentId: "main", entry }),
-      ).not.toThrow();
-    }
-    // A role model the agent allows is used instead of the configured default.
-    const guestAuthority = prepareInternalGetReplyOptions(
-      undefined,
-      await context(guest.identity.senderId),
-    )?.operatorAuthority;
-    expect(() => admitOperatorSessionModel(guestAuthority, { cfg, agentId: "main" })).not.toThrow();
-    // With no model configured or retained there is nothing to admit; commands still run.
-    const unconfigured = {
-      ...cfg,
-      agents: { defaults: { modelPolicy: { allow: ["stub/restricted-model"] } } },
-    };
-    expect(() =>
-      admitOperatorSessionModel(wrongAuthority, { cfg: unconfigured, agentId: "main" }),
-    ).not.toThrow();
-  }));
 
 it("refuses a linked sender with retry text while their role's access policy is not loaded", () =>
   withAdminIngress(async ({ admins, activatePolicy, context }) => {
