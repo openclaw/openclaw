@@ -59,11 +59,15 @@ export function findMentionTarget(value: string, caret: number): MentionTarget |
   }
   // Spaces can separate name parts, but a space immediately after @ ends the
   // invocation so literal at-signs cannot turn the rest of a prompt into a query.
-  const match = /(?:^|[\s([{])@(?! )([\p{L}\p{N}\p{M}_. -]{0,128})$/u.exec(beforeCaret);
-  if (!match) {
+  // One more @ inside an unspaced word keeps a typed email address as the query.
+  const match =
+    /(?:^|[\s([{])@(?! )([\p{L}\p{N}\p{M}_. -]{0,128}|[\p{L}\p{N}\p{M}_.-]+@[\p{L}\p{N}\p{M}_.-]*)$/u.exec(
+      beforeCaret,
+    );
+  const query = match?.[1] ?? "";
+  if (!match || query.length > 128) {
     return null;
   }
-  const query = match[1] ?? "";
   const start = caret - query.length - 1;
   // Unmatched inline backticks are prose, not a fence extending through the draft.
   // Parse the full value so a closing delimiter after the caret still protects code.

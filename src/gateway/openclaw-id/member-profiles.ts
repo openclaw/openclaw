@@ -1,7 +1,8 @@
+import type { AuthorityState } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { runtimeConfigPublication } from "../../config/runtime-config-publication.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { linkCanonicalOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.js";
-import { operatorRoleSubject } from "../operator-role-enforcement.js";
+import { isOperatorRoleEnforcedFor, operatorRoleSubject } from "../operator-role-enforcement.js";
 import {
   invalidateOperatorRolePolicy,
   resolveOperatorRoleSelection,
@@ -30,6 +31,7 @@ export type OpenClawIdMemberProfiles = {
     accountId: string,
     role: string,
     onlyIfUnassigned: boolean,
+    membership: { before: AuthorityState["members"]; after: AuthorityState["members"] },
     isCurrent?: () => boolean,
   ) => Promise<PreparedMemberRole | undefined>;
   read: (accountIds: readonly string[]) => Promise<Record<string, MemberProfileDisplay>>;
@@ -80,7 +82,7 @@ export function createCanonicalMemberProfiles(
         await import("../../state/user-profile-openclaw-id.js");
       return ensureCanonicalUserProfileForOpenClawIdIdentity(input);
     },
-    async prepareRole(accountId, role, onlyIfUnassigned, isCurrent = () => true) {
+    async prepareRole(accountId, role, onlyIfUnassigned, membership, isCurrent = () => true) {
       const publication = runtimeConfigPublication.current;
       const { ensureCanonicalUserProfileForOpenClawIdIdentity } =
         await import("../../state/user-profile-writes.js");
@@ -121,16 +123,40 @@ export function createCanonicalMemberProfiles(
           await migrateSharedOpenClawIdMemberSources(input, assertCurrent);
         }
         let lostAccess: string | undefined;
+        let changedProfile: string | undefined;
+        const isMember = (members: AuthorityState["members"]) =>
+          target.openclawIdAccountIds?.some((id) => Object.hasOwn(members, id)) ?? false;
         return {
           assignment: { accountId, profileId: profile.id, role, onlyIfUnassigned },
           assertCurrent,
-          onCommitted: (id) => invalidateOperatorRolePolicy(id, { roleOnly: true }),
-          onRoleChanged: (change) => {
-            if (roleChangeLosesAccess(config, change, target)) {
+          onRoleCommitted: (change) => {
+            // The resident claw still holds the preimage while this atomic write settles.
+            const transition = {
+              before: isMember(membership.before),
+              after: isMember(membership.after),
+            };
+            const enforced = (openclawIdMember: boolean) =>
+              isOperatorRoleEnforcedFor(config, { profileId: change.profileId, openclawIdMember });
+            if (
+              change.previousRole !== change.role ||
+              enforced(transition.before) !== enforced(transition.after)
+            ) {
+              changedProfile = change.profileId;
+            }
+            if (roleChangeLosesAccess(config, change, target, transition)) {
               lostAccess = change.profileId;
             }
           },
-          async settle() {
+          async settle(recoveredCommit) {
+            // A replacement worker can confirm the claw postimage without recovering the
+            // original role receipt. Prefer a visible Stop over retaining unknown access.
+            if (recoveredCommit) {
+              changedProfile = profile.id;
+              lostAccess = profile.id;
+            }
+            if (changedProfile) {
+              invalidateOperatorRolePolicy(changedProfile, { roleOnly: true });
+            }
             // A committed reduction still stops work if its result delivery failed.
             if (lostAccess) {
               await onAccessReduced?.(lostAccess);
@@ -294,6 +320,7 @@ export async function retainMemberProfiles(
           !freshApproval &&
           existingMember &&
           previous?.authority?.members[accountId]?.role === members[accountId]!.role,
+        { before: previous?.authority?.members ?? {}, after: members },
         requestedRole === undefined ? rolesCurrent : undefined,
       );
       if (prepared) {

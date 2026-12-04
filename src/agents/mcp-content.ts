@@ -29,6 +29,13 @@ export function setMcpCodeModeGuestResultFromAgentResult(
   });
 }
 
+/** Reads the owned guest snapshot without consuming it, so middleware can scrub it in place. */
+export function peekMcpCodeModeGuestResult(result: AgentToolResult<unknown>): unknown {
+  return mcpCodeModeGuestResults.has(result)
+    ? toToolSearchJsonSafe(mcpCodeModeGuestResults.get(result))
+    : undefined;
+}
+
 export function transferMcpCodeModeGuestResult(
   source: AgentToolResult<unknown>,
   target: AgentToolResult<unknown>,
