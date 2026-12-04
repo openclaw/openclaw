@@ -21,6 +21,11 @@ import { prepareSqliteScope } from "../../config/sessions/session-accessor.sqlit
 import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import {
+  GatewayDrainingError,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../process/gateway-work-admission.js";
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import {
@@ -99,6 +104,23 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
+  it("keeps an acknowledged input queued when shutdown refuses dispatch before execution", async () => {
+    await using fixture = await createBrowserFollowupFixture();
+    dispatchInboundMessageMock.mockImplementationOnce(async () => {
+      markGatewayRestartDraining();
+      throw new GatewayDrainingError();
+    });
+    try {
+      expectStarted(await fixture.send());
+      await fixture.finishDispatch();
+      expect((await pending(fixture)).items).toMatchObject([
+        { runId: fixture.params.idempotencyKey, state: "queued" },
+      ]);
+    } finally {
+      resetGatewayWorkAdmission();
+    }
+  });
+
   it("stages a follow-up when authority reads also cover the default state database", async () => {
     await using fixture = await createBrowserFollowupFixture({ perAgentStore: true });
     await writeSessionStore({
