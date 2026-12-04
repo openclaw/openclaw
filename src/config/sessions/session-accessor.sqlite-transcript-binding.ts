@@ -18,7 +18,7 @@ export function readSessionTranscriptBindingFromProjection(
     .selectFrom("session_windows")
     .select("session_key")
     .where("session_id", "=", sessionId);
-  if (ancestorOfSessionId) {
+  if (ancestorOfSessionId && ancestorOfSessionId !== sessionId) {
     const chain = db
       .withRecursive("lineage", (q) =>
         q

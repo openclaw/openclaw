@@ -241,10 +241,7 @@ export async function prepareChatHistorySessionRead({
         params: {
           target: { agentId: sessionAgentId, sessionId: requestedSessionId, storePath },
           // Search links select an original in this chat's history, even across idle resets.
-          ancestorOfSessionId:
-            controlUiMessageAnchor && requestedSessionId !== entry?.sessionId
-              ? entry?.sessionId
-              : undefined,
+          ancestorOfSessionId: controlUiMessageAnchor ? entry?.sessionId : undefined,
         },
       },
       signal,
