@@ -48,6 +48,7 @@ const {
   },
   promptFixture: {
     declarations: [] as AgentsApiToolSurface["declarations"],
+    requireExplicitMessageTarget: false,
     turnInputs: [] as string[],
   },
 }));
@@ -93,6 +94,7 @@ vi.mock("openclaw/plugin-sdk/agent-sessions", async (importOriginal) => ({
 vi.mock("./agentsapi-tools.js", () => ({
   buildAgentsApiToolSurface: (): AgentsApiToolSurface => ({
     declarations: promptFixture.declarations,
+    requireExplicitMessageTarget: promptFixture.requireExplicitMessageTarget,
     execute: vi.fn<AgentsApiToolSurface["execute"]>(),
     delivery: {
       didSendViaMessagingTool: false,
@@ -174,6 +176,7 @@ afterEach(() => {
   openModelContextAsyncMock.mockReset();
   resetGlobalHookRunner();
   promptFixture.declarations = [];
+  promptFixture.requireExplicitMessageTarget = false;
   promptFixture.turnInputs = [];
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -462,12 +465,15 @@ it("refreshes temporal, delivery, and watched-session context on resumed turns",
   const binding = await fixture.run();
   expect(promptFixture.turnInputs[0]).toContain("Current date: 2026-09-25");
   expect(promptFixture.turnInputs[0]).toContain("Time zone: America/Los_Angeles");
-  expect(promptFixture.turnInputs[0]).toContain("the invoking workflow controls delivery.");
+  expect(promptFixture.turnInputs[0]).toContain(
+    "Put the result and all pending answers in your final response.",
+  );
   expect(promptFixture.turnInputs[0]).toContain("Watched fixture session: fixture-one");
   expect(promptFixture.turnInputs[0]).toContain("Fixture prompt");
 
   now.mockReturnValue(Date.parse("2026-09-26T12:00:00-07:00"));
   watchedSessionsContextMock.mockResolvedValueOnce("Watched fixture session: fixture-two");
+  promptFixture.requireExplicitMessageTarget = true;
   await fixture.run(binding, {
     sourceReplyDeliveryMode: "message_tool_only",
     messageChannel: "telegram",
@@ -475,7 +481,9 @@ it("refreshes temporal, delivery, and watched-session context on resumed turns",
     messageToolFinalByDefault: false,
   });
   expect(promptFixture.turnInputs[1]).toContain("Current date: 2026-09-26");
-  expect(promptFixture.turnInputs[1]).toContain("Use `message(action=send)`");
+  expect(promptFixture.turnInputs[1]).toContain("You MUST use `message(action=send)`");
+  expect(promptFixture.turnInputs[1]).toContain("Specify `target` on every send this turn.");
+  expect(promptFixture.turnInputs[1]).not.toContain("Omit `target` to send here");
   expect(promptFixture.turnInputs[1]).toContain("omitting `final` means `final=false`");
   expect(promptFixture.turnInputs[1]).toContain("Watched fixture session: fixture-two");
   expect(watchedSessionsContextMock).toHaveBeenLastCalledWith(

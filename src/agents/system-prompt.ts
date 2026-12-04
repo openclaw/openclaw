@@ -19,7 +19,6 @@ import {
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
 import type { ReasoningLevel } from "../auto-reply/thinking.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
-import { normalizeChatType } from "../channels/chat-type.js";
 import { CHANNEL_IDS } from "../channels/ids.js";
 import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
@@ -325,7 +324,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
   const reasoningLevel = params.reasoningLevel ?? "off";
   const skillsPrompt = params.skillsPrompt?.trim();
   const runtimeChannel = normalizeOptionalLowercaseString(runtimeInfo?.channel);
-  const runtimeChatType = normalizeChatType(runtimeInfo?.chatType);
   const runtimeCapabilities = runtimeInfo?.capabilities ?? [];
   const runtimeCapabilitiesLower = new Set(normalizeStringEntriesLower(runtimeCapabilities));
   const inlineButtonsEnabled = runtimeCapabilitiesLower.has("inlinebuttons");
@@ -669,7 +667,6 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
         inlineButtonsEnabled,
         customInlineButtonHint: params.runtimeInfo?.customInlineButtonHint,
         runtimeChannel,
-        runtimeChatType,
         messageChannelOptions,
         messageToolHints: params.messageToolHints,
         sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,

@@ -1,3 +1,4 @@
+import { buildHarnessVisibleReplyGuidance } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { expect } from "vitest";
 import type { startQaMockOpenAiServer } from "./server.js";
 import {
@@ -11,6 +12,18 @@ import {
 } from "./server.test-harness.js";
 
 type Options = Record<string, unknown>;
+
+export function nativeSourceReplyPolicy(
+  sourceReplyDeliveryMode: "message_tool_only" | "automatic",
+  messageToolAvailable: boolean,
+) {
+  const policy = buildHarnessVisibleReplyGuidance({
+    sourceReplyDeliveryMode,
+    messageToolAvailable,
+    currentConversation: { currentChannelProvider: "telegram", currentChannelId: "123" },
+  });
+  return `<openclaw_source_delivery>How to reply this turn:\n${policy}</openclaw_source_delivery>`;
+}
 
 export function settleParent(
   server: Pick<Awaited<ReturnType<typeof startQaMockOpenAiServer>>, "terminalRequesters">,

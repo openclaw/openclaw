@@ -313,24 +313,22 @@ describe("direct CLI command continuity", () => {
       expect(second.messageToolPolicyHash).toBe(first.messageToolPolicyHash);
       expect(second.promptToolNamesHash).toBe(first.promptToolNamesHash);
 
-      expect(first.systemPrompt).toContain("Current-session final text normally routes to source");
+      expect(first.systemPrompt).toContain("your final response is normally sent here.");
       expect(first.systemPrompt).toContain(
-        "If turn says final private, visible output uses `message(action=send)`",
+        "Follow this turn's delivery instructions if they differ.",
       );
       expect(first.params.prompt).toContain(
-        "Visible source replies are not automatically delivered for this run.",
+        "Your final response is not automatically sent here for this turn.",
       );
-      expect(first.params.prompt).toContain(
-        "`send`: `target` + `message`; target required this turn.",
-      );
+      expect(first.params.prompt).toContain("Specify `target` on every send this turn.");
       expect(first.params.transcriptPrompt).toBe("first ask");
       expect(first.params.prompt).toContain("omitting `final` means `final=false`");
       expect(second.params.prompt).not.toContain("omitting `final` means `final=false`");
       expect(second.params.prompt).toContain(
-        "OpenClaw delivers your final response automatically.",
+        "OpenClaw delivers your final response automatically unless",
       );
       expect(second.params.prompt).not.toContain(
-        "Visible source replies are not automatically delivered for this run.",
+        "Your final response is not automatically sent here for this turn.",
       );
       expect(second.params.transcriptPrompt).toBe("second ask");
 
@@ -344,7 +342,13 @@ describe("direct CLI command continuity", () => {
         requireExplicitMessageTarget: true,
       });
       prepared.push(scheduled);
-      expect(scheduled.params.prompt).toContain("No external source conversation was resolved.");
+      expect(scheduled.params.prompt).toContain(
+        "Put the result and all pending answers in your final response.",
+      );
+      expect(scheduled.params.prompt).toContain(
+        "If you need to send a separate message, specify its `target`.",
+      );
+      expect(scheduled.params.prompt).not.toContain("Omit `target` to send here");
       expect(scheduled.params.prompt).toContain("omitting `final` means `final=false`");
     } finally {
       for (const context of prepared) {

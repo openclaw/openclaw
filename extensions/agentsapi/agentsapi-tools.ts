@@ -70,6 +70,7 @@ export type AgentsApiToolExecutionResult = AgentsApiFunctionResult & {
 
 export type AgentsApiToolSurface = {
   declarations: AgentToolParam.AgentToolConfigParamFunction[];
+  requireExplicitMessageTarget: boolean;
   execute: (call: AgentsApiFunctionCall) => Promise<AgentsApiToolExecutionResult>;
   delivery: ToolDelivery;
   runtimeFacts: Pick<AgentHarnessAttemptResult, "acceptedSessionSpawns">;
@@ -110,6 +111,9 @@ export async function buildAgentsApiToolSurface(
   const forceMessageTool =
     params.disableMessageTool !== true &&
     (params.forceMessageTool === true || params.sourceReplyDeliveryMode === "message_tool_only");
+  const requireExplicitMessageTarget =
+    params.requireExplicitMessageTarget ??
+    (params.sessionKey !== undefined && isSubagentSessionKey(params.sessionKey));
   const runContext = buildEmbeddedAttemptToolRunContext({ ...params, forceMessageTool });
   const policySessionKey = params.sandboxSessionKey ?? params.sessionKey;
   const cwd = params.cwd ?? params.workspaceDir;
@@ -152,9 +156,7 @@ export async function buildAgentsApiToolSurface(
           channelContext: params.channelContext,
           hookChannelId: channelId,
           inboundEventKind: params.currentInboundEventKind,
-          requireExplicitMessageTarget:
-            params.requireExplicitMessageTarget ??
-            (params.sessionKey !== undefined && isSubagentSessionKey(params.sessionKey)),
+          requireExplicitMessageTarget,
           disableMessageTool: params.disableMessageTool,
           forceMessageTool,
           ...(params.onToolResult
@@ -272,6 +274,7 @@ export async function buildAgentsApiToolSurface(
 
   return {
     declarations,
+    requireExplicitMessageTarget,
     delivery,
     runtimeFacts,
     toolMetas,

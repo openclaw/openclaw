@@ -108,7 +108,7 @@ function buildStrandedReplyRetryPrompt(finalText: string, allowSilentReply: bool
   return formatSystemTurnPrompt(
     `Your previous final response was not sent automatically. ` +
       `Your reply text was: "${finalText}". ` +
-      `To reply here, use message(action=send) with final=true. If unavailable, report the delivery limitation.` +
+      `Send that reply here with message(action=send) and final=true. If you can't send it, say why without claiming it was sent.` +
       (allowSilentReply ? ` If no reply is needed, answer exactly NO_REPLY.` : ""),
   );
 }

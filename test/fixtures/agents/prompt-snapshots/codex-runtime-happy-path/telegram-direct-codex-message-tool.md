@@ -158,7 +158,7 @@
     },
     "openclaw_source_delivery": {
       "kind": "application",
-      "value": "Current source-delivery policy for this turn (replaces earlier source-delivery guidance):\nNo external source conversation was resolved. Reply normally in your final assistant message; the invoking workflow controls delivery.\n\nTo send to an external destination, specify its `target`.\n\nCommentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response."
+      "value": "How to reply this turn (replaces earlier delivery instructions):\nYour final response is not automatically sent here for this turn. You MUST use `message(action=send)` for visible text replies here.\n\nUse `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. Do not rely on intermediate narration being delivered.\n\nFinish work and include all pending answers in the completed reply. Set `final=true`, or omit it, to complete a reply sent here. If reactions are permitted, adding a reaction to the current message with `final=true` can also complete the reply. Do not expect another model step after confirmed final delivery. You MUST NOT repeat a reply already delivered here.\n\nOmit `target` to send here; set it to send somewhere else."
     },
     "openclaw_temporal_context": {
       "kind": "application",
@@ -231,8 +231,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
 ```json
 {
   "additionalContext": {
-    "chars": 955,
-    "roughTokens": 239
+    "chars": 1270,
+    "roughTokens": 318
   },
   "codexCollaborationModeDeveloperInstructions": {
     "chars": 0,
@@ -247,28 +247,28 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "dynamicToolsJson": {
-    "chars": 108391,
-    "roughTokens": 27098
+    "chars": 108485,
+    "roughTokens": 27122
   },
   "openClawBaseInstructions": {
     "chars": 6267,
     "roughTokens": 1567
   },
   "openClawDeveloperInstructions": {
-    "chars": 3381,
-    "roughTokens": 846
+    "chars": 2999,
+    "roughTokens": 750
   },
   "openClawParentLocalInstructions": {
     "chars": 0,
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11797,
-    "roughTokens": 2950
+    "chars": 11730,
+    "roughTokens": 2933
   },
   "totalWithDynamicToolsJson": {
-    "chars": 120190,
-    "roughTokens": 30048
+    "chars": 120217,
+    "roughTokens": 30055
   },
   "userInputText": {
     "chars": 879,
@@ -388,7 +388,7 @@ When explicitly_mentioned_bot is true, the incoming message mentions your channe
 
 
 ### Conversation Behavior
-You are in a Telegram direct conversation. Normal final replies are private and are not automatically sent to this conversation. To post visible output here, use the message tool with action=send. Follow current-turn delivery and targeting instructions. If no visible direct response is needed, do not call message(action=send). Your normal final answer stays private and will not be posted to the conversation. If no text reply is needed, including after a reaction or other action, reply with exactly "NO_REPLY" as the entire final answer, without commentary, punctuation, or formatting. NO_REPLY discards anything written this turn that was not sent, so send confirmations before ending silently. Do not use silence to abandon an outstanding request or hide a failure.
+You are in a Telegram direct conversation. By default, your final response is not sent here automatically. A visible reply here requires the message tool. Follow this turn's delivery instructions if they differ. If no reply is needed and no work remains, end with exactly "NO_REPLY", without formatting or other text. Do not use silence to abandon an outstanding request or hide a failure.
 
 <collaboration_mode>
 Prefer making reasonable assumptions and executing the user's request rather than stopping to ask questions. Ask the user directly when required input prevents progress; silence is not an answer or approval.
@@ -431,12 +431,14 @@ No per-turn collaboration text is supplied. Ordinary managed sessions suppress n
 ### Developer: OpenClaw Additional Context (openclaw_source_delivery)
 
 ```text
-<openclaw_source_delivery>Current source-delivery policy for this turn (replaces earlier source-delivery guidance):
-No external source conversation was resolved. Reply normally in your final assistant message; the invoking workflow controls delivery.
+<openclaw_source_delivery>How to reply this turn (replaces earlier delivery instructions):
+Your final response is not automatically sent here for this turn. You MUST use `message(action=send)` for visible text replies here.
 
-To send to an external destination, specify its `target`.
+Use `message(action=send, final=false)` for chat updates and mid-task answers, then continue working. Do not rely on intermediate narration being delivered.
 
-Commentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response.</openclaw_source_delivery>
+Finish work and include all pending answers in the completed reply. Set `final=true`, or omit it, to complete a reply sent here. If reactions are permitted, adding a reaction to the current message with `final=true` can also complete the reply. Do not expect another model step after confirmed final delivery. You MUST NOT repeat a reply already delivered here.
+
+Omit `target` to send here; set it to send somewhere else.</openclaw_source_delivery>
 ```
 
 ### Developer: OpenClaw Additional Context (openclaw_temporal_context)

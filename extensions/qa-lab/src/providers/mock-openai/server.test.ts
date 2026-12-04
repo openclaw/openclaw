@@ -12,6 +12,7 @@ import {
   anthropicCall,
   completedResult,
   functionCall,
+  nativeSourceReplyPolicy,
   postPlain,
   postStream,
   respond,
@@ -1291,6 +1292,22 @@ describe("qa mock openai server", () => {
     }
   });
 
+  it("sends the scripted report of child silence as a completed reply", async () => {
+    const response = await respond(
+      await startMockServer(),
+      userInputs(
+        "Subagent terminal reply QA check: silent.",
+        "[Internal task completion event]\nTask: qa-terminal-silent\nResult: (no output)",
+      ),
+      { tools: [MESSAGE_TOOL] },
+    );
+    expect(callArgs(findToolCall(response, "message"))).toEqual({
+      action: "send",
+      message: "QA-SUBAGENT-TERMINAL-SILENT-REPRESENTED",
+      final: true,
+    });
+  });
+
   it("consumes a private completion to spawn once and records the reviewed outcome", async () => {
     const server = await startMockServer();
     const request = (input: unknown[]) => respond(server, input, { tools: [SESSIONS_SPAWN_TOOL] });
@@ -1589,12 +1606,12 @@ describe("qa mock openai server", () => {
   });
 
   it.each([
-    { name: "combined completion", combined: true, canDeliver: true, final: false },
-    { name: "separate completions", combined: false, canDeliver: true, final: true },
-    { name: "zero-tool completions", combined: false, canDeliver: false, final: false },
+    { name: "combined completion", combined: true, canDeliver: true },
+    { name: "separate completions", combined: false, canDeliver: true },
+    { name: "zero-tool completions", combined: false, canDeliver: false },
   ])(
     "delivers private fanout through the permitted surface for $name",
-    async ({ combined, canDeliver, final }) => {
+    async ({ combined, canDeliver }) => {
       const server = await startMockServer();
       const tools = combined ? [SESSIONS_SPAWN_TOOL, MESSAGE_TOOL] : [SESSIONS_SPAWN_TOOL];
       await startFanout(
@@ -1606,12 +1623,10 @@ describe("qa mock openai server", () => {
           ...(combined ? { note: "ALPHA-OK" } : {}),
         }),
       );
-      const instructions = final
-        ? "Visible source replies are not automatically delivered for this run. Use `message(action=send)` for user-visible source-channel output. For progress, set `final=false`. When the message is the completed reply to the current source conversation, set `final=true`; OpenClaw stops after confirming delivery."
-        : "Current source visible reply MUST use `message(action=send)`; final text is private. Skip tool = user gets nothing.";
+      const policy = makeDeveloperInput(nativeSourceReplyPolicy("message_tool_only", canDeliver));
       const withInstructions = (input: unknown[]) => ({
-        ...(final ? { instructions: "Follow the unrelated Codex base instructions." } : {}),
-        input: [makeDeveloperInput(instructions), ...input],
+        instructions: "Follow the unrelated Codex base instructions.",
+        input: [policy, ...input],
       });
       for (const markers of combined ? [["ALPHA-OK", "BETA-OK"]] : [["ALPHA-OK"], ["BETA-OK"]]) {
         const input = userInputs(
@@ -1632,7 +1647,7 @@ describe("qa mock openai server", () => {
         expect(callArgs(message)).toEqual({
           action: "send",
           message: "subagent-1: ok\nsubagent-2: ok",
-          ...(final ? { final: true } : {}),
+          final: true,
         });
         if (combined) {
           const settled = await responseJson(server, {
@@ -1654,7 +1669,9 @@ describe("qa mock openai server", () => {
         const wake = await respond(
           server,
           userInputs(
+            policy,
             fanoutPrompt,
+            makeDeveloperInput(nativeSourceReplyPolicy("automatic", false)),
             "[Subagent Context] Every subagent in this batch has now settled.\n[Subagent Context] Review the completion results and send your consolidated final answer to the user now.\nALPHA-OK\nBETA-OK",
           ),
           { tools: [SESSIONS_SPAWN_TOOL] },

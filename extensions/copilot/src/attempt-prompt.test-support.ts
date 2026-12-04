@@ -62,7 +62,9 @@ export function registerCopilotPromptTests({
         expect(content).not.toContain("## Delegation");
         expect(content).toContain("omitting `final` means `final=false`");
         expect(content).toContain(
-          routed ? "is your complete reply." : "the invoking workflow controls delivery",
+          routed
+            ? "OpenClaw delivers your final response automatically unless you have already completed the reply"
+            : "Put the result and all pending answers in your final response.",
         );
       },
     );
@@ -117,8 +119,8 @@ export function registerCopilotPromptTests({
       expect(content).not.toContain("sessions_yield");
       expect(content).not.toContain("subagents(action=list)");
       expect(content).toContain("spawn `sessions_spawn` with `visible=true`");
-      expect(content).toContain("No external source conversation was resolved.");
-      expect(content).toContain("the invoking workflow controls delivery.");
+      expect(content).toContain("Put the result and all pending answers in your final response.");
+      expect(content).toContain("If you need to send a separate message, specify its `target`.");
       expect(llmInput).toHaveBeenCalledWith(
         expect.objectContaining({ systemPrompt: content }),
         expect.any(Object),

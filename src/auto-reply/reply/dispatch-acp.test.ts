@@ -692,7 +692,12 @@ describe("tryDispatchAcpReplyCore", () => {
 
     expect(result?.queuedFinal).toBe(false);
     expect(onReplyStart).toHaveBeenCalledTimes(1);
-    expect(runTurnCall().text).toEqual(expect.stringContaining("Use final=false for updates"));
+    const text = runTurnCall().text;
+    expect(text).toContain("Your final response is not automatically sent here for this turn.");
+    expect(text).toContain("Without that tool, you cannot send a reply here.");
+    expect(text).toContain("Use final=false for chat updates and mid-task answers");
+    expect(text).toContain("Finish the work and include any pending answers");
+    expect(text).not.toMatch(/default target|Specify `target` on every send this turn/);
     expect(routeMocks.routeReply).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
     expect(dispatcher.sendBlockReply).not.toHaveBeenCalled();

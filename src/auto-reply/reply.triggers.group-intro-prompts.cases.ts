@@ -51,15 +51,9 @@ export function registerGroupIntroPromptCases(): void {
     const telegramGroupParticipationNote =
       "Be a good group participant: mostly lurk and follow the conversation; reply only when directly addressed or you can add clear value. Emoji reactions are welcome when available. Write like a human. Minimize empty lines and use normal chat conventions, not document-style spacing. Don't type literal \\n sequences; use real line breaks sparingly.";
     const groupSilentNote =
-      'If no text reply is needed, including after a reaction or other action, reply with exactly "NO_REPLY" as the entire final answer, without commentary, punctuation, or formatting. NO_REPLY discards anything written this turn that was not sent, so send confirmations before ending silently.';
-    const automaticGroupDeliveryGuidance = [
-      "Your text replies are automatically sent to this group chat unless the current-turn context says final replies stay private.",
-      "Use the message tool for chat updates or attachments when available.",
-    ];
-    const automaticChannelDeliveryGuidance = [
-      "Your text replies are automatically sent to this channel unless the current-turn context says final replies stay private.",
-      "Use the message tool for chat updates or attachments when available.",
-    ];
+      'If no reply is needed and no work remains, end with exactly "NO_REPLY", without formatting or other text. Do not use silence to abandon an outstanding request or hide a failure.';
+    const automaticDeliveryGuidance =
+      "By default, your final response is sent here automatically. Follow this turn's delivery instructions if they differ.";
     const cases: GroupIntroCase[] = [
       {
         name: "discord",
@@ -91,7 +85,7 @@ export function registerGroupIntroPromptCases(): void {
         },
         expected: [
           "You are in a WhatsApp group chat.",
-          ...automaticGroupDeliveryGuidance,
+          automaticDeliveryGuidance,
           groupParticipationNote,
           groupSilentNote,
           "Activation: trigger-only (you are invoked only when explicitly mentioned; recent context may be included). Address the specific sender noted in the message context.",
@@ -127,7 +121,7 @@ export function registerGroupIntroPromptCases(): void {
         },
         expected: [
           "You are in a Mattermost channel.",
-          ...automaticChannelDeliveryGuidance,
+          automaticDeliveryGuidance,
           groupParticipationNote,
           groupSilentNote,
           "Activation: trigger-only (you are invoked only when explicitly mentioned; recent context may be included). Address the specific sender noted in the message context.",

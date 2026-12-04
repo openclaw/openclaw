@@ -49,16 +49,23 @@ export function buildTurnDeliveryContextFragments(
     lines.push(
       turnMode === "message_tool_only"
         ? facts.messageToolAvailable
-          ? "This turn's final text is private. Visible text replies here MUST use `message(action=send)`. If reactions are available, adding one to the current message with `final=true` can also complete the reply."
-          : "Return the result of this turn in your final response. This does not send a separate message to the source conversation."
-        : "This turn's final text goes to the current source automatically. Do not repeat a reply already delivered here.",
+          ? "Your final response is not automatically sent here for this turn. You MUST use `message(action=send)` for visible text replies here. If reactions are permitted, adding a reaction to the current message with `final=true` can also complete the reply."
+          : "Put the result and all pending answers in your final response. It will not be sent to this conversation."
+        : "For this turn, OpenClaw delivers your reply from your final response." +
+            (facts.messageToolAvailable
+              ? " You MUST NOT repeat a reply already delivered here with the message tool."
+              : ""),
     );
   }
   if (facts.messageToolAvailable) {
     const requireExplicitTarget =
       facts.requireExplicitMessageTarget ?? session.requireExplicitMessageTarget;
     if (requireExplicitTarget !== session.requireExplicitMessageTarget) {
-      lines.push(`Message tool: ${buildMessageToolTargetGuidance(requireExplicitTarget)}`);
+      lines.push(
+        requireExplicitTarget
+          ? buildMessageToolTargetGuidance(true)
+          : "You may omit `target` when sending to the default destination. If there is no default destination, specify `target`.",
+      );
     }
     const finality = buildMessageToolFinalityGuidance(facts.messageToolFinalByDefault);
     if (finality) {

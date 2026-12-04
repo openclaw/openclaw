@@ -11,6 +11,16 @@ const options = {
 };
 
 describe("message schema variants", () => {
+  it("explains the send default and the explicit nonfinal override", () => {
+    const schema = buildMessageToolSchemaFromActions(["send", "react"], options);
+    expect(schema).toHaveProperty(
+      "properties.final.description",
+      expect.stringContaining(
+        "omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`",
+      ),
+    );
+  });
+
   it("projects presentation table cells to a scalar Gemini type without changing the source schema", () => {
     const source = buildMessageToolSchemaFromActions(["send"], {
       ...options,

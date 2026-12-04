@@ -1,6 +1,7 @@
 // Happy path prompt snapshot helper reads expected prompt snapshot files.
 import path from "node:path";
 import type { Model } from "openclaw/plugin-sdk/llm";
+import { buildThreadingToolContext } from "../../../src/auto-reply/reply/agent-runner-utils.js";
 import {
   buildSourceConversationContext,
   buildGroupIntro,
@@ -467,6 +468,7 @@ function createDynamicTools(params: {
     messageProvider: params.ctx.Provider,
     agentAccountId: params.ctx.AccountId,
     messageTo: params.ctx.OriginatingTo,
+    ...scenarioMessageTarget(params.ctx),
     messageThreadId: params.ctx.MessageThreadId,
     groupId: params.ctx.From,
     groupChannel: params.ctx.GroupChannel,
@@ -512,6 +514,16 @@ function createDynamicTools(params: {
     tools: normalized.filter((tool) => HAPPY_PATH_TOOL_NAMES.has(tool.name)),
     directToolNames: ["message"],
   });
+}
+
+// Match the channel adapter's tool destination, not just the inbound display address.
+function scenarioMessageTarget(ctx: TemplateContext) {
+  const { currentChannelId, currentMessagingTarget } = buildThreadingToolContext({
+    sessionCtx: ctx,
+    config: baseConfig,
+    hasRepliedRef: undefined,
+  });
+  return { currentChannelId, currentMessagingTarget };
 }
 
 async function createScenarioDynamicTools(params: {
@@ -875,7 +887,7 @@ async function renderScenarioSnapshot(
   const codexSnapshot = await withScenarioChannelRegistry(scenario.ctx, () =>
     withFixedDateNow(startedAtMs, () =>
       codexApi.buildCodexHarnessPromptSnapshot({
-        attempt,
+        attempt: { ...attempt, ...scenarioMessageTarget(scenario.ctx) },
         cwd: WORKSPACE_DIR,
         threadId: `thread-${scenario.id}`,
         dynamicTools: scenario.dynamicTools,

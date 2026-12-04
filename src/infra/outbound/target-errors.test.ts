@@ -10,13 +10,16 @@ import {
 } from "./target-errors.js";
 
 describe("target error helpers", () => {
-  it("explains how to reply when this turn has no current conversation", () => {
+  it("distinguishes a separate send from returning the answer as text", () => {
     expect(
       missingMessageActionTargetError("send", { hasCurrentSourceConversation: false }).message,
     ).toBe(
-      "Action send requires a target. This turn has no current conversation; pass an explicit target, or reply in normal text.",
+      "Action send requires a target. To send a message, specify its destination in `target`. If you only need to answer, use your final response.",
     );
     expect(missingMessageActionTargetError("send").message).toBe("Action send requires a target.");
+    expect(
+      missingMessageActionTargetError("read", { hasCurrentSourceConversation: false }).message,
+    ).toBe("Action read requires a target.");
   });
   it.each([
     {

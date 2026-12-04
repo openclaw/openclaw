@@ -225,9 +225,6 @@ function createCliBackendConfig(params: TestCliBackendParams = {}): OpenClawConf
   return {};
 }
 
-const SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE =
-  "- Group/channel: stale/joke/light ack/low-value chatter => reaction or silence. Needed text reply => `message(action=send)`; final text private.";
-
 function createLoopbackRuntime() {
   return {
     port: 31783,
@@ -1458,7 +1455,7 @@ describe("prepareCliRunContext", () => {
 
       expect(context.reusableCliSession).toEqual({ mode: "reuse", sessionId: "cli-session" });
       expect(context.params.prompt).toMatch(
-        /^Current event:\nBob: yes\n\n\[OpenClaw room event\]\n\nNo external source conversation was resolved\./,
+        /^Current event:\nBob: yes\n\n\[OpenClaw room event\]\n\nPut the result and all pending answers in your final response\./,
       );
       expect(context.params.prompt).toMatch(
         /\n\nCurrent active computer .*active_node=unknown active_node_identity=unknown$/,
@@ -1816,7 +1813,7 @@ describe("prepareCliRunContext", () => {
         lookup.reject(new Error("optional media lookup failed"));
         expect(await outcome).toEqual({
           prompt: expect.stringMatching(
-            /^latest ask\n\nNo external source conversation was resolved\./,
+            /^latest ask\n\nPut the result and all pending answers in your final response\./,
           ),
           transcriptPrompt: "latest ask",
         });
@@ -2049,7 +2046,9 @@ describe("prepareCliRunContext", () => {
     expect(resolveBootstrapContextForRun).toHaveBeenCalledWith(
       expect.objectContaining({ chatType: testCase.expectedChatType }),
     );
-    expect(context.systemPrompt).toContain(SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE);
+    expect(context.systemPrompt).toContain(
+      "To send a text reply here, you MUST use `message(action=send)`.",
+    );
   });
 
   it("invalidates content drift when the backend cannot receive a resumed system prompt", async () => {
@@ -2214,7 +2213,9 @@ describe("prepareCliRunContext", () => {
     );
     expect(second.params.prompt).toBe("latest ask");
     expect(second.promptContext).toEqual({
-      appendContext: expect.stringMatching(/^No external source conversation was resolved\./),
+      appendContext: expect.stringMatching(
+        /^Put the result and all pending answers in your final response\./,
+      ),
     });
     expect(
       second.promptContext?.appendContext?.endsWith(`\n\n${labelRuntimeContextText(carrier)}`),
@@ -3101,10 +3102,10 @@ describe("prepareCliRunContext", () => {
       });
       expect(context.params.prompt).toContain("message-tool-available:false");
       expect(context.params.prompt).toContain(
-        "No external source conversation was resolved. Reply normally in your final assistant message",
+        "Put the result and all pending answers in your final response.",
       );
       expect(context.params.prompt).not.toContain("message(action=send)");
-      expect(context.params.prompt).not.toContain("target required this turn");
+      expect(context.params.prompt).not.toContain("Specify `target` on every send this turn");
       expect(context.params.transcriptPrompt).toBe("latest ask");
       await context.preparedBackend.cleanup?.();
     },
@@ -3616,7 +3617,7 @@ describe("prepareCliRunContext", () => {
         "Recovered history may be stale; verify current and time-sensitive facts before acting.",
       );
       expect(context.openClawHistoryPrompt).toMatch(
-        /<next_user_message>\nlatest ask\n\nNo external source conversation was resolved\.[\s\S]*\n<\/next_user_message>$/,
+        /<next_user_message>\nlatest ask\n\nPut the result and all pending answers in your final response\.[\s\S]*\n<\/next_user_message>$/,
       );
       expect(context.params.transcriptPrompt).toBe("latest ask");
     });

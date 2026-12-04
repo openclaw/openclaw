@@ -765,18 +765,10 @@ async function buildResponsesPayload(
         return buildAssistantEvents("");
       }
       if (canCallMessage) {
-        const deliveryInstructions = extractAllRequestTexts(
-          input.filter((item) => item.role === "system" || item.role === "developer"),
-          body,
-        );
-        const requiresFinal =
-          /visible source replies are not automatically delivered for this run\.[\s\S]*set `?final=true`?/i.test(
-            deliveryInstructions,
-          );
         return buildToolCallEventsWithArgs("message", {
           action: "send",
           message: visibleRepresentation,
-          ...(requiresFinal ? { final: true } : {}),
+          final: true,
         });
       }
       return buildAssistantEvents(visibleRepresentation);

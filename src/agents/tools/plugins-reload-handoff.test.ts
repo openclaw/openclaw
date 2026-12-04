@@ -984,7 +984,7 @@ it.for([
           delivered: false,
         });
         expect(implicitSendResult).toContain(
-          "Action send requires a target. This turn has no current conversation",
+          "Action send requires a target. To send a message, specify its destination",
         );
         expect(messageProvider).toBe("webchat");
         if (busy) {

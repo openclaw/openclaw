@@ -14,8 +14,8 @@ export function missingMessageActionTargetError(
 ): Error {
   return requiredTargetError(
     `Action ${action} requires a target.${
-      options?.hasCurrentSourceConversation === false
-        ? " This turn has no current conversation; pass an explicit target, or reply in normal text."
+      action === "send" && options?.hasCurrentSourceConversation === false
+        ? " To send a message, specify its destination in `target`. If you only need to answer, use your final response."
         : ""
     }`,
   );

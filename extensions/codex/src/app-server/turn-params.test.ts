@@ -153,17 +153,20 @@ it("carries explicit current policy without changing native turn input", async (
     ),
   );
   const values = turns.map(deliveryValue);
+  expect(values[0]).toContain("How to reply this turn (replaces earlier delivery instructions):");
   expect(values[0]).toContain("OpenClaw delivers your final response automatically");
-  expect(values[1]).toContain("Use `message(action=send)`");
-  expect(values[1]).toContain("For progress, set `final=false`");
+  expect(values[1]).toContain("You MUST use `message(action=send)`");
+  expect(values[1]).toContain(
+    "`message(action=send, final=false)` for chat updates and mid-task answers",
+  );
   expect(values[1]).toContain("Set `final=true`, or omit it,");
-  expect(values[1]).toContain("current source is default target");
-  expect(values[1]).toContain("`message(action=send, final=false)`");
+  expect(values[1]).toContain("Omit `target` to send here");
   expect(values[2]).toBe(values[0]);
   const deliveryOnly = await build({ messageToolFinalByDefault: false });
   const deliveryOnlyValue = deliveryValue(deliveryOnly);
-  expect(deliveryOnlyValue).toContain("(`final=true`) or an added reaction");
+  expect(deliveryOnlyValue).toContain("Set `final=true` to complete a reply sent here");
   expect(deliveryOnlyValue).toContain("omitting `final` means `final=false`");
+  expect(deliveryOnlyValue).not.toContain("or omit it");
   expect(values[0]).not.toContain("omitting `final` means `final=false`");
   for (const turn of turns) {
     expect(turn.input).toEqual(textInput(params.prompt));
@@ -178,13 +181,15 @@ it("carries explicit current policy without changing native turn input", async (
     { sourceReplyDeliveryMode: "message_tool_only" },
     { requireExplicitMessageTarget: true },
   );
-  expect(deliveryValue(required)).toContain("target required this turn");
+  expect(deliveryValue(required)).toContain("Specify `target` on every send this turn");
   const unavailable = await build(
     { sourceReplyDeliveryMode: "message_tool_only" },
     { messageToolAvailable: false, requireExplicitMessageTarget: true },
   );
-  expect(deliveryValue(unavailable)).toContain("remains private");
-  for (const text of ["Use `message`", "target required", "final=false"]) {
+  expect(deliveryValue(unavailable)).toContain(
+    "Your final response will not be sent to this conversation",
+  );
+  for (const text of ["message(action=send", "target required", "final=false"]) {
     expect(deliveryValue(unavailable)).not.toContain(text);
   }
   const finalOnly = await build(
@@ -192,7 +197,7 @@ it("carries explicit current policy without changing native turn input", async (
     { messageToolAvailable: false },
   );
   expect(deliveryValue(finalOnly)).toContain(
-    "including questions received during ongoing work, in your final response",
+    "Put the result and all pending answers in your final response.",
   );
   expect(deliveryValue(finalOnly)).not.toContain("message(action=send");
 });
@@ -208,12 +213,21 @@ it("replaces channel delivery guidance on a routeless operator turn", async () =
   );
   const operatorTurn = await buildTurnStartParams(paramsForTurn(), options);
 
-  expect(deliveryValue(channelTurn)).toContain("current source is default target");
-  expect(deliveryValue(operatorTurn)).toContain("the invoking workflow controls delivery");
+  expect(deliveryValue(channelTurn)).toContain("Omit `target` to send here");
+  expect(deliveryValue(operatorTurn)).toContain(
+    "Put the result and all pending answers in your final response.",
+  );
   expect(deliveryValue(operatorTurn)).toContain("specify its `target`");
-  expect(deliveryValue(operatorTurn)).not.toContain("current source");
+  expect(deliveryValue(operatorTurn)).not.toContain("this conversation");
   expect(deliveryValue(operatorTurn)).not.toContain("final=false");
   expect(operatorTurn.input).toEqual(textInput(paramsForTurn().prompt));
+
+  const nonfinalOperatorTurn = await buildTurnStartParams(
+    paramsForTurn(undefined, { messageToolFinalByDefault: false }),
+    options,
+  );
+  expect(deliveryValue(nonfinalOperatorTurn)).toContain("omitting `final` means `final=false`");
+  expect(nonfinalOperatorTurn.input).toEqual(operatorTurn.input);
 });
 
 it.each([

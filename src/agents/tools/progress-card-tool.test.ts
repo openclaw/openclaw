@@ -11,6 +11,7 @@ describe("progress_card tool", () => {
     expect(description).toContain("Create a card only for substantial work");
     expect(description).toContain("at least two meaningful sequential steps");
     expect(description).toContain("Existing cards may still be updated or cleared");
+    expect(description).toContain("does not replace a reply the user is waiting for");
     expect(description).toContain(
       "Do not create a card for greetings, quick questions, or single-step requests",
     );

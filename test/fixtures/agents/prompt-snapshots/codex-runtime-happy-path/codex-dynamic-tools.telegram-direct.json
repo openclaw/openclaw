@@ -126,7 +126,7 @@
           "type": "string"
         },
         "final": {
-          "description": "For sends to the current source, set false for progress or a mid-task answer; set true after finishing the work for that reply. Omission defaults to true unless this turn says otherwise. For react, only an added reaction to the current source message with explicit true can complete the reply. A confirmed final reply may end the run without another model step.",
+          "description": "For sends, omitting `final` means `final=true` unless this turn explicitly says omission means `final=false`. Use `final=false` for chat updates and mid-task answers, then continue working. Finish the work and include pending answers before a final send to this conversation. For `react`, use `final=true` only when adding a reaction to the message you are answering is the complete reply. Do not rely on another model step after confirmed final delivery.",
           "type": "boolean"
         },
         "forceDocument": {

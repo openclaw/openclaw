@@ -1254,7 +1254,9 @@ describe("runCopilotAttempt", () => {
         (tool) => tool.name,
       ),
     ).toEqual(["message"]);
-    expect(requireSystemMessage(sdk)).toContain("No external source conversation was resolved.");
+    expect(requireSystemMessage(sdk)).toContain(
+      "Put the result and all pending answers in your final response.",
+    );
   });
 
   it("F7: preserves an accepted session spawn when the tool bridge yields the attempt", async () => {

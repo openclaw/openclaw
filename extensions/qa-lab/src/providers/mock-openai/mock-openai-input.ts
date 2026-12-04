@@ -201,7 +201,7 @@ function extractRuntimeConversationData(text: string): string[] {
   return fragments;
 }
 
-function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): string[] {
+export function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): string[] {
   const turn = extractLastMatchingUserTurn(input);
   if (!turn) {
     return [];
@@ -526,7 +526,7 @@ export function extractFollowthroughEvidenceText(input: ResponsesInputItem[]): s
     .join("\n");
 }
 
-function extractInputText(
+export function extractInputText(
   content: unknown,
   textType: "input_text" | "output_text" = "input_text",
 ): string {

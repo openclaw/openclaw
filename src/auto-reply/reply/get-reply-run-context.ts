@@ -527,7 +527,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       promptSessionCtx.SenderIsBot === true &&
       terminalReplyExpectation === "optional")
       ? sourceReplyDeliveryMode === "message_tool_only"
-        ? `${ROOM_EVENT_PARTICIPATION_RULE} A visible text reply requires message(action=send); your final text here stays private.`
+        ? `${ROOM_EVENT_PARTICIPATION_RULE} A text reply needs the message tool. Your final response is not sent to this chat automatically.`
         : ROOM_EVENT_PARTICIPATION_RULE
       : inboundEventKind === "user_request" && sourceReplyDeliveryMode === "message_tool_only"
         ? MESSAGE_TOOL_ONLY_DELIVERY_HINT

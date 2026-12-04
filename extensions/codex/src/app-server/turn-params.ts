@@ -132,7 +132,7 @@ export async function buildTurnStartParams(
     openclaw_source_delivery: {
       kind: "application",
       value: [
-        "Current source-delivery policy for this turn (replaces earlier source-delivery guidance):",
+        "How to reply this turn (replaces earlier delivery instructions):",
         buildHarnessVisibleReplyGuidance({
           sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
           messageToolAvailable: options.messageToolAvailable === true,

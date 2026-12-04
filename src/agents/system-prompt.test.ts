@@ -258,12 +258,15 @@ describe("buildAgentSystemPrompt", () => {
         runtimeInfo: { channel: "webchat" },
       });
     expect(restricted(["message"])).toContain(
-      "Current-source visible replies MUST use `message(action=send)`",
+      "To send a text reply here, you MUST use `message(action=send)`.",
     );
     for (const promptMode of ["minimal", "full"] as const) {
       const unavailable = restricted(["read"], promptMode);
       expect(unavailable).not.toContain("message(action=send)");
-      expect(unavailable).toContain("visible reply unavailable; final text remains private");
+      expect(unavailable).not.toContain("message(action=react");
+      expect(unavailable).toContain(
+        "By default, your final response is not sent here automatically. The message tool is unavailable.",
+      );
       expect(unavailable).not.toContain("## Assistant Output Directives");
       expect(unavailable).not.toContain("## Control UI Embed");
     }
@@ -468,7 +471,7 @@ describe("buildAgentSystemPrompt", () => {
     expect(prefixes[2]).toBe(prefixes[0]);
     expect(prefixes[0]).not.toContain("## Assistant Output Directives");
     expect(prefixes[0]).not.toContain("## Silent Replies");
-    expect(prompts[1]).toContain("Current-source visible replies MUST use `message(action=send)`");
+    expect(prompts[1]).toContain("To send a text reply here, you MUST use `message(action=send)`.");
     expect(prompts[2]).toBe(prompts[0]);
   });
 
@@ -639,20 +642,18 @@ describe("buildAgentSystemPrompt", () => {
     expect(supported.prefix).toBe(unsupported.prefix);
   });
 
-  it("describes message-tool-only Discord channel delivery without requiring target", () => {
+  it("uses message-specific attachments for message-tool-only Discord channel delivery", () => {
     const prompt = renderPrompt({
       toolNames: ["message"],
       sourceReplyDeliveryMode: "message_tool_only",
       runtimeInfo: { channel: "discord", chatType: "channel" },
     });
 
-    expect(prompt).toContain("Current-source visible replies MUST use `message(action=send)`");
+    expect(prompt).toContain("To send a text reply here, you MUST use `message(action=send)`.");
+    expect(prompt).toContain("Media paths = attachments, not prose.");
     expect(prompt).not.toContain("MEDIA:<path-or-url>");
-    expect(prompt).toContain("Group/channel:");
-    expect(prompt).toContain("current source is default target");
     expect(prompt).not.toContain("## Silent Replies");
     expect(prompt).not.toContain("Only that whole reply is silent.");
-    expect(prompt).not.toContain("`send`: `target` + `message`.");
   });
 
   it("keys the stable directory roles by runtime cwd without moving agent files", () => {

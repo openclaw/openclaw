@@ -17,7 +17,7 @@ type PrivateMessageToolFinalContext = {
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
 
-/** A terminal reply is stranded when the configured tool did not deliver it. */
+/** A private terminal reply is stranded when no final source delivery was confirmed. */
 export function isStrandedPrivateMessageToolFinal(params: PrivateMessageToolFinalContext): boolean {
   return Boolean(
     isRequiredReplyExpectation(params.replyExpectation) &&

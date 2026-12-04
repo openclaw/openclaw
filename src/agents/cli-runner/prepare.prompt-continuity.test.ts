@@ -97,7 +97,7 @@ it("applies turn-authorized prompt enrichment after CLI tool preparation", async
   const context = await prepareAuthorized();
 
   expect(context.params.prompt).toMatch(
-    /^authorized memory context\n\nlatest ask\n\nNo external source conversation was resolved\./,
+    /^authorized memory context\n\nlatest ask\n\nPut the result and all pending answers in your final response\./,
   );
   expect(context.params.transcriptPrompt).toBe("latest ask");
   expect(hookRunner.runAuthorizedPromptBuild).toHaveBeenCalledWith(

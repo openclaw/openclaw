@@ -858,11 +858,22 @@ describe("embedded session prompt delivery", () => {
         synthetic.prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n"),
       ).toMatch(
         turn.requireExplicitMessageTarget
-          ? /final text is private[\s\S]*target required this turn/u
-          : /final text is private/u,
+          ? /MUST use `message\(action=send\)`[\s\S]*Specify `target` on every send this turn/u
+          : /MUST use `message\(action=send\)`/u,
       );
     },
   );
+
+  it("does not invent a default destination when a subagent may omit its target", async () => {
+    const { prepared } = await preparePermissionPrompt({
+      session: { sessionKey: "agent:main:subagent:worker" },
+      requireExplicitMessageTarget: false,
+      attemptOverrides: { requireExplicitMessageTarget: false },
+    });
+    const guidance = prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
+    expect(guidance).toContain("If there is no default destination, specify `target`.");
+    expect(guidance).not.toContain("Omit `target` to send here");
+  });
 
   it("lets a tool-less turn return a result without asking for a send or reaction", async () => {
     const { prepared } = await preparePermissionPrompt({
@@ -873,8 +884,11 @@ describe("embedded session prompt delivery", () => {
       },
     });
     const guidance = prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
-    expect(guidance).toMatch(/final response/);
-    expect(guidance).not.toMatch(/message\(action=|target required|final=true|user gets nothing/);
+    expect(guidance).toContain("Put the result and all pending answers in your final response.");
+    expect(guidance).toContain("It will not be sent to this conversation.");
+    expect(guidance).not.toMatch(
+      /message\(action=|every send this turn|final=true|user gets nothing/,
+    );
   });
 
   it("overrides a saved group's message-tool policy for an automatic CLI reply", async () => {
@@ -902,7 +916,9 @@ describe("embedded session prompt delivery", () => {
     expect(cli.prepared.systemPromptText).toContain("MUST use `message(action=send)`");
     expect(
       cli.prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n"),
-    ).toContain("This turn's final text goes to the current source automatically.");
+    ).toContain(
+      "For this turn, OpenClaw delivers your reply from your final response. You MUST NOT repeat a reply already delivered here with the message tool.",
+    );
     expect(user.prepared.runtimeContextFragments).toEqual([]);
   });
 });

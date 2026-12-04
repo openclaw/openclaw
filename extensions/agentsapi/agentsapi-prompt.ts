@@ -16,6 +16,7 @@ import {
   resolveMainSessionDelegationMode,
   type AgentHarnessAttemptParamsV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AgentsApiToolSurface } from "./agentsapi-tools.js";
 import type { AgentsApiEnvironment } from "./config.js";
 
 const OPENAI_HOSTED_ENVIRONMENT_INSTRUCTIONS = [
@@ -159,7 +160,9 @@ export async function buildAgentsApiInstructions(
 
 export async function buildAgentsApiTurnInput(
   params: AgentHarnessAttemptParamsV2,
-  tools: readonly AgentToolParam.AgentToolConfigParamFunction[],
+  toolSurface:
+    | Pick<AgentsApiToolSurface, "declarations" | "requireExplicitMessageTarget">
+    | undefined,
   prompt: string,
   mappingText: string,
   environmentType: AgentsApiEnvironment["type"],
@@ -175,7 +178,7 @@ export async function buildAgentsApiTurnInput(
     if (!shouldIncludeAgentHarnessRuntimeContext(params)) {
       return undefined;
     }
-    const toolNames = new Set(tools.map((tool) => tool.name));
+    const toolNames = new Set(toolSurface?.declarations.map((tool) => tool.name));
     return joinSections([
       "OpenClaw runtime context for this turn (replaces earlier runtime facts):",
       buildTemporalContextText({
@@ -193,7 +196,7 @@ export async function buildAgentsApiTurnInput(
           currentChannelId: params.currentChannelId,
           currentMessagingTarget: params.currentMessagingTarget,
         },
-        requireExplicitMessageTarget: params.requireExplicitMessageTarget,
+        requireExplicitMessageTarget: toolSurface?.requireExplicitMessageTarget,
         messageToolFinalByDefault: params.messageToolFinalByDefault,
       }),
       params.permissionChange?.notice,
