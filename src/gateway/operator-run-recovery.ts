@@ -138,7 +138,9 @@ async function admitQueuedSource(
   }
   const capturedFacts = live ? ({ kind: "live", authority: live } as const) : captured;
   if (capturedFacts.kind === "unavailable" || capturedFacts.kind === "channel-owner") {
-    throw new Error("Queued operator authority cannot be recovered; submit a new request.");
+    throw new OperatorRefusalError("requester-source-unavailable", {
+      action: "run your saved work",
+    });
   }
   const facts = { ...capturedFacts, agentId: params.agentId, originStartGrant };
   const prepared = await prepareOperatorAdmission(facts, params.context);

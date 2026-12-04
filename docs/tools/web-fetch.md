@@ -100,7 +100,8 @@ truncated. The caller's requested URL is preserved.
   </Step>
   <Step title="Cache">
     Results are cached for 15 minutes (configurable) to reduce repeated
-    fetches of the same URL.
+    fetches of the same URL. A result is reused only if it was fetched with the
+    same effective `maxResponseBytes` limit.
   </Step>
 </Steps>
 
@@ -175,7 +176,7 @@ existing HTML limits; its late result is discarded.
 
 ## Firecrawl fallback
 
-For PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), and PowerPoint (`.ppt`, `.pptx`) downloads, `web_fetch` sends the URL to the selected fetch provider to read the document. If no provider is available, it reports that it cannot read the document instead of returning the file as text.
+For PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), and PowerPoint (`.ppt`, `.pptx`) downloads, `web_fetch` sends the URL to the selected fetch provider to read the document. If no provider is available, it reports that it cannot read the document instead of returning the file as text. CSV downloads served with the legacy Excel content type (`application/vnd.ms-excel`) can still be read directly, without a provider.
 
 If Readability extraction fails, `web_fetch` can fall back to
 [Firecrawl](/tools/firecrawl) for bot-circumvention and better extraction:

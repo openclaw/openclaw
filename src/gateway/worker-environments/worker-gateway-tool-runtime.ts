@@ -100,6 +100,12 @@ export function createWorkerGatewayToolRuntime(params: {
       assertCurrent();
       return additionalInheritedToolNames;
     },
+    isToolCallable(name) {
+      assertCurrent();
+      return [...(issuedTools?.values() ?? [])].some(
+        (tool) => tool.name === name && isAgentToolExecutionAvailable(tool),
+      );
+    },
     async getSurface(identity) {
       assertCurrent();
       const surface = await (prepared ??= params

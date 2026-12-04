@@ -99,5 +99,12 @@ describe("failure destination threads", () => {
     expect(deliveryToJson(cleared).failureDestination).toMatchObject({ threadId: null });
     expect(mergeCronFailureAlert(route, { threadId: null })).toMatchObject({ threadId: undefined });
     expect(mergeCronFailureAlert(undefined, { threadId: 42 })).toMatchObject({ threadId: 42 });
+    const other = { ...target, to: "other" };
+    expect(mergeCronFailureAlert(route, { to: other.to })).toEqual(other);
+    expect(mergeCronFailureAlert(route, { to: route.to })).toEqual(route);
+    expect(mergeCronFailureAlert(route, { to: other.to, threadId: 42 })).toMatchObject({
+      ...other,
+      threadId: 42,
+    });
   });
 });
