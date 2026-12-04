@@ -133,6 +133,7 @@ async function createFixture(delayWrites = false) {
   const commands = createCommandHandlers({
     ...context,
     ...actions,
+    loadHistory: (reason) => actions.loadHistory({ preserveBtw: reason === "toggle-thinking" }),
     opts: {},
     deliverDefault: false,
     openOverlay: (component) => tui.showOverlay(component),

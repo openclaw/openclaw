@@ -398,7 +398,8 @@ export async function handleEmbeddedAssistantFailure(input: {
       ...details,
       ...(errorCopy?.providerAuthored
         ? { userMessage: errorCopy.text, providerAuthoredUserMessage: true }
-        : // The reply surface would otherwise read the synthetic 503 as a provider error.
+        : // A refused local daemon carries the run's own text ("Ollama isn't responding…"),
+          // which is more specific than the generic route_unavailable reply copy.
           errorCopy && isRefusedProviderRoute(assistantFailoverReason, assistantSignal)
           ? { userMessage: errorCopy.text }
           : {}),
