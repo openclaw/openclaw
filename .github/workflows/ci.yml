@@ -11,7 +11,7 @@ on:
         default: ""
         type: string
       pull_request_merge_sha:
-        description: Exact GitHub test merge to check out for a qualified PR dispatch
+        description: Exact clean merge of the approved PR head and a selected main revision
         type: string
       runner_backend:
         description: Qualify runners on an exact PR head or main revision.
@@ -324,9 +324,31 @@ jobs:
           if [[ "$RELEASE_GATE" == "true" ]]; then
             [[ "$PULL_REQUEST_NUMBER" =~ ^[1-9][0-9]*$ ]]
             gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST_NUMBER" \
-              --jq '{state,head:.head.sha,merge:.merge_commit_sha,branch:.head.ref,repository:.head.repo.full_name,author:.user.login,base:.base.ref,baseRepository:.base.repo.full_name}' > "$RUNNER_TEMP/qualification-pr.json"
-            jq -e --arg sha "$TARGET_REF" --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" --arg merge "${MERGE_SHA:-}" \
-              '.state == "open" and .head == $sha and .branch == $branch and .repository == $repo and .baseRepository == $repo and .base == "main" and ($merge == "" or .merge == $merge)' "$RUNNER_TEMP/qualification-pr.json"
+              --jq '{state,head:.head.sha,branch:.head.ref,repository:.head.repo.full_name,author:.user.login,base:.base.ref,baseRepository:.base.repo.full_name}' > "$RUNNER_TEMP/qualification-pr.json"
+            jq -e --arg sha "$TARGET_REF" --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
+              '.state == "open" and .head == $sha and .branch == $branch and .repository == $repo and .baseRepository == $repo and .base == "main"' "$RUNNER_TEMP/qualification-pr.json"
+            if [[ -n "${MERGE_SHA:-}" ]]; then
+              api="repos/$GITHUB_REPOSITORY"
+              gh api "$api/git/commits/$MERGE_SHA" > "$RUNNER_TEMP/landing-commit.json"
+              base="$(jq -er --arg merge "$MERGE_SHA" --arg head "$TARGET_REF" '
+                select(.sha == $merge and (.parents | length) == 2 and .parents[1].sha == $head)
+                | .parents[0].sha' "$RUNNER_TEMP/landing-commit.json")"
+              tree="$(jq -er '.tree.sha' "$RUNNER_TEMP/landing-commit.json")"
+              [[ "$base" =~ ^[0-9a-f]{40}$ && "$tree" =~ ^[0-9a-f]{40}$ ]] || exit 1
+              live="$(gh api "$api/git/ref/heads/main" --jq '.object.sha')"
+              [[ "$live" =~ ^[0-9a-f]{40}$ ]] || exit 1
+              [[ "$(gh api "$api/compare/$base...$live?per_page=1" --jq '.merge_base_commit.sha')" == "$base" ]] || exit 1
+              fork="$(gh api "$api/compare/$base...$TARGET_REF?per_page=1" --jq '.merge_base_commit.sha')"
+              [[ "$fork" =~ ^[0-9a-f]{40}$ ]] || exit 1
+              objects="$(mktemp -d "$RUNNER_TEMP/landing-git.XXXXXXXX")"
+              git init --quiet --bare "$objects"
+              git -C "$objects" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+              git -C "$objects" config remote.origin.promisor true
+              git -C "$objects" config remote.origin.partialclonefilter blob:none
+              git -C "$objects" fetch --quiet --no-tags --depth=1 --filter=blob:none origin "$base" "$TARGET_REF" "$fork"
+              expected="$(git -C "$objects" merge-tree --write-tree --merge-base="$fork" "$base" "$TARGET_REF")"
+              [[ "$expected" == "$tree" ]] || { echo "Candidate tree differs from the clean merge" >&2; exit 1; }
+            fi
             source_author="$(jq -r .author "$RUNNER_TEMP/qualification-pr.json")"
           else
             [[ "$RELEASE_GATE" == "false" && -z "$PULL_REQUEST_NUMBER" && "$CI_SHAPE" == "main" && "$VALIDATION_TIER" == "main" ]]

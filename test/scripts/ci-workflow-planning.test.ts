@@ -5568,13 +5568,13 @@ describe("ci workflow guards", () => {
       { name: "writer", permission: "write", admitted: true },
       { name: "default PR hybrid", requestedProfile: "hybrid", admitted: true },
       {
-        name: "published merge",
+        name: "clean prepared merge while the PR ref is stale",
         requestedProfile: "hybrid",
         mergeSha: "c".repeat(40),
         admitted: true,
       },
       {
-        name: "other merge",
+        name: "correct parents but wrong candidate tree",
         requestedProfile: "hybrid",
         mergeSha: "d".repeat(40),
         admitted: false,
@@ -5621,6 +5621,14 @@ describe("ci workflow guards", () => {
     const root = tempDirs.make("openclaw-runson-dispatch-");
     const bin = path.join(root, "bin");
     mkdirSync(bin);
+    writeExecutable(path.join(bin, "git"), [
+      "#!/bin/sh",
+      'case " $* " in',
+      '  *" merge-tree "*) printf "%s\\n" "$MOCK_CLEAN_TREE" ;;',
+      '  *" init "*|*" remote "*|*" config "*|*" fetch "*) exit 0 ;;',
+      "  *) exit 64 ;;",
+      "esac",
+    ]);
     writeExecutable(path.join(bin, "gh"), [
       "#!/bin/sh",
       '[ "$1" = api ] || exit 64',
@@ -5631,6 +5639,10 @@ describe("ci workflow guards", () => {
       "  repos/openclaw/openclaw/pulls/123)",
       '    [ "$MOCK_API_FAILURE" != pr ] || exit 1',
       '    printf "%s\\n" "$MOCK_PR" ;;',
+      "  repos/openclaw/openclaw/git/commits/*)",
+      '    printf "%s\\n" "$MOCK_COMMIT" ;;',
+      "  repos/openclaw/openclaw/git/ref/heads/main|repos/openclaw/openclaw/compare/*)",
+      '    printf "%s\\n" "$MOCK_BASE" ;;',
       "  *) exit 64 ;;",
       "esac",
     ]);
@@ -5673,13 +5685,20 @@ describe("ci workflow guards", () => {
           TARGET_REF: scenario.targetRef,
           MERGE_SHA: scenario.mergeSha ?? "",
           WORKFLOW_REVISION: scenario.workflowRevision ?? sha,
+          MOCK_BASE: "b".repeat(40),
+          MOCK_CLEAN_TREE: "e".repeat(40),
+          MOCK_COMMIT: JSON.stringify({
+            sha: scenario.mergeSha,
+            parents: [{ sha: "b".repeat(40) }, { sha }],
+            tree: { sha: scenario.mergeSha === "d".repeat(40) ? "f".repeat(40) : "e".repeat(40) },
+          }),
           MOCK_PERMISSION: scenario.permission ?? "write",
           MOCK_API_FAILURE: scenario.apiFailure ?? "",
           MOCK_PR: JSON.stringify({
             author: "pr-author",
             state: scenario.prState ?? "open",
             head: scenario.prHead ?? sha,
-            merge: "c".repeat(40),
+            merge: "9".repeat(40),
             repository: scenario.prRepository ?? "openclaw/openclaw",
             branch: scenario.prBranch ?? "qualification-branch",
             base: scenario.prBase ?? "main",
