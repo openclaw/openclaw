@@ -235,19 +235,25 @@ export function bindPostgresSearch(
               throw new Error(`Text index has no field ${field}`);
             }
             const words = Math.max(1, Math.min(48, Math.trunc(maxTokens)));
-            const options = `StartSel='', StopSel='', MaxWords=${words}, MinWords=1, MaxFragments=1, FragmentDelimiter=' … '`;
+            const options = `StartSel='${textSearchVersion === 2 ? "@" : ""}', StopSel='', MaxWords=${words}, MinWords=1, MaxFragments=1, FragmentDelimiter=' … '`;
             const chars = Math.max(1, Math.min(500, Math.trunc(maxChars)));
             const column = relation(index, field);
             if (textSearchVersion !== 2) {
               return /* kysely-allow-raw: The native headline is bounded text from the admitted field. */ sql<string>`left(ts_headline(${sql.lit(config)}::regconfig, ${column}, ${requireQuery(index, query)}, ${options}), ${chars})`;
             }
-            // Version 2 queries split punctuation-joined words, so the headline must parse the
-            // same split to find the matching passage. Replacing each punctuation character with
-            // one space keeps character offsets, so the selected fragment is re-sliced from the
-            // original field and keeps its displayed punctuation. Both OFFSET 0 fences prevent
-            // subquery pull-up from repeating the normalization and headline at each use.
+            // Replacing each punctuation character with one space preserves source offsets
+            // and makes @ unambiguous as a match marker. Crop an oversized headline around
+            // its first marked word before restoring the original punctuation.
             const split = sql`regexp_replace(${column}, '[[:punct:]]', ' ', 'g')`;
-            return /* kysely-allow-raw: The native headline locates bounded text inside the admitted field. */ sql<string>`(SELECT left(substr(${column}, strpos(normalized, headline), length(headline)), ${chars}) FROM (SELECT normalized, ts_headline(${sql.lit(config)}::regconfig, normalized, ${requireQuery(index, query)}, ${options}) AS headline FROM (SELECT ${split} AS normalized OFFSET 0) AS headline_input OFFSET 0) AS headline_result)`;
+            return /* kysely-allow-raw: The native headline locates bounded text inside the admitted field. */ sql<string>`(
+              WITH input AS MATERIALIZED (SELECT ${split} AS normalized),
+              headline AS MATERIALIZED (SELECT normalized, ts_headline(${sql.lit(config)}::regconfig,
+                normalized, ${requireQuery(index, query)}, ${options}) AS marked FROM input),
+              passage AS (SELECT normalized, marked, replace(marked, '@', '') AS fragment FROM headline)
+              SELECT substr(substr(${column}, strpos(normalized, fragment), length(fragment)),
+                CASE WHEN length(fragment) > ${chars} THEN greatest(1, strpos(marked, '@') - ${Math.min(32, Math.floor(chars / 4))}) ELSE 1 END,
+                ${chars}) FROM passage
+            )`;
           },
           postgresLocatedSnippet(index, excerpt, lineQuery, maxLines) {
             // ts_headline can mark lexemes outside a matching phrase. Test the complete

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { assert, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { forkCliSessionBindings } from "../../config/sessions/cli-session-binding.js";
 import {
@@ -9,7 +10,9 @@ import {
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import type { CliBackendExecuteContext } from "../../plugins/cli-backend.types.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
@@ -29,6 +32,10 @@ const forkAt = it.for(["reply", "compaction summary", "summary at reset"] as con
 
 forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTestFinished }) => {
   const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-fork-history-").make();
+  vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
   const { context } = await createExecution({
     config: {},
     resumeArgs: ["--resume", "{sessionId}"],
@@ -106,6 +113,19 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     stopReason: "stop",
   });
   assert(other.owned);
+  const png = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
+  let requesterId: string | undefined;
+  if (checkpoint === "reply") {
+    const saved = await saveMediaBuffer(png, "image/png");
+    const message = {
+      ...makeUserMessage("", Date.now()),
+      __openclaw: {
+        media: [{ kind: "image", url: "media://inbound/" + saved.id }],
+        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+      },
+    };
+    requesterId = await SessionManager.appendMessageToTranscriptAsync(parent, message);
+  }
   await appendUser("unrelated queued input");
   const sessionKey = "agent:main:fork";
   const fork = await forkSessionFromParentTranscript({
@@ -194,6 +214,43 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
   expect(request.promptContext?.prependContext).not.toMatch(
     /already at checkpoint|saved anchor|parent only after fork|unrelated queued input|before compaction/,
   );
+  if (requesterId) {
+    // Same copied transcript, but message policy invalidated its native checkpoint.
+    const fresh = (reason: "message-policy" | "auth-unknown" = "message-policy") =>
+      loadCliSessionPromptContext({
+        ...context.params,
+        rawTranscriptReseedReason: reason,
+        allowRawTranscriptReseed: true,
+        forkRequesterUserEntryId: requesterId,
+        forkImageInput: { workspaceDir: dir },
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          target: { ...target, sessionEntry: undefined },
+          input: { text: "read the screenshot" },
+        }),
+      });
+    expect((await fresh("auth-unknown")).forkImages).toBeUndefined();
+    const opening = await fresh();
+    expect(opening.forkImages).toEqual([
+      { type: "image", mimeType: "image/png", data: png.toString("base64") },
+    ]);
+    assert(opening.resumeContext);
+    context.reusableCliSession = { mode: "none" };
+    context.params.cliSessionResumeAt = undefined;
+    context.resumeContext = opening.resumeContext;
+    // The task can quote the complete handoff. Only the screened, private copy counts.
+    context.params.prompt = opening.resumeContext;
+    context.beforeModelRequest = async ({ prompt, prependContext }) => {
+      expect(prependContext).toContain(opening.resumeContext);
+      return { prompt };
+    };
+    await executePreparedCliRun(context, undefined, { forkImages: opening.forkImages });
+    expect(execute.mock.calls.at(-1)?.[0].promptContext?.forkInputImages).toBeUndefined();
+    await SessionManager.appendMessageToTranscriptAsync(
+      target,
+      makeUserMessage("Later turn", Date.now()),
+    );
+    expect((await fresh()).forkImages).toBeUndefined();
+  }
   expect(quoted.match(/old stopped reply/gu) ?? []).toHaveLength(
     checkpoint === "compaction summary" ? 1 : 0,
   );

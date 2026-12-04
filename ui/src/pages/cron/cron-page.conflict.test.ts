@@ -93,7 +93,7 @@ it.each(["save", "toggle"] as const)(
     expect(dom.text(page, ".callout.danger")).toContain(
       operation === "save"
         ? "Review the latest settings shown here, then reapply your edits."
-        : "review it before retrying",
+        : "Review the latest settings before trying again.",
     );
     expect(updates).toBe(1);
     await harness.waitForCronPage(() => expect(page.cron.cronBusy).toBe(false));
