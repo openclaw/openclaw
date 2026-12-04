@@ -26,7 +26,7 @@ declare module "*openclaw-changelog-update/scripts/verify-release-notes.mjs" {
     args: string[],
     fetchApi: (args: string[]) => unknown,
     snapshotState: Record<string, unknown>,
-  ): unknown;
+  ): Promise<unknown>;
   export function persistGithubSnapshot(snapshotState: Record<string, unknown>): void;
   export function defaultGithubSnapshotPath(
     base: string,
@@ -142,8 +142,8 @@ declare module "*openclaw-changelog-update/scripts/verify-release-notes.mjs" {
     nodes: Map<number, unknown>,
     mainCommit: string,
     isMainAncestor?: (ancestor: string, descendant: string) => boolean,
-    resolveNodes?: (numbers: number[]) => Map<number, unknown>,
-  ): void;
+    resolveNodes?: (numbers: number[]) => Map<number, unknown> | Promise<Map<number, unknown>>,
+  ): Promise<void>;
   export function ledgerFor(...args: unknown[]): {
     entries: unknown[];
     issues: unknown[];

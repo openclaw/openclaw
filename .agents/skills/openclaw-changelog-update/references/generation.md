@@ -53,7 +53,8 @@
 
    The verifier automatically reuses public GitHub GraphQL responses from an
    exact base/target SHA snapshot under the worktree's git metadata. Iterative
-   rewrites at the same target avoid repeated network discovery. Use
+   rewrites at the same target avoid repeated network discovery. Multi-batch
+   commit-to-PR lookups report progress on stderr, including any follow-up pages. Use
    `--refresh-github-snapshot` after suspect API data, `--github-snapshot
    <path>` for an explicit artifact, or `--no-github-snapshot` for a live-only
    audit. Within one audit, consecutive passes reuse a complete lookup of the

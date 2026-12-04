@@ -704,6 +704,80 @@ console.log(JSON.stringify({ data }));
     },
   );
 
+  it("bounds live association batches, paginates, and reuses the exact-range snapshot", () => {
+    const { cwd, base } = seedRepository("openclaw-release-notes-batches-", "main");
+    for (let index = 0; index < 61; index += 1) {
+      git(cwd, ["commit", "--allow-empty", "-qm", `chore: fixture ${index}`]);
+    }
+    const target = git(cwd, ["rev-parse", "HEAD"]);
+    const gh = join(cwd, "gh");
+    writeFileSync(
+      gh,
+      `#!${process.execPath}
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const query = process.argv.find((arg) => arg.startsWith("query=")) ?? "";
+const data = {};
+const pr = {
+  __typename: "PullRequest", number: 42, title: "fix: recover paginated association",
+  baseRefName: "main", mergedAt: "2020-01-01T00:00:00Z",
+  mergeCommit: { oid: ${JSON.stringify(target)} },
+  author: { __typename: "User", login: "contributor" },
+  closingIssuesReferences: { nodes: [], pageInfo: { hasNextPage: false } },
+};
+const aliases = [...query.matchAll(/(c\\d+): repository/g)].map((match) => match[1]);
+if (query.includes("associatedPullRequests")) {
+  assert(!process.env.REQUIRE_ASSOCIATION_SNAPSHOT, "association lookup missed snapshot");
+  const paginating = query.includes('after: "next"');
+  const first = aliases[0];
+  if (paginating) {
+    assert.deepEqual(aliases, ["c0"]);
+    assert(query.includes(pr.mergeCommit.oid));
+  } else if (first === "c60") {
+    assert.deepEqual(aliases, ["c60"]);
+    assert(["c0", "c20", "c40"].every((alias) => fs.existsSync(alias + ".done")));
+  } else {
+    assert(["c0", "c20", "c40"].includes(first));
+    assert.equal(aliases.length, 20);
+    fs.writeFileSync(first + ".started", "");
+    const deadline = Date.now() + 5000;
+    while (!["c0", "c20", "c40"].every((alias) => fs.existsSync(alias + ".started"))) {
+      assert(Date.now() < deadline, "first three requests did not overlap");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+    fs.writeFileSync(first + ".done", "");
+  }
+  for (const alias of aliases) {
+    data[alias] = { object: { associatedPullRequests: {
+      nodes: paginating ? [pr] : [],
+      pageInfo: { hasNextPage: alias === "c60", endCursor: "next" },
+    } } };
+  }
+}
+if (query.includes("n42: repository")) data.n42 = { issueOrPullRequest: pr };
+console.log(JSON.stringify({ data }));
+`,
+    );
+    chmodSync(gh, 0o755);
+    splitChangelog({ rootDir: cwd });
+    const manifest = join(cwd, "manifest.json");
+    const env = { PATH: `${cwd}:${process.env.PATH}` };
+    const cold = runVerifier(cwd, { base, target, manifest, env });
+    expect(cold.status, cold.stderr).toBe(0);
+    expect(cold.stderr.trim().split("\n")).toEqual(
+      [0, 60, 61].map((count) => `GitHub PR associations (active commits): resolved ${count}/61`),
+    );
+    expect(JSON.parse(readFileSync(manifest, "utf8")).pullRequests).toMatchObject([{ number: 42 }]);
+    const warm = runVerifier(cwd, {
+      base,
+      target,
+      manifest,
+      env: { ...env, REQUIRE_ASSOCIATION_SNAPSHOT: "1" },
+    });
+    expect(warm.status, warm.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(manifest, "utf8")).pullRequests).toMatchObject([{ number: 42 }]);
+  }, 15_000);
+
   it("reports deleted contextual references without rendering or crediting them", () => {
     const { cwd, base } = seedRepository("openclaw-release-notes-deleted-ref-", "main");
     git(cwd, [
@@ -1396,7 +1470,7 @@ Release provenance for ${hash} -> #3`
     },
   );
 
-  it("requires main provenance PRs to be merged into current main", () => {
+  it("requires main provenance PRs to be merged into current main", async () => {
     const releaseCommit = "a".repeat(40);
     const mainCommit = "b".repeat(40);
     const mergeCommit = "c".repeat(40);
@@ -1418,15 +1492,17 @@ Release provenance for ${hash} -> #3`
         mainCommit,
         () => ancestor,
       );
-    expect(() => validate(validNode)).not.toThrow();
+    await expect(validate(validNode)).resolves.toBeUndefined();
     for (const node of [
       { ...validNode, baseRefName: "release/2026.7.1" },
       { ...validNode, baseRefName: "feature/unrelated" },
       { ...validNode, mergedAt: null },
     ]) {
-      expect(() => validate(node)).toThrow("references invalid source PR #104905");
+      await expect(validate(node)).rejects.toThrow("references invalid source PR #104905");
     }
-    expect(() => validate(validNode, false)).toThrow("references invalid source PR #104905");
+    await expect(validate(validNode, false)).rejects.toThrow(
+      "references invalid source PR #104905",
+    );
   });
 
   it("checks canonical main origins through the production Git matcher", () => {
@@ -1473,7 +1549,7 @@ Release provenance for ${hash} -> #3`
           "--eval",
           `import { validateReleaseProvenanceOverrides as validate } from ${JSON.stringify(verifier)};
 const { source, node, main, mainNode } = ${JSON.stringify({ source, node, main, mainNode })};
-validate(new Map([[source, [9]]]), new Map([[9, node]]), main, undefined, () => new Map([[7, mainNode]]));`,
+await validate(new Map([[source, [9]]]), new Map([[9, node]]), main, undefined, async () => new Map([[7, mainNode]]));`,
         ],
         { cwd, encoding: "utf8" },
       );
@@ -1485,7 +1561,7 @@ validate(new Map([[source, [9]]]), new Map([[9, node]]), main, undefined, () => 
     }
   });
 
-  it("validates release provenance PRs that shipped-ref subtraction left unresolved", () => {
+  it("validates release provenance PRs that shipped-ref subtraction left unresolved", async () => {
     const releaseCommit = "a".repeat(40);
     const mainCommit = "b".repeat(40);
     const overrides = new Map([[releaseCommit, [104905]]]);
@@ -1496,7 +1572,7 @@ validate(new Map([[source, [9]]]), new Map([[9, node]]), main, undefined, () => 
       mergedAt: "2026-07-12T00:00:00Z",
     };
     const requested: number[][] = [];
-    const resolveWith = (node?: unknown) => (numbers: number[]) => {
+    const resolveWith = (node?: unknown) => async (numbers: number[]) => {
       requested.push(numbers);
       return new Map(node ? [[104905, node]] : []);
     };
@@ -1509,10 +1585,10 @@ validate(new Map([[source, [9]]]), new Map([[9, node]]), main, undefined, () => 
         () => true,
         resolveWith(node),
       );
-    expect(() => validate(mainNode)).not.toThrow();
+    await expect(validate(mainNode)).resolves.toBeUndefined();
     expect(requested).toEqual([[104905]]);
     for (const node of [{ ...mainNode, baseRefName: "release/2026.7.1" }, undefined]) {
-      expect(() => validate(node)).toThrow("references invalid source PR #104905");
+      await expect(validate(node)).rejects.toThrow("references invalid source PR #104905");
     }
   });
 
@@ -1588,7 +1664,7 @@ validate(new Map([[source, [9]]]), new Map([[9, node]]), main, undefined, () => 
 
   it.each(["reuse", "checkpoint", "transient-error", "target-mismatch"])(
     "preserves exact-range GitHub snapshot lifecycle: %s",
-    (mode) => {
+    async (mode) => {
       const filePath = join(tempDirs.make("release-snapshot-"), "snapshot.json");
       let fetches = 0;
       const fetchedArgs: string[][] = [];
@@ -1605,17 +1681,17 @@ validate(new Map([[source, [9]]]), new Map([[9, node]]), main, undefined, () => 
         ...(mode === "checkpoint" ? { checkpointEvery: 2 } : {}),
       });
       const args = ["graphql", "-f", "query=one"];
-      const first = githubApiWithSnapshot(args, fetchApi, state);
+      const first = await githubApiWithSnapshot(args, fetchApi, state);
       if (mode === "transient-error") {
         expect(first).toEqual({ errors: [{ message: "rate limited" }] });
         expect(state.dirty).toBe(false);
         expect(state.responses).toEqual({});
-        expect(githubApiWithSnapshot(args, fetchApi, state)).toEqual({ data: 2 });
+        expect(await githubApiWithSnapshot(args, fetchApi, state)).toEqual({ data: 2 });
         expect([state.misses, fetches]).toEqual([2, 2]);
       } else if (mode === "checkpoint") {
         expect(state).toMatchObject({ dirty: true, writesSincePersist: 1 });
         const secondArgs = ["graphql", "-f", "query=two"];
-        githubApiWithSnapshot(secondArgs, fetchApi, state);
+        await githubApiWithSnapshot(secondArgs, fetchApi, state);
         expect(state).toMatchObject({ dirty: false, writesSincePersist: 0 });
         expect(JSON.parse(readFileSync(filePath, "utf8")).responses).toHaveProperty(
           JSON.stringify(secondArgs),
@@ -1628,11 +1704,15 @@ validate(new Map([[source, [9]]]), new Map([[9, node]]), main, undefined, () => 
       } else {
         expect(first).toEqual({ data: 1 });
         expect(
-          githubApiWithSnapshot(["repos/openclaw/openclaw/releases/tags/v1"], fetchApi, state),
+          await githubApiWithSnapshot(
+            ["repos/openclaw/openclaw/releases/tags/v1"],
+            fetchApi,
+            state,
+          ),
         ).toEqual({ data: 2 });
         persistGithubSnapshot(state);
         const second = createGithubSnapshotState(options);
-        expect(githubApiWithSnapshot(args, fetchApi, second)).toEqual({ data: 1 });
+        expect(await githubApiWithSnapshot(args, fetchApi, second)).toEqual({ data: 1 });
         expect(fetchedArgs).toEqual([args, ["repos/openclaw/openclaw/releases/tags/v1"]]);
         expect(second).toMatchObject({ hits: 1, misses: 0 });
         expect(fetches).toBe(2);
@@ -2787,10 +2867,10 @@ console.log(JSON.stringify({ data }));
     writeFileSync(
       preload,
       `import fs from "node:fs";
-Atomics.wait = function (...args) {
-  const result = "timed-out";
-  fs.appendFileSync(${JSON.stringify(waitsPath)}, JSON.stringify({ timeout: args[3], result }) + "\\n");
-  return result;
+const setTimeout = globalThis.setTimeout;
+globalThis.setTimeout = function (callback, timeout, ...args) {
+  fs.appendFileSync(${JSON.stringify(waitsPath)}, JSON.stringify(timeout) + "\\n");
+  return setTimeout(callback, 0, ...args);
 };
 `,
     );
@@ -2821,8 +2901,8 @@ Atomics.wait = function (...args) {
     const waits = readFileSync(waitsPath, "utf8")
       .split("\n")
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as { timeout: number; result: string });
-    expect(waits).toEqual(scenario.waits.map((timeout) => ({ timeout, result: "timed-out" })));
+      .map((line) => JSON.parse(line) as number);
+    expect(waits).toEqual(scenario.waits);
   });
 
   it.each(["symbolic target", "release-only base", "nonancestor base"])(
