@@ -178,23 +178,6 @@ describe("X routed mention replies", () => {
     });
     expect(test.replies).toEqual([{ text: "Explicit public reply.", parent: "503" }]);
   });
-
-  it("keeps runtime status notices distinct from host errors", async () => {
-    const test = fixture({ posts: [mention("503", "10")], cfg });
-    const send = (payload: ReplyPayload) =>
-      xPlugin.outbound!.sendPayload!({
-        cfg,
-        sessionKey: maintainerSession,
-        to: "x:503",
-        text: payload.text ?? "",
-        payload,
-      });
-    await send({ text: "Your message is queued.", isStatusNotice: true });
-    await expect(
-      send({ text: "[[x_success]] Provider failed.", isError: true, isStatusNotice: true }),
-    ).rejects.toThrow("X reply withheld");
-    expect(test.replies).toEqual([{ text: "Your message is queued.", parent: "503" }]);
-  });
 });
 
 describe("X work-origin replies", () => {

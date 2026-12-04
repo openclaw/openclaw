@@ -177,7 +177,18 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
   message,
   outbound: {
     deliveryMode: "direct",
-    // Keep a reply's images on one post; `payload` is declared only to enable that grouping.
+    // Preserve host reply flags through core's structured-payload transport.
+    normalizePayload: ({ payload }) =>
+      payload.isError || payload.isStatusNotice
+        ? {
+            ...payload,
+            channelData: {
+              ...payload.channelData,
+              x: payload.channelData?.x ?? { preserveReplyMetadata: true },
+            },
+          }
+        : payload,
+    // Keep a reply's images on one post.
     sendPayloadGroupsMedia: true,
     deliveryCapabilities: { durableFinal: { payload: true } },
     sendText: sendRouted,
