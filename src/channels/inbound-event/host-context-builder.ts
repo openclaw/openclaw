@@ -1,12 +1,4 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
-import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
-import { createModelVisibilityPolicy } from "../../agents/model-visibility-policy.js";
-import {
-  captureOperatorModelPolicySnapshot,
-  resolveOperatorModelDefault,
-} from "../../agents/operator-model-policy.js";
-import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
 import { bindCommandOwnerAuthority } from "../../auto-reply/command-owner-authority.js";
 import {
   bindRequesterProfile,
@@ -14,11 +6,9 @@ import {
 } from "../../auto-reply/requester-profile.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { buildInboundSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ChannelOperatorDenial } from "../../gateway/channel-operator-authority.js";
 import { decideChannelOwnerPrincipal } from "../../gateway/operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
-import { getProcessGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import { prepareSessionParticipantInput } from "../../sessions/session-participant-input.js";
 import {
@@ -42,46 +32,6 @@ type HostContextParams = {
   message: { inboundEventKind?: "user_request" | "room_event" };
 };
 type MaybePromise<T> = T | Promise<T>;
-
-/**
- * Whether the role leaves this agent any model to run on, chosen as model selection will choose.
- * A role wildcard can match models only the live catalog lists, so a policy with one always does.
- */
-function operatorModelPolicyLeavesAgentModel(
-  cfg: OpenClawConfig,
-  agentId: string,
-  policy: PreparedOperatorModelPolicy | undefined,
-): boolean {
-  if (!policy || captureOperatorModelPolicySnapshot(policy)?.allowed.wildcards.length !== 0) {
-    return true;
-  }
-  const manifestPlugins = getProcessGatewayPluginMetadataSnapshot() ?? [];
-  const primary = resolveDefaultModelForAgent({
-    cfg,
-    agentId,
-    manifestPlugins,
-    allowPluginNormalization: false,
-  });
-  const visibility = createModelVisibilityPolicy({
-    cfg,
-    agentId,
-    manifestPlugins,
-    catalog: [],
-    defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
-    defaultModel: primary,
-  });
-  return Boolean(
-    resolveOperatorModelDefault({
-      cfg,
-      agentId,
-      manifestPlugins,
-      policy,
-      model: undefined,
-      allows: visibility.allows,
-    }),
-  );
-}
-
 /** Wrap the ordinary builder with the private bundled-channel evidence binding. */
 export function createHostChannelInboundEventContextBuilder<
   Params extends HostContextParams,
@@ -259,20 +209,12 @@ export function createHostChannelInboundEventContextBuilder<
             };
           }
           // A linked sender runs under its role or not at all; it never falls back to unlinked.
-          // A role that leaves this agent no model refuses here, once, instead of at model selection.
           const operator =
-            operatorAuthority &&
-            !operatorModelPolicyLeavesAgentModel(
-              config,
-              binding.agentId,
-              operatorAuthority.modelPolicy,
-            )
-              ? ({ state: "denied", refusal: "role-denies" } as const)
-              : (operatorAuthority ??
-                links.find((link): link is ChannelOperatorDenial => link?.state === "denied") ??
-                (links.some((link) => link?.state === "linked")
-                  ? ({ state: "denied", refusal: "access-ended" } as const)
-                  : undefined));
+            operatorAuthority ??
+            links.find((link): link is ChannelOperatorDenial => link?.state === "denied") ??
+            (links.some((link) => link?.state === "linked")
+              ? ({ state: "denied", refusal: "access-ended" } as const)
+              : undefined);
           if (requester && (linked || (sameRequester && operator && "refusal" in operator))) {
             bindRequesterProfile(built, {
               ...requester,

@@ -10,9 +10,14 @@ import type {
   AdmittedRunOperatorRoleFacts,
   TurnGrant,
 } from "../agents/admitted-run-operator-authority.types.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
+import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
 import {
+  captureOperatorModelPolicySnapshot,
   prepareOperatorModelPolicy,
   readOperatorModelPolicyMembership,
+  resolveOperatorModelDefault,
   restoreOperatorModelPolicySnapshot,
   type PreparedOperatorModelPolicy,
 } from "../agents/operator-model-policy.js";
@@ -112,6 +117,58 @@ export function admitOperatorSessionTarget(
   // Source admission already binds the invitation and any independently restricted child.
   if (policy?.sandboxRequired && !invited && target.sandbox !== "required") {
     throw new OperatorRefusalError("sandbox-required");
+  }
+}
+
+/**
+ * A role that leaves the turn's agent no model refuses the turn here, once, instead of failing
+ * model selection. The row's own retained model counts; a role wildcard can match models only
+ * the live catalog lists, so a policy with one is left to model selection.
+ */
+export function admitOperatorSessionModel(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  target: { cfg: OpenClawConfig; agentId: string; entry?: SessionEntry },
+): void {
+  const policy = authority?.modelPolicy;
+  if (!policy || captureOperatorModelPolicySnapshot(policy)?.allowed.wildcards.length !== 0) {
+    return;
+  }
+  const { cfg, agentId, entry } = target;
+  const manifestPlugins = getProcessGatewayPluginMetadataSnapshot() ?? [];
+  const primary = resolveDefaultModelForAgent({
+    cfg,
+    agentId,
+    manifestPlugins,
+    allowPluginNormalization: false,
+  });
+  const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
+  if (
+    entry?.modelOverride &&
+    policy.allows({
+      provider: entry.providerOverride ?? defaultProvider,
+      model: entry.modelOverride,
+    })
+  ) {
+    return;
+  }
+  const visibility = createModelVisibilityPolicy({
+    cfg,
+    agentId,
+    manifestPlugins,
+    catalog: [],
+    defaultProvider,
+    defaultModel: primary,
+  });
+  const model = resolveOperatorModelDefault({
+    cfg,
+    agentId,
+    manifestPlugins,
+    policy,
+    model: undefined,
+    allows: visibility.allows,
+  });
+  if (!model) {
+    throw new OperatorRefusalError("role-denies");
   }
 }
 

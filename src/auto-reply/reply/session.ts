@@ -48,7 +48,10 @@ import {
   forgetActiveSessionForShutdown,
   noteActiveSessionForShutdown,
 } from "../../gateway/active-sessions-shutdown-tracker.js";
-import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
+import {
+  admitOperatorSessionModel,
+  admitOperatorSessionTarget,
+} from "../../gateway/operator-admission.js";
 import {
   captureSessionMemoryTranscript,
   type SessionMemoryTranscript,
@@ -389,6 +392,7 @@ async function initSessionStateAttemptLocked(
     entry,
     sandbox: entry?.sandbox ?? creationSandbox,
   });
+  admitOperatorSessionModel(params.operatorAuthority, { cfg, agentId, entry });
   const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
   assertReplySessionInitializationAllowed(sessionKey, entry, params, resetTriggered);
   // Locked model selection is coupled to the current native session id. Reject before
