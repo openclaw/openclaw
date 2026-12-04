@@ -20,6 +20,7 @@ import {
   jsonStep,
   pendingGates,
   closeoutMain,
+  PUBLISHER_SHA,
   githubRelease,
   macosWait,
   postState,
@@ -293,10 +294,13 @@ describe("release:stable post-publication CLI", () => {
     "refuses closeout when main's $label violates the shipped release contract",
     ({ version, notes }) => {
       const release = fixture(postState("closeout"));
-      const result = release.run(closeoutMain(version, notes));
+      const result = release.run(closeoutMain(version, notes, `## ${RELEASE}\n`));
       expect(result.status).toBe(2);
       expect(result.stderr).toContain(
         "Main must carry the shipped or a later stable version and the exact shipped changelog.",
+      );
+      expect(result.stderr).toContain(
+        `git show ${PUBLISHER_SHA}:CHANGELOG/${RELEASE}.md > CHANGELOG/${RELEASE}.md`,
       );
       expect(result.stderr).toContain(`pnpm release:stable ${RELEASE} --from closeout`);
       expect(release.readState().closeout.runId).toBeUndefined();
@@ -317,7 +321,8 @@ describe("release:stable post-publication CLI", () => {
     const release = fixture(state);
     const result = release.run(
       [
-        ...closeoutMain(version),
+        // Publisher-repaired notes on main differ from the signed tag's notes.
+        ...closeoutMain(version, `## ${RELEASE}\nRepaired publisher notes.\n`),
         ...(dispatch
           ? [
               closeoutAssets([]),
