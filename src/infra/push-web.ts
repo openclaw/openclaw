@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import https from "node:https";
+import type { LookupFunction } from "node:net";
 import path from "node:path";
 import { expectDefined, normalizeOptionalString } from "@openclaw/normalization-core";
 import {
@@ -10,6 +12,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/paths.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import {
+  assertHostnameAllowedWithPolicy,
+  resolvePinnedHostnameWithPolicy,
+  type SsrFPolicy,
+} from "./net/ssrf.js";
 import { pathMayExistSync } from "./path-existence.js";
 import {
   WebPushSubscriptionBindingError,
@@ -68,6 +75,38 @@ export {
 const loadWebPushRuntime = createLazyRuntimeModule(() =>
   import("web-push").then((mod: WebPushRuntimeModule) => mod.default ?? mod),
 );
+
+// Browsers subscribe on public push services. Fake-IP proxy stacks (Clash, Surge, sing-box)
+// answer DNS from 198.18.0.0/15, so that range stays reachable.
+const WEB_PUSH_ENDPOINT_POLICY: SsrFPolicy = { allowRfc2544BenchmarkRange: true };
+
+function assertWebPushEndpointAllowed(endpoint: string): void {
+  assertHostnameAllowedWithPolicy(new URL(endpoint).hostname, WEB_PUSH_ENDPOINT_POLICY);
+}
+
+// Connect to the address the policy checked, so a DNS change after the check cannot move it.
+const lookupWebPushEndpoint: LookupFunction = (hostname, options, callback) => {
+  void resolvePinnedHostnameWithPolicy(hostname, { policy: WEB_PUSH_ENDPOINT_POLICY }).then(
+    (pinned) => pinned.lookup(pinned.hostname, options, callback),
+    (error: unknown) => {
+      callback(error instanceof Error ? error : new Error(String(error)), "", 4);
+    },
+  );
+};
+
+// web-push reads the host with the legacy url.parse(), which can end it earlier than the
+// WHATWG parser, and Node skips lookup for IP literals: check the host the socket dials.
+class WebPushEndpointAgent extends https.Agent {
+  override createConnection(...args: Parameters<https.Agent["createConnection"]>) {
+    assertHostnameAllowedWithPolicy(args[0].host ?? "", WEB_PUSH_ENDPOINT_POLICY);
+    return super.createConnection(...args);
+  }
+}
+
+const webPushEndpointAgent = new WebPushEndpointAgent({
+  keepAlive: true,
+  lookup: lookupWebPushEndpoint,
+});
 
 // Production callers run under the Gateway's lifetime state/config lock. Doctor must
 // acquire those same locks before claiming legacy files, so this check remains stable
@@ -141,6 +180,7 @@ export async function registerWebPushSubscription(
   if (!isValidWebPushEndpoint(endpoint)) {
     throw new Error("invalid push subscription endpoint: must be an HTTPS URL under 2048 chars");
   }
+  assertWebPushEndpointAllowed(endpoint);
   if (!isValidWebPushKey(keys.p256dh) || !isValidWebPushKey(keys.auth)) {
     throw new Error("invalid push subscription keys: must be non-empty strings under 512 chars");
   }
@@ -212,6 +252,7 @@ export async function prepareWebPushNotificationSender(
         };
 
         try {
+          assertWebPushEndpointAllowed(subscription.endpoint);
           let encodedPayload = JSON.stringify(payload);
           // RFC 8291 leaves 3993 plaintext bytes within the mandatory 4096-byte push limit.
           // Preserve the notification itself when an optional image would exceed that budget.
@@ -244,6 +285,7 @@ export async function prepareWebPushNotificationSender(
           const result = await webPush.sendNotification(pushSubscription, encodedPayload, {
             ...deliveryOptions,
             headers,
+            agent: webPushEndpointAgent,
           });
           return {
             ok: true,
@@ -262,7 +304,6 @@ export async function prepareWebPushNotificationSender(
             error: message,
             errorName: readErrorName(err),
             errorCode: extractErrorCode(err),
-            responseBody: typeof failure?.body === "string" ? failure.body : undefined,
             retry: false,
             subscriptionAction: statusCode === 404 || statusCode === 410 ? "prune" : "retain",
           });

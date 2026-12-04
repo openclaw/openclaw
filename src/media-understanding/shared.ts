@@ -304,10 +304,38 @@ export async function pollProviderOperationJson<TPayload>(
   });
 }
 
+/** Shipped Response-only export: the guarded request is released when its body ends. */
 export async function fetchProviderOperationResponse(
   params: Omit<Parameters<typeof fetchProviderOperation>[0], "guardedOptions">,
 ): Promise<Response> {
-  return (await fetchProviderOperation(params)).response;
+  return releaseWithResponseBody(await fetchProviderOperation(params));
+}
+
+/**
+ * Fetches a URL named in a provider response. Target admission is strict and never
+ * inherits provider trust; callers choose only the transport. A provider whose results
+ * live on a private host passes its own guarded `fetchResponse` to the asset reader.
+ */
+export async function fetchProviderDownload(params: {
+  url: string;
+  init?: RequestInit;
+  timeoutMs: ProviderOperationTimeoutMs;
+  fetchFn: typeof fetch;
+  provider?: string;
+  requestFailedMessage: string;
+  retry?: TransientProviderRetryConfig;
+  dispatcherPolicy?: PinnedDispatcherPolicy;
+}): Promise<GuardedFetchResult> {
+  const { dispatcherPolicy, ...request } = params;
+  return await fetchProviderOperation({
+    ...request,
+    stage: "download",
+    init: params.init ?? { method: "GET" },
+    guardedOptions: {
+      mode: GUARDED_FETCH_MODE.STRICT,
+      dispatcherPolicy: dispatcherPolicy ?? { mode: "env-proxy" },
+    },
+  });
 }
 
 /**
@@ -333,18 +361,51 @@ export async function fetchProviderDownloadResponse(
       timeoutMs: params.timeoutMs,
       label: params.requestFailedMessage,
     });
-  return await fetchProviderOperationResponse({
-    stage: "download",
-    url: params.url,
-    init: params.init,
-    timeoutMs: createProviderOperationTimeoutResolver({
-      deadline,
-      defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_GUARDED_HTTP_TIMEOUT_MS,
+  return releaseWithResponseBody(
+    await fetchProviderDownload({
+      url: params.url,
+      init: params.init,
+      timeoutMs: createProviderOperationTimeoutResolver({
+        deadline,
+        defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_GUARDED_HTTP_TIMEOUT_MS,
+      }),
+      fetchFn: params.fetchFn,
+      provider: params.provider,
+      requestFailedMessage: params.requestFailedMessage,
+      retry: params.retry,
     }),
-    fetchFn: params.fetchFn,
-    provider: params.provider,
-    requestFailedMessage: params.requestFailedMessage,
-    retry: params.retry,
+  );
+}
+
+function releaseWithResponseBody({ response, release }: GuardedFetchResult): Response {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    void release();
+    return response;
+  }
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const chunk = await reader.read();
+        if (!chunk.done) {
+          controller.enqueue(chunk.value);
+          return;
+        }
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+      await release();
+    },
+    async cancel(reason) {
+      await reader.cancel(reason);
+      await release();
+    },
+  });
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
   });
 }
 
@@ -505,7 +566,7 @@ async function fetchProviderOperation(params: {
   requestFailedMessage?: string;
   retry?: TransientProviderRetryConfig;
   guardedOptions?: GuardedProviderRequestOptions;
-}): Promise<{ response: Response; release?: () => Promise<void> }> {
+}): Promise<GuardedFetchResult> {
   return await executeProviderOperationWithRetry({
     provider: params.provider ?? "provider-http",
     stage: params.stage,
@@ -517,23 +578,13 @@ async function fetchProviderOperation(params: {
         timeoutMs,
         label: params.requestFailedMessage ?? `${params.provider ?? "provider"} ${params.stage}`,
       });
-      const result = params.guardedOptions
-        ? await fetchWithTimeoutGuarded(
-            params.url,
-            params.init ?? {},
-            timeoutMs,
-            params.fetchFn,
-            params.guardedOptions,
-          )
-        : {
-            response: await fetchWithTimeout(
-              params.url,
-              params.init ?? {},
-              timeoutMs,
-              params.fetchFn,
-            ),
-            release: undefined,
-          };
+      const result = await fetchWithTimeoutGuarded(
+        params.url,
+        params.init ?? {},
+        timeoutMs,
+        params.fetchFn,
+        params.guardedOptions,
+      );
       try {
         if (params.requestFailedMessage) {
           await assertOkOrThrowHttpError(result.response, params.requestFailedMessage, {
@@ -546,7 +597,7 @@ async function fetchProviderOperation(params: {
         }
         return result;
       } catch (error) {
-        await result.release?.();
+        await result.release();
         throw error;
       }
     },
