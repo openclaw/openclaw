@@ -1,3 +1,5 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
 
 installDiscordIngressTestRuntime();
@@ -45,6 +47,11 @@ const context = (allowFrom = ["123456789"]) =>
     allowFrom,
     discordConfig: {},
     token: "token",
+    channelRuntime: {
+      inbound: createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }).channel.inbound,
+    },
   }) as Parameters<Controls["createAgentComponentControls"][number]>[0];
 
 beforeAll(async () => {
@@ -196,7 +203,12 @@ it("starts a tapped turn under the sender's ingress decision bound to it", async
       });
 
       const turn = dispatchReplyMock.mock.calls[0]?.[0].ctx;
-      expect(turn).toMatchObject({ ChatType: "direct", ConversationRoutePeerId: "123456789" });
+      expect(turn).toMatchObject({
+        ChatType: "direct",
+        ConversationRoutePeerId: "123456789",
+        MessageSid: "interaction-1",
+        ReplyThreading: { implicitCurrentMessage: "deny" },
+      });
       // Without it the host never attaches the sender's linked profile or role to the turn.
       expect(
         consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(turn!)),

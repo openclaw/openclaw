@@ -29,11 +29,7 @@ import {
   AGENT_VECTOR_SEARCH_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 } from "../../state/openclaw-agent-db-contract.js";
-import {
-  agentEngineSchema,
-  openAgentEngineStore,
-  withoutAgentPostgresArchiveUndo,
-} from "../../state/openclaw-agent-db-engine.js";
+import { agentEngineSchema, openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
 import { runWithAgentDatabaseMaintenanceAuthority } from "../../state/openclaw-agent-db-lease.js";
 import { AGENT_SCHEMA_COMPATIBILITY } from "../../state/openclaw-agent-db-schema-compatibility.js";
 import {
@@ -60,6 +56,7 @@ import {
   AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
   withoutAgentPostgresPendingInputEndings,
 } from "../../state/openclaw-agent-pending-input-endings-schema.js";
+import { withoutAgentPostgresArchiveUndo } from "../../state/openclaw-agent-postgres-migrations.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
 import {
@@ -68,10 +65,7 @@ import {
 } from "../../state/openclaw-agent-tool-usage-schema.js";
 import { withLegacyAgentPostgresTrajectoryStorage } from "../../state/openclaw-agent-trajectory-storage-migration.js";
 import { withLegacyAgentPostgresWriteLayout } from "../../state/openclaw-agent-write-layout-migration.js";
-import {
-  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
-  agentReaderFloor,
-} from "../../state/openclaw-schema-versions.js";
+import { AGENT_ARCHIVE_UNDO_SCHEMA_VERSION } from "../../state/openclaw-schema-versions.js";
 import { ensureColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import metadata from "../../state/postgres-schema.generated/agent-port.json" with { type: "json" };
 import { agentPostgresRuntime } from "../../state/postgres-schema.generated/agent-runtime.js";
@@ -90,6 +84,7 @@ import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../sqlite-schem
 import { normalizeSchemaSql, normalizeSqlWhitespace, readSqlToken } from "../sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
+import { readAgentPortMinReader, writeAgentSqliteMinReader } from "./agent-port-floor.js";
 import {
   AGENT_PORT_PROJECTION_TABLES,
   rebuildAgentPortProjections,
@@ -319,29 +314,11 @@ export async function loadAgentPortDescriptor(
         .replace(/;$/, ""),
     })),
     preData: agentPostgresRuntime.sql.slice(...metadata.preData) + agentSearchPostgresRuntime.sql,
-    // The floor travels in engine metadata (PostgreSQL) or `schema_meta.min_reader` written by
-    // `writeSqliteMinReader` (SQLite), never as a copied column.
+    // The floor travels in engine metadata (PostgreSQL) or `schema_meta.min_reader` (SQLite), never
+    // as a copied column. `check:schema-reader-floor` requires exactly these two owner functions.
     sqliteSourceOnlyColumns: { schema_meta: ["min_reader"] },
-    async readMinReader(source) {
-      const recorded =
-        source.engine === "sqlite"
-          ? readExistingAgentSchemaMeta(source.db)?.minReader
-          : (
-              await source.db.query<{ metadata: { min_reader?: number | null } }>(
-                `SELECT to_jsonb(meta) AS metadata
-                 FROM ${pgSearchName(source.namespace)}.openclaw_schema_meta AS meta WHERE store = 'agent'`,
-              )
-            ).rows[0]?.metadata.min_reader;
-      return agentReaderFloor(
-        { version: OPENCLAW_AGENT_SCHEMA_VERSION, minReader: recorded ?? undefined },
-        OPENCLAW_AGENT_SCHEMA_VERSION,
-      );
-    },
-    writeSqliteMinReader(db, minReader) {
-      ensureColumn(db, "schema_meta", "min_reader INTEGER");
-      // sqlite-allow-raw: the floor column is outside the copied descriptor columns.
-      db.prepare("UPDATE schema_meta SET min_reader = ? WHERE meta_key = 'primary'").run(minReader);
-    },
+    readMinReader: readAgentPortMinReader,
+    writeSqliteMinReader: writeAgentSqliteMinReader,
     omittedSqliteTriggers: AGENT_SCHEMA_COMPATIBILITY.optionalCanonicalTriggerGroups.flatMap(
       (group) =>
         group.triggers.map((trigger) => ({

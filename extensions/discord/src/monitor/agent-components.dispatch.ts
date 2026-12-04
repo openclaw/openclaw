@@ -1,6 +1,5 @@
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import {
-  buildChannelInboundEventContext,
   createCommandTurnContext,
   formatInboundEnvelope,
   resolveEnvelopeFormatOptions,
@@ -183,7 +182,7 @@ export async function dispatchDiscordComponentEvent(params: {
         allowTextCommands: false,
         hasControlCommand: false,
       });
-  const ctxPayload = (ctx.channelRuntime?.inbound.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = ctx.channelRuntime.inbound.buildContext({
     channel: "discord",
     channelIngress,
     accountId,
@@ -225,6 +224,8 @@ export async function dispatchDiscordComponentEvent(params: {
       body: eventText,
     }),
     extra: {
+      // The interaction identifies the click, not a message Discord can reply to.
+      ReplyThreading: { implicitCurrentMessage: "deny" },
       GroupSubject: groupChannel,
       GroupChannel: groupChannel,
       GroupSystemPrompt: isDirectMessage ? undefined : groupSystemPrompt,

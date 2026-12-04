@@ -307,6 +307,8 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
   });
 
   it("folds diacritics, completes prefixes, ranks proximity and treats operators literally", async () => {
+    await append("accent", "accent-hit", "I sent the résumé yesterday.");
+    expect(await hitIds("résumé".normalize("NFD"))).toEqual(["accent-hit"]);
     const ranked = await search("cafe copper lantern");
     expect(ranked.hits.map((hit) => hit.messageId)).toEqual(["phrase-hit", "scattered-hit"]);
     expect(ranked.hits[0]!.score).toBeGreaterThan(ranked.hits[1]!.score);

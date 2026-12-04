@@ -12,7 +12,7 @@ import * as preparedCatalog from "../agents/prepared-model-catalog.js";
 import { AuthStorage, ModelRegistry } from "../agents/sessions/index.js";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
@@ -155,7 +155,7 @@ it("uses the same accepted Muse profile default for status and the bound MSP ses
         sessionKey: "agent:main:muse-profile",
         storePath: state.statePath("sessions.sqlite"),
       };
-      replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
+      await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
       const authStorage = AuthStorage.inMemory();
       const modelRegistry = ModelRegistry.inMemory(authStorage);
       const run = (thinkLevel: ThinkLevel, prompt: string) =>

@@ -396,6 +396,37 @@ describe("applyNonInteractiveAuthChoice", () => {
   });
 
   it.each([
+    [undefined, false, ["text"]],
+    [undefined, true, ["text"]],
+    [true, false, ["text", "image"]],
+    [false, false, ["text"]],
+  ] as const)(
+    "reports only inferred text-only input (%s, json=%s)",
+    async (override, json, input) => {
+      const modelId = "mistral-small-3.2-24b-instruct-2506";
+      const result = await applyCustom({
+        customModelId: modelId,
+        customNoAuth: true,
+        customImageInput: override,
+        json,
+      });
+
+      expect(provider(result)?.models).toEqual([expect.objectContaining({ id: modelId, input })]);
+      const notice = expect.stringMatching(/text-only input.*--custom-image-input/);
+      if (override === undefined) {
+        expect(json ? runtime.error : runtime.log).toHaveBeenCalledWith(notice);
+      }
+      if (override !== undefined || json) {
+        expect(runtime.log).not.toHaveBeenCalledWith(notice);
+      }
+      if (override !== undefined || !json) {
+        expect(runtime.error).not.toHaveBeenCalledWith(notice);
+      }
+      expect(runtime.exit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     ["openai", undefined, ["text", "image"]],
     ["openai-responses", false, ["text"]],
   ] as const)(

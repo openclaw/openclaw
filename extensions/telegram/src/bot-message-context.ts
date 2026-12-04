@@ -22,10 +22,7 @@ import { resolveDefaultTelegramAccountId, resolveTelegramAccountConfig } from ".
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import { normalizeAllowFrom, resolveTelegramEffectiveDmPolicy } from "./bot-access.js";
 import { resolveTelegramInboundBody } from "./bot-message-context.body.js";
-import {
-  buildTelegramInboundContextPayload,
-  loadTelegramMessageContextSessionRuntime,
-} from "./bot-message-context.session.js";
+import { buildTelegramInboundContextPayload } from "./bot-message-context.session.js";
 import type {
   BuildTelegramMessageContextParams,
   TelegramMessageContextOptions,
@@ -154,7 +151,7 @@ export const buildTelegramMessageContext = async ({
   const replyThreadId = threadSpec.id;
   const dmThreadId = threadSpec.scope === "dm" ? threadSpec.id : undefined;
   const resolveTopicMetadata = async (threadId: number, direct = false) => {
-    const topicRuntime = await loadTelegramMessageContextSessionRuntime(sessionRuntime);
+    const topicRuntime = sessionRuntime;
     let scope = topicRuntime.resolveStorePath(cfg.session?.store, {
       agentId:
         ownerAgentId?.trim() ||

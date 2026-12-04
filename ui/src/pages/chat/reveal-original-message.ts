@@ -80,20 +80,18 @@ export async function revealOriginalMessage(
     return;
   }
   const transcript = route?.searchParams.get("transcript");
+  const currentTranscript = !transcript || transcript === state.currentSessionId;
   try {
     if (route) {
       const search = getTranscriptState(pane.presentationId).search;
       if (search.snapshot.open) {
         search.close();
       }
-      if (transcript && transcript !== state.currentSessionId) {
-        state.lastError = t("chat.messages.originalUnavailable");
-        return;
-      }
     }
     const isOriginal = (message: unknown) => persistedMessageEntryId(message) === messageId;
-    let parts = state.chatMessages.filter(isOriginal);
-    while (!parts.length && state.chatHistoryPagination.hasMore) {
+    // Only search or page the live thread for a message from its own transcript.
+    let parts = currentTranscript ? state.chatMessages.filter(isOriginal) : undefined;
+    while (parts?.length === 0 && state.chatHistoryPagination.hasMore) {
       const loaded = await loadOlder();
       if (!currentPassage()) {
         return;
@@ -106,8 +104,8 @@ export async function revealOriginalMessage(
       }
       parts = state.chatMessages.filter(isOriginal);
     }
-    const outsideWindow = !parts.length;
-    if (outsideWindow && transcript && state.client && state.connected) {
+    const outsideWindow = !parts?.length;
+    if (outsideWindow && transcript && state.currentSessionId && state.client && state.connected) {
       // An explicit anchor can read across a reset without changing the live window or its cache.
       const ownsConnection = captureChatConnectionOwner(state);
       const agentId = scopedAgentIdForSession(state, state.sessionKey);
@@ -125,11 +123,14 @@ export async function revealOriginalMessage(
       if (!ownsRead()) {
         return;
       }
-      if (result?.sessionId === transcript) {
+      if (
+        result?.sessionId === transcript &&
+        (currentTranscript || result.sessionInfo?.sessionId === state.currentSessionId)
+      ) {
         parts = result.messages?.filter(isOriginal) ?? [];
       }
     }
-    if (!parts.length) {
+    if (!parts?.length) {
       state.lastError = t("chat.messages.originalUnavailable");
       return;
     }

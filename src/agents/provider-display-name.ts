@@ -17,13 +17,13 @@ export type ProviderDisplayNameSources = {
 
 /**
  * Operator name, then installed manifest name, then the bundled manifest projection.
- * Unnamed custom providers retain their exact id. Displaying an error must never
- * start plugin discovery or depend on the metadata system having started successfully.
+ * An absent label is distinct from one authored with the same spelling as the id.
+ * Displaying an error must never start plugin discovery.
  */
-export function resolveProviderDisplayName(
+export function resolveAuthoredProviderDisplayName(
   provider: string,
   sources: ProviderDisplayNameSources = {},
-): string {
+): string | undefined {
   const config = sources.config ?? runtimeConfigPublication.current?.config;
   const configured = resolveMergedModelProviderConfig(config, provider)?.name?.trim();
   if (configured) {
@@ -40,6 +40,13 @@ export function resolveProviderDisplayName(
   return (
     owners?.providerNames?.get(id) ??
     (Object.hasOwn(bundled, id) ? bundled[id]! : undefined) ??
-    (sources.fallbackName?.trim() || provider)
+    (sources.fallbackName?.trim() || undefined)
   );
+}
+
+export function resolveProviderDisplayName(
+  provider: string,
+  sources: ProviderDisplayNameSources = {},
+): string {
+  return resolveAuthoredProviderDisplayName(provider, sources) ?? provider;
 }
