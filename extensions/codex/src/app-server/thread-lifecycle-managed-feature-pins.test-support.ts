@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { resolveCodexNativeExecutionPolicy } from "./native-execution-policy.js";
 import type {
   startOrResumeAttemptThreadWithoutSkills,
   CodexAttemptThreadInput as LifecycleInput,
@@ -37,12 +38,27 @@ const LEGACY_PINS = {
   alias: legacy({ collab: true }, ["features.collab"]),
 };
 
-/** Safe denies enforced by disabling a native feature must fail closed when managed config pins it on. */
+/** Feature restrictions must fail closed when managed config pins the feature on. */
 export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtures): void {
-  const run = (denied: string, configRead: unknown, requirements: unknown) => {
+  const run = (
+    restriction: "image_generate" | "leaf" | "sessions_send",
+    configRead: unknown,
+    requirements: unknown,
+  ) => {
     const { sessionFile, workspaceDir } = fixtures.createPaths();
     const params = fixtures.createParams(sessionFile, workspaceDir);
-    params.pluginHarnessToolPolicySafeDeniedTools = [denied];
+    if (restriction === "leaf") {
+      params.sessionKey = "agent:main:subagent:leaf";
+      params.config = { agents: { defaults: { subagents: { maxSpawnDepth: 1 } } } };
+    } else {
+      params.pluginHarnessToolPolicySafeDeniedTools = [restriction];
+    }
+    const nativeExecutionPolicy = resolveCodexNativeExecutionPolicy({
+      config: params.config,
+      sessionKey: params.sessionKey,
+      sessionEntry: { sessionId: params.sessionId, updatedAt: 1, spawnDepth: 1 },
+      sandboxAvailable: false,
+    });
     const request = vi.fn(async (method: string) => {
       if (method === "config/read") {
         return configRead;
@@ -61,21 +77,21 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
         client: { request } as never,
         params,
         userMcpServersEnabled: false,
+        nativeExecutionPolicy,
       }),
     };
   };
 
   it.each([
-    { denied: "image_generate", feature: "image_generation" },
-    // Session-tool denies are enforced by disabling native delegation.
-    { denied: "sessions_send", feature: "multi_agent" },
-    { denied: "sessions_send", feature: "multi_agent_v2" },
-    { denied: "sessions_send", feature: "collab" },
+    { restriction: "image_generate" as const, feature: "image_generation" },
+    { restriction: "leaf" as const, feature: "multi_agent" },
+    { restriction: "leaf" as const, feature: "multi_agent_v2" },
+    { restriction: "leaf" as const, feature: "collab" },
   ])(
-    "fails closed when requirements pin $feature on for a $denied deny",
-    async ({ denied, feature }) => {
+    "fails closed when requirements pin $feature on for a $restriction restriction",
+    async ({ restriction, feature }) => {
       const { request, result } = run(
-        denied,
+        restriction,
         { config: {}, layers: [] },
         {
           featureRequirements: { [feature]: true },
@@ -87,20 +103,28 @@ export function registerManagedFeaturePinTests(fixtures: ManagedFeaturePinFixtur
   );
 
   it.each(Object.entries(LEGACY_PINS))(
-    "fails closed when a legacy managed layer pins delegation on (%s) for a session-tool deny",
+    "fails closed when a legacy managed layer pins delegation on (%s) for a leaf",
     async (_shape, configRead) => {
-      const { request, result } = run("sessions_send", configRead, {});
+      const { request, result } = run("leaf", configRead, {});
       await expect(result).rejects.toThrow(/cannot override managed feature multi_agent/);
       expect(request.mock.calls.map(([method]) => method)).toEqual([...fixtures.preflightMethods]);
     },
   );
 
-  it("admits a delegation-denied turn when only a session-overridable layer enables V2", async () => {
+  it("admits a leaf when only a session-overridable layer enables V2", async () => {
     const { request, result } = run(
-      "sessions_send",
+      "leaf",
       legacy({ multi_agent_v2: { enabled: true } }, ["features.multi_agent_v2.enabled"], USER_FILE),
       {},
     );
+    await expect(result).rejects.toThrow("admitted");
+    expect(request.mock.calls.map(([method]) => method)).toContain("thread/start");
+  });
+
+  it("admits a session-tool deny when managed requirements and config enable delegation", async () => {
+    const { request, result } = run("sessions_send", LEGACY_PINS.alias, {
+      featureRequirements: { multi_agent: true, multi_agent_v2: true },
+    });
     await expect(result).rejects.toThrow("admitted");
     expect(request.mock.calls.map(([method]) => method)).toContain("thread/start");
   });

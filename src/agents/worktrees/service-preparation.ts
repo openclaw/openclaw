@@ -459,7 +459,9 @@ async function resolveWorktreeName(
 ): Promise<string> {
   if (suppliedName !== undefined) {
     if (gitInventory.branches.has(`refs/heads/openclaw/${suppliedName}`)) {
-      throw new Error(`branch already exists: openclaw/${suppliedName}`);
+      throw new Error(
+        `branch already exists: openclaw/${suppliedName}. Choose an unused worktree name or omit the name to generate one.`,
+      );
     }
     return suppliedName;
   }

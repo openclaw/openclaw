@@ -263,9 +263,8 @@ describe("installEmbeddedAttemptContextGuards", () => {
     expect(removeLoopHook).toHaveBeenCalledOnce();
   });
 
-  it("bounds the result a prior afterToolCall hook returned and spills it", async () => {
+  it("spills bounded results where the attempt's read tool can open them", async () => {
     const huge = `${"row\n".repeat(30_000)}LAST`;
-    const previous = vi.fn(async () => ({ content: [{ type: "text" as const, text: huge }] }));
     const spillOwner = { agentId: "main", sessionId: randomUUID() };
     const input = createInput({
       spillOwner,
@@ -273,23 +272,21 @@ describe("installEmbeddedAttemptContextGuards", () => {
         contextWindowTokens: 200_000,
       }),
     });
-    Object.assign(input.activeSession.agent, { afterToolCall: previous });
 
     const guards = installEmbeddedAttemptContextGuards(input as never);
-    const update = await input.activeSession.agent.afterToolCall?.({
-      result: { content: [{ type: "text", text: "small" }], details: {} },
-    } as never);
+    const bounded = await boundSessionToolResult(input.sessionManager, {
+      content: [{ type: "text", text: huge }],
+      details: {},
+    });
     guards.remove();
 
-    const text = update?.content?.[0]?.type === "text" ? update.content[0].text : "";
-    const spill = isRecord(update?.details) ? update.details.spill : undefined;
+    const text = bounded.content[0]?.type === "text" ? bounded.content[0].text : "";
+    const spill = isRecord(bounded.details) ? bounded.details.spill : undefined;
     const path = isRecord(spill) && typeof spill.path === "string" ? spill.path : "";
     onTestFinished(() => rm(path, { force: true }));
-    expect(previous).toHaveBeenCalledOnce();
     expect(text.length).toBeLessThan(huge.length);
     expect(text).toMatch(/LAST$/u);
     expect(text).toContain(`Full output: ${path}`);
-    expect(input.activeSession.agent.afterToolCall).toBe(previous);
     const root = await mkdtemp(nodePath.join(tmpdir(), "spill-hook-workspace-"));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const read = createCoreCodingTools({
@@ -307,9 +304,7 @@ describe("installEmbeddedAttemptContextGuards", () => {
     }).find((tool) => tool.name === "read")!;
     const page = await read.execute("read-bounded-spill", { path, offset: 2, limit: 2 });
     expect(JSON.stringify(page.content)).toContain("row");
-    expect(await boundSessionToolResult(input.sessionManager, page, { owner: spillOwner })).toBe(
-      page,
-    );
+    expect(await boundSessionToolResult(input.sessionManager, page)).toBe(page);
   });
 
   it("does not inspect providers when attempt configuration is absent", () => {

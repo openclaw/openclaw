@@ -258,8 +258,8 @@ test.skipIf(process.platform === "win32")("pastes the bytes requested by a termi
   const tool = createGatewayExecTool({ allowBackground: true, scopeKey, notifyOnExit: false });
   const started = await tool.execute("start", {
     command: [
-      "for mode in plain enabled disabled; do",
-      'case "$mode" in enabled) printf "\\033[?2004h";; disabled) printf "\\033[?2004l";; esac',
+      "for mode in plain enabled disabled reset; do",
+      'case "$mode" in enabled) printf "\\033[?2004h";; disabled) printf "\\033[?2004l";; reset) printf "\\033[?2004h\\033c";; esac',
       'echo "ready:$mode"; IFS= read -r answer || exit 1',
       'echo "$mode:$(printf %s "$answer" | od -An -tx1 | tr -d " ")!"',
       "done",
@@ -273,6 +273,7 @@ test.skipIf(process.platform === "win32")("pastes the bytes requested by a termi
     ["plain", "796573"],
     ["enabled", "1b5b3230307e7965731b5b3230317e"],
     ["disabled", "796573"],
+    ["reset", "796573"],
   ]) {
     await waitFor("log", `ready:${mode}`);
     await checkRunning("paste", { text: "yes" });

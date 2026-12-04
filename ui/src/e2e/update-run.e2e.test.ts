@@ -4,6 +4,7 @@ import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { openChatTaskProgress } from "./chat-details.test-support.ts";
 import { configResponse } from "./chat-flow-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { createUpdateRunFixture } from "./update-run.test-support.ts";
@@ -102,7 +103,18 @@ suite.define(() => {
         } satisfies typeof initial;
         const gateway = await installMockGateway(page, {
           communityInvite: false,
-          methodResponses: { "update.status": { activeRun: run }, "update.runs.get": { run } },
+          methodResponses: {
+            "update.status": { activeRun: run },
+            "update.runs.get": { run },
+            "progressCard.get": {
+              card: {
+                sessionKey: "agent:main:main",
+                revision: 1,
+                updatedAt: 1,
+                markdown: "Finished yesterday.",
+              },
+            },
+          },
         });
         await page.goto(`${suite.server.baseUrl}chat`);
         const toast = page.locator(".app-toast-lane--top-right .app-toast");
@@ -115,6 +127,9 @@ suite.define(() => {
         await gateway.setMethodResponse("update.runs.get", { run: running });
         await gateway.emitGatewayEvent("update.run.changed", running);
         await toast.getByText("Staging", { exact: true }).waitFor();
+        const card = await openChatTaskProgress(page);
+        await card.getByRole("button", { name: "Task progress options" }).click();
+        await page.keyboard.press("Escape");
         await page.screenshot({
           path: path.join(suite.artifactDir, "update-toast-processing.png"),
           animations: "disabled",

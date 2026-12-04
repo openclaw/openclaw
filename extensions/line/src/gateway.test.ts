@@ -27,6 +27,7 @@ async function startWithProbe(probe: LineProbeResult, account = lineAccount()) {
   const warn = vi.fn<(msg: string) => void>();
   await lineGatewayAdapter.startAccount?.({
     ...createStartAccountContext({ account }),
+    channelRuntime: createPluginRuntimeMock().channel,
     log: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() },
   });
   return warn;
