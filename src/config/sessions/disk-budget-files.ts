@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import pMap from "p-map";
+import { isDoctorMigrationBackupPath } from "../../commands/doctor-migration-backup-names.js";
 import { resolveRealpathOrAbsolute as canonicalizePathForComparison } from "../../infra/boundary-path.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { isMigrationArchiveArtifactName } from "./artifacts.js";
@@ -83,6 +84,24 @@ async function readSqliteDatabaseFiles(
   return files;
 }
 
+/** Doctor's pre-migration images of these databases; Doctor alone retains and retires them. */
+function createDoctorRecoveryImageMatcher(databasePaths: readonly string[]) {
+  // A linked database is backed up under its physical name.
+  const owners = databasePaths
+    .flatMap((databasePath) => [databasePath, canonicalizePathForComparison(databasePath)])
+    .map((owner) => ({
+      directory: canonicalizePathForComparison(path.dirname(owner)),
+      name: path.basename(owner),
+    }));
+  return (file: SessionsDirFileStat) => {
+    const directory = path.dirname(file.canonicalPath);
+    return owners.some(
+      (owner) =>
+        owner.directory === directory && isDoctorMigrationBackupPath(owner.name, file.name),
+    );
+  };
+}
+
 /** Measures current physical session artifacts plus the agent SQLite main file and WAL. */
 export async function readSessionPhysicalDiskUsage(
   storePath: string,
@@ -108,6 +127,8 @@ export async function readSessionPhysicalDiskUsage(
   const databaseWalPaths = new Set(
     databaseFiles.filter((file) => file.path.endsWith("-wal")).map((file) => file.canonicalPath),
   );
+  // Session maintenance cannot reclaim Doctor's images, so their bytes are not its budget.
+  const isDoctorRecoveryImage = createDoctorRecoveryImageMatcher(databasePaths);
   const uniqueFiles = new Map<string, SessionsDirFileStat>();
   for (const file of [
     ...sessionsDirFiles,
@@ -115,7 +136,7 @@ export async function readSessionPhysicalDiskUsage(
     ...promptBlobFiles,
     ...databaseFiles,
   ]) {
-    if (!databaseMetadataPaths.has(file.canonicalPath)) {
+    if (!databaseMetadataPaths.has(file.canonicalPath) && !isDoctorRecoveryImage(file)) {
       uniqueFiles.set(file.canonicalPath, file);
     }
   }
