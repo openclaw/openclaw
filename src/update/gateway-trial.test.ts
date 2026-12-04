@@ -438,6 +438,9 @@ it.each([
       origin: { releaseAdmission },
     });
     if (status === "succeeded") {
+      expect(finished?.steps.find((step) => step.step === "restarting")).toMatchObject({
+        status: "completed",
+      });
       expect(finished).toMatchObject({
         after: { version: VERSION },
         verification: {
@@ -460,6 +463,10 @@ it.each([
         rollbackOutcome: { status: "succeeded", reason: "new build failed to start" },
       });
       expect(finished?.steps.some((step) => step.step === "outcome")).toBe(false);
+      // The new build failed while the launcher restarted the Gateway.
+      expect(finished?.steps.find((step) => step.step === "restarting")).toMatchObject({
+        status: "failed",
+      });
       const startup = finished?.steps.find((step) => step.step === "diagnostic:startup");
       expect(startup).toMatchObject({ status: "completed" });
       expect(startup?.detail).not.toContain("sk-abcdefghijklmnopqrstuvwxyz123456");
@@ -473,6 +480,24 @@ it.each([
     );
   },
 );
+
+it("keeps the launcher's restart window when an earlier trial settles hours later", async () => {
+  await useState("openclaw-trial-");
+  const options = { env: process.env };
+  openOpenClawStateDatabase(options);
+  const run = await writes.createUpdateRunAsync({ trigger: "cli" }, options);
+  const at = Date.now() - 2 * 60 * 60 * 1000;
+  // A later `openclaw update` settles a committed trial nobody reported at readiness.
+  const settled = await settleTrialHistory({
+    ...trialFor(run.runId, "committed"),
+    outcome: { status: "succeeded", downtimeMs: 26_000, at },
+  });
+  expect(settled?.steps.find((step) => step.step === "restarting")).toMatchObject({
+    status: "completed",
+    startedAtMs: at - 26_000,
+    endedAtMs: at,
+  });
+});
 
 it.each(["acknowledgement", "disconnect"] as const)(
   "sends core readiness before startup finish, then settles after delayed launcher %s",
@@ -539,11 +564,21 @@ it.each(["acknowledgement", "disconnect"] as const)(
       }
       await ready;
       await Promise.all(backgroundWork);
+      const restartedAtMs = committed.outcome!.at - 26_000;
       expect(await getUpdateRunAsync(run.runId)).toMatchObject({
         phase: "finished",
         status: "succeeded",
         // The launcher's measured restart window becomes the run's downtime.
         downtimeMs: 26_000,
+        // The launcher's restart is the run's restarting phase, from the old Gateway's exit.
+        steps: expect.arrayContaining([
+          expect.objectContaining({ step: "activating", endedAtMs: restartedAtMs }),
+          expect.objectContaining({
+            step: "restarting",
+            status: "completed",
+            startedAtMs: restartedAtMs,
+          }),
+        ]),
       });
       expect(await readTrial()).toMatchObject({ reported: true });
     } finally {
