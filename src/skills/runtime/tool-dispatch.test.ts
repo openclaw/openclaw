@@ -1,6 +1,10 @@
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
-import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../../agents/agent-tool-metadata.js";
 import * as openClawTools from "../../agents/openclaw-tools.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -9,6 +13,7 @@ import {
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../../secrets/provider-env-vars.js";
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../../security/dangerous-tools.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -80,10 +85,7 @@ it.each([
     };
     setRuntimeConfigSnapshot(cfg);
     const tools = await liveDispatch({ message, cfg });
-    // ask_user stays listed for the session; the inbound surface decides whether it can ask.
-    const askUser = tools.find((tool) => tool.name === "ask_user");
-    expect(askUser !== undefined).toBe(!deny);
-    expect(askUser !== undefined && isAgentToolExecutionAvailable(askUser)).toBe(available);
+    expect(tools.some((tool) => tool.name === "ask_user")).toBe(available);
   },
 );
 
@@ -160,6 +162,30 @@ it("passes final filtered tool surface to cron jobs", async () => {
     nativeChannelId: "native-room-1",
     sessionConfigSource: "runtime",
   });
+});
+
+it("retains refused definitions without passing their authority to children or cron jobs", async () => {
+  const refused = makeTool("refused_plugin");
+  const callable = makeTool("callable_plugin");
+  for (const tool of [refused, callable]) {
+    setPluginToolMeta(tool, { pluginId: "fixture", optional: false });
+  }
+  createOpenClawToolsAsyncMock.mockResolvedValueOnce([
+    callable,
+    markAgentToolExecutionUnavailable(
+      copyAgentToolMetadata(refused, gateAgentToolExecution(refused, "Unavailable this turn")),
+    ),
+  ]);
+
+  const tools = await dispatch({
+    cfg: { tools: { allow: ["callable_plugin", "refused_plugin"] } },
+  });
+
+  expect(toolNames(tools)).toEqual(["callable_plugin", "refused_plugin"]);
+  expect(lastArgs()?.inheritedToolAllowlist).toEqual(["callable_plugin"]);
+  expect(lastArgs()?.cronCreatorToolAllowlist).toEqual([
+    { name: "callable_plugin", pluginId: "fixture" },
+  ]);
 });
 
 it("carries command skill file identity into tool diagnostics", async () => {

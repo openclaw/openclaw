@@ -275,11 +275,17 @@ const workerBuildTargets = [
   ],
   ["code-mode-node", "worker/code-mode-node.worker", "src/agents/code-mode-node.worker.ts"],
   [
+    "code-mode-quickjs",
+    "worker/code-mode-quickjs.worker",
+    "extensions/code-mode-quickjs/src/code-mode.worker.ts",
+  ],
+  [
     "file-tool-planning",
     "worker/file-tool-planning.worker",
     "src/worker/worker-deploy-file-tool-planning.ts",
   ],
   ["file-tool-read", "worker/file-tool-read.worker", "src/worker/worker-deploy-file-tool-read.ts"],
+  ["fs-safe-copy", "worker/fs-safe-copy.worker", "src/infra/fs-safe-copy.worker.ts"],
   [
     "gateway-state-owner-heartbeat",
     "worker/gateway-state-owner-heartbeat.worker",

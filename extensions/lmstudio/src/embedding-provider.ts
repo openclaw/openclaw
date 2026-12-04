@@ -298,6 +298,7 @@ export async function createLmstudioEmbeddingProvider(
         });
         if (
           !discovered.reachable ||
+          discovered.invalidModelList ||
           (discovered.status !== undefined && discovered.status >= 400)
         ) {
           client.model = model;

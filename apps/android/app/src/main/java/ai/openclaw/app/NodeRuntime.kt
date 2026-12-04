@@ -1737,7 +1737,10 @@ class NodeRuntime internal constructor(
         if (lease == null) throw GatewayRequestNotEnqueued("No connected Gateway")
         lease.request(method, params.toString())
       } catch (err: GatewayRequestRejected) {
-        throw WearProxyGatewayException(err.gatewayError.code, err.gatewayError.message)
+        val error = err.gatewayError
+        val reason = error.details?.reason
+        val code = if (method == "chat.send" && error.code == "INVALID_REQUEST" && reason == "chat-input-cancelled") reason else error.code
+        throw WearProxyGatewayException(code, error.message)
       } catch (_: GatewayRequestNotEnqueued) {
         // Only a definite pre-enqueue failure releases the watch's text for editing.
         if (sendRoute != null) throw WearProxyGatewayException("gateway_changed", "Chat's Gateway is offline")
@@ -3611,6 +3614,14 @@ class NodeRuntime internal constructor(
     val normalized = packages.map(String::trim).filter(String::isNotEmpty).toSet()
     if (prefs.notificationForwardingPackages.value == normalized) return
     notificationOutbox.updatePolicy { prefs.setNotificationForwardingPackages(normalized.toList()) }
+  }
+
+  fun notificationForwardingSessionKey(): String? = prefs.notificationForwardingSessionKey()
+
+  fun setNotificationForwardingSessionKey(value: String?) {
+    val normalized = value?.trim()?.takeIf(String::isNotEmpty)
+    if (prefs.notificationForwardingSessionKey() == normalized) return
+    notificationOutbox.updatePolicy { prefs.setNotificationForwardingSessionKey(normalized) }
   }
 
   fun setNotificationForwardingQuietHours(

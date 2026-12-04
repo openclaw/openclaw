@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
+import { prepareSessionEventInput } from "../../auto-reply/reply/session-event-context.js";
 import * as sessionEvents from "../../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -9,6 +10,9 @@ import {
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { activeSessionOperations } from "../../sessions/session-controller.state.js";
+import { decideChannelOwnerPrincipal } from "../operator-admission.js";
+import { captureChannelOperatorRunAuthority } from "../operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "../operator-run-recovery-source.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -25,33 +29,56 @@ it.for(["fresh", "failed-clear"] as const)(
   async (prior) => {
     await using fixture = await createFixture({ active: false });
     if (prior === "failed-clear") {
-      const predecessor = { sourceRunId: "earlier-execution" };
+      const existingConfig = fixture.context.getRuntimeConfig();
+      const config = {
+        ...existingConfig,
+        commands: { ...existingConfig.commands, ownerAllowFrom: ["discord:111"] },
+        session: { ...existingConfig.session, store: fixture.scope.storePath },
+      };
+      const context = { ...fixture.context, getRuntimeConfig: () => config };
+      context.resolveGatewayContext = () => context;
+      setRuntimeConfigSnapshot(config);
+      const requester = decideChannelOwnerPrincipal(config, {
+        channelId: "discord",
+        accountId: "default",
+        senderId: "111",
+      });
+      assert(requester);
+      const operatorSource = captureQueuedOperatorRecoverySource(
+        captureChannelOperatorRunAuthority({ ...requester, getRuntimeConfig: () => config }),
+      );
+      assert(operatorSource?.kind === "channel-owner");
+      const predecessor = { sourceRunId: "earlier-execution", operatorSource };
       await sessionWriter.patchSessionEntryCore(fixture.scope, () => ({
         resumeAfterRestart: predecessor,
       }));
-      using admission = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
-        id: "earlier-recovery",
-        accepted: Promise.resolve({ ok: true }),
-        settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
-        cancel: () => false,
-      });
+      using admission = vi
+        .spyOn(sessionEvents, "enqueueSessionEventForHost")
+        .mockImplementation((text, options) => {
+          expect(
+            captureQueuedOperatorRecoverySource(
+              prepareSessionEventInput(text, options).operatorAuthority,
+            ),
+          ).toEqual(operatorSource);
+          return {
+            id: "earlier-recovery",
+            accepted: Promise.resolve({ ok: true }),
+            settled: Promise.resolve({
+              status: "completed",
+              executionStarted: true,
+              delivered: false,
+            }),
+            cancel: () => false,
+          };
+        });
       using clear = vi
         .spyOn(sessionWriter, "patchSessionEntryCore")
         .mockRejectedValueOnce(new Error("retained marker write failed"));
       const warn = vi.fn();
-      const context = {
-        ...fixture.context,
-        getRuntimeConfig: () => ({
-          ...fixture.context.getRuntimeConfig(),
-          session: { store: fixture.scope.storePath },
-        }),
-      };
-      context.resolveGatewayContext = () => context;
-      setRuntimeConfigSnapshot(context.getRuntimeConfig());
       await resumeMarkedSessions({ context, signal: new AbortController().signal, log: { warn } });
       expect(admission).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining(predecessor),
+        expect.objectContaining({ sourceRunId: predecessor.sourceRunId }),
       );
       expect(clear).toHaveBeenCalledOnce();
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("retained marker write failed"));

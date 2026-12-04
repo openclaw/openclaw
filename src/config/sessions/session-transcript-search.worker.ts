@@ -27,6 +27,7 @@ import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sq
 import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
+  isTranscriptSearchSubstringTerm,
   SESSION_SEARCH_MATCH_MARKERS,
   SESSION_SEARCH_SNIPPET_MAX_CHARS,
   SESSION_SEARCH_SNIPPET_TOKENS,
@@ -552,9 +553,7 @@ function* readSessionTranscriptSearch(
     // the persisted tokenizer would rebuild every existing transcript index.
     substringTerms = fullQuery.clauses
       .map((clause) => clause.text)
-      .filter((term) =>
-        /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(term),
-      );
+      .filter(isTranscriptSearchSubstringTerm);
   } while (substringTerms.length > 0);
   return {
     found: true,
