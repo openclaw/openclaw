@@ -252,6 +252,26 @@ describe("memory embedding policy", () => {
   });
 
   it.each(["index", "query"] as const)(
+    "fails the %s request immediately when billing is inactive",
+    async (profile) => {
+      const failure = Object.assign(new Error("Your account is not active"), {
+        status: 429,
+        errorCode: "billing_not_active",
+        retryAfterMs: 1000,
+      });
+      const run = vi.fn(async () => {
+        throw failure;
+      });
+      const waitForRetry = vi.fn(async () => {});
+      await expect(runMemoryEmbeddingRetryLoop({ profile, run, waitForRetry })).rejects.toBe(
+        failure,
+      );
+      expect(run).toHaveBeenCalledOnce();
+      expect(waitForRetry).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["index", "query"] as const)(
     "keeps %s 5xx failures on the short retry budget",
     async (profile) => {
       const run = vi.fn(async () => {
