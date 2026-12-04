@@ -408,6 +408,9 @@ keep these invariants. Implementation details and rationale are
   intentional schema, durability, retention, or permission changes, as required
   by `AGENTS.md`. Owners: `AGENTS.md`, `src/update/AGENTS.md`,
   `src/update/run.ts`, `src/update/store.ts`.
+  Desktop app publication uses the same preparation lock and run ledger. A matching
+  active app trial resumes its run; a different active trial blocks publication.
+  Publication leaves the run pending until the Gateway records the trial outcome.
 - **Keep the updater small.** Prefer fixing the existing update path to adding
   a parallel branch that handles the same step.
 - **Prepare while the old Gateway serves.** Prepare the candidate separately
