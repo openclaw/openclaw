@@ -75,6 +75,8 @@ function createSessionEventSnapshotBuilder({
       agentId,
       lifecycle: lifecycleProjection,
       event: evt,
+      withholdEventFailure: (runId) =>
+        read?.describe({ key: sessionKey, agentId })?.facts?.pendingFailure(runId) !== undefined,
       lifecycleRunId,
       activeRunState,
     });

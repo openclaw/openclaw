@@ -38,6 +38,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { amendSessionFailureNotice } from "../config/sessions/session-run-failure-notice.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import {
   SessionTranscriptWriterClaimReboundError,
@@ -54,7 +55,6 @@ import {
 } from "../infra/agent-run-terminal-writes.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-import { amendGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { abortChatRunById, registerChatAbortController, type ChatAbortOps } from "./chat-abort.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
@@ -155,13 +155,17 @@ describe("durable pre-reply run failure", () => {
       assert(isRecord(before));
       expect(before).toMatchObject({ content: original, details: { runId, error } });
       const notice = "Please try this request again later.";
-      await amendGatewaySessionRunFailure({
-        target: { ...target, storePath: resolveSessionStorePathCore(undefined, target) },
-        runId,
-        notice,
-        afterSeq: 1,
-        assertCurrent() {},
-      });
+      await amendSessionFailureNotice(
+        {
+          ...target,
+          storePath: resolveSessionStorePathCore(undefined, target),
+          entryId: "user-turn",
+          rawSeq: 2,
+        },
+        event,
+        { runId, notice },
+        () => {},
+      );
       expect(await reports()).toEqual([
         expect.objectContaining({
           id: before.id,

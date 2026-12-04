@@ -83,6 +83,7 @@ import {
   resolveSessionEventAgentScope,
 } from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
+import { captureRuntimeSessionTarget } from "./session-runtime-scope.js";
 
 /** Register gateway runtime event subscriptions and return unsubscribe handles. */
 export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionParams) {
@@ -267,13 +268,11 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             clearTrackedActiveRun,
             settleTrackedTerminal,
             trackTrackedRunTerminalPersistence,
-            deferredChatFailure: (event) => {
-              const presentation = getScopedRpcSource(event.runId)?.adapter.chatFailurePresentation;
-              return presentation?.event === event ? presentation : undefined;
-            },
-            delegateChatError: (runId) => {
+            delegateChatError: (runId, event, linked) => {
               const entry = getScopedRpcSource(runId);
-              if (!entry || entry.adapter.kind === "agent") {
+              const presentation = entry?.adapter.chatFailurePresentation;
+              if (presentation?.event === event) return presentation.promise;
+              if (linked || !entry || entry.adapter.kind === "agent") {
                 return false;
               }
               // Source dispatch owns this response while native terminal persistence settles.
@@ -445,11 +444,20 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           const presentation = trackedEntry?.adapter.chatFailurePresentation;
           if (
             presentation &&
-            clientRunId === evt.runId &&
             definitiveTerminal &&
             terminalOwnerCurrent &&
-            trackedIdentity?.sessionKey === sessionKey &&
-            trackedIdentity.agentId === agentId &&
+            getScopedRpcSource(clientRunId) === trackedEntry &&
+            getRpcSourceForGateway(
+              evt.runId,
+              params.resolveGatewayContext,
+              captureRuntimeSessionTarget(
+                {
+                  storePath: trackedIdentity?.storePath,
+                  physicalPaths: params.getSessionRowProjection?.()?.physicalPaths,
+                },
+                { sessionKey, agentId },
+              ),
+            ) === trackedEntry &&
             resolveSessionLifecycleTerminal(evt).status === "failed" &&
             evt.data.suppressErrorNotice !== true &&
             evt.data.errorKind !== "state_contention" &&

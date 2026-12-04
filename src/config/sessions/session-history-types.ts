@@ -96,8 +96,6 @@ export type ChatHistoryPage = {
 };
 
 export type ChatHistoryPageParams = {
-  /** Process-local webchat presentation holds, resolved by the Gateway for this read. */
-  pendingFailureRunIds?: string[];
   /** Keep scoped channel user rows plain until the Gateway's viewer display pass. */
   deferChannelUserDisplay?: boolean;
   encodeResponse?: boolean;

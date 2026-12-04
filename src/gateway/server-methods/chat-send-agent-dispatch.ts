@@ -7,7 +7,10 @@ import type {
   GetReplyOptions,
   ReplyDispatchRun,
 } from "../../auto-reply/get-reply-options.types.js";
-import { isReplyPayloadStatusNotice } from "../../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  isReplyPayloadStatusNotice,
+} from "../../auto-reply/reply-payload.js";
 import type { DispatchFromConfigResult } from "../../auto-reply/reply/dispatch-from-config.types.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { REPLY_OPERATION_RUN_STATE } from "../../auto-reply/reply/reply-operation-run-state.js";
@@ -16,6 +19,7 @@ import {
   bindReplySourcePreparationRetry,
 } from "../../auto-reply/reply/reply-source-binding.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
+import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
 import {
   measureDiagnosticsTimelineSpan,
   withDiagnosticsTimelineObserver,
@@ -26,6 +30,7 @@ import { isProgressCardRefreshInputProvenance } from "../../sessions/input-prove
 import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
+  getRpcSourceForGateway,
   getRpcSourceIdentity,
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
@@ -345,17 +350,18 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             }
             // A bound runtime can start on a different transcript than the source chat.
             agentRunStarted = true;
-            const hasTranscript = replyDispatch.captureAgentTranscriptStart(runId, transcriptStart);
+            replyDispatch.captureAgentTranscriptStart(runId, transcriptStart);
             if (
-              hasTranscript &&
               !options &&
-              runId === clientRunId &&
+              getRpcSourceForGateway(runId, context.resolveGatewayContext) ===
+                admission.sourceRef &&
               activeRunAbort.entry.adapter.controlUiVisible !== false &&
-              !progressRefresh &&
               isInternalSourceReplyChannel(ctx) &&
               getGlobalHookRunner()?.hasHooks("reply_payload_sending")
             ) {
-              activeRunAbort.entry.adapter.chatFailurePresentation = {};
+              activeRunAbort.entry.adapter.chatFailurePresentation = createDeferredCore<
+                string | null | undefined
+              >();
             }
             emitServerTiming(
               "agent-run-started",
@@ -538,16 +544,33 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         // the hook settles, the original receipt and its diagnostic are already durable.
         await waitForChatAbortTerminalPersistence(activeRunAbort.entry);
         delete activeRunAbort.entry.adapter.chatErrorDispatchOwned;
-        if (isRunCurrent()) {
-          notice = await replyDispatch.amendFailureNotice();
+        const input = userTurnRecorder.getAdmissionReceipt();
+        if (input && isRunCurrent()) {
+          for (const { kind, input: delivered } of replyDispatch.deliveredReplies) {
+            const payload = readChatSendReplyPayload(delivered);
+            const rewrite = getReplyPayloadMetadata(payload)?.rewrittenFailure;
+            if (
+              kind !== "final" ||
+              !rewrite ||
+              !payload.text?.trim() ||
+              payload.text === rewrite.originalText
+            )
+              continue;
+            notice = await amendSessionFailureNotice(
+              input,
+              presentation.event,
+              { runId: rewrite.runId, notice: payload.text.trim() },
+              admission.assertWorkAdmissionCurrent,
+              session.readSource,
+            );
+            break;
+          }
         }
       } catch (error) {
         context.logGateway.warn(`webchat failure correction failed: ${formatForLog(error)}`);
       } finally {
         delete activeRunAbort.entry.adapter.chatFailurePresentation;
-        if (isRunCurrent()) {
-          presentation.publish?.(notice);
-        }
+        presentation.resolve(isRunCurrent() ? notice : null);
       }
     })
     .then(async (dispatchResult) => {

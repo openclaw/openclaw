@@ -97,8 +97,6 @@ export function applyHistoryActiveRun(
   sessionInfo: GatewaySessionRow,
   active: VisibleActiveSessionRunState,
 ) {
-  if (sessionInfo.lastRunId && active.pendingFailureRunIds?.includes(sessionInfo.lastRunId))
-    delete sessionInfo.lastRunError;
   sessionInfo.hasActiveRun = active.active;
   if (active.runIds !== undefined) {
     sessionInfo.activeRunIds = active.runIds;

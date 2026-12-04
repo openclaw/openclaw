@@ -776,8 +776,6 @@ export type SessionRuntimeScope = {
 
 export type VisibleActiveSessionRunState = {
   active: boolean;
-  /** Presentation only; these runs have already failed. Never a liveness vote. */
-  pendingFailureRunIds?: string[];
   /** Complete exact active set. Omitted when another active owner exposes only liveness. */
   runIds?: string[];
   status?: "queued";

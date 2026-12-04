@@ -2,6 +2,7 @@ import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.j
 import type { ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
+import type { Deferred } from "../shared/deferred.js";
 import type {
   SessionControllerInput,
   SessionControllerSourceAdapter,
@@ -42,9 +43,8 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   /** Native lifecycle delegates the source's chat error response to detached dispatch. */
   chatErrorDispatchOwned?: true;
   /** Transient display hold. Storage always contains the canonical failure, even on restart. */
-  chatFailurePresentation?: {
+  chatFailurePresentation?: Deferred<string | null | undefined> & {
     event?: AgentEventRuntimePayload;
-    publish?: (notice?: string) => void;
   };
   /** A terminal lifecycle event was observed and is awaiting persistence. */
   projectSessionTerminalPending?: boolean;

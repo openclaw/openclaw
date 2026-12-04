@@ -434,8 +434,6 @@ export function prepareProjectedSessionPresentation(
     // Writers replace materialized facts; only live run, placement and clock facts need
     // comparison here. These witnesses never grant disclosure to another recipient.
     const temporal = runState(record.key, record.materialized.source);
-    const holdFailureCopy =
-      record.entry.lastRunId && run?.pendingFailureRunIds?.includes(record.entry.lastRunId);
     let published = publicationRows?.get(record.materialized);
     if (publicationState) {
       const liveModel = resolveProjectedAgentRunModel({
@@ -452,7 +450,7 @@ export function prepareProjectedSessionPresentation(
       facts[5] = temporal.subagent?.model;
       facts[6] = temporal.subagent?.ownerSessionKey;
       facts[7] = temporal.fields.status;
-      facts[8] = holdFailureCopy ? undefined : temporal.fields.lastRunError;
+      facts[8] = temporal.fields.lastRunError;
       facts[9] = temporal.fields.suppressErrorNotice;
       facts[10] = temporal.fields.subagentRunState;
       facts[11] = temporal.fields.hasActiveSubagentRun;
@@ -583,7 +581,6 @@ export function prepareProjectedSessionPresentation(
     if (!includeActivitySummary) {
       row.activitySummary = undefined;
     }
-    if (holdFailureCopy) delete row.lastRunError;
     if (recipientView) {
       Object.assign(row, recipientView);
       if (row.activitySummary) {

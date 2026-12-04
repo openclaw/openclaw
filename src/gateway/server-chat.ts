@@ -26,7 +26,6 @@ import { getAgentRunContext, getAgentRunContextOwnerStatus } from "../infra/agen
 import { formatErrorMessage } from "../infra/errors.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
-import type { RpcSourceAdapter } from "../sessions/session-controller.rpc-sources.types.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
@@ -127,10 +126,11 @@ export type AgentEventHandlerOptions = {
   getSessionRowProjection?: () => SessionRowProjection | undefined;
   persistGatewaySessionLifecycleEventForEvent?: typeof persistGatewaySessionLifecycleEvent;
   lifecycleErrorRetryGraceMs?: number;
-  delegateChatError?: (runId: string) => boolean;
-  deferredChatFailure?: (
+  delegateChatError?: (
+    runId: string,
     event: AgentEventRuntimePayload,
-  ) => RpcSourceAdapter["chatFailurePresentation"];
+    linked: boolean,
+  ) => boolean | Promise<string | null | undefined>;
   clearTrackedActiveRun?: (params: {
     runId: string;
     clientRunId: string;
@@ -192,7 +192,6 @@ export function createAgentEventHandler({
   persistGatewaySessionLifecycleEventForEvent = persistGatewaySessionLifecycleEvent,
   lifecycleErrorRetryGraceMs = AGENT_RUN_TERMINAL_RETRY_GRACE_MS,
   delegateChatError = () => false,
-  deferredChatFailure,
   clearTrackedActiveRun,
   settleTrackedTerminal,
   trackTrackedRunTerminalPersistence,
@@ -234,6 +233,7 @@ export function createAgentEventHandler({
   type TerminalLifecycleOptions = {
     publishLifecycle?: boolean;
     skipChatErrorFinal?: boolean;
+    failureNotice?: Promise<string | null | undefined>;
   };
   type PendingTerminalLifecycleError = {
     timer: NodeJS.Timeout;
@@ -445,7 +445,7 @@ export function createAgentEventHandler({
             getSessionRowProjection,
           );
           flushBufferedChatDeltaIfNeeded(terminalDelivery);
-          const publishTerminal = (notice?: string) => {
+          const publishTerminal = () => {
             const terminalBuffer = readBuffer();
             const text = terminalBuffer.text;
             const shouldSuppressSilent = terminalReply?.disposition === "silent";
@@ -499,7 +499,7 @@ export function createAgentEventHandler({
               publicNotice?.source === "policy"
                 ? undefined
                 : projectChatErrorDetail(terminalErrorObservation);
-            if ((notice || publicNotice?.source === "host") && errorDetail) {
+            if (publicNotice?.source === "host" && errorDetail) {
               delete errorDetail.providerErrorMessagePreview;
             }
             const errorMessage =
@@ -514,33 +514,34 @@ export function createAgentEventHandler({
                     message,
                   }
                 : {}),
-              errorMessage:
-                notice ??
-                (errorMessage
-                  ? (renderCodexAppServerFailureCopy(errorMessage) ?? errorMessage)
-                  : undefined),
+              errorMessage: errorMessage
+                ? (renderCodexAppServerFailureCopy(errorMessage) ?? errorMessage)
+                : undefined,
               ...(terminalErrorKind && { errorKind: terminalErrorKind }),
               ...(terminalSuppressErrorNotice ? { suppressErrorNotice: true } : {}),
               ...(errorDetail ? { errorDetail } : {}),
               ...(terminalStopReason && { stopReason: terminalStopReason }),
             };
-            sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
-          };
-          const publish = () => {
-            if (!terminalIsCurrent()) {
+            const failureNotice = opts?.failureNotice;
+            if (!failureNotice) {
+              sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
               return;
             }
-            const deliver = (notice?: string) => {
-              const send = () => publishTerminal(notice);
-              if (!transcriptPublication.holdTerminal(terminalRunId, send)) {
-                send();
+            void failureNotice.then((notice) => {
+              if (notice === null) return;
+              if (notice !== undefined) {
+                payload.errorMessage = notice;
+                if (payload.errorDetail) delete payload.errorDetail.providerErrorMessagePreview;
               }
-            };
-            const source = terminalState === "error" && deferredChatFailure?.(evt);
-            if (source) {
-              source.publish = deliver;
-            } else {
-              deliver();
+              sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
+            });
+          };
+          const publish = () => {
+            if (
+              terminalIsCurrent() &&
+              !transcriptPublication.holdTerminal(terminalRunId, publishTerminal)
+            ) {
+              publishTerminal();
             }
           };
           // Admit the error terminal before persistence cleanup retires its claim.
@@ -1193,8 +1194,12 @@ export function createAgentEventHandler({
     }
 
     if (lifecyclePhase === "error") {
-      const skipChatErrorFinal =
-        !chatLink && !deferredChatFailure?.(evt) && delegateChatError(evt.runId);
+      const delegate = delegateChatError(evt.runId, evt, Boolean(chatLink));
+      const options = {
+        publishLifecycle,
+        skipChatErrorFinal: !chatLink && delegate === true,
+        failureNotice: typeof delegate === "boolean" ? undefined : delegate,
+      };
       const definitiveTerminal = isDefinitiveRunLifecycle({
         phase: lifecyclePhase,
         data: evt.data,
@@ -1204,17 +1209,14 @@ export function createAgentEventHandler({
       if (isAborted || definitiveTerminal || lifecycleErrorRetryGraceMs <= 0) {
         // finalizeLifecycleEvent clears the buffer itself, after terminal publication
         // has flushed the throttled tail and resolved the terminal message.
-        finalizeLifecycleEvent(evt, { skipChatErrorFinal, publishLifecycle });
+        finalizeLifecycleEvent(evt, options);
       } else {
         if (evt.data.completionSource !== "reply-dispatch") {
           // Runtime retries isolate failed text; reply-dispatch retains its
           // post-hook payloads and abort state until its own completion settles.
           chatRunState.clearRun(clientRunId);
         }
-        scheduleTerminalLifecycleError(evt, {
-          skipChatErrorFinal,
-          publishLifecycle,
-        });
+        scheduleTerminalLifecycleError(evt, options);
       }
       return;
     }

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { readRunFailureNotice } from "../../shared/run-failure-notice.js";
 import type { SessionEntry } from "./types.js";
 
 type EntryView = Partial<Omit<SessionEntry, "lifecycleRevision" | "archivedAt">> & {
@@ -33,4 +34,17 @@ export function sessionEntryViewPrecondition(
     expectedSessionId: entry.sessionId,
     expectedLifecycleRevision: entry.lifecycleRevision ?? null,
   };
+}
+
+/** Select a held failure only for the transcript it belongs to. Detached history reads use
+ * the event itself as their view token and compare it again before publishing. */
+export function pendingSessionFailure<T extends { runId: string; sessionId?: string }>(
+  event: T | undefined,
+  sessionId: string | undefined,
+) {
+  return event && sessionId && event.sessionId === sessionId ? event : undefined;
+}
+
+export function omitPendingSessionFailure(messages: unknown[], pending: { runId: string }) {
+  return messages.filter((message) => readRunFailureNotice(message)?.runId !== pending.runId);
 }
