@@ -574,6 +574,10 @@ the earlier package-split measurement does not establish its performance.
 
 Only the app phases restore the app build cache. SwiftPM dependency caches remain
 restore-only in `packages`; the existing primary phase owns shared cache writes.
+On trusted pushes and scheduled runs, the test phase can save compiled products after the
+20-minute cutoff for dependency uploads. After recording input timestamps, it
+gives the upload at most two whole minutes and leaves five minutes for job
+startup and cleanup. With less than one full minute available, it skips the upload.
 The aggregate gate requires every selected phase to succeed.
 
 Debug Swift CI builds omit the IDE index and use line-table debug information.
