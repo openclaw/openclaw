@@ -135,7 +135,7 @@ export function runWithGatewayToolCleanupContext<T>(
 
 /** Transfers accepted reply work to a bounded source-authority hold, not the tool lifetime. */
 export async function runWithGatewayToolContinuationContext<T>(
-  run: () => Promise<T>,
+  run: (signal?: AbortSignal) => Promise<T>,
   options?: { retainRequester?: true; agentId?: string },
 ): Promise<T> {
   const resolveGatewayContext = callerGatewayContextResolver();
@@ -146,7 +146,7 @@ export async function runWithGatewayToolContinuationContext<T>(
     if (preparation) {
       const captured = await preparation;
       try {
-        return await captured.runWithRequester(run, options.agentId);
+        return await captured.runWithRequester(() => run(captured.signal), options.agentId);
       } finally {
         captured.release();
       }

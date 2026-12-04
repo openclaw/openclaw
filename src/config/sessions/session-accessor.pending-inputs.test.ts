@@ -5,6 +5,7 @@ import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-sta
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
+import { observeSessionSendExecReply } from "../../sessions/session-send-exec-reply.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import {
@@ -167,6 +168,22 @@ afterEach(async () => {
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
   clearRuntimeConfigSnapshot();
+});
+
+it("withholds the private command result as soon as unrelated input is queued, before it reaches the transcript", async () => {
+  const original = {
+    ...message("peer"),
+    provenance: { kind: "inter_session" as const, sourceTool: "sessions_send" },
+  };
+  const reply = observeSessionSendExecReply(scope(), "peer", original.idempotencyKey!)!;
+  onTestFinished(reply.close);
+  await stage("peer", { message: original });
+  const finish = reply.attach("command");
+  expect(finish).toBeDefined();
+  const waiting = reply.take();
+  await stage("unrelated");
+  finish!("private result");
+  await expect(waiting).resolves.toBeUndefined();
 });
 
 it("keeps accepted input outside the active transcript and applies its hook once across replay and promotion", async () => {

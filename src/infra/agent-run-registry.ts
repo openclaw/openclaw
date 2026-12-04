@@ -144,6 +144,7 @@ export function registerAgentRunContext(
     existing.verboseLevel = context.verboseLevel;
   }
   existing.completionSource ??= context.completionSource;
+  existing.sessionSendExecReply ??= context.sessionSendExecReply;
   existing.replyOrigin ??= context.replyOrigin;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
   if (context.sessionEventDelivery === false) {

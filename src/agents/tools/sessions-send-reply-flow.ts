@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
+import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { SessionAcpMeta, SessionEntry } from "../../config/sessions/types.js";
@@ -47,7 +48,7 @@ export function startSessionsSendReplyFlow(
     return Promise.resolve();
   }
   const { completion } = params;
-  const continueOwned = async <T>(run: () => Promise<T>) =>
+  const continueOwned = async <T>(run: (signal?: AbortSignal) => Promise<T>) =>
     params.replyMode === "peer"
       ? runWithGatewayToolContinuationContext(run, {
           retainRequester: true,
@@ -199,15 +200,28 @@ export function startSessionsSendReplyFlow(
   };
   // No caller-owned transcript/resource scope may survive in the detached turn.
   const admitted = createDeferredCore();
-  void continueOwned(() => {
+  if (params.execReply) params.execReply.observed = true;
+  void continueOwned((signal) => {
+    const stop = params.execReply?.close;
+    if (stop && signal?.aborted) stop();
+    else if (stop) signal?.addEventListener("abort", stop, { once: true });
     admitted.resolve();
-    return runWithGatewayDetachedWorkContinuation(
-      () =>
-        runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-          runWithoutOwnedSessionTranscriptWrites(run),
-        ),
-      "session:a2a-send",
-    );
+    return runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+      runWithoutOwnedSessionTranscriptWrites(async () => {
+        const later = await runWithGatewayDetachedWorkContinuation(run, "session:a2a-send");
+        // An independent command must not hold Gateway drain open while it runs.
+        const text = await later?.pending;
+        if (later && text && text.trim() !== HEARTBEAT_TOKEN) {
+          await runWithGatewayDetachedWorkContinuation(
+            () => later.deliver(text),
+            "session:a2a-send",
+            signal,
+          );
+        }
+      }),
+    ).finally(() => {
+      if (stop) signal?.removeEventListener("abort", stop);
+    });
   })
     .then(() => completion?.close())
     .catch((error: unknown) => {
@@ -217,7 +231,8 @@ export function startSessionsSendReplyFlow(
         runId: params.runId,
         error: formatErrorMessage(error),
       });
-    });
+    })
+    .finally(() => params.execReply?.close());
   return admitted.promise;
 }
 
@@ -299,6 +314,7 @@ export function prepareSessionsSendReplyContext(params: {
 /** Resolve one accepted send inline or transfer its existing result custody before returning. */
 export async function finishSessionsSendReply(params: {
   start: SessionsSendStart;
+  execReply?: Parameters<typeof startSessionsSendReplyFlow>[0]["execReply"];
   completion?: FollowupCompletionOwner;
   registryCompletion: boolean;
   requesterTurnRunId?: string;
@@ -381,6 +397,7 @@ export async function finishSessionsSendReply(params: {
   const startReplyFlow = (
     notifyRequesterOnWaitFailure: boolean,
     reply?: Parameters<typeof startSessionsSendReplyFlow>[0]["reply"],
+    initialReplyConsumed?: true,
   ) =>
     startSessionsSendReplyFlow({
       ...replyContext,
@@ -391,6 +408,8 @@ export async function finishSessionsSendReply(params: {
       targetSessionKey: acceptedTargetSessionKey,
       targetSession: start.a2aSession ?? replyContext.targetSession,
       replyAdmission: start.replyAdmission,
+      execReply: params.execReply,
+      initialReplyConsumed,
       displayKey: start.a2aSessionKey ?? replyContext.displayKey,
       notifyRequesterOnWaitFailure: notifyRequesterOnWaitFailure && !isIsolatedCronRequester,
     });
@@ -417,6 +436,8 @@ export async function finishSessionsSendReply(params: {
     // A deadline can win during reply materialization; the accepted result still needs a consumer.
     if (params.signal?.aborted && delayedDelivery.status === "pending" && !registryCompletion) {
       await startReplyFlow(true, reply);
+    } else if (reply.status === "ok" && params.execReply?.take()) {
+      await startReplyFlow(false, reply, true);
     } else {
       completion?.close();
     }

@@ -25,6 +25,7 @@ import {
 } from "../config/sessions/session-source-authority.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { cancelSelfSnooze, isOriginalVisibleUserInput } from "./session-self-snooze.js";
+import { noteSessionSendExecInput } from "./session-send-exec-reply.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import {
   getUserTurnTranscriptAdmissionOwner,
@@ -231,6 +232,7 @@ export function createUserTurnTranscriptRecorder(
   const notifyOriginalInputCommitted = (commit: UserTurnOriginalInputCommit) => {
     const sourceMessage = commit.message;
     const metadata = sourceMessage["__openclaw"];
+    if (!originalInputCommitted && !blocked) noteSessionSendExecInput(commit.anchor, sourceMessage);
     if (originalInputCommitted || blocked || !isOriginalVisibleUserInput(sourceMessage)) {
       return;
     }

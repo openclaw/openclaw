@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { SessionSendExecReply } from "../sessions/session-send-exec-reply.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 type SessionSendDeliveryEndpoint = {
@@ -20,7 +21,7 @@ type SessionSendDelivery = {
   returnedResult?: { extraSystemPrompt: string; hideInput?: boolean };
 };
 
-type Admission = { delivery: SessionSendDelivery };
+type Admission = { delivery: SessionSendDelivery; execReply?: SessionSendExecReply };
 const admission = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionSendDeliveryAdmission"),
   () => new AsyncLocalStorage<Admission | undefined>(),

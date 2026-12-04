@@ -7,6 +7,7 @@ import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import type { SessionSendExecReply } from "../../sessions/session-send-exec-reply.js";
 import { formatSessionsSendDeliveryFailureNotice } from "../../sessions/sessions-send-failure-notice.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
@@ -40,6 +41,8 @@ export async function runSessionsSendA2AFlow(params: {
   runId: string;
   replyTimeoutMs: number;
   replyMode?: "peer" | "one-way";
+  execReply?: SessionSendExecReply;
+  initialReplyConsumed?: boolean;
   requesterSessionKey?: string;
   requesterAgentId?: string;
   requesterSession?: AgentStepSession;
@@ -102,16 +105,17 @@ export async function runSessionsSendA2AFlow(params: {
       }
       return;
     }
-    if (wait.terminalReply?.disposition !== "visible") {
-      return;
-    }
-    const { replyText: reply, replyTruncated } = await resolveSessionsSendReply(wait, {
-      runId: params.runId,
-      sessionKey: params.targetSessionKey,
-      agentId: params.targetAgentId,
-      callGateway: gatewayCall,
-    });
-    if (!reply?.trim() || reply.trim() === HEARTBEAT_TOKEN) {
+    const { replyText: initial, replyTruncated } =
+      wait.terminalReply?.disposition === "visible" && !params.initialReplyConsumed
+        ? await resolveSessionsSendReply(wait, {
+            runId: params.runId,
+            sessionKey: params.targetSessionKey,
+            agentId: params.targetAgentId,
+            callGateway: gatewayCall,
+          })
+        : {};
+    const reply = initial?.trim() && initial.trim() !== HEARTBEAT_TOKEN ? initial : undefined;
+    if (!reply && !params.execReply?.take()) {
       return;
     }
 
@@ -126,6 +130,7 @@ export async function runSessionsSendA2AFlow(params: {
       normalizeAgentId(requesterAgentId) === normalizeAgentId(params.targetAgentId),
     );
     if (sameSessionSourceReply) {
+      if (!reply) return;
       if (wait.sourceReplyDelivered) {
         return;
       }
@@ -202,14 +207,31 @@ export async function runSessionsSendA2AFlow(params: {
       return;
     }
 
-    if (params.requesterSessionKey) {
-      await deliverRequesterReply({
-        ...requesterStepContext,
-        sessionKey: params.requesterSessionKey,
-        message: reply,
-        extraSystemPrompt: `${child ? "A child session" : "Another session"} returned the result of your earlier sessions_send request. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} This result is delivered once; your response will not be sent back to the ${child ? "child" : "target session"}.${replyTruncated ? ` ${SESSIONS_SEND_TRUNCATION_NOTE}` : ""}`,
-        sourceAgentId: params.targetAgentId,
-      });
+    const requesterKey = params.requesterSessionKey;
+    if (requesterKey) {
+      const returnResult = (text: string, truncated?: true, admission = params.replyAdmission) =>
+        deliverRequesterReply({
+          ...requesterStepContext,
+          sessionKey: requesterKey,
+          message: text,
+          replyAdmission: admission,
+          extraSystemPrompt: `${child ? "A child session" : "Another session"} returned the result of your earlier sessions_send request. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} This result is delivered once; your response will not be sent back to the ${child ? "child" : "target session"}.${truncated ? ` ${SESSIONS_SEND_TRUNCATION_NOTE}` : ""}`,
+          sourceAgentId: params.targetAgentId,
+        });
+      if (reply) await returnResult(reply, replyTruncated);
+      const exec = params.execReply;
+      const admission = params.replyAdmission;
+      const pending = exec?.take();
+      if (pending && exec && admission) {
+        return {
+          pending,
+          deliver: (text: string) =>
+            returnResult(text, undefined, (source, target) => {
+              exec.assertCurrent();
+              admission(source, target);
+            }),
+        };
+      }
     }
   } catch (err) {
     if (params.deliverRequesterReply) {

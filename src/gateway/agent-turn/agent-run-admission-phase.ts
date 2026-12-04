@@ -33,6 +33,7 @@ import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
+import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
 import { assertParentSubagentResumeSuccessorCurrent } from "../session-subagent-resume.js";
 import { formatForLog } from "../ws-log.js";
 import { createAgentPreacceptRefusal } from "./agent-admission-refusal.js";
@@ -251,7 +252,14 @@ export async function prepareAgentRunDispatch(
       });
     }
     if (params.resolvedSessionKey) {
+      const peerExec = readSessionSendDeliveryAdmission({
+        runId: params.runId,
+        agentId: params.activeSessionAgentId,
+        sessionKey: params.resolvedSessionKey,
+        sessionId: params.getAdmittedSessionId(),
+      })?.execReply;
       claimAgentRunContext(params.runId, {
+        ...(peerExec ? { sessionSendExecReply: peerExec } : {}),
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),
         agentId: getRpcSourceIdentity(activeRunAbort.entry).agentId,
         isControlUiVisible: controlUiVisible,

@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
+import { extractAgentRunText } from "../../agents/agent-run-result.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
   mergeAgentRunTerminalOutcome,
@@ -131,6 +132,7 @@ export function enqueueSessionEventForHost(
   let genericFailure: string | undefined;
   let terminalOutcome: AgentRunTerminalOutcome | undefined;
   let errorReason: SessionEventOutcome["errorReason"];
+  let privateReply: string | undefined;
   let nextCheckMs: number | undefined;
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
   let automationResult: SessionEventOutcome["automationResult"];
@@ -357,6 +359,7 @@ export function enqueueSessionEventForHost(
         return;
       }
       const { status } = terminal;
+      if (status === "completed" && privateReply) options.onPrivateExecReply?.(privateReply);
       resolve({
         status,
         executionStarted: started,
@@ -603,6 +606,14 @@ export function enqueueSessionEventForHost(
               prepareCurrent,
               outcome,
             });
+            if (
+              options.onPrivateExecReply &&
+              outcome === "completed" &&
+              deliveryEvidence?.meta?.terminalReply?.disposition === "visible"
+            ) {
+              privateReply =
+                extractAgentRunText(deliveryEvidence) ?? deliveryEvidence.meta.terminalReply.text;
+            }
             delivery.summary = terminal.summary ?? delivery.summary;
             nextCheckMs = terminal.nextCheckMs;
             sourceDeliveryOutcome = terminal.sourceDeliveryOutcome;

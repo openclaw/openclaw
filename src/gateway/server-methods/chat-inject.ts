@@ -16,6 +16,7 @@ import {
   beginSessionEffect,
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
+import { noteSessionSendExecInput } from "../../sessions/session-send-exec-reply.js";
 import {
   projectChatDisplayMessage,
   resolveEffectiveChatHistoryMaxChars,
@@ -161,7 +162,10 @@ export async function injectGatewayAssistantMessage(
           ...(params.literal ? { literal: true as const } : {}),
           // Authority can end while the write waits for its target or queue.
           ...(sessionMutationCommitGuard ? { assertCurrent: sessionMutationCommitGuard } : {}),
-          onMessageCommitted: params.onMessageCommitted,
+          onMessageCommitted: (...args) => {
+            noteSessionSendExecInput({ agentId, sessionKey });
+            return params.onMessageCommitted?.(...args);
+          },
           sessionId,
           storePath,
           agentId,

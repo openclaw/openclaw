@@ -12,6 +12,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
+import { noteSessionSendExecInput } from "../sessions/session-send-exec-reply.js";
 import { resolveGlobalMap, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   mergeDeliveryContext,
@@ -354,6 +355,8 @@ function enqueueOwnedSystemEventEntry(
     wakeEvents.add(event);
   }
   entry.queue.push(event);
+  if (!wake)
+    noteSessionSendExecInput({ agentId: parseAgentSessionKey(key)?.agentId, sessionKey: key });
   // Install the replacement before cancellation callbacks can enqueue more work.
   retireSystemEvents(replaced);
   return event;

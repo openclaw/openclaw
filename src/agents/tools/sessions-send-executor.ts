@@ -22,7 +22,9 @@ import {
 } from "../../routing/session-key.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { isCronRunSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { observeSessionSendExecReply } from "../../sessions/session-send-exec-reply.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
+import { buildRunUserTurnIdempotencyKey } from "../../sessions/user-turn-transcript.metadata.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
@@ -543,6 +545,7 @@ export async function executeSessionsSend(
       } catch (error) {
         return sendFailure("forbidden", formatErrorMessage(error), displayKey, runId);
       }
+      let execReply: ReturnType<typeof observeSessionSendExecReply>;
       try {
         const targetIsSubagent = isSubagentSessionFromEntry(
           targetSession.canonicalKey,
@@ -617,7 +620,8 @@ export async function executeSessionsSend(
         const startParams: Parameters<typeof dispatchSessionsSendFollowup>[0] = {
           cfg,
           admissionConfig: communication.admissionConfig,
-          callGateway: communication.callGateway,
+          callGateway: <T>(request: Parameters<typeof communication.callGateway>[0]) =>
+            communication.callGateway<T>(request, execReply),
           captureReplyAdmission: communication.captureReplyAdmission,
           runId,
           mode,
@@ -676,6 +680,22 @@ export async function executeSessionsSend(
             requesterChannel: opts?.agentChannel,
           },
         });
+        execReply =
+          replyContext.replyMode === "peer" &&
+          !sameSession &&
+          targetSessionEntry &&
+          !targetAcpMeta &&
+          mode !== "steer"
+            ? observeSessionSendExecReply(
+                {
+                  agentId: targetAgentId,
+                  sessionKey: targetSession.canonicalKey,
+                  sessionId: targetSessionEntry.sessionId,
+                },
+                runId,
+                buildRunUserTurnIdempotencyKey(runId),
+              )
+            : undefined;
         const { start, completion, registryCompletion, watchField } =
           await dispatchSessionsSendFollowup(startParams, replyContext, {
             message,
@@ -700,6 +720,14 @@ export async function executeSessionsSend(
           requesterTurnRunId: opts?.requesterTurnRunId,
           watchField,
           replyContext,
+          execReply:
+            start.ok &&
+            start.runId === runId &&
+            start.targetDisposition === "queued" &&
+            start.replyAdmission &&
+            !start.a2aSessionKey
+              ? execReply
+              : undefined,
           targetSession,
           cfg,
           requesterAgentId,
@@ -711,6 +739,7 @@ export async function executeSessionsSend(
           isIsolatedCronRequester,
         });
       } finally {
+        if (!execReply?.observed) execReply?.close();
         communication.close();
       }
     },

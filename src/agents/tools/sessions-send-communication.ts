@@ -26,6 +26,7 @@ import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
 } from "../../sessions/session-row-changes.js";
+import type { SessionSendExecReply } from "../../sessions/session-send-exec-reply.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../embedded-agent-runner/run-state.js";
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
@@ -518,6 +519,7 @@ export async function prepareSessionsSendCommunication(params: {
     await refresh();
     const callGateway = async <T>(
       request: Parameters<AgentToolGatewayRequestCaller>[0],
+      execReply?: SessionSendExecReply,
     ): Promise<T> => {
       if (request.method !== "agent") {
         return params.callGateway<T>(request);
@@ -602,6 +604,7 @@ export async function prepareSessionsSendCommunication(params: {
       ) {
         return withSessionSendDelivery(
           {
+            execReply,
             delivery: {
               version: 1,
               runId,

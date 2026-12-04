@@ -15,6 +15,7 @@ import {
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { cancelSelfSnoozeForUserInput } from "../../sessions/session-self-snooze.js";
+import { noteSessionSendExecInput } from "../../sessions/session-send-exec-reply.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { rethrowIncognitoSessionError } from "../../state/incognito-session-error.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
@@ -694,6 +695,7 @@ async function stagePreparedPendingInput(
             registerSessionPendingInputOwner(owner);
             retained = true;
             if (fresh && !options.inputAlreadyAccepted) {
+              noteSessionSendExecInput(ownerScope, prepared);
               cancelSelfSnoozeForUserInput(prepared, ownerScope);
             }
             options.onCommitted?.(Object.assign(ownerReceipt(owner), completionMethods));

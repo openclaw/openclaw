@@ -136,6 +136,8 @@ export type SessionEventOptions = {
   scheduledAutomation?: ScheduledSessionAutomation;
   /** Failed promotion retains an existing passive occurrence until ordinary adoption begins. */
   preserveOccurrenceOnRejection?: true;
+  /** Private result to the exact exec producer, never a transport destination. */
+  onPrivateExecReply?: (text: string) => void;
   /** An explicitly silent source records its result without transport delivery. */
   deliver?: boolean;
   /** Host-owned: runtime error payloads stay in the transcript, out of chat delivery. */

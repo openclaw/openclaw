@@ -77,6 +77,9 @@ export async function settleExecProcessExit({
       delete session.sessionKey;
       delete session.eventRouting;
       delete session.notifyDeliveryContext;
+      // A suppressed or failed wake releases its requester without returning anything.
+      session.completePeerReply?.(undefined);
+      delete session.completePeerReply;
       delete session.notifySessionTarget;
       delete session.notifyOnExit;
       delete session.notifyOnExitEmptySuccess;

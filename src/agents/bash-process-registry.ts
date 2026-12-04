@@ -90,6 +90,7 @@ export interface ProcessSession {
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
+  completePeerReply?: (result: string | undefined) => void;
   /** A restored process's saved requester; its exit wakes the chat as them, admitted again. */
   operatorSource?: QueuedOperatorRecoverySource;
   /** One-shot run (hidden subagent, cron run): the exit continues it only after sessions_yield. */

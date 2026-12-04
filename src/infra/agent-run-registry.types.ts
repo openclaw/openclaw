@@ -24,6 +24,10 @@ export type AgentRunContext = {
   completionSource?: "reply-dispatch";
   /** Retained background work cannot add automatic delivery to a private run. */
   sessionEventDelivery?: false;
+  sessionSendExecReply?: Pick<
+    import("../sessions/session-send-exec-reply.js").SessionSendExecReply,
+    "attach" | "target"
+  >;
   /** Scheduling provenance retained by a completion, not a cron execution grant. */
   sessionEventScheduledOrigin?: true;
   sessionKey?: string;

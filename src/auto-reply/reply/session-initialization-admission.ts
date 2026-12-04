@@ -20,6 +20,7 @@ import { captureSessionTarget } from "../../sessions/session-controller.lifecycl
 import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
+import { noteSessionSendExecInput } from "../../sessions/session-send-exec-reply.js";
 import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { shouldBypassAcpDispatchForCommand } from "./dispatch-acp-command-bypass.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -84,6 +85,7 @@ export function acknowledgeCommittedReplyInitialization(
   // Gateway/recorded inputs transfer custody upstream, not again at dispatch.
   // Plain channel inputs without a recorder are accepted by this initialization.
   if (isUserInput && !params.inputOwnedByRecorder) {
+    noteSessionSendExecInput(target);
     cancelSelfSnooze(target);
   }
   return acknowledgeReplySessionTransition(

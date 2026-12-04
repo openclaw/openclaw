@@ -43,6 +43,7 @@ import {
 } from "./session-controller.state.js";
 import { messageAdmissionsByAttachment } from "./session-controller.storage.js";
 import { bindCapturedReplyToolAuthorityCallerRead } from "./session-controller.tool-authority.js";
+import { noteSessionSendExecInput } from "./session-send-exec-reply.js";
 import type { NativeSteerInputIdentity } from "./user-turn-transcript.types.js";
 
 export { canInjectReplyMessageTarget } from "./session-controller.message-injection-backend.js";
@@ -141,6 +142,7 @@ export function captureReplyMessageInjectionTarget(
           ? resolveReplyMessageInjectionRejection({ ...params, operation })
           : { reason: "no_active_run" },
       recordAccepted: (options) => {
+        noteSessionSendExecInput({ agentId: operation.agentId, sessionKey: operation.key });
         operation.watchdog.progress("source_arrival");
         operation.markSteeredInputAccepted({ inboundAudio: options?.inboundAudio === true });
       },

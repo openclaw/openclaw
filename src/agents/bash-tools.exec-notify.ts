@@ -13,6 +13,7 @@ import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-rec
 import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { prepareSessionPrincipalRunAuthority } from "../gateway/session-sharing-authorization-async.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
@@ -30,6 +31,7 @@ import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { owe, readPendingOwed, retireOwedOutput, withhold, type Owed } from "../sessions/owed.js";
 import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import type { SessionSendExecReply } from "../sessions/session-send-exec-reply.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
@@ -47,6 +49,25 @@ import {
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+
+// This private requester exists only while its peer reply observer lives.
+const livePeerTargets = new WeakMap<
+  SessionEventTarget,
+  Pick<SessionSendExecReply, "attach" | "target">
+>();
+
+export function captureBackgroundPeerReply(session: ProcessSession) {
+  const target = session.notifySessionTarget;
+  const peer = target && livePeerTargets.get(target);
+  if (
+    peer &&
+    target.agentId === peer.target.agentId &&
+    target.sessionKey === peer.target.sessionKey &&
+    target.sessionId === peer.target.sessionId
+  ) {
+    session.completePeerReply = peer.attach(processSessionInstanceId(session));
+  }
+}
 
 /** Capture the original session before spawning work that may outlive its turn. */
 export function prepareExecExitNotification(
@@ -72,8 +93,11 @@ export function prepareExecExitNotification(
   if (!owner) {
     return undefined;
   }
+  const caller = getGatewayToolCallerIdentity();
+  const runId = caller?.operationalRunInstance?.runId;
+  const peerExec = runId && getAgentRunContext(runId)?.sessionSendExecReply;
   return captureSessionEventTarget(owner, targetKey, {
-    operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
+    operatorAuthority: caller?.operatorAuthority,
     retainScheduledOrigin: true,
     // The completion continues the requester's own command, not a new sender's request.
     retainRequesterOwner: true,
@@ -81,6 +105,10 @@ export function prepareExecExitNotification(
     (target) => {
       if (oneShot && sessionsYieldAvailable) {
         session.exitWakeAfterYield = true;
+      }
+      if (peerExec) {
+        target.deliver = false;
+        livePeerTargets.set(target, peerExec);
       }
       session.notifySessionTarget = target;
     },
@@ -362,6 +390,10 @@ function prepareExecExitWake(
 
 /** Preserve unavailable custody: it must never turn into a session-principal fallback. */
 export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
+  // Restart cannot recover a private peer return from the operator identity alone.
+  // The existing display-only recovery keeps the result in the target conversation.
+  if (target && livePeerTargets.has(target))
+    return { kind: "unavailable", reason: "no-source" } as const;
   return captureQueuedOperatorRecoverySource(
     target && readSessionEventTargetOperatorAuthority(target),
   );
@@ -581,16 +613,24 @@ async function notifyOnExit(
           // Admission resolves the chat by key: a deleted chat refuses the wake. The captured
           // target and request owners carry the requester's authority into the one retry too.
           // The admission is held until the last attempt settles, so the retry keeps it too.
+          const completePeerReply = session.completePeerReply;
+          delete session.completePeerReply;
           void wakeOwedExec(
             owed,
             {
               ...eventOptions,
+              ...(completePeerReply
+                ? ({ onPrivateExecReply: completePeerReply, deliver: false } as const)
+                : {}),
               sourceRunId: session.startedByRunId,
               expectedTarget: admitted?.target ?? target,
             },
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
             stored ? 1 : 0,
-          ).finally(() => admitted?.release());
+          ).finally(() => {
+            completePeerReply?.(undefined);
+            admitted?.release();
+          });
         }),
       );
     } catch (error) {

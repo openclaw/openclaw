@@ -3,6 +3,7 @@ import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/i
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
+import { noteSessionSendExecInput } from "../../sessions/session-send-exec-reply.js";
 import { resolveChatRunExpiresAtMs } from "../chat-abort.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { readPreRegisteredRun, writePreRegisteredChatAbort } from "./chat-abort-authorization.js";
@@ -89,6 +90,7 @@ export function createPendingChatSendReservationAccess(params: {
         throw new Error("Chat input acceptance marker changed before acknowledgment");
       }
       accepted.effectAccepted = true;
+      if (unstaged) noteSessionSendExecInput({ agentId: params.session.agentId, sessionKey });
       // Commands without a durable input transfer custody here, rather than at append/stage.
       if (
         unstaged &&
