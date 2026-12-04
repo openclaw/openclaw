@@ -312,11 +312,11 @@ document keeps the page's stable Notion link.
 
 The checkpoint page records the connection and the workspace the scribe started
 with (the first run reads the workspace from the connection; you never enter an
-ID), the coverage, the edit time read through, days listed only in part
-(`Capped days`), for **Pages you created** the date from which pages are still
-followed when that is less than 90 days (`Followed from`), and recent pages with
-their outcome. A page that fails three times is left until it changes again, and
-that run reports `needs attention`.
+ID), the coverage, the edit time read through (`Edited through`), days listed
+only in part (`Capped days`), for **Pages you created** the date from which
+pages are still followed when that is less than 90 days (`Followed from`), and
+recent pages with their outcome. A page that fails three times is left until it
+changes again, and that run reports `needs attention`.
 
 A scribe stays with one workspace. If its connection is later signed in to
 another workspace, runs stop and say so. Either sign the original workspace in
