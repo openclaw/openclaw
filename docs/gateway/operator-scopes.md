@@ -483,7 +483,7 @@ Set `sessions.invitedTools` to replace the participant tool defaults, or
 Configuring both fields is an error, even if either
 list is empty. With neither field set, the defaults are:
 `read`, `write`, `edit`, `apply_patch`, `ls`, `exec`, `process`, `sessions_spawn`,
-`sessions_yield`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
+`sessions_yield`, `session_project`, `github_publish`, `skills_search`, `skills_read`, `web_search`,
 `web_fetch`, `tool_search`, `tool_describe`, `dispatch_action`, `view_image`, and
 `progress_card`. `invitedTools: []` permits no tools; `invitedAlsoAllow: []` keeps
 the defaults.
@@ -633,7 +633,7 @@ described under [Method scope is only the first gate](#method-scope-is-only-the-
 omitting the field keeps that behavior unchanged, and callers with
 `operator.write` already reach every project. A granted project appears in
 `projects.list` and can be opened with `sessions.create`, native background
-spawns, and inherited child checkouts. When the grant is the only reason a
+spawns, inherited child checkouts, and [conversation moves](/tools/session-project). When the grant is the only reason a
 caller can use a project, the Gateway always creates an isolated managed
 worktree, even if the request asks for the current checkout. Grants do not
 extend folder browsing, `cwd`, `projectGitUrl`, or `projects.searchRemote`.
