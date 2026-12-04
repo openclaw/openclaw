@@ -791,14 +791,6 @@ queued, running, failed, or canceled CI prevents recovery: cancellation does not
 prove a provider failure or that tests never executed, so the sweeper never
 automatically re-executes those workflows.
 
-### New Plugin Notifications
-
-`New Plugin Notifications` posts one **New plugin alert!** to the Discord
-maintainers channel when a push to `main` adds an `extensions/*/openclaw.plugin.json`
-manifest. It sends as the Tideclaw bot: set the `TIDECLAW_DISCORD_BOT_TOKEN`
-secret and the `DISCORD_MAINTAINERS_CHANNEL_ID` variable, and give the bot Send
-Messages in that channel.
-
 ### Comment automation
 
 Comment jobs reject known no-ops before acquiring a hosted runner. Maintainer
