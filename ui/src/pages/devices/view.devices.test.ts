@@ -13,6 +13,7 @@ import {
   renderDevicesInto,
   getDevicesSection as getSection,
   getDeviceSettingsRow as getSettingsRow,
+  openDeviceDisclosures,
 } from "../../test-helpers/devices-view.tsx";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 
@@ -857,37 +858,73 @@ describe("devices access gating", () => {
   });
 });
 
-it("shows the command stop warning only for a device that cannot confirm stops", () => {
-  const container = renderDevicesContainer({
-    nodes: [
-      {
-        nodeId: "old",
-        displayName: "Old node",
-        connected: true,
-        paired: true,
-        sessionHost: true,
-        workerHost: { requesterProcessStop: false },
-      },
-      {
-        nodeId: "new",
-        displayName: "New node",
-        connected: true,
-        paired: true,
-        sessionHost: true,
-        workerHost: { requesterProcessStop: true },
-      },
-    ],
-  });
-  const rows = Array.from(getInventorySection(container).querySelectorAll(".device-entry"));
-  const old = rows.find((row) => row.textContent?.includes("Old node"));
-  const current = rows.find((row) => row.textContent?.includes("New node"));
+it("shows command stop recovery only in the expanded row, with steps for the reported client", () => {
+  const incapable = [
+    {
+      name: "CLI device",
+      clientId: "node-host",
+      instructions: /openclaw update.*openclaw node restart.*openclaw node run/u,
+      docs: "https://docs.openclaw.ai/install/updating/automatic-updates#headless-node-updates",
+    },
+    {
+      name: "Mac app device",
+      clientId: "openclaw-macos",
+      instructions: /Check for Updates.*Reopen/u,
+      docs: "https://docs.openclaw.ai/platforms/macos#updates",
+    },
+    {
+      name: "Unknown device",
+      clientId: undefined,
+      instructions: /Update OpenClaw on this device, then reconnect it/u,
+      docs: "https://docs.openclaw.ai/install/updating",
+    },
+  ];
+  const container = renderDevicesContainer(
+    {
+      nodes: [
+        ...incapable.map(({ name, clientId }) => ({
+          nodeId: name,
+          displayName: name,
+          clientId,
+          platform: "darwin",
+          connected: true,
+          paired: true,
+          sessionHost: true,
+          workerHost: { requesterProcessStop: false },
+        })),
+        {
+          nodeId: "new",
+          displayName: "New node",
+          connected: true,
+          paired: true,
+          sessionHost: true,
+          workerHost: { requesterProcessStop: true },
+        },
+      ],
+    },
+    false,
+  );
+  const inventory = getInventorySection(container);
   const badge = "Can’t confirm command stops";
   const detail =
     "If someone loses access, this device can’t confirm that their background commands have stopped.";
-  const warning = old?.querySelector("summary .device-entry__alerts [title]");
-  expect(warning?.textContent).toContain(badge);
-  expect(warning?.getAttribute("title")).toBe(detail);
-  expect(old?.querySelector(".device-entry__facts")?.textContent).toContain(detail);
-  expect(current).toBeDefined();
-  expect(current?.textContent).not.toContain(badge);
+  for (const { name } of incapable) {
+    const row = getSettingsRow(inventory, name);
+    const warning = row.querySelector("summary .device-entry__alerts [title]");
+    expect(warning?.textContent).toContain(badge);
+    expect(warning?.getAttribute("title")).toBe(detail);
+    expect(row.querySelector(".device-entry__facts")).toBeNull();
+  }
+
+  openDeviceDisclosures(inventory);
+  for (const { name, instructions, docs } of incapable) {
+    const facts = getSettingsRow(inventory, name).querySelector(".device-entry__facts");
+    const warning = Array.from(facts?.querySelectorAll("dt") ?? []).find(
+      (label) => label.textContent === badge,
+    )?.nextElementSibling;
+    expect(warning?.textContent).toContain(detail);
+    expect(warning?.textContent).toMatch(instructions);
+    expect(warning?.querySelector("a")?.getAttribute("href")).toBe(docs);
+  }
+  expect(getSettingsRow(inventory, "New node").textContent).not.toContain(badge);
 });
