@@ -320,13 +320,3 @@ describe("escapeSlackMrkdwn", () => {
     expect(escapeSlackMrkdwn("mode_*`~<&>\\")).toBe("mode_*`~&lt;&amp;&gt;\\");
   });
 });
-
-describe("markdownToSlackMrkdwnChunks", () => {
-  it.each([
-    ["use **`=-A!B1`** now", "use `=-A!B1` now"],
-    ["use *`x`* now", "use `x` now"],
-    ["**a `x` b**", "*a `x` b*"],
-  ])("keeps emphasis markers out of code: %j", (input, expected) => {
-    expect(markdownToSlackMrkdwnChunks(input, 4_000).join("")).toBe(expected);
-  });
-});

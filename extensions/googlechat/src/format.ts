@@ -244,9 +244,8 @@ export function formatGoogleChatTextChunks(
             bold: { open: "*", close: "*" },
             italic: { open: "_", close: "_" },
             strikethrough: { open: "~", close: "~" },
-            // Google Chat shows code literally, so formatting inside it would show its markers.
-            code: { open: "`", close: "`", suppressNestedFormatting: true },
-            code_block: { open: "```\n", close: "```", suppressNestedFormatting: true },
+            code: { open: "`", close: "`" },
+            code_block: { open: "```\n", close: "```" },
             blockquote: { open: markers.blockquoteOpen, close: markers.blockquoteClose },
           },
           escapeText: (value) => value,

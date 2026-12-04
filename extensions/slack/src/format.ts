@@ -400,9 +400,8 @@ function buildSlackRenderOptions({ enclosingStyle, mentions }: SlackMarkdownOpti
       ...(enclosingStyle !== "bold" ? { bold: { open: "*", close: "*" } } : {}),
       ...(enclosingStyle !== "italic" ? { italic: { open: "_", close: "_" } } : {}),
       strikethrough: { open: "~", close: "~" },
-      // Slack shows code literally, so formatting inside it would show its markers.
-      code: { open: "`", close: "`", suppressNestedFormatting: true },
-      code_block: { open: "```\n", close: "```", suppressNestedFormatting: true },
+      code: { open: "`", close: "`" },
+      code_block: { open: "```\n", close: "```" },
     },
     escapeText: (text: string) => escapeSlackMrkdwnText(text, mentions),
     buildLink: buildSlackLink,

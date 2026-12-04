@@ -33,9 +33,8 @@ const WHATSAPP_STYLE_MARKERS = {
   bold: { open: "*", close: "*" },
   italic: { open: "_", close: "_" },
   strikethrough: { open: "~", close: "~" },
-  // WhatsApp shows monospace text literally, so formatting inside it would show its markers.
-  code: { open: "```", close: "```", suppressNestedFormatting: true },
-  code_block: { open: "```\n", close: "```", suppressNestedFormatting: true },
+  code: { open: "```", close: "```" },
+  code_block: { open: "```\n", close: "```" },
 } as const;
 
 const WHATSAPP_INDENT_GUARD = "\u2060";

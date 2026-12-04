@@ -12,8 +12,6 @@ import type { MarkdownIR, MarkdownLinkSpan, MarkdownStyle, MarkdownStyleSpan } f
 export type RenderStyleMarker = {
   open: string | ((span: MarkdownStyleSpan) => string);
   close: string;
-  /** The target shows this span's text literally, so drop ordinary styles inside it. */
-  suppressNestedFormatting?: boolean;
 };
 
 /** Optional marker map; omitted styles are emitted as plain escaped text. */
@@ -235,23 +233,10 @@ export function renderMarkdownWithMarkers(
     boundaries.add(start);
   }
 
-  const literalStyleRanges = mergeRanges(
-    projected.styles.filter((span) => styleMarkers[span.style]?.suppressNestedFormatting === true),
-  );
   const startsAt = new Map<number, MarkdownStyleSpan[]>();
   for (const span of projected.styles) {
-    const marker = styleMarkers[span.style];
-    if (!marker) {
+    if (!styleMarkers[span.style]) {
       continue;
-    }
-    if (!marker.suppressNestedFormatting) {
-      // A style that covers the same text as a literal span, as in **`code`**,
-      // would otherwise open inside it and show its markers as text.
-      const literal =
-        literalStyleRanges[firstOverlappingRangeIndex(literalStyleRanges, span.start)];
-      if (literal && literal.start <= span.start && span.end <= literal.end) {
-        continue;
-      }
     }
     const pieces =
       annotated.length === 0 || STRUCTURAL_STYLES.has(span.style)
@@ -385,14 +370,18 @@ export function renderMarkdownWithMarkers(
         end: span.end,
         open: typeof marker.open === "function" ? marker.open(span) : marker.open,
         close: marker.close,
+        // Inline code opens innermost: targets show its text literally, so a
+        // same-range emphasis marker must wrap it, never land inside it.
         rank:
-          (STRUCTURAL_STYLES.has(span.style) ? 0 : STYLE_ORDER.length + 2) +
-          (STYLE_RANK.get(span.style) ?? 0),
+          span.style === "code"
+            ? STYLE_ORDER.length * 2 + 2
+            : (STRUCTURAL_STYLES.has(span.style) ? 0 : STYLE_ORDER.length + 2) +
+              (STYLE_RANK.get(span.style) ?? 0),
       });
     }
 
     if (openingItems.length > 0) {
-      // Structural styles enclose annotations, links, then ordinary styles.
+      // Structural styles enclose annotations, links, ordinary styles, then inline code.
       // Equal ranks retain source order for annotations and links.
       openingItems.sort((a, b) => b.end - a.end || a.rank - b.rank);
 

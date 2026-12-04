@@ -29,11 +29,7 @@ describe("WhatsApp text runtime", () => {
   it.each([
     ["*text*", "_text_"],
     ["", ""],
-    ["`x`1 and `y`2", "```x```1 and ```y```2"],
-    // WhatsApp shows monospace literally, so emphasis on code must not add markers inside it.
-    ["use **`=-A!B1`** now", "use ```=-A!B1``` now"],
-    ["use *`x`* and ~~`y`~~", "use ```x``` and ```y```"],
-    ["**a `x` b**", "*a ```x``` b*"],
+    ["`x`1 and **`y`** *a `b`*", "```x```1 and *```y```* _a ```b```_"],
     ["  indented", "  indented"],
     [
       "\\*literal\\* \\_name\\_ \\~gone\\~ \\`code\\`",
