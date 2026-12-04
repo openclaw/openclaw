@@ -231,7 +231,10 @@ export type SessionUsageSourceSelection =
   | { include: readonly number[] }
   | { exclude: readonly number[] };
 
-/** The source filter of a selection; `undefined` when it keeps every source. */
+/**
+ * The source filter of a selection; `undefined` when it keeps every source. Ids bind as one
+ * JSON text set, so the comparison reads the id as text.
+ */
 function selectionFilter(sources: SessionUsageSourceSelection) {
   if ("include" in sources) {
     return { op: "in" as const, ids: sqliteStringSet(sources.include.map(String)) };
@@ -260,7 +263,9 @@ export function readSessionUsageQuarterTotalsInDatabase(
     .$if(Number.isFinite(params.endMs), (current) =>
       current.where("quarter_time", "<=", params.endMs),
     )
-    .$if(filter !== undefined, (current) => current.where("source_id", filter!.op, filter!.ids))
+    .$if(filter !== undefined, (current) =>
+      current.where((eb) => eb(eb.cast<string>("source_id", "text"), filter!.op, filter!.ids)),
+    )
     .groupBy("quarter_time");
   return executeSqliteQuerySync(db, query).rows;
 }
@@ -297,7 +302,9 @@ export function readSessionUsageMissingCostInDatabase(
     .$if(Number.isFinite(params.endMs), (current) =>
       current.where("quarter_time", "<=", params.endMs),
     )
-    .$if(filter !== undefined, (current) => current.where("source_id", filter!.op, filter!.ids))
+    .$if(filter !== undefined, (current) =>
+      current.where((eb) => eb(eb.cast<string>("source_id", "text"), filter!.op, filter!.ids)),
+    )
     .groupBy(["quarter_time", "provider", "model"]);
   return executeSqliteQuerySync(db, query).rows;
 }
