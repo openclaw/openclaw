@@ -1096,6 +1096,35 @@ describe("runWithModelFallback", () => {
     ]);
   });
 
+  it("keeps distinct proxy model IDs in the requested route and configured fallbacks", () => {
+    const model = "openai/gpt-5.5";
+    const fallback = "openai/openai/gpt-5.5";
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { model: { fallbacks: ["openai/" + fallback] } } },
+      models: {
+        providers: {
+          openai: {
+            api: "openai-responses",
+            baseUrl: "https://proxy.example/v1",
+            models: [model, fallback].map((id) => ({
+              id,
+              name: id,
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 4_096,
+            })),
+          },
+        },
+      },
+    };
+    expect(resolveFallbackCandidateRefs({ cfg, provider: "openai", model })).toEqual([
+      { provider: "openai", model },
+      { provider: "openai", model: fallback },
+    ]);
+  });
+
   it("does not reuse provider-order-sensitive configured fallback candidates", () => {
     const resolve = (cfg: OpenClawConfig) =>
       resolveFallbackCandidateRefs({ cfg, provider: "", model: "", fallbacksOverride: [] });
@@ -1221,8 +1250,6 @@ it("runWithImageModelFallback preserves cancellation without starting a fallback
 
   expect(run).toHaveBeenCalledOnce();
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("model fallback live selection", () => {
   const switchTarget = { provider: "anthropic", model: "claude-sonnet-4-6" };

@@ -14,7 +14,7 @@ import type { OperatorScope } from "../gateway/operator-scopes.js";
 import type { DatabaseEngineSelection } from "../infra/database-engine/context.js";
 import type { DatabasePortRecoveryIntent } from "../infra/database-port-recovery.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import type { GatewayLockIdentity } from "../infra/gateway-lock.js";
+import type { GatewayLockOwnerIdentity } from "../infra/gateway-lock.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
@@ -223,9 +223,7 @@ export async function runWithLocalStateOwner<T>(params: {
       active = false;
     }
   };
-  const route = async (
-    owner: Omit<GatewayLockIdentity, "port"> & { port?: number },
-  ): Promise<T> => {
+  const route = async (owner: GatewayLockOwnerIdentity): Promise<T> => {
     const listenerPort = (): number => {
       if (!owner.ownerId) {
         return refuse(new Error("Gateway lacks the expected-owner contract; update the Gateway."));
@@ -338,6 +336,12 @@ export async function runWithLocalStateOwner<T>(params: {
       return result;
     }
     if (params.onForeignOwner === "refuse") {
+      if (owner.role === "agent-embedded") {
+        throw new LocalStateOwnerError(
+          "OWNER_UNAVAILABLE",
+          `Another local OpenClaw command (PID ${owner.pid}) is using your data. Wait for it to finish, then try again.`,
+        );
+      }
       return refuse(new Error("This operation requires exclusive offline state ownership"));
     }
     listenerPort();

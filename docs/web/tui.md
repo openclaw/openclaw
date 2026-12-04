@@ -142,7 +142,7 @@ prompt, never in the composer.
 - Ctrl+G: agent picker
 - Ctrl+P: session picker
 - Ctrl+O: toggle tool output expansion
-- Ctrl+T: toggle thinking visibility (reloads history)
+- Ctrl+T: show or hide thinking without dismissing a visible `/btw` answer
 
 ## Slash commands
 

@@ -8,6 +8,7 @@ import {
   ACCESS_RECHECK_FILES,
   ADMISSION_FILES,
   MINT_FILES,
+  TOOL_OWNER_READ_FILES,
 } from "../../scripts/lib/no-operator-permission-read.mjs";
 import { REFUSAL_FILES } from "../../scripts/lib/no-operator-refusal-construction.mjs";
 import noRecursiveReaddir from "../../scripts/lib/no-recursive-readdir.mjs";
@@ -43,6 +44,8 @@ const cases = [
   ["no-operator-permission-read", "run-authority-mint-violation.ts", 4, [1, 4, 8, 9]],
   // The stop-on-access-loss module reads admission (lines 1, 6) and a role (lines 2, 6).
   ["no-operator-permission-read", "stop-work-authority-read-violation.ts", 4, [1, 2, 6, 6]],
+  // A tool reads the sender bit (lines 4, 9); its grant read (line 8) is fine.
+  ["no-operator-permission-read", "tool-owner-read-violation.ts", 2, [4, 9]],
   // A refusal built at tool time (line 4) and a subclass (line 7); instanceof reads are fine.
   ["no-operator-refusal-construction", "operator-refusal-construction-violation.ts", 2, [4, 7]],
   // Planted divergence: a resumed turn reads its start kind; owner status comes from
@@ -64,6 +67,7 @@ const allowlists = [
   ["no-operator-permission-read", "Permission read:", ADMISSION_FILES, 58],
   ["no-operator-permission-read", "Run authority minted:", MINT_FILES, 6],
   ["no-operator-permission-read", "Access re-check:", ACCESS_RECHECK_FILES, 2],
+  ["no-operator-permission-read", "Tool owner check:", TOOL_OWNER_READ_FILES, 13],
   ["no-operator-refusal-construction", "", REFUSAL_FILES, 9],
   ["no-turn-authority-derivation", "Turn-kind flag:", TURN_FLAG_FILES, 18],
   ["no-turn-authority-derivation", "Owner status:", OWNER_PRODUCER_FILES, 12],

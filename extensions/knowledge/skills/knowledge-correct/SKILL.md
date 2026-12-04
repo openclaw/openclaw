@@ -25,9 +25,10 @@ when the requested target or correction remains materially ambiguous.
 Distinguish an erroneous saved assertion from an unsupported answer, conflicting
 source statements, and a fact that changed over time. Contradiction alone does
 not authorize supersession; the one non-user case is a standing statement its own
-holder explicitly replaced
+holder explicitly replaced, including a hold they now lift for the same task
 ([assertions](references/assertions.md#before-creating-reuse-or-reconcile)). Do not manufacture a stored “guard fact” when no
-record exists or treat a retraction as evidence for its opposite.
+record exists or treat a retraction as evidence for its opposite. For an all-clear, retain the new statement as evidence of the lift; the old hold is not evidence that it ended.
+<!-- On ecf62e75dd88, current search returned the Orchid hold even after its all-clear was saved separately. -->
 
 ## Apply the right operation
 

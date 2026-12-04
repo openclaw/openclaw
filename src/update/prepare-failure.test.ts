@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
+import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import * as gatewayService from "../daemon/service.js";
@@ -34,7 +35,7 @@ import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { VERSION } from "../version.js";
 import * as serviceConversion from "./convert-service.js";
 import { checkUpdateInstallationSlot } from "./installation-identity.js";
-import { executable, node, repository, root } from "./prepare.test-support.js";
+import { bin, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { createTrialPending, readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
@@ -52,22 +53,11 @@ it("removes a published package when staging its service fails", async () => {
   for (const name of ["check-release", "gateway-trial"]) {
     await fs.writeFile(path.join(source, "dist", `${name}-fixture.mjs`), "");
   }
-  const archive = path.join(root, "candidate.tgz");
-  await exec("tar", ["-czf", archive, "-C", path.dirname(source), path.basename(source)]);
-  await executable(
-    "npm",
-    `const fs = require('node:fs');
-const args = process.argv.slice(2);
-if (args[0] === '--version') console.log('11.0.0');
-else if (args[0] === 'pack') {
-  fs.copyFileSync(${JSON.stringify(archive)}, 'candidate.tgz');
-  console.log('[{"filename":"candidate.tgz"}]');
-}`,
-  );
+  await fs.symlink(requireNodeTool("npm"), path.join(bin, "npm"));
   vi.spyOn(targets, "resolveTarget").mockResolvedValue({
     kind: "package",
     version: "2026.11.21",
-    spec: archive,
+    spec: source,
     engines: {},
   });
   vi.spyOn(serviceConversion, "stageReleaseService").mockImplementation(async () => {
@@ -431,7 +421,7 @@ it.each(["pending", "trial", "restoring"] as const)(
   },
 );
 
-it("retires all foreign unfinished runs while preserving the serving trial's handoff", async () => {
+it("settles the serving trial before retiring foreign unfinished runs", async () => {
   vi.stubEnv("HOME", root);
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const { checkout: repositoryRoot } = await repository();
@@ -485,9 +475,8 @@ it("retires all foreign unfinished runs while preserving the serving trial's han
       ),
     ).toMatchObject({ status: "failed", reason: "no-target" });
     expect(target).toHaveBeenCalledOnce();
-    expect(await listUpdateRunsAsync({ active: true })).toMatchObject([
-      { runId: handedOver.runId, status: "running" },
-    ]);
+    expect(await listUpdateRunsAsync({ active: true })).toEqual([]);
+    expect(await getUpdateRunAsync(handedOver.runId)).toMatchObject({ status: "succeeded" });
     for (const interrupted of [foreign[0]!, foreign.at(-1)!]) {
       expect(await getUpdateRunAsync(interrupted.runId)).toMatchObject({
         status: "failed",

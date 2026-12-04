@@ -219,7 +219,7 @@ function OrdinaryNotice(props: ChatNoticeProps) {
     <div
       class={[
         "chat-notice",
-        { "chat-notice--model-change": Boolean(props.item.modelChange) },
+        { "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase) },
         props.item.tone === "danger" ? "chat-notice--danger callout danger" : "",
       ]}
       data-chat-row-key={props.item.key}

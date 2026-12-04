@@ -289,15 +289,15 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     agentId: params.setup.sessionAgentId,
   };
   const promptContributionContext = { ...providerPromptContext, trigger: attempt.trigger };
-  const promptContribution =
-    attempt.runtimePlan?.prompt.resolveSystemPromptContribution(promptContributionContext) ??
-    resolveProviderSystemPromptContribution({
-      provider: attempt.provider,
-      config: attempt.config,
-      workspaceDir: params.setup.effectiveWorkspace,
-      runtimeHandle: params.setup.getProviderRuntimeHandle(),
-      context: promptContributionContext,
-    });
+  const promptContribution = attempt.runtimePlan
+    ? attempt.runtimePlan.prompt.resolveSystemPromptContribution(promptContributionContext)
+    : resolveProviderSystemPromptContribution({
+        provider: attempt.provider,
+        config: attempt.config,
+        workspaceDir: params.setup.effectiveWorkspace,
+        runtimeHandle: params.setup.getProviderRuntimeHandle(),
+        context: promptContributionContext,
+      });
   const projectKey = attempt.preparedModelRuntime?.projectKey ?? undefined;
   const includeMemorySection =
     !params.activeContextEngine || params.activeContextEngine.info.id === "legacy";

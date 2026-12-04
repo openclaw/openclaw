@@ -75,9 +75,10 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 ## Source and state boundaries
 
 - Never execute untrusted contributor/fork code, wrappers, config locally.
-  Use secretless fork CI or sanitized direct AWS through Crabbox; never
-  credential-hydrated Testbox. Credentialed execution: maintainer approval after
-  review required; never hydrate untrusted lease.
+  Use secretless fork CI or the [AWS build warmup](../../../docs/reference/test/remote-proof.md#untrusted-aws-builds)
+  from trusted `main`: `node scripts/crabbox-wrapper.mjs warmup --provider aws`
+  with the required isolation flags. Never use a credential-hydrated Testbox.
+  Credentialed execution: maintainer approval after review required; never hydrate untrusted lease.
 - Isolated state + free port. Never restart, edit, or test operator Gateway/real
   data without explicit per-task approval. Preserve unrelated processes and
   shared dependency installs.
@@ -106,9 +107,7 @@ decisions only when each entry is verified against source and the PR records its
 reason (for example, tool-owned metadata in an upgrade snapshot while user data
 stays exact). Never mask a real regression or user-data change. Blanket or
 unverified exceptions need approval. Exact shrink-only ratchet updates are
-maintenance. A PR may add up to 400 net test lines without a record. Above
-that, add a `config/test-lines-allocations/<change>.txt` record that covers the
-excess and state the reason in the squash body. See the
+maintenance. For test runtime costs, see the
 [cost budget](../../../docs/help/testing/writing-tests.md#cost-budget).
 
 For module mocks, follow the

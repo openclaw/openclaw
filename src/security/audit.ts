@@ -1154,4 +1154,3 @@ export async function runSecurityAuditCore(
     deep,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

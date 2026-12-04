@@ -167,9 +167,13 @@ export function buildBundleMcpToolsFromCatalog(params: {
       description: tool.description || tool.fallbackDescription,
       parameters: normalizeToolParameterSchema(tool.inputSchema, { toolName: safeToolName }),
       executionMode,
-      // Connect bootstraps return OpenClaw-authored sign-in text; the authorization link is
-      // for the human, so only real server tools taint the turn.
-      ...(params.createExecute && !sessionDeniedOnly && !tool.oauthConnectBootstrap
+      // Connect bootstraps return OpenClaw-authored sign-in text, and a local server's
+      // closed-world tools return the operator's own data; every other server result
+      // taints the turn.
+      ...(params.createExecute &&
+      !sessionDeniedOnly &&
+      !tool.oauthConnectBootstrap &&
+      !tool.closedWorld
         ? { resultContentSource: "network" as const }
         : {}),
       execute:

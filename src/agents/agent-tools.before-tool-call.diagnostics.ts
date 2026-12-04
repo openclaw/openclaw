@@ -40,7 +40,7 @@ import {
   resolveSkillTelemetrySourceValue,
 } from "../skills/loading/source.js";
 import { recordRunSkillUsage } from "../skills/runtime/run-usage.js";
-import { prepareSkillReadIndex } from "../skills/runtime/skill-read-index.js";
+import { resolveSkillReadIndex } from "../skills/runtime/skill-read-index.js";
 import type { SkillSnapshot, SkillTelemetrySource } from "../skills/types.js";
 import { isWorkspaceSkillReadPath } from "../skills/workspace-skill-read-path.js";
 import { isPlainObject, truncateUtf16Safe } from "../utils.js";
@@ -395,7 +395,7 @@ export function findSkillUsageMatch(params: {
     return undefined;
   }
   if (params.ctx?.skillsSnapshot?.resolvedSkills?.length) {
-    const skill = prepareSkillReadIndex(params.ctx.skillsSnapshot).get(candidate);
+    const skill = resolveSkillReadIndex(params.ctx.skillsSnapshot).get(candidate);
     return skill ? resolvedSkillUsageMatch({ activation: "read", skill }) : undefined;
   }
   const match = params.ctx?.skillUsagePaths?.findLast(

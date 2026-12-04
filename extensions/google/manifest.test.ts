@@ -168,14 +168,14 @@ describe("google manifest model catalog", () => {
         provider: "google",
         method: "oauth",
         choiceLabel: "Sign in with Google (AI Ultra)",
-        groupLabel: "Google (Google AI Ultra plan or Gemini API key)",
+        groupLabel: "Google",
         assistantPriority: -10,
       }),
       expect.objectContaining({
         provider: "google",
         method: "api-key",
         choiceLabel: "Gemini API key",
-        groupLabel: "Google (Google AI Ultra plan or Gemini API key)",
+        groupLabel: "Google",
       }),
     ]);
     expect(choices.some((choice) => choice.provider === "google-gemini-cli")).toBe(false);

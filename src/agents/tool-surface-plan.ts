@@ -8,8 +8,10 @@ import {
   resolveCodeModeConfig,
 } from "./code-mode.js";
 import { isLocalModelLeanEnabled } from "./local-model-lean.js";
-import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
+import { toolSearchDefaultsSchema } from "./model-profile.js";
+import { BASE_TOOL_SEARCH_PROFILE, resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
+import type { AgentRuntimePlan } from "./runtime-plan/types.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "./tool-policy-shared.js";
 import {
   copyToolSearchConfig,
@@ -19,7 +21,10 @@ import {
 import type { ToolSearchConfig } from "./tool-search-protocol.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
 
+const profileToolSearchDefaultsSchema = toolSearchDefaultsSchema.partial();
+
 export type AgentToolSurfacePlanParams = {
+  runtimePlan?: Pick<AgentRuntimePlan, "modelProfile">;
   config?: OpenClawConfig;
   agentId?: string;
   sessionKey?: string;
@@ -29,6 +34,8 @@ export type AgentToolSurfacePlanParams = {
   modelId?: string;
   codeModeOverride?: boolean | "auto";
   disableToolSearch?: true;
+  /** Restore only the restricted catalog of a memory flush on its source's Tool Search pin. */
+  memoryFlushToolSearch?: boolean;
   toolsEnabled: boolean;
   disableTools?: boolean;
   isRawModelRun: boolean;
@@ -74,24 +81,34 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   // Apply restrictions after snapshot selection so config rebinding cannot
   // restore discovery for direct-tool or persistence-only turns.
   const isMemoryFlushRun = params.trigger === "memory";
-  const disablesToolSearch = params.disableToolSearch || isMemoryFlushRun;
+  const disablesToolSearch =
+    params.disableToolSearch || (isMemoryFlushRun && !params.memoryFlushToolSearch);
   const toolSearchRuntimeConfig = disablesToolSearch
     ? {
         ...selectedToolConfig,
         tools: { ...selectedToolConfig?.tools, toolSearch: false as const },
       }
     : selectedToolConfig;
-  const { toolSearch } = resolveBuiltInModelProfile({
-    providerId: params.modelProvider,
-    canonicalModelId: params.modelId,
-    wireModelId: params.model?.id,
-    runtime: "embedded",
-    task: "chat",
-  });
+  // A supplied plan owns selection, including an intentionally unresolved native profile.
+  const modelProfile = params.runtimePlan
+    ? params.runtimePlan.modelProfile
+    : resolveBuiltInModelProfile({
+        providerId: params.modelProvider,
+        canonicalModelId: params.modelId,
+        wireModelId: params.model?.id,
+        runtime: "embedded",
+        task: "chat",
+      });
+  const toolSearch = modelProfile?.toolSearch ?? BASE_TOOL_SEARCH_PROFILE;
+  // SDK callers can supply structural profiles; validate and detach their defaults at intake.
+  const toolSearchDefaults =
+    params.runtimePlan && modelProfile?.toolSearch
+      ? Object.freeze(profileToolSearchDefaultsSchema.parse(toolSearch.defaults))
+      : toolSearch.defaults;
   const toolSearchLimitAdjustments: ToolSearchLimitAdjustment[] = [];
   const toolSearchConfig = resolveToolSearchConfig(
     toolSearchRuntimeConfig,
-    toolSearch.defaults,
+    toolSearchDefaults,
     (adjustment) => toolSearchLimitAdjustments.push(adjustment),
   );
   const setting = toolSearchRuntimeConfig?.tools?.toolSearch;
@@ -115,14 +132,13 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   };
   const toolsAvailable =
     params.toolsEnabled &&
-    !isMemoryFlushRun &&
     getActiveAgentRingZeroTools().length === 0 &&
     params.disableTools !== true &&
     !params.isRawModelRun &&
     restrictions.every((allow) => allow.length > 0) &&
     !completionPrivateMessageOnly;
   const codeModeControlsEnabled =
-    toolsAvailable && isCodeModeEngagedForModel(codeModeConfig, params.model);
+    toolsAvailable && !isMemoryFlushRun && isCodeModeEngagedForModel(codeModeConfig, params.model);
   const toolSearchControlsEnabled =
     toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
   return {
@@ -130,7 +146,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     codeModeControlsEnabled,
     toolSearchControlsEnabled,
     toolSearchConfig,
-    toolSearchProfileDefaults: toolSearch.defaults,
+    toolSearchProfileDefaults: toolSearchDefaults,
     toolSearchRuntimeConfig,
     toolSearchOrigins,
     toolSearchLimitAdjustments,

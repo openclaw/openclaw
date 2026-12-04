@@ -3,7 +3,6 @@ import {
   shouldAckReaction as shouldAckReactionGate,
 } from "openclaw/plugin-sdk/channel-feedback";
 import {
-  buildChannelInboundEventContext,
   buildMentionRegexes,
   classifyChannelInboundEvent,
   formatInboundEnvelope,
@@ -69,6 +68,7 @@ import {
 } from "../context.js";
 import { authorizeSlackDirectMessage } from "../dm-auth.js";
 import type { SlackEventScope } from "../event-scope.js";
+import { slackInboundLog } from "../inbound-log.js";
 import { getOrCreateWeakOwnerMap } from "../lru-map-cache.js";
 import type { SlackMediaResult } from "../media-types.js";
 import { escapeSlackMrkdwn } from "../mrkdwn.js";
@@ -219,9 +219,9 @@ export async function prepareSlackMessage(params: {
   const drop = (reason: SlackInboundDropReason, parentUserId?: string): null => {
     // Record this preparation attempt; a later message/app_mention twin can still dispatch.
     // Logical-message deduplication remains owned by the handler's dispatch claim.
-    ctx.logger.info(
+    slackInboundLog.info(
+      `Slack inbound dropped: reason=${reason} source=${opts.source} channel=${message.channel} ts=${message.ts}`,
       {
-        provider: "slack",
         accountId: account.accountId,
         teamId: opts.eventScope?.teamId ?? ctx.teamId,
         channelId: message.channel,
@@ -230,7 +230,6 @@ export async function prepareSlackMessage(params: {
         reason,
         ...(parentUserId ? { parentUserId } : {}),
       },
-      "Slack inbound event rejected during preparation",
     );
     return null;
   };
@@ -1210,7 +1209,7 @@ export async function prepareSlackMessage(params: {
     ? normalizeSlackAppContextEntities(message.app_context)
     : [];
 
-  const ctxPayload = (ctx.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = ctx.buildContext({
     channelIngress: messageIngress,
     channel: "slack",
     accountId: route.accountId,
@@ -1369,6 +1368,9 @@ export async function prepareSlackMessage(params: {
   }
 
   const updateLastRouteSessionKey = resolveInboundLastRouteSessionKey({ route, sessionKey });
+  slackInboundLog.info(
+    `Slack inbound admitted: source=${opts.source} channel=${message.channel} ts=${message.ts} chat=${chatType} mention=${mentionSource}`,
+  );
 
   return {
     ctx,
@@ -1432,4 +1434,3 @@ export async function prepareSlackMessage(params: {
     ackReactionPromise,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

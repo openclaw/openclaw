@@ -435,6 +435,8 @@ export const zh_CN = {
       flowQuickstart: "QuickStart（推荐）",
       flowQuickstartHint: "推荐的本地设置。之后可用 {command} 修改细节。",
       intro: "OpenClaw 设置",
+      databaseUpgradeRequired:
+        "代理数据需要更新。请停止网关和所有正在运行的代理，运行 {command}，然后重新启动设置。",
       invalidConfigTitle: "配置无效",
       keepCurrent: "保留当前值",
       localGateway: "本机 Gateway",

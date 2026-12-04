@@ -3,11 +3,15 @@ import {
   type AgentProfileV2Origin,
   type AgentProfileV2ResolutionOptions,
   type AgentProfileV2Requirements,
-  type AgentProfileV2Resolved,
   prepareAgentProfileRegistryV2,
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { z } from "zod";
+import type {
+  ModelProfileToolSearchDefaults,
+  PreparedModelProfile,
+  ToolSearchProjection,
+} from "./model-profile.types.js";
 
 const PROFILE_OWNER_NAMESPACE = "openclaw.ai";
 
@@ -16,7 +20,7 @@ export const toolSearchDefaultsSchema = z.strictObject({
   mode: z.enum(["tools", "directory"]),
   searchDefaultLimit: z.number().int().positive(),
   maxSearchLimit: z.number().int().positive(),
-});
+}) satisfies z.ZodType<ModelProfileToolSearchDefaults>;
 const toolSearchDefaultKeys = toolSearchDefaultsSchema.keyof().options;
 
 const ownerSettingsSchema = z.strictObject({
@@ -32,24 +36,12 @@ const ownerSettingsSchema = z.strictObject({
   }),
 });
 
-export type ModelProfileToolSearchDefaults = z.infer<typeof toolSearchDefaultsSchema>;
-
-type ToolSearchProjection = Readonly<{
-  defaults: Readonly<Partial<ModelProfileToolSearchDefaults>>;
-  origins: Readonly<Partial<Record<keyof ModelProfileToolSearchDefaults, AgentProfileV2Origin>>>;
-}>;
-
 type ChatProfileContext = AgentProfileV2Context & { runtime: string; task: "chat" };
 type ProfileSelection = {
   agent?: string;
   defaults?: string;
   supportsRequirements?: (requirements: AgentProfileV2Requirements) => boolean;
 };
-type ResolvedChatProfile = {
-  resolved: AgentProfileV2Resolved;
-  toolSearch?: ToolSearchProjection;
-};
-
 function resolveExplicitProfile(
   agent: string | undefined,
   defaults: string | undefined,
@@ -97,15 +89,15 @@ export function prepareOpenClawModelProfiles(
   function resolveOpenClawModelProfile(
     context: ChatProfileContext & { runtime: "embedded" },
     selection?: ProfileSelection,
-  ): ResolvedChatProfile & { toolSearch: ToolSearchProjection };
+  ): PreparedModelProfile & { toolSearch: ToolSearchProjection };
   function resolveOpenClawModelProfile(
     context: ChatProfileContext,
     selection?: ProfileSelection,
-  ): ResolvedChatProfile;
+  ): PreparedModelProfile;
   function resolveOpenClawModelProfile(
     context: ChatProfileContext,
     selection?: ProfileSelection,
-  ): ResolvedChatProfile {
+  ): PreparedModelProfile {
     const resolved = resolveAgentProfileV2(prepared, context, {
       fallbackProfileId,
       baseProfileIds,
@@ -143,7 +135,7 @@ export function prepareOpenClawModelProfiles(
     }
 
     if (context.runtime !== "embedded") {
-      return { resolved };
+      return Object.freeze({ resolved });
     }
 
     const defaults: Partial<ModelProfileToolSearchDefaults> = {};
@@ -167,7 +159,7 @@ export function prepareOpenClawModelProfiles(
       defaults: Object.freeze(defaults),
       origins: Object.freeze(origins),
     };
-    return { resolved, toolSearch: Object.freeze(toolSearch) };
+    return Object.freeze({ resolved, toolSearch: Object.freeze(toolSearch) });
   }
 
   return resolveOpenClawModelProfile;

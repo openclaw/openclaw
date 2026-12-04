@@ -101,12 +101,6 @@
             "description": "Send media as document; no compression.",
             "type": "boolean"
           },
-          "gatewayToken": {
-            "type": "string"
-          },
-          "gatewayUrl": {
-            "type": "string"
-          },
           "groupId": {
             "type": "string"
           },

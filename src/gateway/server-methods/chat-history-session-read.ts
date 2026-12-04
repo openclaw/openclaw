@@ -9,7 +9,7 @@ import { readSessionHistoryPageInWorker } from "../../config/sessions/session-hi
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isIncognitoSessionKey, scopeLegacySessionKeyToAgent } from "../../routing/session-key.js";
-import { tryPrepareChatHistoryResponsePage } from "../chat-history-response-page.js";
+import { prepareChatHistoryResponsePage } from "../chat-history-response-page.js";
 import { SerializedJsonArray } from "../serialized-json.js";
 import { registerDeflatedSegment } from "../server/ws-compression.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
@@ -61,7 +61,7 @@ export function buildUnsavedHistoryRow({
 
 /** Prepare the admitted RPC page, keeping worker-encoded messages opaque for publication. */
 export async function readChatHistoryRequestPage(
-  input: ChatHistoryPageParams,
+  params: ChatHistoryPageParams,
   request: Pick<GatewayRequestHandlerOptions, "respond" | "signal"> & {
     cfg: OpenClawConfig;
     method: ChatHistoryMethod;
@@ -70,8 +70,9 @@ export async function readChatHistoryRequestPage(
   },
 ) {
   const { cfg, method, respond, signal, deltaCursor, projectMentions } = request;
-  const readPage = async (params: ChatHistoryPageParams) => {
-    const historyPage: ChatHistoryPage =
+  let historyPage: ChatHistoryPage;
+  try {
+    historyPage =
       deltaCursor !== undefined
         ? { messages: [] }
         : await measureDiagnosticsTimelineSpan(
@@ -87,43 +88,27 @@ export async function readChatHistoryRequestPage(
               },
             },
           );
-    const { encodedResponse, encodedMessagesDeflate, messageModelIndex } = historyPage;
-    if (!encodedResponse) {
-      const responsePage = tryPrepareChatHistoryResponsePage(historyPage, params);
-      return responsePage && { historyPage, responsePage };
-    }
-    if (encodedMessagesDeflate) {
-      registerDeflatedSegment(encodedResponse.messages, encodedMessagesDeflate);
-    }
-    return {
-      historyPage,
-      responsePage: {
-        ...encodedResponse,
-        messages: new SerializedJsonArray(encodedResponse.messages, messageModelIndex),
-        activity: encodedResponse.activity
-          ? new SerializedJsonArray(encodedResponse.activity)
-          : undefined,
-      },
-    };
-  };
-  try {
-    if (!input.restoreRange) {
-      return await readPage(input);
-    }
-    // Do not disclose an error specific to speculative rows. The ordinary read
-    // keeps the same admitted source, viewer, and cursor and owns its own errors.
-    const page = await readPage(input).catch(() => {
-      signal?.throwIfAborted();
-      return undefined;
-    });
-    return (
-      page ??
-      (await readPage({ ...input, max: input.restoreRange.fallbackLimit, restoreRange: undefined }))
-    );
   } catch (error) {
     respondChatHistoryReadError(method, respond, error);
     return undefined;
   }
+  const { encodedResponse, encodedMessagesDeflate, messageModelIndex } = historyPage;
+  if (!encodedResponse) {
+    return { historyPage, responsePage: prepareChatHistoryResponsePage(historyPage, params) };
+  }
+  if (encodedMessagesDeflate) {
+    registerDeflatedSegment(encodedResponse.messages, encodedMessagesDeflate);
+  }
+  return {
+    historyPage,
+    responsePage: {
+      ...encodedResponse,
+      messages: new SerializedJsonArray(encodedResponse.messages, messageModelIndex),
+      activity: encodedResponse.activity
+        ? new SerializedJsonArray(encodedResponse.activity)
+        : undefined,
+    },
+  };
 }
 
 /** Select and revalidate history metadata through its prepared row and sharing owners. */
@@ -137,6 +122,7 @@ export async function prepareChatHistorySessionRead({
   sessionKey,
   agentIdOverride,
   requestedSessionId,
+  controlUiMessageAnchor,
   retainedSessionId,
 }: Pick<
   GatewayRequestHandlerOptions,
@@ -146,6 +132,7 @@ export async function prepareChatHistorySessionRead({
   sessionKey: string;
   agentIdOverride?: string;
   requestedSessionId?: string;
+  controlUiMessageAnchor?: boolean;
   retainedSessionId?: string;
 }) {
   const unavailable = (message: string) => respondChatHistoryUnavailable(method, respond, message);
@@ -253,6 +240,8 @@ export async function prepareChatHistorySessionRead({
         kind: "transcript-binding",
         params: {
           target: { agentId: sessionAgentId, sessionId: requestedSessionId, storePath },
+          // Search links select an original in this chat's history, even across idle resets.
+          ancestorOfSessionId: controlUiMessageAnchor ? entry?.sessionId : undefined,
         },
       },
       signal,

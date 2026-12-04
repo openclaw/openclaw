@@ -48,6 +48,7 @@ import {
   forgetActiveSessionForShutdown,
   noteActiveSessionForShutdown,
 } from "../../gateway/active-sessions-shutdown-tracker.js";
+import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import {
   captureSessionMemoryTranscript,
   type SessionMemoryTranscript,
@@ -378,6 +379,16 @@ async function initSessionStateAttemptLocked(
     inputDeliveryKey: attemptContext.inputDeliveryKey,
   });
   const entry = initializationSnapshot.currentEntry;
+  // The creation owner installs the admitted isolation requirement only on a
+  // new row. A concurrent existing target keeps its own sandbox contract.
+  const creationSandbox =
+    !entry && params.operatorAuthority?.rolePolicy?.sandboxRequired ? "required" : undefined;
+  admitOperatorSessionTarget(params.operatorAuthority, {
+    agentId,
+    sessionKey,
+    entry,
+    sandbox: entry?.sandbox ?? creationSandbox,
+  });
   const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
   assertReplySessionInitializationAllowed(sessionKey, entry, params, resetTriggered);
   // Locked model selection is coupled to the current native session id. Reject before
@@ -604,6 +615,7 @@ async function initSessionStateAttemptLocked(
     ...baseEntry,
     ...preservedState,
     ...creationStamp,
+    ...(creationSandbox ? { sandbox: creationSandbox } : {}),
     sessionId,
     lifecycleRevision: isNewSession ? crypto.randomUUID() : baseEntry?.lifecycleRevision,
     updatedAt: retainPendingResetMarker
@@ -978,4 +990,3 @@ async function initSessionStateAttemptLocked(
     },
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

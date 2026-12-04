@@ -1689,6 +1689,14 @@ describe("native hook relay registry", () => {
       params: { patch: "*** Begin Patch" },
       reason: "tool blocked",
     },
+    {
+      kind: "V2 namespaced spawn_agent",
+      nativeToolName: "collaborationspawn_agent",
+      toolName: "spawn_agent",
+      input: { task_name: "helper", message: "go" },
+      params: { task_name: "helper", message: "go" },
+      reason: "sub-agents blocked",
+    },
   ])(
     "applies canonical policy to Codex $kind",
     async ({ kind, nativeToolName, toolName, input, params, reason }) => {
@@ -2582,4 +2590,3 @@ describe("native hook relay command builder", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

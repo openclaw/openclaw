@@ -1,3 +1,4 @@
+import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "../../../packages/agent-core/src/errors.js";
@@ -19,6 +20,7 @@ import {
   isKnownTransportErrorCode,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import bundledProviderNames from "../../shared/provider-names.generated.js";
 import {
   PROVIDER_SCHEMA_REJECTION_USER_TEXT,
   renderAssistantFormatFailureCopy,
@@ -26,7 +28,10 @@ import {
   renderFormatErrorCopy,
   renderModelLoadFailureCopy,
 } from "../failover/assistant-request-failure-copy.js";
-import { failoverReasonFromClassification } from "../failover/classification-rules.js";
+import {
+  failoverReasonFromClassification,
+  isRefusedProviderRoute,
+} from "../failover/classification-rules.js";
 import {
   classifyFailoverSignal,
   isProviderCompletedErrorFinishReasonMessage,
@@ -334,6 +339,11 @@ export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
 ): { text: string; providerAuthored?: true } {
+  const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
+  if (localFailure?.error?.message) {
+    // Display the bounded host diagnostic, never provider prose under a lookalike code.
+    return { text: localFailure.error.message };
+  }
   if (msg.errorCode === REPETITIVE_OUTPUT_ERROR_CODE) {
     return { text: REPETITIVE_OUTPUT_ERROR_MESSAGE };
   }
@@ -359,6 +369,15 @@ export function formatUserFacingAssistantError(
     return { text: `⚠️ ${approvalMessage}` };
   }
   const facts = classifyAssistantErrorFacts(msg, opts);
+  // Name the daemon, not the operator's display alias or raw transport error.
+  const names: Readonly<Record<string, string>> = bundledProviderNames;
+  if (
+    !facts.storageFailure &&
+    isRefusedProviderRoute(facts.reason, facts.signal) &&
+    Object.hasOwn(names, msg.provider)
+  ) {
+    return { text: `${names[msg.provider]} isn’t responding. Check that it’s running.` };
+  }
   if (!facts.storageFailure && rawError === MODEL_REQUEST_POLICY_DENIED_TEXT) {
     return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
   }

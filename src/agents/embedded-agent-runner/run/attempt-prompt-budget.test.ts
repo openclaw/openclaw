@@ -3,6 +3,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import * as providerRuntime from "../../../plugins/provider-runtime.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
@@ -10,6 +11,7 @@ import {
 } from "../../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import { PROMPT_BUDGET_BYTES } from "../../system-prompt-manifest.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
@@ -48,6 +50,7 @@ vi.mock("../../computer-use-node-capabilities.js", async (importOriginal) => ({
 }));
 
 afterEach(() => {
+  vi.restoreAllMocks();
   clearRuntimeConfigSnapshot();
   setActivePluginRegistry(createTestRegistry([]));
 });
@@ -172,6 +175,27 @@ async function prepareRoute(route: {
     toolBytes: Buffer.byteLength(JSON.stringify(definitions), "utf8"),
   };
 }
+
+it("does not repeat provider resolution when the prepared plan returns no contribution", async () => {
+  const runtimePlan = buildAgentRuntimePlan({
+    provider: "openai",
+    modelId: "gpt-5.4",
+    preparedAuthPlan: { providerForAuth: "openai", authProfileProviderForAuth: "openai" },
+    providerRuntimeHandle: { provider: "openai", modelId: "gpt-5.4", prepared: true },
+  });
+  const prepared = vi
+    .spyOn(runtimePlan.prompt, "resolveSystemPromptContribution")
+    .mockReturnValue(undefined);
+  const fallback = vi.spyOn(providerRuntime, "resolveProviderSystemPromptContribution");
+  await prepareRoute({
+    sessionKey: "agent:main:dashboard:prepared-prompt",
+    attempt: { runtimePlan },
+    contextFiles: [],
+    bootstrapMode: "none",
+  });
+  expect(prepared).toHaveBeenCalledTimes(1);
+  expect(fallback).not.toHaveBeenCalled();
+});
 
 it("keeps a fresh Gateway WebChat turn within its prompt and tool budgets", async () => {
   const { promptBytes, toolBytes } = await prepareRoute({

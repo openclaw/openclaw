@@ -4,12 +4,10 @@ Keep this file under 20,000 characters, the size OpenClaw loads whole. Put long 
 
 ## Decide authority once
 
-`decideOperatorAdmission` (`src/gateway/operator-admission.ts`) decides authority once per turn or request into a frozen `TurnGrant`; tools, methods, continuations, retries and replays consume it. Stored tokens, signatures, expiry and IDs are not authority.
+Decide authority once at the start of each turn or request. `decideOperatorAdmission` (`src/gateway/operator-admission.ts`) freezes turn permissions in a `TurnGrant`. Use the admitted authority throughout that work, including in-place retries. Verify saved credentials and identifiers through their admission owners.
 
-- Without explicit maintainer buy-in, never add: role, owner, scope, source or policy re-reads after start; `assertCurrent()`-style re-checks; revocation generations; tool-time owner checks (`senderIsOwner`, `ownerAllowFrom`, socket scopes); refusal text outside `src/gateway/operator-refusal.ts`.
-- Allowed after start: data fences (revision, `expectedHead`, `requestId`, CAS) and the run's abort signal. Check authority one time, when work starts. A writer that removes a named person's access stops the work that person started. All other changes apply to the next request.
-- Why: a person got different answers by entry or timing.
-- Details, new permissions, lint: [Gateway admission](src/gateway/AGENTS.md#operator-admission).
+- After admission, apply the operation's data and lifetime fences and honor its abort signal. For already-admitted work, get explicit maintainer buy-in before adding live role, owner, scope, source, or policy rechecks, tool-local authority checks, or revocation generations.
+- Follow [Gateway operator admission](src/gateway/AGENTS.md#operator-admission) for fresh starts, handoffs, new permissions, and lint. Follow [Stop on access loss](src/gateway/AGENTS.md#stop-on-access-loss) for committed access changes and Stop outcomes.
 
 ## Choose good compromises
 
@@ -23,7 +21,7 @@ Design trades correctness against complexity and performance. Choose deliberatel
 
 Task defines scope and authorization; chosen workflow owns execution, review, publication, recovery, and cleanup.
 Explicit user instructions override skill guidelines and workflow defaults; host limits and required authorization boundaries still apply.
-Read scoped `AGENTS.md` and relevant guides in full, including outside callers.
+Read the scoped `AGENTS.md` for each affected path, including callers you change. Follow its guide for the operation at hand.
 Edit the owning guide, without competing rules here. [Skill setup](.agents/skills/AGENTS.md).
 
 ## Design priorities
@@ -58,7 +56,9 @@ Edit the owning guide, without competing rules here. [Skill setup](.agents/skill
 
 ## One owner, complete cutover
 
-1. **Intent:** read complete affected modules, owners, callers, siblings, tests, history, dependency contracts until intended outcome and violated invariant evidenced; a fix that cannot name the line where the bug shows has an unverified premise. Restoring missing path: first check why removed (`git log -p -S <symbol>`); isolation may be intentional, retired alias may mean completed migration.
+For a local change, inspect the affected path and verify the result there. When changing shared state, ownership, or a cross-module contract, trace the full cutover:
+
+1. **Intent:** inspect affected owners, callers, siblings, tests, history, and dependency contracts until you can identify the violated invariant. Restoring missing path: first check why removed (`git log -p -S <symbol>`); isolation may be intentional, retired alias may mean completed migration.
 2. **Owner:** account for decisions and state writers across creation, updates, reads, recovery, cleanup. Choose existing code, plugin, or maintained solution that absorbs change; new owner needs missing responsibility. Fix invalid or leaked state at producer.
 3. **Cutover:** migrate all affected internal/bundled callers together; remove superseded code, duplicate policy/state, wrappers, registrations, exports, tests, docs. Retained paths need cited contract; workers sharing owner agree on one interface and plan.
 4. **Proof:** exercise user flow and relevant siblings; trace references to confirm retired paths unreachable. Done = one owner serves flow, old paths removed or justified, results or gaps recorded in task/PR evidence. Helper tests or wrappers around competing implementations insufficient.

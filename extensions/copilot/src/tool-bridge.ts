@@ -135,6 +135,7 @@ export async function createCopilotToolBridge(
   }
 
   const toolSurfaceRuntime = await createAgentHarnessToolSurfaceRuntimeAsync({
+    runtimePlan: attemptParams.runtimePlan,
     abortSignal: attemptParams.abortSignal,
     agentId: input.agentId,
     config: attemptParams.config,
@@ -382,10 +383,7 @@ function resolveCopilotSpill(input: CopilotToolBridgeInput) {
 }
 
 function resolveCopilotSpillOwner(input: CopilotToolBridgeInput) {
-  return {
-    agentId: input.agentId,
-    sessionKey: input.attemptParams.sessionKey?.trim() || input.sessionId,
-  };
+  return { agentId: input.agentId, sessionId: input.sessionId };
 }
 
 function convertOpenClawToolToSdkTool(
