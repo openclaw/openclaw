@@ -22,7 +22,11 @@ import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveMissingOperatorScope } from "../shared/operator-scope-compat.js";
 import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
-import { prepareUserProfileIdentity } from "../state/user-profile-list.js";
+import {
+  isUserProfileCatalogReady,
+  prepareUserProfileCatalog,
+  prepareUserProfileIdentity,
+} from "../state/user-profile-list.js";
 import type { PreparedUserProfileIdentity } from "../state/user-profiles.types.js";
 import { isBrowserOperatorUiClient, isWebchatClient } from "../utils/message-channel.js";
 import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
@@ -466,10 +470,21 @@ export async function resolveSessionMutationAuthorizationAsync(
       if (
         params.method === "chat.send" &&
         !stopCommand &&
+        initialFacts.membership.size > 0 &&
         (isBrowserOperatorUiClient(params.client?.connect?.client) ||
           isWebchatClient(params.client?.connect?.client))
       ) {
-        invitedSessionWriter = hasInvitedSessionWriter(cfg, initialFacts);
+        // Standalone admission prepares the requester, but has no Gateway projection retaining
+        // the other members' profiles. Borrow that catalog only for the sharing decision.
+        const catalog = isUserProfileCatalogReady() ? undefined : await prepareUserProfileCatalog();
+        try {
+          invitedSessionWriter = hasInvitedSessionWriter(
+            cfg,
+            catalog ? retained.readCurrent(cfg) : initialFacts,
+          );
+        } finally {
+          catalog?.release();
+        }
       }
       if (!initialFacts.target && startsSessionRun) {
         const { getSubagentRunsForChildSession } =
