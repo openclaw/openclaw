@@ -244,7 +244,7 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
   const id = `exec-stall:${processSessionInstanceId(session)}`;
   try {
     // The notice outlives the turn that started the command, like the exit wake.
-    runOutsideAsyncWorkScope(() =>
+    void runOutsideAsyncWorkScope(() =>
       runWithoutSessionActorStorage(() =>
         enqueueSessionEvent(
           text,
