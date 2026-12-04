@@ -9,6 +9,7 @@ import {
   loadSessionEntry,
   patchSessionEntryCore,
   upsertSessionEntryCore,
+  waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionPublicShare } from "../config/sessions/session-public-share.js";
@@ -99,6 +100,7 @@ async function seed(messages: unknown[], target = locator) {
       message: typeof content === "string" ? { role: "user", content } : content,
     })),
   ]);
+  await waitForSessionTranscriptProjection(target);
   projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
   await projection.ensureMaterialized();
 }
@@ -345,7 +347,11 @@ describe("anonymous published session reader", () => {
     await withPublicTestState(async () => {
       await seed([
         { role: "system", content: "Private system prelude" },
-        { role: "user", content: "Private runtime input", provenance: { kind: "internal" } },
+        {
+          role: "user",
+          content: "Private runtime input".repeat(512 * 1024),
+          provenance: { kind: "internal" },
+        },
         { role: "assistant", content: "Ready to help" },
         "Opening public request",
         ...Array.from({ length: 205 }, (_, index) => `Later request ${index}`),

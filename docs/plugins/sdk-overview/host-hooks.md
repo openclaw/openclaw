@@ -228,7 +228,10 @@ normal session navigation. This message grants no session access, accepts no
 arbitrary URL, and returns no credentials or session content. Standalone pages
 should retain an ordinary Control UI link as their non-embedded path. Use
 `buildControlUiSessionPath` from `openclaw/plugin-sdk/session-discussion` to build
-that path.
+that path. For stored sessions, await `prepareStoredSessionControlUiPathResolver()`
+once, then use its synchronous resolver with the current config at disclosure. It
+returns a path only when normal read routing preserves the stored agent and key.
+`parseControlUiSessionPath` validates a received path without choosing an origin.
 
 ```typescript
 api.session.controls.registerControlUiDescriptor({
@@ -284,13 +287,17 @@ api.agent.events.registerAgentEventSubscription({
 ```
 
 Both filters must match for delivery. Omit a filter or pass an empty array to
-leave that dimension unrestricted. `phases` must be an array of non-empty
+receive all public streams or all phases, respectively. To receive private
+[tool attempt and review events](/plugins/hooks/tool-policy#tool-attempts-and-automatic-reviews),
+include `exec_audit` in `streams`. `phases` must be an array of non-empty
 strings; registration trims each string. A non-empty phase filter matches only
 events whose `data` is an object with a string `phase` in that list. Events with
 no phase or a non-string phase are excluded.
 Set `payload: "metadata"` to retain only own enumerable top-level `data` fields
-containing strings of at most 256 characters, numbers, booleans, or `null`, without
-reading accessors; omitted `payload` or `"full"` preserves the full cloned payload.
+containing strings of at most 256 UTF-16 code units, numbers, booleans, or `null`,
+without reading accessors. On `exec_audit` events with no own `data.pluginId` field,
+`data.toolCallId` follows the worker limit of 256 Unicode code points. Omitted
+`payload` or `"full"` preserves the full cloned payload.
 
 Subscribe narrowly: event payloads are cloned per matching subscription. The
 host applies stream and phase filters before cloning payloads or allocating

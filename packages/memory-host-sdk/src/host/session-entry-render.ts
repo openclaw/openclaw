@@ -62,6 +62,7 @@ type SessionEntrySource = SessionFileState &
 
 /** A rendered page; worker pages also carry the observed messages for host observers. */
 export type SessionEntryRenderedPage = SessionEntryPage & {
+  entryIds: Array<string | null>;
   messages?: { message: unknown; observedAt: number }[];
 };
 
@@ -298,6 +299,7 @@ export async function renderSessionEntry(
       startLine: nextLine,
       lines: [],
       lineMap: [],
+      entryIds: [],
       messageTimestampsMs: [],
       lineProvenance: [],
     });
@@ -385,6 +387,7 @@ export async function renderSessionEntry(
       if (page) {
         page.lines.length = 0;
         page.lineMap.length = 0;
+        page.entryIds.length = 0;
         page.messageTimestampsMs.length = 0;
         page.lineProvenance.length = 0;
         page.startLine = 0;
@@ -428,6 +431,10 @@ export async function renderSessionEntry(
     if (
       insideHeartbeatTurn ||
       insideRecalledMemoryTurn ||
+      // Exec wake tails may contain secrets; assistant-authored replies remain eligible.
+      (message.role === "user" &&
+        inputProvenance?.kind === "internal_system" &&
+        inputProvenance.sourceTool === "exec") ||
       generatedByDreamingNarrative ||
       generatedByCronRun ||
       ("display" in message && message.display === false)
@@ -465,6 +472,7 @@ export async function renderSessionEntry(
       const current = openPage();
       current.lines.push(line);
       current.lineMap.push(facts.sourceLine);
+      current.entryIds.push(typeof candidate.id === "string" && candidate.id ? candidate.id : null);
       current.messageTimestampsMs.push(timestampMs);
       current.lineProvenance.push(facts.provenance);
       nextLine++;

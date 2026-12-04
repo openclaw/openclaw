@@ -123,7 +123,7 @@ describe("waitForGatewayActiveWork", () => {
         }
       } finally {
         executionGate.release();
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         await run.controllerInput?.settlement.promise;
       }
     },

@@ -60,7 +60,7 @@ await Promise.all([
 ]);
 const directory = createControlUiE2eArtifactDir("flaky-network", values.output);
 
-// GEO-satellite cabin Wi-Fi as measured for #186325; thresholds below assume this profile.
+// The thresholds below assume this measured GEO-satellite cabin Wi-Fi profile.
 const airplane = {
   rttMs: 700,
   jitterMs: 150,
@@ -69,7 +69,8 @@ const airplane = {
   blackhole: false,
   refuse: false,
 };
-// Base and fixed values from #186325 and #186316; limits sit between them with jitter headroom.
+// Limits sit between measurements taken before and after the silent-outage recovery and
+// offline-reload agent-name fixes, with headroom for jitter.
 const thresholds = {
   sendToReconnectingMs: 22_000, // base ~27 s, fixed 15.3 s
   restoreToConnectedMs: 10_000, // base 31.5–33.8 s, fixed 3.5–3.9 s

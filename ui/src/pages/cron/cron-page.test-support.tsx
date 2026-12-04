@@ -10,10 +10,12 @@ import {
 } from "../../app/gateway-observers.ts";
 import { createAgentIdentityCapability } from "../../lib/agents/identity.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
+import { buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createSessionCapabilityFixture } from "../chat/chat-session-capability.test-support.ts";
 import { createCronPage } from "./cron-page-state.ts";
 import { CronPageContent } from "./cron-page.tsx";
 
@@ -22,7 +24,8 @@ export type CronTestPage = HTMLElement & {
   context: ApplicationContext;
   routeSearch: string;
   cron: ReturnType<CronPageState["cron"]>;
-  cronModelSuggestions: string[];
+  /** Qualified refs of the manually selectable models the editor's catalog offers. */
+  cronCatalogModels: string[];
   deliveryDirectory: CronPageState["deliveryDirectory"];
   patchForm: CronPageState["actions"]["onFormChange"];
   closePanel: CronPageState["actions"]["onClosePanel"];
@@ -48,9 +51,11 @@ export function createGateway(client: GatewayBrowserClient, connected: boolean):
   let snapshot: ApplicationGatewaySnapshot = createApplicationGatewaySnapshot({
     client,
     phase: connected ? "connected" : "stopped",
+    hello: connected ? operatorHello(["operator.admin"]) : null,
     sessionKey: "main",
   });
   const metadataObserver = createGatewayMetadataObserver((current) => current === snapshot);
+  metadataObserver.synchronize(createApplicationGatewaySnapshot(), snapshot);
   const snapshotListeners = new Set<(next: ApplicationGatewaySnapshot) => void>();
   const eventListeners = new Set<GatewayEventListener>();
   const allEventListeners: GatewayEventListener[] = [];
@@ -81,6 +86,13 @@ export function createGateway(client: GatewayBrowserClient, connected: boolean):
       }
     },
     emitRetiredEvent(event: Parameters<GatewayEventListener>[0]) {
+      const publication =
+        eventListeners.size > 0 && snapshot.phase === "connected"
+          ? metadataObserver.receive(event, snapshot)
+          : event;
+      if (!publication) {
+        return;
+      }
       if (
         eventListeners.size > 0 &&
         (event.event === "config.changed" || event.event === "chat.metadata.changed")
@@ -88,7 +100,7 @@ export function createGateway(client: GatewayBrowserClient, connected: boolean):
         invalidateChatMetadataStore(client);
       }
       for (const listener of allEventListeners) {
-        listener(event);
+        listener(publication);
       }
     },
   } as unknown as TestGateway;
@@ -98,6 +110,7 @@ export function operatorHello(scopes: string[]): NonNullable<ApplicationGatewayS
   return {
     type: "hello-ok",
     protocol: 4,
+    features: { events: ["cron.inventory.changed"] },
     auth: { role: "operator", scopes },
   };
 }
@@ -123,6 +136,11 @@ export function createContext(
     }),
     gateway,
     agentIdentity: createAgentIdentityCapability(gateway),
+    sessions: createSessionCapabilityFixture({
+      canonicalListReady: false,
+      list: async () => null,
+      describe: async () => ({ session: null }),
+    }),
     agents: {
       state: {
         agentsList: { defaultId: "main", agents: [{ id: "main" }] },
@@ -135,6 +153,7 @@ export function createContext(
     acquireChannels: () => channels,
     runtimeConfig: {
       state: { configSnapshot: null },
+      ensureLoaded: vi.fn(async () => undefined),
       subscribe,
     },
     agentSelection: {
@@ -208,7 +227,12 @@ export function createPage(
       state.setRouteSearch(value);
     },
   });
-  Object.defineProperty(page, "cronModelSuggestions", { get: () => state.cronModelSuggestions() });
+  Object.defineProperty(page, "cronCatalogModels", {
+    get: () =>
+      (state.cronModelCatalog()?.models ?? [])
+        .filter((entry) => entry.manualSelectionAllowed !== false)
+        .map((entry) => buildQualifiedChatModelValue(entry.id, entry.provider)),
+  });
   Object.defineProperty(page, "cron", { get: () => state.cron() });
   Object.defineProperty(page, "deliveryDirectory", { get: () => state.deliveryDirectory });
   page.patchForm = state.actions.onFormChange;
@@ -265,7 +289,7 @@ export function cronListResponse(jobs: CronJob[]): CronJobsListResult {
     snapshotRevision: "cron-page-fixture",
     total: jobs.length,
     offset: 0,
-    limit: 50,
+    limit: 200,
     hasMore: false,
     nextOffset: null,
   };

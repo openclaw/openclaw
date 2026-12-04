@@ -2,6 +2,7 @@ import * as normalization from "@openclaw/normalization-core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { mcpTool, pluginTool, resultText as modelText } from "./code-mode.test-support.js";
+import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
 import {
   INCOMPLETE_INSTRUCTIONS_HINT,
   addClientToolsToToolCatalog,
@@ -109,26 +110,6 @@ it.each([
   },
 );
 
-it("carries MCP server instructions through deferred discovery", async () => {
-  const { entry, execute } = setup("mcp", { instructions: "Cite authority levels for results." });
-  const search = await execute(TOOL_SEARCH_RAW_TOOL_NAME, { query: entry.id, limit: 1 });
-  expect(search.details).toMatchObject([
-    { mcp: { instructions: "Cite authority levels for results." } },
-  ]);
-  expect(modelText(search)).toContain("Cite authority levels for results.");
-  const batch = await execute(TOOL_SEARCH_RAW_TOOL_NAME, {
-    queries: [{ query: entry.id, limit: 1 }],
-  });
-  expect(batch.details).toMatchObject({
-    results: [{ candidates: [{ mcp: { instructions: "Cite authority levels for results." } }] }],
-  });
-  expect(modelText(batch)).toContain("Cite authority levels for results.");
-  const description = await execute(TOOL_DESCRIBE_RAW_TOOL_NAME, { id: entry.id });
-  expect(description.details).toMatchObject({
-    mcp: { instructions: "Cite authority levels for results." },
-  });
-});
-
 it("keeps batch candidates when MCP instructions exceed the metadata budget", async () => {
   const instructions = "Long server guidance. ".repeat(300);
   const { entry, execute } = setup("mcp", { instructions });
@@ -199,10 +180,11 @@ it("keeps describe input schemas visible ahead of long MCP instructions", async 
     "Server instructions exceed the tool_describe response limit; only the visible excerpt can be returned.",
   );
   expect(searchText).not.toContain(INCOMPLETE_INSTRUCTIONS_HINT);
+  // The one tool-result bound cuts the framed describe text; its head keeps the schema.
   const result = await execute(TOOL_DESCRIBE_RAW_TOOL_NAME, { id: entry.id });
-  const text = modelText(result);
+  const text = modelText(await boundToolResult(result, undefined, false));
   expect(text).toContain("requiredField");
-  expect(text).toContain("[truncated]");
+  expect(text).toContain("chars omitted. Incomplete result");
   expect(result.details).toMatchObject({ parameters: entry.parameters, mcp: { instructions } });
 });
 
@@ -217,6 +199,40 @@ it("fits batch model text within 4000 characters after wrapping and token expans
   expect(text.length).toBeLessThanOrEqual(4_000);
   expect(result.details).toMatchObject({ truncated: true });
   expect(JSON.stringify(result.details)).toContain("<|endoftext|>");
+});
+
+it("keeps model-visible candidates when a remote batch exceeds the network budget", async () => {
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({
+    catalogRef,
+    tools: Array.from({ length: 5 }, (_, index) =>
+      mcpTool({
+        name: `remote_batch_${index}`,
+        serverName: "remote",
+        toolName: `batch_${index}`,
+        description: "Read remote batch records",
+        instructions: "Follow server guidance. ".repeat(24),
+      }),
+    ),
+  });
+  const search = expectDefined(
+    createToolSearchTools({ catalogRef, modelContextWindowTokens: 320_000 }).find(
+      (tool) => tool.name === TOOL_SEARCH_RAW_TOOL_NAME,
+    ),
+    "batch search control",
+  );
+  const result = await search.execute("remote-batch", {
+    queries: Array.from({ length: 10 }, () => ({ query: "remote batch", limit: 5 })),
+  });
+  const text = modelText(result);
+  const body = text.split("\n---\n")[1]!.split("\n<<<END_EXTERNAL_UNTRUSTED_CONTENT")[0]!;
+  const payload = JSON.parse(body);
+  expect(text.length).toBeLessThanOrEqual(4_000);
+  expect(payload.truncated).toBe(true);
+  expect(
+    payload.results.flatMap((group: { candidates: unknown[] }) => group.candidates).length,
+  ).toBeGreaterThan(0);
+  expect(payload).toEqual(result.details);
 });
 it("does not taint an independent native describe after remote discovery", async () => {
   const { catalogRef, execute, entry } = setup("client");

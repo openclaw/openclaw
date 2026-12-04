@@ -3,11 +3,12 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { create as createTar } from "tar";
+import { create as createTar } from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   hasMissingBundledDependencies,
   materializeMissingBundledDependencies,
+  withNpmPackSource,
 } from "../../scripts/lib/package-bundled-links.mts";
 import { listDirectoryTreeStrict } from "../../src/infra/directory-walk.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -321,6 +322,38 @@ process.send('staged');`,
     }
     return { source, packed, destination };
   }
+
+  it.each([false, true])(
+    "packs only publishable files with a resolvable bundle (hardlinked=%s)",
+    async (hardlinked) => {
+      const { source } = await pnpmLinkedBundle({ storeLeftovers: false });
+      await fs.writeFile(
+        path.join(source, "package.json"),
+        JSON.stringify({
+          name: "fixture-root",
+          version: "1.0.0",
+          files: ["dist", "!dist/worker/**"],
+          dependencies: { "fixture-bundle": "1.0.0" },
+          bundleDependencies: ["fixture-bundle"],
+        }),
+      );
+      await fs.mkdir(path.join(source, "dist/worker"), { recursive: true });
+      await fs.writeFile(path.join(source, "dist/worker/chunk.js"), "loose worker");
+      await fs.writeFile(path.join(source, "dist/index.js"), "published");
+      const payload = path.join("node_modules", "fixture-bundle", "index.js");
+      if (hardlinked) {
+        await fs.link(path.join(source, payload), path.join(path.dirname(source), "store-file"));
+      }
+      await withNpmPackSource(source, async (directory) => {
+        expect(await fs.readdir(path.join(directory, "dist"))).toEqual(["index.js"]);
+        expect((await fs.stat(path.join(directory, payload))).nlink).toBe(1);
+        expect(createRequire(path.join(directory, "package.json"))("fixture-bundle")).toBe(
+          "helper",
+        );
+      });
+      expect((await fs.stat(path.join(source, payload))).nlink).toBe(hardlinked ? 2 : 1);
+    },
+  );
 
   it("restages a linked bundle whose dependencies npm left under its pnpm store entry", async () => {
     const f = await pnpmLinkedBundle({ storeLeftovers: true });

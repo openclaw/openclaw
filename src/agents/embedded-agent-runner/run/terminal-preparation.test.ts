@@ -11,7 +11,7 @@ import {
   transferCoreTtsToolResultProvenance,
 } from "../../tools/tts-tool-result-provenance.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
-import { YIELD_DIAGNOSTIC_TEXT } from "./incomplete-turn-resolution.js";
+import { hasRunContinuationEvidence } from "./incomplete-turn-resolution.js";
 import type { buildEmbeddedRunPayloads } from "./payloads.js";
 import {
   assistantMessage,
@@ -459,7 +459,7 @@ describe("prepareEmbeddedRunTerminal", () => {
       payloadMocks.buildEmbeddedRunPayloads.mockImplementation(actual.buildEmbeddedRunPayloads);
     });
     it.each([true, false])(
-      "preserves paused payloads and reports missing continuation (%s)",
+      "keeps paused turns free of synthetic replies with or without continuation (%s)",
       async (continuation) => {
         const assistant = {
           ...assistantMessage("aborted"),
@@ -507,10 +507,88 @@ describe("prepareEmbeddedRunTerminal", () => {
           livenessState: "paused",
         });
         expect(result.result.meta.error).toBeUndefined();
-        expect(result.result.payloads ?? []).toEqual(
-          continuation ? [] : [{ text: YIELD_DIAGNOSTIC_TEXT }],
-        );
+        expect(result.result.payloads).toBeUndefined();
         expect(terminal.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+      },
+    );
+    it.each([undefined, "  ", "The existing task is still running."])(
+      "prefers an explicit waiting acknowledgment %j without inventing continuation evidence",
+      async (yieldAcknowledgment) => {
+        const assistant = {
+          ...assistantMessage("aborted"),
+          content: [
+            { type: "toolCall" as const, id: "yield-call", name: "sessions_yield", arguments: {} },
+          ],
+        };
+        const attempt = attemptResult({
+          terminal: { kind: "aborted", source: "yield_cleanup" },
+          assistantTexts: [],
+          lastAssistant: assistant,
+          currentAttemptAssistant: undefined,
+          currentAttemptCompletedAssistant: assistant,
+          yieldDetected: true,
+          yieldAcknowledgment,
+          runtimeContinuationStarted: false,
+          lastToolError: { toolName: "exec", error: "Command exited with code 1" },
+          toolMetas: [{ toolName: "exec", isError: true }],
+        });
+        const terminal = makeTerminalInput({
+          attempt,
+          runParams: { authProfileStateMode: "read-only" },
+        });
+        const prepared = await prepareAttempt({
+          runParams: terminal.runParams,
+          attempt,
+          model: "mock-1",
+          activeErrorContext: { provider: "openai", model: "mock-1" },
+          terminalState: terminal.terminalState,
+        });
+        expect(hasRunContinuationEvidence(attempt)).toBe(false);
+        const result = await resolveEmbeddedRunTerminal({ ...terminal, prepared });
+        expectComplete(result);
+        expect(result.result.payloads).toBeUndefined();
+        if (yieldAcknowledgment?.trim()) {
+          expect(result.result.meta).toMatchObject({ yielded: true, yieldAcknowledgment });
+        }
+      },
+    );
+    it.each([true, false])(
+      "treats a yield-armed background exec wake as its continuation (%s)",
+      async (yieldExecWakeArmed) => {
+        const assistant = {
+          ...assistantMessage("aborted"),
+          content: [
+            { type: "toolCall" as const, id: "yield-call", name: "sessions_yield", arguments: {} },
+          ],
+        };
+        // A background exec that only reported "running" is not a wake source by itself.
+        const attempt = attemptResult({
+          terminal: { kind: "aborted", source: "yield_cleanup" },
+          assistantTexts: [],
+          lastAssistant: assistant,
+          currentAttemptAssistant: undefined,
+          currentAttemptCompletedAssistant: assistant,
+          yieldDetected: true,
+          yieldExecWakeArmed,
+          runtimeContinuationStarted: false,
+          toolMetas: [{ toolName: "exec" }, { toolName: "process" }],
+        });
+        const terminal = makeTerminalInput({
+          attempt,
+          runParams: { authProfileStateMode: "read-only" },
+        });
+        const prepared = await prepareAttempt({
+          runParams: terminal.runParams,
+          attempt,
+          model: "mock-1",
+          activeErrorContext: { provider: "openai", model: "mock-1" },
+          terminalState: terminal.terminalState,
+        });
+        expect(hasRunContinuationEvidence(attempt)).toBe(yieldExecWakeArmed);
+        const result = await resolveEmbeddedRunTerminal({ ...terminal, prepared });
+        expectComplete(result);
+        expect(result.result.meta).toMatchObject({ yielded: true });
+        expect(result.result.payloads).toBeUndefined();
       },
     );
     it.each([

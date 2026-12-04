@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
+import type { DiscordReadAccountFor } from "../channels/scheduled-discord-read.js";
 import type { InternalChannelThreadingToolContext } from "../channels/threading-tool-context-internal.js";
 import {
   composeSessionSourceAssertion,
@@ -32,6 +33,7 @@ const CAPABILITY_COMPLETION_GRACE_MS = 60_000;
 /** Host-only scheduled grant; never serialized or passed to channel plugins. */
 type ScheduledMessageActionAuthority = {
   policy: ScheduledToolPolicyContext;
+  discordReadAccountFor?: DiscordReadAccountFor;
   assertCurrent: SessionSourceAssertion;
   assertSourceCurrent?: SessionSourceAssertion;
   channelRequester?: CronAuthenticatedChannelRequester;
@@ -264,6 +266,7 @@ export function mintMessageActionTurnCapability(params: {
     const assertSourceCurrent = scheduled.assertSourceCurrent;
     capability.scheduled = {
       policy: structuredClone(scheduled.policy),
+      discordReadAccountFor: scheduled.discordReadAccountFor,
       ...(scheduled.channelRequester
         ? { channelRequester: structuredClone(scheduled.channelRequester) }
         : {}),
@@ -387,6 +390,31 @@ export function resolveMessageActionTurnCapability(
     return undefined;
   }
   return copyMessageActionTurnContext(capability);
+}
+
+/** The caller's minted turn is still live; this checks no run authority. */
+export function isMessageActionTurnCurrent(identity: {
+  agentId: string;
+  sessionKey: string;
+  operationalRunInstance: { runId: string };
+  messageActionContext?: AgentRuntimeMessageActionContext;
+}): boolean {
+  const messageActionContext = identity.messageActionContext;
+  if (!messageActionContext) {
+    return true;
+  }
+  if (!messageActionContext.turnCapability) {
+    return false;
+  }
+  return Boolean(
+    resolveMessageActionTurnCapability({
+      token: messageActionContext.turnCapability,
+      agentId: identity.agentId,
+      runId: identity.operationalRunInstance.runId,
+      sessionKey: identity.sessionKey,
+      sessionId: messageActionContext.sessionId,
+    }),
+  );
 }
 
 function copyMessageActionTurnContext(

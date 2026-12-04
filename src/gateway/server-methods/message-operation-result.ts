@@ -3,15 +3,33 @@ import {
   GatewayErrorDetailCodes,
   errorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { applyProgressPostMutation } from "../../agents/embedded-agent-messaging-evidence.js";
+import type { AgentToolResult } from "../../agents/runtime/index.js";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { OutboundHandoffRejectedError } from "../../infra/outbound/deliver-handoff.js";
 import { OutboundDeliveryError } from "../../infra/outbound/deliver-types.js";
 import { mirrorDeliveredSourceReplyToTranscript } from "../../infra/outbound/source-reply-mirror.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
+import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
+import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { formatForLog } from "../ws-log.js";
 import type { GatewayInflightResult } from "./inflight.js";
 import type { GatewayRequestContext } from "./types.js";
+
+/** The live adapter owns the mutation; apply it to the initiating input before RPC serializes the result. */
+export function captureProgressPostMutation(runId: string | undefined, action: string) {
+  if (!runId || (action !== "edit" && action !== "delete")) {
+    return undefined;
+  }
+  const posts = readSourceReplyProgress(findSessionControllerOperationByRunId(runId));
+  if (!posts) {
+    return undefined;
+  }
+  return (channel: string, accountId: string | undefined, result?: AgentToolResult<unknown>) => {
+    applyProgressPostMutation(posts, action, channel, accountId, result);
+  };
+}
 
 export function buildGatewayDeliveryPayload(params: {
   runId: string;
@@ -66,9 +84,6 @@ export function createGatewayInflightFailure(
   },
   isAuthorized: () => boolean,
 ): GatewayInflightResult {
-  if (!isChannelPartialDeliveryError(params.err) && !isAuthorized()) {
-    return createGatewayInflightAuthorityFailure(params);
-  }
   // Preserve ingress-policy errors only when delivery has no accepted effect or queue custody.
   const unsentError =
     params.err instanceof OutboundDeliveryError &&
@@ -76,8 +91,23 @@ export function createGatewayInflightFailure(
     params.err.queueCustody !== "held"
       ? params.err.cause
       : params.err;
-  const authorizationError =
+  let authorizationError =
     unsentError instanceof OutboundHandoffRejectedError ? unsentError.cause : unsentError;
+  if (
+    !(authorizationError instanceof SessionMutationAuthorizationChangedError) &&
+    !isChannelPartialDeliveryError(params.err)
+  ) {
+    try {
+      if (!isAuthorized()) {
+        return createGatewayInflightAuthorityFailure(params);
+      }
+    } catch (error) {
+      if (!(error instanceof SessionMutationAuthorizationChangedError)) {
+        throw error;
+      }
+      authorizationError = error;
+    }
+  }
   if (authorizationError instanceof SessionMutationAuthorizationChangedError) {
     return createGatewayInflightResult({
       ...params,
@@ -121,7 +151,10 @@ export function createGatewayInflightAuthorityFailure(params: {
     ...params,
     result: {
       ok: false,
-      error: errorShape(ErrorCodes.INVALID_REQUEST, "agent runtime authority is no longer active"),
+      error: errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        "The message turn has ended. Start a new turn to retry.",
+      ),
     },
   });
 }

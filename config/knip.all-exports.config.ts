@@ -55,7 +55,10 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/helpers/run-quiet-steering-live.mts!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
   "test/scripts/pr-review-artifacts.node.mjs!",
-  // The compiler scheduling test launches this dependency-hook fixture by exact path.
+  // The PR cache suite launches this standalone Node regression by path.
+  "test/scripts/pr-cache-deferral.node.mjs!",
+  // Compiler tests launch these dependency-hook fixtures by exact path.
+  "test/scripts/fixtures/vitest-worker-build-identity.cjs!",
   "test/scripts/fixtures/vitest-worker-scheduling.cjs!",
   // The cache test launches this isolated GC worker through runRetentionNodeScript.
   "test/scripts/vitest-worker-cache-retention.test-support.ts!",
@@ -133,6 +136,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/infra/database-engine/multi-namespace.worker.test-support.ts!",
   // The state-read admission test launches this Worker from computed source and dist paths.
   "src/infra/database-engine/state-read-admission.worker.test-support.ts!",
+  // The state admission tests spawn this peer update-ledger writer by path.
+  "src/infra/database-engine/state-fragments.process.test-support.ts!",
   // The proxy owner test spawns this capture child through resolveRuntimeWorkerUrl.
   "src/proxy-capture/child-transport.process.test-support.ts!",
   // The PostgreSQL state owner test resolves this worker through resolveRuntimeWorkerUrl.
@@ -153,12 +158,14 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/e2e/qa-lab/runtime/system-agent-first-run-docker-client.ts!",
   // QA scenario YAML dispatches these scripts/tests by path rather than import.
   ...QA_SCENARIO_EXECUTION_ENTRIES,
+  // The channel video transcript test loads this plugin by directory.
+  "test/e2e/qa-lab/runtime/fixtures/channel-video-ingress/index.ts!",
   // The Voice Call QA scenario loads this fixture through a generated plugin directory.
   "test/e2e/qa-lab/runtime/fixtures/voice-call-runtime-plugin/index.js!",
   // The topology analyzer owns these as an intentionally self-contained graph.
   "test/fixtures/ts-topology/basic/**/*.{js,mjs,cjs,ts,tsx,mts,cts}!",
   // The focused Oxlint test invokes these deliberate violations by path.
-  "test/fixtures/oxlint-boundary-guards/*.ts!",
+  "test/fixtures/oxlint-boundary-guards/**/*.ts!",
   // The boundary test passes these files to Oxlint by path; remove with those cases.
   "test/fixtures/forced-process-exit.test-support.cjs!",
   "test/fixtures/oxlint-boundary-guards/forced-process-exit-violation.cjs!",
@@ -290,6 +297,8 @@ const config = {
     "src/test-utils/**": ["exports", "nsExports"],
     // The memory-state compatibility facade must retain its pre-registry-bundle type export.
     "src/plugins/memory-state.ts": ["types"],
+    // Session and cron state type this slot through `import(...)` type queries.
+    "src/cron/service/timer-execution-timeout.ts": ["types"],
     "test/fixtures/ts-topology/basic/**": [
       "exports",
       "nsExports",

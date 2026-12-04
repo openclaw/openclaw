@@ -3,6 +3,24 @@
   display: contents;
 }
 
+/* Keep the sheet header in view while its app or resource list scrolls. */
+.agent-chat__capability-menu-panel[data-picker-phone-sheet] {
+  .agent-chat__capability-menu-body {
+    height: auto;
+    flex-shrink: 1;
+  }
+
+  .agent-chat__capability-menu-header {
+    padding-inline-end: var(--menu-item-height);
+  }
+
+  .oc-menu-item__label {
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* Native mobile presentation is supplied by the pane, independently of width. */
 .agent-chat__composer-shell[data-mobile-composer="true"] {
   --chat-composer-bottom-gap: 10px;
@@ -106,8 +124,6 @@
     align-items: center;
     gap: 0 2px;
     padding: 7px 8px;
-    /* The footer is display: contents here; the surface owns physical-right clearance. */
-    padding-right: calc(8px + var(--chat-composer-keyboard-clearance, 0px));
     border-radius: calc(28px * var(--openclaw-corner-radius-scale));
   }
 
@@ -144,7 +160,7 @@
 .agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
   .agent-chat__composer-input-row {
   grid-column: 2;
-  grid-row: 2;
+  grid-row: var(--chat-composer-action-row, 2);
   align-self: center;
   padding: 0;
 }
@@ -187,6 +203,14 @@
   justify-self: end;
 }
 
+/* Keep dictation status clear of the one-line draft and its buttons. */
+.agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
+  .agent-chat__dictation-status {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  padding-block-end: 4px;
+}
+
 .agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
   .agent-chat__composer-context,
 .agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
@@ -219,9 +243,12 @@
   flex-shrink: 0;
 }
 
-/* Give the prediction its own full-width row above the compact controls. */
+/* Give the prediction or dictation status a row above the compact controls. */
 .agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
-  .agent-chat__input:has(.agent-chat__composer-combobox[data-prediction]) {
+  .agent-chat__input:has(
+    .agent-chat__composer-combobox[data-prediction],
+    .agent-chat__dictation-status
+  ) {
   /* Keep :has() on the subject; a descendant selector invalidates unrelated subtrees. */
   --chat-composer-action-row: 3;
 
@@ -229,9 +256,10 @@
 }
 
 .agent-chat__composer-shell[data-mobile-composer="true"][data-composer-resting="true"]
-  .agent-chat__input
+  .agent-chat__input:not(:has(.agent-chat__dictation-status))
   .agent-chat__composer-input-row:has(.agent-chat__composer-combobox[data-prediction]) {
   grid-column: 1 / -1;
+  grid-row: 2;
   padding: 0 6px 6px;
   transform: none;
 }

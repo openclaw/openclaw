@@ -424,12 +424,14 @@ export function normalizePluginToolMetadata(
   return normalizeNamedMetadataRecord(value, (rawMetadata) => {
     const providerMetadata = normalizeCapabilityProviderMetadataEntry(rawMetadata);
     const profiles = normalizeTrimmedStringList(rawMetadata.profiles).filter(isPluginToolProfile);
+    const readOnlyActions = normalizeOptionalTrimmedStringList(rawMetadata.readOnlyActions);
     const metadata = {
       ...providerMetadata,
       ...(rawMetadata.optional === true ? { optional: true } : {}),
       ...(profiles.length > 0 ? { profiles } : {}),
       ...(rawMetadata.replaySafe === true ? { replaySafe: true } : {}),
       ...(rawMetadata.sideEffecting === true ? { sideEffecting: true } : {}),
+      ...(readOnlyActions ? { readOnlyActions } : {}),
     } satisfies PluginManifestToolMetadata;
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   });
@@ -443,6 +445,7 @@ export function normalizeManifestCatalog(value: unknown): PluginManifestCatalog 
     featured: typeof value.featured === "boolean" ? value.featured : undefined,
     order:
       typeof value.order === "number" && Number.isFinite(value.order) ? value.order : undefined,
+    sidebar: typeof value.sidebar === "boolean" ? value.sidebar : undefined,
   });
 }
 

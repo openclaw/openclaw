@@ -44,18 +44,15 @@ suite.define(() => {
       errorMessage,
     });
     const failure = page.locator(".chat-error").filter({ hasText: errorMessage });
-    await failure
-      .locator(".app-toast__message")
-      .getByText("Couldn't finish this reply.", { exact: true })
-      .waitFor();
-    await failure
-      .locator(".app-toast__description")
-      .getByText("Check the conversation before trying again.", { exact: true })
-      .waitFor();
-    await failure.locator("summary").click();
-    const details = failure.getByLabel("Error details", { exact: true });
-    await details.waitFor();
-    expect(await details.textContent()).toContain(errorMessage);
+    await failure.locator(".app-toast__message").waitFor();
+    expect(await failure.locator(".app-toast__message").textContent()).toBe(errorMessage);
+    expect(
+      await failure
+        .locator(
+          ".app-toast__description, details, [aria-expanded], .lazy-view-error__detail, .report-issue-link",
+        )
+        .count(),
+    ).toBe(0);
 
     const providerReview = {
       id: "synthetic-review-one",
@@ -123,5 +120,60 @@ suite.define(() => {
     await composer.fill("Review the remaining project files.");
     expect(await exactButton(page, "Send message").isEnabled()).toBe(true);
     expect(await gateway.getRequests("sessions.providerReview.continue")).toHaveLength(1);
+  });
+
+  it("resets a paused chat from the review dialog while the composer is disabled", async () => {
+    const page = await newChatPage(suite);
+    const now = Date.now();
+    const row = {
+      key: "agent:main:main",
+      agentId: "main",
+      kind: "direct",
+      sessionId: "synthetic-provider-review",
+      label: "Project cleanup",
+      updatedAt: now,
+      snapshotAt: now,
+      hasActiveRun: false,
+      activeRunIds: [],
+      status: "failed",
+      lastRunId: "paused-run",
+      providerReview: {
+        id: "synthetic-review-one",
+        runId: "paused-run",
+        canContinue: true,
+        explanation: "Cleanup reached outside the selected project.",
+        continuationMessage: "Continue only inside the selected project.",
+      },
+    };
+    const gateway = await installMockGateway(page, {
+      methodResponses: {
+        "sessions.list": chatSessionListResponse([row]),
+        "sessions.reset": { ok: true, key: row.key, entry: { sessionId: row.sessionId } },
+      },
+    });
+    await page.goto(`${suite.server.baseUrl}chat`);
+    const composer = page.locator(".agent-chat__composer-combobox textarea");
+    await exactButton(page, "Review findings").click();
+    const dialog = page.locator(".chat-provider-review-dialog");
+    await dialog.getByText(row.providerReview.explanation, { exact: true }).waitFor();
+    // The pause disables the composer, so /reset and /clear cannot be typed.
+    expect(await composer.isDisabled()).toBe(true);
+    await exactButton(dialog, "Reset chat").click();
+    const reset = await gateway.waitForRequest("sessions.reset");
+    expect(reset.params).toMatchObject({ key: row.key });
+    expect(await gateway.getRequests("sessions.providerReview.continue")).toHaveLength(0);
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+
+    const resetAt = now + 10;
+    const fresh = { ...row, updatedAt: resetAt, snapshotAt: resetAt, status: undefined };
+    await gateway.setSessionsListResponse(chatSessionListResponse([fresh]));
+    await gateway.emitGatewayEvent("sessions.changed", {
+      sessionKey: row.key,
+      agentId: "main",
+      session: { ...fresh, providerReview: null },
+    });
+    await page.locator(".chat-provider-review").waitFor({ state: "detached" });
+    await composer.fill("Start the cleanup again.");
+    expect(await exactButton(page, "Send message").isEnabled()).toBe(true);
   });
 });

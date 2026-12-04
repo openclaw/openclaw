@@ -94,7 +94,7 @@ the job's uploaded artifacts.
 | `build-artifacts`                | Build `dist/`, Control UI, built-CLI smoke checks, startup memory, and embedded built-artifact checks                                                                                                                                                                                                    | Node-relevant changes                                |
 | `control-ui-performance`         | Compare Control UI CSS with the exact base revision and enforce asset budgets independently of artifact generation                                                                                                                                                                                       | UI/build/dependency/import owners and manual CI      |
 | `control-ui-i18n`                | Verify generated Control UI locale bundles, metadata, and translation memory; advisory on automatic runs, blocking on manual release CI                                                                                                                                                                  | Control UI i18n-relevant changes and manual CI       |
-| `checks-baseline-ratchets`       | Baseline ratchets, including environment-variable counts, max-lines suppression, PR line-cap growth, assertion safety, config docs, and plugin inventory; run alongside Node test shards and remain required by `ci-gate`                                                                                | Node-relevant, non-frozen targets                    |
+| `checks-baseline-ratchets`       | Baseline ratchets, including environment-variable counts, assertion safety, config docs, and plugin inventory; run alongside Node test shards and remain required by `ci-gate`                                                                                                                           | Node-relevant, non-frozen targets                    |
 | `checks-fast-core`               | Parallel fast Linux correctness lanes: startup corpus, coercion helpers, bundled + protocol, Bun launcher, and the CI-routing fast task                                                                                                                                                                  | Node-relevant changes                                |
 | `qa-smoke-ci-profile`            | Self-contained balanced parts of the automatic QA Smoke coverage set; one private-overlay build per part (the smoke set has no docker-lane or Control UI scenarios; the run step rejects any such scenario)                                                                                              | QA-owned main changes and ordinary manual CI         |
 | `checks-fast-contracts-plugins`  | One setup shared by two sequential weighted plugin contract processes; frozen targets keep separate rows                                                                                                                                                                                                 | Node-relevant changes                                |
@@ -532,7 +532,12 @@ Full nonpublishing manual validation also stages the exact candidate runtime and
 ordinary bundled recovery and relaunch through two fresh `.app` test-host processes.
 The existing launcher owns their private home, Keychain, selected service, and process
 settlement. Both phase event streams are retained in `macos-bundled-recovery-proof`.
-Only this full-tier test phase has a 75-minute budget for the runtime build, staging,
+For selected sources supporting complete runtime reuse, the existing Linux artifact
+also carries the UI, plugin outputs, runtime overlay, and sealed worker distribution.
+No host `node_modules` are transferred. The Mac still installs its own dependencies
+and performs native runtime staging, verification, and recovery tests; only the
+duplicate source build is omitted. Older selected sources retain that build.
+Only this full-tier test phase has a 75-minute budget for preparation, staging,
 and native composition; ordinary tests and independent packages retain 30 minutes.
 The proof does not sign or publish an app.
 
@@ -548,7 +553,10 @@ partitions, including XCTest's rendered-flow ordering.
 Each launcher invocation retains a full log in the `macos-native-test-logs`
 artifact. CI forwards only a bounded tail after the invocation exits, keeping
 Actions log backpressure outside the tests while preserving process and output
-closure checks before resource cleanup.
+closure checks before resource cleanup. With tests outstanding, the launcher captures
+thread stacks and Swift tasks after five minutes without a completion or when two
+minutes remain in the job, including time spent on setup and compilation. A reported
+600-second test timeout also triggers the same one-time snapshot.
 The default-profile capture artifact retains each invocation's directory, so
 browser sign-in captures from the bulk suite survive the later Quick Chat run.
 
@@ -591,8 +599,10 @@ Markdown inputs remain selected; workspace templates under
 When `docker-seed-e2e` selects the published upgrade survivor, it uploads
 `docker-seed-upgrade-survivor-proof` even after a failure. The artifact contains
 scheduler summaries and sanitized survivor reports. Failed reports include
-bounded, redacted baseline and candidate agent-turn output; private scenario
-state and raw logs remain outside the upload.
+bounded, redacted baseline and candidate agent-turn output. Both successful and
+failed legacy-operator reports keep bounded, redacted formerly bundled Doctor
+proof output and registry logs; private scenario state and raw logs remain
+outside the upload.
 
 Full upstream `main` pushes run the operator config and prior-release state
 startup corpora once through the Node `runtime-config` owner. Upstream pull
@@ -669,11 +679,11 @@ All four scans use `scripts/install-periphery.sh` to install the checksum-pinned
 Security review separates product changes that maintainers can approve from the
 small set of security policy and enforcement files that require SecOps approval.
 
-| Change                                     | User account with `maintain` or `admin` access       | Other authors                                                                                       |
-| ------------------------------------------ | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Sensitive product code                     | Informational notice; no extra security approval     | `/allow-security-sensitive-change` from a user with `maintain` or `admin` access                    |
-| Dependency changes requiring review        | Admin authors exempt; Maintain alone is insufficient | `/allow-dependencies-change` from a repository admin or active SecOps member; SecOps authors exempt |
-| SecOps-owned files in `.github/CODEOWNERS` | Independent SecOps code-owner approval               | Independent SecOps code-owner approval                                                              |
+| Change                                     | User account with `maintain` or `admin` access                             | Other authors                                                                                       |
+| ------------------------------------------ | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Sensitive product code                     | Informational notice; no extra security approval                           | `/allow-security-sensitive-change` from a user with `maintain` or `admin` access                    |
+| Dependency changes requiring review        | Admin authors exempt; Maintain authors qualify for release alignment below | `/allow-dependencies-change` from a repository admin or active SecOps member; SecOps authors exempt |
+| SecOps-owned files in `.github/CODEOWNERS` | Independent SecOps code-owner approval                                     | Independent SecOps code-owner approval                                                              |
 
 The **Security Review** workflow runs both guards from trusted repository code.
 It publishes a commit status named `openclaw/ci-gate` that requires both the
@@ -839,6 +849,24 @@ remove its review requirement.
 The **Dependency Guard** publishes `openclaw/dependency-review` and retains its
 dependency classification and lockfile autoscrub behavior. Dependency removals
 that already qualify as informational remain informational.
+Maintain authors need no additional dependency approval when every dependency-sensitive
+edit qualifies as release-version alignment:
+
+- Top-level `version` changes in existing `package.json`,
+  `packages/{ai,gateway-client,gateway-protocol}/package.json`, or
+  `extensions/*/package.json` files. The extension glob matches exactly one directory.
+- In those extension manifests only, changes to existing
+  `devDependencies.openclaw` or `peerDependencies.openclaw` values, with both
+  values remaining `>=<OpenClaw release version>` and other entries unchanged.
+
+Old and new versions must satisfy the shared OpenClaw release-version parser,
+including its alpha, beta, and correction forms. Versions may decrease or differ
+from the root version. Unrelated source and unprotected metadata edits may coexist.
+Added, removed, or renamed manifests, lockfiles, patches, workspace policy, and
+other dependency edits do not qualify for this exemption. Existing removal-only
+behavior remains unchanged. The workflow and native merge admission share this
+classification against the PR merge base.
+
 Automatic lockfile cleanup is best effort. If neither cleanup App can provide a
 write token, or GitHub explicitly denies the cleanup mutation's permissions, the
 dependency notice explains how to remove the remaining changes or request
@@ -848,7 +876,7 @@ job or satisfy dependency review. Unexpected cleanup errors remain failures.
 Edit `.github/security-review-policy.yml` to change path classification. Its
 `categories` group product paths with descriptions and review guidance;
 `exclude` names the product-only exclusions; and `dependencies` lists manifests,
-lockfiles, and other dependency files. Paths are quoted, repository-relative
+release manifests, lockfiles, and other dependency files. Paths are quoted, repository-relative
 globs: `*` stays within a path segment, `**` crosses directories, and `{a,b}`
 matches either alternative. Hidden paths are included. Matching is
 case-sensitive unless an exclusion explicitly sets `case-insensitive: true`.
@@ -866,8 +894,10 @@ change. Approval decisions and dependency graph analysis remain in JavaScript.
 
 Both guards use current GitHub authority. Sensitive product changes retain the
 `maintain` or `admin` author exemption and command approval. Dependency changes
-require repository `admin` access or active membership in `@openclaw/openclaw-secops`
-for either path; Maintain access and organization membership alone are insufficient.
+require repository `admin` access or active membership in `@openclaw/openclaw-secops`,
+except for the Maintain-author release-alignment exemption above. Maintain commenters
+cannot approve another author's dependency changes; organization membership alone
+is insufficient.
 SecOps membership reads use a separate organization Members-read App token from
 the existing primary/fallback GitHub Apps; repository statuses and notices keep
 using the workflow token. Missing membership credentials or failed reads never
@@ -1179,9 +1209,10 @@ startup asset set. Total JavaScript accounting includes ordinary, deferred, and
 startup assets for reporting while enforcement stays on the category-specific
 limits.
 
-CI builds the selected checkout and the exact preflight base with the same
-installed Node, Vite, and dependencies. The temporary base's CSS sidecars are
-normalized through the candidate's pinned compressor before comparison. The
+Hourly main CI builds the scheduled revision and enforces its absolute budgets.
+For differential checks, CI builds the selected checkout and the exact preflight
+base with the same installed Node, Vite, and dependencies. The temporary base's
+CSS sidecars are normalized through the candidate's pinned compressor before comparison. The
 report identifies both revisions and the toolchain. There is no manually updated
 CSS baseline, and the cumulative ceilings still bound a series of small changes.
 If a base already exceeds a size ceiling, the head may hold or reduce that

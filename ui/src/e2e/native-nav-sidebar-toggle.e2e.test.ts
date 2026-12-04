@@ -3,7 +3,10 @@ import type { Locator, Page } from "playwright";
 import { beforeEach, expect, it } from "vitest";
 import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
-import type { ControlUiMockGatewayScenario } from "../test-helpers/control-ui-e2e.ts";
+import {
+  waitForControlUiRoute,
+  type ControlUiMockGatewayScenario,
+} from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { textContent, chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { focusChatSidePanel, openChatSidePanelType } from "./chat-side-panel.test-support.ts";
@@ -354,6 +357,10 @@ suite.define(() => {
         backdropOpacity: "0",
         moving: false,
       });
+      if (destination === "session") {
+        // Home stays mounted during navigation; wait before resolving its replacement composer.
+        await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+      }
       const composer = page.locator(
         destination === "session"
           ? ".chat-pane-cache__pane--visible .agent-chat__composer-combobox textarea"
@@ -373,6 +380,7 @@ suite.define(() => {
     const openTooltip = page.locator("openclaw-tooltip[open]");
     await visible(sidebarPanel);
     await toggle.click();
+    await waitForControlUiRoute(page, { routeId: "activity" });
     const collapse = page
       .locator("openclaw-app-sidebar")
       .getByRole("button", { name: "Collapse sidebar", exact: true });
@@ -484,7 +492,8 @@ suite.define(() => {
       .first()
       .boundingBox();
     expect(titleBox).not.toBeNull();
-    expect(titleBox!.x - (toolbarBox!.x + toolbarBox!.width)).toBeGreaterThanOrEqual(8);
+    // The session title continues the titlebar row instead of floating away from it.
+    expect(titleBox!.x - (toolbarBox!.x + toolbarBox!.width)).toBeCloseTo(8, 0);
     const titlebarControls = toolbar.locator("button:visible");
     const centerlines = await titlebarControls.evaluateAll((buttons) =>
       buttons.map((button) => {
@@ -620,7 +629,9 @@ suite.define(() => {
       }
     }
     if (testCase.deviceLess) {
-      await page.locator(".sidebar-rail__bottom .sidebar-issues-button__count").waitFor();
+      expect(
+        await page.locator(".sidebar-rail__bottom .sidebar-issues-button__count").count(),
+      ).toBe(0);
       expect(await page.locator(".scope-upgrade-shell-status").count()).toBe(0);
     }
     for (let index = 0; index < (await panelControls.count()); index += 1) {

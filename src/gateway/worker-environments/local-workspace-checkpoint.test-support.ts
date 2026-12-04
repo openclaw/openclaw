@@ -15,6 +15,7 @@ import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.
 import { withOpenClawStateLeaseAsync } from "../../state/openclaw-state-lease.js";
 import { prepareSandboxCheckpointFixture } from "./local-workspace-incremental.test-support.js";
 import { withLocalWorkspaceProjection } from "./local-workspace-projection.js";
+import { provePublicationPauseAttribution } from "./local-workspace-publication.test-support.js";
 import { readLocalWorkspaceProjection } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
@@ -62,7 +63,7 @@ async function proveCheckpointProjectionCallerStop(owner: LocalWorkspaceOwner) {
   );
   patch.mockImplementationOnce(async (params) => {
     const prepared = await preparePatch(params);
-    caller.abort(createAgentRunDirectAbortError(true));
+    caller.abort(createAgentRunDirectAbortError("user-stop"));
     return prepared;
   });
   await projection.checkpoint();
@@ -323,7 +324,7 @@ async function proveLocalWorkspaceCaptures(
     vi.spyOn(nativeWorktreeFilesystem, "remove").mockImplementation(
       async (destination, options) => {
         expect(paused).toBe(false);
-        if (deferredCleanup) {
+        if (deferredCleanup && path.basename(destination).startsWith("checkpoint-retired-")) {
           removalStarted = true;
           removing.resolve();
           await releaseRemoval.promise;
@@ -602,12 +603,14 @@ export function registerSandboxCheckpointTests(
   logObserver: typeof checkpointLog,
 ) {
   checkpointLog = logObserver;
+  it("resumes after publication capture and preserves guest writes during canonical Git staging", () =>
+    provePublicationPauseAttribution(owner(), checkpointLog));
   it("finishes checkpoint-owned projection work after caller stop without replaying its journal", () =>
     proveCheckpointProjectionCallerStop(owner()));
   it("records closed reconcile abort reasons without replacing the original failure", async () => {
     const { withLocalWorkspaceReconciliation } = await import("./local-workspace-store.js");
     for (const [failure, reason] of [
-      [createAgentRunDirectAbortError(true), "stop"],
+      [createAgentRunDirectAbortError("user-stop"), "stop"],
       [
         new OpenClawStateLeaseError("private", { code: "OPENCLAW_STATE_LEASE_ABORTED" }),
         "OPENCLAW_STATE_LEASE_ABORTED",

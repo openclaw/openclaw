@@ -10,10 +10,8 @@ import { persistInternalSourceReply } from "../../../gateway/internal-source-rep
 import { rotateAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import type { ImageContent } from "../../../llm/types.js";
 import { createNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
-import {
-  createUserTurnTranscriptRecorder,
-  type UserTurnInput,
-} from "../../../sessions/user-turn-transcript.js";
+import type { UserTurnInput } from "../../../sessions/user-turn-input.types.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -365,6 +363,8 @@ export async function withReplaySession(
     recovery?: "retry" | "compaction";
     compactionReserveTokens?: number;
     images?: ImageContent[];
+    /** Submit outside pending-input custody, as a scheduled run's resend does. */
+    withoutPendingInput?: boolean;
   } = {},
 ) {
   const { attempt, target, prepare } = fixture;
@@ -439,9 +439,11 @@ export async function withReplaySession(
         transcriptPrompt: attempt.prompt,
         runtimeContextMessage: buildRuntimeContextCustomMessage("Current runtime context"),
         promptActiveSession: (text, opts) =>
-          attempt.userTurnTranscriptRecorder!.withPendingInput!(() =>
-            session.prompt(text, { ...opts, expandPromptTemplates: false }),
-          ),
+          options.withoutPendingInput
+            ? session.prompt(text, { ...opts, expandPromptTemplates: false })
+            : attempt.userTurnTranscriptRecorder!.withPendingInput!(() =>
+                session.prompt(text, { ...opts, expandPromptTemplates: false }),
+              ),
       });
     await run(session, submit, prepared.sessionManager);
   } finally {

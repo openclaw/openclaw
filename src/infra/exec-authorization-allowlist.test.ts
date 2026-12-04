@@ -23,14 +23,31 @@ function evaluate(
   });
 }
 
-describe("authorization-backed exec allowlist", () => {
+describe.skipIf(process.platform === "win32")("authorization-backed exec allowlist", () => {
+  it.each([
+    "bash -norc script.sh true",
+    "sh -norc script.sh true",
+    "bash -verbose script.sh -c true",
+    "bash -init-file -c true",
+    "bash -rcfile -c true",
+    "bash -e -rcfile 'echo unreviewed' -c true",
+  ])("requires approval for the actual Bash invocation: %s", async (command) => {
+    const result = await evaluate(command);
+    expect(result.allowlistSatisfied).toBe(false);
+    expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...result })).toBe(true);
+  });
+
+  it.each(["bash -c true", "bash -ec true", "bash -eo pipefail -c true", "bash -norc -c true"])(
+    "keeps ordinary inline commands eligible for the allowlist: %s",
+    async (command) => {
+      expect(await evaluate(command)).toMatchObject({ allowlistSatisfied: true });
+    },
+  );
+
   it.each([
     { command: `echo "$HOME"; python3 -c 'print(1)'`, analysisOk: false, first: ["echo", "$HOME"] },
     { command: `sh -c 'echo ok; python3 -c "print(1)"'`, analysisOk: true, first: ["echo", "ok"] },
   ])("keeps inline-eval segments visible for $command", async ({ command, analysisOk, first }) => {
-    if (process.platform === "win32") {
-      return;
-    }
     const result = await evaluate(command);
     expect(result).toMatchObject({ analysisOk, allowlistSatisfied: false });
     expect(result.segments.map((segment) => segment.argv)).toEqual([
@@ -40,9 +57,6 @@ describe("authorization-backed exec allowlist", () => {
   });
 
   it("keeps glued allowlisted inline-eval commands one-shot in strict mode", async () => {
-    if (process.platform === "win32") {
-      return;
-    }
     const dir = makeExecApprovalsTempDir();
     const pythonPath = makeExecutable(dir, "python3");
     const env = makePathEnv(dir);
@@ -70,9 +84,6 @@ describe("authorization-backed exec allowlist", () => {
   it.each(["NODE_OPTIONS=--x tool", "NODE_OPTIONS+=--x tool"])(
     "keeps env-assignment preludes prompt-only for allowlisted executables: %s",
     async (command) => {
-      if (process.platform === "win32") {
-        return;
-      }
       const dir = makeExecApprovalsTempDir();
       const toolPath = makeExecutable(dir, "tool");
       const result = await evaluate(command, {
@@ -108,9 +119,6 @@ describe("authorization-backed exec allowlist", () => {
   ] as const)(
     "requires approval for unsafe shell syntax: %s",
     async (command, bins, reason, argv) => {
-      if (process.platform === "win32") {
-        return;
-      }
       const result = await evaluate(command, { safeBins: new Set(bins) });
       expect(result).toMatchObject({ analysisOk: reason === null, allowlistSatisfied: false });
       if (reason) {

@@ -8,7 +8,7 @@ import {
 import { parseReplyDirectives } from "../../../auto-reply/reply/reply-directives.js";
 import { applyPreparedReplyMedia } from "../../../auto-reply/reply/reply-media-paths.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import type { AssistantMessage } from "../../../llm/types.js";
+import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { estimateAggregateUsageCost } from "../../../utils/usage-format.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import type { AgentRunTerminalReceipt } from "../../agent-run-terminal-receipt.js";
@@ -43,7 +43,7 @@ import type {
   EmbeddedAgentRunResult,
   EmbeddedRunFailureSignal,
 } from "../types.js";
-import type { UsageAccumulator } from "../usage-accumulator.js";
+import { buildRunToolSummary, type UsageAccumulator } from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import type { EmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import {
@@ -75,7 +75,7 @@ export function prepareEmbeddedRunTerminal(input: {
   replyDeliveryState?: ReplyDeliveryState;
   sourceReplyDeliveryState?: ReplyDeliveryState;
   attempt: EmbeddedRunAttemptWithReceiptEvidence;
-  currentAttemptCompletedAssistant?: AssistantMessage;
+  currentAttemptCompletedAssistant?: AssistantHistoryMessage;
   provider: string;
   providerOwner?: PreparedProviderFailoverOwner;
   model: string;
@@ -420,6 +420,7 @@ export function prepareEmbeddedRunTerminal(input: {
     trigger: runParams.trigger,
     codeModeEngaged: attempt.codeModeEngaged,
     lastToolError: attempt.lastToolError,
+    toolsAllow: runParams.toolsAllow,
   });
   return {
     agentMeta,
@@ -438,6 +439,7 @@ export function prepareEmbeddedRunTerminal(input: {
     hasSuccessfulFinalAssistantAfterPromptTimeout,
     hasPartialAssistantTextAfterPromptTimeout,
     attemptToolSummary,
+    runToolSummary: buildRunToolSummary(input.usageAccumulator, attemptToolSummary),
     failureSignal,
     terminalToolFailure,
   };

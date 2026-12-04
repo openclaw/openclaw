@@ -321,16 +321,56 @@ describe("TUI task suggestions", () => {
     expect(harness.openOverlay).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    ["shows a fixed-store alias owned by the active agent", "main", "support", true],
-    ["rejects a contradictory explicit owner", "work", "agent:main:support", false],
-  ] as const)("%s", (_label, suggestionAgent, suggestionSession, visible) => {
-    const ui = createHarness();
-    ui.setAgentId("main");
-    ui.setSessionKey("agent:main:support");
-    ui.suggest({ agentId: suggestionAgent, sessionKey: suggestionSession });
-    expect(ui.openOverlay).toHaveBeenCalledTimes(visible ? 1 : 0);
-  });
+  const ownershipCases = (
+    [
+      [
+        "",
+        [
+          [undefined, false],
+          ["main", true],
+          ["work", false],
+        ],
+      ],
+      [
+        "agent:main:",
+        [
+          [undefined, true],
+          ["main", true],
+          ["work", false],
+        ],
+      ],
+      [
+        "agent:work:",
+        [
+          [undefined, false],
+          ["main", false],
+          ["work", false],
+        ],
+      ],
+    ] as const
+  ).flatMap(([prefix, owners]) =>
+    owners.flatMap(([agentId, ownsSession]) =>
+      ["support", "agent:main:support"].flatMap((selectedSession) =>
+        ["support", "other"].map((session) => ({
+          selectedSession,
+          sessionKey: `${prefix}${session}`,
+          agentId,
+          visible: ownsSession && session === "support",
+        })),
+      ),
+    ),
+  );
+
+  it.each(ownershipCases)(
+    "shows $sessionKey owned by $agentId in $selectedSession: $visible",
+    ({ selectedSession, sessionKey, agentId, visible }) => {
+      const ui = createHarness();
+      ui.setAgentId("main");
+      ui.setSessionKey(selectedSession);
+      ui.suggest({ agentId, sessionKey });
+      expect(ui.openOverlay).toHaveBeenCalledTimes(visible ? 1 : 0);
+    },
+  );
   it("closes a suggestion resolved by another client", () => {
     const ui = createHarness();
     ui.suggest();

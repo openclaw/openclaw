@@ -9,7 +9,7 @@ const {
   getNetworkRequestsViaPlaywright: readRequests,
   getPageTextViaPlaywright: readText,
 } = await import("./pw-tools-core.activity.js");
-const target = { cdpUrl: "http://127.0.0.1:18792" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792" };
 const session = harness.getPwToolsCoreSessionMocks();
 
 function installTextPage(
@@ -71,6 +71,26 @@ it.each([
   };
   installTextPage(selector || maxChars === 3 ? contents : { body: "Body" });
   expect(await readText({ ...target, selector, maxChars })).toEqual({ text, truncated });
+});
+
+it("rejects text the locator read from a document that replaced the page", async () => {
+  const mainFrame = {};
+  const listeners: Array<(frame: object) => void> = [];
+  harness.setPwToolsCoreCurrentPage({
+    mainFrame: () => mainFrame,
+    on: (_event: string, listener: (frame: object) => void) => listeners.push(listener),
+    locator: () => ({
+      first: () => ({
+        innerText: async () => {
+          for (const listener of listeners) {
+            listener(mainFrame);
+          }
+          return "Next page";
+        },
+      }),
+    }),
+  });
+  await expect(readText({ ...target, selector: "#total" })).rejects.toThrow(/Frame changed/);
 });
 
 it("filters by URL or resource type and clears the full network buffer", async () => {

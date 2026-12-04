@@ -7,6 +7,7 @@ import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-ss
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -163,7 +164,10 @@ async function startMentionGateway(params: {
       inboxChanged.resolve();
     }
   });
-  const created = await sender.request<{ key: string }>("sessions.create", { agentId: "main" });
+  const created = await sender.request<{ key: string }>("sessions.create", {
+    agentId: "main",
+    displayName: label,
+  });
   return {
     alice,
     bob,
@@ -179,14 +183,13 @@ it("delivers a committed human mention once through authenticated chat.send", as
   signal,
 }) => {
   await using cleanup = new AsyncDisposableStack();
-  const providerStarted = createDeferred();
+  const seedCommitted = createDeferred();
   const releaseProvider = createDeferred();
   const committed = createDeferred<unknown>();
   const fixture = await startMentionGateway({
     label: "committed-mention",
     cleanup,
     handleProvider: async (_body, reply) => {
-      providerStarted.resolve();
       await releaseProvider.promise;
       reply("Acknowledged.");
     },
@@ -195,8 +198,12 @@ it("delivers a committed human mention once through authenticated chat.send", as
   fixture.onSenderEvent((event) => {
     const payload = asOptionalRecord(event.payload);
     const message = asOptionalRecord(payload?.message);
-    if (event.event === "session.message" && message?.idempotencyKey === "mention-original:user") {
-      committed.resolve(payload?.messageSeq);
+    if (event.event === "session.message") {
+      if (message?.idempotencyKey === "mention-seed:user") {
+        seedCommitted.resolve();
+      } else if (message?.idempotencyKey === "mention-original:user") {
+        committed.resolve(payload?.messageSeq);
+      }
     }
   });
   await sender.request("sessions.messages.subscribe", { key: target });
@@ -206,7 +213,7 @@ it("delivers a committed human mention once through authenticated chat.send", as
     message: "Start this conversation.",
     idempotencyKey: "mention-seed",
   });
-  await withinTest(providerStarted.promise, signal);
+  await withinTest(seedCommitted.promise, signal);
   const lookup = await sender.request<{ users: { profileId: string }[] }>("users.mentionable", {
     sessionKey: target,
     query: "Bob",
@@ -237,11 +244,22 @@ it("delivers a committed human mention once through authenticated chat.send", as
   expect((await bobClient.request<{ items: unknown[] }>("mentions.list", {})).items).toEqual(
     inbox.items,
   );
+  expect(await sender.request("agent.wait", { runId: "mention-seed" }, { signal })).toMatchObject({
+    status: "ok",
+  });
+  const history = await sender.request<{ messages: Array<{ role: string; content: unknown }> }>(
+    "chat.history",
+    { sessionKey: target },
+  );
+  expect(
+    history.messages
+      .filter((m) => m.role === "user")
+      .map((m) => extractTextFromChatContent(m.content)),
+  ).toEqual(["Start this conversation.", request.message]);
 });
 
 it("records a message addressed to people without an agent turn", async ({ signal }) => {
   await using cleanup = new AsyncDisposableStack();
-  // Session naming also calls the model; only agent turns carry the system prompt.
   const agentTurns: string[] = [];
   const firstTurnStarted = createDeferred();
   const releaseFirstTurn = createDeferred();
@@ -250,14 +268,12 @@ it("records a message addressed to people without an agent turn", async ({ signa
     cleanup,
     agentIdentity: { name: "Robo" },
     handleProvider: async (body, reply) => {
-      if (!body.includes("Generate a concise session title")) {
-        agentTurns.push(body);
-        if (agentTurns.length === 1) {
-          firstTurnStarted.resolve();
-          await releaseFirstTurn.promise;
-        }
+      agentTurns.push(body);
+      if (agentTurns.length === 1) {
+        firstTurnStarted.resolve();
+        await releaseFirstTurn.promise;
       }
-      reply(agentTurns.length === 3 ? "NO_REPLY" : "Acknowledged.");
+      reply(agentTurns.length === 3 ? "NO_REPLY" : `Acknowledged turn ${agentTurns.length}.`);
     },
   });
   const { alice, bob, bobClient, sender, target, inboxChanged } = fixture;
@@ -352,10 +368,8 @@ it("records a message addressed to people without an agent turn", async ({ signa
     idempotencyKey: "to-both",
     mentions: [{ profileId: bob.id, start: 0, end: 4 }],
   });
-  expect(await withinTest(terminal(toBoth.runId).promise, signal)).toMatchObject({
-    state: "final",
-    message: { role: "assistant" },
-  });
+  // A queued reply is already in the transcript; its final event need not repeat the text.
+  expect((await withinTest(terminal(toBoth.runId).promise, signal)).state).toBe("final");
   expect(agentTurns).toHaveLength(2);
   expect(agentTurns[1]).toContain("put them on one sheet");
   expect(agentTurns[1]).toContain("stickers are cool");
@@ -379,5 +393,8 @@ it("records a message addressed to people without an agent turn", async ({ signa
     "chat.history",
     { sessionKey: target },
   );
-  expect(afterSilence.messages.filter((message) => message.role === "assistant")).toHaveLength(2);
+  expect(afterSilence.messages.filter((message) => message.role === "assistant")).toMatchObject([
+    { content: [{ text: "Acknowledged turn 1." }] },
+    { content: [{ text: "Acknowledged turn 2." }] },
+  ]);
 });

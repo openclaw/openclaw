@@ -216,7 +216,8 @@ it("executes the generated reload handoff through a delayed launchd stop", async
   );
 
   expectReload(result, { print: 21, bootstrap: 1 });
-  // #110137: the executed handoff must outwait teardown and reload in order.
+  expect(result.calls.at(-1)).toBe("kickstart gui/501/test.label");
+  // The executed handoff must outwait teardown and reload in order.
   expect(spawnCall()[1][1]).toContain('bootout_wait_count="345"');
   expect(result.log).toContain("mode=reload");
   expect(result.calls.slice(0, 2)).toEqual([
@@ -231,11 +232,11 @@ it("retries bootstrap when the label disappears between print and kickstart", as
     stubCommands({
       print: countedCommand("print", '[ "$count" -eq 2 ] && exit 0\nexit 113'),
       bootstrap: countedCommand("bootstrap", '[ "$count" -eq 1 ] && exit 5\nexit 0'),
-      kickstart: "exit 113",
+      kickstart: '[ "$2" = "-k" ] && exit 113\nexit 0',
     }),
   );
 
-  expectReload(result, { bootstrap: 2, kickstart: 1 });
+  expectReload(result, { bootstrap: 2, kickstart: 2 });
 });
 
 it("reload retry exhaustion exits nonzero instead of reporting a successful restart", async () => {

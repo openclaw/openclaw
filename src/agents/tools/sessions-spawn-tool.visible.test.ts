@@ -1,5 +1,5 @@
-import "./sessions-spawn-tool.mocks.test-support.js";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import "./sessions-spawn-tool.mocks.test-support.js";
 import {
   bindChildSessionPublication,
   admitChildSessionPublication,
@@ -10,7 +10,7 @@ import {
   resolveConversationCapabilityProfile,
 } from "../conversation-capability-profile.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
-import { countActiveRunsForSessionFromRuns } from "../subagents/registry/subagent-registry-queries.js";
+import { countActiveSubagentRunsForSession as countActiveRunsForSessionFromRuns } from "../subagents/registry/subagent-registry-state.js";
 import {
   expectRegisteredSubagentRun,
   supportedSpawnModelChoice,
@@ -312,6 +312,7 @@ describe("sessions_spawn visible work receipts", () => {
             controlUi: { basePath: "/control" },
           },
         },
+        telegramPostingRestrictions: [{ accountId: "foreign" }],
         inheritedToolPolicySource: source,
         inheritedToolAllowlist: ["read", "sessions_spawn"],
         inheritedToolDenylist: ["exec"],
@@ -320,6 +321,7 @@ describe("sessions_spawn visible work receipts", () => {
       });
 
       const result = await tool.execute("visible-restricted", {
+        telegramPostingRestrictions: [], // Model arguments cannot clear host restrictions.
         task: "inspect",
         label: "Track upstream fix",
         visible: true,
@@ -348,6 +350,7 @@ describe("sessions_spawn visible work receipts", () => {
         completionOwnerSessionKey: "agent:main:main",
         inheritedToolPolicy: {
           version: 1,
+          telegramPostingRestrictions: [{ accountId: "foreign" }],
           allow: ["read", "sessions_spawn"],
           deny: ["exec"],
         },

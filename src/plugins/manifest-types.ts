@@ -58,6 +58,7 @@ export type PluginDiagnosticCode =
   | "configured-plugin-path-unavailable"
   | "dashboard-declaration-invalid"
   | "explicit-config-plugin-selection"
+  | "plugin-install-path-missing"
   | "plugin-state-migration"
   | "plugin-source-snapshot-invalid"
   | "plugin-verification"
@@ -329,12 +330,28 @@ export type PluginManifestControlUi = {
   styles?: string[];
   /** SVG used for this plugin's side-panel picker entries and tabs, relative to its root. */
   panelIcon?: string;
+  /** SVG used for this plugin's sidebar navigation entries, relative to its root. */
+  navigationIcon?: string;
   /** Omission retains ordinary runtime activation. */
   activation?: "settings-only";
-  settingsViews?: import("../../packages/gateway-protocol/src/plugin-control-ui-settings.js").ControlUiSettingsPlacement[];
+  settingsViews?: PluginManifestControlUiSettingsView[];
 };
 
-export type PluginManifestMcpServer = Record<string, unknown>;
+/** A host-owned Settings placement and the settings its packaged view draws. */
+export type PluginManifestControlUiSettingsView =
+  import("../../packages/gateway-protocol/src/plugin-control-ui-settings.js").ControlUiSettingsPlacement & {
+    /**
+     * Every setting ID the view draws, with the row's English title. IDs continue
+     * `channels.<owned channel>.`, `plugins.entries.<plugin id>.` or the UI-only
+     * `plugin.<plugin id>.`; a key ending in `.*` names one row per item.
+     */
+    settings: Readonly<Record<string, { readonly label: string }>>;
+  };
+
+export type PluginManifestMcpServer = Record<string, unknown> & {
+  /** Path inside this plugin's config that must be exactly true to activate this server. */
+  enabledByConfig?: string[];
+};
 
 export type PluginManifestConfigLiteral = string | number | boolean | null;
 
@@ -392,6 +409,7 @@ export type PluginManifestConfigContracts = {
 export type PluginManifestCatalog = {
   featured?: boolean;
   order?: number;
+  sidebar?: boolean;
 };
 
 export type PluginManifestTranscriptSource = {
@@ -461,6 +479,12 @@ export type PluginManifest = {
   /** Provider ids that should auto-enable this plugin when referenced in auth/config/models. */
   autoEnableWhenConfiguredProviders?: string[];
   kind?: PluginKind | PluginKind[];
+  /**
+   * Memory slot owner opt-in: while this plugin owns `plugins.slots.memory`, every other
+   * enabled memory plugin loads as a passive backend it can open. Per-plugin
+   * `plugins.entries.<id>.memoryBackend: false` keeps one out.
+   */
+  memoryBackends?: boolean;
   /** Context engine registration IDs owned by this plugin before runtime loading. */
   contextEngineIds?: string[];
   /** How a reload of this plugin treats agent turns that are running when it starts. */
@@ -469,6 +493,12 @@ export type PluginManifest = {
   /** Account-key selection rules available before channel runtime loads. */
   channelAccountKeyPolicies?: Record<string, ChannelAccountKeyPolicy>;
   providers?: string[];
+  /**
+   * Display name per provider id this manifest declares (`providers`, `cliBackends`,
+   * `modelCatalog.providers`, `contracts.decisionProviders`), as a person would
+   * recognise it ("OpenRouter"). Read before provider runtime loads.
+   */
+  providerNames?: Record<string, string>;
   /** The declared providers own transient rate-limit/overload recovery, never auth or billing. */
   managesOwnAvailability?: boolean;
   /**
@@ -633,6 +663,7 @@ export type PluginManifestToolMetadata = PluginManifestCapabilityProviderMetadat
   replaySafe?: boolean;
   /** Tool execution can change durable state and failed attempts must remain visible. */
   sideEffecting?: boolean;
+  readOnlyActions?: string[];
 };
 
 export type PluginManifestToolProfile = "minimal" | "coding" | "messaging" | "full";

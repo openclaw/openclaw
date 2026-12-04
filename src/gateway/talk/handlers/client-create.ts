@@ -40,6 +40,7 @@ import {
   type InternalRealtimeVoiceBrowserSessionCreateRequest,
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
+import { admitOperatorTurnModel } from "../../operator-admission.js";
 import { resolveSandboxedSessionCreation } from "../../operator-session-run.js";
 import { readGatewayRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
 import type { GatewayRequestHandler } from "../../server-methods/types.js";
@@ -60,6 +61,7 @@ import {
   buildRealtimeInstructions,
   buildRealtimeVoiceLaunchOptions,
   buildTalkRealtimeConfig,
+  resolveTalkRealtimeControl,
   resolveTalkRealtimeProviderInstructions,
   resolveTalkClientLaunchError,
 } from "../session-config.js";
@@ -161,6 +163,16 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       clientControl,
     });
     const providerCapabilities = resolution.capabilities;
+    const { brain: effectiveBrain, controlSource } = resolveTalkRealtimeControl(
+      providerCapabilities,
+      "browser-session",
+    );
+    if (brain === "none" && effectiveBrain !== "none") {
+      return rejectRequest(
+        ErrorCodes.INVALID_REQUEST,
+        'This realtime provider requires brain="agent-consult"',
+      );
+    }
     if (wantsGatewayControl && providerCapabilities?.supportsGatewayControl !== true) {
       return rejectRequest(
         ErrorCodes.UNAVAILABLE,
@@ -185,17 +197,15 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       await restoreTalkSessionTarget(request, target, replacement?.source(target).assertCurrent);
       const initialItems = await readTalkRealtimeInitialItems(target, assertTargetCurrent);
       assertTargetCurrent();
-      const controlSource =
-        providerCapabilities?.handlesAgentConsult === true ? "delegation" : "transcript";
       const tools =
-        providerCapabilities?.supportsToolCalls === false
+        effectiveBrain === "none" || providerCapabilities?.supportsToolCalls === false
           ? []
           : [REALTIME_VOICE_AGENT_CONSULT_TOOL, REALTIME_VOICE_AGENT_CONTROL_TOOL];
       if (wantsCameraFrames && tools.length > 0) {
         tools.push(REALTIME_VOICE_DESCRIBE_VIEW_TOOL);
       }
       const instructions =
-        controlSource === "delegation"
+        controlSource !== "transcript"
           ? normalizeOptionalString(providerInstructions)
           : buildRealtimeInstructions(providerInstructions);
       const requestedVoiceSessionId = normalizeOptionalString(params.voiceSessionId);
@@ -217,6 +227,16 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         context,
         hasCurrentClientAuthority,
       });
+      // The realtime model runs on the Gateway's provider credential under the caller's role.
+      if (runAuthority.operatorAuthority?.modelPolicy) {
+        const model =
+          normalizeOptionalString(resolution.providerConfig.model) ??
+          resolution.provider.defaultModel;
+        admitOperatorTurnModel(
+          runAuthority.operatorAuthority,
+          model ? { provider: resolution.provider.id, model } : undefined,
+        );
+      }
       assertTargetCurrent();
       let voiceSessionSource: ClientVoiceSessionSource | undefined;
       let voiceCreation: Promise<string> | undefined;
@@ -303,7 +323,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         context,
         sessionTarget: target,
         ownerConnId,
-        authority: resolveTalkAgentConsultAuthority(client?.connect?.scopes, client),
+        authority: resolveTalkAgentConsultAuthority(client),
         runAuthority,
         getVoiceSessionId: () => activeVoiceSessionId,
         getVoiceSessionSource: () => (logicalSessionCreated ? voiceSessionSource : undefined),
@@ -433,7 +453,9 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         providerConfig: resolution.providerConfig,
         instructions,
         initialItems,
-        runAgentConsult: gatewayControlOwner.runAgentConsult,
+        ...(effectiveBrain === "none"
+          ? {}
+          : { runAgentConsult: gatewayControlOwner.runAgentConsult }),
         ...controlRequest,
         ...(tools.length > 0 ? { tools } : {}),
         ...launchOptions,

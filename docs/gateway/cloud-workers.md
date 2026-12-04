@@ -17,6 +17,8 @@ Open **New Session**, select a repository or **New workspace**, and choose **Clo
 
 The suggested `cloud` profile uses Linux, the smallest advertised standard class, a 4-hour total lifetime, and 45-minute idle timeout and suspend. Warm images are enabled. Edit it later in **Settings → Connections → Cloud environments**. If config reload is disabled, saving schedules a Gateway restart; wait for the profile to become active and retry selection.
 
+When editing an applied profile, **Device class** offers the provider’s advertised choices for the selected operating system when a matching catalog is available. Custom classes remain editable. Changing the backend, binary, or setup command keeps the draft but stops offering choices from the previous configuration until the updated profile is applied.
+
 ### First session
 
 For an eligible Linux repository, the first session provisions its own machine, prepares the selected commit and dependencies, installs the OpenClaw runtime, and starts snapshot capture before enrolling the node. The startup line shows **Preparing cloud environment…**, then **Saving snapshot…**. On supported AWS workers, upload can finish while the session runs; later sessions reuse the snapshot once available. See [first-capture requirements](/gateway/cloud-workers/warm-images#first-session-for-a-repository).
@@ -37,9 +39,9 @@ For private dependencies, configure [setup secrets](/gateway/config-cloud-worker
 
 ## Configuration
 
-**Settings → Connections → Cloud environments** groups snapshots, setup results, and prepared workers by repository. Select a repository to inspect it or use **Cloud device → Change** to choose its default profile. The page updates after the worker plugin activates, including after saving the first suggested profile.
+**Settings → Connections → Cloud environments** groups snapshots, setup results, and prepared workers by repository. Select a repository to inspect it or use **Cloud device → Change** to choose its default profile. If the selected repository disappears from the list, its actions are hidden. Select another repository to inspect it, or keep the page open to see the original repository again if it returns. The page updates after the worker plugin activates, including after saving the first suggested profile.
 
-Expand **Advanced** to manage **Cloud devices**, inspect the **Pool**, change **Snapshot retention**, or inspect **Machine images** without a repository. See [the page's actions](/gateway/cloud-workers/warm-images#inspect-snapshots-in-the-control-ui), [per-repository defaults](/gateway/cloud-workers/per-project-default-profiles), and the [cloud worker configuration reference](/gateway/config-cloud-workers) for profile fields and examples.
+Expand **Advanced** to manage **Cloud devices**, inspect the **Pool**, change **Snapshot retention**, or inspect **Machine images** without a repository. For a non-Crabbox profile or a Crabbox profile without a device class, **Edit** opens that profile in Advanced settings. See [the page's actions](/gateway/cloud-workers/warm-images#inspect-snapshots-in-the-control-ui), [per-repository defaults](/gateway/cloud-workers/per-project-default-profiles), and the [cloud worker configuration reference](/gateway/config-cloud-workers) for profile fields and examples.
 
 Saved settings apply without restarting the Gateway under the default reload policy. With `gateway.reload.mode: "off"`, saving from this page restarts the Gateway; direct config edits require a manual restart. Saving machine settings does not start a build; **Rebuild** prepares an eligible recorded local project.
 
@@ -84,7 +86,7 @@ OpenClaw `worker-turn` sessions can open [portals](/gateway/portals) on node-bac
 
 For a loopback Gateway behind public HTTPS ingress, set `gateway.publicOrigin` to the proxy's bare origin. Cloud node enrollment explicitly asks the shared pairing resolver to prefer public ingress: `plugins.entries.device-pair.config.publicUrl` wins, then `gateway.publicOrigin`, then the existing remote/Tailscale/bind discovery. This preserves cloud enrollment behavior and avoids directing a fresh worker to a private LAN or tailnet address when a public origin is configured. Callers targeting the local Gateway omit the remote URL. HTTP(S) URLs become matching `ws:`/`wss:` pairing endpoints.
 
-Device join codes, `/pair`, and `openclaw qr` use the same resolver's default intent, preserving their advertised addresses: pairing override, preferred remote URL, Tailscale Serve/Funnel, non-preferred remote URL, then bind-derived addresses. They use `gateway.publicOrigin` only as the final fallback before the loopback-only error, so adding a public origin does not change an existing device pairing route.
+[Node join codes](/cli/devices#openclaw-devices-join-code) use `gateway.publicOrigin` as a final fallback after discovery. [Mobile QR pairing](/cli/qr#gateway-url-resolution) prefers a non-loopback sign-in origin when the Gateway requires a verified operator.
 
 Cloud dispatch refuses loopback, link-local, or unspecified Gateway addresses before allocating a machine. If either public URL is behind a reverse proxy, including cloudflared, nginx, or externally managed Tailscale Serve, `gateway.trustedProxies` must include the proxy's source address (typically loopback for a same-host proxy). Otherwise, forwarded client headers cause node enrollment to fail with `proxy_attribution_required`.
 

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { createOpenClawIdAuthority } from "./authority.js";
-import type { StoredClaw } from "./claw-store.js";
 import { linkedClaw, memoryStore, serviceFor, TEST_K_SRV } from "./openclaw-id.test-support.js";
 
 // The K_srv getter each tunnel child (re)start reads, as the service passes it.
@@ -34,8 +33,8 @@ describe("tunnel child restarts for a linked claw", () => {
         }
         return claw.store.read();
       },
-      write: async (next: StoredClaw) => {
-        await claw.store.write(next);
+      write: async (...args: Parameters<typeof claw.store.write>) => {
+        await claw.store.write(...args);
         if (uncertain) {
           throw new Error("acknowledgement lost");
         }
@@ -60,11 +59,33 @@ describe("tunnel child restarts for a linked claw", () => {
     }
   });
 
+  it("start unlinked after a confirmed unlink, not pinned to the old K_srv", async () => {
+    const claw = await linkedClaw();
+    const { service } = serviceFor(
+      claw.authority,
+      { enabled: true, relayUrl: "https://relay.test/" },
+      claw.stateDir,
+    );
+    try {
+      await service.reconcileRuntimePolicy();
+      expect(runtime.boundEndpointKey?.()).toBe(TEST_K_SRV);
+      expect(await service.unlink.run("local_operator", claw.clawId)).toMatchObject({
+        ok: true,
+        unlinked: true,
+      });
+      expect(claw.authority.current()?.binding).toBeNull();
+      expect(runtime.boundEndpointKey?.()).toBeUndefined();
+    } finally {
+      await service.stop();
+    }
+  });
+
   it.each(["initial link", "later write"])(
     "stay on K_srv when %s persistence is uncertain",
     async (phase) => {
       const store = memoryStore();
       let uncertain = false;
+      let pinBeforeAcknowledgement: string | undefined;
       const flaky = {
         read: async () => {
           if (uncertain) {
@@ -72,9 +93,11 @@ describe("tunnel child restarts for a linked claw", () => {
           }
           return store.read();
         },
-        write: async (next: StoredClaw) => {
-          await store.write(next);
+        write: async (...args: Parameters<typeof store.write>) => {
+          await store.write(...args);
           if (uncertain) {
+            // Persistence completed, but the caller still sees the pre-write cached record.
+            pinBeforeAcknowledgement = runtime.boundEndpointKey?.();
             throw new Error("acknowledgement lost");
           }
         },
@@ -103,6 +126,7 @@ describe("tunnel child restarts for a linked claw", () => {
             "uncertain",
           );
         }
+        expect(pinBeforeAcknowledgement).toBe(TEST_K_SRV);
         expect((await store.read())?.binding?.body.k_srv).toBe(TEST_K_SRV);
         expect(owner?.current()).toBeUndefined();
         expect(runtime.boundEndpointKey?.()).toBe(TEST_K_SRV);

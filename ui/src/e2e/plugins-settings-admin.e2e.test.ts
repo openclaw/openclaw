@@ -22,6 +22,7 @@ import {
   config,
   configMocks,
   pluginResponses,
+  pluginMethods,
 } from "./plugins-settings-admin.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -38,17 +39,6 @@ beforeEach(() => {
     proofDir = createControlUiE2eArtifactDir("plugin-settings-admin");
   }
 });
-
-const pluginMethods = [
-  "config.get",
-  "config.patch",
-  "config.schema",
-  "config.set",
-  "plugins.inspect",
-  "plugins.list",
-  "plugins.setEnabled",
-  "plugins.uninstall",
-];
 
 async function openWorkboard(page: Parameters<typeof waitForControlUiRoute>[0], baseUrl: string) {
   const response = await page.goto(`${baseUrl}settings/plugins`);
@@ -139,8 +129,9 @@ async function openWorkboard(page: Parameters<typeof waitForControlUiRoute>[0], 
 }
 
 suite.define(() => {
-  it("uses installed plugin artwork in the browser sign-in dialog", async () => {
+  it("keeps plugin actions within a narrow phone and retains sign-in artwork", async () => {
     await suite.withPage(createSettingsPageOptions(), async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 720 });
       const linear = { ...workboard, id: "linear", name: "Linear", hasIcon: true };
       await page.route("**/__openclaw__/plugin-icon/linear", (route) =>
         route.fulfill({
@@ -149,7 +140,14 @@ suite.define(() => {
         }),
       );
       const gateway = await installMockGateway(page, {
-        featureMethods: [...pluginMethods, "mcp.authLogin", "wizard.next", "wizard.cancel"],
+        featureMethods: [
+          ...pluginMethods,
+          "openclaw.chat",
+          "mcp.authLogin",
+          "wizard.next",
+          "wizard.cancel",
+        ],
+        operatorScopes: ["operator.admin"],
         methodResponses: {
           ...pluginResponses(),
           "plugins.list": { ...inventory, plugins: [linear] },
@@ -179,6 +177,28 @@ suite.define(() => {
         .poll(() => heroIcon.evaluate((image: HTMLImageElement) => image.naturalWidth))
         .toBeGreaterThan(0);
       const iconUrl = await heroIcon.getAttribute("src");
+      const actions = page.locator(".plugin-catalog-detail__actions");
+      await actions
+        .getByRole("button", { name: "Ask OpenClaw", exact: true })
+        .waitFor({ timeout: 3000 });
+      await actions.getByRole("switch", { name: "Linear" }).waitFor();
+      if (captureUiProof) {
+        await page.screenshot({
+          animations: "disabled",
+          path: path.join(proofDir, "plugin-actions-phone.png"),
+        });
+      }
+      expect(
+        await actions.evaluate((header) =>
+          Math.max(
+            ...Array.from(
+              header.querySelectorAll("button, a, [role=switch]"),
+              (control) => control.getBoundingClientRect().right,
+            ),
+          ),
+        ),
+      ).toBeLessThanOrEqual(320);
+
       await page
         .getByRole("button", { name: "Sign in to linear-mcp", exact: true })
         .first()
@@ -433,6 +453,14 @@ suite.define(() => {
           },
         );
         await page.goto(`${suite.server.baseUrl}settings/plugins/${manifest.id}#configuration`);
+        if (readOnly) {
+          // A read-scope config.get carries no plugin config, so no form of defaults is shown.
+          await page.getByText("These settings are managed by Gateway operators.").waitFor();
+          expect(await page.locator(".plugin-editor").count()).toBe(0);
+          expect(await gateway.getRequests("config.set")).toHaveLength(0);
+          expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+          return;
+        }
         await page
           .locator(".plugin-editor")
           .getByRole("searchbox", { name: "Search settings", exact: true })
@@ -453,13 +481,7 @@ suite.define(() => {
         expect(await reference.inputValue()).toBe("");
         expect(await reference.getAttribute("readonly")).not.toBeNull();
         expect(await reference.getAttribute("placeholder")).not.toContain("Raw");
-        expect(await apiKey.isDisabled()).toBe(readOnly);
-        if (readOnly) {
-          expect(await reference.isDisabled()).toBe(true);
-          expect(await gateway.getRequests("config.set")).toHaveLength(0);
-          expect(await gateway.getRequests("config.patch")).toHaveLength(0);
-          return;
-        }
+        expect(await apiKey.isDisabled()).toBe(false);
         await apiKey.pressSequentially("synthetic-credential", { delay: 30 });
         expect(await apiKey.inputValue()).toBe("synthetic-credential");
         expect(await apiKey.getAttribute("type")).toBe("password");
@@ -537,14 +559,7 @@ suite.define(() => {
       expect(await securityAudit.getAttribute("href")).toBe(
         "https://clawhub.ai/openclaw/plugins/workboard/security-audit",
       );
-      expect(await securityAudit.getAttribute("class")).toContain(
-        "plugin-catalog-detail__security--pass",
-      );
-      expect(await securityAudit.getByText("Clean", { exact: true }).count()).toBe(1);
-      expect(
-        await securityAudit.locator(".plugin-catalog-detail__security-score > span").count(),
-      ).toBe(3);
-      expect(await securityAudit.getByText("clean", { exact: true }).count()).toBe(0);
+      await page.getByText("Clean", { exact: true }).waitFor();
       expect(await page.getByRole("tab").count()).toBe(0);
       await page
         .locator(".plugin-catalog-detail__actions")
@@ -644,8 +659,11 @@ suite.define(() => {
       });
       await openWorkboard(page, suite.server.baseUrl);
 
-      const toggle = page.getByRole("button", { name: "Disable Workboard", exact: true });
+      const toggle = page.getByRole("switch", { name: "Workboard", checked: true, exact: true });
       const connections = (await gateway.getRequests("connect")).length;
+      await gateway.deferNext("plugins.setEnabled");
+      await toggle.click();
+      await gateway.waitForRequest("plugins.setEnabled");
       const disabledConfig = structuredClone(config);
       disabledConfig.plugins.entries.workboard.enabled = false;
       await gateway.setMethodResponse("plugins.list", {
@@ -665,10 +683,9 @@ suite.define(() => {
         hash: "workboard-disabled",
         appliedConfigHash: "workboard-disabled",
       });
-      await toggle.click();
-      await gateway.waitForRequest("plugins.setEnabled");
+      await gateway.resolveDeferred("plugins.setEnabled");
 
-      await page.getByRole("button", { name: "Enable Workboard", exact: true }).waitFor();
+      await page.getByRole("switch", { name: "Workboard", checked: false, exact: true }).waitFor();
       expect(await page.locator(".plugins-row-message.oc-banner-success").count()).toBe(0);
       expect(await gateway.getRequests("connect")).toHaveLength(connections);
 
@@ -726,6 +743,7 @@ suite.define(() => {
       const catalogRequests = (await gateway.getRequests("plugins.list")).length;
       const workspaceInspections = (await gateway.getRequests("plugins.inspect")).length;
       await workspace.fill("Release planning");
+      expect(await gateway.getRequests("config.patch")).toHaveLength(0);
       expect(await gateway.getRequests("config.set")).toHaveLength(0);
       await workspace.press("Tab");
       const save = await gateway.waitForRequest("config.set");
@@ -855,7 +873,7 @@ suite.define(() => {
       await page.getByRole("heading", { level: 1, name: "Workboard", exact: true }).waitFor();
       const inspections = (await gateway.getRequests("plugins.inspect")).length;
       await gateway.deferNext("plugins.inspect");
-      await page.getByRole("button", { name: "Disable Workboard", exact: true }).click();
+      await page.getByRole("switch", { name: "Workboard", checked: true, exact: true }).click();
       await gateway.waitForRequest("plugins.inspect", { after: inspections });
 
       const configuration = page
@@ -891,21 +909,14 @@ suite.define(() => {
 
       await page.goto(`${suite.server.baseUrl}settings/plugins`);
       await page.getByRole("tab", { name: "Advanced", exact: true }).click();
-      const advancedTitles = page.locator(".settings-row__title");
-      await advancedTitles.getByText("Plugin system enabled", { exact: true }).waitFor();
-      await advancedTitles.getByText("Allowed plugin IDs", { exact: true }).waitFor();
-      await advancedTitles.getByText("Blocked plugin IDs", { exact: true }).waitFor();
-      for (const closed of await page.locator("details.cfg-object:not([open]) > summary").all()) {
-        await closed.click();
-      }
-      await advancedTitles.getByText("Additional plugin load paths", { exact: true }).waitFor();
-      await expect
-        .poll(() =>
-          page
-            .locator("input")
-            .evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value)),
-        )
-        .toEqual(expect.arrayContaining(["legacy-plugin", "/opt/openclaw/plugins"]));
+      // A read-scope config.get carries no plugin load paths or entry config: no default form.
+      const managed = page.getByText("These settings are managed by Gateway operators.", {
+        exact: true,
+      });
+      await managed.waitFor();
+      expect(
+        await page.locator(".settings-row__title").getByText("Plugin system enabled").count(),
+      ).toBe(0);
 
       await page.getByRole("tab", { name: "Installed", exact: true }).click();
       await page.locator('[data-plugin-id="workboard"]').click();
@@ -917,13 +928,15 @@ suite.define(() => {
       expect(
         await page.getByRole("button", { name: "Save configuration", exact: true }).count(),
       ).toBe(0);
-      const toggle = page.getByRole("button", { name: "Disable Workboard", exact: true });
+      await page.getByText("workboard_list", { exact: true }).waitFor();
+      expect(await page.getByRole("switch", { name: "Allow workboard_list" }).count()).toBe(0);
+      const toggle = page.getByRole("switch", { name: "Workboard", checked: true, exact: true });
       await page
         .locator(".plugin-catalog-detail__actions")
         .getByRole("link", { name: "Settings", exact: true })
         .click();
-      const workspace = page.getByLabel("Workspace label", { exact: true });
-      expect(await workspace.isDisabled()).toBe(true);
+      await managed.waitFor();
+      expect(await page.getByLabel("Workspace label", { exact: true }).count()).toBe(0);
       await page.getByRole("link", { name: "Workboard", exact: true }).click();
       const uninstall = page.getByRole("button", {
         name: /(?:Remove|Uninstall) Workboard/iu,

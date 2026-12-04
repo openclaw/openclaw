@@ -1,5 +1,10 @@
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../../agents/agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../../agents/agent-tool-metadata.js";
 import * as openClawTools from "../../agents/openclaw-tools.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -8,6 +13,7 @@ import {
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../../secrets/provider-env-vars.js";
 import { GATEWAY_OWNER_ONLY_CORE_TOOLS } from "../../security/dangerous-tools.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -83,16 +89,19 @@ it.each([
   },
 );
 
+const maintenanceActions = ["update.run", "restart", "update.cleanup"];
+const fullGatewayActions = [
+  "config.get",
+  "config.schema.lookup",
+  "users.getRole",
+  "users.setRole",
+  ...maintenanceActions,
+];
+
 it.each([
-  [{ profile: "coding" }, ["update.run", "restart", "update.cleanup"]],
-  [
-    { profile: "full" },
-    ["config.get", "config.schema.lookup", "update.run", "restart", "update.cleanup"],
-  ],
-  [
-    { profile: "messaging", alsoAllow: ["gateway"] },
-    ["config.get", "config.schema.lookup", "update.run", "restart", "update.cleanup"],
-  ],
+  [{ profile: "coding" }, maintenanceActions],
+  [{ profile: "full" }, fullGatewayActions],
+  [{ profile: "messaging", alsoAllow: ["gateway"] }, fullGatewayActions],
 ] satisfies Array<[OpenClawConfig["tools"], string[]]>)(
   "limits gateway actions to the skill dispatch policy: %j",
   async (toolPolicy, actions) => {
@@ -153,6 +162,30 @@ it("passes final filtered tool surface to cron jobs", async () => {
     nativeChannelId: "native-room-1",
     sessionConfigSource: "runtime",
   });
+});
+
+it("retains refused definitions without passing their authority to children or cron jobs", async () => {
+  const refused = makeTool("refused_plugin");
+  const callable = makeTool("callable_plugin");
+  for (const tool of [refused, callable]) {
+    setPluginToolMeta(tool, { pluginId: "fixture", optional: false });
+  }
+  createOpenClawToolsAsyncMock.mockResolvedValueOnce([
+    callable,
+    markAgentToolExecutionUnavailable(
+      copyAgentToolMetadata(refused, gateAgentToolExecution(refused, "Unavailable this turn")),
+    ),
+  ]);
+
+  const tools = await dispatch({
+    cfg: { tools: { allow: ["callable_plugin", "refused_plugin"] } },
+  });
+
+  expect(toolNames(tools)).toEqual(["callable_plugin", "refused_plugin"]);
+  expect(lastArgs()?.inheritedToolAllowlist).toEqual(["callable_plugin"]);
+  expect(lastArgs()?.cronCreatorToolAllowlist).toEqual([
+    { name: "callable_plugin", pluginId: "fixture" },
+  ]);
 });
 
 it("carries command skill file identity into tool diagnostics", async () => {

@@ -1,3 +1,4 @@
+import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { applyToolAvailabilityDescriptions } from "../../agents/agent-tools.deferred-followup.js";
 import { resolveEffectiveToolPolicy } from "../../agents/agent-tools.policy.js";
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
@@ -56,7 +57,6 @@ export async function resolveSkillDispatchTools(params: {
   cfg: OpenClawConfig;
   agentId: string;
   agentDir?: string;
-  authProfileStoreSource?: boolean;
   sessionEntry?: SessionEntry;
   sessionKey: string;
   workspaceDir: string;
@@ -84,7 +84,7 @@ export async function resolveSkillDispatchTools(params: {
     providerProfile,
     profileAlsoAllow,
     providerProfileAlsoAllow,
-    gatewayConfigReadAllowed,
+    gatewayManagementActionsAllowed,
   } = resolveEffectiveToolPolicy({
     config: params.cfg,
     sessionKey: params.sessionKey,
@@ -168,7 +168,7 @@ export async function resolveSkillDispatchTools(params: {
     onMessageToolAvailability: (available) => {
       messageToolAvailable = available;
     },
-    gatewayConfigReadAllowed,
+    gatewayManagementActionsAllowed,
     agentSessionKey: params.sessionKey,
     agentChannel: channel,
     questionInputMode: resolveConversationQuestionInputMode({
@@ -183,7 +183,6 @@ export async function resolveSkillDispatchTools(params: {
     agentGroupSpace: params.sessionEntry?.space,
     agentMemberRoleIds: params.message.memberRoleIds,
     agentDir: params.agentDir,
-    authProfileStoreSource: params.authProfileStoreSource,
     workspaceDir: params.workspaceDir,
     config: params.cfg,
     sessionConfigSource: "runtime",
@@ -235,12 +234,13 @@ export async function resolveSkillDispatchTools(params: {
       toolDenylist: explicitDenylist,
     }),
   });
+  const callableTools = policyFiltered.filter(isAgentToolExecutionAvailable);
   if (explicitPolicyList.some(hasRestrictiveAllowPolicy)) {
-    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, policyFiltered);
+    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, callableTools);
   }
   replaceWithEffectiveCronCreatorToolAllowlist(
     cronCreatorToolAllowlist,
-    policyFiltered,
+    callableTools,
     getPluginToolMeta,
   );
   return applyToolAvailabilityDescriptions(

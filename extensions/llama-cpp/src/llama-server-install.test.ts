@@ -7,7 +7,7 @@ import path from "node:path";
 import * as fileDurability from "@openclaw/fs-safe/durability";
 import JSZip from "jszip";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClosedChunkStream } from "../../test-support/streaming-error-response.js";
 
@@ -44,6 +44,7 @@ import {
   sha256File,
   UnsupportedLlamaServerHostError,
 } from "./llama-server-install.js";
+import { MissingLlamaServerLibraryError } from "./runtime-error.js";
 
 type FileHandle = Awaited<ReturnType<typeof fs.open>>;
 const tempRoots: string[] = [];
@@ -123,6 +124,7 @@ function download(
 }
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   mocks.execFile.mockReset();
   vi.unstubAllEnvs();
@@ -190,6 +192,38 @@ function mockDownload(payload: Buffer): ReturnType<typeof vi.fn> {
     release,
   });
   return release;
+}
+
+async function mockStreamingDownload() {
+  const { fetchWithSsrFGuard } = await vi.importActual<
+    typeof import("openclaw/plugin-sdk/ssrf-runtime")
+  >("openclaw/plugin-sdk/ssrf-runtime");
+  const started = createDeferred<{
+    body: ReadableStreamDefaultController<Uint8Array>;
+    signal: AbortSignal;
+  }>();
+  // Keep the real guard's timer and caller-signal composition; fake only network I/O.
+  mocks.fetchWithSsrFGuard.mockImplementation((params) =>
+    fetchWithSsrFGuard({
+      ...params,
+      capture: false,
+      pinDns: false,
+      lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+      fetchImpl: async (_url, init) => {
+        const signal = init?.signal;
+        assert(signal);
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(body) {
+              signal.addEventListener("abort", () => body.error(signal.reason), { once: true });
+              started.resolve({ body, signal });
+            },
+          }),
+        );
+      },
+    }),
+  );
+  return started;
 }
 
 function injectFileHandle(customize: (handle: FileHandle) => void): void {
@@ -366,6 +400,58 @@ describe("managed installer archive admission", () => {
   });
 });
 
+describe("runtime download failures", () => {
+  it.each(["server", "dependency"] as const)(
+    "identifies a blocked %s download and the existing manual repair path",
+    async (stage) => {
+      const { root, asset, runtime } = await createCpuArchive();
+      const originalFetch = mocks.fetchWithSsrFGuard.getMockImplementation()!;
+      const blocked = new Error("upstream connection refused");
+      mocks.fetchWithSsrFGuard.mockImplementation(async (params: { url: string }) => {
+        if (stage === "server" || params.url === runtime.url) {
+          throw blocked;
+        }
+        return await originalFetch(params);
+      });
+      mocks.execFile.mockImplementation(
+        (
+          _command: string,
+          _args: string[],
+          _options: unknown,
+          callback: (error: Error | null, stdout: string, stderr: string) => void,
+        ) => {
+          callback(new Error("missing runtime DLL"), "", "");
+        },
+      );
+      const result = ensureLlamaServerInstalled({ asset });
+      await expect(result).rejects.toThrow(stage === "server" ? asset.name : runtime.name);
+      await expect(result).rejects.toThrow(
+        stage === "server" ? "github.com" : "download.visualstudio.microsoft.com",
+      );
+      await expect(result).rejects.toThrow("If this source is unreachable, check");
+      await expect(result).rejects.toThrow("localService.command");
+      await expect(result).rejects.toThrow("upstream connection refused");
+      await expect(fs.stat(resolveManagedLlamaServerPaths(asset).command)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(await fs.readdir(root)).toEqual([]);
+    },
+  );
+
+  it("preserves cancellation instead of reporting a download failure", async () => {
+    const { root, asset } = await createCpuArchive();
+    const controller = new AbortController();
+    mocks.fetchWithSsrFGuard.mockImplementation(async () => {
+      controller.abort();
+      throw new Error("fetch aborted");
+    });
+    await expect(
+      ensureLlamaServerInstalled({ asset, signal: controller.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(await fs.readdir(root)).toEqual([]);
+  });
+});
+
 describe("cached file integrity", () => {
   it("reuses unchanged verified bytes but detects replacement, edits, and deletion", async () => {
     const { destination } = await createDestination();
@@ -432,6 +518,84 @@ describe("cached file integrity", () => {
 });
 
 describe("downloadVerifiedFile", () => {
+  it("verifies a progressing download that takes forty minutes", async () => {
+    const { destination, root } = await createDestination();
+    const started = await mockStreamingDownload();
+    const chunks = Array.from({ length: 40 }, (_, index) => Buffer.from(`chunk ${index}\n`));
+    const payload = Buffer.concat(chunks);
+    let progress = createDeferred<void>();
+    const onProgress = vi.fn(() => progress.resolve());
+    vi.useFakeTimers();
+    const pending = download(destination, payload, {
+      expectedSize: payload.byteLength,
+      onProgress,
+    });
+    // Observe rejection immediately, including the old total deadline during the loop.
+    const result = pending.catch((error: unknown) => error);
+    const { body, signal } = await started.promise;
+    for (const chunk of chunks) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      if (signal.aborted) {
+        break;
+      }
+      progress = createDeferred<void>();
+      body.enqueue(chunk);
+      await Promise.race([progress.promise, pending]);
+    }
+    if (!signal.aborted) {
+      body.close();
+    }
+    expect(await result).toBeUndefined();
+    await expectFile(destination, payload);
+    expect(await sha256File(destination)).toBe(digest(payload));
+    expect(onProgress).toHaveBeenCalledTimes(40);
+    expect(onProgress).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        downloadedSize: payload.byteLength,
+        totalSize: payload.byteLength,
+      }),
+    );
+    await expectEntries(root, ["model.gguf"]);
+  });
+
+  it("aborts after five idle minutes and removes the partial download", async () => {
+    const { destination, root } = await createDestination();
+    const started = await mockStreamingDownload();
+    const payload = Buffer.from("complete model");
+    const chunk = payload.subarray(0, 4);
+    const progress = createDeferred<void>();
+    const caller = new AbortController();
+    vi.useFakeTimers();
+    const pending = download(destination, payload, {
+      expectedSize: payload.byteLength,
+      signal: caller.signal,
+      onProgress: () => progress.resolve(),
+    });
+    const result = pending.catch((error: unknown) => error);
+    try {
+      const { body, signal } = await started.promise;
+      await vi.advanceTimersByTimeAsync(60_000);
+      body.enqueue(chunk);
+      await Promise.race([progress.promise, pending]);
+
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+      expect(signal.aborted).toBe(false);
+      const entries = await fs.readdir(root);
+      expect(entries).toEqual([expect.stringMatching(/^model\.gguf\.partial-/u)]);
+      await expectFile(path.join(root, entries[0]!), chunk);
+      await expectMissing(destination);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal.aborted).toBe(true);
+      expect(await result).toMatchObject({ name: "TimeoutError" });
+      expect(caller.signal.aborted).toBe(false);
+      await expectEntries(root);
+    } finally {
+      caller.abort();
+      await result;
+    }
+  });
+
   it.each(["partial", "unavailable", "cancelled"] as const)(
     "preserves the previous artifact and removes partial bytes after %s, then permits retry",
     async (outcome) => {
@@ -584,6 +748,7 @@ describe("ensureLlamaServerInstalled", () => {
         throw new Error(detail);
       });
       const failure = await ensureLlamaServerInstalled().catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(MissingLlamaServerLibraryError);
       expect(failure).toBeInstanceOf(Error);
       for (const text of [detail, runtime, remedy, "rerun llama.cpp setup"]) {
         expect(failure).toMatchObject({ message: expect.stringContaining(text) });

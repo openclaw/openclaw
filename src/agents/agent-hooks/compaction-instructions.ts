@@ -1,6 +1,6 @@
 import { truncateCodePoints } from "@openclaw/normalization-core/code-points";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { wrapUntrustedPromptDataBlock } from "../sanitize-for-prompt.js";
+import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 
 const DEFAULT_COMPACTION_INSTRUCTIONS =
   "Write the summary body in the primary language used in the conversation.\n" +
@@ -32,7 +32,7 @@ export function buildCoreCompactionInstructions(
 ): string | undefined {
   const focus = normalizeOptionalString(customInstructions);
   const focusInstructions = focus
-    ? wrapUntrustedPromptDataBlock({
+    ? wrapPromptDataBlock({
         label: "Compaction focus",
         text: resolveCompactionInstructions(focus, undefined),
       })
@@ -40,7 +40,7 @@ export function buildCoreCompactionInstructions(
   const unresolvedRequestInstructions = latestUnresolvedUserRequest
     ? [
         "The run owner will resume this request after compaction. Preserve it as current work.",
-        wrapUntrustedPromptDataBlock({
+        wrapPromptDataBlock({
           label: "Latest unresolved user request",
           text: latestUnresolvedUserRequest,
         }),

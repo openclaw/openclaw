@@ -29,7 +29,6 @@ const { resolveProviders } = vi.hoisted(() => ({
 // mock-isolation: Only fixture providers participate in tool availability, not host credentials.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: resolveProviders,
-  resolveRuntimeWebSearchProviders: resolveProviders,
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -206,12 +205,7 @@ it.each([true, false])(
     using sourceProbe = vi
       .spyOn(authSource, "hasAnyAuthProfileStoreSourceAsync")
       .mockResolvedValue(false);
-    await expectSearch(
-      prepared,
-      prepared,
-      { config: {}, agentDir, authProfileStoreSource: false },
-      { reader },
-    );
+    await expectSearch(prepared, prepared, { config: {}, agentDir }, { reader });
     expect(
       authStore.ensureAuthProfileStoreWithoutExternalProfilesAsync,
     ).toHaveBeenCalledExactlyOnceWith(agentDir, { allowKeychainPrompt: false });

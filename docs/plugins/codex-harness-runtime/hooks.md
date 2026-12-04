@@ -92,6 +92,14 @@ plugin behavior. For the native tool and permission bridge, OpenClaw injects
 per-thread Codex config for `PreToolUse`, `PostToolUse`, `PermissionRequest`,
 and `Stop`.
 
+The Codex plugin owns one table that maps Codex hook tool names to OpenClaw
+tool ids: `Bash` is `exec`, `write_stdin` is `process`, and `spawn_agent` under
+the configured multi-agent V2 namespace (`collaborationspawn_agent` by default,
+or `<tool_namespace>spawn_agent`) is `spawn_agent`. Every relayed event uses
+this table, and the installed Codex hook matchers are built from it. A Codex tool
+name outside the table reaches plugin hooks under its own lowercased name, so
+hooks without a matcher still see it.
+
 Before starting or resuming a thread, OpenClaw prepares the native relay's
 stored MCP approval snapshot and direct publication attempt, then rechecks the
 current run's authority. For local app-servers, if the listener or SQLite locator is unavailable, hook
@@ -165,6 +173,11 @@ Replacement and Gateway restart invalidate old tokens even if a remote file
 cannot be removed. The directory is not a security boundary against compromised
 Harness code running as the same OS user: the callback's restricted authority is
 still required. TLS verification remains enabled and redirects are refused.
+If hook processes can reach the Gateway only through an explicit HTTP proxy, set
+Node's `NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY` (and `NO_PROXY` as needed) in
+their environment. The callback then connects through the proxy's CONNECT
+tunnel on its own unpooled socket; TLS stays end to end, so the proxy sees only
+the Gateway host and port.
 
 When Codex app-server approvals are enabled (`approvalPolicy` is not
 `"never"`), the default injected native hook config omits `PermissionRequest`

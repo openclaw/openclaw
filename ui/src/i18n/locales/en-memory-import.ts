@@ -3,28 +3,6 @@ import { en } from "./en.ts";
 
 // Memory views register their English fallback when loaded, keeping this copy off startup.
 const enMemoryImport = {
-  onboarding: {
-    memoryImport: {
-      title: en.onboarding.memoryImport.title,
-      body: "OpenClaw found memory from other coding agents. Import it into your agent’s workspace?",
-      plannedCount: "{count} ready to import",
-      alreadyImported: "Conflicts: {count}",
-      sourceUnavailable: "Source path unavailable",
-      import: "Import",
-      skip: "Skip for now",
-      reviewDetails: "Review details",
-      importingProvider: "Importing…",
-      providerResult: "Imported {migrated}, skipped {skipped}",
-      providerIncomplete:
-        "Imported {migrated}, skipped {skipped}, {errors} failed, {conflicts} conflicts",
-      providerError: "Couldn’t import memory. Continue setup, then try importing again.\n{error}",
-      connectionChanged:
-        "Import skipped because the Gateway connection changed. Reconnect and try again.",
-      unknownError: "No error details available.",
-      doneTitle: "Memory import finished",
-      doneBody: "Imported {migrated}, skipped {skipped}. Continue setting up OpenClaw.",
-    },
-  },
   memoryImport: {
     unknownCollection: "Memory collection",
     claudeCode: "Claude Code",
@@ -70,12 +48,13 @@ const enMemoryImport = {
     subtitle:
       "Review Codex consolidated memory and Claude Code auto-memory before copying it into OpenClaw.",
     agent: "Destination agent",
+    chooseAgent: "Choose an agent",
     replaceExisting: "Replace existing files",
     replaceHint: "Existing destination files are backed up before replacement.",
     backfill: {
       title: "From past sessions",
       subtitle:
-        "Stage trusted memories from earlier agent sessions. Dreaming promotes the useful ones into long-term memory.",
+        "Import messages into short-term memory. Dreaming can keep useful details in long-term memory.",
       dateRange: "Session date range",
       dateRangeHint: "Leave both dates blank to scan the full available range.",
       from: "From",
@@ -90,12 +69,14 @@ const enMemoryImport = {
       previewTruncated:
         "This preview shows the first bounded batch. Apply continues through the remaining candidates.",
       candidateCount: "Candidates: {count}",
+      legacyMatches:
+        "Some earlier messages couldn’t be matched to a past import, so they were left out to avoid duplicates.",
       noCandidates: "No new trusted session candidates were found.",
-      progress: "Processed {days} days · {staged} staged",
+      progress: "Processed {days} days · {staged} added to short-term memory",
       processedCandidates: "{count} session candidates processed",
       processedDayCountOne: "{count} day processed",
       processedDayCount: "{count} days processed",
-      complete: "{count} staged; promotion happens via dreaming",
+      complete: "Added to short-term memory: {count}",
       rollbackConfirmTitle: "Rollback session backfill?",
       rollbackConfirmDescription:
         "Remove diary entries and staged memories created by session backfill for this agent.",
@@ -111,7 +92,6 @@ const enMemoryImport = {
 export const registerMemoryImportEnglish = Object.assign(
   () => {
     en.memoryImport = enMemoryImport.memoryImport;
-    Object.assign(en.onboarding.memoryImport, enMemoryImport.onboarding.memoryImport);
   },
   { catalog: enMemoryImport },
 );
