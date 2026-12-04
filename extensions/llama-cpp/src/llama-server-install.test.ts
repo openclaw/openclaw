@@ -34,6 +34,7 @@ import {
   LLAMA_SERVER_BUILD,
   LLAMA_SERVER_COMMIT,
   LLAMA_SERVER_RELEASE,
+  findManagedLlamaServerAsset,
   resolveManagedLlamaServerPaths,
   selectLlamaServerAsset,
   type LlamaServerAsset,
@@ -976,6 +977,85 @@ describe("macOS runtime floor", () => {
 });
 
 describe("CUDA runtime selection", () => {
+  it("installs and verifies the Linux ARM64 server and its same-release CUDA libraries", async () => {
+    const root = await createRoot("llama-linux-arm64-cuda-", true);
+    const selected = selectLlamaServerAsset("linux", "arm64", {
+      kind: "cuda",
+      devices: [{ driverVersion: "620.1.0", computeCapability: 12.1 }],
+    });
+    const runtime = selected.dependencies?.[0];
+    assert(runtime?.archive === "tar.gz");
+    const archive = async (archiveRoot: string, files: readonly string[]) => {
+      const stage = path.join(root, "stage", archiveRoot);
+      await fs.mkdir(stage, { recursive: true });
+      await Promise.all(files.map((file) => fs.writeFile(path.join(stage, file), file)));
+      const output = path.join(root, `${archiveRoot}.tar.gz`);
+      tar.c({ file: output, cwd: path.dirname(stage), gzip: true, sync: true }, [archiveRoot]);
+      return await fs.readFile(output);
+    };
+    const server = await archive(selected.archiveRoot, [
+      selected.executable,
+      ...selected.regularFileAliases.map(([source]) => source),
+    ]);
+    const libraries = await archive(runtime.archiveRoot, runtime.files);
+    const urls: string[] = [];
+    mocks.fetchWithSsrFGuard.mockImplementation(async ({ url }: { url: string }) => {
+      urls.push(url);
+      return {
+        response: new Response(new Uint8Array(url.endsWith(runtime.name) ? libraries : server)),
+        release: async () => {},
+      };
+    });
+    vi.spyOn(process.report, "getReport").mockReturnValue({
+      header: { glibcVersionRuntime: "2.39" },
+    });
+    mockCommand(async (command, args) => {
+      if (args[0] === "--version") {
+        return "version: 1.1.1 (build 12977, commit 1579b0254)";
+      }
+      expect(args).toEqual(["--list-devices"]);
+      await expectFile(path.join(path.dirname(command), "libcublasLt.so.13"), "libcublasLt.so.13");
+      return "Available devices:\n  CUDA0: NVIDIA GB10 (65536 MiB, 60000 MiB free)";
+    });
+    const asset = {
+      ...selected,
+      sha256: digest(server),
+      dependencies: [{ ...runtime, sha256: digest(libraries) }],
+    };
+    const { command } = await ensureLlamaServerInstalled({ asset });
+    expect(command).toBe(resolveManagedLlamaServerPaths(asset).command);
+    await expectFile(path.join(path.dirname(command), "libllama.so.1"), "libllama.so.1.1.1");
+    expect(urls).toEqual([
+      `https://github.com/ggml-org/llama.cpp/releases/download/b12977/${selected.name}`,
+      `https://github.com/ggml-org/llama.cpp/releases/download/b12977/${runtime.name}`,
+    ]);
+  });
+
+  it("keeps existing CPU paths while selecting and recovering the Linux ARM64 CUDA build", () => {
+    mocks.resolveLlamaCppDataDir.mockReturnValue(path.resolve(os.tmpdir(), "llama-test"));
+    const cpu = selectLlamaServerAsset("linux", "arm64", { kind: "cpu" });
+    const cuda = selectLlamaServerAsset("linux", "arm64", {
+      kind: "cuda",
+      devices: [{ driverVersion: "620.1.0", computeCapability: 12.1 }],
+    });
+    const cpuPath = resolveManagedLlamaServerPaths(cpu).command;
+    const cudaPath = resolveManagedLlamaServerPaths(cuda).command;
+    expect(cpuPath.endsWith(path.join("b10809", "linux-arm64", "llama-server"))).toBe(true);
+    expect(cudaPath.endsWith(path.join("b12977", "linux-arm64-cuda-13.5", "llama-server"))).toBe(
+      true,
+    );
+    expect(findManagedLlamaServerAsset(cpuPath, "linux", "arm64")).toBe(cpu);
+    expect(findManagedLlamaServerAsset(cudaPath, "linux", "arm64")).toBe(cuda);
+  });
+
+  it("rejects Linux ARM64 CUDA below R620 before any download", () => {
+    expect(() =>
+      selectLlamaServerAsset("linux", "arm64", {
+        kind: "cuda",
+        devices: [{ driverVersion: "615.20.01", computeCapability: 12.1 }],
+      }),
+    ).toThrow(/driver 620\.0/u);
+  });
   it("checks the upstream driver and device contract", () => {
     expect(() =>
       selectLlamaServerAsset("win32", "x64", {

@@ -6,6 +6,18 @@ export const LLAMA_SERVER_RELEASE = "b10809";
 export const LLAMA_SERVER_BUILD = 10_809;
 export const LLAMA_SERVER_COMMIT = "5266f24da75dc449bd56cbed7addb9c8e4a6a73e";
 
+export const DEFAULT_LLAMA_SERVER_VERSION = {
+  release: LLAMA_SERVER_RELEASE,
+  build: LLAMA_SERVER_BUILD,
+  commit: LLAMA_SERVER_COMMIT,
+};
+const LINUX_ARM64_CUDA_VERSION = {
+  release: "b12977",
+  build: 12_977,
+  commit: "1579b02545274244eb159d204218d8dfab37baf0",
+};
+const LINUX_ARM64_CUDA_ARCHIVE = `llama-${LINUX_ARM64_CUDA_VERSION.release}-bin-ubuntu-cuda-13.5-arm64`;
+
 type RegularFileAliases = ReadonlyArray<readonly [source: string, aliases: readonly string[]]>;
 
 export type LlamaServerArchive = {
@@ -25,6 +37,7 @@ export type LlamaServerAsset = LlamaServerArchive & {
   backend: "metal" | "cpu" | "cuda";
   executable: string;
   dependencies?: readonly LlamaServerDependency[];
+  version?: typeof DEFAULT_LLAMA_SERVER_VERSION;
 };
 
 type WindowsVcRuntimeDependency = {
@@ -112,6 +125,14 @@ const LINUX_ALIASES = [
   ["libllama-common.so.0.4.0", ["libllama-common.so.0", "libllama-common.so"]],
 ] as const satisfies RegularFileAliases;
 
+const LINUX_ARM64_CUDA_ALIASES = [
+  ["libllama.so.1.1.1", ["libllama.so.1", "libllama.so"]],
+  ["libggml.so.1.2.0", ["libggml.so.1", "libggml.so"]],
+  ["libmtmd.so.1.1.1", ["libmtmd.so.1", "libmtmd.so"]],
+  ["libggml-base.so.1.2.0", ["libggml-base.so.1", "libggml-base.so"]],
+  ["libllama-common.so.1.1.1", ["libllama-common.so.1", "libllama-common.so"]],
+] as const satisfies RegularFileAliases;
+
 const LLAMA_SERVER_ASSETS: LlamaServerAsset[] = [
   {
     platform: "darwin",
@@ -136,6 +157,37 @@ const LLAMA_SERVER_ASSETS: LlamaServerAsset[] = [
     sizeBytes: 11_175_330,
     executable: "llama-server",
     regularFileAliases: MACOS_ALIASES,
+  },
+  {
+    platform: "linux",
+    arch: "arm64",
+    backend: "cuda",
+    version: LINUX_ARM64_CUDA_VERSION,
+    archive: "tar.gz",
+    archiveRoot: `llama-${LINUX_ARM64_CUDA_VERSION.release}`,
+    name: `${LINUX_ARM64_CUDA_ARCHIVE}.tar.gz`,
+    sha256: "add44c88a3ba71f6738f7d8532786d1281a93606410e6e1cd53dd219828e0ca1",
+    sizeBytes: 228_562_021,
+    executable: "llama-server",
+    regularFileAliases: LINUX_ARM64_CUDA_ALIASES,
+    limits: CUDA_ARCHIVE_LIMITS,
+    dependencies: [
+      {
+        archive: "tar.gz",
+        archiveRoot: `cudart-${LINUX_ARM64_CUDA_ARCHIVE}`,
+        name: `cudart-${LINUX_ARM64_CUDA_ARCHIVE}.tar.gz`,
+        sha256: "30ce779518936d77631f76c507dfe944074b3b1e3018e900c4252377e1378853",
+        sizeBytes: 559_873_948,
+        regularFileAliases: [],
+        files: ["libcublas.so.13", "libcublasLt.so.13", "libcudart.so.13"],
+        limits: {
+          maxArchiveBytes: 540 * MEBIBYTE,
+          maxExtractedBytes: 700 * MEBIBYTE,
+          maxEntryBytes: 625 * MEBIBYTE,
+          maxEntries: 4,
+        },
+      },
+    ],
   },
   {
     platform: "linux",
@@ -225,25 +277,32 @@ export function selectLlamaServerAsset(
   const backend =
     acceleration?.kind ?? (platform === "darwin" && arch === "arm64" ? "metal" : "cpu");
   if (backend === "cuda" && acceleration?.kind === "cuda") {
-    if (platform !== "win32" || arch !== "x64") {
+    const linuxArm64 = platform === "linux" && arch === "arm64";
+    if (!linuxArm64 && (platform !== "win32" || arch !== "x64")) {
       throw new Error(
         `No verified CUDA llama-server ${LLAMA_SERVER_RELEASE} build is available for ${platform}/${arch}. Install a CUDA-enabled llama-server manually and configure its absolute path, or explicitly choose CPU setup.`,
       );
     }
-    // The upstream build uses CUDA 12.4 Update 1 with PTX. Require its full driver
-    // level: CUDA minor-version compatibility does not guarantee PTX JIT support.
+    // Require the matching driver branch. CUDA minor-version compatibility does
+    // not guarantee PTX JIT support.
+    const [minimumMajor, minimumMinor] = linuxArm64 ? ([620, 0] as const) : ([551, 78] as const);
+    const minimumCompute = linuxArm64 ? 7.5 : 5;
     const compatible =
       acceleration.devices.length > 0 &&
       acceleration.devices.every((device) => {
         const version = /^(\d+)\.(\d+)(?:\.\d+)?$/u.exec(device.driverVersion);
         const driver =
           version &&
-          (Number(version[1]) > 551 || (Number(version[1]) === 551 && Number(version[2]) >= 78));
-        return driver && (device.computeCapability === undefined || device.computeCapability >= 5);
+          (Number(version[1]) > minimumMajor ||
+            (Number(version[1]) === minimumMajor && Number(version[2]) >= minimumMinor));
+        return (
+          driver &&
+          (device.computeCapability === undefined || device.computeCapability >= minimumCompute)
+        );
       });
     if (!compatible) {
       throw new Error(
-        "The verified CUDA 12.4 build requires NVIDIA driver 551.78 or newer and compute capability 5.0 or newer. Update the NVIDIA driver, configure a compatible llama-server manually, or explicitly choose CPU setup.",
+        `The verified CUDA ${linuxArm64 ? "13.5" : "12.4"} build requires NVIDIA driver ${linuxArm64 ? "620.0" : "551.78"} or newer and compute capability ${minimumCompute.toFixed(1)} or newer. Update the NVIDIA driver, configure a compatible llama-server manually, or explicitly choose CPU setup.`,
       );
     }
   }
@@ -266,8 +325,8 @@ export function resolveManagedLlamaServerPaths(asset = selectLlamaServerAsset())
 } {
   const installDir = path.join(
     resolveLlamaCppDataDir(),
-    LLAMA_SERVER_RELEASE,
-    `${asset.platform}-${asset.arch}${asset.backend === "cuda" ? "-cuda-12.4" : ""}`,
+    asset.version?.release ?? LLAMA_SERVER_RELEASE,
+    `${asset.platform}-${asset.arch}${asset.backend === "cuda" ? (asset.platform === "linux" ? "-cuda-13.5" : "-cuda-12.4") : ""}`,
   );
   return {
     installDir,

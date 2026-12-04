@@ -17,8 +17,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveLlamaCppDataDir } from "./defaults.js";
 import {
-  LLAMA_SERVER_BUILD,
-  LLAMA_SERVER_COMMIT,
+  DEFAULT_LLAMA_SERVER_VERSION,
   LLAMA_SERVER_RELEASE,
   resolveManagedLlamaServerPaths,
   selectLlamaServerAsset,
@@ -190,10 +189,9 @@ async function assertSupportedMacosRuntime(
   );
 }
 
-function assetUrl(asset: Pick<LlamaServerArchive, "name" | "url">): string {
+function assetUrl(asset: Pick<LlamaServerArchive, "name" | "url">, release: string): string {
   return (
-    asset.url ??
-    `https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_SERVER_RELEASE}/${asset.name}`
+    asset.url ?? `https://github.com/ggml-org/llama.cpp/releases/download/${release}/${asset.name}`
   );
 }
 
@@ -388,14 +386,19 @@ function queryServerVersion(command: string, signal?: AbortSignal): Promise<stri
   return runServerCommand(command, ["--version"], signal, VERSION_TIMEOUT_MS);
 }
 
-function validateServerVersionOutput(command: string, version: string): void {
+function validateServerVersionOutput(
+  command: string,
+  version: string,
+  asset: LlamaServerAsset,
+): void {
+  const expected = asset.version ?? DEFAULT_LLAMA_SERVER_VERSION;
   const versionLine = version.split(/\r?\n/u, 1)[0]?.trim() ?? "";
   const match = versionLine.match(/^version: .+ \(build (\d+), commit ([a-f\d]{9})\)$/u);
   const build = match?.[1] ? Number(match[1]) : undefined;
   const commit = match?.[2];
-  if (build !== LLAMA_SERVER_BUILD || commit !== LLAMA_SERVER_COMMIT.slice(0, 9)) {
+  if (build !== expected.build || commit !== expected.commit.slice(0, 9)) {
     throw new Error(
-      `Unexpected llama-server build at ${command}: expected ${LLAMA_SERVER_RELEASE} (${LLAMA_SERVER_COMMIT.slice(0, 9)}), got ${version || "no version output"}`,
+      `Unexpected llama-server build at ${command}: expected ${expected.release} (${expected.commit.slice(0, 9)}), got ${version || "no version output"}`,
     );
   }
 }
@@ -422,7 +425,7 @@ async function validateInstalledServer(
   asset: LlamaServerAsset,
   signal?: AbortSignal,
 ): Promise<void> {
-  validateServerVersionOutput(command, await queryServerVersion(command, signal));
+  validateServerVersionOutput(command, await queryServerVersion(command, signal), asset);
   await validateCudaServer(command, asset, signal);
 }
 
@@ -436,8 +439,9 @@ async function downloadLlamaServerArchive(
   archive: LlamaServerArchive | LlamaServerDependency,
   destination: string,
   options: LlamaServerInstallOptions,
+  release: string,
 ): Promise<void> {
-  const url = assetUrl(archive);
+  const url = assetUrl(archive, release);
   try {
     await downloadVerifiedFile({
       url,
@@ -493,9 +497,10 @@ async function installLlamaServer(
   const dataDir = resolveLlamaCppDataDir();
   const archivePath = path.join(dataDir, `.download-${randomUUID()}-${asset.name}`);
   const extractDir = path.join(dataDir, `.extract-${randomUUID()}`);
+  const release = asset.version?.release ?? LLAMA_SERVER_RELEASE;
   await fsp.mkdir(dataDir, { recursive: true });
   try {
-    await downloadLlamaServerArchive(asset, archivePath, options);
+    await downloadLlamaServerArchive(asset, archivePath, options, release);
     const serverExtractDir = path.join(extractDir, "server");
     await fsp.mkdir(serverExtractDir, { recursive: true });
     const extractedCommand = path.join(
@@ -509,7 +514,7 @@ async function installLlamaServer(
     ): Promise<void> => {
       options.signal?.throwIfAborted();
       const dependencyArchive = path.join(extractDir, dependency.name);
-      await downloadLlamaServerArchive(dependency, dependencyArchive, options);
+      await downloadLlamaServerArchive(dependency, dependencyArchive, options, release);
       const dependencyExtractDir = path.join(extractDir, `dependency-${index}`);
       await fsp.mkdir(dependencyExtractDir);
       let dependencyRoot: string;
@@ -647,7 +652,7 @@ async function installLlamaServer(
           throw formatVcRuntimeFallbackError(startupError, retryError);
         }
       }
-      validateServerVersionOutput(extractedCommand, version);
+      validateServerVersionOutput(extractedCommand, version, asset);
       await validateCudaServer(extractedCommand, asset, options.signal);
     } else {
       await validateInstalledServer(extractedCommand, asset, options.signal);

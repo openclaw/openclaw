@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { detectLlamaCppHardware } from "./hardware.js";
+import { resolveLlamaCppMemoryBudget } from "./model-catalog.js";
 
 const probes = vi.hoisted(() => ({
   output: "",
@@ -104,6 +105,27 @@ it("counts reclaimable Apple memory once and identifies unified Metal", async ()
   const hardware = await detect();
   expect(hardware.availableMemoryBytes).toBe(3 * GIB);
   expect(hardware.accelerator).toEqual({ kind: "metal" });
+});
+
+it("keeps GB10 eligible when nvidia-smi cannot report dedicated VRAM", async () => {
+  vi.mocked(os.arch).mockReturnValue("arm64");
+  probes.output = "NVIDIA GB10, [N/A], [N/A], 620.1.0, 12.1";
+  vi.spyOn(process, "constrainedMemory").mockReturnValue(8 * GIB);
+  vi.spyOn(process, "availableMemory").mockReturnValue(5 * GIB);
+
+  const hardware = await detect();
+  expect(hardware.accelerator).toEqual({
+    kind: "cuda",
+    devices: [
+      {
+        name: "NVIDIA GB10",
+        unifiedMemory: true,
+        driverVersion: "620.1.0",
+        computeCapability: 12.1,
+      },
+    ],
+  });
+  expect(resolveLlamaCppMemoryBudget(hardware, "cuda")).toBe(5 * GIB);
 });
 
 it.each([

@@ -12,13 +12,16 @@ type LlamaCppAccelerator =
   | { kind: "cpu"; reason: string }
   | {
       kind: "cuda";
-      devices: Array<{
-        name: string;
-        totalMemoryBytes: number;
-        availableMemoryBytes: number;
-        driverVersion: string;
-        computeCapability?: number;
-      }>;
+      devices: Array<
+        {
+          name: string;
+          driverVersion: string;
+          computeCapability?: number;
+        } & (
+          | { unifiedMemory: true }
+          | { unifiedMemory?: false; totalMemoryBytes: number; availableMemoryBytes: number }
+        )
+      >;
     };
 
 export type LlamaCppHardware = {
@@ -151,37 +154,47 @@ async function readAccelerator(
     ],
     signal,
   );
-  const devices = (output?.trim().split(/\r?\n/u) ?? []).slice(0, 32).flatMap((line) => {
-    const fields = line.split(",").map((field) => field.trim());
-    const [total, available, driverVersion, compute] = fields.slice(-4);
-    const name = fields.slice(0, -4).join(", ");
-    const totalMemoryBytes = Number(total) * MIB;
-    const availableMemoryBytes = Number(available) * MIB;
-    const computeCapability = Number(compute);
-    if (
-      !name ||
-      !driverVersion ||
-      !/^\d+(?:\.\d+)+$/u.test(driverVersion) ||
-      !Number.isFinite(totalMemoryBytes) ||
-      !Number.isFinite(availableMemoryBytes) ||
-      totalMemoryBytes <= 0 ||
-      availableMemoryBytes < 0 ||
-      availableMemoryBytes > totalMemoryBytes
-    ) {
-      return [];
-    }
-    return [
-      {
+  const devices = (output?.trim().split(/\r?\n/u) ?? [])
+    .slice(0, 32)
+    .flatMap<Extract<LlamaCppAccelerator, { kind: "cuda" }>["devices"][number]>((line) => {
+      const fields = line.split(",").map((field) => field.trim());
+      const [total, available, driverVersion, compute] = fields.slice(-4);
+      const name = fields.slice(0, -4).join(", ");
+      if (!name || !driverVersion || !/^\d+(?:\.\d+)+$/u.test(driverVersion)) {
+        return [];
+      }
+      const computeCapability = Number(compute);
+      const device = {
         name,
-        totalMemoryBytes,
-        availableMemoryBytes,
         driverVersion,
         ...(Number.isFinite(computeCapability) && computeCapability > 0
           ? { computeCapability }
           : {}),
-      },
-    ];
-  });
+      };
+      // GB10 has unified memory and nvidia-smi cannot report dedicated VRAM.
+      const noDedicatedMemory = /^(?:\[?N\/A\]?|Not Supported)$/iu;
+      if (
+        platform === "linux" &&
+        arch === "arm64" &&
+        /\bGB10\b/iu.test(name) &&
+        noDedicatedMemory.test(total ?? "") &&
+        noDedicatedMemory.test(available ?? "")
+      ) {
+        return [{ ...device, unifiedMemory: true }];
+      }
+      const totalMemoryBytes = Number(total) * MIB;
+      const availableMemoryBytes = Number(available) * MIB;
+      if (
+        !Number.isFinite(totalMemoryBytes) ||
+        !Number.isFinite(availableMemoryBytes) ||
+        totalMemoryBytes <= 0 ||
+        availableMemoryBytes < 0 ||
+        availableMemoryBytes > totalMemoryBytes
+      ) {
+        return [];
+      }
+      return [{ ...device, totalMemoryBytes, availableMemoryBytes }];
+    });
   return devices.length > 0
     ? { kind: "cuda", devices }
     : { kind: "cpu", reason: "nvidia-smi did not report a usable NVIDIA GPU." };

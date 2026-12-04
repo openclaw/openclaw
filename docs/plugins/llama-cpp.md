@@ -176,7 +176,8 @@ Custom embedding models may need more memory and disk space than these budgets.
 | ---------------------------------------------------- | ------------------------- |
 | macOS on Apple silicon                               | Metal with unified memory |
 | macOS on Intel                                       | CPU                       |
-| Linux x64 or arm64                                   | CPU                       |
+| Linux arm64 with a supported NVIDIA GPU              | CUDA 13.5                 |
+| Linux x64 or Linux arm64 without supported CUDA      | CPU                       |
 | Windows x64 with a supported NVIDIA GPU              | CUDA 12.4                 |
 | Windows x64 without supported CUDA, or Windows arm64 | CPU                       |
 
@@ -186,6 +187,13 @@ device discovery. When an NVIDIA GPU has no compatible managed CUDA build,
 setup explains the limitation and names CPU execution in the confirmation.
 For other acceleration backends, run a compatible server yourself and choose
 **Existing llama-server**.
+
+The Linux arm64 CUDA build requires an NVIDIA R620 or newer driver and compute
+capability 7.5 or newer. On GB10 systems such as DGX Spark, setup budgets GPU
+inference from available system memory because there is no separate VRAM pool.
+To switch an existing managed Linux arm64 installation from CPU to CUDA, rerun
+managed setup on the Gateway host. The CPU runtime remains available at its
+original path, and setup reuses verified model files.
 
 Runtime validation allows up to two minutes per executable version check so
 macOS security assessment and Metal initialization can finish after installation
