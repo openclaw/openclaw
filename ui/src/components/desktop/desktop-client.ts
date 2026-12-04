@@ -338,7 +338,10 @@ export class DesktopClient {
     const stopRfb = [
       listen(rfb, "clipboard", (event) => {
         // A guest can publish clipboard changes without a user copying anything.
-        if (retired || rfb.viewOnly || !options.isCurrent()) return;
+        if (retired || rfb.viewOnly || !options.isCurrent()) {
+          return;
+        }
+        // SAFETY: noVNC emits clipboard as a CustomEvent with the decoded text in detail.text.
         const { text } = (event as CustomEvent<{ text: string }>).detail;
         clipboardText = text;
         if (copyRequested && ownsClipboardGesture() && navigator.userActivation?.isActive) {
