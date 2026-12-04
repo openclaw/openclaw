@@ -20,7 +20,7 @@ import {
   type WorkerInferenceTerminalOutcome,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
-import type { AssistantMessage, Usage } from "../llm/types.js";
+import type { Usage } from "../llm/types.js";
 import { createWorkerInferenceStreamAdapter } from "./inference-stream.runtime.js";
 import { createWorkerImageHistory } from "./replay-images.test-support.js";
 import {
@@ -246,7 +246,7 @@ it("tolerates missing text and thinking blocks after a stream gap", async () => 
 
 it("preserves large assistant text, signed thinking, and tool calls", async () => {
   const fixture = createAdapterFixture();
-  const message: AssistantMessage = {
+  const message: Extract<WorkerInferenceTerminalOutcome, { type: "done" }>["message"] = {
     role: "assistant",
     api: "openai-responses",
     ...modelRef,
