@@ -525,6 +525,7 @@ it("grants skill authoring to the first message typed after a Control UI reconne
 it.each([
   { sender: "owner", grant: "none", device: "America/Los_Angeles", utcHour: 14 },
   { sender: "owner", grant: "read", device: "America/Los_Angeles", utcHour: 14 },
+  { sender: "owner", grant: "draft", device: "America/Los_Angeles", utcHour: 14 },
   { sender: "owner", grant: "legacy", device: "America/Los_Angeles", utcHour: 17 },
   { sender: "invitee", grant: "send", device: "Pacific/Kiritimati", utcHour: 19 },
 ] as const)(
@@ -559,14 +560,14 @@ it.each([
       await upsertSessionEntryCore(scope, {
         sessionId: "reminder-session",
         updatedAt: 1,
-        visibility: "shared",
+        visibility: grant === "draft" ? "draft" : "shared",
         createdActor: { type: "human", source: "profile", id: owner.id },
       });
       if (grant !== "none") {
         addSessionMember(scope, {
           identityId: guest.id,
           addedBy: owner.id,
-          access: grant === "legacy" ? undefined : grant,
+          access: grant === "legacy" || grant === "draft" ? undefined : grant,
         });
       }
       const client = createBindingClient({

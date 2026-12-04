@@ -529,6 +529,8 @@ export type GatewayRequestOptions = {
 
 /** Commit-time guard captured by the pre-dispatch session participation check. */
 export type SessionMutationAuthorization = {
+  /** Descriptive sharing fact for this input; never a grant to send. */
+  hasInvitedSessionWriter?: true;
   /** Reuse the exact retained target's membership at synchronous mutation fences. */
   readTargetSharing?: (target: {
     sessionKey: string;

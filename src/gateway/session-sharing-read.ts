@@ -1,9 +1,6 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
-import type {
-  SessionMember,
-  SessionMemberPermissionLevel,
-} from "../../packages/gateway-protocol/src/schema/sessions-sharing.js";
+import type { SessionMemberPermissionLevel } from "../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveParticipationTools } from "../agents/participation-ceiling.js";
 import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
@@ -19,8 +16,6 @@ import {
   prepareUserProfileRoleAuthority,
   prepareUserProfileSelectionAuthority,
 } from "../state/user-channel-identity-operations.js";
-import { profileCatalogPath } from "../state/user-profile-identity.read.js";
-import { readResidentUserProfileRevision } from "../state/user-profile-list.js";
 import type { UserProfileIdentity } from "../state/user-profiles.types.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { readGatewayAccessRevision } from "./gateway-access-revision.js";
@@ -60,47 +55,7 @@ import {
   type withSessionSharingTarget,
 } from "./session-sharing-policy.js";
 import type { GatewaySessionStoreSelection } from "./session-utils-store-retained.js";
-import type { GatewaySessionEntryRead } from "./session-utils-store.js";
 import { authorizeSessionWorkspaceRead } from "./session-workspace-read-policy.js";
-
-/** Explicit human send grants, not role-wide visibility, viewers, or past participation. */
-export function hasInvitedSessionWriter(
-  target: GatewaySessionEntryRead,
-  members: readonly SessionMember[],
-) {
-  const { entry, cfg } = target;
-  if (!entry || !members.length) {
-    return false;
-  }
-  const pathname = profileCatalogPath({});
-  return members.some(({ identityId, access }) => {
-    if (access && access !== "send") {
-      return false;
-    }
-    const profile = readResidentUserProfileRevision(identityId, pathname);
-    if (!profile || isSessionCreatorProfile(entry.createdActor, profile.id)) {
-      return false;
-    }
-    const policy = resolveOperatorRolePolicyForAssignment(
-      profile.id,
-      profile.role ?? null,
-      cfg,
-      profile.githubLogin ?? null,
-      operatorRoleSubject(profile),
-    );
-    return (
-      resolveSessionMemberAccess({
-        policy,
-        scopes: policy?.scopes ?? ["operator.write"],
-        creator: false,
-        admin: false,
-        member: { present: true, access },
-        visibility: resolveSessionVisibility(entry),
-        incognito: entry.incognito || isIncognitoSessionKey(target.canonicalKey),
-      }).access === "send"
-    );
-  });
-}
 
 export function canReceiveSessionEvent(params: {
   cfg: OpenClawConfig;
