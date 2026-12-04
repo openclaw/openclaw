@@ -283,33 +283,52 @@ function resolveShellStringCarrierPayload(argv: string[]): string | null {
  * binds its opaque-interpreter fact to, so it keeps the wrapper-free semantics the
  * policy has always seen. The guard-scoped wrappers (`nice`, `eval`, `flock -c`, ...)
  * live in `buildGuardedPayloadCandidates` instead, so this set never drifts with them.
+ *
+ * The walk carries its own depth like the guard walk: a chain deeper than
+ * `MAX_PAYLOAD_ARGV_DEPTH` reports `incomplete` instead of recursing until the JS stack
+ * overflows, so the same command is judged the same on every host. `incomplete` is never
+ * read as a complete candidate set.
  */
+export type CommandPayloadArgvCandidates = {
+  candidates: string[][];
+  incomplete: boolean;
+};
+
+const MAX_PAYLOAD_ARGV_DEPTH = 512;
+
 export function buildCommandPayloadArgvCandidates(
   argv: string[],
   seenArgv = new Set<string>(),
-): string[][] {
+  depth = 0,
+  maxDepth = MAX_PAYLOAD_ARGV_DEPTH,
+): CommandPayloadArgvCandidates {
   const key = commandArgvKey(argv);
   if (seenArgv.has(key)) {
-    return argv.length > 0 ? [argv] : [];
+    return { candidates: argv.length > 0 ? [argv] : [], incomplete: false };
   }
   seenArgv.add(key);
+  let incomplete = false;
+  const descend = (inner: string[]): string[][] => {
+    if (depth >= maxDepth) {
+      incomplete = true;
+      return [];
+    }
+    const nested = buildCommandPayloadArgvCandidates(inner, seenArgv, depth + 1, maxDepth);
+    incomplete = incomplete || nested.incomplete;
+    return nested.candidates;
+  };
   const assignmentStrippedArgv = stripLeadingEnvAssignments(argv);
   const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv);
   const executableArgv = carriedArgv ?? assignmentStrippedArgv;
-  const carriedCandidates = carriedArgv
-    ? buildCommandPayloadArgvCandidates(carriedArgv, seenArgv)
-    : [];
+  const carriedCandidates = carriedArgv ? descend(carriedArgv) : [];
   const shellWrapperPayload = extractShellWrapperInlineCommand(executableArgv);
-  const shellWrapperCandidates = shellWrapperPayload
-    ? (() => {
-        const innerArgv = splitShellArgs(shellWrapperPayload);
-        return innerArgv
-          ? buildCommandPayloadArgvCandidates(innerArgv, seenArgv)
-          : [[shellWrapperPayload]];
-      })()
-    : [];
+  let shellWrapperCandidates: string[][] = [];
+  if (shellWrapperPayload) {
+    const innerArgv = splitShellArgs(shellWrapperPayload);
+    shellWrapperCandidates = innerArgv ? descend(innerArgv) : [[shellWrapperPayload]];
+  }
   const seenCandidates = new Set<string>();
-  return [
+  const candidates = [
     ...(executableArgv.length > 0 ? [executableArgv] : []),
     ...carriedCandidates,
     ...shellWrapperCandidates,
@@ -324,6 +343,7 @@ export function buildCommandPayloadArgvCandidates(
     seenCandidates.add(candidateKey);
     return true;
   });
+  return { candidates, incomplete };
 }
 
 /** Guard-scoped payload walk: candidates plus the shell lines it must analyze recursively. */
@@ -628,7 +648,13 @@ export function detectOpaqueInterpreterProgram(
   segments: readonly ExecCommandSegment[],
 ): ExecProgramVisibility {
   const opaque = segments.some((segment) => {
-    const candidates = buildCommandPayloadArgvCandidates(segment.argv);
+    const walk = buildCommandPayloadArgvCandidates(segment.argv);
+    if (walk.incomplete) {
+      // The walk reached its depth limit, so a hidden payload cannot be ruled out: the
+      // program is not identified. Same fail-closed direction as the walk that overflowed.
+      return true;
+    }
+    const { candidates } = walk;
     if (!candidates.some(runsProgramOutsideArgv)) {
       return false;
     }

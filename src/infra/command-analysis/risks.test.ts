@@ -21,7 +21,7 @@ function expectNoInlineEval(argv: string[]) {
 }
 
 function expectPayloads(argv: string[], expected: string[][]) {
-  expect(buildCommandPayloadArgvCandidates(argv)).toEqual(expected);
+  expect(buildCommandPayloadArgvCandidates(argv).candidates).toEqual(expected);
 }
 
 function expectGuardCandidates(argv: string[], expectedPayloadArgv: string[]): void {
@@ -249,6 +249,69 @@ describe("command-analysis risks", () => {
     expect(buildGuardedPayloadCandidates(["eval", "echo 'unterminated"]).incomplete).toBe(true);
   });
 
+  it("saturates the policy walk at a named depth limit instead of overflowing the stack", () => {
+    // A flat carrier chain recurses once per `env`; deep enough to overflow the JS stack,
+    // it must stop at the limit and report the walk as incomplete.
+    const deep = [...Array<string>(600).fill("env"), "sqlite3", "db"];
+    const walk = buildCommandPayloadArgvCandidates(deep);
+    expect(walk.incomplete).toBe(true);
+    // Deterministic: the same command yields the same bounded walk on every host.
+    expect(buildCommandPayloadArgvCandidates(deep)).toEqual(walk);
+    // The walk is cut before the innermost payload, so it stays bounded and non-empty.
+    expect(walk.candidates.length).toBeGreaterThan(0);
+    expect(walk.candidates.length).toBeLessThan(600);
+  });
+
+  it("pins the exact depth boundary of the policy walk", () => {
+    const chain = (count: number): string[] => [
+      ...Array<string>(count).fill("env"),
+      "sqlite3",
+      "db",
+    ];
+    // Up to the limit the walk stays complete and names the innermost payload.
+    for (const count of [511, 512]) {
+      const walk = buildCommandPayloadArgvCandidates(chain(count));
+      expect(walk.incomplete).toBe(false);
+      expect(walk.candidates.length).toBe(count);
+      expect(walk.candidates).toContainEqual(["sqlite3", "db"]);
+    }
+    // Past it the walk saturates at the limit and reports itself incomplete, on every input
+    // size instead of overflowing the stack on the large ones.
+    for (const count of [513, 514, 600, 2_000, 16_384]) {
+      const walk = buildCommandPayloadArgvCandidates(chain(count));
+      expect(walk.incomplete).toBe(true);
+      expect(walk.candidates.length).toBe(513);
+    }
+  });
+
+  it("leaves shallow and un-nested payload shapes unchanged", () => {
+    // A flat command keeps its single candidate.
+    expect(buildCommandPayloadArgvCandidates(["sqlite3", "db"])).toEqual({
+      candidates: [["sqlite3", "db"]],
+      incomplete: false,
+    });
+    // A carrier still yields the carried payload.
+    expect(
+      buildCommandPayloadArgvCandidates(["sudo", "python3", "-c", "print(1)"]).candidates,
+    ).toContainEqual(["python3", "-c", "print(1)"]);
+    // A path target is unchanged.
+    expect(
+      buildCommandPayloadArgvCandidates(["sqlite3", "/abs/openclaw.sqlite"]).candidates,
+    ).toContainEqual(["sqlite3", "/abs/openclaw.sqlite"]);
+    // The policy walk keeps its wrapper-free semantics: the guard-scoped wrapper stays visible
+    // as one command instead of being unwrapped here.
+    expect(
+      buildCommandPayloadArgvCandidates(["nice", "-n", "5", "sqlite3", "db"]).candidates,
+    ).toContainEqual(["nice", "-n", "5", "sqlite3", "db"]);
+  });
+
+  it("keeps the policy walk complete below the depth limit", () => {
+    const shallow = [...Array<string>(4).fill("env"), "sqlite3", "db"];
+    const walk = buildCommandPayloadArgvCandidates(shallow);
+    expect(walk.incomplete).toBe(false);
+    expect(walk.candidates).toContainEqual(["sqlite3", "db"]);
+  });
+
   it("checks both effective and original argv for segment inline eval", () => {
     const argv = ["sudo", "python3", "-c", "print(1)"];
     const executable = {
@@ -289,6 +352,15 @@ describe("opaque interpreter programs", () => {
 
   it("returns a fact with no refusal member", () => {
     expectTypeOf(detectOpaqueInterpreterProgram).returns.toEqualTypeOf<{ opaque: boolean }>();
+  });
+
+  it("reads a payload walk that hit its depth limit as opaque, never as absent", () => {
+    const deep = [...Array<string>(600).fill("env"), "python3", "script.py"];
+    const command = `echo hi; ${deep.join(" ")}`;
+    const segments = [segment("echo hi"), segment(command, deep)];
+    expect(() => detectOpaqueInterpreterProgram(command, segments)).not.toThrow();
+    // The hidden interpreter is not ruled out, so the program is not identified.
+    expect(detectOpaqueInterpreterProgram(command, segments).opaque).toBe(true);
   });
 
   it("leaves the approval-policy verdict unchanged behind transparent wrappers", () => {
