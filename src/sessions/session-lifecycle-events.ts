@@ -79,9 +79,10 @@ export function onMaintenanceWorktreeArchive(
   stateDir: string,
   listener: (store?: MaintenanceArchiveStore) => Promise<boolean> | boolean,
 ): () => void {
-  return registerListener(worktreeArchiveListeners, (event) => {
-    return event.stateDir === stateDir && listener(event.store);
-  });
+  const scoped: MaintenanceArchiveListener = (event) =>
+    event.stateDir === stateDir && listener(event.store);
+  worktreeArchiveListeners.add(scoped);
+  return () => worktreeArchiveListeners.delete(scoped);
 }
 export async function emitMaintenanceWorktreeArchive(
   stateDir: string,
