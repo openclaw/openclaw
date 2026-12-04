@@ -147,6 +147,7 @@ export async function linkedClaw(
       record: StoredClaw,
       assertCurrent?: () => void,
       roles?: readonly PreparedMemberRole[],
+      onCommitted?: () => void,
     ) => Promise<void>;
     profiles?: OpenClawIdMemberProfiles;
   } = memoryStore(),
