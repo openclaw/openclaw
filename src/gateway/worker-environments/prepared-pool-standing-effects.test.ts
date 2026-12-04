@@ -369,3 +369,47 @@ it("preserves standing IDs during restart reconstruction while expiry and reques
     "lease:expired",
   ]);
 });
+
+it.each(["load-error", "disabled"] as const)(
+  "keeps ready standing reserves while image policy is unavailable (%s), then reuses them",
+  async (failure) => {
+    const policy = installStandingPolicy(f.config);
+    f.developmentProfile.readyWorkers = 2;
+    const effects = lifecycle();
+    const service = effects.service();
+    await service.setHumanPresence(false);
+    const readyIds = f
+      .reserves()
+      .filter((record) => record.state === "ready")
+      .map((record) => record.environmentId)
+      .toSorted();
+    expect(readyIds).toHaveLength(2);
+    expect(
+      f.reserves().every((record) => record.preparation?.expiresAtMs === Number.MAX_SAFE_INTEGER),
+    ).toBe(true);
+    if (failure === "disabled") {
+      policy.record.enabled = false;
+    } else {
+      policy.record.status = "error";
+    }
+    await service.setHumanPresence(false).catch(() => {});
+    expect(effects.destroy).not.toHaveBeenCalled();
+    for (const environmentId of readyIds) {
+      const record = f.store.get(environmentId)!;
+      expect(record.state).toBe("ready");
+      expect(record.destroyRequestedAtMs).toBeNull();
+    }
+    policy.record.enabled = true;
+    policy.record.status = "loaded";
+    await service.setHumanPresence(false);
+    expect(effects.destroy).not.toHaveBeenCalled();
+    expect(effects.allocate).toHaveBeenCalledTimes(2);
+    expect(
+      f
+        .reserves()
+        .filter((record) => record.state === "ready")
+        .map((record) => record.environmentId)
+        .toSorted(),
+    ).toEqual(readyIds);
+  },
+);

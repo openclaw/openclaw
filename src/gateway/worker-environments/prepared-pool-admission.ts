@@ -107,6 +107,8 @@ export type PassContext = Readonly<{
   preparations: Map<string, AbortController>;
   isAdmitted: () => boolean;
   activeDemand: ReturnType<PassContext["presence"]["current"]>;
+  // The demand read failed: an undefined activeDemand means unknown, not none.
+  demandUnavailable: boolean;
   presenceDeferred: boolean;
   preserveReconstructing: ReturnType<PassContext["presence"]["captureReconstruction"]>;
   inventory: readonly Environment[];
@@ -157,7 +159,7 @@ export function admitSources(ctx: PassContext): Generations {
     ) {
       continue;
     }
-    if (isSupersededPresenceReserve(record, demand)) {
+    if (!ctx.demandUnavailable && isSupersededPresenceReserve(record, demand)) {
       continue;
     }
     const preparation = readWorkerPreparation(record.profileSnapshot);

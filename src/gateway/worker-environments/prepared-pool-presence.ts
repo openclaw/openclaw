@@ -370,7 +370,10 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
     return state;
   };
 
+  // True when the last demand read failed: demand is unknown, not absent.
+  let demandUnavailable = false;
   const currentDemand = (): EffectivePreparedDemand | undefined => {
+    demandUnavailable = false;
     try {
       if (getRepositoryIntegration()?.preparedCapacity === "image") {
         return readStanding();
@@ -387,6 +390,7 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
     } catch {
       // Unavailable policy refuses demand, never inventory expiry or physical cleanup.
       // maintain still reports the admission failure and owns its retry/settlement.
+      demandUnavailable = true;
       return undefined;
     }
   };
@@ -395,6 +399,8 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
     maintain,
     ready: read,
     current: currentDemand,
+    // Valid after current(): the demand read failed, so absence proves nothing.
+    isDemandUnavailable: () => demandUnavailable,
     captureImagePolicy,
     // A pass keeps its reconstruction observation until it finishes, even if admission
     // settles meanwhile. This preserves inventory only, never authorizes provider I/O.

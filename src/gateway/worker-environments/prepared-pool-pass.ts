@@ -94,7 +94,7 @@ async function retain(
     const valid =
       !expired &&
       (reconstructing ||
-        (!isSupersededPresenceReserve(record, ctx.activeDemand) &&
+        ((ctx.demandUnavailable || !isSupersededPresenceReserve(record, ctx.activeDemand)) &&
           generation?.preparation.key === record.preparation.key &&
           (!requireRetention || generation.retention !== undefined || generation.deferred))) &&
       ((record.preparation.purpose === "build" && record.state !== "ready") ||
@@ -275,6 +275,7 @@ export async function runPreparedPoolPass(
   await store.ready();
   signal.throwIfAborted();
   const activeDemand = presence.current();
+  const demandUnavailable = presence.isDemandUnavailable();
   const presenceDeferred = !isAdmitted();
   const inventory = store.list();
   const ctx: PassContext = {
@@ -283,6 +284,7 @@ export async function runPreparedPoolPass(
     preparations,
     isAdmitted,
     activeDemand,
+    demandUnavailable,
     presenceDeferred,
     preserveReconstructing: presence.captureReconstruction(),
     inventory,
