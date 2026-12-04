@@ -69,7 +69,7 @@ const seals = resolveGlobalSingleton(
       retain: (record) => state.registry.changeReferences(record, 1),
       release: releaseReference,
       publish: (record) => state.registry.publish(record),
-      descriptor: (record) => state.registry.descriptors.get(record.identity),
+      descriptor: (record) => state.registry.getDescriptorCustody(record.identity),
     }),
 );
 
@@ -214,7 +214,7 @@ export function bindSqliteDatabaseAdmission(database: DatabaseSync, expected?: s
   }
   // Restore descriptor-held facts before schema tracking initializes the new handle.
   const known = state.registry.records.get(observed);
-  if ((known && !isRetired(known)) || state.registry.descriptors.get(observed)?.facts.size) {
+  if ((known && !isRetired(known)) || state.registry.getDescriptorCustody(observed)?.facts.size) {
     admission(database);
   }
 }
@@ -257,13 +257,12 @@ function retainConnection(database: DatabaseSync, record: Admission): Admission 
         if (publish) {
           exchange(current);
         }
-        const retirement = readSqliteDatabaseGeneration(current, "retired");
-        if (retirement === 0) {
+        if (!isRetired(current)) {
           state.connections.set(database, current);
           retained = true;
           return current;
         }
-        if (retirement !== 2) {
+        if (readSqliteDatabaseGeneration(current, "retired") !== 2) {
           throw new Error("SQLite database admission retired during native open");
         }
       } finally {

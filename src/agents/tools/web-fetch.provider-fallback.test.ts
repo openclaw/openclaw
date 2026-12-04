@@ -398,6 +398,21 @@ describe("web_fetch", () => {
     expect(secondDetails.cached).toBeUndefined();
   });
 
+  it.each([
+    ["download", "application/pdf", "%PDF-1.6"],
+    ["report.docx?download=1", "application/octet-stream", "PK\x03\x04"],
+  ])("reads document %s through a provider or reports that it cannot", async (path, type, body) => {
+    global.fetch = withFetchPreconnect(
+      vi.fn(async () => new Response(body, { headers: { "content-type": type } })),
+    );
+    const tool = fallbackTool({ cacheTtlMinutes: 0 });
+    await expect(execute(tool, path)).rejects.toThrow(/document/i);
+    setProvider(async () => ({ text: "Quarterly revenue: 42" }));
+    expect((await execute(tool, path)).details).toMatchObject({
+      text: expect.stringContaining("Quarterly revenue: 42"),
+    });
+  });
+
   it("does not pass operator request headers to provider fallbacks", async () => {
     failDirectFetch();
     const providerExecute = vi.fn(async (_input: unknown) => ({ text: "provider body" }));

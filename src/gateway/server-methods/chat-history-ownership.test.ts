@@ -1,6 +1,7 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
+import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -37,6 +38,28 @@ async function seed(agentId: string, sessionKey: string, sessionId: string, cont
   }
   return scope;
 }
+
+it("reads a linked predecessor across two resets and refuses a detached same-key transcript", async () => {
+  await withHistoryState(async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const key = "agent:main:field-notes";
+    const first = await seed("main", key, "first", "Original note");
+    const detached = await seed("main", key, "detached", "Separate note");
+    const middle = await seed("main", key, "middle");
+    await upsertSessionEntryCore(middle, { previousSessionId: first.sessionId });
+    await seed("main", key, "current");
+    const request = historyRpc(await createHistoryReadContext(), key);
+    const client = identifiedClient("field-reader");
+    client.connect.scopes = ["operator.read"];
+    const read = (sessionId: string) =>
+      request("chat.history", { sessionId, messageId: `${sessionId}-message` }, { client });
+    expectHistoryPayload(await read(first.sessionId), {
+      messages: [expect.objectContaining({ content: "Original note" })],
+    });
+    expectWrongSession(await read(detached.sessionId));
+  });
+});
+
 it.each(["retained", " global ", " unknown "])(
   "keeps the retained legacy-key reader available for %s",
   async (storedKey) => {

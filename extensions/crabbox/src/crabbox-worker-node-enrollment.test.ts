@@ -455,6 +455,12 @@ exit ${testCase.status}`,
     }
   });
 
+  it("reports why tar rejected a downloaded bundle", async () => {
+    const { nodeBootstrap } = await serveArtifact(Buffer.from("not a compressed archive"));
+    const result = await enroll(testHome().home, { ...nodeBootstrap, install: "bundle" });
+    expectFailure(result, /not in gzip format|unrecognized archive format/i);
+  });
+
   it("installs and reuses a bundle beside a retained npm runtime without rerunning npm", async () => {
     const bytes = await createNodePackageFixture(
       (prefix) => tempDirs.make(prefix),
