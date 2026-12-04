@@ -3616,6 +3616,14 @@ class NodeRuntime internal constructor(
     notificationOutbox.updatePolicy { prefs.setNotificationForwardingPackages(normalized.toList()) }
   }
 
+  fun notificationForwardingSessionKey(): String? = prefs.notificationForwardingSessionKey()
+
+  fun setNotificationForwardingSessionKey(value: String?) {
+    val normalized = value?.trim()?.takeIf(String::isNotEmpty)
+    if (prefs.notificationForwardingSessionKey() == normalized) return
+    notificationOutbox.updatePolicy { prefs.setNotificationForwardingSessionKey(normalized) }
+  }
+
   fun setNotificationForwardingQuietHours(
     enabled: Boolean,
     start: String,
