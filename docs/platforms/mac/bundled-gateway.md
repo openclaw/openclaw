@@ -488,6 +488,13 @@ Local connections prefer configured `gateway.auth.token` or
 matching Gateway startup. Environment credentials are fallbacks when no
 configured credential resolves. Remote connections keep environment overrides.
 
+If your token comes from a file, a command, or the secret store, the Mac app
+may say it can’t read the token even though the Gateway is running. To reconnect,
+make the same token available to both the app and the Gateway in an environment
+variable, such as `LOCAL_GATEWAY_TOKEN`. Change `gateway.auth.token` to refer to
+that variable (`"${LOCAL_GATEWAY_TOKEN}"`), then reopen the app. Setting the
+variable alone won’t override the old source.
+
 If token authentication is selected or implicit and no credentials exist in
 config or the child environment, the app saves a token before starting its
 Gateway. Failure to save stops setup with a retryable error. Existing credentials,

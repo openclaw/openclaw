@@ -13,6 +13,7 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { isRecordedModelFallbackStop } from "../../agents/model-fallback-stop.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { SessionTranscriptMessageCommittedError } from "../../agents/sessions/session-manager-message-error.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -645,6 +646,12 @@ describe("worker turn execution", () => {
       });
       const provider = credentialedProvider(tunnel);
       const input = turn("launch-tool-negotiation");
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider: input.provider,
+        modelId: input.model,
+        runtime: "openclaw",
+        policy: { resolveModelProfileClasses: ({ classes }) => classes },
+      });
       const agentWorkspace = path.join(root, "agent-bootstrap");
       // The selected checkout shares the agent repository, so its bootstrap files own identity.
       const gitDir = path.join(agentWorkspace, ".git", "worktrees", "worker");
@@ -663,6 +670,7 @@ describe("worker turn execution", () => {
         await expect(
           execute(provider, {
             ...input,
+            preparedModelProfile,
             toolsAllow: declared
               ? [...CORE_WORKER_LAUNCH_TOOL_NAMES, "sessions_list", "github_identity_status"]
               : undefined,
@@ -679,6 +687,8 @@ describe("worker turn execution", () => {
         ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
         const request = launchTurn.mock.calls[0]![0];
         const { systemPrompt, prompt, runtimeContext } = request.plan.assignment;
+        expect(request.plan.assignment).not.toHaveProperty("preparedModelProfile");
+        expect(request.plan.assignment).not.toHaveProperty("policy");
         expect(systemPrompt).toContain("You are a personal assistant running inside OpenClaw.");
         expect(systemPrompt).not.toContain("Canonical agent instructions.");
         expect(systemPrompt).not.toContain("Canonical agent identity.");

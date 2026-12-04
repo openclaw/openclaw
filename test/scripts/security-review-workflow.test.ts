@@ -549,8 +549,12 @@ describe("security review workflow trust boundaries", () => {
     const membershipSteps = steps.filter((step) =>
       ["membership-token", "membership-token-fallback"].includes(step.id ?? ""),
     );
-    expect(membershipSteps.map((step) => step.with?.["app-id"])).toEqual(["2729701", "2971289"]);
+    expect(membershipSteps.map((step) => step.with?.["client-id"])).toEqual([
+      "Iv23liqHwxPRQvijJgQH",
+      "Iv23ligq9c5OOL43NyqQ",
+    ]);
     for (const step of membershipSteps) {
+      expect(step.with).not.toHaveProperty("app-id");
       expect(step.uses).toMatch(/^actions\/create-github-app-token@[a-f0-9]{40}$/u);
       expect(Object.entries(step.with!).filter(([key]) => key.startsWith("permission-"))).toEqual([
         ["permission-members", "read"],
@@ -834,10 +838,13 @@ describe("security review ownership", () => {
       ".gitignore",
       "docs/gateway/secrets.md",
     ].map((path) => ({ path, owners: [] })),
-    {
-      path: ".github/workflows/openclaw-npm-release.yml",
-      owners: ["@openclaw/openclaw-release-managers"],
-    },
+    ...[
+      ".github/workflows/openclaw-npm-release.yml",
+      "docs/reference/RELEASING.md",
+      "scripts/openclaw-npm-publish.sh",
+      "scripts/openclaw-npm-release-check.ts",
+      "scripts/release-check.ts",
+    ].map((path) => ({ path, owners: ["@openclaw/release-managers-openclaw"] })),
   ])("keeps the designated review authority for $path", ({ path, owners }) => {
     expect(ownersFor(path)).toEqual(owners);
   });

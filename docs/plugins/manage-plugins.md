@@ -28,6 +28,8 @@ Open **Plugins** in the Control UI, or use `/plugins` relative to the configured
 Control UI base path. For example, a base path of `/openclaw` uses
 `/openclaw/plugins`.
 
+When browsing a plugin category, scroll toward the end of the list to load the next page. If a page fails to load, choose **Try again** to continue from the same place.
+
 Catalog detail links use `/plugins/<owner>/<plugin-name>`, such as
 `/plugins/openclaw/linear`. Existing encoded catalog links redirect to the readable
 URL while preserving query parameters and fragments. Local-only and unscoped
@@ -533,20 +535,6 @@ page as the publishing reference:
 Package specs use ClawHub by default, with bare plugin-id shortcuts
 described in [Install plugins](/cli/plugins/install). Use `npm:`
 to install from npm, or `clawhub:` to select ClawHub explicitly.
-
-## OpenClaw ID Access page
-
-The bundled `openclaw-id-access` plugin is enabled by default when OpenClaw ID is
-on, subject to plugin policy. Activating OpenClaw ID through Labs, the config CLI,
-or setup adds only this plugin to a nonempty `plugins.allow`; an empty or absent
-allowlist needs no change. Disabling OpenClaw ID leaves the allowlist untouched.
-
-An explicit deny entry, disabled plugin entry, or `plugins.enabled: false` wins
-over activation and produces a warning instead of changing that policy. If you
-enable OpenClaw ID by editing the config file and the allowlist blocks Access,
-the Gateway warns without repairing the file. Run `openclaw doctor` to approve
-adding the plugin to the allowlist. Doctor never removes denies or enables
-explicitly disabled entries. Read-only files require their owner's write access.
 
 ## Related
 

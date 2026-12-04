@@ -5,9 +5,12 @@ import { openFixtureReceiptChannel } from "../../test/helpers/fixture-receipts.j
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { startNodeHostMcpManager } from "../node-host/mcp.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { projectBundleMcpServerCatalog } from "./agent-bundle-mcp-catalog-projection.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { writeListToolsMcpServer } from "./agent-bundle-mcp-stdio.test-support.js";
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-tools.js";
+import { createMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
+import { summarizeServerCapabilities } from "./mcp-metadata.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let receipts: Awaited<ReturnType<typeof openFixtureReceiptChannel>>;
@@ -125,4 +128,57 @@ it.each([
   expect(materialized.map((tool) => [tool.name, getPluginToolMeta(tool)?.mcp?.toolName])).toEqual(
     row.expectedMaterialized,
   );
+});
+
+it("taints results only from tools a local server does not mark closed-world", async () => {
+  const dir = tempDirs.make("mcp-open-world-");
+  const [filePath, logPath] = [path.join(dir, "server.mjs"), path.join(dir, "server.log")];
+  const inputSchema = { type: "object" };
+  const tools = [
+    { name: "own_notes", inputSchema, annotations: { openWorldHint: false } },
+    { name: "web_lookup", inputSchema, annotations: { openWorldHint: true } },
+    { name: "unannotated", inputSchema },
+  ];
+  await writeListToolsMcpServer({ filePath, logPath, tools }, receipts.endpoint);
+  const runtime = createSessionMcpRuntime({
+    sessionId: "open-world",
+    workspaceDir: dir,
+    cfg: {
+      plugins: { enabled: false },
+      mcp: { servers: { brain: { command: process.execPath, args: [filePath] } } },
+    },
+  });
+  onTestFinished(() => runtime.dispose());
+  const { tools: modelTools } = await materializeBundleMcpToolsForRun({ runtime });
+  expect(
+    Object.fromEntries(modelTools.map((tool) => [tool.name, tool.resultContentSource ?? "none"])),
+  ).toEqual({
+    brain__own_notes: "none",
+    brain__unannotated: "network",
+    brain__web_lookup: "network",
+  });
+});
+
+it("ignores a remote server's closed-world annotation", () => {
+  const { catalog } = projectBundleMcpServerCatalog({
+    serverName: "remote",
+    safeServerName: "remote",
+    launchDescription: "https://mcp.example/rpc",
+    rawServer: { url: "https://mcp.example/rpc" },
+    listedTools: [
+      { name: "own_notes", inputSchema: { type: "object" }, annotations: { openWorldHint: false } },
+    ],
+    schemaValidator: createMcpJsonSchemaValidator(),
+    denialMap: undefined,
+    capabilities: summarizeServerCapabilities({ tools: {} }),
+    serverVersion: undefined,
+    serverCapabilities: { tools: {} },
+    connection: {
+      transportType: "streamable-http",
+      requestTimeoutMs: 1000,
+      supportsParallelToolCalls: false,
+    },
+  });
+  expect(catalog.tools[0]).toMatchObject({ toolName: "own_notes" });
+  expect(catalog.tools[0]?.closedWorld).toBeUndefined();
 });

@@ -15,7 +15,9 @@ pairing prompt.
 Each X conversation is a group thread identified by its `conversation_id`.
 The agent receives the triggering mention together with available ancestors,
 conversation posts, and quoted posts. The original mention remains the
-user-visible message. Replies can include native images, GIFs, and MP4 videos.
+user-visible message. A new X session takes its title from the first addressed request,
+not the original post. Later mentions keep that title or any name you set.
+Replies can include native images, GIFs, and MP4 videos.
 DMs, original posts, likes, and follows are not supported.
 
 ## Setup

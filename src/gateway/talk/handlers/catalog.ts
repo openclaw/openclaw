@@ -383,6 +383,9 @@ async function buildTalkCatalog(
                   surface: realtimeSurface,
                 })
               : provider.capabilities;
+          const supportsBrowserSession = Boolean(
+            capabilities?.supportsBrowserSession ?? provider.createBrowserSession,
+          );
           const entry: Record<string, unknown> = {
             id: provider.id,
             label: provider.label,
@@ -397,10 +400,13 @@ async function buildTalkCatalog(
                   surface: realtimeSurface,
                 }).catch(onReadinessError))),
             modes: ["realtime"],
-            brains: [resolveRealtimeVoiceProviderBrain(capabilities)],
-            supportsBrowserSession: Boolean(
-              capabilities?.supportsBrowserSession ?? provider.createBrowserSession,
-            ),
+            brains: [
+              resolveRealtimeVoiceProviderBrain(
+                capabilities,
+                supportsBrowserSession ? realtimeSurface : "gateway-relay",
+              ),
+            ],
+            supportsBrowserSession,
           };
           if (entry.configured && realtimeSurface === "browser-session") {
             const authRoute = await readInternalRealtimeVoiceProviderApi(provider)

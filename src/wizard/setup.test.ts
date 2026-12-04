@@ -16,6 +16,7 @@ import { createConfigFileSnapshot } from "../config/io.snapshot-shared.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewaySshRemotePort } from "../gateway/connection-details.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { PluginCompatibilityNotice } from "../plugins/status.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
@@ -509,6 +510,25 @@ describe("runSetupWizard", () => {
     runWizard,
     createRuntime,
     readInitialConfig,
+  });
+
+  it("leaves the saved configuration alone when the existing agent needs migration", async () => {
+    const stateDir = await makeCaseDir("old-agent-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const agentDir = path.join(stateDir, "agents", "main", "agent");
+    await fs.mkdir(agentDir, { recursive: true });
+    {
+      using db = openNodeSqliteDatabase(path.join(agentDir, "openclaw-agent.sqlite"));
+      db.exec(
+        "CREATE TABLE schema_meta(meta_key TEXT, role TEXT, schema_version INTEGER, agent_id TEXT);" +
+          "INSERT INTO schema_meta VALUES ('primary','agent',43,'main'); PRAGMA user_version=43",
+      );
+    }
+    readExistingModel();
+    const prompter = buildWizardPrompter();
+    await runWizard({ mode: "local" }, createRuntime(), prompter);
+    expect(persistedWizardConfigs()).toEqual([]);
+    expect(prompter.outro).toHaveBeenCalledWith(expect.stringContaining("doctor --fix"));
   });
 
   const configuredRemoteProbeArgs = {
