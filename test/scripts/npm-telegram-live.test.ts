@@ -22,7 +22,7 @@ function mkTempRoot() {
   return root;
 }
 
-function runHotpathCandidate(consentSupported: boolean) {
+function runHotpathCandidate(consentSupported: boolean, candidateVersion?: string) {
   const root = mkTempRoot();
   const script = readFileSync(DOCKER_SCRIPT_PATH, "utf8");
   const hotpath = script.slice(
@@ -55,11 +55,20 @@ ${hotpath}`,
         ARGV_LOG: path.join(root, "argv.log"),
         CONSENT_SUPPORTED: consentSupported ? "1" : "0",
         FIXTURE_ROOT: root,
+        OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: candidateVersion ? root : "",
+        OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: candidateVersion ?? "",
       },
     },
   );
   return readFileSync(path.join(root, "argv.log"), "utf8").trim().split("\n");
 }
+
+it("installs the exact sealed Codex companion for mounted candidates", () => {
+  const calls = runHotpathCandidate(true, "2026.10.35");
+  expect(
+    calls.filter((call) => call.startsWith("plugins install ") && !call.endsWith(" --help")),
+  ).toEqual(["plugins install npm:@openclaw/codex@2026.10.35 --pin --accept-capabilities"]);
+});
 
 afterEach(() => {
   for (const root of tempRoots.splice(0)) {
