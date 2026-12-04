@@ -134,22 +134,18 @@ function admitAgentPostgres(
       minReader: FRESH_AGENT_MIN_READER,
     });
   }
-  const metadata = readExistingAgentSchemaMeta(db);
-  assertCurrentAgentSchemaMetadata(
-    metadata,
-    agentId ?? metadata?.agentId ?? "",
-    pathname,
-    agentEngineSchema.version,
-  );
   const facts = getPostgresPhysicalFacts(db);
-  if (
-    !facts ||
-    facts.version < agentEngineSchema.version ||
-    facts.minReader > agentEngineSchema.version ||
-    metadata?.schemaVersion !== facts.version
-  ) {
+  const metadata = readExistingAgentSchemaMeta(db);
+  if (!facts || metadata?.schemaVersion !== facts.version) {
     throw new Error("Agent database has no current PostgreSQL schema admission");
   }
+  // Engine admission verified the selected schema and reader floor, including on historical reads.
+  assertCurrentAgentSchemaMetadata(
+    metadata,
+    agentId ?? metadata.agentId ?? "",
+    pathname,
+    Math.min(facts.version, agentEngineSchema.version),
+  );
   // Nested worker writes must see the identity anchor's completed native admission.
   admitSqliteSchema(db.anchor);
 }
@@ -159,7 +155,7 @@ export function openAgentEngineStore(
   anchor: DatabaseSync,
   agentId: string | undefined,
   pathname: string,
-  existingOnly = false,
+  existingOnly: boolean | "inspect" = false,
   closeOnFailure?: (db: PostgresSqlConnection, error: unknown) => never,
   /** Short read-only leases may retain an idle PostgreSQL transport in this worker. */
   reusePostgresConnection = false,
@@ -183,7 +179,8 @@ export function openAgentEngineStore(
       anchor,
       schema: agentEngineSchema,
       input,
-      existingOnly: existingOnly || retainedPostgres,
+      existingOnly: Boolean(existingOnly || retainedPostgres),
+      existingVersion: existingOnly === "inspect",
       reusePostgresConnection,
       closeOnFailure,
       assertMigrationCurrent: assertAgentDatabaseMaintenanceAuthority,

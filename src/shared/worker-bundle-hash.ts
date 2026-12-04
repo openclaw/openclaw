@@ -22,6 +22,7 @@ export const WORKER_BUNDLE_ARTIFACT_PATHS = [
   "code-mode-node.worker.mjs",
   "code-mode-quickjs.worker.mjs",
   "file-log.worker.mjs",
+  "fs-safe-copy.worker.mjs",
   "openclaw-state-read.worker.mjs",
   "worker-native-lifecycle.worker.mjs",
   WORKER_BUNDLE_FILE_TOOL_PLANNING_PATH,
