@@ -62,3 +62,14 @@ it("rejects skill roots outside package ownership", () => {
   );
   expect(resolveSkillTreeHardlinkPolicy({ source: "unknown", baseDir: directory })).toBe("reject");
 });
+
+it("ignores package metadata declared by the evaluated skill tree", async () => {
+  const projectRoot = tempDirs.make("skill-hardlink-project-");
+  const skillDir = path.join(projectRoot, "skills", "demo");
+  await fs.mkdir(skillDir, { recursive: true });
+  await fs.writeFile(path.join(projectRoot, "package.json"), JSON.stringify({ name: "openclaw" }));
+  expect(resolveSkillTreeHardlinkPolicy({ source: "workspace", baseDir: skillDir })).toBe("reject");
+  expect(resolveSkillTreeHardlinkPolicy({ source: "openclaw-extra", baseDir: skillDir })).toBe(
+    "reject",
+  );
+});

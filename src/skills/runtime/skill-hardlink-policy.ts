@@ -35,6 +35,9 @@ export function resolveSkillTreeHardlinkPolicy(
   // Extension-provided skills arrive as `openclaw-extra`, so a source-only rule
   // misses their package-root trees. Trust canonical package ownership instead,
   // following `plugin-sdk/facade-loader.ts`.
+  // The evaluated tree must never be a discovery hint: package roots come from
+  // the running installation only, so a project that declares `name: "openclaw"`
+  // cannot promote its own skill directories into trusted roots.
   const rootRealPath = safeRealpathSync(skill.baseDir);
   if (!rootRealPath) {
     return "reject";
@@ -42,7 +45,6 @@ export function resolveSkillTreeHardlinkPolicy(
   return resolveOpenClawPackageRootsSync({
     moduleUrl: import.meta.url,
     argv1: process.argv[1],
-    cwd: skill.baseDir,
   }).some((packageRoot) => isPathInside(safeRealpathSync(packageRoot) ?? packageRoot, rootRealPath))
     ? "allow"
     : "reject";

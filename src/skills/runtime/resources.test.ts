@@ -50,7 +50,7 @@ async function loadSnapshot(config?: OpenClawConfig) {
   return await buildSkillSnapshot(workspace, { entries, config });
 }
 /** Load workspace entries while rewriting the delivered record (discovery provenance, root). */
-function loadEntries(overrides: { source?: string; baseDir?: string; filePath?: string }) {
+function loadEntries(overrides: { source?: string; baseDir?: string; filePath?: string } = {}) {
   const entries = loadWorkspaceSkills(workspace, { workspaceOnly: true });
   for (const entry of entries) {
     Object.assign(entry.skill, overrides);
@@ -502,6 +502,23 @@ it.runIf(process.platform !== "win32")(
     } finally {
       roots.mockRestore();
     }
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "keeps rejecting hardlinked workspace skills under a self-declared openclaw package",
+  async () => {
+    const directory = await writeSkill("self-trusted");
+    const entries = loadEntries();
+    // A user project that claims the package name must not promote its own skills.
+    await fs.writeFile(path.join(workspace, "package.json"), JSON.stringify({ name: "openclaw" }));
+    const cached = path.join(workspace, "package-cache", "self-trusted-SKILL.md");
+    await fs.mkdir(path.dirname(cached), { recursive: true });
+    await fs.link(path.join(directory, "SKILL.md"), cached);
+    const snapshot = await buildSkillSnapshot(workspace, { entries });
+    await expect(prepare(snapshot)).rejects.toMatchObject(
+      invalidBundle(/skill="self-trusted".*hardlink/s),
+    );
   },
 );
 
