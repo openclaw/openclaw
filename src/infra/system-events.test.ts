@@ -311,6 +311,15 @@ describe("system events (session routing)", () => {
     expect(peekSystemEvents(key)).toEqual(["Posted: <boundary 3> bye", "Kept: <boundary 1> hi"]);
   });
 
+  it("keeps dedupeText host-internal on the Plugin SDK enqueue path", () => {
+    const options = { sessionKey: key, contextKey: "plugin:a" };
+    for (const text of ["Plugin <boundary 1>", "Plugin <boundary 2>"]) {
+      // @ts-expect-error dedupeText is not a published Plugin SDK option
+      expect(enqueueSdk(text, { ...options, dedupeText: "Same" })).toBe(true);
+    }
+    expect(peekSystemEvents(key)).toEqual(["Plugin <boundary 1>", "Plugin <boundary 2>"]);
+  });
+
   it("normalizes structural case without changing opaque channel IDs", () => {
     expect(enqueueSystemEvent("Global", { sessionKey: "AGENT:Ops:GLOBAL" })).toBe(true);
     expect(enqueueSystemEvent("Global", { sessionKey: "agent:ops:global" })).toBe(false);

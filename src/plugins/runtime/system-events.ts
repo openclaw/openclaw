@@ -23,28 +23,41 @@ function resolveSystemEventSessionKey(sessionKey: string, agentId?: string): str
   );
 }
 
+/** `dedupeText` stays host-internal: it is not part of the published Plugin SDK options. */
+type SdkSystemEventOptions = Omit<Parameters<typeof events.enqueueSystemEvent>[1], "dedupeText">;
+type SdkSystemEventEntryOptions = Omit<
+  Parameters<typeof events.enqueueSystemEventEntry>[1],
+  "dedupeText"
+>;
+
+/** Drops `dedupeText` that an untyped caller passes, so it never reaches the host queue. */
+function withoutDedupeText<T extends object>(options: T): T {
+  const { dedupeText: _hostOnly, ...rest } = options as T & { dedupeText?: unknown };
+  return rest as T;
+}
+
 export const enqueueSystemEventFromSdk = (
   text: string,
-  { agentId, ...options }: Parameters<typeof events.enqueueSystemEvent>[1] & { agentId?: string },
+  { agentId, ...options }: SdkSystemEventOptions & { agentId?: string },
 ) =>
   events.enqueueSystemEvent(text, {
-    ...options,
+    ...withoutDedupeText(options),
     sessionKey: resolveSystemEventSessionKey(options.sessionKey, agentId),
   });
 
 export const enqueueSystemEventEntryFromSdk = (
   text: string,
-  options: Parameters<typeof events.enqueueSystemEventEntry>[1],
+  options: SdkSystemEventEntryOptions,
 ): ReturnType<typeof events.enqueueSystemEventEntry> =>
   events.enqueueSystemEventEntry(text, {
-    ...options,
+    ...withoutDedupeText(options),
     sessionKey: resolveSystemEventSessionKey(options.sessionKey),
   });
 
 export function enqueueRoutedSystemEvent(
   text: string,
   route: { agentId: string; sessionKey: string },
-  options: Omit<Parameters<typeof events.enqueueSystemEvent>[1], "sessionKey"> = {},
+  options: Omit<SdkSystemEventOptions, "sessionKey"> = {},
 ): boolean {
   if (!route.agentId.trim()) {
     throw new Error("routed system events require route.agentId");

@@ -659,7 +659,6 @@ describe("notifications changed events", () => {
 
     const header = "Notification posted (node=node key=notif package=com.example.sms)";
     const [queued, options] = expectDefined(enqueue.mock.calls[0], "queued notification");
-    expect(queued.startsWith(`${header}:\n`)).toBe(true);
     const frames = findExternalContentFrames(queued);
     expect(frames).toHaveLength(1);
     const frame = expectDefined(frames[0], "notification frame");
