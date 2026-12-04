@@ -48,6 +48,7 @@ export function restoreOperatorModelPolicySnapshot(
   const captured = freezeJsonSnapshot(structuredClone(snapshot));
   const allowed = prepare(captured.allowed);
   const denied = prepare(captured.denied);
+  // The snapshot does not record a missing allow list; the current role policy admits configured defaults.
   return recordPreparedPolicy(captured, (ref) => matches(allowed, ref) && !matches(denied, ref));
 }
 
@@ -246,7 +247,10 @@ export function prepareOperatorModelPolicy(
         }
       : prepareRefs(policy.allow, resolve);
   const denied = prepareRefs(policy.deny ?? [], resolve);
-  const allows = (ref: ModelRef) => matches(allowed, ref) && !matches(denied, ref);
+  // Without an allow list, models the caller took from config pass unless denied.
+  const allows: PreparedOperatorModelPolicy["allows"] = (ref) =>
+    ((policy.allow === undefined && ref.configuredDefault === true) || matches(allowed, ref)) &&
+    !matches(denied, ref);
   const models = [
     ...new Map(
       [...sourceModels, ...allowed.exact.values()].map((ref) => [identity(ref), ref]),

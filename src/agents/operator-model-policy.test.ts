@@ -184,6 +184,39 @@ it("captures immutable policy facts and isolates externally restored snapshots",
   );
 });
 
+it("admits configured models of every kind under a policy without an allow list, minus deny", () => {
+  // Configured realtime, transcription, generation, and image models are outside the text models.
+  const requests = [
+    { provider: "voice", model: "configured", configuredDefault: true },
+    { provider: "voice", model: "denied", configuredDefault: true },
+    { provider: "voice", model: "unlisted" },
+    { provider: "voice", model: "denied" },
+  ];
+  const shapes: Array<[Parameters<typeof prepareOperatorModelPolicy>[0]["policy"], boolean[]]> = [
+    [undefined, [true, true, true, true]],
+    [{ deny: ["voice/denied"] }, [true, false, false, false]],
+    [{ sourceAgent: "shared", deny: ["voice/denied"] }, [true, false, false, false]],
+    [{}, [true, true, false, false]],
+    [{ allow: ["voice/configured"] }, [true, false, false, false]],
+    [{ allow: [] }, [false, false, false, false]],
+  ];
+  for (const [shape, expected] of shapes) {
+    const policy = prepareOperatorModelPolicy({ cfg, policy: shape, manifestPlugins: [] });
+    expect(
+      requests.map((ref) => policy?.allows(ref) ?? true),
+      JSON.stringify(shape),
+    ).toEqual(expected);
+    // A composed run ceiling answers the same.
+    const current = prepareOperatorModelPolicy({
+      cfg,
+      policy: shape && { ...shape },
+      manifestPlugins: [],
+    });
+    const composed = intersectOperatorModelPolicy(policy, current);
+    expect(requests.map((ref) => composed?.allows(ref) ?? true)).toEqual(expected);
+  }
+});
+
 it("replaces a denied default with an existing automatic fallback without granting a manual override", () => {
   const denied = ["vendor/primary", "vendor/restricted-*"];
   const policy = prepareOperatorModelPolicy({ cfg, policy: { deny: denied }, manifestPlugins: [] });
