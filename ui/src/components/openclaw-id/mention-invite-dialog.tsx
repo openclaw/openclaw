@@ -156,7 +156,7 @@ export function showMentionInviteDialog(params: {
                   />
                   <RolePicker
                     role={role()?.name ?? ""}
-                    roles={link()?.roles ?? []}
+                    roles={roles()}
                     disabled={!ownerBrowser() || busy() || roles().length === 0}
                     onSelect={(next) => {
                       setSelected(next);

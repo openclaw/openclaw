@@ -5,10 +5,15 @@ import { formatEd25519PublicKey } from "../../../../packages/openclaw-id-protoco
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { ensureOwnerDeviceSigner } from "../../lib/openclaw-id/device-key.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
+import { renderedPickers } from "../../pages/access/role-picker.test-support.tsx";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { showMentionInviteDialog } from "./mention-invite-dialog.tsx";
 
 const createInvite = vi.hoisted(() => vi.fn());
+// mock-isolation: the Control UI picker's menu is replaced by a select with the same selection contract.
+vi.mock("../solid/select-picker.tsx", async () => ({
+  Picker: (await import("../../pages/access/role-picker.test-support.tsx")).TestPicker,
+}));
 vi.mock("../../pages/access/invites.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../pages/access/invites.ts")>()),
   createInvite,
@@ -135,4 +140,26 @@ it("asks before inviting an email that already belongs to a member", async () =>
   expect(createInvite).not.toHaveBeenCalled();
   button("Create a new link anyway")!.click();
   await vi.waitFor(() => expect(createInvite).toHaveBeenCalledOnce());
+});
+
+it("offers only roles that can reach the mentioned session", async () => {
+  const own = formatEd25519PublicKey((await ensureOwnerDeviceSigner("claw-1")).publicKey);
+  const link = {
+    linked: true,
+    clawId: "claw-1",
+    ownerDevices: [{ devicePub: own, label: "This browser", peerKeys: [], approvedBy: "root" }],
+    roles: [
+      { name: "guest", requiresSandbox: false, defined: true, sessions: "invited", admin: false },
+      { name: "isolated", requiresSandbox: false, defined: true, sessions: "none", admin: false },
+    ],
+  };
+  const client = { request: vi.fn(async () => ({ link })) } as unknown as GatewayBrowserClient;
+  void showMentionInviteDialog({
+    client,
+    email: "e@example.test",
+    resolvePerson: vi.fn(async () => undefined),
+  });
+  await vi.waitFor(() =>
+    expect(renderedPickers.at(-1)?.options.map((option) => option.value)).toEqual(["guest"]),
+  );
 });
