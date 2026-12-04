@@ -2,7 +2,6 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { escapeRegExp } from "../shared/regexp.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
@@ -12,11 +11,16 @@ import {
   CommandExplanationWorkLimitError,
   explainShellCommand,
 } from "./command-explainer/extract.js";
-import type {
-  CommandExplanation,
-  CommandOperator,
-  CommandStep,
-} from "./command-explainer/types.js";
+import type { CommandExplanation } from "./command-explainer/types.js";
+import {
+  declaredWorkdirReadings,
+  guardStepWorkdirReadings,
+  lineHasConditionalBlock,
+  normalizeCommandBaseName,
+  rawNamesRelativeSqlite3Target,
+  type WorkdirReading,
+  workdirReadingsKey,
+} from "./exec-control-command-guard-workdir.js";
 import { isPathInside } from "./path-guards.js";
 
 type UnsafeExecControlShellCommandKind =
@@ -95,14 +99,6 @@ function detectWorkLimitExecControlShellCommand(
     }
   }
   return null;
-}
-
-function normalizeCommandBaseName(token: string | undefined): string {
-  if (!token) {
-    return "";
-  }
-  const base = normalizeLowercaseStringOrEmpty(token.split(/[\\/]/u).at(-1));
-  return base.replace(/\.(?:cmd|exe)$/u, "");
 }
 
 function stripOpenClawPackageRunner(argv: string[]): string[] {
@@ -285,16 +281,6 @@ function expandSqliteDatabaseToken(token: string, stateDir: string): string | nu
 // keeps the declared workdir and adds the shift a literal `cd` would produce, because the
 // command text alone cannot prove the `cd` succeeded; `unknown` stands for a `cd` whose
 // target only the shell can resolve (a variable, a substitution, `-`, or no operand).
-type WorkdirReading = { kind: "known"; dir: string } | { kind: "unknown" };
-
-function declaredWorkdirReadings(context: ExecControlShellCommandContext): WorkdirReading[] {
-  return [{ kind: "known", dir: context.workdir ?? process.cwd() }];
-}
-
-function workdirReadingsKey(readings: readonly WorkdirReading[]): string {
-  return readings.map((reading) => (reading.kind === "known" ? `k:${reading.dir}` : "?")).join("|");
-}
-
 function targetsLiveStateSqliteDatabase(
   argv: string[],
   context: ExecControlShellCommandContext,
@@ -339,74 +325,6 @@ function resolvesInsideStateDir(
     return true;
   }
   return readings.some((reading) => reading.kind === "known" && landsInside(reading.dir));
-}
-
-// A `cd` operand the shell would expand at run time cannot pin the workdir. Anything but a
-// plain literal directory name (a variable, a substitution, a glob, a tilde, `-`, an option,
-// a missing operand) is treated as unknown, never guessed.
-function isLiteralDirectoryTarget(token: string): boolean {
-  if (!token || token === "-" || token.startsWith("-") || token.startsWith("~")) {
-    return false;
-  }
-  return !/[$`*?[\]]/u.test(token);
-}
-
-// The reading change one `cd` step makes, or null when the step is not a `cd` at all.
-function resolveCdWorkdirReadings(argv: string[]): WorkdirReading[] | null {
-  if (normalizeCommandBaseName(argv[0]) !== "cd") {
-    return null;
-  }
-  const operands = argv.slice(1);
-  if (operands.length !== 1) {
-    // `cd` (no operand goes to $HOME) and any option/extra operand form stay unknown.
-    return [{ kind: "unknown" }];
-  }
-  const target = (operands[0] ?? "").trim();
-  return isLiteralDirectoryTarget(target)
-    ? [{ kind: "known", dir: target }]
-    : [{ kind: "unknown" }];
-}
-
-// A bound on the readings one line may accumulate. More chained `cd`s than this stop being
-// pinned and fall back to `unknown`, which is the strict direction.
-const MAX_WORKDIR_READINGS = 16;
-
-// Apply one `cd` to the current readings. The declared reading is always retained: a `cd`
-// that failed (or was never reached) leaves the shell where it started, so a candidate is
-// unsafe when *any* reading points into the state directory. An absolute target only adds
-// itself, and an unknown target keeps the whole reference unknown.
-function applyCdWorkdirReadings(
-  readings: readonly WorkdirReading[],
-  delta: readonly WorkdirReading[],
-): WorkdirReading[] {
-  const next = [...readings];
-  const seen = new Set(next.map((reading) => workdirReadingsKey([reading])));
-  const push = (reading: WorkdirReading): void => {
-    const key = workdirReadingsKey([reading]);
-    if (seen.has(key)) {
-      return;
-    }
-    seen.add(key);
-    next.push(reading);
-  };
-  for (const reading of delta) {
-    if (reading.kind === "unknown") {
-      push(reading);
-      continue;
-    }
-    const bases = readings.filter((base) => base.kind === "known");
-    if (path.isAbsolute(reading.dir)) {
-      push({ kind: "known", dir: path.normalize(reading.dir) });
-      continue;
-    }
-    for (const base of bases) {
-      push({ kind: "known", dir: path.resolve(base.dir, reading.dir) });
-    }
-  }
-  if (next.length > MAX_WORKDIR_READINGS) {
-    return [readings[0] ?? { kind: "unknown" }, { kind: "unknown" }];
-  }
-  return next;
 }
 
 const MAX_GUARD_SHELL_LINE_DEPTH = 32;
@@ -565,44 +483,6 @@ type GuardedCandidate = {
   readings: readonly WorkdirReading[];
 };
 
-// The cd door on the unparseable path. A `cd` mention whose chain the syntax analysis could
-// not verify leaves the workdir unknown, so a relative database operand beside it is the same
-// fail-closed evidence the parsed path uses for an unknown `cd` target. The scan is blunt by
-// design, like the rest of this stage: it reads the normalized text, requires the `cd` command
-// word at a boundary, and only counts an operand that looks like a database file (a `/` or a
-// database ending), so an option value such as `.tables` is never read as a target.
-const RAW_CD_MENTION_PATTERN = /(?:^|[\s;&|()'"])cd(?=[\s;&|)]|$)/u;
-const RAW_SQLITE3_OPERAND_TEXT_PATTERN = /\bsqlite3(?:\.exe|\.cmd)?\b([^;&|()<>]*)/giu;
-const RAW_DB_LOOKING_OPERAND_PATTERN = /^[^/]*\/|\.(?:sqlite3?|db)$/iu;
-
-function rawNamesRelativeSqlite3Target(
-  rawCommand: string,
-  context: ExecControlShellCommandContext,
-): boolean {
-  const text = normalizeRawCommandText(rawCommand, context);
-  if (!RAW_CD_MENTION_PATTERN.test(text)) {
-    return false;
-  }
-  for (const match of text.matchAll(RAW_SQLITE3_OPERAND_TEXT_PATTERN)) {
-    const operand =
-      (match[1] ?? "")
-        .trim()
-        .split(/\s+/u)[0]
-        ?.replace(/^["']+|["']+$/gu, "") ?? "";
-    if (!operand || operand === ":memory:" || operand.startsWith("-")) {
-      continue;
-    }
-    // A recognized absolute, home, or state-variable form is not a relative target.
-    if (operand.startsWith("/") || operand.startsWith("~") || operand.startsWith("$")) {
-      continue;
-    }
-    if (RAW_DB_LOOKING_OPERAND_PATTERN.test(operand)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 type GuardCandidateSink = {
   candidates: GuardedCandidate[];
   keys: Set<string>;
@@ -646,60 +526,6 @@ async function collectGuardedCandidates(
   }
 }
 
-// Operators that make a step conditional: the step runs only when the shell keeps going past
-// its predecessor. `sequence` and `newline-sequence` always continue, so they are not gates.
-const CONDITIONAL_OPERATOR_KINDS = new Set(["and", "or", "pipe", "stderr-pipe", "background"]);
-
-// The reading a step runs under, keyed by its index in the step list. `cd` steps are applied
-// in source order, so every later step sees the shifts (or the unknown marker) written before
-// it.
-//
-// A `cd` may only pin the workdir when it is guaranteed to run: the step is read as pinned
-// when every operator that gates it is a plain sequence or a preceding `cd` (a `cd` that
-// gates the step must have succeeded for the step to run at all, so its shift holds). A `cd`
-// behind any other gated predecessor (`foo && cd state && …`, `foo || cd state && …`) is not
-// inferred: the workdir becomes unknown, which keeps a relative database candidate unsafe.
-function guardStepWorkdirReadings(
-  steps: readonly CommandStep[],
-  base: readonly WorkdirReading[],
-  operators: readonly CommandOperator[] = [],
-): readonly WorkdirReading[][] {
-  const order = steps.map((step, index) => ({ index, startIndex: step.span.startIndex }));
-  order.sort((left, right) => left.startIndex - right.startIndex);
-  const kindsByFromId = new Map<string, string[]>();
-  for (const operator of operators) {
-    const kinds = kindsByFromId.get(operator.fromCommandId) ?? [];
-    kinds.push(operator.kind);
-    kindsByFromId.set(operator.fromCommandId, kinds);
-  }
-  const byIndex: WorkdirReading[][] = steps.map(() => [...base]);
-  const pinned: boolean[] = steps.map(() => true);
-  let readings: WorkdirReading[] = [...base];
-  let previousIndex: number | undefined;
-  for (const { index } of order) {
-    const step = steps[index];
-    if (previousIndex !== undefined) {
-      const previous = steps[previousIndex];
-      const previousKinds = previous?.id ? (kindsByFromId.get(previous.id) ?? []) : [];
-      const gated = previousKinds.some((kind) => CONDITIONAL_OPERATOR_KINDS.has(kind));
-      if (gated) {
-        pinned[index] =
-          resolveCdWorkdirReadings(previous?.argv ?? []) !== null && pinned[previousIndex] === true;
-      }
-    }
-    const cd = resolveCdWorkdirReadings(step?.argv ?? []);
-    if (cd) {
-      readings = applyCdWorkdirReadings(
-        readings,
-        pinned[index] === true ? cd : [{ kind: "unknown" }],
-      );
-    }
-    byIndex[index] = readings;
-    previousIndex = index;
-  }
-  return byIndex;
-}
-
 async function collectGuardShellLine(
   line: string,
   sink: GuardCandidateSink,
@@ -718,7 +544,13 @@ async function collectGuardShellLine(
   }
   if (explanation?.ok) {
     const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
-    const stepReadings = guardStepWorkdirReadings(steps, readings, explanation.operators);
+    const stepReadings = guardStepWorkdirReadings(
+      steps,
+      readings,
+      explanation.operators,
+      lineHasConditionalBlock(explanation.shapes),
+      line,
+    );
     for (const [index, step] of steps.entries()) {
       await collectGuardedCandidates(step.argv, sink, shellDepth, stepReadings[index] ?? readings);
     }
@@ -764,6 +596,8 @@ export async function detectUnsafeExecControlShellCommand(
       steps,
       declaredWorkdirReadings(context),
       explanation.operators,
+      lineHasConditionalBlock(explanation.shapes),
+      rawCommand,
     );
     for (const [index, step] of steps.entries()) {
       await collectGuardedCandidates(
@@ -793,7 +627,9 @@ export async function detectUnsafeExecControlShellCommand(
   if (analysisIncomplete) {
     return (
       detectUnparsedExecControlShellCommand(rawCommand, context) ??
-      (rawNamesRelativeSqlite3Target(rawCommand, context) ? "live-state-sqlite" : null)
+      (rawNamesRelativeSqlite3Target(normalizeRawCommandText(rawCommand, context))
+        ? "live-state-sqlite"
+        : null)
     );
   }
   return null;

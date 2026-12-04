@@ -100,7 +100,11 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       expected: "live-state-sqlite",
     },
     {
-      name: "shift: chained cd elsewhere && cd state && relative target",
+      name: "shift: chained cd state keeps the declared reading",
+      // Two `cd`s in one line. The hit does not come from a later `cd` replacing the declared
+      // workdir (the declared reading is always retained); it comes from `cd state` resolving to
+      // <workdir>/state. The cell that proves a target is resolved against the *shifted* workdir
+      // is the `cd .. && cd state` row below.
       command: "cd elsewhere && cd state && sqlite3 openclaw.sqlite .tables",
       expected: "live-state-sqlite",
     },
@@ -289,6 +293,15 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       command: "cd state && cd ../state && sqlite3 openclaw.sqlite .tables",
       expected: "live-state-sqlite",
     },
+    {
+      name: "chain: cd .. && cd state resolves against the shifted workdir",
+      // Only the chained reading explains the hit: `cd ..` moves the reference to the state
+      // tree's parent, and `cd state` then resolves against *that* reading (the declared-workdir
+      // reading alone would leave the target outside the state tree).
+      command: "cd .. && cd state && sqlite3 openclaw.sqlite .tables",
+      expected: "live-state-sqlite",
+      workdir: path.join(fixture.root, "elsewhere"),
+    },
     // Nested shell strings are the same class; a payload whose syntax cannot be verified keeps
     // a relative database candidate unsafe.
     {
@@ -364,6 +377,65 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
       command: `cd ${JSON.stringify(fixture.root)} && sqlite3 offline.sqlite .tables`,
       expected: null,
     },
+    // A `cd` behind a transparent wrapper (`time`, `nice`) is not a plainly guaranteed `cd`
+    // step: the change stays opaque, so the workdir is unknown and a relative candidate beside
+    // it is unsafe.
+    {
+      name: "wrapped: time cd state && relative target",
+      command: "time cd state && sqlite3 x.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "wrapped: nice cd state && relative target",
+      command: "nice cd state && sqlite3 x.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "wrapped: time nice cd state && relative target",
+      command: "time nice cd state && sqlite3 x.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    // A `cd` inside a conditional block is not guaranteed to run either.
+    {
+      name: "gated: cd inside an if body && relative target",
+      command: "if foo; then cd /tmp; fi; sqlite3 x.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    // Quoting decides literalness, and the target is never trimmed: `"state "` names a
+    // different directory, `'offline[1]'` is a literal name, an unquoted glob is not.
+    {
+      name: 'quoting: cd "state " names a different directory stays allowed',
+      command: `cd "state " && sqlite3 x.sqlite .tables`,
+      expected: null,
+    },
+    {
+      name: "quoting: cd 'offline[1]' is a literal name stays allowed",
+      command: `cd 'offline[1]' && sqlite3 x.sqlite .tables`,
+      expected: null,
+    },
+    {
+      name: "quoting: cd offline[1] unquoted glob stays unsafe",
+      command: "cd offline[1] && sqlite3 x.sqlite .tables",
+      expected: "live-state-sqlite",
+    },
+    // The unparseable path needs the guarded word at a command boundary, and it skips option
+    // words before the operand: a quoted report of a chain is text, an option-bearing command
+    // still names its database.
+    {
+      name: "raw: cd state && option word then relative target behind a broken quote",
+      command: `eval 'cd state && sqlite3 -readonly x.sqlite .tables "unterminated'`,
+      expected: "live-state-sqlite",
+    },
+    {
+      name: "raw: a quoted cd report is not a chain",
+      command: `printf '%s' 'cd sqlite3 x.sqlite' "unterminated`,
+      expected: null,
+    },
+    {
+      name: "raw: a quoted cd report beside a long comment is not a chain",
+      command: `printf '%s' 'cd sqlite3 x.sqlite' # ${"c".repeat(131_072)}`,
+      expected: null,
+    },
   ];
 
   it("holds the ruled verdict on every cd-chain row", async () => {
@@ -375,7 +447,7 @@ describe.skipIf(process.platform === "win32")("exec control command guard cd-cha
         workdir: row.workdir ?? fixture.root,
       });
       report.push(
-        `CDCHAIN|${index + 1}|${row.name}|${String(verdict)}|${JSON.stringify(row.command).replaceAll(fixture.root, "<ROOT>")}`,
+        `CDCHAIN|${index + 1}|${row.name}|${String(verdict)}|${JSON.stringify(row.command).slice(0, 300).replaceAll(fixture.root, "<ROOT>")}`,
       );
       if (verdict !== row.expected) {
         mismatches.push(`${row.name}: expected ${String(row.expected)}, got ${String(verdict)}`);

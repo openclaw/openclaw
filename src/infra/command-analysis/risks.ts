@@ -197,6 +197,16 @@ function resolveWrapperPayloadCommandArgv(argv: string[]): string[] | null {
   return grammar ? scanWrapperPayloadCommandArgv(argv, grammar) : null;
 }
 
+/**
+ * The command argv one transparent guard wrapper hides (`time cd …`, `nice -n 5 cd …`,
+ * `ionice -c2 -n7 cd …`). The guard reads a `cd` behind such a wrapper as an opaque change
+ * of the working directory instead of an inferred one, so it needs the same unwrapping the
+ * candidate walk uses.
+ */
+export function resolveGuardedWrapperPayloadArgv(argv: string[]): string[] | null {
+  return resolveWrapperPayloadCommandArgv(argv);
+}
+
 const FLOCK_SHORT_VALUE_OPTIONS = new Set(["E", "w"]);
 const FLOCK_LONG_VALUE_OPTIONS = new Set(["--conflict-exit-code", "--timeout", "--wait"]);
 
