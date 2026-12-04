@@ -115,7 +115,15 @@ it(
         }
         const body = Buffer.concat(chunks).toString("utf8");
         const isTitleRequest = body.includes("Generate a concise session title");
-        if (!isTitleRequest && body.includes("Every subagent in this batch has now settled")) {
+        // A trailing Gateway context frame can follow the same-turn check.
+        const isCompletionCheck = readPromptFrames(body)
+          .slice(-2)
+          .some((frame) => frame.includes("Continue unfinished work on the original assignment"));
+        if (
+          !isTitleRequest &&
+          !isCompletionCheck &&
+          body.includes("Every subagent in this batch has now settled")
+        ) {
           batchRequests.push(body);
         }
         if (
@@ -135,7 +143,7 @@ it(
         }
         providerRequestCount += 1;
         writeOpenAiResponsesText(response, {
-          text: "WEBCHAT_OK",
+          text: isCompletionCheck ? "NO_REPLY" : "WEBCHAT_OK",
           messageId: `startup-recovery-${providerRequestCount}`,
           responseId: `startup-recovery-response-${providerRequestCount}`,
         });
