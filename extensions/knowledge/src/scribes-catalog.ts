@@ -354,6 +354,11 @@ const SLACK_CHANNELS_PER_RUN = 6;
  */
 const MAIL_THREADS_PER_RUN = 10;
 const MAIL_TRIAGE_PER_RUN = 80;
+/**
+ * The Notion connection a Learn from Notion run reads: an MCP server name. The Notion plugin
+ * declares one server, `notion`; the run uses only that server's tools.
+ */
+const NOTION_CONNECTION = "notion";
 /** Pages one scheduled Learn from Notion run ingests, and the most it fetches to find them. */
 const NOTION_PAGES_PER_RUN = 8;
 const NOTION_FETCHES_PER_RUN = 40;
@@ -403,6 +408,7 @@ function workSettings(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = t
   }
   if ("coverage" in options) {
     return [
+      `Notion connection: the MCP server named ${NOTION_CONNECTION} (the Notion plugin's account).`,
       `Notion pages: ${NOTION_COVERAGE_WORDS[options.coverage]}, ${NOTION_SINCE_WORDS[options.since] ?? options.since}.`,
       ...(scheduled
         ? [
@@ -430,7 +436,7 @@ const PURPOSE: Record<ScribeId, string> = {
   memory:
     "This scribe brings what Memory already knows into Knowledge. Memory itself is left as it is.",
   notion:
-    "This scribe reads the owner's Notion pages, read-only, through the Notion plugin's connection (one connection for the whole Gateway), and saves the decisions, commitments and project state in them to Knowledge, keeping the people and projects in them up to date.",
+    "This scribe reads the owner's Notion pages, read-only, through one Notion connection of this Gateway (the settings name it; a connection belongs to the Gateway, not to one person), and saves the decisions, commitments and project state in them to Knowledge, keeping the people and projects in them up to date.",
   slack:
     "This scribe reads Slack channels through the Slack plugin's message actions and saves the decisions, commitments and project news discussed there to Knowledge, keeping the people and projects in them up to date.",
 };
@@ -447,7 +453,7 @@ const WORK: Record<ScribeId, string> = {
   memory:
     'Start with knowledge_memory_import_progress using {"operation":"check"}. This tool enforces access and lists the selected workspace files and hashes. Follow its nextAction for each pending source and nextCursor for additional pages. Save each source with its returned path, hash, verbatim excerpt and the facts from that source. Use "Learn from Memory" in the knowledge-ingest skill for details. Leave the originals unchanged.',
   notion:
-    'Follow "Learn from Notion" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Notion pages in the settings. Read Notion only with the Notion plugin\'s notion-get-self, notion-get-tool-access, notion-search and notion-fetch tools; never create, edit, move, comment on or delete anything in Notion.',
+    'Follow "Learn from Notion" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Notion connection and pages in the settings. Read Notion only with that connection\'s notion-get-self, notion-get-tool-access, notion-search and notion-fetch tools; never create, edit, move, comment on or delete anything in Notion.',
   slack:
     'Follow "Learn from Slack" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Slack channels in the settings. Never post, react or change anything in Slack.',
 };

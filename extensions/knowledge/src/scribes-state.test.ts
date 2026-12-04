@@ -177,6 +177,7 @@ describe("scribes catalog", () => {
     );
     expect(runMessage).toContain(
       [
+        "- Notion connection: the MCP server named notion (the Notion plugin's account).",
         "- Notion pages: pages the owner edited (needs a Notion Business or Enterprise plan; on another plan, stop and say so), from the last 7 days.",
         "- Each run: ingest 8 pages, fetching at most 40.",
       ].join("\n"),
@@ -184,6 +185,7 @@ describe("scribes catalog", () => {
     expect(runMessage).toContain(
       'Follow "Learn from Notion" in the "Scribe runs" section of the knowledge-source-ingest skill',
     );
+    expect(runMessage).toContain("Read Notion only with that connection's notion-get-self");
     expect(runMessage).toContain(
       "never create, edit, move, comment on or delete anything in Notion.",
     );
@@ -195,12 +197,33 @@ describe("scribes catalog", () => {
       scribeSetup("notion", "once", { coverage: "created", since: "today" }, "UTC"),
     );
     expect(once).toContain("Runs once, now, in this turn.");
+    expect(once).toContain(
+      "- Notion connection: the MCP server named notion (the Notion plugin's account).",
+    );
     expect(once).toContain("pages the owner created, chosen by the owner");
     expect(once).toContain("from today on");
     expect(once).not.toContain("Each run:");
     const plugin = scribeById("notion")!.plugin;
     expect(plugin).toMatchObject({ id: "notion", catalogPath: "openclaw/notion" });
     expect(plugin).not.toHaveProperty("checkedByRun");
+  });
+
+  it("keeps a Notion run message whose connection line was edited", () => {
+    const generated = runPrompt(
+      scribeSetup("notion", "ongoing", defaultOptions("notion"), "America/Los_Angeles"),
+    );
+    // An owner may point a scribe at another Notion server by editing the connection line; the
+    // page must never offer to update such a message back to `notion`.
+    const named = "the MCP server named notion (the Notion plugin's account)";
+    expect(generated).toContain(named);
+    for (const replacement of [
+      "the MCP server named notion-work",
+      "the MCP server named notion-work (the Notion plugin's account)",
+    ]) {
+      const edited = generated.replace(named, replacement);
+      expect(edited).not.toBe(generated);
+      expect(checkRunMessage("notion", edited)).toEqual({ state: "custom" });
+    }
   });
 
   // Every choice of each scribe with editable settings, as the start dialog offers them.
@@ -253,7 +276,7 @@ describe("scribes catalog", () => {
     // A changed digest means existing scribes' run messages no longer read as generated, so the
     // Scribes page can't read or change their settings. Add the replaced wording to RUN_WORDINGS
     // in scribes-catalog.ts (unless only new choices were added), then update this digest.
-    expect(digest).toBe("af37f60f0515efc42bde563034e2a387a1fb6e9f44ba28b4d9d3f1bee23b08c7");
+    expect(digest).toBe("c4ea03f7ede838bef41f52e12ed20b7bc9b9124333423f6f8d41ac84172fa511");
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {
