@@ -163,18 +163,25 @@ if (!gatewayRun) {
   }
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, shutdown);
 
-  let resolveConfig;
+  // Another Gateway can share this launcher. Only one that explicitly selects another config
+  // and state directory leaves the trial alone; defaults or a failed resolution keep it shared.
+  let selection;
+  const canonical = (file) => {
+    try { return fs.realpathSync.native(file); } catch { return path.resolve(file); }
+  };
   function readOwnTrial() {
     const trial = readTrial();
-    if (!trial?.config) return trial;
-    return trial.config === resolveConfig() ? trial : null;
+    if (!trial?.config || !selection) return trial;
+    if (canonical(selection.config) === canonical(trial.config)) return trial;
+    return canonical(selection.stateDir) === canonical(path.dirname(prefix)) ? trial : null;
   }
 
   async function start() {
     finishSwitch();
-    if (!resolveConfig) {
-      ({ run: resolveConfig } = await import(${JSON.stringify(LAUNCHER_CONFIG_URL)}));
-    }
+    // Loaded lazily: only a Gateway run needs the embedded resolver.
+    selection ??= await import(${JSON.stringify(LAUNCHER_CONFIG_URL)})
+      .then(({ run }) => run() ?? false)
+      .catch(() => false);
     const trial = startRule(readOwnTrial());
     if (trial?.phase === "trial" && stderrTarget !== trial.target) {
       stderrTarget = trial.target;
@@ -219,7 +226,6 @@ if (!gatewayRun) {
     });
     child.stderr.on("data", (chunk) => {
       process.stderr.write(chunk);
-      if (trial?.phase !== "trial") return;
       stderrTail = chunk.length >= 8192
         ? Buffer.from(chunk.subarray(-8192))
         : Buffer.concat([stderrTail.subarray(Math.max(0, stderrTail.length + chunk.length - 8192)), chunk]);

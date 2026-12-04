@@ -544,7 +544,7 @@ describe("resident update launcher", () => {
     await writeTrial(trial, prefix);
     await switchLink(trial.target, prefix);
     const run = start(launcher, undefined, clock, {
-      OPENCLAW_STATE_DIR: state,
+      OPENCLAW_STATE_DIR: path.join(state, "other"),
       OPENCLAW_CONFIG_PATH: "",
     });
     await output(run.child, "READY", run.stdout);
@@ -555,22 +555,36 @@ describe("resident update launcher", () => {
     expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(path.join(prefix, trial.target));
   });
 
-  it("commits a trial for the matching explicit config path", async () => {
-    const { state, prefix, launcher } = await fixture("ready();");
-    const trial = { ...(await pending(prefix)), config: path.join(state, "owner.json") };
-    await writeTrial(trial, prefix);
-    const run = start(launcher, undefined, undefined, {
-      OPENCLAW_HOME: state,
-      OPENCLAW_STATE_DIR: path.join(state, "other"),
-      OPENCLAW_CONFIG_PATH: "~/owner.json",
-    });
-    await output(run.child, "READY", run.stdout);
-    expect(await readTrial(prefix)).toMatchObject({
-      phase: "committed",
-      attempts: 1,
-      outcome: { status: "succeeded" },
-    });
-  });
+  it.each([
+    ["the matching config path", "other", "~/owner.json", ""],
+    ["this install's state directory through an alias", "alias", "", ""],
+    ["default selection only", "", "", ""],
+    ["a state directory whose dotenv selects the config", "other", "", "OPENCLAW_CONFIG_PATH="],
+  ])(
+    "commits a trial for a Gateway selected by %s",
+    async (_name, stateDir, configPath, dotenv) => {
+      const { state, prefix, launcher } = await fixture("ready();");
+      await fs.symlink(state, path.join(state, "alias"));
+      const trial = { ...(await pending(prefix)), config: path.join(state, "owner.json") };
+      await writeTrial(trial, prefix);
+      if (dotenv) {
+        await fs.mkdir(path.join(state, stateDir));
+        await fs.writeFile(path.join(state, stateDir, ".env"), dotenv + trial.config + "\n");
+      }
+      const run = start(launcher, undefined, undefined, {
+        OPENCLAW_HOME: state,
+        OPENCLAW_PROFILE: "",
+        OPENCLAW_STATE_DIR: stateDir && path.join(state, stateDir),
+        OPENCLAW_CONFIG_PATH: configPath,
+      });
+      await output(run.child, "READY", run.stdout);
+      expect(await readTrial(prefix)).toMatchObject({
+        phase: "committed",
+        attempts: 1,
+        outcome: { status: "succeeded" },
+      });
+    },
+  );
 
   it("finishes a missing-link interruption and leaves non-Gateway commands outside the trial", async () => {
     const { prefix, launcher } = await fixture("ready();");

@@ -1,4 +1,3 @@
-import { resolveConfigPath } from "../config/paths.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
@@ -149,10 +148,6 @@ if (process.env.OPENCLAW_LAUNCHER_IPC === "1") {
 }
 
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
-  // A null launcher acknowledgement can fall back to reading the shared record.
-  if (trial?.config && trial.config !== resolveConfigPath()) {
-    return;
-  }
   // Ready releases prune by owned path; stale updater records do not gate preparation.
   void collectReleases(prefix).catch(() => undefined);
   // An app-published trial has no ledger run; its app reports the outcome.

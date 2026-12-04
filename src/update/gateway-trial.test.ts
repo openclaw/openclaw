@@ -29,7 +29,6 @@ import {
   getUpdateRunStatusAsync,
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
-import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import * as writes from "../infra/update-run-write.async.js";
@@ -474,20 +473,6 @@ it.each([
     );
   },
 );
-
-it("does not settle another Gateway's trial when readiness reads the shared record", async () => {
-  const state = await useState("openclaw-trial-foreign-");
-  const readRun = vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValue(undefined);
-  const committed = {
-    ...trialFor("foreign-run", "committed"),
-    config: path.join(state, "other.json"),
-    outcome: { status: "succeeded", at: Date.now() },
-  } satisfies Trial;
-  await writeTrial(committed);
-  await announceReady(null);
-  expect(await readTrial()).toEqual(committed);
-  expect(readRun).not.toHaveBeenCalled();
-});
 
 it.each(["acknowledgement", "disconnect"] as const)(
   "sends core readiness before startup finish, then settles after delayed launcher %s",
