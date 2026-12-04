@@ -215,6 +215,7 @@ it("creates and edits personal automations across owned and created conversation
     profileId: string,
     session: typeof byAlice,
     work: (tools: CreatorTransportTools) => Promise<void>,
+    transport: "embedded" | "cli" = "embedded",
   ) => {
     const client = createOperatorClient({ profileId, scopes: ["operator.write"] });
     client.internal = { authenticatedOperator: true, authenticatedControlUi: true };
@@ -256,14 +257,20 @@ it("creates and edits personal automations across owned and created conversation
             admitted,
             boundTo(fixture, async (_identity, run, creator) => {
               const tools = await createCreatorTransportTools({
-                transport: "embedded",
+                transport,
                 config,
                 admitted: run,
                 creator,
                 senderIsOwner: false,
                 session,
               });
-              await work(tools);
+              try {
+                await work(tools);
+              } finally {
+                if (tools.mcpCapture) {
+                  revokeMcpLoopbackClientGrant(tools.mcpCapture.token);
+                }
+              }
             }),
             source.authority,
             { sessionKey: session.sessionKey, operatorProfileId: profileId },
@@ -330,6 +337,30 @@ it("creates and edits personal automations across owned and created conversation
     });
   }
   expect(await fixture.read()).toEqual(saved);
+  await ensureMcpLoopbackServer();
+  try {
+    await turn(
+      alice,
+      assignedAlice,
+      async (tools) => {
+        await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+          action: "update",
+          jobId: original.id,
+          job: { description: "Updated through CLI" },
+        });
+        await save(tools, "CLI watch");
+        await expect(
+          tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "run", jobId: original.id }),
+        ).rejects.toThrow();
+      },
+      "cli",
+    );
+  } finally {
+    await closeMcpLoopbackServer();
+  }
+  const cliJobs = await fixture.read();
+  expect(cliJobs.find((j) => j.id === original.id)?.description).toBe("Updated through CLI");
+  expect(cliJobs.find((j) => j.name === "CLI watch")?.ownerProfileId).toBe(alice);
   // A pre-existing UI job has an independent human owner and may lack a conversation owner.
   const uiJob = await cronService.add(
     {
