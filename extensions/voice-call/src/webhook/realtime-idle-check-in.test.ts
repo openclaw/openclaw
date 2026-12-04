@@ -15,7 +15,7 @@ function setup(options: { noBridge?: boolean } = {}) {
     callId: "call-1",
     providerCallId: "CA-1",
     idleHangupMs: 1_000,
-    audioPacer: { hasPlaybackAudio: (tailMs = 0) => Date.now() < playingUntil + tailMs },
+    audioPacer: { hasPlaybackAudio: (tailMs) => Date.now() < playingUntil + tailMs },
     say: (instructions) => {
       if (options.noBridge) {
         throw new Error("No active realtime bridge for call");
