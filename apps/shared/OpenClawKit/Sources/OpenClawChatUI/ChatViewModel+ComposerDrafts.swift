@@ -240,6 +240,11 @@ extension OpenClawChatViewModel {
                 }
                 self.composerDraftSync.insertingAttachmentIDs.subtract(movedIDs)
                 if case let .moved(stored) = result {
+                    if self.replyTarget == nil, let replyToId = command.replyToId,
+                       let original = self.messages.first(where: { $0.transcriptMessageID == replyToId })
+                    {
+                        self.setReplyTarget(original, assistantName: self.selectedAgent?.displayName)
+                    }
                     for (attachment, row) in zip(moved, stored) {
                         if self.attachments.contains(where: { $0.id == attachment.id }) {
                             self.composerDraftAttachmentPositions[attachment.id] = row.position
