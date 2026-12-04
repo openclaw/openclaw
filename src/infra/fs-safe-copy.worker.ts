@@ -21,6 +21,7 @@ import type {
 } from "../agents/workspace-filesystem.types.js";
 import { hasErrnoCode } from "./errno.js";
 import type {
+  FsSafeBundledIdentityCommand,
   FsSafeCopyRead,
   FsSafeCopyReply,
   FsSafeCopyWrite,
@@ -142,12 +143,24 @@ if (parentPort) {
     | WorkspaceFilesystemCommand
     | WorkspaceFilesystemReadCommand
     | FsSafeStoreCommand
+    | FsSafeBundledIdentityCommand
     | FsSafeExecCommand
     | ScratchTreeRequest
   >(async (command, channel, control) => {
     let copyDetails: ProvisionCopyDetails | undefined;
     try {
       switch (command.type) {
+        case "bundled-plugin-identity":
+          return await control.runNativeSection(async () => {
+            const { captureBundledPluginRuntimeIdentity } =
+              await import("../plugins/plugin-runtime-artifact-identity.js");
+            return {
+              type: "bundled-plugin-identity",
+              identity: await withWorkerFsSafeNativeMode(command.nativeMode, () =>
+                captureBundledPluginRuntimeIdentity(command.pluginId, command.rootDir),
+              ),
+            };
+          });
         case "exec-scratch":
           return await control.runNativeSection(async () => {
             const { prepareExecScratchDirectory } = await import("./exec-scratch-filesystem.js");

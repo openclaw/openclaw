@@ -11,6 +11,7 @@ import type {
 } from "./plugin-instance.types.js";
 import type { PluginNativeRecovery } from "./plugin-native-admission.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+import type { BundledPluginRuntimeIdentity } from "./plugin-runtime-artifact-identity.js";
 import type { PluginSdkResolutionPreference } from "./sdk-alias.js";
 
 export type PluginInstanceModuleLoaderParams = {
@@ -39,6 +40,7 @@ export type PluginInstanceModuleLoaderParams = {
    * operation modules are never captured for it.
    */
   stateOperations?: false;
+  preparedBundledIdentity?: BundledPluginRuntimeIdentity;
   preparedArtifact?: {
     artifact: PluginGenerationArtifact;
     attachModuleSource: (resolve: (filename: string) => string) => void;

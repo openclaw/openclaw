@@ -8,6 +8,8 @@ import type {
 } from "../agents/workspace-filesystem.types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type {
+  FsSafeBundledIdentityCommand,
+  FsSafeBundledIdentityReply,
   FsSafeExecCommand,
   FsSafeExecReply,
   FsSafeFilesystemCommand,
@@ -36,10 +38,15 @@ export function runFsSafeFilesystemTask(
   command: WorkspaceFilesystemCommand,
   options?: Options,
 ): Promise<WorkspaceFilesystemReply>;
-export function runFsSafeFilesystemTask<T extends FsSafeExecCommand>(
+export function runFsSafeFilesystemTask<T extends FsSafeExecCommand | FsSafeBundledIdentityCommand>(
   command: T,
   options?: Options,
-): Promise<Extract<FsSafeExecReply | FsSafeStoreReply, { type: T["type"] | "failed" }>>;
+): Promise<
+  Extract<
+    FsSafeExecReply | FsSafeBundledIdentityReply | FsSafeStoreReply,
+    { type: T["type"] | "failed" }
+  >
+>;
 export function runFsSafeFilesystemTask(
   command: FsSafeStoreCommand,
   options?: Options,

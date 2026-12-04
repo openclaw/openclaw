@@ -5,6 +5,7 @@ import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { getStandaloneRuntimeBuild, isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { openRootFileSync } from "../infra/boundary-file-read.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { hashFileDescriptorSync } from "../infra/file-descriptor.js";
 import { FsSafeError, walkDirectorySync } from "../infra/fs-safe.js";
 import type { OpenClawPackageBuild } from "./manifest.js";
@@ -39,6 +40,28 @@ export type PluginRuntimeArtifactIdentitySource = Readonly<{
   packageBuild?: OpenClawPackageBuild;
   sourcePreferred?: true;
 }>;
+
+export type BundledPluginRuntimeIdentity = Readonly<{
+  root: string;
+  digest?: string;
+  warning?: string;
+}>;
+
+export function captureBundledPluginRuntimeIdentity(
+  pluginId: string,
+  rootDir: string,
+): BundledPluginRuntimeIdentity {
+  const root = safeRealpathSync(rootDir) ?? path.resolve(rootDir);
+  try {
+    return {
+      root,
+      digest: fingerprintPluginRuntimeArtifact({ pluginId, origin: "bundled", rootDir: root }),
+    };
+  } catch (error) {
+    // Observability must not prevent an otherwise valid plugin from starting.
+    return { root, warning: formatErrorMessage(error) };
+  }
+}
 
 export function loadPluginRuntimeArtifactIdentitySources(
   params: Pick<LoadPluginRegistryParams, "config" | "workspaceDir" | "env">,
