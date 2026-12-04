@@ -1318,8 +1318,8 @@ var External = [
     /(^runId$|^ok$|^result$|^ackDelivered$|^ackQueued$|^acknowledgement$|^noticeInApp$|^code$|^message$|^handoff$|^restart$|^sentinel$)/u,
     /(^runId$|^expectedOwnerId$)/u,
     /(^dryRun$|^expectedOwnerId$)/u,
-    /(^runId$)/u,
-    /(^run$)/u,
+    /(^runId$|^debugReport$)/u,
+    /(^run$|^debugReport$)/u,
     /(^limit$)/u,
     /(^runs$)/u,
     /(^runId$|^phase$|^status$|^updatedAtMs$)/u,
@@ -14011,7 +14011,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_1369, unique_1370) => External[695].test(unique_1369) || check_2(value[unique_1369]),
     ) &&
-    check_1928(value.runId),
+    check_1928(value.runId) &&
+    (value.debugReport === void 0 || !("debugReport" in value) || check_332(value.debugReport)),
   check_2095 = (value) => check_2096(value),
   check_2096 = (value) =>
     typeof value == "object" &&
@@ -14021,7 +14022,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_1371, unique_1372) => External[696].test(unique_1371) || check_2(value[unique_1371]),
     ) &&
-    check_2097(value.run),
+    check_2097(value.run) &&
+    (value.debugReport === void 0 || !("debugReport" in value) || check_875(value.debugReport)),
   check_2097 = (value) => check_2086(value) || check_14(value),
   check_2098 = (value) => check_2099(value),
   check_2099 = (value) =>
