@@ -3,7 +3,6 @@ import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-
 // interpreter eval paths used by approval policy and command explanations.
 import { splitShellArgs } from "../../utils/shell-argv.js";
 import {
-  isEnvAssignmentToken,
   parseEnvInvocationPrelude,
   resolveCarrierCommandArgv,
   SOURCE_EXECUTABLES,
@@ -23,6 +22,12 @@ import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
 } from "../shell-wrapper-resolution.js";
 import { detectInterpreterInlineEvalArgv, type InterpreterInlineEvalHit } from "./inline-eval.js";
+import {
+  buildCommandPayloadArgvCandidates,
+  commandArgvKey,
+  stripLeadingEnvAssignments,
+  type CommandPayloadArgvCandidates,
+} from "./payload-walk.js";
 
 type CommandCarrierHit = {
   command: string;
@@ -30,11 +35,6 @@ type CommandCarrierHit = {
 };
 
 type CarriedShellBuiltinHit = { kind: "eval" } | { kind: "source"; command: string };
-
-// Recurse through env, carriers, and shell wrappers while guarding argv cycles.
-function commandArgvKey(argv: readonly string[]): string {
-  return argv.join("\0");
-}
 
 // Wrappers whose payload the guard's command candidates must see through. The
 // dispatch-wrapper owner (dispatch-wrapper-resolution.ts) tables the wrappers exec
@@ -279,72 +279,11 @@ function resolveShellStringCarrierPayload(argv: string[]): string | null {
 }
 
 /**
- * Payload argvs behind carriers and shell wrappers. This is the shape approval policy
- * binds its opaque-interpreter fact to, so it keeps the wrapper-free semantics the
- * policy has always seen. The guard-scoped wrappers (`nice`, `eval`, `flock -c`, ...)
- * live in `buildGuardedPayloadCandidates` instead, so this set never drifts with them.
- *
- * The walk carries its own depth like the guard walk: a chain deeper than
- * `MAX_PAYLOAD_ARGV_DEPTH` reports `incomplete` instead of recursing until the JS stack
- * overflows, so the same command is judged the same on every host. `incomplete` is never
- * read as a complete candidate set.
+ * The policy payload walk lives in `payload-walk.ts`; it stays exported here because this
+ * module is the command-analysis entry point the approval policy and its tests import.
  */
-export type CommandPayloadArgvCandidates = {
-  candidates: string[][];
-  incomplete: boolean;
-};
-
-const MAX_PAYLOAD_ARGV_DEPTH = 512;
-
-export function buildCommandPayloadArgvCandidates(
-  argv: string[],
-  seenArgv = new Set<string>(),
-  depth = 0,
-  maxDepth = MAX_PAYLOAD_ARGV_DEPTH,
-): CommandPayloadArgvCandidates {
-  const key = commandArgvKey(argv);
-  if (seenArgv.has(key)) {
-    return { candidates: argv.length > 0 ? [argv] : [], incomplete: false };
-  }
-  seenArgv.add(key);
-  let incomplete = false;
-  const descend = (inner: string[]): string[][] => {
-    if (depth >= maxDepth) {
-      incomplete = true;
-      return [];
-    }
-    const nested = buildCommandPayloadArgvCandidates(inner, seenArgv, depth + 1, maxDepth);
-    incomplete = incomplete || nested.incomplete;
-    return nested.candidates;
-  };
-  const assignmentStrippedArgv = stripLeadingEnvAssignments(argv);
-  const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv);
-  const executableArgv = carriedArgv ?? assignmentStrippedArgv;
-  const carriedCandidates = carriedArgv ? descend(carriedArgv) : [];
-  const shellWrapperPayload = extractShellWrapperInlineCommand(executableArgv);
-  let shellWrapperCandidates: string[][] = [];
-  if (shellWrapperPayload) {
-    const innerArgv = splitShellArgs(shellWrapperPayload);
-    shellWrapperCandidates = innerArgv ? descend(innerArgv) : [[shellWrapperPayload]];
-  }
-  const seenCandidates = new Set<string>();
-  const candidates = [
-    ...(executableArgv.length > 0 ? [executableArgv] : []),
-    ...carriedCandidates,
-    ...shellWrapperCandidates,
-  ].filter((candidate) => {
-    if (candidate.length === 0) {
-      return false;
-    }
-    const candidateKey = commandArgvKey(candidate);
-    if (seenCandidates.has(candidateKey)) {
-      return false;
-    }
-    seenCandidates.add(candidateKey);
-    return true;
-  });
-  return { candidates, incomplete };
-}
+export { buildCommandPayloadArgvCandidates };
+export type { CommandPayloadArgvCandidates };
 
 /** Guard-scoped payload walk: candidates plus the shell lines it must analyze recursively. */
 export type GuardedPayloadCandidates = {
@@ -440,14 +379,6 @@ export function buildGuardedPayloadCandidates(
     }
   }
   return { candidates, shellLines, incomplete };
-}
-
-function stripLeadingEnvAssignments(argv: string[]): string[] {
-  let index = 0;
-  while (index < argv.length && isEnvAssignmentToken(argv[index] ?? "")) {
-    index += 1;
-  }
-  return index > 0 ? argv.slice(index) : argv;
 }
 
 type ShellPositionalCarrierPlan = { kind: "all" } | { kind: "indexes"; indexes: number[] };

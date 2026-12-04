@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   buildCommandPayloadArgvCandidates,
@@ -249,18 +254,43 @@ describe("command-analysis risks", () => {
     expect(buildGuardedPayloadCandidates(["eval", "echo 'unterminated"]).incomplete).toBe(true);
   });
 
-  it("saturates the policy walk at a named depth limit instead of overflowing the stack", () => {
-    // A flat carrier chain recurses once per `env`; deep enough to overflow the JS stack,
-    // it must stop at the limit and report the walk as incomplete.
-    const deep = [...Array<string>(600).fill("env"), "sqlite3", "db"];
-    const walk = buildCommandPayloadArgvCandidates(deep);
-    expect(walk.incomplete).toBe(true);
-    // Deterministic: the same command yields the same bounded walk on every host.
-    expect(buildCommandPayloadArgvCandidates(deep)).toEqual(walk);
-    // The walk is cut before the innermost payload, so it stays bounded and non-empty.
-    expect(walk.candidates.length).toBeGreaterThan(0);
-    expect(walk.candidates.length).toBeLessThan(600);
-  });
+  it("returns the same bounded walk under a reduced process stack", () => {
+    // One frame per chain level, no JS stack frame per level: a reduced process stack must
+    // not change the verdict. The recursive walk this replaced overflowed right here.
+    const repoRoot = [
+      process.cwd(),
+      fileURLToPath(new URL("../../../../", import.meta.url)),
+      fileURLToPath(new URL("../../", import.meta.url)),
+    ].find((directory) => existsSync(join(directory, "scripts", "tsx.mjs")));
+    expect(repoRoot).toBeDefined();
+    const probePath = join(tmpdir(), `command-payload-walk-${process.pid}-${Date.now()}.mts`);
+    const moduleUrl = new URL("./risks.ts", import.meta.url).href;
+    writeFileSync(
+      probePath,
+      [
+        `const { buildCommandPayloadArgvCandidates } = await import(${JSON.stringify(moduleUrl)});`,
+        `const chain = (count) => [...Array(count).fill("env"), "sqlite3", "db"];`,
+        `const report = [];`,
+        `for (const count of [512, 513, 2000, 16384]) {`,
+        `  const walk = buildCommandPayloadArgvCandidates(chain(count));`,
+        "  report.push(`${count}:${walk.candidates.length}:${walk.incomplete}`);",
+        `}`,
+        `console.log(report.join(" "));`,
+      ].join("\n"),
+    );
+    try {
+      const probe = spawnSync(
+        process.execPath,
+        ["--stack-size=96", "--import", join(repoRoot, "scripts", "tsx.mjs"), probePath],
+        { cwd: repoRoot, encoding: "utf8", timeout: 120_000 },
+      );
+      expect(probe.stderr).not.toContain("RangeError");
+      expect(probe.stdout.trim()).toBe("512:512:false 513:513:true 2000:513:true 16384:513:true");
+      expect(probe.status).toBe(0);
+    } finally {
+      rmSync(probePath, { force: true });
+    }
+  }, 180_000);
 
   it("pins the exact depth boundary of the policy walk", () => {
     const chain = (count: number): string[] => [
@@ -303,13 +333,6 @@ describe("command-analysis risks", () => {
     expect(
       buildCommandPayloadArgvCandidates(["nice", "-n", "5", "sqlite3", "db"]).candidates,
     ).toContainEqual(["nice", "-n", "5", "sqlite3", "db"]);
-  });
-
-  it("keeps the policy walk complete below the depth limit", () => {
-    const shallow = [...Array<string>(4).fill("env"), "sqlite3", "db"];
-    const walk = buildCommandPayloadArgvCandidates(shallow);
-    expect(walk.incomplete).toBe(false);
-    expect(walk.candidates).toContainEqual(["sqlite3", "db"]);
   });
 
   it("checks both effective and original argv for segment inline eval", () => {
