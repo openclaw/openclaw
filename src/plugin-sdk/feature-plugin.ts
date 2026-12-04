@@ -65,6 +65,11 @@ export type DefineFeaturePluginOptions<C extends FeatureContract> = {
   description: string;
   /** Registration is synchronous; long-lived work belongs to api.registerService. */
   setup: (api: OpenClawPluginApi, events: FeatureEventEmitter<C>) => FeatureHandlers<C>;
+  /** Return false to omit this operation's tool from the current run (not its session action). */
+  isToolAvailable?: (
+    operation: FeatureOperationName<C>,
+    context: OpenClawPluginToolContext,
+  ) => boolean;
   commands?: Partial<{ [K in FeatureOperationName<C>]: FeatureCommandAdapter<C, K> }>;
 };
 
@@ -214,24 +219,29 @@ export function defineFeaturePlugin<C extends FeatureContract>(
         if (operation.tool) {
           const tool = operation.tool;
           api.registerTool(
-            (toolContext) => ({
-              name: tool.name,
-              label: tool.label ?? tool.name,
-              description: operation.description,
-              parameters: operation.input,
-              outputSchema: operation.output,
-              execute: async (toolCallId, input, signal, onUpdate) =>
-                jsonResult(
-                  await invoke(input, {
-                    source: "tool",
-                    tool: toolContext,
-                    toolCallId,
-                    signal,
-                    onUpdate,
-                    api,
-                  }),
-                ),
-            }),
+            (toolContext) => {
+              if (definition.isToolAvailable?.(name, toolContext) === false) {
+                return null;
+              }
+              return {
+                name: tool.name,
+                label: tool.label ?? tool.name,
+                description: operation.description,
+                parameters: operation.input,
+                outputSchema: operation.output,
+                execute: async (toolCallId, input, signal, onUpdate) =>
+                  jsonResult(
+                    await invoke(input, {
+                      source: "tool",
+                      tool: toolContext,
+                      toolCallId,
+                      signal,
+                      onUpdate,
+                      api,
+                    }),
+                  ),
+              };
+            },
             { name: tool.name, ...(tool.optional ? { optional: true } : {}) },
           );
         }

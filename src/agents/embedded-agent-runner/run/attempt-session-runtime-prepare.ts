@@ -266,6 +266,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     attempt.config,
     sessionAgentId,
     readRunOperatorAuthority(attempt)?.participationCeiling,
+    attempt.toolBindings,
   );
   if (usesSystemPromptSeries) {
     const changed = await input.toolCatalog.installToolListingPin(

@@ -10,6 +10,17 @@ const feature = defineFeaturePlugin({
   contract,
   name: "Knowledge",
   description: "Evidence-backed knowledge, inspectable in OpenClaw.",
+  isToolAvailable(operation, { toolBindings }) {
+    switch (operation) {
+      case "plan_conversations":
+      case "finish_conversation":
+        return toolBindings?.knowledge_scribe === "conversations";
+      case "memory_import_progress":
+        return toolBindings?.knowledge_scribe === "memory";
+      default:
+        return true;
+    }
+  },
   setup: (api, events) => leanToolResults(createKnowledgeService(api, events)),
 });
 // This host's feature helper has no config option. Compose its shared adapters

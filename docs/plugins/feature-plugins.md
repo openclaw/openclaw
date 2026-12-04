@@ -127,7 +127,10 @@ and output schemas. `defineFeaturePlugin` implements them through
 action transport. Queries require `operator.read`; actions require
 `operator.write`.
 
-An operation with a `tool` declaration also registers an agent tool. Optional
+An operation with a `tool` declaration also registers an agent tool. To omit that
+tool from specific runs, return `false` from the plugin definition's
+`isToolAvailable(operation, toolContext)`. This does not change session actions or grant access.
+Optional
 command adapters parse the actual command context and format the result. The
 handler receives a discriminated invocation context: `source` is
 `session-action`, `tool`, or `command`, with the original context for that

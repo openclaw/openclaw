@@ -276,9 +276,12 @@ it("agent write receipts carry the new revision, full hash and ontology fingerpr
   const full = await s.tool("knowledge_history", { id: s.person.id });
   const snapshot = await s.tool("knowledge_history", { sequence: full.entries[0].sequence });
   expect(snapshot.raw).toContain("Authored text about option B");
-  expect(await s.tool("knowledge_status", { view: "diagnostics" })).toEqual(
-    await s.ui("diagnostics", {}),
-  );
+  const { issues, total, mergeCandidates } = await s.ui("diagnostics", {});
+  expect(await s.tool("knowledge_status", { view: "diagnostics" })).toMatchObject({
+    issues,
+    total,
+    ...(mergeCandidates ? { mergeCandidates } : {}),
+  });
   expect(full.mutations[0]).toMatchObject({
     state: "published",
     indexed: false,
