@@ -293,7 +293,9 @@ function makeReasoningModelConfig(
   return withFastReplyConfig({
     agents: {
       defaults: {
-        model: "openai/gpt-5.5",
+        model: filterPrimary
+          ? { primary: "openai/gpt-5.5", fallbacks: ["anthropic/nonthinking-fallback"] }
+          : "openai/gpt-5.5",
         workspace: "/tmp/workspace",
         ...(thinking === undefined
           ? {}
