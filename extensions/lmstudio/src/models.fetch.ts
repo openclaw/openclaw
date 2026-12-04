@@ -156,7 +156,14 @@ export async function fetchLmstudioModels(params: {
         "LM Studio model list",
         "models",
       );
-      const validModels = models.filter(isRecord);
+      const validModels = models.filter(
+        (row): row is Record<string, unknown> =>
+          isRecord(row) &&
+          typeof row.key === "string" &&
+          row.key.trim().length > 0 &&
+          (row.display_name == null || typeof row.display_name === "string") &&
+          (row.loaded_instances == null || Array.isArray(row.loaded_instances)),
+      );
       if (models.length > 0 && validModels.length === 0) {
         throw new Error(LMSTUDIO_INVALID_MODEL_LIST_MESSAGE);
       }
