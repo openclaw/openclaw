@@ -316,8 +316,10 @@ the group. Other messages, background-result placements, compaction, reset, and
 branch-summary boundaries do. Prompt-update carriers retired by a later system-prefix
 restart, compaction, or reset are omitted; retained runtime-context facts remain available.
 Results follow requested ID order, with duplicates returned once. Missing,
-inactive-branch, non-user, and admission-fenced IDs are omitted. Carriers never
-come from another branch or turn. This is an identity-based read, not a text
+inactive-branch, non-user, and admission-fenced IDs are omitted. The admitted
+current turn itself stays readable by its entry ID, so an engine that imported it
+while compacting mid-turn can restore its metadata; entries after it stay fenced.
+Carriers never come from another branch or turn. This is an identity-based read, not a text
 search or permission to restore compacted messages.
 
 The read uses the existing transcript owner, including memory-only sessions,
