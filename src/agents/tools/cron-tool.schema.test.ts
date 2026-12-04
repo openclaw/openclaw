@@ -51,7 +51,7 @@ describe("cron model schema regressions", () => {
     expect(propertyAt(unscoped, "job.agentId")).toBeDefined();
     for (const options of [
       { triggersEnabled: false },
-{ management: true },
+      { management: true },
       { selfRemoveOnly: true },
     ]) {
       const changed = createCronToolSchema(options);

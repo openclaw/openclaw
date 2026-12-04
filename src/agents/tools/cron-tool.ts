@@ -145,7 +145,7 @@ function isOlderGatewayRejectingParam(error: unknown, method: string, param: str
 export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const config = opts?.config ?? getRuntimeConfigSnapshot() ?? undefined;
   const assertStreamConfigCurrent = captureCronStreamPolicyConfigCurrentness(opts);
-const callerScoped = !isCronModelManagementAllowed(config);
+  const callerScoped = !isCronModelManagementAllowed(config);
   const managementAuthority = bindCronManagementGrant(opts?.runId, config);
   const requesterAuthority = bindCronRequesterGrant(opts?.runId);
   const allowCommandJobs = config?.tools?.gatewayPolicy?.automations?.allowCommandJobs !== false;
