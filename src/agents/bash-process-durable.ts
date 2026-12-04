@@ -272,7 +272,6 @@ export async function initializeDurableProcesses(
       .wait()
       .then(async (exit) => {
         session.finalizing = true;
-        await prepareNotification();
         const outcome = buildExecExitOutcome({
           exit,
           aggregated: session.aggregated,
@@ -284,7 +283,12 @@ export async function initializeDurableProcesses(
           session,
           // What the command left running becomes ordinary background sessions, named here.
           outcome: await settleHostExecDescendants(session, run, outcome, []),
-          notifyOnExit: (target, status) => maybeNotifyOnExit(target, status, false),
+          notifyOnExit: async (target, status) => {
+            // The unit can finish before the restarted Gateway can store or admit its wake.
+            await waitForAgentDatabasePreparation(record.agentId);
+            await prepareNotification();
+            await maybeNotifyOnExit(target, status, false);
+          },
           failureOutcome: (error) =>
             buildExecRuntimeErrorOutcome({
               error,

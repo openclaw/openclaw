@@ -26,6 +26,11 @@ import {
 } from "../secrets/egress-proxy/registry.js";
 import { writeSecretStoreEntry } from "../secrets/store/secret-store.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import {
+  createAgentDatabaseInspectionRefusal,
+  recordAgentDatabaseAdmissions,
+} from "../state/agent-database-admission.js";
+import { withAgentDatabasePreparationContext } from "../state/agent-database-preparation-context.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -383,13 +388,45 @@ void it("records a downtime exit as one display-only session result", async () =
     const suspended = tryBeginGatewaySuspendAdmission(() => {});
     assert.ok(suspended?.commit());
     try {
-      await initializeDurableProcesses();
-      const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+      // After a crash the unit can finish before the agent's database admits its result.
+      const ready = createDeferredCore();
+      const waiting = createDeferredCore();
+      const refusal = createAgentDatabaseInspectionRefusal({
+        agentId: "main",
+        paths: [],
+        reason: "Startup preparation is pending",
+        pending: true,
+      });
+      const startup = {
+        hasPendingAgents: true,
+        registerInputRecovery: () => {},
+        isAgentInputRecoveryPending: () => false,
+        waitForAgentPreparation: () => {
+          waiting.resolve();
+          return ready.promise;
+        },
+      };
+      let preparing = false;
+      await withAgentDatabasePreparationContext(
+        () => (preparing ? startup : undefined),
+        initializeDurableProcesses,
+      );
       const adopted = getSession(id)!;
+      preparing = true;
+      recordAgentDatabaseAdmissions([refusal], { source: "startup" });
+      try {
+        await adopted.durable!.observe();
+        await Promise.race([waiting.promise, waitForExecSession(adopted)]);
+      } finally {
+        recordAgentDatabaseAdmissions([], { source: "startup" });
+        preparing = false;
+        ready.resolve();
+      }
+      await waitForExecSession(adopted);
+      const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
       const poll = await runWithSpawnBroker(undefined, () =>
         tool.execute("downtime", { action: "poll", sessionId: id }),
       );
-      await waitForExecSession(adopted);
       assert.match(JSON.stringify(poll), /worker final output/);
       assert.equal(getFinishedSession(id)?.exitCode, 7);
       assert.partialDeepStrictEqual((await createDurableProcessStore().list())[0], {
