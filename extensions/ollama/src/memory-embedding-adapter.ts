@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   sanitizeEmbeddingCacheHeaders,
   type MemoryEmbeddingProviderAdapter,
@@ -20,6 +19,7 @@ async function readOllamaEmbeddingModelDigest(
   client: OllamaEmbeddingClient,
 ): Promise<string | undefined> {
   const tagsUrl = `${client.baseUrl.replace(/\/$/, "")}/api/tags`;
+  let failure = "request failed";
   let localServiceLease: { release: () => void } | undefined;
   try {
     if (client.localServiceTarget && client.acquireLocalService) {
@@ -41,37 +41,45 @@ async function readOllamaEmbeddingModelDigest(
         if (response.status === 404 || response.status === 405) {
           return undefined;
         }
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const data = await readProviderJsonObjectResponse(response, "Ollama model tags");
-      const models: unknown[] = Array.isArray(data.models) ? data.models : [];
-      const modelKey = getOllamaLatestDedupeKey(client.model);
-      for (const model of models) {
-        if (
-          model &&
-          typeof model === "object" &&
-          "name" in model &&
-          typeof model.name === "string" &&
-          getOllamaLatestDedupeKey(model.name) === modelKey
-        ) {
-          return "digest" in model && typeof model.digest === "string"
-            ? model.digest.trim() || undefined
-            : undefined;
+        failure = `HTTP ${response.status}`;
+      } else {
+        failure = "invalid or incomplete model list response";
+        const data = await readProviderJsonObjectResponse(response, "Ollama model tags");
+        const models: unknown[] = Array.isArray(data.models) ? data.models : [];
+        const modelKey = getOllamaLatestDedupeKey(client.model);
+        for (const model of models) {
+          if (
+            model &&
+            typeof model === "object" &&
+            "name" in model &&
+            typeof model.name === "string" &&
+            getOllamaLatestDedupeKey(model.name) === modelKey
+          ) {
+            return "digest" in model && typeof model.digest === "string"
+              ? model.digest.trim() || undefined
+              : undefined;
+          }
         }
+        return undefined;
       }
-      return undefined;
     } finally {
       await release();
     }
   } catch (err) {
-    // An unreadable digest is not evidence that the indexed model identity changed.
-    throw new Error(
-      `Ollama embedding provider unavailable: could not read ${tagsUrl}: ${formatErrorMessage(err)}`,
-      { cause: err },
-    );
+    if (err instanceof Error && err.name === "TimeoutError") {
+      failure = "request timed out";
+    }
   } finally {
     localServiceLease?.release();
   }
+  // URLs, transport causes, and malformed JSON may contain credentials. Only
+  // report the origin, known route, and a reason owned by this adapter.
+  const base = URL.parse(client.baseUrl);
+  const endpoint =
+    base && (base.protocol === "http:" || base.protocol === "https:")
+      ? `${base.origin}${base.pathname === "/" ? "" : "/…"}/api/tags`
+      : "/api/tags";
+  throw new Error(`Ollama embedding provider unavailable: could not read ${endpoint}: ${failure}`);
 }
 
 export const ollamaMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {

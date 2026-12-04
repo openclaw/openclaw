@@ -5,6 +5,7 @@ import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { buffer as consumeBuffer } from "node:stream/consumers";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   listenOnLoopback,
@@ -240,15 +241,43 @@ describe("Ollama embedding provider real transport", () => {
     );
   });
 
-  it.each([503, 401, 429])("rejects provider creation when tags return HTTP %s", async (status) => {
-    const server = await startOllamaServer(() => ({
-      status,
-      body: JSON.stringify({ error: "model discovery unavailable" }),
-    }));
-    await expect(
-      ollamaMemoryEmbeddingProviderAdapter.create(createOptions(server.baseUrl)),
-    ).rejects.toThrow(
-      `Ollama embedding provider unavailable: could not read ${server.baseUrl}/api/tags: HTTP ${status}`,
+  it.each([503, 501, 401, 429])(
+    "rejects provider creation when tags return HTTP %s",
+    async (status) => {
+      const server = await startOllamaServer(() => ({
+        status,
+        body: JSON.stringify({ error: "model discovery unavailable" }),
+      }));
+      await expect(
+        ollamaMemoryEmbeddingProviderAdapter.create(createOptions(server.baseUrl)),
+      ).rejects.toThrow(
+        `Ollama embedding provider unavailable: could not read ${server.baseUrl}/api/tags: HTTP ${status}`,
+      );
+    },
+  );
+
+  it("does not echo URL credentials when discovery cannot connect", async () => {
+    const server = await startHangingLoopbackServer();
+    await server.close();
+    const url = new URL(server.origin);
+    url.username = "private-tenant";
+    url.password = "private-password";
+    const error = await ollamaMemoryEmbeddingProviderAdapter
+      .create(createOptions(url.href))
+      .then(() => undefined, formatErrorMessage);
+    expect(error).toBe(
+      `Ollama embedding provider unavailable: could not read ${server.origin}/api/tags: request failed`,
+    );
+  });
+
+  it("keeps private routes, query values, and malformed tags payloads out of errors", async () => {
+    const server = await startOllamaServer(() => ({ status: 200, body: "opaque-marker" }));
+    const baseUrl = `${server.baseUrl}/private-route?tenant=opaque-query`;
+    const failure = await ollamaMemoryEmbeddingProviderAdapter
+      .create(createOptions(baseUrl))
+      .then(() => undefined, formatErrorMessage);
+    expect(failure).toBe(
+      `Ollama embedding provider unavailable: could not read ${server.baseUrl}/…/api/tags: invalid or incomplete model list response`,
     );
   });
 

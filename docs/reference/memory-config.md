@@ -358,6 +358,8 @@ again to avoid reusing vectors from the previous model.
 Connection failures, timeouts, and server errors from `/api/tags` instead report
 Ollama as unavailable; they do not change the index identity. Only HTTP 404/405
 or a successful response without a matching model digest use the digest-less identity.
+A proxy returning HTTP 501 for an unsupported route is reported as unavailable.
+The error shows the server origin and `/api/tags`, not credentials or private proxy paths.
 
 ## Provider-specific config
 
