@@ -192,7 +192,7 @@ function readPreToolCommentary(message: AssistantTextSource | undefined): string
   if (!message || !Array.isArray(message.content) || normalizeAssistantPhase(message.phase)) {
     return "";
   }
-  const blocks = message.content as Array<{ type?: unknown; textSignature?: unknown } | null>;
+  const blocks: Array<{ type?: unknown; textSignature?: unknown } | null> = message.content;
   const toolIndex = blocks.findIndex((block) => block?.type === "toolCall");
   const content = toolIndex < 0 ? blocks : blocks.slice(0, toolIndex);
   const phased = content.some(
