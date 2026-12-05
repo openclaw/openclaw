@@ -114,6 +114,11 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       fs.renameSync(releasePrefix(id), hidden);
     }
     git("worktree", "remove", "--", root("retired"));
+    git("worktree", "add", "--quiet", "--detach", root("partial"), "HEAD");
+    const partialAdmin = git("-C", root("partial"), "rev-parse", "--absolute-git-dir").trim();
+    const partial = path.join(prefix, "releases", ".collecting-partial-deadbeef");
+    fs.renameSync(releasePrefix("partial"), partial);
+    fs.unlinkSync(path.join(partialAdmin, "commondir"));
     const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
     for (const id of ["old", "selected", "locked", "alias", "broken-alias", "forged"]) {
       fs.utimesSync(releasePrefix(id), past, past);
@@ -137,6 +142,8 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     expect(registrations).not.toContain(root("retired"));
     expect(fs.existsSync(interrupted)).toBe(false);
     expect(fs.existsSync(retired)).toBe(false);
+    expect(fs.existsSync(path.join(partial, "openclaw", ".git"))).toBe(true);
+    expect(fs.existsSync(path.join(partialAdmin, "gitdir"))).toBe(true);
     expect(fs.existsSync(root("old"))).toBe(false);
     for (const kept of [root("selected"), root("young"), root("locked"), outside]) {
       expect(registrations).toContain(kept);
@@ -148,11 +155,12 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     expect(outcome.removed.toSorted()).toEqual(
       [releasePrefix("alias"), releasePrefix("broken-alias"), releasePrefix("old")].toSorted(),
     );
-    expect(outcome.warnings).toHaveLength(2);
+    expect(outcome.warnings).toHaveLength(3);
     expect(outcome.warnings).toEqual(
       expect.arrayContaining([
         expect.stringContaining(releasePrefix("forged")),
         expect.stringContaining(releasePrefix("locked")),
+        expect.stringContaining(partial),
       ]),
     );
   });

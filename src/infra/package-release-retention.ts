@@ -82,12 +82,17 @@ async function removeReleaseContainer(
       throw new Error(`Could not resolve Git metadata for release ${root}.`);
     }
     if (metadata.gitDir === metadata.commonDir) {
+      if (path.basename(path.dirname(metadata.gitDir)) === "worktrees") {
+        throw new Error(`Git worktree administration is incomplete for release ${root}.`);
+      }
       continue;
     }
     const originalRoot = path.join(originalPrefix, path.relative(releasePrefix, physicalRoot));
+    const registeredRoot = readGitWorktreeBacklink(metadata.gitDir);
     if (
       path.dirname(metadata.gitDir) !== path.join(metadata.commonDir, "worktrees") ||
-      readGitWorktreeBacklink(metadata.gitDir) !== originalRoot
+      !registeredRoot ||
+      path.relative(registeredRoot, originalRoot) !== ""
     ) {
       throw new Error(`Git registration does not name release ${originalRoot}.`);
     }
