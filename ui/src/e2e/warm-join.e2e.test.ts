@@ -343,6 +343,14 @@ suite.define(() => {
   it("releases a missing sidebar cache before a pending pane or the deadline", async () => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
       await prepareWarmPage(page);
+      const warmUrl = page.url();
+      // Leave the live app before clearing its snapshot. On reload its pagehide
+      // handler can flush a pending capture and repopulate the store after a clear.
+      const storageFixture = new URL("warm-join-storage-fixture", suite.server.baseUrl).href;
+      await page.route(storageFixture, (route) =>
+        route.fulfill({ body: "", contentType: "text/html" }),
+      );
+      await page.goto(storageFixture);
       const cleared = await page.evaluate(async () => {
         const database = await new Promise<IDBDatabase>((resolve, reject) => {
           const open = indexedDB.open("openclaw-chat-snapshots");
@@ -376,11 +384,13 @@ suite.define(() => {
         controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-entry.ts"),
       );
       try {
-        await page.reload({ waitUntil: "domcontentloaded" });
+        await page.goto(warmUrl, { waitUntil: "domcontentloaded" });
         await pane.request;
         await page.clock.runFor(100);
-        expect((await readSurface(page)).skeleton).toBe(true);
-        expect((await readSurface(page)).transcript).toBe(false);
+        // Let real IndexedDB work finish while the browser clock and route stay held.
+        await expect
+          .poll(() => readSurface(page), { timeout: 5_000 })
+          .toMatchObject({ skeleton: true, transcript: false });
       } finally {
         pane.release();
       }
