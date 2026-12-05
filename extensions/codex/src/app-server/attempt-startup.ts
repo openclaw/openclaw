@@ -314,8 +314,12 @@ export async function startCodexAttemptThread(params: {
             // Computer Use plugin for this thread; shell, view_image and browser stay.
             const computerUseDenied =
               attemptParams.pluginHarnessToolPolicySafeDeniedTools?.includes("computer") === true;
+            // Computer Use readiness also follows the native tool surface decision. Turns
+            // without that surface (an active OpenClaw sandbox, restricted turns) skip it so
+            // Computer Use setup cannot block them; this does not unload an installed plugin.
+            const computerUseProvisioned = params.nativeToolSurfaceEnabled && !computerUseDenied;
             let lifecycleThreadConfig = threadConfig;
-            if (!computerUseDenied) {
+            if (computerUseProvisioned) {
               try {
                 enterStartupStage("computer-use");
                 const computerUseStatus = await ensureCodexComputerUse({
@@ -571,7 +575,8 @@ export async function startCodexAttemptThread(params: {
                 throw new Error("codex app-server startup did not reserve its thread route");
               }
               startupSandboxEnvironmentAcquired = false;
-              if (!computerUseDenied) {
+              // The monitor belongs to the client; a turn that skipped provisioning leaves it alone.
+              if (computerUseProvisioned) {
                 startCodexComputerUseHealthMonitor({
                   client: activeStartupClient,
                   config: computerUseConfig,

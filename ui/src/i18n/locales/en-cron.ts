@@ -184,7 +184,10 @@ const enCron = {
     form: {
       humanOwner: "Owner",
       humanOwnerHelp:
-        "With automation access, the owner or creator can edit this automation from any chat. Changing the owner pauses it and removes the previous owner’s saved access.",
+        "The owner or creator can edit from any chat. Active jobs keep running during transfer; paused jobs stay paused.",
+      transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
+      acceptTransfer: "Accept and use my account",
+      cancelTransfer: "Cancel transfer",
       ownerUnassigned: "Unassigned",
       requiredSr: "required",
       fieldName: "Name",

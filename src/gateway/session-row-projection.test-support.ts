@@ -293,6 +293,7 @@ export function createSessionRowProjectionFixture(params: {
   const projection: SessionRowProjection = {
     readRestoredCompletion: () => undefined,
     readChildVisibility: (...args) => childVisibility.read(...args),
+    readLinkedSubagentWork: childActivity.readLinkedSubagentWork,
     readChildActivity: (record, now, excluded, token) =>
       childActivity.read(record, rowContext, now, excluded, token),
     findUrlCandidates(selection, agentId) {

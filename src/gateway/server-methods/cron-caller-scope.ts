@@ -123,6 +123,7 @@ export function resolveCronMutationCommitGuard(
     jobId: string;
     allowCurrentJob?: boolean;
     allowPersonalEdit?: boolean;
+    acceptingOwner?: string;
     expectedConfigRevision?: string;
   },
   callerAuthority?: Pick<
@@ -152,7 +153,7 @@ export function resolveCronMutationCommitGuard(
       if (!job) {
         throw new TypeError("Automation no longer exists.");
       }
-      assertHumanCronJobAccess(client, job);
+      assertHumanCronJobAccess(client, job, jobScope.acceptingOwner);
       if (callerAuthority?.modelJobPolicy) {
         assertHumanCronExecutionAccess(client, job, callerAuthority.modelJobPolicy.patch);
       }
