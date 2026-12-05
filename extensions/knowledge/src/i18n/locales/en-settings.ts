@@ -163,7 +163,7 @@ export default {
       linked: "{count} linked",
       ambiguous: "{count} ambiguous",
       noSubject: "{count} no page named",
-      failed: "{count} changed, retried next run",
+      failed: "{count} couldn’t be linked. Maintenance checks again on the next run.",
       scannedOne: "{count} checked in {partitions} partition",
       scanned: "{count} checked in {partitions} partitions",
     },

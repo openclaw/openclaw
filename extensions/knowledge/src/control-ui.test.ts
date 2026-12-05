@@ -3,6 +3,7 @@
 import type * as UI from "openclaw/plugin-sdk/control-ui";
 import { expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./control-ui.js";
+import type { MaintenanceStatus } from "./maintenance-contract.js";
 import type { StoresSnapshot } from "./stores-contract.js";
 
 // Knowledge answers for the default agent's ready store.
@@ -95,6 +96,60 @@ const tab = (name: string) =>
   )!;
 const shows = (text: string) =>
   vi.waitFor(() => expect($(".knowledge-content")!.textContent).toContain(text));
+
+it("reports unsuccessful links as counts on a completed maintenance result", async () => {
+  const finishedAt = "2026-12-04T03:30:00Z";
+  const status: MaintenanceStatus = {
+    enabled: true,
+    writesEnabled: true,
+    schedule: "30 3 * * *",
+    timezone: "UTC",
+    nextRunAt: "2026-12-05T03:30:00Z",
+    running: false,
+    jobs: ["relink"],
+    lastRun: {
+      trigger: "scheduled",
+      slot: finishedAt,
+      startedAt: finishedAt,
+      finishedAt,
+      linked: 0,
+      vaults: [1, 3].map((failed) => ({
+        binding: "named:garden-" + failed,
+        label: "Garden " + failed,
+        outcome: "ok" as const,
+        partitions: 1,
+        scanned: failed,
+        linked: 0,
+        ambiguous: 0,
+        noSubject: 0,
+        failed,
+      })),
+    },
+  };
+  const { request } = mount(
+    [],
+    [],
+    { view: "settings", section: "maintenance" },
+    {
+      actions: { maintenance_status: status },
+      page: { sessions: [], hasMore: false },
+      roster: [],
+    },
+  );
+  await vi.waitFor(() => {
+    const rows = [...document.querySelectorAll(".knowledge-findings p")].map(
+      (row) => row.textContent,
+    );
+    expect(rows).toEqual([
+      "Garden 1 · Done · 0 linked · 0 ambiguous · 0 no page named · 1 couldn’t be linked. Maintenance checks again on the next run. · 1 checked in 1 partition",
+      "Garden 3 · Done · 0 linked · 0 ambiguous · 0 no page named · 3 couldn’t be linked. Maintenance checks again on the next run. · 3 checked in 1 partition",
+    ]);
+  });
+  expect(
+    request.mock.calls.find(([, params]) => params?.actionId === "maintenance_status")?.[1]
+      ?.payload,
+  ).toEqual({});
+});
 
 it("explains the available actions when a shared store name is already taken", async () => {
   const revision = "a".repeat(64);
