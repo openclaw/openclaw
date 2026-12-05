@@ -159,15 +159,9 @@ export async function runActiveReplySteer(
     scheduleFollowupDrain(queueKey, runFollowup, mailbox.owner);
   }
   let custodyFinished = false;
-  const fallback = async (
-    reason: ActiveReplySteerFallbackReason,
-    activeRunId?: string,
-    error?: string,
-    runtimeReason?: MessageInjectionRuntimeReason,
-  ): Promise<"handled"> => {
-    assertReadCurrent();
-    parked.fallback();
-    custodyFinished = true;
+  // Input handed back to the follow-up queue is accepted as a follow-up, unless the
+  // queue cap already skipped it. Returns whether the queue cap skipped it.
+  const recordFollowupAdmission = (reason?: ActiveReplySteerFallbackReason): boolean => {
     const queueCapRejected =
       replyOperationRunState?.admission?.status === "skipped" &&
       replyOperationRunState.admission.reason === "queue-cap";
@@ -184,6 +178,18 @@ export async function runActiveReplySteer(
               : {}),
       };
     }
+    return queueCapRejected;
+  };
+  const fallback = async (
+    reason: ActiveReplySteerFallbackReason,
+    activeRunId?: string,
+    error?: string,
+    runtimeReason?: MessageInjectionRuntimeReason,
+  ): Promise<"handled"> => {
+    assertReadCurrent();
+    parked.fallback();
+    custodyFinished = true;
+    const queueCapRejected = recordFollowupAdmission(reason);
     diagnosticLogger.warn("steering rejected; applying follow-up policy", {
       reason,
       ...(runtimeReason ? { runtimeReason } : {}),
@@ -497,7 +503,10 @@ export async function runActiveReplySteer(
         if (replayForbidden) {
           parked.consume("consumed");
         } else {
+          // A step failed before handoff: the input stays queued as a follow-up, so
+          // record that admission as the normal fallback path does.
           parked.fallback();
+          recordFollowupAdmission();
         }
       }
     } finally {
