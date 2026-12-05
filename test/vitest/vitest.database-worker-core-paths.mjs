@@ -692,6 +692,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/state/onboarding-recommendations.test.ts",
   "src/commands/onboard-recommendations.test.ts",
   "src/wizard/setup.app-recommendations.test.ts",
+  "test/knowledge-tool-policy.integration.test.ts",
   "test/loopback-ask-user-telegram-channel.test.ts",
   "test/slack-outbound-permanent-rejection-loopback.test.ts",
   "test/slack-queued-dm-thread.integration.test.ts",

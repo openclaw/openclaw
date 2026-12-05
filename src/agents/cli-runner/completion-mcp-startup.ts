@@ -14,7 +14,7 @@ import {
 } from "../subagents/registry/subagent-run-generation.js";
 import type { CliMcpStartup, PreparedCliRunContext } from "./types.js";
 
-const byChild = new WeakMap<object, CliMcpStartup>();
+const byChild = new WeakMap<object, CliMcpStartup & { toolsAllow: string[] }>();
 
 // Bind the advertised names to their native session, not just the latest report at this session key.
 export function cliMcpCatalogDigest(
@@ -30,10 +30,10 @@ export function captureCliMcpStartup(
   tools: unknown,
   sessionId?: string,
 ) {
-  const { cliMcpSchemaHash, systemPromptReport: report } = ctx;
+  const { cliMcpCatalog, systemPromptReport: report } = ctx;
   if (
     !sessionId ||
-    !cliMcpSchemaHash ||
+    !cliMcpCatalog ||
     ctx.executionTarget.kind !== "process" ||
     ctx.params.cliToolAvailability?.native.length ||
     ctx.params.cliToolAvailability?.discovery?.length ||
@@ -51,7 +51,7 @@ export function captureCliMcpStartup(
   }
   const stamp = {
     digest: cliMcpCatalogDigest(sessionId, report),
-    schemaHash: cliMcpSchemaHash,
+    ...cliMcpCatalog,
     implicit: ctx.params.cliMcpStartup?.implicit ?? ctx.params.cliToolAvailability === undefined,
   };
   return (spawn: AcceptedSessionSpawn) => {
@@ -94,7 +94,7 @@ export function readCliMcpReplay(
     cliMcpCatalogDigest(getCliSessionBinding(entry, backend)?.sessionId, report) === stamp.digest
     ? {
         cliMcpStartup: stamp,
-        cliToolAvailability: { native: [], openClaw: report.tools.entries.map(({ name }) => name) },
+        cliToolAvailability: { native: [], openClaw: stamp.toolsAllow },
       }
     : undefined;
 }
