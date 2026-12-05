@@ -31,6 +31,7 @@ import {
   registerAgentRunContext,
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
   registerSessionBindingAdapter,
   unregisterSessionBindingAdapter,
@@ -39,6 +40,7 @@ import {
 import {
   enqueueRequiredSystemEventEntry,
   isSystemEventTurnOwned,
+  peekDeliverableSystemEventEntries,
   peekSystemEventEntries,
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
@@ -739,6 +741,39 @@ describe("session event target custody", () => {
       expect(peekSystemEventEntries(sessionKey)).toEqual([]);
     } finally {
       suspension?.release();
+    }
+  });
+
+  it("keeps declined private exec output with its retry owner, not the next turn", async ({
+    state: { env },
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    for (const [options, attempts, passive] of [
+      [
+        { execResultStored: true, deliveryContext: { channel: "webchat", to: sessionKey } },
+        1,
+        false,
+      ],
+      [{ deliver: false }, 2, false],
+      [{ execResultStored: true }, 1, true],
+    ] as const) {
+      let refusals = 0;
+      const receipt = enqueueCompletion(target, {
+        ...options,
+        assertAcceptanceCurrent: () => {
+          if (
+            peekSystemEventEntries(sessionKey).some((e) => isSystemEventTurnOwned(sessionKey, e))
+          ) {
+            refusals++;
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+        },
+      });
+      await expectStopped(receipt, "failed");
+      expect(refusals).toBe(attempts);
+      expect(peekDeliverableSystemEventEntries(sessionKey).map((e) => e.id)).toEqual(
+        passive ? [receipt.id] : [],
+      );
     }
   });
 

@@ -119,6 +119,8 @@ export type SessionEventOptions = {
   sourceTurnId?: string;
   /** Run that started the producer's work; a provenance fact for this turn, never authority. */
   sourceRunId?: string;
+  /** The exec producer already owns retry and terminal disposition in its owed row. */
+  execResultStored?: true;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
   /** Host-owned original reply anchor paired with an interrupted request's saved route. */

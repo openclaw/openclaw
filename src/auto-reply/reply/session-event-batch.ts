@@ -154,6 +154,7 @@ function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
   // The shared turn names one launch run, so it carries only that run's commands.
   return (
     first.options.sourceRunId === member.options.sourceRunId &&
+    first.options.execResultStored === member.options.execResultStored &&
     owners.size === new Set(memberOwners).size &&
     memberOwners.every((owner) => owners.has(owner)) &&
     channelRouteDedupeKey(first.options.deliveryContext) ===

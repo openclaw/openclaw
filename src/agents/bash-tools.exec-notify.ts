@@ -417,24 +417,23 @@ export async function captureOwedRequesterTarget(
 }
 
 /**
- * The one exec wake: it delivers a stored exec result through session-event admission. A live
- * wake passes the producer's captured target; restart recovery passes none, so admission
- * captures the chat's current target. Its settlement reads the stored row; `retries` stored
- * wakes follow a failed one. Resolves once the last attempt settles, so a caller holding the
- * target's admission keeps it for the retry too.
+ * Deliver a command result through session-event admission. A stored result has at most one
+ * retry from its owed row. Without that row the occurrence itself holds the only notification.
+ * Keep the target's admission until the final attempt settles.
  */
 export function wakeOwedExec(
   owed: Owed,
   options: Omit<SessionEventOptions, "agentId" | "sessionKey" | "source"> = {},
   onWake?: (cancel: () => boolean) => void,
-  retries = 0,
+  storedRetries?: 0 | 1,
 ): Promise<void> {
   const wakeAgain =
-    retries > 0 ? (stored: Owed) => wakeOwedExec(stored, options, onWake, retries - 1) : undefined;
+    storedRetries === 1 ? (stored: Owed) => wakeOwedExec(stored, options, onWake, 0) : undefined;
   let receipt: ReturnType<typeof enqueueSessionEvent>;
   try {
     receipt = enqueueSessionEvent(owed.text, {
       ...options,
+      ...(storedRetries !== undefined ? { execResultStored: true } : {}),
       agentId: owed.to.agentId,
       sessionKey: owed.to.sessionKey,
       source: "exec",
@@ -589,7 +588,7 @@ async function notifyOnExit(
               expectedTarget: admitted?.target ?? target,
             },
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
-            stored ? 1 : 0,
+            stored ? 1 : undefined,
           ).finally(() => admitted?.release());
         }),
       );

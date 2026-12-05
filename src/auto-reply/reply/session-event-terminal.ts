@@ -18,6 +18,7 @@ import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.j
 import { claimSystemEventTurn } from "../../infra/system-events.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -132,7 +133,8 @@ function resolveSessionEventReadmissionKind(
   readmission: SessionEventReadmission,
   facts: SessionEventReadmissionFacts,
   signal: AbortSignal,
-): "config" | "reconnect" | undefined {
+  solePrivateExec: boolean,
+): "config" | "reconnect" | "operator" | undefined {
   if (facts.started || facts.delivery.deliveryAttempted || signal.aborted || facts.abandoned) {
     return undefined;
   }
@@ -141,8 +143,6 @@ function resolveSessionEventReadmissionKind(
   if (facts.configPolicy.changed && facts.configPolicy.canReadmit(readmission.configAttempt)) {
     return "config";
   }
-  // A restart input that reached its workspace node before the node reconnected was
-  // never dispatched. Anything that may have had effects stays terminal.
   const untouched =
     facts.inputSettled &&
     !facts.accepted &&
@@ -150,8 +150,19 @@ function resolveSessionEventReadmissionKind(
     !facts.conversationResultCommitted &&
     !facts.delivery.delivered &&
     !facts.delivery.deliveryAmbiguous;
-  return untouched &&
-    facts.source === "restart" &&
+  if (!untouched) {
+    return undefined;
+  }
+  // Only an unstored private notice needs to keep its own claim for a policy retry.
+  if (
+    solePrivateExec &&
+    readmission.attempt === 0 &&
+    isOperatorAuthorityUnavailable(facts.failure)
+  ) {
+    return "operator";
+  }
+  // A restart input that never dispatched can wait for its workspace node to reconnect.
+  return facts.source === "restart" &&
     Date.now() < readmission.reconnectDeadline &&
     isUndispatchedWorkspaceDisconnect(facts.failure)
     ? "reconnect"
@@ -163,22 +174,25 @@ async function prepareSessionEventReadmission(
   readmission: SessionEventReadmission,
   signal: AbortSignal,
   facts: () => SessionEventReadmissionFacts,
+  solePrivateExec: boolean,
 ): Promise<SessionEventReadmission | undefined> {
-  const pending = resolveSessionEventReadmissionKind(readmission, facts(), signal);
+  const resolveKind = () =>
+    resolveSessionEventReadmissionKind(readmission, facts(), signal, solePrivateExec);
+  const pending = resolveKind();
   if (!pending) {
     return undefined;
   }
   const delayMs =
-    pending === "config"
-      ? 100 * 2 ** readmission.configAttempt
-      : RESTART_WORKSPACE_RECONNECT_POLL_MS;
+    pending === "reconnect"
+      ? RESTART_WORKSPACE_RECONNECT_POLL_MS
+      : 100 * 2 ** readmission.configAttempt;
   // Cancellation can end retention during the wait.
   await delay(delayMs, undefined, { signal }).catch((error: unknown) => {
     if (!signal.aborted) {
       throw error;
     }
   });
-  const kind = resolveSessionEventReadmissionKind(readmission, facts(), signal);
+  const kind = resolveKind();
   return kind
     ? {
         ...readmission,
@@ -268,7 +282,18 @@ export async function settleSessionEventAttempt(params: {
     }
     return { terminal };
   };
-  const next = await prepareSessionEventReadmission(params.retry, signal, params.facts);
+  const privateExec =
+    options.source === "exec" &&
+    (options.deliver === false ||
+      options.expectedTarget?.deliver === false ||
+      (options.deliveryContext ?? options.expectedTarget?.deliveryContext)?.channel ===
+        INTERNAL_MESSAGE_CHANNEL);
+  const next = await prepareSessionEventReadmission(
+    params.retry,
+    signal,
+    params.facts,
+    privateExec && !options.execResultStored,
+  );
   const facts = params.facts();
   const provider =
     !next &&
@@ -283,6 +308,7 @@ export async function settleSessionEventAttempt(params: {
       ? params.waitingProvider
       : undefined;
   const terminal = params.onSettling();
+  const unavailable = !signal.aborted && isOperatorAuthorityUnavailable(terminal.failure);
   if (next || provider !== undefined) {
     try {
       const automation = options.scheduledAutomation;
@@ -319,8 +345,7 @@ export async function settleSessionEventAttempt(params: {
     };
   }
   if (
-    (options.preserveOccurrenceOnRejection ||
-      (!signal.aborted && isOperatorAuthorityUnavailable(terminal.failure))) &&
+    (options.preserveOccurrenceOnRejection || (!privateExec && unavailable)) &&
     !facts.adopted &&
     !facts.started
   ) {
