@@ -366,20 +366,8 @@ struct RootSidebar: View {
                 self.appModel.openChat(sessionKey: mainKey)
                 self.selectSidebarDestination(.chat)
             } label: {
-                HStack(alignment: .sidebarTitleCenter, spacing: 10) {
-                    // One bubble for the one main chat; Sessions, the plural, has two.
-                    RootSidebarIcon(systemName: "bubble.left", pointSize: 16)
-                        .foregroundStyle(OpenClawSidebarPalette.text.opacity(0.82))
-                    Text(String(localized: "Main chat"))
-                        .font(OpenClawType.subheadMedium)
-                        .lineLimit(1)
-                        .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
-                        .modifier(RootSidebarApprovalLabel(isVisible: needsApproval))
-                    SessionRowActivityIndicator(mark: mark)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 10)
-                .contentShape(Rectangle())
+                RootSidebarMainChatLabel(mark: mark, needsApproval: needsApproval)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(OpenClawSidebarPalette.text)
@@ -967,6 +955,27 @@ extension View {
         self.frame(width: 44, height: 44)
             .contentShape(Circle())
             .glassEffect(.regular.interactive(), in: Circle())
+    }
+}
+
+struct RootSidebarMainChatLabel: View {
+    let mark: SessionRowActivityMark
+    let needsApproval: Bool
+
+    var body: some View {
+        HStack(alignment: .sidebarTitleCenter, spacing: 10) {
+            // One bubble for the one main chat; Sessions, the plural, has two.
+            RootSidebarIcon(systemName: "bubble.left", pointSize: 16)
+                .foregroundStyle(OpenClawSidebarPalette.text.opacity(0.82))
+            Text(String(localized: "Main chat"))
+                .font(OpenClawType.subheadMedium)
+                .lineLimit(1)
+                .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            RootSidebarRowIndicators(mark: mark, needsApproval: needsApproval)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .padding(.horizontal, 10)
     }
 }
 

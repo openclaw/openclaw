@@ -57,7 +57,7 @@ struct RootSidebarSessionButton: View, Equatable {
                         .foregroundStyle(OpenClawSidebarPalette.textStrong)
                         .lineLimit(1)
                         .alignmentGuide(.sidebarTitleCenter) { $0[VerticalAlignment.center] }
-                        .modifier(RootSidebarApprovalLabel(isVisible: self.needsApproval))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if let subtitle = Self.activityLine(for: session, isWorking: mark == .working) {
                         Text(verbatim: subtitle)
                             .font(OpenClawType.caption2Medium)
@@ -66,7 +66,7 @@ struct RootSidebarSessionButton: View, Equatable {
                     }
                 }
 
-                SessionRowActivityIndicator(mark: mark)
+                RootSidebarRowIndicators(mark: mark, needsApproval: self.needsApproval)
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .padding(.horizontal, 10)
@@ -147,23 +147,24 @@ private struct SessionRowWorkingRing: View {
     }
 }
 
-struct RootSidebarApprovalLabel: ViewModifier {
-    let isVisible: Bool
+struct RootSidebarRowIndicators: View {
+    let mark: SessionRowActivityMark
+    let needsApproval: Bool
 
-    func body(content: Content) -> some View {
-        let title = content.frame(maxWidth: .infinity, alignment: .leading)
-        if self.isVisible {
-            HStack(spacing: 6) {
-                title
+    var body: some View {
+        HStack(spacing: 6) {
+            if self.needsApproval {
                 Image(systemName: "hand.raised.fill")
-                    .font(OpenClawType.footnoteSemiBold)
+                    .font(.system(.footnote, weight: .semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     .foregroundStyle(OpenClawBrand.warn)
                     .accessibilityLabel("Needs approval")
-                    .layoutPriority(1)
             }
-        } else {
-            title
+            if !self.needsApproval || self.mark != .none {
+                SessionRowActivityIndicator(mark: self.mark)
+            }
         }
+        .fixedSize()
     }
 }
 

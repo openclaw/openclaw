@@ -175,19 +175,17 @@ struct SwiftUIRenderSmokeTests {
         }
     }
 
-    @Test @MainActor func `sidebar approval reserves room for one hand beside the title at all text sizes`() {
-        func idealSize(_ view: some View, at size: DynamicTypeSize) -> CGSize {
-            let row = view.fixedSize().environment(\.dynamicTypeSize, size)
-            return UIHostingController(rootView: row).sizeThatFits(in: CGSize(width: 380, height: 400))
-        }
-        let title = Text(verbatim: "Main chat").font(OpenClawType.subheadMedium)
-        let hand = Image(systemName: "hand.raised.fill").font(OpenClawType.footnoteSemiBold)
-        for size in DynamicTypeSize.allCases {
-            let plain = idealSize(title.modifier(RootSidebarApprovalLabel(isVisible: false)), at: size)
-            let marked = idealSize(title.modifier(RootSidebarApprovalLabel(isVisible: true)), at: size)
-            let symbol = idealSize(hand, at: size)
-            #expect(abs(marked.width - plain.width - 6 - symbol.width) <= 1)
-            #expect(abs(marked.height - max(plain.height, symbol.height)) <= 1)
+    @Test @MainActor func `main chat fits beside the approval hand at the largest accessibility size`() {
+        UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge).performAsCurrent {
+            for mark in [SessionRowActivityMark.none, .unread, .working] {
+                let label = RootSidebarMainChatLabel(mark: mark, needsApproval: true)
+                    .fixedSize()
+                    .environment(\.dynamicTypeSize, .accessibility5)
+                let host = UIHostingController(rootView: label)
+                host.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+                // The 340 pt drawer gives its button 320 pt after horizontal list padding.
+                #expect(host.sizeThatFits(in: CGSize(width: 500, height: 200)).width <= 320)
+            }
         }
     }
 
