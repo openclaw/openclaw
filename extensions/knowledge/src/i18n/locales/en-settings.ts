@@ -71,7 +71,8 @@ export default {
       switches: "Uses {store}. It will switch to the new store.",
       noStore: "No store yet",
       uses: "Uses {store}",
-      taken: "A store with this name already exists. To join it, use “Use shared store…” instead.",
+      taken:
+        "A store with this name already exists. Enter a different name, or close this dialog and check “Use shared store…”.",
       newStore: "the new store",
       effect:
         "{agents} will be able to read and update the knowledge already saved in {store} from direct sessions with the owner.",

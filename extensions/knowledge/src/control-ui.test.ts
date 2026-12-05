@@ -3,6 +3,7 @@
 import type * as UI from "openclaw/plugin-sdk/control-ui";
 import { expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./control-ui.js";
+import type { StoresSnapshot } from "./stores-contract.js";
 
 // Knowledge answers for the default agent's ready store.
 const answers: Record<string, unknown> = {
@@ -94,6 +95,88 @@ const tab = (name: string) =>
   )!;
 const shows = (text: string) =>
   vi.waitFor(() => expect($(".knowledge-content")!.textContent).toContain(text));
+
+it("explains the available actions when a shared store name is already taken", async () => {
+  const revision = "a".repeat(64);
+  const snapshot: StoresSnapshot = {
+    revision,
+    grants: { revision, entries: [] },
+    defaultAgent: "main",
+    canChange: true,
+    issues: [],
+    agents: [
+      { id: "main", name: "Main", supported: true, binding: "agent:main" },
+      { id: "sprout", name: "Sprout", supported: true, binding: "named:orchard" },
+    ],
+    stores: [
+      {
+        binding: "agent:main",
+        kind: "isolated",
+        owner: "main",
+        label: "Main",
+        members: ["main"],
+        retained: false,
+        state: "ready",
+        records: 1,
+      },
+      {
+        binding: "named:orchard",
+        kind: "named",
+        key: "orchard",
+        label: "Orchard Notes",
+        members: ["sprout"],
+        retained: false,
+        state: "recovery-required",
+        records: null,
+      },
+    ],
+  };
+  const { calls } = mount(
+    [],
+    [],
+    { view: "settings" },
+    {
+      actions: { stores_snapshot: snapshot },
+      page: { sessions: [], hasMore: false },
+      roster: [],
+    },
+  );
+  await vi.waitFor(() =>
+    expect($(".knowledge-menu-item")?.textContent).toContain("Share this store…"),
+  );
+  // jsdom has no native popover or modal methods. The bundled browser proof exercises both.
+  const item = $(".knowledge-menu-item")!;
+  Object.assign(item.parentElement!, { hidePopover: () => {} });
+  if (!HTMLDialogElement.prototype.showModal) {
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+      configurable: true,
+      value(this: HTMLDialogElement) {
+        this.open = true;
+      },
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    });
+  }
+  item.click();
+  const dialog = document.querySelector<HTMLDialogElement>(".knowledge-store-dialog")!;
+  const name = dialog.querySelector<HTMLInputElement>(".knowledge-field input")!;
+  const submit = dialog.querySelector<HTMLButtonElement>(".knowledge-primary")!;
+  dialog.querySelector<HTMLInputElement>("#share-sprout")!.click();
+  const fill = (value: string) => {
+    name.value = value;
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  fill("  oRCHARD nOTES  ");
+  expect(dialog.querySelector(".knowledge-field small")?.textContent).toBe(
+    "A store with this name already exists. Enter a different name, or close this dialog and check “Use shared store…”.",
+  );
+  expect(submit.disabled).toBe(true);
+  fill("Seed Ledger");
+  expect(dialog.querySelector(".knowledge-field .knowledge-error")).toBeNull();
+  expect(submit.disabled).toBe(false);
+  expect(calls).not.toContain("stores_change");
+});
 
 it.each([true, false])(
   "uses exact roster names only with a partial grant list (%s)",
