@@ -16,9 +16,13 @@ import {
 import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import { copyPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
-import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
+import {
+  buildBundleMcpToolsFromCatalog,
+  materializeBundleMcpToolsForRun,
+} from "./agent-bundle-mcp-materialize.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
+import * as mcpApi from "./code-mode-mcp-api.js";
 import { getPreparedCodeModeCatalog } from "./code-mode-prepared-catalog.js";
 import {
   applyCodeModeCatalog,
@@ -38,6 +42,7 @@ import {
   resultDetails,
 } from "./code-mode.test-support.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
+import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
 import { filterToolsByPolicy } from "./tool-policy-match.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
@@ -83,6 +88,74 @@ afterEach(async () => {
 });
 
 describe("Code Mode MCP namespace", () => {
+  it("renders bundled MCP declarations once across execs until the catalog changes", async () => {
+    using renderFiles = vi.spyOn(mcpApi, "createMcpApiVirtualFiles");
+    const exec = async (index: number, prompts: boolean) => {
+      const { execute } = createCatalogCodeModeHarness(
+        buildBundleMcpToolsFromCatalog({
+          catalog: {
+            version: 1,
+            generatedAt: index,
+            servers: {
+              utility: {
+                serverName: "utility",
+                safeServerName: "utility",
+                launchSummary: "fixture",
+                toolCount: 0,
+                resources: {},
+                ...(prompts ? { prompts: {} } : {}),
+              },
+            },
+            tools: [],
+          },
+        }),
+        { abortSignal: new AbortController().signal },
+      );
+      const result = await execute(
+        'return (await API.read("mcp/utility.d.ts")).content;',
+        `cell-${index}`,
+      );
+      const details = resultDetails(result);
+      expect(details.status).toBe("completed");
+      return details.value;
+    };
+
+    const headers = [];
+    for (let index = 0; index < 4; index++) {
+      headers.push(await exec(index, false));
+    }
+    expect(headers).toEqual(Array(4).fill(headers[0]));
+    expect(headers[0]).toContain("namespace resources");
+    expect(renderFiles).toHaveBeenCalledTimes(1);
+    expect(await exec(4, true)).toContain("namespace prompts");
+    expect(renderFiles).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the prepared MCP namespace across execs of a narrowed catalog", async () => {
+    using renderFiles = vi.spyOn(mcpApi, "createMcpApiVirtualFiles");
+    const { ctx } = createCatalogCodeModeHarness([
+      mcpTool({ name: "narrowed__lookup", serverName: "narrowed", toolName: "lookup" }),
+      mcpTool({ name: "narrowed__hidden", serverName: "narrowed", toolName: "hidden" }),
+    ]);
+    const pluginExecutionAuthority = createParticipationTestAuthority({
+      kind: "send",
+      profileId: "participant",
+      sessionKey: ctx.sessionKey,
+      tools: ["narrowed__lookup"],
+    });
+    const [exec] = createCodeModeTools({ ...ctx, pluginExecutionAuthority });
+    for (let index = 0; index < 4; index++) {
+      const result = await exec!.execute(`cell-${index}`, {
+        code: 'return (await API.read("mcp/narrowed.d.ts")).content;',
+      });
+      const details = resultDetails(result);
+      expect(details.status).toBe("completed");
+      expect(details.value).toContain("function lookup(");
+      expect(details.value).not.toContain("function hidden(");
+    }
+    expect(renderFiles).toHaveBeenCalledTimes(1);
+  });
+
   it("reuses MCP declarations across plugin and listing changes", () => {
     const prepare = (pluginDescription: string, field: string) => {
       const schema = publishRuntimeToolInputSchema({

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readToolApprovalReviews } from "../../lib/chat/tool-approval-reviews.ts";
 import { readPreparedActivity, summarizeToolGroup } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached, resolveToolCardOutcome } from "../../lib/chat/tool-cards.ts";
@@ -14,6 +14,7 @@ import { resetToolStream, resetToolStreamRun } from "./tool-stream-state.ts";
 import {
   agentEvent,
   createHost,
+  registerToolStreamNodeHooks,
   TOOL_STREAM_TEST_NOW,
   useToolStreamFakeTimers,
 } from "./tool-stream.test-helpers.ts";
@@ -55,25 +56,7 @@ function reviewData(
   };
 }
 
-const globalWithWindow = globalThis as typeof globalThis & {
-  window?: Window & typeof globalThis;
-};
-let installedTestWindow = false;
-
-beforeAll(() => {
-  if (!globalWithWindow.window) {
-    globalWithWindow.window = globalThis as unknown as Window & typeof globalThis;
-    installedTestWindow = true;
-  }
-});
-
-afterAll(() => {
-  if (installedTestWindow) {
-    Reflect.deleteProperty(globalWithWindow, "window");
-  }
-});
-
-afterEach(() => vi.useRealTimers());
+registerToolStreamNodeHooks();
 
 it.each(["live", "history"] as const)(
   "declines marked stdout before sequence admission without changing legacy updates (%s)",

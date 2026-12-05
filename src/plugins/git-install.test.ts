@@ -153,6 +153,13 @@ async function installWithSecurityEvents(options: Parameters<typeof installPlugi
 }
 
 describe("parseGitPluginSpec", () => {
+  it.each(["./my-plugin", "../my-plugin"])("resolves %s from the caller's directory", (repo) => {
+    expect(expectParsedGitSpec(`git:${repo}@v1`)).toMatchObject({
+      url: path.resolve(repo),
+      ref: "v1",
+    });
+  });
+
   it.skipIf(process.platform !== "win32").each([
     [".\\plugin fixtures\\local ü 空", "main"],
     ["..\\plugin fixtures\\local ü 空", "main"],

@@ -13,6 +13,7 @@ import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
 import { resolveCronDeliveryPlan, sendCronAnnouncePayloadStrict } from "../cron/delivery.js";
+import { CRON_QUEUED_JOB_REMOVED } from "../cron/execution-error-constants.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -625,7 +626,9 @@ export function dispatchGatewayCronFinishedNotifications(params: {
     // Active-hours and idle-only deferrals are scheduled behavior, not a failure to resolve.
     // In a job's own session the notice would also feed the next run's context.
     !params.admissionDeferredReason &&
-    (params.evt.status === "skipped" || (params.evt.status === "error" && params.runNotStarted))
+    ((params.evt.status === "skipped" &&
+      !(params.runNotStarted && params.evt.error === CRON_QUEUED_JOB_REMOVED)) ||
+      (params.evt.status === "error" && params.runNotStarted))
   ) {
     const job = params.job;
     const resolveCronAgent = params.resolveCronAgent;

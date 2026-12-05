@@ -45,6 +45,7 @@ import {
   resolveGatewayOperatorAccessAuthority,
 } from "./operator-access-policy.js";
 import {
+  assertOperatorCloudProfileDispatchAllowed,
   authorizeGatewaySessionCreation,
   authorizeCurrentOperatorRoleScopes,
   invalidateOperatorRolePolicy,
@@ -61,6 +62,20 @@ import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { createContext as createGatewayTestContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
+
+it("tells a shared-token writer how to request cloud dispatch administrator scope", () => {
+  const dispatch = (scope: string) =>
+    assertOperatorCloudProfileDispatchAllowed({
+      config: {},
+      client: { connId: "shared-token", connect: gatewayConnect([scope]) },
+      target: { profileId: "aws" },
+      createdActor: undefined,
+      runSetupScript: false,
+    });
+
+  expect(() => dispatch("operator.write")).toThrow(/operator\.admin.*--admin/);
+  expect(() => dispatch("operator.admin")).not.toThrow();
+});
 
 function modelRef(model: string) {
   return { provider: "fixture", model };

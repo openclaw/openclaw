@@ -1,6 +1,9 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { UPDATE_RUN_PHASES } from "../../../packages/gateway-protocol/src/update-run-vocabulary.js";
-import { formatDurationPrecise } from "../../../src/infra/format-time/format-duration.ts";
+import {
+  formatDurationCompact,
+  formatDurationPrecise,
+} from "../../../src/infra/format-time/format-duration.ts";
 import {
   projectUpdateRunHistory,
   type UpdateRunServingIdentity,
@@ -25,6 +28,13 @@ registerUpdateActionsEnglish();
 export function updateRunStepOwner(step: string): string {
   // Diagnostic suffixes identify ledger receipts, not additional installation work.
   return step.replace(/^(?:diagnostic|warning):(.+?)(?::\d+)?$/u, "$1");
+}
+
+/** Whole seconds read better than "1.23s" for update steps: "48s", "2m 10s". */
+export function formatUpdateRunDuration(ms: number): string {
+  return ms < 1000
+    ? "<1s"
+    : (formatDurationCompact(Math.floor(ms / 1000) * 1000, { spaced: true }) ?? "<1s");
 }
 
 function isServingUpdateTarget(
@@ -123,7 +133,14 @@ export function projectUpdateRun(
         status = "skipped";
       }
     }
-    return [{ step: phase, status, label: t(`updates.run.phase.${phase}`) }];
+    return [
+      {
+        step: phase,
+        status,
+        label: t(`updates.run.phase.${phase}`),
+        startedAtMs: recorded?.startedAtMs,
+      },
+    ];
   });
   // Supplemental receipts share the ledger but do not represent installation steps.
   const steps = visibleSteps.filter(
@@ -207,15 +224,17 @@ export function projectUpdateRun(
       : t("updates.run.progress", { completed: String(completed), total: String(total) }),
     phases: managedByOcm
       ? []
-      : phases.map(({ step, status, label }) => ({
+      : phases.map(({ step, status, label, startedAtMs }) => ({
           step,
           status,
           label,
+          startedAtMs,
           detail: stepDetails.get(step),
         })),
-    steps: steps.map(({ step, status }) => ({
+    steps: steps.map(({ step, status, startedAtMs }) => ({
       step,
       status,
+      startedAtMs,
       detail: stepDetails.get(updateRunStepOwner(step)),
     })),
     detailStep: detailStep?.step,

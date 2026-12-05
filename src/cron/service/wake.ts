@@ -1,4 +1,3 @@
-import type { SessionEventTarget } from "../../auto-reply/reply/session-event-contract.js";
 /** Manual cron wake helper for queueing system events into sessions. */
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSubagentSessionKey, normalizeOptionalAgentId } from "../../routing/session-key.js";
@@ -25,7 +24,7 @@ import {
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import type { CronServiceState } from "./state.js";
 
-function resolveDeferredReceiverRunAt(
+export function resolveDeferredReceiverRunAt(
   job: CronJob,
   nowMs: number,
   userTimezone?: string,
@@ -120,24 +119,8 @@ export async function enqueueCronNotification(
 /** The v4 wake adapter targets ordinary immediate or explicitly scheduled session work. */
 export async function wake(
   state: CronServiceState,
-  opts: {
-    mode: "now" | "next-heartbeat";
-    expectedTarget?: SessionEventTarget;
-    createIfMissing?: true;
-    commitGuard?: () => void;
+  opts: Parameters<CronServiceContract["wake"]>[0] & {
     coalescing?: { onOutcome: (outcome: "queued" | "coalesced") => void };
-    text: string;
-    /**
-     * Internal session key to enqueue the system event against. When omitted,
-     * the dep resolves the configured system-agent target — wakes from a non-main
-     * session would otherwise route to the wrong place. Callers wiring an
-     * agent-tool `wake` should thread the resolved session key (e.g. from
-     * `cron-tool`'s `resolveInternalSessionKey`) so the event lands on the
-     * originating conversation lane.
-     */
-    sessionKey?: string;
-    /** The agent that owns the targeted conversation, independent of the ambient default. */
-    agentId?: string;
   },
 ): ReturnType<CronServiceContract["wake"]> {
   opts.commitGuard?.();
@@ -177,6 +160,16 @@ export async function wake(
       } as const;
     }
     opts.commitGuard?.();
+    if (opts.captureImmediateTarget) {
+      const target = state.deps.resolveSessionEventTarget?.({ sessionKey, agentId });
+      if (!target?.agentId || !target.sessionKey) {
+        throw new Error("Session event has no configured destination");
+      }
+      enqueueOpts.expectedTarget = await opts.captureImmediateTarget(
+        target.agentId,
+        target.sessionKey,
+      );
+    }
     const pending = state.deps.enqueueSessionEvent(text, enqueueOpts);
     return pending
       ? pending.then((result) =>

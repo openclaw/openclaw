@@ -140,7 +140,8 @@ export async function executePreparedCliRun(
       ? params.cliSessionBinding?.forkNextResume &&
         params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
       : !params.cliSessionBinding?.forkNextResume);
-  const resumeContext = preparedResume ? context.resumeContext : undefined;
+  const preparedFresh = !cliSessionIdToUse && !resolveCliSessionId(context.reusableCliSession);
+  const resumeContext = preparedResume || preparedFresh ? context.resumeContext : undefined;
   const turnContext = [context.contextEngineSystemPromptAddition, resumeContext]
     .filter(Boolean)
     .join("\n\n");
@@ -187,10 +188,10 @@ export async function executePreparedCliRun(
     prompt = request.prompt;
     promptContext = readCliPromptContext(request);
   }
+  // Task text (including quoted history) cannot stand in for a handoff removed by a hook.
   const sentForkHandoff =
-    context.forkReplay &&
     resumeContext &&
-    composeCliPromptContext(prompt, promptContext).includes(resumeContext);
+    (usePluginOwnedExecution ? promptContext?.prependContext : prompt)?.includes(resumeContext);
   if (
     nodePlacement &&
     ((params.images?.length ?? 0) > 0 ||
@@ -204,6 +205,7 @@ export async function executePreparedCliRun(
   const imageTurnEntryId = isClaudeCliBackendId(context.backendResolved.id)
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
+  let freshImages: LiveCliForkRequester["freshImages"];
   if (sentForkHandoff && options?.forkImages) {
     const current = options.promptImages ?? [];
     const inherited = selectCliForkImages(prompt, current, options.forkImages);
@@ -216,6 +218,9 @@ export async function executePreparedCliRun(
     }
     if (inherited.length) {
       promptContext.forkInputImages = [...inherited, ...current];
+      if (preparedFresh && context.freshImageSources) {
+        freshImages = inherited.flatMap((image) => context.freshImageSources?.get(image) ?? []);
+      }
     }
   }
   const skipFileImages = nodePlacement || promptContext?.forkInputImages;
@@ -670,8 +675,10 @@ export async function executePreparedCliRun(
                 // A request hook can remove or replace the prepared handoff.
                 userEntryIds: sentForkHandoff ? context.forkReplay.userEntryIds : new Set(),
               };
-              openingCliForks.set(run, openingFork);
+              openingCliForks.set(run, { opening: openingFork });
             }
+          } else if (freshImages?.length) {
+            openingCliForks.set(run, { freshImages });
           }
           return await executeAttempt();
         };
@@ -704,7 +711,7 @@ export async function executePreparedCliRun(
     }
     throw failure;
   } finally {
-    if (openingFork) {
+    if (openingFork || freshImages?.length) {
       openingCliForks.delete(run);
     }
     try {

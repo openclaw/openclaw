@@ -1,6 +1,8 @@
 import { CompactionReplayRefreshRequiredError } from "@openclaw/ai/transports";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
+import { formatRoleOrderingError } from "../../../shared/assistant-error-format.js";
 import {
   buildAgentRunTerminalOutcomeFromAttempt,
   projectAgentRunAttemptTerminal,
@@ -215,6 +217,9 @@ export async function handleEmbeddedPromptFailure(input: {
       provider: preparedRuntime.provider,
       model: preparedRuntime.modelId,
       result: promptFailoverReason === "timeout" ? "timeout" : decision,
+      ...(runInput.runParams.modelRun && failedProfileId
+        ? { authProfileIdHash: redactIdentifier(failedProfileId) }
+        : {}),
       ...(reason ? { reason } : {}),
       stage: "prompt",
       ...(status !== undefined ? { status } : {}),
@@ -357,10 +362,9 @@ function resolveBlockedPromptResult(
 ): PromptFailureOutcome | undefined {
   let text: string;
   let errorKind: "role_ordering" | "image_size";
-  if (/incorrect role information|roles must alternate/i.test(errorText)) {
-    text =
-      "Message ordering conflict - please try again. " +
-      "If this persists, use /new to start a fresh session.";
+  const roleOrderingError = formatRoleOrderingError(errorText);
+  if (roleOrderingError) {
+    text = roleOrderingError;
     errorKind = "role_ordering";
   } else {
     const imageSizeError = parseImageSizeError(errorText);
