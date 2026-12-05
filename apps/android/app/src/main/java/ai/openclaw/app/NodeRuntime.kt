@@ -4479,13 +4479,30 @@ class NodeRuntime internal constructor(
     intent.manualTlsTrust = manualTlsTrust
     intent.handedOff = true
     launchGatewayLifecycle(intent) {
-      val endpoint = connectedEndpoint ?: resolvePreferredGatewayEndpoint()
+      val endpoint = connectedEndpoint
       if (endpoint == null) {
-        finishGatewayConnectionOperation(intent)
-        setStandaloneGatewayStatus("Failed: no saved gateway endpoint")
-      } else {
-        // Explicit reconnect must revisit TLS admission so a changed pin can be reviewed.
-        launchConnect(endpoint, explicitAuth = null, intent = intent)
+        val preferred = resolvePreferredGatewayEndpoint()
+        if (preferred == null) {
+          finishGatewayConnectionOperation(intent)
+          setStandaloneGatewayStatus("Failed: no saved gateway endpoint")
+        } else {
+          launchConnect(preferred, explicitAuth = null, intent = intent)
+        }
+        return@launchGatewayLifecycle
+      }
+      if (manualTlsTrust || !connectionManager.resolveTlsParams(endpoint)?.expectedFingerprint.isNullOrBlank()) {
+        // Revisit saved-pin trust without resetting the unchanged Gateway's chat scope.
+        val connectAttemptId = beginConnectAttempt(endpoint, intent)
+        beginGatewayTlsCheck(endpoint, resolveGatewayConnectAuth(endpoint), intent, connectAttemptId)
+        return@launchGatewayLifecycle
+      }
+      finishGatewayConnectionOperation(intent)
+      updateStatus {
+        operatorStatusText = "Connecting…"
+        operatorConnectionProblem = null
+      }
+      connectWithAuth(endpoint = endpoint, auth = resolveGatewayConnectAuth(endpoint)) {
+        beginConnectAttempt(endpoint)
       }
     }
   }
@@ -4801,6 +4818,15 @@ class NodeRuntime internal constructor(
     // The real local-hydration job belongs to this attempt, independently of TLS admission.
     // Do not hold the switch mutex or prevent a trust decision while the local cache loads.
     restoration.start()
+    beginGatewayTlsCheck(endpoint, auth, intent, connectAttemptId)
+  }
+
+  private fun beginGatewayTlsCheck(
+    endpoint: GatewayEndpoint,
+    auth: GatewayConnectAuth,
+    intent: GatewayConnectionOperation,
+    connectAttemptId: Long,
+  ) {
     _pendingGatewayTrust.value = null
     val tls = connectionManager.resolveTlsParams(endpoint)
     // Basic auth requires platform trust, but an existing pin still needs explicit replacement.
