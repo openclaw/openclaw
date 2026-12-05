@@ -148,7 +148,7 @@ const enGitHub = {
       unverified:
         "Couldn’t verify the GitHub account. Try publishing again or check gh auth status on the computer running OpenClaw.",
       unsupported_workspace:
-        "Publishing a PR needs a repository workspace owned by this session. Agent gh commands still work; reconnecting GitHub won’t help.",
+        "This session needs its own workspace with a supported GitHub repository to publish a pull request here. Reconnecting GitHub won’t help.",
       unknown:
         "Couldn’t verify the publishing account. Reload and try again, or check gh auth status on the computer running OpenClaw. Accounts in Settings are optional; My GitHub is separate.",
     },
