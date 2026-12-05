@@ -406,6 +406,30 @@ describe("configureOpenAICompatibleSelfHostedProviderNonInteractive", () => {
     expect(cfg?.models?.providers?.vllm?.models[0]?.reasoning).toBe(reasoning);
   });
 
+  it.each([
+    { modelId: "deepseek-v4-flash", saved: false, expected: false },
+    { modelId: "plain-chat", saved: true, expected: true },
+    { modelId: "deepseek-v4-flash", saved: false, override: true, expected: true },
+    { modelId: "deepseek-v4-flash", saved: false, otherServer: true, expected: true },
+  ])("reconfigures $modelId with saved reasoning=$saved: %j", async (row) => {
+    const ctx = createContext({ modelId: row.modelId });
+    ctx.config.models = {
+      providers: {
+        vllm: {
+          baseUrl: vllmUrl + "/",
+          models: [
+            expectedModel(row.modelId, {
+              reasoning: row.saved,
+              ...(row.otherServer ? { baseUrl: "http://127.0.0.1:9000/v1" } : {}),
+            }),
+          ],
+        },
+      },
+    };
+    const cfg = await configureSelfHostedTestProvider({ ctx, reasoning: row.override });
+    expect(cfg?.models?.providers?.vllm?.models[0]?.reasoning).toBe(row.expected);
+  });
+
   it("stops setup when the auth profile cannot be persisted", async () => {
     const ctx = createContext();
     const configBefore = structuredClone(ctx.config);
