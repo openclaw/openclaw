@@ -17,7 +17,7 @@ packages/ai/src/providers/azure-openai-responses.ts	2
 packages/ai/src/providers/cloudflare.ts	2
 packages/ai/src/providers/google-interactions.ts	2
 packages/ai/src/providers/google-messages.ts	5
-packages/ai/src/providers/google-shared.ts	12
+packages/ai/src/providers/google-shared.ts	11
 packages/ai/src/providers/mistral.ts	3
 packages/ai/src/providers/openai-chatgpt-responses-protocol.ts	2
 packages/ai/src/providers/openai-chatgpt-responses-request.ts	1
