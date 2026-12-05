@@ -11,9 +11,8 @@ import {
   getSubagentRunRuntimeKey,
   latestSubagentRun,
 } from "../subagents/registry/subagent-run-generation.js";
-import type { PreparedCliRunContext } from "./types.js";
+import type { CliMcpStartup, PreparedCliRunContext } from "./types.js";
 
-export type CliMcpStartup = { digest: string; schemaHash: string; implicit: boolean };
 const byChild = new WeakMap<object, CliMcpStartup>();
 
 // Bind the advertised names to their native session, not just the latest report at this session key.

@@ -35,8 +35,9 @@ import type { PreparedQuestionAnswerAuthority } from "../harness/host-private-ca
 import type { AgentHarnessIsolatedCompletionParamsV2 } from "../harness/types.js";
 import type { IsolatedCompletionPurpose } from "../isolated-completion-purpose.js";
 import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
-import type { CliMcpStartup } from "./completion-mcp-startup.js";
 import type { CliSessionBindingFacts } from "./session-binding.types.js";
+
+export type CliMcpStartup = { digest: string; schemaHash: string; implicit: boolean };
 
 export type NodeClaudePlacement = { nodeId: string; cwd?: string };
 
