@@ -96,6 +96,8 @@ type UsageOverviewSqlReport = {
   /** Counted sessions per creator and set of active report days (comma-joined day indexes). */
   creatorActivity: Array<UsageOverviewSqlCreator & { days: string; sessions: number }>;
   filters: Record<"provider" | "model" | "tool", Array<{ value: string; sessions: number }>>;
+  /** Sessions through the page end in table order, with every session tied with the last. */
+  page: UsageOverviewSqlPageRow[];
 };
 
 /** Why a store keeps the per-session overview path. */
@@ -152,6 +154,7 @@ function readUsageOverviewSqlInDatabase(
     dayStarts: readonly number[];
     pricingFingerprint: string;
     includeUntimestamped: boolean;
+    page: UsageOverviewSqlPageOrder;
   },
 ): UsageOverviewSqlReport | UsageOverviewSqlRefusal {
   if (
@@ -306,6 +309,17 @@ function readUsageOverviewSqlInDatabase(
   const creator = sql`ps.creator_id`;
   const counted = sql`(ps.state < 2 AND (ps.first_at IS NOT NULL OR ps.messages > 0))`;
   const duration = sql`(ps.last_at - ps.first_at)`;
+  // The table metric of a session row (`usageOverviewPage`), read from its summed usage.
+  const pageMetric = {
+    recent: sql`ps.updated_at`,
+    tokens: sql`ps.total_tokens`,
+    cost: sql`ps.total_cost`,
+    messages: sql`ps.messages`,
+    errors: sql`ps.errors`,
+  }[params.page.sort];
+  const pageOrder = params.page.ascending ? sql`ASC` : sql`DESC`;
+  const pageBeyond = params.page.ascending ? sql`<` : sql`>`;
+  const pageThrough = params.page.ascending ? sql`<=` : sql`>=`;
   const report = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH
 attr AS MATERIALIZED (
   SELECT nullif(substr(value, 1, instr(value, ':') - 1), '') AS channel,
@@ -323,7 +337,7 @@ filt AS MATERIALIZED (
   )
 ),
 windowed AS MATERIALIZED (
-  SELECT w.session_id, n.updated_at, s.source_id,
+  SELECT w.session_id, w.session_key, w.transcript_updated_at AS mtime_ms, n.updated_at, s.source_id,
     CASE WHEN rollup.key IS NULL OR s.checkpoint_mtime_ms IS NULL
         OR s.pricing_fingerprint NOT IN (${params.pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT})
         OR s.checkpoint_generation IS NOT rw.generation THEN 2
@@ -368,6 +382,10 @@ ps AS MATERIALIZED (
     coalesce(usage.messages, 0) AS messages, coalesce(usage.errors, 0) AS errors,
     usage.first_at, usage.last_at, coalesce(usage.active_days, '') AS active_days
   FROM pop LEFT JOIN usage ON usage.source_id = pop.source_id
+),
+bound AS MATERIALIZED (
+  SELECT ${pageMetric} AS metric, ps.updated_at FROM ps
+  ORDER BY 1 ${pageOrder}, ps.updated_at ${pageOrder} LIMIT 1 OFFSET ${Math.max(0, params.page.size - 1)}
 ),
 models AS MATERIALIZED (
   SELECT DISTINCT pop.session_id, m.provider, m.model
@@ -455,7 +473,16 @@ UNION ALL SELECT ${columns({ kind: "tool", k1: sql`value` })} FROM (
     SELECT DISTINCT pop.session_id, t.tool AS value
     FROM session_usage_tools t JOIN pop ON pop.source_id = t.source_id AND pop.state < 2
     WHERE ${reported(sql`t.quarter_time`)}
-  ) GROUP BY value`;
+  ) GROUP BY value
+UNION ALL SELECT ${columns({
+    kind: "page",
+    k1: sql`ps.session_id`,
+    k2: sql`ps.session_key`,
+    num: sql`ps.mtime_ms`,
+    rest: sql`0 AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, 0 AS stale, ps.updated_at AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
+  })} FROM ps LEFT JOIN bound ON 1
+  WHERE bound.metric IS NULL OR ${pageMetric} ${pageBeyond} bound.metric
+    OR (${pageMetric} = bound.metric AND ps.updated_at ${pageThrough} bound.updated_at)`;
   const rows = run(report);
   const totalsOf = (row: ReportRow): UsageTotalsColumns => {
     // SAFETY: every TOTAL_COLUMNS key is assigned below before the record is read.
@@ -529,6 +556,12 @@ UNION ALL SELECT ${columns({ kind: "tool", k1: sql`value` })} FROM (
       }),
     ),
     filters: { provider: filter("provider"), model: filter("model"), tool: filter("tool") },
+    page: of("page").map((row) => ({
+      sessionId: row.k1!,
+      sessionKey: row.k2!,
+      updatedAt: row.latest ?? 0,
+      mtimeMs: Number(row.num),
+    })),
   };
 }
 
@@ -536,6 +569,14 @@ UNION ALL SELECT ${columns({ kind: "tool", k1: sql`value` })} FROM (
 function internalKey() {
   return sql`(w.session_key LIKE 'agent:%' AND substr(w.session_key, 7 + instr(substr(w.session_key, 7), ':'), ${INTERNAL_SESSION_EFFECTS_SEGMENT.length + 1}) = ${`${INTERNAL_SESSION_EFFECTS_SEGMENT}:`})`;
 }
+
+/** Table order of the overview page: the row metric, then `updated_at`, in one direction. */
+export type UsageOverviewSqlPageOrder = {
+  /** Rows through the page end (`offset + limit`). */
+  size: number;
+  sort: "recent" | "tokens" | "cost" | "messages" | "errors";
+  ascending: boolean;
+};
 
 type UsageOverviewSqlPageRow = {
   sessionId: string;
@@ -549,53 +590,13 @@ type UsageOverviewSqlPageRow = {
 function population(startMs: number) {
   return /* kysely-allow-raw: the population shares the discovery predicate on internal session keys. */ sql<{
     session_id: string;
-    session_key: string;
     updated_at: number;
-    mtime_ms: number;
     source_id: number | null;
     entry_json: string;
-  }>`(SELECT w.session_id, w.session_key, n.updated_at, w.transcript_updated_at AS mtime_ms, s.source_id, n.entry_json
+  }>`(SELECT w.session_id, n.updated_at, s.source_id, n.entry_json
     FROM session_windows w JOIN session_nodes n ON n.session_key = w.session_key AND n.current_session_id = w.session_id
     LEFT JOIN session_usage_sources s ON s.session_id = w.session_id
     WHERE w.transcript_updated_at >= ${startMs} AND NOT ${internalKey()})`;
-}
-
-/**
- * The newest sessions of the overview population through `size`, with every session tied
- * on `updated_at` with the last one so the caller can break ties by label.
- */
-function readUsageOverviewSqlPageInDatabase(
-  db: EngineConnection,
-  params: { startMs: number; size: number },
-): UsageOverviewSqlPageRow[] {
-  if (params.size <= 0) {
-    return [];
-  }
-  const kysely = getNodeSqliteKysely<OverviewDatabase>(db);
-  const owned = population(params.startMs).as("o");
-  const last = executeSqliteQuerySync(
-    db,
-    kysely
-      .selectFrom(owned)
-      .select("updated_at")
-      .orderBy("updated_at", "desc")
-      .limit(1)
-      .offset(params.size - 1),
-  ).rows[0]?.updated_at;
-  return executeSqliteQuerySync(
-    db,
-    kysely
-      .selectFrom(owned)
-      .select(["session_id", "session_key", "updated_at", "mtime_ms"])
-      .$if(last !== undefined, (query) => query.where("updated_at", ">=", last!))
-      .orderBy("updated_at", "desc")
-      .orderBy("session_key"),
-  ).rows.map((row) => ({
-    sessionId: row.session_id,
-    sessionKey: row.session_key,
-    updatedAt: row.updated_at,
-    mtimeMs: row.mtime_ms,
-  }));
 }
 
 /**
@@ -636,8 +637,7 @@ export type UsageOverviewSqlOperation = {
   endMs: number;
   dayBucket: UsageDailyBucket;
   includeUntimestamped?: boolean;
-  /** Newest sessions to return for the table page. */
-  pageSize: number;
+  page: UsageOverviewSqlPageOrder;
 };
 
 export type UsageOverviewSqlResult =
@@ -647,7 +647,6 @@ export type UsageOverviewSqlResult =
       report: UsageOverviewSqlReport;
       /** One packed row with the usage of every summed session; absent without any. */
       aggregate?: UsageOverviewBatch;
-      page: UsageOverviewSqlPageRow[];
       /** Report day dates by day index. */
       dates: string[];
     };
@@ -688,6 +687,7 @@ export async function readUsageOverviewSqlInWorker(params: {
           dayStarts,
           pricingFingerprint: operation.pricingFingerprint,
           includeUntimestamped: operation.includeUntimestamped === true,
+          page: operation.page,
         });
         if (typeof report === "string") {
           return report;
@@ -717,11 +717,7 @@ export async function readUsageOverviewSqlInWorker(params: {
                 includeUntimestamped: operation.includeUntimestamped === true,
               })
             : undefined;
-        const page = readUsageOverviewSqlPageInDatabase(db, {
-          startMs: operation.startMs,
-          size: operation.pageSize,
-        });
-        return { report, grouped, page };
+        return { report, grouped };
       }),
     () => "busy" as const,
   );
@@ -752,7 +748,6 @@ export async function readUsageOverviewSqlInWorker(params: {
     kind: "overview-sql",
     report: read.report,
     ...(aggregate ? { aggregate } : {}),
-    page: read.page,
     dates: dayStarts.map((start) => calendar.at(start).date),
   };
 }
