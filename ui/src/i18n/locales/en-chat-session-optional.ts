@@ -94,7 +94,7 @@ const catalog = {
       },
       progress: {
         updating: "Updating saved progress",
-        updateUnavailable: "Couldn’t update progress. Try again; your last plan is saved.",
+        updateUnavailable: "Couldn’t update progress. Your last plan is saved. Try again.",
         timedOut: "Reply timed out. Plan saved.",
         failed: "Reply failed. Plan saved.",
         stopped: "Reply stopped; plan saved",

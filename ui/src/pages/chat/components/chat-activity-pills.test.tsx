@@ -119,7 +119,7 @@ it("preserves Markdown-only progress refresh outcomes and clears them after reco
     const status =
       refresh === "pending"
         ? "Updating saved progress"
-        : "Couldn’t update progress. Try again; your last plan is saved.";
+        : "Couldn’t update progress. Your last plan is saved. Try again.";
     expect(view.button(`Task progress, ${status}`)).toBeTruthy();
   }
   view.update({ progress });
