@@ -301,7 +301,8 @@ export default {
     older: "Load earlier activity",
     loadingRecord: "Loading record…",
     back: "Back to activity",
-    recordGone: "This record is no longer available.",
+    recordGone:
+      "This record isn’t available in the current store. Choose Back to activity to return to the list.",
     openPage: "Open full page",
     shortened: "Preview shortened. Open the full page for all notes and evidence.",
     previewFailed: "Couldn’t load this record. Go back and reopen it.",
