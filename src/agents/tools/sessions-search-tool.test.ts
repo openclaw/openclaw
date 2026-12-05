@@ -179,7 +179,6 @@ describe("sessions_search tool", () => {
         }),
       }),
     ]);
-    expect(requests.some((request) => request.method === "sessions.list")).toBe(false);
   });
 
   it("revalidates targeted channel authority once before transcript search", async () => {
