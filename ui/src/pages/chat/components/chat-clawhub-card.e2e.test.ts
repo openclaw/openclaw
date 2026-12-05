@@ -6,6 +6,7 @@ import {
   takeControlUiViewportScreenshot,
   waitForControlUiFrameLayout,
 } from "../../../test-helpers/control-ui-e2e-screenshot.ts";
+import { controlUiSessionUrl } from "../../../test-helpers/control-ui-e2e.ts";
 import {
   captureScreenshot,
   calendarDiscoveryPlugin,
@@ -33,6 +34,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
   it("updates mounted recommendations without navigation or reconnect", async () => {
     const context = await newContext(mobileViewport);
     const page = await context.newPage();
+    const sessionKey = "agent:main:calendar-request";
     const recommendations = ["calendar", "travel-themes"].map((id) => ({
       type: "clawhub",
       kind: "plugin",
@@ -55,6 +57,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
       })),
     });
     const gateway = await installMockGateway(page, {
+      sessionKey,
       featureMethods: pluginMethods,
       historyMessages: [
         { role: "assistant", content: recommendations, timestamp: 1_780_000_000_000 },
@@ -65,7 +68,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
       },
     });
     try {
-      await page.goto(server.baseUrl + "chat");
+      await page.goto(controlUiSessionUrl(server.baseUrl, sessionKey));
       const cards = page.locator("openclaw-chat-clawhub-card");
       await expect.poll(() => cards.locator(".chat-clawhub-card__install").count()).toBe(2);
       const mounted = await cards.first().elementHandle();
@@ -91,7 +94,11 @@ describeControlUiE2e("Chat plugin installation status", () => {
       await gateway.deferNext("plugins.install");
       await cards.first().getByRole("button", { name: "Install", exact: true }).click();
       const install = await gateway.waitForRequest("plugins.install");
-      expect(install.params).toEqual({ source: "clawhub", packageName: "@openclaw/calendar" });
+      expect(install.params).toEqual({
+        source: "clawhub",
+        packageName: "@openclaw/calendar",
+        sessionKey,
+      });
       await cards.first().getByRole("button", { name: "Installing", exact: true }).waitFor();
       expect(page.url()).not.toContain("/plugins");
       await captureScreenshot(page, "chat-plugin-card-installing.png", "viewport");

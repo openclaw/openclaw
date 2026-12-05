@@ -31,8 +31,9 @@ export type PluginInstallProgress = {
 
 function freshInstallIntent(original: PluginInstallRequest): PluginInstallRetry {
   // A new install obtains new policy/capability acknowledgements; don't retain old
-  // review tokens in an application-scoped receipt across navigation or reconnect.
+  // review tokens or the originating chat in an application-scoped retry receipt.
   const {
+    sessionKey: _sessionKey,
     acknowledgeInstallPolicyWarning: _policy,
     acknowledgeCapabilities: _capabilities,
     ...request

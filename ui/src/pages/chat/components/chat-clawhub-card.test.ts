@@ -96,6 +96,7 @@ function mount(
           return currentRecommendation();
         },
         agentId,
+        sessionKey: "agent:main:card-origin",
       }),
     { wrapper: provider.wrapper },
   );
@@ -273,7 +274,11 @@ describe("ClawHub chat recommendations", () => {
     expect(request.mock.calls.filter(([method]) => method === "plugins.install")).toEqual([
       [
         "plugins.install",
-        { source: "clawhub", packageName: "@openclaw/whatsapp" },
+        {
+          source: "clawhub",
+          packageName: "@openclaw/whatsapp",
+          sessionKey: "agent:main:card-origin",
+        },
         expect.anything(),
       ],
     ]);
@@ -426,6 +431,14 @@ describe("ClawHub chat recommendations", () => {
       part(card, "install")!.click();
       if (recovery === "install") {
         await waitForSolid(() => expect(part(card, "retry")?.textContent).toBe("Retry"));
+        // Another chat or the Plugins page may consume this shared retry receipt.
+        const retry = pluginInstallOperations(context.gateway).progress.get(
+          "install:" + recommendation.id,
+        )?.retry;
+        expect(retry).toEqual({
+          kind: "install",
+          request: { source: "clawhub", packageName: "@openclaw/whatsapp" },
+        });
         part(card, "retry")!.click();
         await waitForSolid(() => expect(installs()).toHaveLength(2));
         expect(context.navigate).not.toHaveBeenCalled();
