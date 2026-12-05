@@ -5,6 +5,10 @@ import { basename, dirname, extname } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { ensureGitCommit } from "./lib/merge-head-diff-base.mjs";
+import {
+  assertCompleteReleaseRange,
+  fetchCompleteReleaseRange,
+} from "./lib/release-git-history.mjs";
 
 const SCHEMA = "openclaw.release-backport-companions.v1";
 const compareText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
@@ -16,7 +20,11 @@ const MANUAL_CHECKS = [
 ];
 
 function git(args, { allowEmpty = false } = {}) {
-  const result = spawnSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync("git", args, {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: args[0] === "fetch" || args[0] === "ls-remote" ? 120_000 : undefined,
+  });
   if (result.error || result.status !== 0) {
     if (allowEmpty && result.status === 1) {
       return "";
@@ -405,10 +413,30 @@ function assessFollowUp({ recorded, pick, correction, candidate, carried }) {
   return { disposition: recorded.disposition, evidence: recorded.reason };
 }
 
-export function findPickFollowUps({ candidate, scanEnd }) {
+export function findPickFollowUps({ candidate, scanEnd, fetchHistory = false }) {
+  let scanEndSha;
+  if (fetchHistory) {
+    if (!/^[a-f0-9]{40}$/u.test(candidate) || scanEnd !== "refs/heads/main") {
+      throw new Error(
+        "Publication pick scan requires the exact candidate SHA and canonical main ref.",
+      );
+    }
+    const [tip, ref] = git(["ls-remote", "--exit-code", "--heads", "origin", scanEnd])
+      .trim()
+      .split("\t");
+    if (!/^[a-f0-9]{40}$/u.test(tip) || ref !== scanEnd) {
+      throw new Error("Could not resolve the canonical main tip for the publication pick scan.");
+    }
+    fetchCompleteReleaseRange((...args) => git(args), candidate, tip);
+    scanEndSha = tip;
+  } else {
+    scanEndSha = resolveCommit(scanEnd, "scan end");
+  }
   const candidateSha = resolveCommit(candidate, "candidate");
-  const scanEndSha = resolveCommit(scanEnd, "scan end");
   const baseSha = git(["merge-base", candidateSha, scanEndSha]).trim();
+  if (!fetchHistory) {
+    assertCompleteReleaseRange((...args) => git(args), candidateSha + "..." + scanEndSha);
+  }
   const picks = new Map();
   const decisions = new Map();
   for (const commit of logRecords(baseSha + ".." + candidateSha).toReversed()) {
@@ -491,6 +519,10 @@ function parseArgs(argv) {
       packageManagerSeparator = true;
       continue;
     }
+    if (arg === "--fetch-history") {
+      options.fetchHistory = true;
+      continue;
+    }
     if (arg === "--check" || arg === "--json") {
       options[arg.slice(2)] = true;
       continue;
@@ -512,7 +544,7 @@ function parseArgs(argv) {
   const followUps = !options.baseline && options.selected.length === 0 && options.candidate;
   if (
     !options.scanend ||
-    (options.check && !followUps) ||
+    ((options.check || options.fetchHistory) && !followUps) ||
     (!followUps && (!options.baseline || options.selected.length === 0))
   ) {
     throw new Error(
@@ -526,6 +558,7 @@ function parseArgs(argv) {
     selected: options.selected,
     json: options.json,
     check: options.check,
+    fetchHistory: options.fetchHistory,
   };
 }
 

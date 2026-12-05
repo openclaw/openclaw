@@ -1964,6 +1964,30 @@ describe("release validation no-push transport", () => {
     }
   });
 
+  it("keeps publisher and focused evidence checkouts shallow for every input mode", () => {
+    for (const name of [
+      "openclaw-release-publish",
+      "openclaw-npm-release",
+      "authorized-beta-focused-validation",
+      "docker-release",
+      "android-release",
+      "plugin-npm-release",
+      "plugin-clawhub-release",
+      "plugin-clawhub-new",
+      "plugin-clawhub-recovery",
+    ]) {
+      const path = ".github/workflows/" + name + ".yml";
+      const checkouts = Object.values(readWorkflow(path).jobs ?? {}).flatMap((workflowJob) =>
+        (workflowJob.steps ?? []).filter((entry) => entry.uses?.startsWith("actions/checkout@")),
+      );
+      expect(checkouts.length, name).toBeGreaterThan(0);
+      for (const checkout of checkouts) {
+        expect(checkout.with?.["fetch-depth"] ?? 1, name + ": " + checkout.name).toBe(1);
+      }
+      expect(readFileSync(path, "utf8")).not.toContain("--unshallow");
+    }
+  });
+
   it("routes Docker publication through release publish after immutable npm evidence", () => {
     const dockerRelease = readWorkflow(DOCKER_RELEASE);
     const releasePublishPath = ".github/workflows/openclaw-release-publish.yml";
@@ -2018,7 +2042,7 @@ describe("release validation no-push transport", () => {
     expect(publishJob.if).toBe("${{ !inputs.publish_docker_only }}");
     expect(validateEvidence.env?.TRUSTED_WORKFLOW_FULL_REF).toBe("${{ github.ref }}");
     expectText(validateReleaseBranch.run, [
-      'expected_ref="refs/remotes/origin/${EXPECTED_VALIDATION_BRANCH}"',
+      'expected_ref="refs/heads/${EXPECTED_VALIDATION_BRANCH}"',
       "must be reachable from ${EXPECTED_VALIDATION_BRANCH}",
     ]);
 

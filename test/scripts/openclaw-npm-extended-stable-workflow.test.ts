@@ -156,6 +156,13 @@ it("bounds every git fetch operation", () => {
   expect(
     gitFetchLines.every((line) => line.includes("timeout --signal=TERM --kill-after=10s 120s")),
   ).toBe(true);
+  const publishFetches = readFileSync(workflowPath, "utf8").replaceAll("\\\n", " ");
+  expect(
+    publishFetches
+      .split("\n")
+      .filter((line) => /\bgit(?: -C \S+)? fetch\b/u.test(line))
+      .every((line) => line.includes("--depth=1")),
+  ).toBe(true);
 });
 
 it("serializes source-check oxlint shards on the delivered 32-class host", () => {
@@ -378,10 +385,15 @@ it.each<[string, string, AdmissionOptions, number]>([
 );
 
 it("uses the trusted Full Validation evidence verifier", () => {
+  expect(publishingStep("Checkout").with).toMatchObject({
+    ref: "refs/tags/" + inputRef("tag"),
+    "fetch-depth": 1,
+  });
   const verifier = publishingStep("Checkout trusted validation verifier");
   expect(verifier.with).toMatchObject({
     ref: "${{ github.workflow_sha }}",
     path: "trusted-workflow",
+    "fetch-depth": 1,
   });
 
   const fullValidation = publishingStep("Verify full release validation evidence");
@@ -418,6 +430,7 @@ it("requires and authenticates the plugin npm run before an extended-stable core
 
 it("reads stable carry notes from the pinned publisher with the frozen candidate as fallback", () => {
   const provenance = publishingStep("Verify prepared tarball provenance");
+  expect(provenance.run).toContain("scripts/check-release-stable-carry.mts --fetch-history");
   expect(provenance.run).toContain(
     '"$current_selector_ref" trusted-workflow trusted-workflow "$GITHUB_WORKSPACE"',
   );
