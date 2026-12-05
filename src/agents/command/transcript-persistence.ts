@@ -8,7 +8,7 @@ import {
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { StopReason } from "../../llm/types.js";
+import type { StopReason, Usage } from "../../llm/types.js";
 import { normalizeInputProvenance, type InputProvenance } from "../../sessions/input-provenance.js";
 import type {
   PersistedUserTurnMessage,
@@ -61,7 +61,7 @@ type PersistTextTurnTranscriptParams = TextTurnTranscriptContext & {
     provider: string;
     model: string;
     stopReason: StopReason;
-    usage?: CliTranscriptUsage;
+    usage?: CliTranscriptUsage & { cost?: Partial<Usage["cost"]> };
   };
 };
 
@@ -85,6 +85,12 @@ function resolveTranscriptUsage(usage: PersistTextTurnTranscriptParams["assistan
     cacheWrite: usage.cacheWrite,
     totalTokens: usage.total,
   });
+  if (usage.cost) {
+    Object.assign(resolved.cost, usage.cost);
+  }
+  if (usage.cacheWrite1h) {
+    resolved.cacheWrite1h = usage.cacheWrite1h;
+  }
   return usage.contextUsage ? { ...resolved, contextUsage: usage.contextUsage } : resolved;
 }
 
@@ -303,10 +309,13 @@ export async function persistCliTurnTranscript(
       stopReason: "stop",
       // The marker is terminal for fallback scans: without it, readers could
       // skip this turn and revive an older cumulative usage record as fresh.
-      usage: resolveCliTranscriptUsage(
-        result.meta.agentMeta?.lastCallUsage,
-        result.meta.agentMeta?.diagnosticUsage,
-      ),
+      usage: {
+        ...resolveCliTranscriptUsage(
+          result.meta.agentMeta?.lastCallUsage,
+          result.meta.agentMeta?.diagnosticUsage,
+        ),
+        cost: result.meta.agentMeta?.diagnosticUsage?.cost,
+      },
     },
   });
 }

@@ -30,14 +30,13 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
         textView.delegate = context.coordinator
         textView.text = self.text
-        self.configureInputHandlers(textView)
+        textView.inputRouter = context.coordinator
         return textView
     }
 
     func updateUIView(_ textView: ChatComposerUITextView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.scheduleInteractionUpdate(textView)
-        self.configureInputHandlers(textView)
 
         // Publishing native input can re-enter SwiftUI with the previous rendered value.
         guard !context.coordinator.isReportingTextChange else { return }
@@ -50,12 +49,6 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         textView.applyDraftText(self.text)
         context.coordinator.isProgrammaticUpdate = false
         context.coordinator.lastReportedText = self.text
-    }
-
-    private func configureInputHandlers(_ textView: ChatComposerUITextView) {
-        textView.onHistoryUp = self.onHistoryUp
-        textView.onHistoryDown = self.onHistoryDown
-        textView.onPasteImageAttachment = self.onPasteImageAttachment
     }
 
     func sizeThatFits(
@@ -141,9 +134,8 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
 
 @MainActor
 final class ChatComposerUITextView: UITextView {
-    var onHistoryUp: ((Bool) -> Bool)?
-    var onHistoryDown: (() -> Bool)?
-    var onPasteImageAttachment: ((_ data: Data, _ fileName: String, _ mimeType: String) -> Void)?
+    /// SwiftUI owns the coordinator and refreshes its parent before UIKit routes input.
+    weak var inputRouter: ChatComposerTextViewIOS.Coordinator?
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -209,7 +201,7 @@ final class ChatComposerUITextView: UITextView {
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         // UITextView offers Paste only for text; screenshots and copied photos are image-only.
         // `hasImages` inspects types without reading contents, so it does not trigger the paste prompt.
-        if action == #selector(self.paste(_:)), self.isEditable, self.onPasteImageAttachment != nil,
+        if action == #selector(self.paste(_:)), self.isEditable, self.inputRouter?.parent.onPasteImageAttachment != nil,
            UIPasteboard.general.hasImages
         {
             return true
@@ -225,7 +217,9 @@ final class ChatComposerUITextView: UITextView {
 
     /// Internal so tests can use a private pasteboard instead of the general one.
     func pasteImageAttachments(from pasteboard: UIPasteboard) -> Bool {
-        guard let onPasteImageAttachment = self.onPasteImageAttachment, pasteboard.hasImages else { return false }
+        guard let onPasteImageAttachment = self.inputRouter?.parent.onPasteImageAttachment,
+              pasteboard.hasImages
+        else { return false }
         let attachments = ChatComposerPasteSupport.imageAttachments(from: pasteboard)
         for attachment in attachments {
             onPasteImageAttachment(attachment.data, attachment.fileName, attachment.mimeType)
@@ -246,9 +240,9 @@ final class ChatComposerUITextView: UITextView {
         else { return false }
         switch keyCode {
         case .keyboardUpArrow:
-            return self.onHistoryUp?(self.caretOnFirstLine) == true
+            return self.inputRouter?.parent.onHistoryUp(self.caretOnFirstLine) == true
         case .keyboardDownArrow:
-            return self.onHistoryDown?() == true
+            return self.inputRouter?.parent.onHistoryDown() == true
         default:
             return false
         }

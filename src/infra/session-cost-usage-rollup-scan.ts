@@ -44,7 +44,10 @@ function hashUsageCostCheckpointEvent(event: unknown): string {
   return sha256Base64Url(JSON.stringify(event));
 }
 
-/** Token and cost totals of one parsed entry; an entry without a priced cost counts as missing. */
+/**
+ * Token and cost totals of one parsed entry. An entry without a priced cost, or whose recorded
+ * cost is only partial or unavailable, counts as missing.
+ */
 export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals | undefined {
   if (!entry.usage) {
     return undefined;
@@ -63,12 +66,17 @@ export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals 
     usageTotals.outputCost += cost.output ?? 0;
     usageTotals.cacheReadCost += cost.cacheRead ?? 0;
     usageTotals.cacheWriteCost += cost.cacheWrite ?? 0;
-  } else if (entry.costTotal === undefined) {
-    usageTotals.missingCostEntries = 1;
-    const modelKey = `${normalizeOptionalString(entry.provider) ?? "unknown"}/${normalizeOptionalString(entry.model) ?? "unknown"}`;
-    usageTotals.missingCostByModel = { [modelKey]: 1 };
-  } else {
+  } else if (entry.costTotal !== undefined) {
     usageTotals.totalCost += entry.costTotal;
+  }
+  if (
+    cost?.status === "partial" ||
+    cost?.status === "unavailable" ||
+    (cost?.total === undefined && entry.costTotal === undefined)
+  ) {
+    usageTotals.missingCostEntries = 1;
+    const modelKey = `${normalizeOptionalString(entry.provider) ?? "unknown"}/${cost?.status === "partial" ? "unknown" : (normalizeOptionalString(entry.model) ?? "unknown")}`;
+    usageTotals.missingCostByModel = { [modelKey]: 1 };
   }
   return usageTotals;
 }

@@ -66,6 +66,8 @@ problems as warnings with `openclaw doctor --fix` guidance. Stop and uninstall d
 not rewrite configuration. Restart preserves the installed service definition when
 config needs repair; its health check still reports whether the Gateway came back.
 `gateway start` continues to validate configuration before starting the Gateway.
+If a startup check fails unexpectedly, the CLI prints the reason. Use
+`OPENCLAW_DEBUG=1` to include the stack trace.
 
 Restart warns when a recorded managed environment value differs from its
 current durable configuration, naming only affected keys. Run

@@ -74,9 +74,8 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
     const workContext = createMemo(() => {
       const current = projection().read().context;
       return (
-        props.sessionContext ??
-        (current &&
-          buildHomeWorkContext(current, props.pageRouteId, props.pageSessionKey, props.pageAgentId))
+        current &&
+        buildHomeWorkContext(current, props.pageRouteId, props.pageSessionKey, props.pageAgentId)
       );
     });
     return (
@@ -88,6 +87,7 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
               agentId={props.agentId}
               homeDock={props.destination === "home"}
               workContext={workContext()}
+              workContextAttachment={props.sessionContext}
             />
           ) : (
             <ActiveCustodian store={store()} variant={variant()} />
