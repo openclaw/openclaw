@@ -95,8 +95,8 @@ const catalog = {
       progress: {
         updating: "Updating saved progress",
         updateUnavailable: "Couldn’t update progress. Try again; your last plan is saved.",
-        timedOut: "Reply timed out; plan saved",
-        failed: "Reply failed; plan saved",
+        timedOut: "Reply timed out. Plan saved.",
+        failed: "Reply failed. Plan saved.",
         stopped: "Reply stopped; plan saved",
         count: "{completed}/{total}",
         description: "Task progress, {step}, {completed} of {total} completed, {status}",
