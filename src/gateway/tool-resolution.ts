@@ -750,18 +750,26 @@ export async function resolveGatewayScopedTools(
     ...(messageToolAvailable ? {} : { permissionTools }),
     workspaceDir,
     // Only the MCP owner knows which tools survived its grant and schema gates.
-    captureFinalCronCreatorTools: cronCreatorToolAllowlistCaptureRef
-      ? (callableToolNames: ReadonlySet<string>) =>
+    captureFinalToolAllowlists: cronCreatorToolAllowlistCaptureRef
+      ? (callableToolNames: ReadonlySet<string>) => {
+          const grantedTools = filterToolOperations(inheritableTools, (name) =>
+            callableToolNames.has(name.trim()),
+          );
+          // A finite MCP grant caps children even when the parent has no configured allowlist.
+          if (params.toolsAllow !== undefined) {
+            replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, grantedTools);
+          }
           captureFinalEffectiveCronCreatorToolAllowlist(
             cronCreatorToolAllowlist,
             cronCreatorToolAllowlistCaptureRef,
-            filterToolOperations(inheritableTools, (name) => callableToolNames.has(name.trim())),
+            grantedTools,
             (tool) => getPluginToolMeta(tool),
             {
               ...nativeCapture,
               canonicalToolNames: nativeCreatorTools.map((tool) => tool.name),
             },
-          )
+          );
+        }
       : undefined,
   };
 }

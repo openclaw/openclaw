@@ -289,7 +289,7 @@ describe("McpLoopbackToolCache", () => {
     const captured: ReadonlySet<string>[] = [];
     resolveGatewayScopedTools.mockImplementation(() => ({
       ...scopedToolFixture(["automations", "web_fetch"]),
-      captureFinalCronCreatorTools: (names: ReadonlySet<string>) => captured.push(names),
+      captureFinalToolAllowlists: (names: ReadonlySet<string>) => captured.push(names),
     }));
     const resolved = await cache.resolve({
       ...scopeParams({ cfg: {}, toolsAllow: ["automations"] }),
@@ -318,7 +318,7 @@ describe("McpLoopbackToolCache", () => {
       const capture = vi.fn();
       resolveGatewayScopedTools.mockReturnValue({
         tools: [history],
-        captureFinalCronCreatorTools: capture,
+        captureFinalToolAllowlists: capture,
       });
       const { tools } = await resolve({
         ...scopeParams({ toolsAllow: ["list"] }),

@@ -405,9 +405,9 @@ async function constructMcpLoopbackTools(
         })
       : [...allowedTools.values()];
   const toolSchema = buildMcpToolSchema(tools);
-  // Automation authority carries only the admitted operations of schema-visible tools.
+  // Descendants inherit only the granted operations of schema-visible tools.
   const schemaNames = new Set(toolSchema.map((tool) => tool.name));
-  scoped.captureFinalCronCreatorTools?.(
+  scoped.captureFinalToolAllowlists?.(
     new Set(
       [...allowedTools.values()]
         .filter((tool) => schemaNames.has(tool.name))
