@@ -1245,13 +1245,19 @@ it.skipIf(process.platform === "win32")(
       signal,
       gracefulShutdownTimeoutMs: 60_000,
       config: restartResumeConfig(model),
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     onTestFailed(() => {
       process.stderr.write(`${instance.logs()}\n`);
     });
     const sessionKey = key(3, "tool");
     const inputKey = randomUUID();
+    const expectGatewayOwnership = async () => {
+      expect(await readActiveGatewayLockIdentity({ env: instance.env })).toMatchObject({
+        pid: instance.child?.pid,
+        port: instance.port,
+      });
+    };
     let client: GatewayClient | undefined;
     const history = () =>
       client!.request<{ messages: unknown[]; sessionInfo: { hasActiveRun: boolean } }>(
@@ -1262,6 +1268,7 @@ it.skipIf(process.platform === "win32")(
       async () => {
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
+        await expectGatewayOwnership();
         await client.request(
           "chat.send",
           { sessionKey, message: marker(3, "tool"), idempotencyKey: inputKey },
@@ -1279,6 +1286,7 @@ it.skipIf(process.platform === "win32")(
         await instance.stopGateway();
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
+        await expectGatewayOwnership();
         await provider.wait("resume:3:tool");
         await vi.waitFor(
           async () => {
