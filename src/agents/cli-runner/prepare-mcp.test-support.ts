@@ -340,7 +340,7 @@ export function registerCliMcpPreparationTests({
     }
   });
 
-  it("keeps prepared Gemini runtime settings in child environments", async () => {
+  it("keeps prepared Gemini runtime settings in native-only child environments", async () => {
     const fixture = getFixture();
     const home = path.join(fixture.session.dir, "restricted-home");
     setRawCliBackendForPrepareTest({
@@ -366,10 +366,13 @@ export function registerCliMcpPreparationTests({
       sessionKey: "agent:main:main",
       provider: "google-gemini-cli",
       model: "gemini-2.5-pro",
+      // A scheduled run on the CLI's own login strips host credentials, not runtime settings.
+      trigger: "cron",
       config: {},
     });
     try {
-      const { env } = resolveCliChildEnv(context.preparedBackend);
+      expect(context.params.nativeAuthOnly).toBe(true);
+      const { env } = resolveCliChildEnv(context.preparedBackend, context.params);
       expect(env.GEMINI_CLI_HOME).toBe(home);
       const settingsPath = expectDefined(
         env.GEMINI_CLI_SYSTEM_SETTINGS_PATH,

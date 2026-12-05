@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { decodeClaudeCliNodeRunParams } from "../node-host/invoke-agent-cli-claude-params.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -85,4 +86,25 @@ describe("invokeNodeClaudeCliRun", () => {
       params: credentials,
     });
   });
+
+  it.each([false, true])(
+    "negotiates native-only auth with node support (%s)",
+    async (supported) => {
+      mocks.isNodeCommandAllowed.mockReturnValue({ ok: true });
+      mocks.get.mockReturnValue({
+        ...mocks.get(),
+        caps: supported ? ["claude-cli-native-auth-v1"] : [],
+      });
+      mocks.invoke.mockImplementation(async ({ params }) => {
+        if (!supported && Object.hasOwn(params, "nativeAuthOnly")) {
+          throw new Error("INVALID_REQUEST: unknown param nativeAuthOnly");
+        }
+        const decoded = await decodeClaudeCliNodeRunParams(JSON.stringify(params));
+        expect(decoded.nativeAuthOnly).toBe(supported ? true : undefined);
+        return { ok: true };
+      });
+
+      await expect(invoke({ nativeAuthOnly: true })).resolves.toEqual({ ok: true });
+    },
+  );
 });
