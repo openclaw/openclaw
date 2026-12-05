@@ -1,3 +1,4 @@
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   canShareSqliteDatabaseAdmissions,
@@ -38,6 +39,8 @@ import {
   assertSessionStoreReadCandidate,
   captureSessionStoreReadCandidate,
   isSessionStoreReadCandidateCurrent,
+  type SessionStoreReadCandidate,
+  type SessionStoreReadCustody,
 } from "./session-store-read-candidates.js";
 import { captureSessionStoreReadCandidates } from "./session-store-target-inventory.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
@@ -190,9 +193,26 @@ async function prepareSessionEntryCurrentCheck(
         env: scope.env,
       };
       const identity = incognito ? undefined : readDatabasePathIdentitySync(target.storePath);
-      if (entryOnly && identity?.key.startsWith("file:") && canShareSqliteDatabaseAdmissions()) {
+      // Pending publishers and memory actors have no persistent source row.
+      const nativeSource =
+        incognito ||
+        !identity?.key.startsWith("file:") ||
+        alternatives.some((alternative) =>
+          alternative.conversations.some(
+            ({ locator }) => locator?.physicalPath !== identity?.canonicalPath,
+          ),
+        );
+      if (
+        !nativeSource &&
+        identity?.key.startsWith("file:") &&
+        canShareSqliteDatabaseAdmissions()
+      ) {
         admission = retainSqliteDatabaseAdmissionForPath(identity.canonicalPath);
-        if (!admission) {
+        if (
+          !admission ||
+          admission.identity.key !== identity.key ||
+          admission.identity.birthtime !== identity.birthtime
+        ) {
           refuse();
         }
       }
@@ -229,18 +249,7 @@ async function prepareSessionEntryCurrentCheck(
           binding.release();
         }
       };
-      const sourceIsCurrent = () => {
-        if (!active) {
-          return false;
-        }
-        if (incognito) {
-          incognito.assertCurrent();
-          return true;
-        }
-        // Retained sources follow admission; source preparation checks aliases and file replacement.
-        if (admission) {
-          return admission.isCurrent();
-        }
+      const physicalSourceIsCurrent = () => {
         try {
           if (
             inputCandidates.some((candidate) => !isSessionStoreReadCandidateCurrent(candidate)) ||
@@ -260,6 +269,26 @@ async function prepareSessionEntryCurrentCheck(
         } catch {
           return false;
         }
+      };
+      const sourceIsCurrent = () => {
+        if (!active) {
+          return false;
+        }
+        if (incognito) {
+          incognito.assertCurrent();
+          return true;
+        }
+        // Retained entry-only sources follow admission; same-store conversation public/scope
+        // checks keep physical validation alongside live admission.
+        if (admission) {
+          if (!admission.isCurrent()) {
+            return false;
+          }
+          if (entryOnly) {
+            return true;
+          }
+        }
+        return physicalSourceIsCurrent();
       };
       const check = () => {
         if (params.isActive?.() === false || !sourceIsCurrent()) {
@@ -299,15 +328,70 @@ async function prepareSessionEntryCurrentCheck(
           refuse();
         }
       };
-      // Pending publishers and memory actors have no persistent source row.
-      const nativeSource =
-        incognito ||
-        !identity?.key.startsWith("file:") ||
-        alternatives.some((alternative) =>
-          alternative.conversations.some(
-            ({ locator }) => locator?.physicalPath !== identity?.canonicalPath,
-          ),
-        );
+      const assertPreparedHostCurrent = () => {
+        assertActive();
+        if (!active) {
+          refuse();
+        }
+        if (admission) {
+          if (!admission.isCurrent()) {
+            refuse();
+          }
+          return;
+        }
+        if (!sourceIsCurrent()) {
+          refuse();
+        }
+      };
+      const assertPhysicalSourceCurrent = () => {
+        assertScopeCurrent();
+        if (entryOnly && admission && !physicalSourceIsCurrent()) {
+          refuse();
+        }
+      };
+      const buildPreparedReadCustody = (): SessionStoreReadCustody[] => {
+        if (!identity?.key.startsWith("file:")) {
+          return [];
+        }
+        const byKey = new Map<string, SessionStoreReadCandidate>();
+        const addCandidate = (candidate: SessionStoreReadCandidate) => {
+          const custodyCandidate: SessionStoreReadCandidate = candidate.scope
+            ? {
+                path: path.dirname(candidate.path),
+                physicalPath: path.dirname(candidate.physicalPath),
+              }
+            : candidate.physicalPath === identity.canonicalPath
+              ? { ...candidate, identity }
+              : candidate;
+          const key = `${custodyCandidate.path}\0${custodyCandidate.physicalPath}`;
+          const existing = byKey.get(key);
+          if (!existing || (!existing.identity && custodyCandidate.identity)) {
+            byKey.set(key, custodyCandidate);
+          }
+        };
+        for (const candidate of inputCandidates) {
+          addCandidate(candidate);
+        }
+        for (const { conversations } of alternatives) {
+          for (const { locator } of conversations) {
+            if (locator) {
+              addCandidate(locator);
+            }
+          }
+        }
+        if (selectedStore) {
+          addCandidate({ path: selectedStore.path, physicalPath: selectedStore.physicalPath });
+        }
+        addCandidate({
+          path: path.resolve(target.storePath),
+          physicalPath: identity.canonicalPath,
+          identity,
+        });
+        return [...byKey.values()].map((candidate) => ({
+          sourcePath: candidate.path,
+          candidates: [candidate],
+        }));
+      };
       const source: PreparedSessionSourceAssertion =
         !readSource || nativeSource
           ? Object.assign(assertCurrent, {
@@ -316,47 +400,80 @@ async function prepareSessionEntryCurrentCheck(
                 return { nativeSource: true, checks: [], assertCurrent };
               },
             })
-          : captureSessionEntrySourceAssertion({
-              scope: target,
-              readSource,
-              expected: selected,
-              fields,
-              preparedEntry: entryPredicate,
-              assertCurrent,
-              assertHostCurrent: assertScopeCurrent,
-              async prepareConversations() {
-                const predicates = alternatives.map((alternative) =>
-                  alternative.conversations.map(({ predicate }) => predicate),
-                );
-                assertCurrent();
-                let matches: readonly number[] | undefined;
-                const accepted: number[] = [];
-                return {
-                  alternatives: predicates,
-                  acceptMatches: (validated) => {
-                    matches = validated;
-                    accepted.length = 0;
-                    return accepted;
-                  },
-                  assertCurrent: () => {
-                    assertActive();
-                    accepted.length = 0;
-                    for (const [index, alternative] of alternatives.entries()) {
-                      if (
-                        (!matches || matches.includes(index)) &&
-                        alternative.isActive?.() !== false
-                      ) {
-                        accepted.push(index);
+          : (() => {
+              const preparedReadCustody = buildPreparedReadCustody();
+              const entrySource = captureSessionEntrySourceAssertion({
+                scope: target,
+                readSource,
+                expected: selected,
+                fields,
+                preparedEntry: entryPredicate,
+                assertCurrent,
+                assertHostCurrent: assertPreparedHostCurrent,
+                async prepareConversations() {
+                  const predicates = alternatives.map((alternative) =>
+                    alternative.conversations.map(({ predicate }) => predicate),
+                  );
+                  if (entryOnly) {
+                    assertPhysicalSourceCurrent();
+                  }
+                  assertCurrent();
+                  let matches: readonly number[] | undefined;
+                  const accepted: number[] = [];
+                  return {
+                    alternatives: predicates,
+                    acceptMatches: (validated) => {
+                      matches = validated;
+                      accepted.length = 0;
+                      return accepted;
+                    },
+                    assertCurrent: () => {
+                      assertActive();
+                      accepted.length = 0;
+                      for (const [index, alternative] of alternatives.entries()) {
+                        if (
+                          (!matches || matches.includes(index)) &&
+                          alternative.isActive?.() !== false
+                        ) {
+                          accepted.push(index);
+                        }
                       }
-                    }
-                    if (accepted.length === 0) {
-                      refuse();
-                    }
-                  },
-                };
-              },
-              refuse,
-            });
+                      if (accepted.length === 0) {
+                        refuse();
+                      }
+                    },
+                  };
+                },
+                refuse,
+              });
+              return Object.assign(() => entrySource(), {
+                async prepareSessionSource() {
+                  assertPhysicalSourceCurrent();
+                  const prepared = await entrySource.prepareSessionSource();
+                  if (preparedReadCustody.length === 0) {
+                    return prepared;
+                  }
+                  const checks = [];
+                  for (const preparedCheck of prepared.checks) {
+                    checks.push({
+                      ...preparedCheck,
+                      predicate: {
+                        ...preparedCheck.predicate,
+                        readCustody: [
+                          ...(preparedCheck.predicate.readCustody ?? []),
+                          ...preparedReadCustody,
+                        ],
+                      },
+                    });
+                  }
+                  return {
+                    ...prepared,
+                    readCustody: [...(prepared.readCustody ?? []), ...preparedReadCustody],
+                    checks,
+                  };
+                },
+              });
+            })();
       const preparedSource = Object.assign(source, { assertScopeCurrent });
       const entryCurrent: SessionEntryCurrentCheck | undefined =
         readSource && entryOnly

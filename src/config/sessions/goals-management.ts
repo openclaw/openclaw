@@ -45,6 +45,8 @@ export async function mutateSessionGoalInWorker(
     retainedExecution: execution,
     agentId,
     candidateKind: "session-goal-management",
+    workspaceEvidence: source.workspaceEvidence?.length ? source.workspaceEvidence : undefined,
+    readCustody: source.readCustody?.length ? source.readCustody : undefined,
     onTransactionFacts(facts) {
       if (isRecord(facts) && facts.kind === "session-entry-patch-validated") {
         // SAFETY: The paired goal kernel supplies its transaction's matched source indices.
