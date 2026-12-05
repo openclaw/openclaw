@@ -1,6 +1,8 @@
+import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { GIT_RELEASE_LAUNCHER } from "../../infra/git-release-paths.js";
 import { readPackageVersion } from "../../infra/package-json.js";
 import { resolveManagedServiceUpdateFailureExitCode } from "../../infra/update-control-plane-sentinel.js";
 import {
@@ -10,6 +12,7 @@ import {
 } from "../../infra/update-global.js";
 import { UpdateRunAdmissionBusyError } from "../../infra/update-run-admission.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
+import type { UpdateRunRecord } from "../../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
 import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
 import { readCurrentGitUpdateRecovery } from "../../infra/update-runner-git-recovery.js";
@@ -18,7 +21,7 @@ import { SystemPackageOwnershipError } from "../../infra/update-system-package-o
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isNodeOnlyUpdateInstallation } from "../../update/installation-identity.js";
-import { hasReleaseUpdateOwner } from "../../update/store.js";
+import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { formatCliCommand } from "../command-format.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { prepareResult, printResult } from "./progress.js";
@@ -91,12 +94,17 @@ async function assertReleaseUpdateAdmission(
   }
 }
 
+export type ManagedReleaseOutcome = {
+  status: UpdateRunRecord["status"] | undefined;
+  launcher: string;
+};
+
 /** Keep installer selection ahead of the retained in-place executor. */
 export async function tryRunReleaseUpdateCommand(
   opts: UpdateCommandOptions,
   prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>,
   env: NodeJS.ProcessEnv = process.env,
-): Promise<boolean> {
+): Promise<ManagedReleaseOutcome | false> {
   // Release readers use process.env; retain admission's service selectors
   // through routing and execution so they cannot touch the caller's profile.
   const operatorEnv = resolveServiceRefreshEnv(process.env);
@@ -144,7 +152,8 @@ export async function tryRunReleaseUpdateCommand(
         tag = spec;
       }
     }
-    await runReleaseUpdateCli({
+    const launcher = path.join(resolvePrefix(env), GIT_RELEASE_LAUNCHER);
+    const record = await runReleaseUpdateCli({
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
@@ -157,7 +166,7 @@ export async function tryRunReleaseUpdateCommand(
       timeoutMs: prepared.timeoutMs,
       acceptCapabilities: Boolean(opts.acceptCapabilities),
     });
-    return true;
+    return { status: record?.status, launcher };
   });
 }
 
