@@ -66,7 +66,7 @@ const enModelControls = {
       ultrafast: "Ultrafast",
       ultrafastUnavailable: "Ultrafast isn’t available for this model.",
       tierDowngrade: "A recent request used {served} instead of {requested}.",
-      tierRejected: "{requested} isn’t available right now.",
+      tierRejected: "A recent request didn’t confirm {requested} speed.",
       switchTitle: "Switch to {new}?",
       switchWarning:
         "Switching re-sends the whole conversation to {new} with your next message, which uses more tokens. Long conversations may be summarized.",
