@@ -52,6 +52,8 @@ export const SCHEMA_MIGRATION_BACKUP_TABLES: Record<
     44: ["session_members"],
     // Only the node definition changes; existing nodes are not rewritten.
     45: ["session_nodes"],
+    // PostgreSQL-only transcript trigger replacement; SQLite advances metadata only.
+    46: [],
   },
   state: {
     [CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION]: [

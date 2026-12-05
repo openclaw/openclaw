@@ -172,27 +172,32 @@ suite.define(() => {
     const title = page.getByRole("option").filter({ hasText: "Field trip planning" });
     await expect.poll(() => title.getAttribute("href")).toBe("/dashboard/main/field-planning");
   });
-  it.each([sessionId, previousId])("opens an original from %s in Review", async (transcript) => {
+  it.each(["loaded", "outside", "previous"])("opens a %s original in Review", async (location) => {
+    const transcript = location === "previous" ? previousId : sessionId;
     const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
     const page = await context.newPage();
-    const original = earlier[1]!;
+    const original = earlier[location === "loaded" ? 0 : 1]!;
     const matched = {
       ...hit(original),
       sessionId: transcript,
-      snippet: "Travel budget approved",
+      snippet: original.content,
     };
     const anchor = { messageId: matched.messageId, sessionId: transcript };
     const preview =
-      transcript === previousId
+      location !== "outside"
         ? {
             ...original,
-            content: "Travel budget approved: …",
+            content: "Travel …",
             __openclaw: { ...original["__openclaw"], truncated: true, reason: "display-cap" },
           }
         : original;
     const current = {
       messages:
-        transcript === sessionId ? later : [entry(matched.messageId, 1, "New budget"), ...later],
+        location === "loaded"
+          ? [preview, ...later]
+          : transcript === sessionId
+            ? later
+            : [entry(matched.messageId, 1, "New budget"), ...later],
       sessionId,
       hasMore: false,
     };

@@ -205,6 +205,42 @@ suite.define(() => {
     },
   );
 
+  it("scrolls to and highlights a match deep inside a closed Markdown section", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      const log = Array.from(
+        { length: 150 },
+        (_, index) => `line ${index + 1}: ${index === 74 ? "CHECKPOINT_ORCHID" : "steady"}`,
+      ).join("\n");
+      await installMockGateway(page, {
+        historyMessages: [
+          chatMessage("user", "Share the diagnostics"),
+          chatMessage(
+            "assistant",
+            `<details>\n<summary>Diagnostic notes</summary>\n\n\`\`\`text\n${log}\n\`\`\`\n\n</details>`,
+          ),
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const thread = pane.locator(".chat-thread");
+      await thread.getByText("Diagnostic notes").waitFor();
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      await pane.getByRole("textbox", { name: "Search loaded messages" }).fill("CHECKPOINT_ORCHID");
+      await waitForTranscriptScrollIdle(thread);
+      await expect
+        .poll(() =>
+          thread.evaluate((element) => {
+            const viewport = element.getBoundingClientRect();
+            return Array.from(CSS.highlights.get("openclaw-chat-search") ?? [], (range) => {
+              const rect = (range as Range).getBoundingClientRect();
+              return rect.top >= viewport.top && rect.bottom <= viewport.bottom;
+            });
+          }),
+        )
+        .toEqual([true]);
+    });
+  });
+
   it("keeps the chosen message visible after dismissing search (end of results)", async () => {
     await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {
       await installMockGateway(page, { historyMessages });
