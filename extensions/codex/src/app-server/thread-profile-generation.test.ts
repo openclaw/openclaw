@@ -8,7 +8,7 @@ import {
   createParams,
   resetThreadLifecycleTestFixtures,
 } from "./thread-lifecycle.test-fixtures.js";
-import { prepareCodexThreadPrompt } from "./thread-prompt.js";
+import { prepareCodexThreadPrompt, resolveCodexOpenClawBaseInstructions } from "./thread-prompt.js";
 import {
   buildCodexThreadConfiguration,
   buildThreadResumeParams,
@@ -62,6 +62,38 @@ function configuration(overrides: Partial<CodexThreadConfigurationOptions> = {})
 }
 
 describe("Codex prepared profile generation", () => {
+  it("keeps provisional rendering deferred before applying the actual native agent selection", () => {
+    const params = {
+      ...createParams("/synthetic/session.jsonl", "/synthetic/workspace", {}),
+      agentId: "worker",
+      provider: "codex",
+      modelId: "codex-native",
+      config: {
+        agents: {
+          defaults: { modelProfile: "fixture/missing" },
+          entries: { worker: { modelProfile: "auto" } },
+        },
+      },
+    };
+    const provisional = resolveCodexOpenClawBaseInstructions(params, {
+      nativeModelProvider: "codex",
+      hostSystemAgentActive: false,
+    });
+    expect(provisional).toContain("## Codex Runtime");
+
+    const native = prepareCodexThreadPrompt(params, { provider: "openai", modelId });
+    expect(native.modelProfile?.resolved.context).toMatchObject({
+      providerId: "openai",
+      canonicalModelId: modelId,
+      runtime: "codex",
+    });
+    expect(native.modelProfile?.resolved.profileId).toBe("openclaw/openai-gpt-5");
+    expect(native.modelProfile?.resolved.selection.source).toBe("class");
+    expect(() =>
+      prepareCodexThreadPrompt({ ...params, agentId: "other" }, { provider: "openai", modelId }),
+    ).toThrow("Unknown profile: fixture/missing");
+  });
+
   it.each(["auto", "openclaw/gpt-5"])(
     "carries the agent's %s profile through native start and resume",
     async (modelProfile) => {
