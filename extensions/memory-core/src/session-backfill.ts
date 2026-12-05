@@ -185,6 +185,7 @@ async function collectSessionBackfillCandidates(params: {
         source,
         // Live Dreaming advances past history outside its lookback without importing it.
         previous: resolveSessionBackfillCheckpoint(checkpoint),
+        consumedBeforeLine: checkpoint?.lastContentLine,
         seenMessages: params.seenMessages,
         timezone: params.timezone,
         verifyContent: true,

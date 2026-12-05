@@ -351,6 +351,11 @@ export async function scanSessionIngestionSource(params: {
   maxCandidates?: number;
   verifyContent?: boolean;
   includePreviouslySeen?: boolean;
+  /**
+   * Lines before this index were consumed by an earlier sweep of the same snapshot.
+   * An older-release receipt there proves the import instead of blocking progress.
+   */
+  consumedBeforeLine?: number;
   acceptProvenance?: (provenance: SessionIngestionMessage["provenance"]) => boolean;
   classifyDay: (day: string) => DayDisposition;
 }): Promise<SessionIngestionScan> {
@@ -388,7 +393,12 @@ export async function scanSessionIngestionSource(params: {
     (previous.size !== fingerprint.size || previous.mtimeMs !== fingerprint.mtimeMs)
       ? 0
       : Math.max(0, previous?.lastContentLine ?? 0);
-  const first = await scanSessionEntryLines(params, startIndex, previous);
+  const first = await scanSessionEntryLines(
+    params,
+    startIndex,
+    previous,
+    params.consumedBeforeLine,
+  );
   if (!first) {
     // Tolerant readers collapse transient failures to null. The stat boundary
     // above owns absence, so retain any prior checkpoint here.
@@ -471,6 +481,7 @@ async function scanSessionEntryLines(
   params: Parameters<typeof scanSessionIngestionSource>[0],
   startIndex: number,
   previous?: SessionIngestionFileState,
+  consumedBeforeLine = 0,
 ) {
   const recent = new Set(params.seenMessages[params.source.scope] ?? []);
   const legacySeen = params.source.legacyScope
@@ -558,6 +569,10 @@ async function scanSessionEntryLines(
       return;
     }
     if (!alreadySeen && (recent.has(physicalHash) || (legacyHash && legacySeen?.has(legacyHash)))) {
+      if (index < consumedBeforeLine) {
+        // The checkpoint already passed this imported line; leave it as consumed.
+        return;
+      }
       // A released receipt identifies matching content. Recording the current ID as
       // a successful write would also suppress its copies after a restore.
       state.progressBlockIndex ??= index;

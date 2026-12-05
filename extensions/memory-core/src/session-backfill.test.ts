@@ -35,7 +35,7 @@ import {
   rewindSessionBackfillIngestionState,
 } from "./session-backfill-lifecycle.js";
 import { executeSessionBackfillBatch, runSessionBackfill } from "./session-backfill.js";
-import { mergeTrackedMessageHashes } from "./session-ingestion.js";
+import { mergeTrackedMessageHashes, releasedSessionMessageHash } from "./session-ingestion.js";
 import {
   hashStagedContent,
   seedCanonicalTranscript,
@@ -441,6 +441,42 @@ describe("runSessionBackfill", () => {
       ]);
     },
   );
+
+  it("treats older-release receipts below a recovered cursor as imported", async () => {
+    const { workspaceDir, corpusDir } = await seedSweptWorkspace("released-swept-");
+    const state = await readSessionIngestionState(workspaceDir);
+    const [scope] = Object.keys(state.seenMessages);
+    // Releases before entry IDs tracked Dreaming imports by content hash only.
+    const corpusLine = (await fs.readFile(path.join(corpusDir, "2026-12-04.txt"), "utf-8")).trim();
+    const [, line, snippet] = /#L(\d+)\] (.*)$/u.exec(corpusLine)!;
+    const released = releasedSessionMessageHash(
+      scope!,
+      Date.parse("2026-12-04T12:00:00.000Z"),
+      Number(line),
+      snippet!,
+    );
+    const files = Object.fromEntries(
+      Object.entries(state.files).map(([key, file]) => {
+        const { backfillFromLine: _dropped, ...legacy } = file as typeof file & {
+          backfillFromLine?: number;
+        };
+        return [key, legacy];
+      }),
+    );
+    await writeSessionIngestionState(workspaceDir, {
+      ...state,
+      files,
+      seenMessages: { [scope!]: [released] },
+    });
+
+    const applied = await runBackfill(workspaceDir, { apply: true });
+    expect(applied.days.map((day) => day.day)).toEqual(["2026-10-05"]);
+    // The line the old cursor passed is neither re-offered nor reported as left out.
+    expect(applied.legacyProgress).toBeUndefined();
+    const repeat = await runBackfill(workspaceDir, { apply: true });
+    expect(repeat.candidateCount).toBe(0);
+    expect(repeat.legacyProgress).toBeUndefined();
+  });
 
   it("does not advance the cursor past messages excluded by a date range", async () => {
     const workspaceDir = await createIsolatedWorkspace("range-cursor-");
