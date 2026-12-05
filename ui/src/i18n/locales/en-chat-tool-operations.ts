@@ -1,31 +1,69 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-function operationLabels(action: string, running: string, done: string) {
-  return { action, running, done };
+function operationLabels(action: string, running: string, done: string, subject: string) {
+  return {
+    action: `${action} ${subject}`,
+    running: `${running} ${subject}`,
+    done: `${done} ${subject}`,
+  };
 }
 
 function labelsFor(action: string, running: string, done: string) {
-  return (subject: string) =>
-    operationLabels(`${action} ${subject}`, `${running} ${subject}`, `${done} ${subject}`);
+  return (subject: string) => operationLabels(action, running, done, subject);
 }
 
+const addLabels = labelsFor("Add", "Adding", "Added");
+const archiveLabels = labelsFor("Archive", "Archiving", "Archived");
+const cancelLabels = labelsFor("Cancel", "Canceling", "Canceled");
+const captureLabels = labelsFor("Capture", "Capturing", "Captured");
 const checkLabels = labelsFor("Check", "Checking", "Checked");
+const clickLabels = labelsFor("Click", "Clicking", "Clicked");
+const closeLabels = labelsFor("Close", "Closing", "Closed");
 const createLabels = labelsFor("Create", "Creating", "Created");
 const deleteLabels = labelsFor("Delete", "Deleting", "Deleted");
+const downloadLabels = labelsFor("Download", "Downloading", "Downloaded");
+const editLabels = labelsFor("Edit", "Editing", "Edited");
+const endLabels = labelsFor("End", "Ending", "Ended");
+const findLabels = labelsFor("Find", "Finding", "Found");
+const focusLabels = labelsFor("Focus", "Focusing", "Focused");
+const hideLabels = labelsFor("Hide", "Hiding", "Hid");
+const importLabels = labelsFor("Import", "Importing", "Imported");
+const insertLabels = labelsFor("Insert", "Inserting", "Inserted");
 const inspectLabels = labelsFor("Inspect", "Inspecting", "Inspected");
+const joinLabels = labelsFor("Join", "Joining", "Joined");
+const leaveLabels = labelsFor("Leave", "Leaving", "Left");
 const listLabels = labelsFor("List", "Listing", "Listed");
+const markLabels = labelsFor("Mark", "Marking", "Marked");
 const moveLabels = labelsFor("Move", "Moving", "Moved");
+const navigateLabels = labelsFor("Navigate", "Navigating", "Navigated");
+const openLabels = labelsFor("Open", "Opening", "Opened");
+const pressLabels = labelsFor("Press", "Pressing", "Pressed");
 const readLabels = labelsFor("Read", "Reading", "Read");
+const recordLabels = labelsFor("Record", "Recording", "Recorded");
 const removeLabels = labelsFor("Remove", "Removing", "Removed");
+const renameLabels = labelsFor("Rename", "Renaming", "Renamed");
+const replyLabels = labelsFor("Reply", "Replying", "Replied");
 const requestLabels = labelsFor("Request", "Requesting", "Requested");
+const resizeLabels = labelsFor("Resize", "Resizing", "Resized");
+const restoreLabels = labelsFor("Restore", "Restoring", "Restored");
+const resumeLabels = labelsFor("Resume", "Resuming", "Resumed");
 const runLabels = labelsFor("Run", "Running", "Ran");
+const saveLabels = labelsFor("Save", "Saving", "Saved");
 const searchLabels = labelsFor("Search", "Searching", "Searched");
+const selectLabels = labelsFor("Select", "Selecting", "Selected");
 const sendLabels = labelsFor("Send", "Sending", "Sent");
 const setLabels = labelsFor("Set", "Setting", "Set");
 const showLabels = labelsFor("Show", "Showing", "Showed");
+const speakLabels = labelsFor("Speak", "Speaking", "Spoke");
+const splitLabels = labelsFor("Split", "Splitting", "Split");
+const startLabels = labelsFor("Start", "Starting", "Started");
+const stopLabels = labelsFor("Stop", "Stopping", "Stopped");
+const typeLabels = labelsFor("Type", "Typing", "Typed");
 const updateLabels = labelsFor("Update", "Updating", "Updated");
 const uploadLabels = labelsFor("Upload", "Uploading", "Uploaded");
+const waitLabels = labelsFor("Wait", "Waiting", "Waited");
+const writeLabels = labelsFor("Write", "Writing", "Wrote");
 
 const enChatToolOperations = {
   chat: {
@@ -54,37 +92,30 @@ const enChatToolOperations = {
       },
       operationLabels: {
         automations: {
-          default: operationLabels(
-            "Automation action",
-            "Using the automation tool",
-            "Automation action completed",
-          ),
+          default: {
+            action: "Automation action",
+            running: "Using the automation tool",
+            done: "Automation action completed",
+          },
           status: checkLabels("automation service"),
           list: listLabels("automations"),
           get: readLabels("automation"),
-          plan: operationLabels("Plan automations", "Planning automations", "Planned automations"),
+          plan: operationLabels("Plan", "Planning", "Planned", "automations"),
           add: createLabels("automation"),
           update: updateLabels("automation"),
           remove: removeLabels("automation"),
           run: requestLabels("automation run"),
           runs: listLabels("automation runs"),
           wake: requestLabels("agent wake"),
-          bind: operationLabels("Bind automation", "Binding automation", "Bound automation"),
+          bind: operationLabels("Bind", "Binding", "Bound", "automation"),
           scratch_get: readLabels("automation notes"),
-          scratch_set: operationLabels(
-            "Save automation notes",
-            "Saving automation notes",
-            "Saved automation notes",
-          ),
-          record_result: operationLabels(
-            "Record automation result",
-            "Recording automation result",
-            "Recorded automation result",
-          ),
+          scratch_set: saveLabels("automation notes"),
+          record_result: recordLabels("automation result"),
           next_check: operationLabels(
-            "Schedule next automation check",
-            "Scheduling next automation check",
-            "Scheduled next automation check",
+            "Schedule",
+            "Scheduling",
+            "Scheduled",
+            "next automation check",
           ),
         },
         gateway: {
@@ -94,29 +125,22 @@ const enChatToolOperations = {
           users_setRole: setLabels("user role"),
           update_run: requestLabels("OpenClaw update"),
           restart: requestLabels("Gateway restart"),
-          update_cleanup: operationLabels(
-            "Clean up previous update",
-            "Cleaning up previous update",
-            "Cleaned up previous update",
-          ),
+          update_cleanup: operationLabels("Clean", "Cleaning", "Cleaned", "up previous update"),
         },
         plugins: {
           list: listLabels("plugins"),
           inspect: inspectLabels("plugin"),
           search: searchLabels("plugins"),
-          install: operationLabels("Install plugin", "Installing plugin", "Installed plugin"),
-          enable: operationLabels("Enable plugin", "Enabling plugin", "Enabled plugin"),
-          disable: operationLabels("Disable plugin", "Disabling plugin", "Disabled plugin"),
-          uninstall: operationLabels(
-            "Uninstall plugin",
-            "Uninstalling plugin",
-            "Uninstalled plugin",
-          ),
-          reload: operationLabels("Reload plugins", "Reloading plugins", "Reloaded plugins"),
+          install: operationLabels("Install", "Installing", "Installed", "plugin"),
+          enable: operationLabels("Enable", "Enabling", "Enabled", "plugin"),
+          disable: operationLabels("Disable", "Disabling", "Disabled", "plugin"),
+          uninstall: operationLabels("Uninstall", "Uninstalling", "Uninstalled", "plugin"),
+          reload: operationLabels("Reload", "Reloading", "Reloaded", "plugins"),
           reloadAndResume: operationLabels(
-            "Ask to reload plugins and resume chat",
-            "Asking to reload plugins and resume chat",
-            "Asked to reload plugins and resume chat",
+            "Ask",
+            "Asking",
+            "Asked",
+            "to reload plugins and resume chat",
           ),
         },
         openclaw: {
@@ -125,12 +149,8 @@ const enChatToolOperations = {
           agents: listLabels("agents"),
           channels: listLabels("channels"),
           channel_info: readLabels("channel information"),
-          audit: operationLabels("Audit OpenClaw", "Auditing OpenClaw", "Audited OpenClaw"),
-          validate_config: operationLabels(
-            "Validate configuration",
-            "Validating configuration",
-            "Validated configuration",
-          ),
+          audit: operationLabels("Audit", "Auditing", "Audited", "OpenClaw"),
+          validate_config: operationLabels("Validate", "Validating", "Validated", "configuration"),
           doctor: checkLabels("OpenClaw setup"),
           health: checkLabels("OpenClaw health"),
           config_get: readLabels("configuration"),
@@ -165,23 +185,19 @@ const enChatToolOperations = {
           plugin_uninstall: requestLabels("plugin removal"),
         },
         structured_output: {
-          default: operationLabels(
-            "Return structured result",
-            "Returning structured result",
-            "Returned structured result",
-          ),
+          default: operationLabels("Return", "Returning", "Returned", "structured result"),
         },
         dispatch_action: {
-          default: operationLabels("Dispatch action", "Dispatching action", "Dispatched action"),
+          default: operationLabels("Dispatch", "Dispatching", "Dispatched", "action"),
         },
         tool_call: {
-          default: operationLabels("Call tool", "Calling tool", "Called tool"),
+          default: operationLabels("Call", "Calling", "Called", "tool"),
         },
         tool_call_update: {
           default: updateLabels("tool call"),
         },
         autoreview: {
-          default: operationLabels("Review changes", "Reviewing changes", "Reviewed changes"),
+          default: operationLabels("Review", "Reviewing", "Reviewed", "changes"),
         },
         github_read: {
           default: readLabels("GitHub"),
@@ -194,23 +210,15 @@ const enChatToolOperations = {
         },
         lobster: {
           run: runLabels("workflow"),
-          resume: operationLabels("Resume workflow", "Resuming workflow", "Resumed workflow"),
-          cancel: operationLabels("Cancel workflow", "Canceling workflow", "Canceled workflow"),
-          decline: operationLabels(
-            "Decline workflow approval",
-            "Declining workflow approval",
-            "Declined workflow approval",
-          ),
+          resume: resumeLabels("workflow"),
+          cancel: cancelLabels("workflow"),
+          decline: operationLabels("Decline", "Declining", "Declined", "workflow approval"),
         },
         mcp_events: {
           default: readLabels("MCP events"),
         },
         node_inference: {
-          discover: operationLabels(
-            "Find inference nodes",
-            "Finding inference nodes",
-            "Found inference nodes",
-          ),
+          discover: findLabels("inference nodes"),
           run: runLabels("model on node"),
         },
         onepassword: {
@@ -218,14 +226,10 @@ const enChatToolOperations = {
           get: readLabels("1Password item"),
         },
         visitor_invite: {
-          default: operationLabels("Invite visitor", "Inviting visitor", "Invited visitor"),
+          default: operationLabels("Invite", "Inviting", "Invited", "visitor"),
         },
         visitor_revoke: {
-          default: operationLabels(
-            "Revoke visitor access",
-            "Revoking visitor access",
-            "Revoked visitor access",
-          ),
+          default: operationLabels("Revoke", "Revoking", "Revoked", "visitor access"),
         },
         visitor_list: {
           default: listLabels("visitors"),
@@ -237,38 +241,22 @@ const enChatToolOperations = {
           default: createLabels("workboard card"),
         },
         workboard_link: {
-          default: operationLabels(
-            "Link workboard cards",
-            "Linking workboard cards",
-            "Linked workboard cards",
-          ),
+          default: operationLabels("Link", "Linking", "Linked", "workboard cards"),
         },
         workboard_read: {
           default: readLabels("workboard card"),
         },
         workboard_claim: {
-          default: operationLabels(
-            "Claim workboard card",
-            "Claiming workboard card",
-            "Claimed workboard card",
-          ),
+          default: operationLabels("Claim", "Claiming", "Claimed", "workboard card"),
         },
         workboard_heartbeat: {
-          default: operationLabels("Renew card claim", "Renewing card claim", "Renewed card claim"),
+          default: operationLabels("Renew", "Renewing", "Renewed", "card claim"),
         },
         workboard_complete: {
-          default: operationLabels(
-            "Complete workboard card",
-            "Completing workboard card",
-            "Completed workboard card",
-          ),
+          default: operationLabels("Complete", "Completing", "Completed", "workboard card"),
         },
         workboard_attachment_add: {
-          default: operationLabels(
-            "Attach file to card",
-            "Attaching file to card",
-            "Attached file to card",
-          ),
+          default: operationLabels("Attach", "Attaching", "Attached", "file to card"),
         },
         workboard_attachment_read: {
           default: readLabels("card attachment"),
@@ -277,29 +265,17 @@ const enChatToolOperations = {
           default: deleteLabels("card attachment"),
         },
         workboard_block: {
-          default: operationLabels(
-            "Block workboard card",
-            "Blocking workboard card",
-            "Blocked workboard card",
-          ),
+          default: operationLabels("Block", "Blocking", "Blocked", "workboard card"),
         },
         workboard_boards: {
           default: listLabels("workboards"),
         },
         workboard_board_create: {
-          default: operationLabels("Save workboard", "Saving workboard", "Saved workboard"),
+          default: saveLabels("workboard"),
         },
         workboard_board_archive: {
-          default: operationLabels(
-            "Archive workboard",
-            "Archiving workboard",
-            "Archived workboard",
-          ),
-          restore: operationLabels(
-            "Restore workboard",
-            "Restoring workboard",
-            "Restored workboard",
-          ),
+          default: archiveLabels("workboard"),
+          restore: restoreLabels("workboard"),
         },
         workboard_board_delete: {
           default: deleteLabels("workboard"),
@@ -320,24 +296,17 @@ const enChatToolOperations = {
           default: listLabels("workboard runs"),
         },
         workboard_specify: {
-          default: operationLabels(
-            "Define workboard task",
-            "Defining workboard task",
-            "Defined workboard task",
-          ),
+          default: operationLabels("Define", "Defining", "Defined", "workboard task"),
         },
         workboard_decompose: {
-          default: operationLabels(
-            "Split workboard task",
-            "Splitting workboard task",
-            "Split workboard task",
-          ),
+          default: splitLabels("workboard task"),
         },
         workboard_notify_subscribe: {
           default: operationLabels(
-            "Subscribe to workboard updates",
-            "Subscribing to workboard updates",
-            "Subscribed to workboard updates",
+            "Subscribe",
+            "Subscribing",
+            "Subscribed",
+            "to workboard updates",
           ),
         },
         workboard_notify_list: {
@@ -347,113 +316,58 @@ const enChatToolOperations = {
           default: readLabels("workboard events"),
         },
         workboard_notify_advance: {
-          default: operationLabels(
-            "Advance workboard event cursor",
-            "Advancing workboard event cursor",
-            "Advanced workboard event cursor",
-          ),
+          default: operationLabels("Advance", "Advancing", "Advanced", "workboard event cursor"),
         },
         workboard_notify_unsubscribe: {
           default: operationLabels(
-            "Unsubscribe from workboard updates",
-            "Unsubscribing from workboard updates",
-            "Unsubscribed from workboard updates",
+            "Unsubscribe",
+            "Unsubscribing",
+            "Unsubscribed",
+            "from workboard updates",
           ),
         },
         workboard_promote: {
-          default: operationLabels(
-            "Promote workboard card",
-            "Promoting workboard card",
-            "Promoted workboard card",
-          ),
+          default: operationLabels("Promote", "Promoting", "Promoted", "workboard card"),
         },
         workboard_reassign: {
-          default: operationLabels(
-            "Reassign workboard card",
-            "Reassigning workboard card",
-            "Reassigned workboard card",
-          ),
+          default: operationLabels("Reassign", "Reassigning", "Reassigned", "workboard card"),
         },
         workboard_reclaim: {
-          default: operationLabels(
-            "Reclaim workboard card",
-            "Reclaiming workboard card",
-            "Reclaimed workboard card",
-          ),
+          default: operationLabels("Reclaim", "Reclaiming", "Reclaimed", "workboard card"),
         },
         workboard_dispatch: {
           default: runLabels("workboard maintenance"),
         },
         workboard_release: {
-          default: operationLabels(
-            "Release card claim",
-            "Releasing card claim",
-            "Released card claim",
-          ),
+          default: operationLabels("Release", "Releasing", "Released", "card claim"),
         },
         workboard_comment: {
-          default: operationLabels(
-            "Comment on workboard card",
-            "Commenting on workboard card",
-            "Commented on workboard card",
-          ),
+          default: operationLabels("Comment", "Commenting", "Commented", "on workboard card"),
         },
         workboard_proof: {
-          default: operationLabels(
-            "Record workboard evidence",
-            "Recording workboard evidence",
-            "Recorded workboard evidence",
-          ),
+          default: recordLabels("workboard evidence"),
         },
         workboard_verify: {
-          default: operationLabels(
-            "Record workboard card check",
-            "Recording workboard card check",
-            "Recorded workboard card check",
-          ),
-          confirmed: operationLabels(
-            "Verify workboard card",
-            "Verifying workboard card",
-            "Verified workboard card",
-          ),
+          default: recordLabels("workboard card check"),
+          confirmed: operationLabels("Verify", "Verifying", "Verified", "workboard card"),
         },
         workboard_worker_log: {
-          default: operationLabels(
-            "Record worker log",
-            "Recording worker log",
-            "Recorded worker log",
-          ),
+          default: recordLabels("worker log"),
         },
         workboard_protocol_violation: {
-          default: operationLabels(
-            "Record workboard protocol violation",
-            "Recording workboard protocol violation",
-            "Recorded workboard protocol violation",
-          ),
+          default: recordLabels("workboard protocol violation"),
         },
         workboard_unblock: {
-          default: operationLabels(
-            "Unblock workboard card",
-            "Unblocking workboard card",
-            "Unblocked workboard card",
-          ),
+          default: operationLabels("Unblock", "Unblocking", "Unblocked", "workboard card"),
         },
         workboard_move: {
           default: moveLabels("workboard card"),
         },
         reef_guard_verdict: {
-          default: operationLabels(
-            "Return guard decision",
-            "Returning guard decision",
-            "Returned guard decision",
-          ),
+          default: operationLabels("Return", "Returning", "Returned", "guard decision"),
         },
         wait: {
-          default: operationLabels(
-            "Wait for tool result",
-            "Waiting for tool result",
-            "Waited for tool result",
-          ),
+          default: waitLabels("for tool result"),
         },
         memory_search: {
           default: {
@@ -473,26 +387,18 @@ const enChatToolOperations = {
           set: updateLabels("personal instructions"),
         },
         knowledge_annotate: {
-          default: operationLabels(
-            "Annotate knowledge context",
-            "Annotating knowledge context",
-            "Annotated knowledge context",
-          ),
+          default: operationLabels("Annotate", "Annotating", "Annotated", "knowledge context"),
         },
         knowledge_attach: {
           default: uploadLabels("knowledge source data"),
-          final: operationLabels(
-            "Finish uploading knowledge source file",
-            "Finishing knowledge source file upload",
-            "Finished uploading knowledge source file",
-          ),
+          final: {
+            action: "Finish uploading knowledge source file",
+            running: "Finishing knowledge source file upload",
+            done: "Finished uploading knowledge source file",
+          },
         },
         knowledge_attach_file: {
-          default: operationLabels(
-            "Attach workspace source file",
-            "Attaching workspace source file",
-            "Attached workspace source file",
-          ),
+          default: operationLabels("Attach", "Attaching", "Attached", "workspace source file"),
         },
         knowledge_attachment: {
           default: readLabels("knowledge source file"),
@@ -510,11 +416,7 @@ const enChatToolOperations = {
           default: inspectLabels("knowledge connections"),
         },
         knowledge_correct: {
-          default: operationLabels(
-            "Correct knowledge",
-            "Correcting knowledge",
-            "Corrected knowledge",
-          ),
+          default: operationLabels("Correct", "Correcting", "Corrected", "knowledge"),
         },
         knowledge_create_claim: {
           default: createLabels("knowledge claim"),
@@ -526,21 +428,13 @@ const enChatToolOperations = {
           default: checkLabels("knowledge vault"),
         },
         knowledge_edit_body: {
-          default: operationLabels(
-            "Edit knowledge body",
-            "Editing knowledge body",
-            "Edited knowledge body",
-          ),
+          default: editLabels("knowledge body"),
         },
         knowledge_evidence_read: {
           default: readLabels("source passage"),
         },
         knowledge_extract_section: {
-          default: operationLabels(
-            "Extract knowledge section",
-            "Extracting knowledge section",
-            "Extracted knowledge section",
-          ),
+          default: operationLabels("Extract", "Extracting", "Extracted", "knowledge section"),
         },
         knowledge_grep: {
           default: searchLabels("knowledge"),
@@ -549,18 +443,10 @@ const enChatToolOperations = {
           default: readLabels("knowledge history"),
         },
         knowledge_lookup: {
-          default: operationLabels(
-            "Resolve knowledge identity",
-            "Resolving knowledge identity",
-            "Resolved knowledge identity",
-          ),
+          default: operationLabels("Resolve", "Resolving", "Resolved", "knowledge identity"),
         },
         knowledge_merge: {
-          default: operationLabels(
-            "Merge duplicate pages",
-            "Merging duplicate pages",
-            "Merged duplicate pages",
-          ),
+          default: operationLabels("Merge", "Merging", "Merged", "duplicate pages"),
         },
         knowledge_mutation: {
           default: inspectLabels("knowledge publication"),
@@ -569,36 +455,25 @@ const enChatToolOperations = {
           default: inspectLabels("ontology"),
         },
         knowledge_publish_batch: {
-          default: operationLabels(
-            "Publish knowledge batch",
-            "Publishing knowledge batch",
-            "Published knowledge batch",
-          ),
+          default: operationLabels("Publish", "Publishing", "Published", "knowledge batch"),
         },
         knowledge_recall: {
-          default: operationLabels(
-            "Curate automatic recall",
-            "Curating automatic recall",
-            "Curated automatic recall",
-          ),
+          default: operationLabels("Curate", "Curating", "Curated", "automatic recall"),
         },
         knowledge_reconcile_evidence: {
-          default: operationLabels(
-            "Reconcile knowledge evidence",
-            "Reconciling knowledge evidence",
-            "Reconciled knowledge evidence",
-          ),
+          default: operationLabels("Reconcile", "Reconciling", "Reconciled", "knowledge evidence"),
           preview: operationLabels(
-            "Preview knowledge evidence changes",
-            "Previewing knowledge evidence changes",
-            "Previewed knowledge evidence changes",
+            "Preview",
+            "Previewing",
+            "Previewed",
+            "knowledge evidence changes",
           ),
         },
         knowledge_record: {
           default: inspectLabels("knowledge"),
         },
         knowledge_records: {
-          default: operationLabels("Browse knowledge", "Browsing knowledge", "Browsed knowledge"),
+          default: operationLabels("Browse", "Browsing", "Browsed", "knowledge"),
         },
         knowledge_relink: {
           default: {
@@ -608,34 +483,23 @@ const enChatToolOperations = {
             linked: "Relinked remembered claims",
           },
           preview: operationLabels(
-            "Preview links for remembered claims",
-            "Previewing links for remembered claims",
-            "Previewed links for remembered claims",
+            "Preview",
+            "Previewing",
+            "Previewed",
+            "links for remembered claims",
           ),
         },
         knowledge_remember: {
-          default: operationLabels(
-            "Remember knowledge",
-            "Remembering knowledge",
-            "Remembered knowledge",
-          ),
+          default: operationLabels("Remember", "Remembering", "Remembered", "knowledge"),
         },
         knowledge_resume: {
-          default: operationLabels(
-            "Resume knowledge publication",
-            "Resuming knowledge publication",
-            "Resumed knowledge publication",
-          ),
+          default: resumeLabels("knowledge publication"),
         },
         knowledge_revision: {
           default: inspectLabels("knowledge revision"),
         },
         knowledge_save_page: {
-          default: operationLabels(
-            "Save knowledge page",
-            "Saving knowledge page",
-            "Saved knowledge page",
-          ),
+          default: saveLabels("knowledge page"),
         },
         knowledge_source_check: {
           default: checkLabels("ingested source"),
@@ -644,22 +508,14 @@ const enChatToolOperations = {
           default: checkLabels("knowledge status"),
         },
         knowledge_supersede: {
-          default: operationLabels("Supersede claims", "Superseding claims", "Superseded claims"),
-          restore: operationLabels(
-            "Restore superseded claims",
-            "Restoring superseded claims",
-            "Restored superseded claims",
-          ),
+          default: operationLabels("Supersede", "Superseding", "Superseded", "claims"),
+          restore: restoreLabels("superseded claims"),
         },
         knowledge_timeline: {
           default: readLabels("knowledge timeline"),
         },
         knowledge_unmerge: {
-          default: operationLabels(
-            "Undo a page merge",
-            "Undoing a page merge",
-            "Undid a page merge",
-          ),
+          default: operationLabels("Undo", "Undoing", "Undid", "a page merge"),
         },
         knowledge_verify: {
           default: {
@@ -670,36 +526,24 @@ const enChatToolOperations = {
           },
         },
         knowledge_withdraw: {
-          default: operationLabels(
-            "Withdraw knowledge",
-            "Withdrawing knowledge",
-            "Withdrew knowledge",
-          ),
+          default: operationLabels("Withdraw", "Withdrawing", "Withdrew", "knowledge"),
         },
         intent: {
           create: createLabels("standing instruction"),
           list: listLabels("standing instructions"),
-          cancel: operationLabels(
-            "Cancel standing instruction",
-            "Canceling standing instruction",
-            "Canceled standing instruction",
-          ),
+          cancel: cancelLabels("standing instruction"),
         },
         memory_forget: {
-          default: operationLabels("Forget memory", "Forgetting memory", "Forgot memory"),
+          default: operationLabels("Forget", "Forgetting", "Forgot", "memory"),
         },
         memory_recall: {
           default: searchLabels("saved memories"),
         },
         memory_store: {
-          default: operationLabels("Save memory", "Saving memory", "Saved memory"),
+          default: saveLabels("memory"),
         },
         wiki_apply: {
-          default: operationLabels(
-            "Apply wiki changes",
-            "Applying wiki changes",
-            "Applied wiki changes",
-          ),
+          default: operationLabels("Apply", "Applying", "Applied", "wiki changes"),
         },
         wiki_get: {
           default: {
@@ -729,21 +573,9 @@ const enChatToolOperations = {
           },
           list: listLabels("image models"),
           status: checkLabels("image generation"),
-          review: operationLabels(
-            "Review generated images",
-            "Reviewing generated images",
-            "Reviewed generated images",
-          ),
-          deliver: operationLabels(
-            "Approve image delivery",
-            "Approving image delivery",
-            "Approved image delivery",
-          ),
-          supersede: operationLabels(
-            "Suppress image delivery",
-            "Suppressing image delivery",
-            "Suppressed image delivery",
-          ),
+          review: operationLabels("Review", "Reviewing", "Reviewed", "generated images"),
+          deliver: operationLabels("Approve", "Approving", "Approved", "image delivery"),
+          supersede: operationLabels("Suppress", "Suppressing", "Suppressed", "image delivery"),
         },
         music_generate: {
           generate: {
@@ -766,30 +598,14 @@ const enChatToolOperations = {
           status: checkLabels("video generation"),
         },
         transcripts: {
-          start: operationLabels(
-            "Start transcription",
-            "Starting transcription",
-            "Started transcription",
-          ),
-          stop: operationLabels(
-            "Stop transcription",
-            "Stopping transcription",
-            "Stopped transcription",
-          ),
+          start: startLabels("transcription"),
+          stop: stopLabels("transcription"),
           status: checkLabels("transcription"),
-          import: operationLabels(
-            "Import transcript",
-            "Importing transcript",
-            "Imported transcript",
-          ),
-          summarize: operationLabels(
-            "Summarize transcript",
-            "Summarizing transcript",
-            "Summarized transcript",
-          ),
+          import: importLabels("transcript"),
+          summarize: operationLabels("Summarize", "Summarizing", "Summarized", "transcript"),
         },
         tts: {
-          default: operationLabels("Generate speech", "Generating speech", "Generated speech"),
+          default: operationLabels("Generate", "Generating", "Generated", "speech"),
         },
         pdf: {
           default: readLabels("PDF"),
@@ -799,14 +615,10 @@ const enChatToolOperations = {
           task_ocr: readLabels("text in image"),
         },
         message: {
-          send: operationLabels("Send message", "Sending message", "Send message"),
-          broadcast: operationLabels(
-            "Broadcast message",
-            "Broadcasting message",
-            "Broadcast message",
-          ),
+          send: operationLabels("Send", "Sending", "Send", "message"),
+          broadcast: operationLabels("Broadcast", "Broadcasting", "Broadcast", "message"),
           poll: createLabels("poll"),
-          "poll-vote": operationLabels("Vote in poll", "Voting in poll", "Voted in poll"),
+          "poll-vote": operationLabels("Vote", "Voting", "Voted", "in poll"),
           react: {
             action: "React to message",
             running: "Reacting to message",
@@ -827,36 +639,24 @@ const enChatToolOperations = {
           },
           reactions: readLabels("reactions"),
           read: readLabels("messages"),
-          edit: operationLabels("Edit message", "Editing message", "Edited message"),
-          unsend: operationLabels("Unsend message", "Unsending message", "Unsent message"),
-          reply: operationLabels("Reply to message", "Replying to message", "Replied to message"),
-          sendWithEffect: operationLabels(
-            "Send message with effect",
-            "Sending message with effect",
-            "Send message with effect",
-          ),
-          renameGroup: operationLabels("Rename group", "Renaming group", "Renamed group"),
+          edit: editLabels("message"),
+          unsend: operationLabels("Unsend", "Unsending", "Unsent", "message"),
+          reply: replyLabels("to message"),
+          sendWithEffect: operationLabels("Send", "Sending", "Send", "message with effect"),
+          renameGroup: renameLabels("group"),
           setGroupIcon: setLabels("group icon"),
-          addParticipant: operationLabels(
-            "Add participant",
-            "Adding participant",
-            "Added participant",
-          ),
+          addParticipant: addLabels("participant"),
           removeParticipant: removeLabels("participant"),
-          leaveGroup: operationLabels("Leave group", "Leaving group", "Left group"),
+          leaveGroup: leaveLabels("group"),
           sendAttachment: sendLabels("attachment"),
           delete: deleteLabels("message"),
-          pin: operationLabels("Pin message", "Pinning message", "Pinned message"),
-          unpin: operationLabels("Unpin message", "Unpinning message", "Unpinned message"),
+          pin: operationLabels("Pin", "Pinning", "Pinned", "message"),
+          unpin: operationLabels("Unpin", "Unpinning", "Unpinned", "message"),
           "list-pins": listLabels("pinned messages"),
           permissions: readLabels("conversation permissions"),
           "thread-create": createLabels("thread"),
           "thread-list": listLabels("threads"),
-          "thread-reply": operationLabels(
-            "Reply to thread",
-            "Replying to thread",
-            "Replied to thread",
-          ),
+          "thread-reply": replyLabels("to thread"),
           search: searchLabels("messages"),
           sticker: sendLabels("sticker"),
           "sticker-search": searchLabels("stickers"),
@@ -865,51 +665,39 @@ const enChatToolOperations = {
           "emoji-list": listLabels("emoji"),
           "emoji-upload": uploadLabels("emoji"),
           "sticker-upload": uploadLabels("sticker"),
-          "role-add": operationLabels("Add role", "Adding role", "Added role"),
+          "role-add": addLabels("role"),
           "role-remove": removeLabels("role"),
           "channel-info": readLabels("channel information"),
           "channel-list": listLabels("channels"),
           "channel-create": createLabels("channel"),
-          "conversation-open": operationLabels(
-            "Open conversation",
-            "Opening conversation",
-            "Opened conversation",
-          ),
-          "channel-edit": operationLabels("Edit channel", "Editing channel", "Edited channel"),
+          "conversation-open": openLabels("conversation"),
+          "channel-edit": editLabels("channel"),
           "channel-delete": deleteLabels("channel"),
           "channel-move": moveLabels("channel"),
           "category-create": createLabels("category"),
-          "category-edit": operationLabels("Edit category", "Editing category", "Edited category"),
+          "category-edit": editLabels("category"),
           "category-delete": deleteLabels("category"),
           "topic-create": createLabels("topic"),
-          "topic-edit": operationLabels("Edit topic", "Editing topic", "Edited topic"),
+          "topic-edit": editLabels("topic"),
           "voice-status": checkLabels("voice status"),
           "event-list": listLabels("events"),
           "event-create": createLabels("event"),
-          timeout: operationLabels("Time out member", "Timing out member", "Timed out member"),
+          timeout: operationLabels("Time", "Timing", "Timed", "out member"),
           kick: removeLabels("member"),
-          ban: operationLabels("Ban member", "Banning member", "Banned member"),
+          ban: operationLabels("Ban", "Banning", "Banned", "member"),
           "set-profile": setLabels("profile"),
           "set-presence": setLabels("presence"),
-          "download-file": operationLabels(
-            "Download message file",
-            "Downloading message file",
-            "Downloaded message file",
-          ),
+          "download-file": downloadLabels("message file"),
           "upload-file": uploadLabels("message file"),
         },
         discussion: {
-          default: operationLabels("Discuss question", "Discussing question", "Discussed question"),
+          default: operationLabels("Discuss", "Discussing", "Discussed", "question"),
         },
         facetime_call: {
           get_status: checkLabels("FaceTime call"),
           check_readiness: checkLabels("FaceTime setup"),
           initiate_call: requestLabels("FaceTime call"),
-          end_call: operationLabels(
-            "End FaceTime call",
-            "Ending FaceTime call",
-            "Ended FaceTime call",
-          ),
+          end_call: endLabels("FaceTime call"),
         },
         feishu_app_scopes: {
           default: readLabels("Feishu app permissions"),
@@ -945,50 +733,22 @@ const enChatToolOperations = {
         },
         feishu_doc: {
           read: readLabels("Feishu document"),
-          write: operationLabels(
-            "Write Feishu document",
-            "Writing Feishu document",
-            "Wrote Feishu document",
-          ),
-          append: operationLabels(
-            "Append to Feishu document",
-            "Appending to Feishu document",
-            "Appended to Feishu document",
-          ),
-          insert: operationLabels(
-            "Insert into Feishu document",
-            "Inserting into Feishu document",
-            "Inserted into Feishu document",
-          ),
+          write: writeLabels("Feishu document"),
+          append: operationLabels("Append", "Appending", "Appended", "to Feishu document"),
+          insert: insertLabels("into Feishu document"),
           create: createLabels("Feishu document"),
           list_blocks: listLabels("document blocks"),
           get_block: readLabels("document block"),
           update_block: updateLabels("document block"),
           delete_block: deleteLabels("document block"),
           create_table: createLabels("document table"),
-          write_table_cells: operationLabels(
-            "Write table cells",
-            "Writing table cells",
-            "Wrote table cells",
-          ),
+          write_table_cells: writeLabels("table cells"),
           create_table_with_values: createLabels("populated document table"),
-          insert_table_row: operationLabels(
-            "Insert table row",
-            "Inserting table row",
-            "Inserted table row",
-          ),
-          insert_table_column: operationLabels(
-            "Insert table column",
-            "Inserting table column",
-            "Inserted table column",
-          ),
+          insert_table_row: insertLabels("table row"),
+          insert_table_column: insertLabels("table column"),
           delete_table_rows: deleteLabels("table rows"),
           delete_table_columns: deleteLabels("table columns"),
-          merge_table_cells: operationLabels(
-            "Merge table cells",
-            "Merging table cells",
-            "Merged table cells",
-          ),
+          merge_table_cells: operationLabels("Merge", "Merging", "Merged", "table cells"),
           upload_image: uploadLabels("document image"),
           upload_file: uploadLabels("document file"),
           color_text: setLabels("text color"),
@@ -1001,24 +761,12 @@ const enChatToolOperations = {
           delete: deleteLabels("Feishu file"),
           list_comments: listLabels("file comments"),
           list_comment_replies: listLabels("comment replies"),
-          add_comment: operationLabels(
-            "Comment on Feishu file",
-            "Commenting on Feishu file",
-            "Commented on Feishu file",
-          ),
-          reply_comment: operationLabels(
-            "Reply to file comment",
-            "Replying to file comment",
-            "Replied to file comment",
-          ),
+          add_comment: operationLabels("Comment", "Commenting", "Commented", "on Feishu file"),
+          reply_comment: replyLabels("to file comment"),
         },
         feishu_perm: {
           list: listLabels("Feishu permissions"),
-          add: operationLabels(
-            "Add Feishu permission",
-            "Adding Feishu permission",
-            "Added Feishu permission",
-          ),
+          add: addLabels("Feishu permission"),
           remove: removeLabels("Feishu permission"),
         },
         feishu_wiki: {
@@ -1028,99 +776,60 @@ const enChatToolOperations = {
           search: searchLabels("Feishu wiki"),
           create: createLabels("Feishu wiki page"),
           move: moveLabels("Feishu wiki page"),
-          rename: operationLabels(
-            "Rename Feishu wiki page",
-            "Renaming Feishu wiki page",
-            "Renamed Feishu wiki page",
-          ),
+          rename: renameLabels("Feishu wiki page"),
         },
         google_meet: {
-          join: operationLabels("Join Google Meet", "Joining Google Meet", "Joined Google Meet"),
+          join: joinLabels("Google Meet"),
           create: createLabels("Google Meet"),
           status: checkLabels("Google Meet"),
           transcript: readLabels("meeting transcript"),
           participation_context: readLabels("meeting participation context"),
           participate: operationLabels(
-            "Participate in meeting",
-            "Participating in meeting",
-            "Participated in meeting",
+            "Participate",
+            "Participating",
+            "Participated",
+            "in meeting",
           ),
           setup_status: checkLabels("meeting setup"),
-          resolve_space: operationLabels(
-            "Resolve meeting space",
-            "Resolving meeting space",
-            "Resolved meeting space",
-          ),
+          resolve_space: operationLabels("Resolve", "Resolving", "Resolved", "meeting space"),
           preflight: checkLabels("meeting readiness"),
           latest: readLabels("latest meeting"),
           calendar_events: listLabels("calendar meetings"),
           artifacts: listLabels("meeting artifacts"),
           attendance: readLabels("meeting attendance"),
-          export: operationLabels("Export meeting", "Exporting meeting", "Exported meeting"),
-          recover_current_tab: operationLabels(
-            "Recover meeting tab",
-            "Recovering meeting tab",
-            "Recovered meeting tab",
-          ),
-          leave: operationLabels("Leave Google Meet", "Leaving Google Meet", "Left Google Meet"),
-          end_active_conference: operationLabels(
-            "End active conference",
-            "Ending active conference",
-            "Ended active conference",
-          ),
-          speak: operationLabels("Speak in meeting", "Speaking in meeting", "Spoke in meeting"),
+          export: operationLabels("Export", "Exporting", "Exported", "meeting"),
+          recover_current_tab: operationLabels("Recover", "Recovering", "Recovered", "meeting tab"),
+          leave: leaveLabels("Google Meet"),
+          end_active_conference: endLabels("active conference"),
+          speak: speakLabels("in meeting"),
           test_speech: checkLabels("meeting speech"),
           test_listen: checkLabels("meeting audio"),
         },
         slack_huddles: {
-          join: operationLabels("Join Slack huddle", "Joining Slack huddle", "Joined Slack huddle"),
-          leave: operationLabels("Leave Slack huddle", "Leaving Slack huddle", "Left Slack huddle"),
+          join: joinLabels("Slack huddle"),
+          leave: leaveLabels("Slack huddle"),
           status: checkLabels("Slack huddle"),
           transcript: readLabels("Slack huddle transcript"),
-          speak: operationLabels(
-            "Speak in Slack huddle",
-            "Speaking in Slack huddle",
-            "Spoke in Slack huddle",
-          ),
+          speak: speakLabels("in Slack huddle"),
         },
         talk_voice: {
           list: listLabels("voices"),
           set: setLabels("voice"),
         },
         teams_meetings: {
-          join: operationLabels(
-            "Join Teams meeting",
-            "Joining Teams meeting",
-            "Joined Teams meeting",
-          ),
-          leave: operationLabels(
-            "Leave Teams meeting",
-            "Leaving Teams meeting",
-            "Left Teams meeting",
-          ),
+          join: joinLabels("Teams meeting"),
+          leave: leaveLabels("Teams meeting"),
           status: checkLabels("Teams meeting"),
           transcript: readLabels("Teams meeting transcript"),
-          speak: operationLabels(
-            "Speak in Teams meeting",
-            "Speaking in Teams meeting",
-            "Spoke in Teams meeting",
-          ),
+          speak: speakLabels("in Teams meeting"),
         },
         voice_call: {
           initiate_call: requestLabels("voice call"),
-          steer_call: operationLabels(
-            "Guide voice call",
-            "Guiding voice call",
-            "Guided voice call",
-          ),
-          continue_call: operationLabels(
-            "Continue voice call",
-            "Continuing voice call",
-            "Continued voice call",
-          ),
-          speak_to_user: operationLabels("Speak in call", "Speaking in call", "Spoke in call"),
+          steer_call: operationLabels("Guide", "Guiding", "Guided", "voice call"),
+          continue_call: operationLabels("Continue", "Continuing", "Continued", "voice call"),
+          speak_to_user: speakLabels("in call"),
           send_dtmf: sendLabels("call keypad tones"),
-          end_call: operationLabels("End voice call", "Ending voice call", "Ended voice call"),
+          end_call: endLabels("voice call"),
           get_status: checkLabels("voice call"),
         },
         whatsapp_call: {
@@ -1128,16 +837,8 @@ const enChatToolOperations = {
           call: requestLabels("WhatsApp call"),
         },
         whatsapp_login: {
-          start: operationLabels(
-            "Start WhatsApp sign-in",
-            "Starting WhatsApp sign-in",
-            "Started WhatsApp sign-in",
-          ),
-          wait: operationLabels(
-            "Wait for WhatsApp sign-in",
-            "Waiting for WhatsApp sign-in",
-            "Waited for WhatsApp sign-in",
-          ),
+          start: startLabels("WhatsApp sign-in"),
+          wait: waitLabels("for WhatsApp sign-in"),
         },
         zalouser: {
           send: sendLabels("Zalo message"),
@@ -1149,25 +850,17 @@ const enChatToolOperations = {
           status: checkLabels("Zalo connection"),
         },
         zoom_meetings: {
-          join: operationLabels("Join Zoom meeting", "Joining Zoom meeting", "Joined Zoom meeting"),
-          leave: operationLabels("Leave Zoom meeting", "Leaving Zoom meeting", "Left Zoom meeting"),
+          join: joinLabels("Zoom meeting"),
+          leave: leaveLabels("Zoom meeting"),
           status: checkLabels("Zoom meeting"),
           transcript: readLabels("Zoom meeting transcript"),
-          speak: operationLabels(
-            "Speak in Zoom meeting",
-            "Speaking in Zoom meeting",
-            "Spoke in Zoom meeting",
-          ),
+          speak: speakLabels("in Zoom meeting"),
         },
         facetime_end_call: {
-          default: operationLabels(
-            "End FaceTime call",
-            "Ending FaceTime call",
-            "Ended FaceTime call",
-          ),
+          default: endLabels("FaceTime call"),
         },
         openclaw_end_call: {
-          default: operationLabels("End voice call", "Ending voice call", "Ended voice call"),
+          default: endLabels("voice call"),
         },
         web_search: {
           default: {
@@ -1188,373 +881,198 @@ const enChatToolOperations = {
         browser: {
           doctor: checkLabels("browser setup"),
           status: checkLabels("browser status"),
-          start: operationLabels("Start browser", "Starting browser", "Started browser"),
-          stop: operationLabels("Stop browser", "Stopping browser", "Stopped browser"),
+          start: startLabels("browser"),
+          stop: stopLabels("browser"),
           profiles: listLabels("browser profiles"),
-          importprofile: operationLabels(
-            "Import browser profile",
-            "Importing browser profile",
-            "Imported browser profile",
-          ),
+          importprofile: importLabels("browser profile"),
           tabs: listLabels("browser tabs"),
-          open: operationLabels("Open browser tab", "Opening browser tab", "Opened browser tab"),
-          focus: operationLabels(
-            "Focus browser tab",
-            "Focusing browser tab",
-            "Focused browser tab",
-          ),
-          close: operationLabels("Close browser tab", "Closing browser tab", "Closed browser tab"),
+          open: openLabels("browser tab"),
+          focus: focusLabels("browser tab"),
+          close: closeLabels("browser tab"),
           snapshot: readLabels("browser page"),
-          screenshot: operationLabels(
-            "Capture browser screenshot",
-            "Capturing browser screenshot",
-            "Captured browser screenshot",
-          ),
-          navigate: operationLabels("Navigate browser", "Navigating browser", "Navigated browser"),
+          screenshot: captureLabels("browser screenshot"),
+          navigate: navigateLabels("browser"),
           console: readLabels("browser console"),
           requests: readLabels("browser requests"),
           errors: readLabels("browser errors"),
           text: readLabels("page text"),
-          judge: operationLabels("Evaluate page", "Evaluating page", "Evaluated page"),
-          emulate: operationLabels(
-            "Emulate browser environment",
-            "Emulating browser environment",
-            "Emulated browser environment",
-          ),
-          pdf: operationLabels("Save page as PDF", "Saving page as PDF", "Saved page as PDF"),
-          download: operationLabels(
-            "Download browser file",
-            "Downloading browser file",
-            "Downloaded browser file",
-          ),
-          waitfordownload: operationLabels(
-            "Wait for browser download",
-            "Waiting for browser download",
-            "Waited for browser download",
-          ),
+          judge: operationLabels("Evaluate", "Evaluating", "Evaluated", "page"),
+          emulate: operationLabels("Emulate", "Emulating", "Emulated", "browser environment"),
+          pdf: saveLabels("page as PDF"),
+          download: downloadLabels("browser file"),
+          waitfordownload: waitLabels("for browser download"),
           upload: uploadLabels("browser file"),
-          dialog: operationLabels(
-            "Handle browser dialog",
-            "Handling browser dialog",
-            "Handled browser dialog",
-          ),
-          act: operationLabels(
-            "Interact with browser",
-            "Interacting with browser",
-            "Interacted with browser",
-          ),
+          dialog: operationLabels("Handle", "Handling", "Handled", "browser dialog"),
+          act: operationLabels("Interact", "Interacting", "Interacted", "with browser"),
           act_batch: runLabels("browser actions"),
-          act_click: operationLabels(
-            "Click browser element",
-            "Clicking browser element",
-            "Clicked browser element",
-          ),
-          act_clickCoords: operationLabels(
-            "Click browser coordinates",
-            "Clicking browser coordinates",
-            "Clicked browser coordinates",
-          ),
-          act_type: operationLabels("Type in browser", "Typing in browser", "Typed in browser"),
-          act_press: operationLabels(
-            "Press browser key",
-            "Pressing browser key",
-            "Pressed browser key",
-          ),
-          act_hover: operationLabels(
-            "Hover over browser element",
-            "Hovering over browser element",
-            "Hovered over browser element",
-          ),
+          act_click: clickLabels("browser element"),
+          act_clickCoords: clickLabels("browser coordinates"),
+          act_type: typeLabels("in browser"),
+          act_press: pressLabels("browser key"),
+          act_hover: operationLabels("Hover", "Hovering", "Hovered", "over browser element"),
           act_scrollIntoView: operationLabels(
-            "Scroll browser element into view",
-            "Scrolling browser element into view",
-            "Scrolled browser element into view",
+            "Scroll",
+            "Scrolling",
+            "Scrolled",
+            "browser element into view",
           ),
-          act_drag: operationLabels(
-            "Drag browser element",
-            "Dragging browser element",
-            "Dragged browser element",
-          ),
-          act_select: operationLabels(
-            "Select browser option",
-            "Selecting browser option",
-            "Selected browser option",
-          ),
-          act_fill: operationLabels(
-            "Fill browser fields",
-            "Filling browser fields",
-            "Filled browser fields",
-          ),
-          act_resize: operationLabels(
-            "Resize browser viewport",
-            "Resizing browser viewport",
-            "Resized browser viewport",
-          ),
-          act_wait: operationLabels(
-            "Wait for browser condition",
-            "Waiting for browser condition",
-            "Waited for browser condition",
-          ),
+          act_drag: operationLabels("Drag", "Dragging", "Dragged", "browser element"),
+          act_select: selectLabels("browser option"),
+          act_fill: operationLabels("Fill", "Filling", "Filled", "browser fields"),
+          act_resize: resizeLabels("browser viewport"),
+          act_wait: waitLabels("for browser condition"),
           act_evaluate: runLabels("browser JavaScript"),
-          act_close: operationLabels(
-            "Close browser tab",
-            "Closing browser tab",
-            "Closed browser tab",
-          ),
+          act_close: closeLabels("browser tab"),
         },
         screen: {
           default: readLabels("screen"),
-          split_right: operationLabels(
-            "Split pane to the right",
-            "Splitting pane to the right",
-            "Split pane to the right",
-          ),
-          split_down: operationLabels(
-            "Split pane below",
-            "Splitting pane below",
-            "Split pane below",
-          ),
-          close_pane: operationLabels("Close pane", "Closing pane", "Closed pane"),
-          focus: operationLabels("Focus pane", "Focusing pane", "Focused pane"),
+          split_right: splitLabels("pane to the right"),
+          split_down: splitLabels("pane below"),
+          close_pane: closeLabels("pane"),
+          focus: focusLabels("pane"),
           sidebar_show: showLabels("sidebar"),
-          sidebar_hide: operationLabels("Hide sidebar", "Hiding sidebar", "Hid sidebar"),
+          sidebar_hide: hideLabels("sidebar"),
           terminal_show: showLabels("terminal"),
-          terminal_hide: operationLabels("Hide terminal", "Hiding terminal", "Hid terminal"),
+          terminal_hide: hideLabels("terminal"),
           browser_show: showLabels("browser"),
-          browser_hide: operationLabels("Hide browser", "Hiding browser", "Hid browser"),
+          browser_hide: hideLabels("browser"),
           desktop_show: showLabels("desktop"),
-          desktop_hide: operationLabels("Hide desktop", "Hiding desktop", "Hid desktop"),
+          desktop_hide: hideLabels("desktop"),
           portal_show: showLabels("portal"),
-          portal_hide: operationLabels("Hide portal", "Hiding portal", "Hid portal"),
-          navigate: operationLabels(
-            "Navigate OpenClaw",
-            "Navigating OpenClaw",
-            "Navigated OpenClaw",
-          ),
+          portal_hide: hideLabels("portal"),
+          navigate: navigateLabels("OpenClaw"),
           template_review: showLabels("template review"),
-          github_identity_settings: operationLabels(
-            "Open GitHub identity settings",
-            "Opening GitHub identity settings",
-            "Opened GitHub identity settings",
-          ),
+          github_identity_settings: openLabels("GitHub identity settings"),
         },
         theme: {
           list: listLabels("themes"),
           get: readLabels("theme"),
           set: setLabels("theme"),
-          import: operationLabels("Import theme", "Importing theme", "Imported theme"),
+          import: importLabels("theme"),
         },
         dashboard: {
           read: readLabels("dashboard"),
           tab_create: createLabels("dashboard tab"),
           tab_update: updateLabels("dashboard tab"),
           tab_delete: deleteLabels("dashboard tab"),
-          tabs_reorder: operationLabels(
-            "Reorder dashboard tabs",
-            "Reordering dashboard tabs",
-            "Reordered dashboard tabs",
-          ),
+          tabs_reorder: operationLabels("Reorder", "Reordering", "Reordered", "dashboard tabs"),
           widget_put: setLabels("dashboard widget"),
           widget_move: moveLabels("dashboard widget"),
-          widget_resize: operationLabels(
-            "Resize dashboard widget",
-            "Resizing dashboard widget",
-            "Resized dashboard widget",
-          ),
+          widget_resize: resizeLabels("dashboard widget"),
           widget_remove: removeLabels("dashboard widget"),
-          focus_tab: operationLabels(
-            "Focus dashboard tab",
-            "Focusing dashboard tab",
-            "Focused dashboard tab",
-          ),
+          focus_tab: focusLabels("dashboard tab"),
           set_presentation: setLabels("dashboard layout"),
           set_default_presentation: setLabels("default dashboard layout"),
         },
         terminal: {
           read: readLabels("terminal"),
           list: listLabels("terminals"),
-          resize: operationLabels("Resize terminal", "Resizing terminal", "Resized terminal"),
-          close: operationLabels("Close terminal", "Closing terminal", "Closed terminal"),
+          resize: resizeLabels("terminal"),
+          close: closeLabels("terminal"),
           input: sendLabels("terminal input"),
         },
         portal: {
-          open: operationLabels("Open portal", "Opening portal", "Opened portal"),
+          open: openLabels("portal"),
           list: listLabels("portals"),
-          close: operationLabels("Close portal", "Closing portal", "Closed portal"),
+          close: closeLabels("portal"),
         },
         canvas: {
           present: showLabels("canvas"),
-          hide: operationLabels("Hide canvas", "Hiding canvas", "Hid canvas"),
-          navigate: operationLabels("Navigate canvas", "Navigating canvas", "Navigated canvas"),
+          hide: hideLabels("canvas"),
+          navigate: navigateLabels("canvas"),
         },
         show_widget: {
           default: showLabels("widget"),
         },
         nodes: {
           status: checkLabels("nodes"),
-          describe: operationLabels("Describe node", "Describing node", "Described node"),
+          describe: operationLabels("Describe", "Describing", "Described", "node"),
           pending: listLabels("node requests"),
-          approve: operationLabels(
-            "Approve node request",
-            "Approving node request",
-            "Approved node request",
-          ),
-          reject: operationLabels(
-            "Reject node request",
-            "Rejecting node request",
-            "Rejected node request",
-          ),
+          approve: operationLabels("Approve", "Approving", "Approved", "node request"),
+          reject: operationLabels("Reject", "Rejecting", "Rejected", "node request"),
           notify: sendLabels("node notification"),
-          camera_snap: operationLabels(
-            "Capture camera photo",
-            "Capturing camera photo",
-            "Captured camera photo",
-          ),
+          camera_snap: captureLabels("camera photo"),
           camera_list: listLabels("cameras"),
-          camera_clip: operationLabels(
-            "Record camera clip",
-            "Recording camera clip",
-            "Recorded camera clip",
-          ),
+          camera_clip: recordLabels("camera clip"),
           camera_ptz: moveLabels("camera"),
           photos_latest: readLabels("latest photos"),
-          screen_record: operationLabels(
-            "Record node screen",
-            "Recording node screen",
-            "Recorded node screen",
-          ),
-          screen_snapshot: operationLabels(
-            "Capture node screen",
-            "Capturing node screen",
-            "Captured node screen",
-          ),
+          screen_record: recordLabels("node screen"),
+          screen_snapshot: captureLabels("node screen"),
           location_get: readLabels("node location"),
           notifications_list: listLabels("node notifications"),
-          notifications_action: operationLabels(
-            "Act on node notification",
-            "Acting on node notification",
-            "Acted on node notification",
-          ),
+          notifications_action: operationLabels("Act", "Acting", "Acted", "on node notification"),
           device_status: checkLabels("device status"),
           device_info: readLabels("device information"),
           device_permissions: readLabels("device permissions"),
           device_health: checkLabels("device health"),
-          which: operationLabels(
-            "Locate node executable",
-            "Locating node executable",
-            "Located node executable",
-          ),
-          invoke: operationLabels(
-            "Invoke node command",
-            "Invoking node command",
-            "Invoked node command",
-          ),
+          which: operationLabels("Locate", "Locating", "Located", "node executable"),
+          invoke: operationLabels("Invoke", "Invoking", "Invoked", "node command"),
         },
         computer: {
-          screenshot: operationLabels("Capture screen", "Capturing screen", "Captured screen"),
-          left_click: operationLabels("Click", "Clicking", "Clicked"),
-          right_click: operationLabels("Right-click", "Right-clicking", "Right-clicked"),
-          middle_click: operationLabels("Middle-click", "Middle-clicking", "Middle-clicked"),
-          double_click: operationLabels("Double-click", "Double-clicking", "Double-clicked"),
-          triple_click: operationLabels("Triple-click", "Triple-clicking", "Triple-clicked"),
+          screenshot: captureLabels("screen"),
+          left_click: { action: "Click", running: "Clicking", done: "Clicked" },
+          right_click: { action: "Right-click", running: "Right-clicking", done: "Right-clicked" },
+          middle_click: {
+            action: "Middle-click",
+            running: "Middle-clicking",
+            done: "Middle-clicked",
+          },
+          double_click: {
+            action: "Double-click",
+            running: "Double-clicking",
+            done: "Double-clicked",
+          },
+          triple_click: {
+            action: "Triple-click",
+            running: "Triple-clicking",
+            done: "Triple-clicked",
+          },
           mouse_move: moveLabels("pointer"),
-          left_click_drag: operationLabels("Drag", "Dragging", "Dragged"),
-          left_mouse_down: operationLabels(
-            "Press mouse button",
-            "Pressing mouse button",
-            "Pressed mouse button",
-          ),
-          left_mouse_up: operationLabels(
-            "Release mouse button",
-            "Releasing mouse button",
-            "Released mouse button",
-          ),
-          scroll: operationLabels("Scroll", "Scrolling", "Scrolled"),
-          type: operationLabels("Type text", "Typing text", "Typed text"),
-          key: operationLabels("Press key", "Pressing key", "Pressed key"),
-          hold_key: operationLabels("Hold key", "Holding key", "Held key"),
-          wait: operationLabels("Wait", "Waiting", "Waited"),
+          left_click_drag: { action: "Drag", running: "Dragging", done: "Dragged" },
+          left_mouse_down: pressLabels("mouse button"),
+          left_mouse_up: operationLabels("Release", "Releasing", "Released", "mouse button"),
+          scroll: { action: "Scroll", running: "Scrolling", done: "Scrolled" },
+          type: typeLabels("text"),
+          key: pressLabels("key"),
+          hold_key: operationLabels("Hold", "Holding", "Held", "key"),
+          wait: { action: "Wait", running: "Waiting", done: "Waited" },
           list_apps: listLabels("apps"),
           list_windows: listLabels("windows"),
           get_accessibility_tree: readLabels("accessibility tree"),
           get_cursor_position: readLabels("pointer position"),
           get_window_state: readLabels("window"),
-          launch_app: operationLabels("Launch app", "Launching app", "Launched app"),
-          kill_app: operationLabels("Stop app", "Stopping app", "Stopped app"),
-          bring_to_front: operationLabels("Focus window", "Focusing window", "Focused window"),
+          launch_app: operationLabels("Launch", "Launching", "Launched", "app"),
+          kill_app: stopLabels("app"),
+          bring_to_front: focusLabels("window"),
           set_value: setLabels("field value"),
-          zoom: operationLabels("Zoom", "Zooming", "Zoomed"),
+          zoom: { action: "Zoom", running: "Zooming", done: "Zoomed" },
           get_browser_state: readLabels("browser state"),
-          browser_prepare: operationLabels(
-            "Prepare browser",
-            "Preparing browser",
-            "Prepared browser",
-          ),
-          browser_navigate: operationLabels(
-            "Navigate browser",
-            "Navigating browser",
-            "Navigated browser",
-          ),
-          browser_click: operationLabels(
-            "Click browser element",
-            "Clicking browser element",
-            "Clicked browser element",
-          ),
-          browser_type: operationLabels("Type in browser", "Typing in browser", "Typed in browser"),
-          browser_dialog: operationLabels(
-            "Handle browser dialog",
-            "Handling browser dialog",
-            "Handled browser dialog",
-          ),
-          browser_set_input_files: operationLabels(
-            "Select browser upload files",
-            "Selecting browser upload files",
-            "Selected browser upload files",
-          ),
-          browser_download: operationLabels(
-            "Download browser file",
-            "Downloading browser file",
-            "Downloaded browser file",
-          ),
+          browser_prepare: operationLabels("Prepare", "Preparing", "Prepared", "browser"),
+          browser_navigate: navigateLabels("browser"),
+          browser_click: clickLabels("browser element"),
+          browser_type: typeLabels("in browser"),
+          browser_dialog: operationLabels("Handle", "Handling", "Handled", "browser dialog"),
+          browser_set_input_files: selectLabels("browser upload files"),
+          browser_download: downloadLabels("browser file"),
           browser_pointer: moveLabels("browser pointer"),
           escalate_scope: requestLabels("broader computer access"),
           get_recording_state: checkLabels("screen recording"),
-          start_recording: operationLabels(
-            "Start screen recording",
-            "Starting screen recording",
-            "Started screen recording",
-          ),
-          stop_recording: operationLabels(
-            "Stop screen recording",
-            "Stopping screen recording",
-            "Stopped screen recording",
-          ),
-          replay_trajectory: operationLabels(
-            "Replay computer actions",
-            "Replaying computer actions",
-            "Replayed computer actions",
-          ),
-          invoke_menu: operationLabels(
-            "Select menu item",
-            "Selecting menu item",
-            "Selected menu item",
-          ),
+          start_recording: startLabels("screen recording"),
+          stop_recording: stopLabels("screen recording"),
+          replay_trajectory: operationLabels("Replay", "Replaying", "Replayed", "computer actions"),
+          invoke_menu: selectLabels("menu item"),
           take_control: requestLabels("computer control"),
         },
         mobile_ui: {
           observe: readLabels("mobile screen"),
-          act: operationLabels(
-            "Interact with mobile app",
-            "Interacting with mobile app",
-            "Interacted with mobile app",
-          ),
+          act: operationLabels("Interact", "Interacting", "Interacted", "with mobile app"),
         },
         deep_research: {
-          start: operationLabels("Start research", "Starting research", "Started research"),
+          start: startLabels("research"),
           status: checkLabels("research"),
           result: readLabels("research result"),
-          resume: operationLabels("Resume research", "Resuming research", "Resumed research"),
-          cancel: operationLabels("Cancel research", "Canceling research", "Canceled research"),
+          resume: resumeLabels("research"),
+          cancel: cancelLabels("research"),
           capabilities: readLabels("research capabilities"),
         },
         firecrawl_search: {
@@ -1576,18 +1094,10 @@ const enChatToolOperations = {
           list: listLabels("processes"),
           poll: checkLabels("process"),
           log: readLabels("process log"),
-          write: operationLabels("Write to process", "Writing to process", "Wrote to process"),
+          write: writeLabels("to process"),
           "send-keys": sendLabels("keys to process"),
-          submit: operationLabels(
-            "Submit process input",
-            "Submitting process input",
-            "Submitted process input",
-          ),
-          paste: operationLabels(
-            "Paste into process",
-            "Pasting into process",
-            "Pasted into process",
-          ),
+          submit: operationLabels("Submit", "Submitting", "Submitted", "process input"),
+          paste: operationLabels("Paste", "Pasting", "Pasted", "into process"),
           kill: requestLabels("process stop"),
           clear: removeLabels("finished process record"),
           remove: removeLabels("process record"),
@@ -1604,13 +1114,13 @@ const enChatToolOperations = {
           default: searchLabels("files"),
         },
         find: {
-          default: operationLabels("Find files", "Finding files", "Found files"),
+          default: findLabels("files"),
         },
         grep: {
           default: searchLabels("file contents"),
         },
         glob: {
-          default: operationLabels("Find files", "Finding files", "Found files"),
+          default: findLabels("files"),
         },
         crabbox: {
           profiles: listLabels("Crabbox profiles"),
@@ -1623,11 +1133,7 @@ const enChatToolOperations = {
           status: checkLabels("Crabbox"),
           exec: runLabels("command in Crabbox"),
           process_status: checkLabels("Crabbox process"),
-          process_stop: operationLabels(
-            "Stop Crabbox process",
-            "Stopping Crabbox process",
-            "Stopped Crabbox process",
-          ),
+          process_stop: stopLabels("Crabbox process"),
           stop: {
             action: "Stop Crabbox",
             running: "Stopping Crabbox",
@@ -1639,30 +1145,22 @@ const enChatToolOperations = {
           default: showLabels("file differences"),
         },
         file_fetch: {
-          default: operationLabels("Fetch file", "Fetching file", "Fetched file"),
+          default: operationLabels("Fetch", "Fetching", "Fetched", "file"),
         },
         dir_list: {
           default: listLabels("directory"),
         },
         dir_fetch: {
-          default: operationLabels("Fetch directory", "Fetching directory", "Fetched directory"),
+          default: operationLabels("Fetch", "Fetching", "Fetched", "directory"),
         },
         file_write: {
-          default: operationLabels("Write file", "Writing file", "Wrote file"),
+          default: writeLabels("file"),
         },
         qa_restart_wait: {
-          default: operationLabels(
-            "Wait through restart",
-            "Waiting through restart",
-            "Waited through restart",
-          ),
+          default: waitLabels("through restart"),
         },
         decision_evaluate: {
-          default: operationLabels(
-            "Evaluate criteria",
-            "Evaluating criteria",
-            "Evaluated criteria",
-          ),
+          default: operationLabels("Evaluate", "Evaluating", "Evaluated", "criteria"),
         },
         presence: {
           list: listLabels("presence"),
@@ -1673,11 +1171,7 @@ const enChatToolOperations = {
           patch: updateLabels("chat"),
           group_list: listLabels("chat groups"),
           group_set: setLabels("chat group"),
-          group_rename: operationLabels(
-            "Rename chat group",
-            "Renaming chat group",
-            "Renamed chat group",
-          ),
+          group_rename: renameLabels("chat group"),
           group_delete: deleteLabels("chat group"),
         },
         sessions_create: {
@@ -1702,30 +1196,14 @@ const enChatToolOperations = {
           default: checkLabels("GitHub identity"),
         },
         github_publish: {
-          publish: operationLabels(
-            "Publish GitHub changes",
-            "Publishing GitHub changes",
-            "Published GitHub changes",
-          ),
+          publish: operationLabels("Publish", "Publishing", "Published", "GitHub changes"),
           readiness: checkLabels("publication readiness"),
           inspect_pr: inspectLabels("pull request"),
           create_issue: createLabels("GitHub issue"),
-          prepare_pr: operationLabels(
-            "Prepare pull request",
-            "Preparing pull request",
-            "Prepared pull request",
-          ),
-          refresh_base: operationLabels(
-            "Refresh pull request base",
-            "Refreshing pull request base",
-            "Refreshed pull request base",
-          ),
-          edit: operationLabels("Edit pull request", "Editing pull request", "Edited pull request"),
-          ready: operationLabels(
-            "Mark pull request ready",
-            "Marking pull request ready",
-            "Marked pull request ready",
-          ),
+          prepare_pr: operationLabels("Prepare", "Preparing", "Prepared", "pull request"),
+          refresh_base: operationLabels("Refresh", "Refreshing", "Refreshed", "pull request base"),
+          edit: editLabels("pull request"),
+          ready: markLabels("pull request ready"),
           request_review: requestLabels("review"),
           upload_evidence: uploadLabels("review evidence"),
         },
@@ -1734,20 +1212,16 @@ const enChatToolOperations = {
           move: moveLabels("chat to project"),
         },
         subagents: {
-          wait: operationLabels(
-            "Wait for subagents",
-            "Waiting for subagents",
-            "Waited for subagents",
-          ),
+          wait: waitLabels("for subagents"),
         },
         session_status: {
           default: checkLabels("chat status"),
         },
         suggest_task: {
-          default: operationLabels("Suggest task", "Suggesting task", "Suggested task"),
+          default: operationLabels("Suggest", "Suggesting", "Suggested", "task"),
         },
         dismiss_task: {
-          default: operationLabels("Dismiss task", "Dismissing task", "Dismissed task"),
+          default: operationLabels("Dismiss", "Dismissing", "Dismissed", "task"),
         },
         agents_list: {
           default: listLabels("agents"),
@@ -1757,85 +1231,45 @@ const enChatToolOperations = {
         },
         update_goal: {
           default: updateLabels("goal"),
-          status_complete: operationLabels(
-            "Mark goal complete",
-            "Marking goal complete",
-            "Marked goal complete",
-          ),
-          status_paused: operationLabels("Pause goal", "Pausing goal", "Paused goal"),
-          status_blocked: operationLabels(
-            "Mark goal blocked",
-            "Marking goal blocked",
-            "Marked goal blocked",
-          ),
+          status_complete: markLabels("goal complete"),
+          status_paused: operationLabels("Pause", "Pausing", "Paused", "goal"),
+          status_blocked: markLabels("goal blocked"),
         },
         skill_workshop: {
           list: listLabels("workspace skills"),
           view: readLabels("workspace skill"),
           create: createLabels("workspace skill"),
-          patch: operationLabels(
-            "Patch workspace skill",
-            "Patching workspace skill",
-            "Patched workspace skill",
-          ),
-          write_file: operationLabels("Write skill file", "Writing skill file", "Wrote skill file"),
+          patch: operationLabels("Patch", "Patching", "Patched", "workspace skill"),
+          write_file: writeLabels("skill file"),
           remove_file: removeLabels("skill file"),
-          archive: operationLabels("Archive skill", "Archiving skill", "Archived skill"),
-          restore: operationLabels("Restore skill", "Restoring skill", "Restored skill"),
-          draft: operationLabels(
-            "Draft skill changes",
-            "Drafting skill changes",
-            "Drafted skill changes",
-          ),
-          discard: operationLabels(
-            "Discard skill draft",
-            "Discarding skill draft",
-            "Discarded skill draft",
-          ),
+          archive: archiveLabels("skill"),
+          restore: restoreLabels("skill"),
+          draft: operationLabels("Draft", "Drafting", "Drafted", "skill changes"),
+          discard: operationLabels("Discard", "Discarding", "Discarded", "skill draft"),
         },
         skill_library: {
           list: listLabels("library skills"),
           read: readLabels("library skill"),
           create: createLabels("library skill"),
           update: updateLabels("library skill"),
-          share: operationLabels("Share skill", "Sharing skill", "Shared skill"),
-          unshare: operationLabels(
-            "Stop sharing skill",
-            "Stopping sharing skill",
-            "Stopped sharing skill",
-          ),
-          transfer: operationLabels("Transfer skill", "Transferring skill", "Transferred skill"),
-          activate: operationLabels("Activate skill", "Activating skill", "Activated skill"),
+          share: operationLabels("Share", "Sharing", "Shared", "skill"),
+          unshare: stopLabels("sharing skill"),
+          transfer: operationLabels("Transfer", "Transferring", "Transferred", "skill"),
+          activate: operationLabels("Activate", "Activating", "Activated", "skill"),
           remove: removeLabels("library skill"),
-          rollback: operationLabels(
-            "Restore skill version",
-            "Restoring skill version",
-            "Restored skill version",
-          ),
+          rollback: restoreLabels("skill version"),
         },
         tool_describe: {
           default: readLabels("tool instructions"),
         },
         codex_threads: {
-          default: operationLabels(
-            "Manage Codex chats",
-            "Managing Codex chats",
-            "Managed Codex chats",
-          ),
+          default: operationLabels("Manage", "Managing", "Managed", "Codex chats"),
           list: listLabels("Codex chats"),
           read: readLabels("Codex chat"),
-          fork: operationLabels("Fork Codex chat", "Forking Codex chat", "Forked Codex chat"),
-          rename: operationLabels("Rename Codex chat", "Renaming Codex chat", "Renamed Codex chat"),
-          archive: operationLabels(
-            "Archive Codex chat",
-            "Archiving Codex chat",
-            "Archived Codex chat",
-          ),
-          unarchive: operationLabels(
-            "Restore Codex chat",
-            "Restoring Codex chat",
-            "Restored Codex chat",
-          ),
+          fork: operationLabels("Fork", "Forking", "Forked", "Codex chat"),
+          rename: renameLabels("Codex chat"),
+          archive: archiveLabels("Codex chat"),
+          unarchive: restoreLabels("Codex chat"),
         },
         codex_plugins: {
           default: listLabels("Codex plugins"),
@@ -1853,11 +1287,7 @@ const enChatToolOperations = {
           default: sendLabels("to Codex chat"),
         },
         codex_session_interrupt: {
-          default: operationLabels(
-            "Interrupt Codex chat",
-            "Interrupting Codex chat",
-            "Interrupted Codex chat",
-          ),
+          default: operationLabels("Interrupt", "Interrupting", "Interrupted", "Codex chat"),
         },
       },
     },
