@@ -49,7 +49,7 @@ export type UsageOverviewSqlSummary = {
 
 /**
  * Every requested agent's overview summed in SQL, with the newest sessions for the page,
- * or `undefined` when one agent's sessions need per-session rows.
+ * or why one agent's sessions need per-session rows (`agent: refusal`).
  */
 export async function loadUsageOverviewSqlAgents(params: {
   config: OpenClawConfig;
@@ -58,8 +58,9 @@ export async function loadUsageOverviewSqlAgents(params: {
   endMs: number;
   includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
+  grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
-}): Promise<AgentOverview[] | undefined> {
+}): Promise<AgentOverview[] | string> {
   return readWithSessionStoreTopology(async () => {
     const agentIds = params.agentId
       ? [normalizeAgentId(params.agentId)]
@@ -75,7 +76,7 @@ export async function loadUsageOverviewSqlAgents(params: {
     const agents: AgentOverview[] = [];
     for (const { agentId, result } of loaded) {
       if ("refusal" in result) {
-        return undefined;
+        return `${agentId}: ${result.refusal}`;
       }
       agents.push({ ...result, agentId });
     }
@@ -163,7 +164,8 @@ export function summarizeUsageOverviewSql(params: {
       attribution.byAgent.push({ agentId: agent.agentId, totals: usage });
     }
     summary.population += report.population;
-    summary.cachedFiles += report.population - report.pending;
+    // Every transcript is summarized here: pending and stale ones keep the per-session path.
+    summary.cachedFiles += report.instances;
     summary.refreshedAt = Math.max(summary.refreshedAt, report.refreshedAt);
     summary.tableTotals.tokens += report.tableTotals.tokens;
     summary.tableTotals.cost += report.tableTotals.cost;
