@@ -387,7 +387,10 @@ it.each(unavailableLoginCases)(
       expect(controls.length).toBeGreaterThan(0);
       expect(controls.every((button) => button.disabled)).toBe(true);
       expect(
-        controls.every((button) => button.title === "You need admin access to change MCP servers."),
+        controls.every(
+          (button) =>
+            button.title === "Only admins can change MCP servers. Ask an admin to make the change.",
+        ),
       ).toBe(true);
       expect(enabledSwitch(card, "docs").disabled).toBe(true);
       enabledSwitch(card, "docs").click();
