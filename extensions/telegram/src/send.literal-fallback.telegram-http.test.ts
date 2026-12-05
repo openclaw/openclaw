@@ -150,7 +150,7 @@ describe("literal recap fallback over Telegram HTTP", () => {
       replyToIdSource: "implicit",
       replyToMode: "first",
     });
-    const outcomes: string[] = [];
+    const outcomes: ["sent" | "gap", unknown][] = [];
     const ids: string[] = [];
     let skipped = 0;
     for (const [index, page] of remaining.entries()) {
@@ -162,16 +162,20 @@ describe("literal recap fallback over Telegram HTTP", () => {
       });
       if (outcome.kind === "sent") {
         ids.push(outcome.result.messageId);
-        outcomes.push(`sent:${outcome.result.meta?.telegramDeliveredText}`);
+        outcomes.push(["sent", outcome.result.meta?.telegramDeliveredText]);
         await outcome.afterCheckpoint?.();
       } else {
         expect(outcome.kind).toBe("skip");
         skipped++;
-        outcomes.push(`gap:${page.plainText}`);
+        outcomes.push(["gap", page.plainText]);
       }
     }
     expect(ids).toEqual(["1", "3"]);
-    expect(outcomes).toEqual(["sent:ONE", "gap:TWO", "sent:THREE"]);
+    expect(outcomes).toEqual([
+      ["sent", "ONE"],
+      ["gap", "TWO"],
+      ["sent", "THREE"],
+    ]);
     expect(fixture.requests.map((r) => r.fields.text)).toEqual(["ONE", "TWO", "THREE"]);
     expect(
       fixture.requests.every((r) => !r.fields.reply_to_message_id && !r.fields.reply_parameters),
