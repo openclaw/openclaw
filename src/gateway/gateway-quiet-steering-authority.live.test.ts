@@ -92,7 +92,7 @@ async function providerRelay(signal: AbortSignal) {
   const claim = await acquireTestPortBlock({ offsets: [0] });
   const holds: HeldRequest[] = [];
   const allHolds: HeldRequest[] = [];
-  const preparation = { entered: createDeferred<void>(), release: createDeferred<void>() };
+  const preparation = { entered: createDeferred(), release: createDeferred() };
   const requests: Record<string, unknown>[] = [];
   const failures: string[] = [];
   const pending = new Set<Promise<void>>();
