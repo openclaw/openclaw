@@ -82,10 +82,10 @@ export async function writePrivateTempFile(
       assertCurrent: () => options.assertCurrent?.(),
     });
   }
-  const { capturePathRemovalGuard, removePathWithinRoot } =
+  const { capturePathRemovalGuardAsync, removePathWithinRoot } =
     await import("../../../infra/fs-safe-remove.js");
   const filePath = createPrivateTempFilePath(prefix);
-  const assertRoot = capturePathRemovalGuard(tmpdir());
+  const assertRoot = await capturePathRemovalGuardAsync(tmpdir());
   if (!assertRoot) {
     throw new Error("Private output directory is unavailable");
   }
@@ -106,7 +106,7 @@ export async function writePrivateTempFile(
     });
   };
   try {
-    assertFile = capturePathRemovalGuard(filePath);
+    assertFile = await capturePathRemovalGuardAsync(filePath);
     if (!assertFile) {
       throw new Error("Private output disappeared during creation");
     }

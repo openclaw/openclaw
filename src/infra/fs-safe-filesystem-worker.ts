@@ -8,6 +8,8 @@ import type {
 } from "../agents/workspace-filesystem.types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type {
+  FsSafeExecCommand,
+  FsSafeExecReply,
   FsSafeFilesystemCommand,
   FsSafeFilesystemReply,
   FsSafeStoreCommand,
@@ -34,6 +36,10 @@ export function runFsSafeFilesystemTask(
   command: WorkspaceFilesystemCommand,
   options?: Options,
 ): Promise<WorkspaceFilesystemReply>;
+export function runFsSafeFilesystemTask<T extends FsSafeExecCommand>(
+  command: T,
+  options?: Options,
+): Promise<Extract<FsSafeExecReply | FsSafeStoreReply, { type: T["type"] | "failed" }>>;
 export function runFsSafeFilesystemTask(
   command: FsSafeStoreCommand,
   options?: Options,
@@ -72,11 +78,18 @@ export async function runFsSafeStoreOperation(command: FsSafeStoreOperation): Pr
     ...command,
     nativeMode: getFsSafeNativeConfig().mode,
   });
-  if (reply.type === "failed") {
-    const options =
-      reply.cause === undefined ? undefined : { cause: decodeNativeWorkerFailure(reply.cause) };
-    throw reply.fsSafeCode
-      ? new FsSafeError(reply.fsSafeCode, reply.message, options)
-      : Object.assign(new Error(reply.message, options), { code: reply.code });
+  assertFsSafeFilesystemSuccess(reply);
+}
+
+export function assertFsSafeFilesystemSuccess<T extends FsSafeFilesystemReply>(
+  reply: T,
+): asserts reply is Exclude<T, { type: "failed" }> {
+  if (reply.type !== "failed") {
+    return;
   }
+  const options =
+    reply.cause === undefined ? undefined : { cause: decodeNativeWorkerFailure(reply.cause) };
+  throw reply.fsSafeCode
+    ? new FsSafeError(reply.fsSafeCode, reply.message, options)
+    : Object.assign(new Error(reply.message, options), { code: reply.code });
 }

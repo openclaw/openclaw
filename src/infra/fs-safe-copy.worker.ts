@@ -24,6 +24,7 @@ import type {
   FsSafeCopyRead,
   FsSafeCopyReply,
   FsSafeCopyWrite,
+  FsSafeExecCommand,
   FsSafeStoreCommand,
   FsSafeProvisionCopy,
   ProvisionCopyDetails,
@@ -141,11 +142,35 @@ if (parentPort) {
     | WorkspaceFilesystemCommand
     | WorkspaceFilesystemReadCommand
     | FsSafeStoreCommand
+    | FsSafeExecCommand
     | ScratchTreeRequest
   >(async (command, channel, control) => {
     let copyDetails: ProvisionCopyDetails | undefined;
     try {
       switch (command.type) {
+        case "exec-scratch":
+          return await control.runNativeSection(async () => {
+            const { prepareExecScratchDirectory } = await import("./exec-scratch-filesystem.js");
+            const directory = await withWorkerFsSafeNativeMode(command.nativeMode, () =>
+              prepareExecScratchDirectory(command.workspaceDir, {
+                preferredDir: command.preferredDir,
+                stateDir: command.stateDir,
+              }),
+            );
+            return { type: "exec-scratch", directory };
+          });
+        case "exec-state-paths":
+          return await control.runNativeSection(async () => {
+            const { resolvePathViaExistingAncestorSync } = await import("./boundary-path.js");
+            const { isPathInside } = await import("./path-guards.js");
+            // A symlink outside the state directory can still lead into it.
+            const state = resolvePathViaExistingAncestorSync(command.stateDir);
+            const inside = command.targets.some((target) => {
+              const canonical = resolvePathViaExistingAncestorSync(target);
+              return canonical === state || isPathInside(state, canonical);
+            });
+            return { type: "exec-state-paths", inside };
+          });
         case "scratch": {
           if (!channel) {
             throw new Error("Scratch cleanup requires its live host channel");
