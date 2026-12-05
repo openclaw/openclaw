@@ -24,8 +24,10 @@ import {
   OUTBOUND_DELIVERY_PREPARATION_QUEUE_NAME as PREPARATION_QUEUE,
 } from "./delivery-queue-namespaces.js";
 import { canReplayAmbiguousFinalText } from "./delivery-queue-recovery-policy.js";
+import { recoverPendingDeliveries } from "./delivery-queue-recovery.js";
 import {
   claimDeliveryPlatformSendAttempt,
+  loadPendingDelivery,
   reserveDeliveryAttempt,
   enqueueDelivery,
   enqueueDeliveryOnce,
@@ -35,6 +37,7 @@ import {
 import type { StableDeliveryPreparation } from "./delivery-queue-storage.types.js";
 import { holdEnqueueReply } from "./delivery-queue-worker-reply.test-support.js";
 import {
+  createRecoveryLog,
   setQueuedEntryState,
   installDeliveryQueueTmpDirHooks,
   readQueuedEntry,
@@ -216,7 +219,7 @@ describe("outbound enqueue worker", () => {
 
     await reserveDeliveryAttempt(entry.id, 5, stateDir, entry.producerClaimId);
     await markDeliveryPlatformSendDispatched(entry.id, stateDir, undefined, entry.producerClaimId);
-    const first = readQueuedEntry(stateDir, entry.id);
+    const first = (await loadPendingDelivery(entry.id, stateDir))!;
     expect(canReplayAmbiguousFinalText(first)).toBe(true);
     setQueuedEntryState(stateDir, entry.id, { retryCount: 0, availableAt: Date.now() - 1 });
     const claim = (await claimDeliveryPlatformSendAttempt(
@@ -270,7 +273,9 @@ describe("outbound enqueue worker", () => {
     });
     expect(JSON.stringify(reopened)).not.toContain("First.");
     await markDeliveryPlatformSendDispatched(entry.id, stateDir, undefined, claim);
-    expect(canReplayAmbiguousFinalText(readQueuedEntry(stateDir, entry.id))).toBe(false);
+    expect(canReplayAmbiguousFinalText((await loadPendingDelivery(entry.id, stateDir))!)).toBe(
+      false,
+    );
     expect(await checkpoint(claim, "Second.", 1, null)).toBe(1);
     await closeOpenClawStateDatabaseAsync();
     expect(readQueuedEntry(stateDir, entry.id)).toMatchObject({
@@ -297,6 +302,53 @@ describe("outbound enqueue worker", () => {
       },
       renderedBatchPlan: { items: [] },
     });
+  });
+
+  it("settles the last confirmed page after a crash at the attempt ceiling", async () => {
+    const stateDir = fixtures.tmpDir(),
+      id = "last-receipt",
+      text = "LAST";
+    const producer = createInitialDeliveryProducerClaim();
+    const batch = createUnmodifiedPreparedOutboundBatch([{ text }]);
+    const prepared = batch.entries[0];
+    if (prepared?.status !== "accepted") throw new Error("missing accepted fixture");
+    prepared.preparedText = {
+      accepted: 1,
+      remaining: [{ plainText: text, sourceText: text, sourceTextMode: "markdown" }],
+    };
+    const row = {
+      id,
+      channel: "telegram",
+      to: "123",
+      enqueuedAt: 1,
+      retryCount: 0,
+      attemptCount: 2,
+      maxRetries: 2,
+      retryAmbiguousFinalText: true,
+      preparedBatch: batch,
+      ...producer,
+    };
+    seed(OUTBOUND_DELIVERY_QUEUE_NAME, row);
+    await markDeliveryPlatformSendDispatched(id, stateDir, undefined, producer.producerClaimId);
+    await executeDeliveryQueueOperation(undefined, stateDir, {
+      type: "deliveryQueue.mutateOutbound",
+      input: {
+        kind: "page-result",
+        id,
+        expectedPlatformSendAttemptId: producer.producerClaimId,
+        position: 1,
+        deliveredText: text,
+        messageId: "44",
+      },
+    });
+    await closeOpenClawStateDatabaseAsync();
+    setQueuedEntryState(stateDir, id, { retryCount: 0, availableAt: Date.now() - 1 });
+    const deliver = vi.fn(async () => []),
+      log = createRecoveryLog();
+    const summary = await recoverPendingDeliveries({ cfg: {}, stateDir, deliver, log }, deliver);
+    expect(summary).toMatchObject({ recovered: 1, failed: 0, skippedMaxRetries: 0 });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(status(OUTBOUND_DELIVERY_QUEUE_NAME, id)).toBeUndefined();
   });
 
   it("admits a cold enqueue without host data SQL", async () => {

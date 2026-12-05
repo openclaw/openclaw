@@ -201,22 +201,19 @@ function mutateOutbound(
           ...entry,
           preparedBatch: {
             ...entry.preparedBatch,
-            entries:
-              remaining.length || pages.skipped || !input.messageId
-                ? [
-                    {
-                      ...head,
-                      payload,
-                      preparedText: {
-                        ...pages,
-                        remaining,
-                        ...(input.messageId
-                          ? { accepted: pages.accepted + 1, lastMessageId: input.messageId }
-                          : { skipped: (pages.skipped ?? 0) + 1 }),
-                      },
-                    },
-                  ]
-                : [],
+            entries: [
+              {
+                ...head,
+                payload,
+                preparedText: {
+                  ...pages,
+                  remaining,
+                  ...(input.messageId
+                    ? { accepted: pages.accepted + 1, lastMessageId: input.messageId }
+                    : { skipped: (pages.skipped ?? 0) + 1 }),
+                },
+              },
+            ],
           },
           renderedBatchPlan: createRenderedMessageBatchPlan(remaining.length ? [payload] : []),
           // The current producer owns the tail, but has not dispatched its head.

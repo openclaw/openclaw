@@ -549,6 +549,22 @@ async function drainQueuedEntry(
     },
     stateContext,
   );
+  if (plan && !plan.remaining.length) {
+    // The final physical result already committed. Settle without another
+    // reservation or transport call, even if the blind retry spent the budget.
+    if (plan.skipped) {
+      const error = `Telegram command delivery incomplete: ${plan.skipped} page(s) not sent`;
+      opts.onFailed?.(entry, error);
+      return settleQueuedFailure({ ...opts, error }, stateContext);
+    }
+    const result = { channel: entry.channel, messageId: plan.lastMessageId! };
+    await owner.ack();
+    emitRecoveredTerminalEvents(entry, { result });
+    emitQueuedDeliveryResults(entry, [result]);
+    opts.onRecovered?.(entry);
+    opts.onDelivered?.([result], []);
+    return "recovered";
+  }
   const maxRetries = resolveMaxRetries(entry);
   const attemptBudgetExhausted = resolveDeliveryQueueAttemptCount(entry) >= maxRetries;
   let reconciledPlatformSendAttemptId: string | undefined;
@@ -1113,15 +1129,6 @@ async function processQueuedRecovery(
   }
   const maxRetries = resolveMaxRetries(entry);
   const attemptCount = resolveDeliveryQueueAttemptCount(entry);
-  const plan = preparedCommandText(entry.preparedBatch);
-  if (plan && !plan.remaining.length && plan.skipped) {
-    const error = `Telegram command delivery incomplete: ${plan.skipped} page(s) not sent`;
-    opts.onFailed?.(entry, error);
-    log.warn(`${label}: ${error}`);
-    const settled = await settleQueuedFailure({ ...opts, error }, stateContext);
-    if (context.kind === "startup" && settled === "moved-to-failed") context.summary.failed++;
-    return "continue";
-  }
   const continuing = isContinuingPreparedReply(entry);
   if (attemptCount >= maxRetries && !continuing && !needsUnknownSendReconciliation(entry)) {
     if (context.kind === "startup") {
