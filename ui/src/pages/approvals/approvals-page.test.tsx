@@ -490,7 +490,13 @@ it("retries a failed revoke without losing the row or accepting a stale ledger r
 it("discloses one entry's fields and omits missing ones", async () => {
   const { resolver: _resolver, source: _source, ...bare } = terminal("bare", 1_000);
   const p = createPage({
-    history: () => Promise.resolve({ items: [terminal("full", 2_000), { ...bare, source: {} }] }),
+    history: () =>
+      Promise.resolve({
+        items: [
+          { ...terminal("full", 2_000), reason: "malformed-verdict" },
+          { ...bare, source: {}, reason: "no-route" },
+        ],
+      }),
   });
   await p.waitText(historyTable, "echo bare");
   const [full, sparse] = p.page.querySelectorAll<HTMLElement>(`${historyTable} li`);
@@ -511,6 +517,9 @@ it("discloses one entry's fields and omits missing ones", async () => {
     "Reason",
   ]);
   expect(full!.querySelector("dl")?.textContent).toContain("agent:main:test");
+  expect(full!.querySelector("dl > div:last-child dd")?.textContent).toBe(
+    "Approval response not accepted",
+  );
   expect(sparse!.querySelector("dl")).toBeNull();
 
   toggle(sparse!).click();
@@ -519,6 +528,10 @@ it("discloses one entry's fields and omits missing ones", async () => {
     "Kind",
     "Reason",
   ]);
+
+  expect(sparse!.querySelector("dl > div:last-child dd")?.textContent).toBe(
+    "No place to send the approval request",
+  );
 
   toggle(full!).click();
   flush();

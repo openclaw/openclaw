@@ -496,6 +496,9 @@ it("offers the Control UI beneath an unavailable approval with the shared status
   const { page } = await createPage(async () => ({ approval: { id: "exec:approval-1" } }));
   await waitForSolid(() => expect(text(page, "h1")).toBe("Couldn’t load approval"));
   expectRedacted(page, "unavailable");
+  expect(text(page, ".gateway-connection-view__description")).toBe(
+    "Check the approval link and your access. Choose Open OpenClaw to go to chat.",
+  );
   const status = page.querySelector('[role="alert"]')!;
   const link = status.querySelector<HTMLAnchorElement>("a.btn.primary")!;
   expect(link?.textContent).toBe("Open OpenClaw");
@@ -623,6 +626,7 @@ it.each([
   ["add", "allow", "Start watching"],
   ["update", "allow", "Save watcher change"],
   ["update", "deny", "It did not stop or change the existing watcher"],
+  [null, "deny", "This request is closed. It didn’t approve the action."],
   ["add", "timeout", "This proposal did not create a watcher"],
   [null, "timeout", "This approval request expired without a recorded decision."],
 ] as const)(
