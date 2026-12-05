@@ -387,7 +387,7 @@ class ChatControllerCatalogTest {
 
       controller.handleGatewayEvent("health", null)
       advanceUntilIdle()
-      assertEquals("Some models could not be refreshed (fixture). Available models can still be selected. Tap Refresh to retry.", controller.errorText.value)
+      assertEquals("Some models could not be refreshed. Available models can still be selected. Tap Refresh to retry.", controller.errorText.value)
       assertEquals(listOf("current"), controller.modelCatalog.value.map { it.id })
       val passiveParams = chatControllerTestJson.parseToJsonElement(requests.single { it.first == "models.list" }.second!!).jsonObject
       assertFalse("refresh" in passiveParams)
