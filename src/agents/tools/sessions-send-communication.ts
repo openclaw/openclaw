@@ -30,7 +30,10 @@ import { registerActiveEmbeddedRunHumanInputWait } from "../embedded-agent-runne
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
 import { CollectorContinuationError } from "../subagents/collector-input-contract.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
-import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import {
+  getGatewayToolCallerIdentity,
+  resolveGatewayToolOperatorSelection,
+} from "./gateway-caller-context.js";
 import {
   getInProcessGatewayToolContext,
   type AgentToolGatewayRequestCaller,
@@ -72,6 +75,7 @@ export async function prepareSessionsSendCommunication(params: {
     authorizationTargetSessionKey?: string;
     expectedSessionId?: string;
     controllerOnly?: boolean;
+    nativeParentLineage?: boolean;
   };
   /** Creates empty metadata through the caller's existing creation owner, never model input. */
   ensureTarget?: (assertCurrent: () => void) => Promise<CommunicationEndpoint>;
@@ -551,11 +555,29 @@ export async function prepareSessionsSendCommunication(params: {
         expectedExistingSessionLifecycleRevision: endpoint.entry.lifecycleRevision ?? null,
       };
       if (context && hasRunId) {
+        const selection = resolveGatewayToolOperatorSelection();
+        const parentBoundChild =
+          params.access?.nativeParentLineage &&
+          params.access.expectedSessionId === endpoint.entry.sessionId &&
+          caller?.operationalRunInstance &&
+          caller.receiptAuthority &&
+          caller.agentId === params.source.agentId &&
+          caller.sessionKey === params.source.sessionKey &&
+          endpoint.entry.spawnedBy === caller.sessionKey &&
+          selection.operatorAuthority;
         input = bindInProcessSessionRun(input, {
           sessionKey: targetSessionKey,
           sessionId: endpoint.entry.sessionId,
           lifecycleRevision: endpoint.entry.lifecycleRevision ?? null,
           runId,
+          ...(parentBoundChild &&
+            caller && {
+              continuation: {
+                kind: "child",
+                sessionKey: caller.sessionKey,
+                authority: parentBoundChild,
+              },
+            }),
         });
       }
       const expectedInput = structuredClone(input);

@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
@@ -16,6 +17,12 @@ export type PreparedSessionRun = Readonly<{
   lifecycleRevision: string | null;
   runId: string;
   freshChild?: FreshChildSession;
+  /** The host owns either an exact child dispatch or delivery back to its retained requester. */
+  continuation?: Readonly<{
+    kind: "child" | "requester";
+    sessionKey: string;
+    authority: AdmittedRunOperatorAuthority;
+  }>;
 }>;
 
 // Source tools and the published Gateway must recognize the same host-owned request.
@@ -56,6 +63,38 @@ export function takeInProcessFreshChildSession(params: object): FreshChildSessio
 /** Wire fields cannot grant this alternative; live source and own-session checks still apply. */
 export function isInProcessSessionRun(method: string, params: unknown): boolean {
   return getInProcessSessionRun(method, params) !== undefined;
+}
+
+/** A host-owned continuation carries only the authenticated parent's exact run route. */
+export function isInProcessDelegatedSessionRun(
+  method: string,
+  params: unknown,
+  authority: AdmittedRunOperatorAuthority | undefined,
+  target: { canonicalKey: string; entry: SessionEntry },
+): boolean {
+  const run = getInProcessSessionRun(method, params);
+  const continuation = run?.continuation;
+  const { entry } = target;
+  return Boolean(
+    run &&
+    continuation &&
+    authority?.source &&
+    authority.source === continuation.authority.source &&
+    authority.profileId === continuation.authority.profileId &&
+    !authority.signal?.aborted &&
+    !continuation.authority.signal?.aborted &&
+    target.canonicalKey === run.sessionKey &&
+    entry.sessionId === run.sessionId &&
+    (entry.lifecycleRevision ?? null) === run.lifecycleRevision &&
+    (continuation.kind === "requester"
+      ? continuation.sessionKey === target.canonicalKey
+      : entry.spawnedBy === continuation.sessionKey &&
+        (entry.parentSessionKey ?? entry.spawnedBy) === continuation.sessionKey) &&
+    entry.archivedAt === undefined &&
+    (!("access" in entry) || entry.access === undefined) &&
+    (entry.visibility ?? "shared") === "shared" &&
+    entry.incognito !== true,
+  );
 }
 
 function getInProcessSessionRun(method: string, params: unknown): PreparedSessionRun | undefined {

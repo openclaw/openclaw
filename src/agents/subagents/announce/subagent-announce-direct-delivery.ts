@@ -34,7 +34,10 @@ import {
   resolveCommandReplyExpectation,
   resolveCompletionInputReplyExpectation,
 } from "../../reply-completion.js";
-import { readRetainedRequesterToolCaller } from "../../tools/gateway-caller-context.js";
+import {
+  readRetainedRequesterToolCaller,
+  resolveGatewayToolOperatorSelection,
+} from "../../tools/gateway-caller-context.js";
 import {
   deliverCompletionDirect,
   runAnnounceAgentCall,
@@ -387,12 +390,26 @@ async function sendSubagentAnnounceDirectlyBound(
       : isSubagentCompletion
         ? requesterSessionId
         : undefined;
+    const retainedRequester = readRetainedRequesterToolCaller();
+    const completionAuthority =
+      isSubagentCompletion &&
+      retainedRequester?.sessionKey === canonicalRequesterSessionKey &&
+      retainedRequester.agentId === requesterAgentId
+        ? resolveGatewayToolOperatorSelection().operatorAuthority
+        : undefined;
     if (boundRequesterSessionId) {
       directAgentParams = bindInProcessSessionRun(directAgentParams, {
         sessionKey: canonicalRequesterSessionKey,
         sessionId: boundRequesterSessionId,
         lifecycleRevision: requesterLifecycleRevision ?? null,
         runId: params.directIdempotencyKey,
+        ...(completionAuthority && {
+          continuation: {
+            kind: "requester",
+            sessionKey: canonicalRequesterSessionKey,
+            authority: completionAuthority,
+          },
+        }),
       });
     }
     const classifyResponse = createDirectAnnounceResponseClassifier({
@@ -418,7 +435,7 @@ async function sendSubagentAnnounceDirectlyBound(
         throw new SourceOwnerChangedError();
       }
       directAnnounceResponse = await runAnnounceAgentCall({
-        agentToolCaller: readRetainedRequesterToolCaller(),
+        agentToolCaller: retainedRequester,
         agentParams: directAgentParams,
         subagentCompletions: params.subagentCompletions,
         controllerInput: params.controllerInput,

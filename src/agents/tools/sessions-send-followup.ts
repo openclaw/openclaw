@@ -168,6 +168,17 @@ export async function dispatchSessionsSendFollowup(
           requesterSessionKey: options.requesterSessionKey,
           targetAgentId: params.sendParams.agentId,
           targetSessionKey: params.sessionStoreTarget.canonicalKey,
+          ...(options.nativeChild &&
+          options.ownChild &&
+          options.persistentChildAccess &&
+          params.expectedSessionId
+            ? {
+                admittedChild: {
+                  sessionId: params.expectedSessionId,
+                  lifecycleRevision: options.targetSession?.lifecycleRevision,
+                },
+              }
+            : {}),
         })
       : undefined;
   const assertCurrent = () => request?.custody.assertCurrent();
