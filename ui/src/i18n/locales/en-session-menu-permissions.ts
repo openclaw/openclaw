@@ -26,7 +26,7 @@ const catalog = {
     forkPermissionDenied:
       "You don’t have permission to fork this session or create a child session.",
     stopWorkerPermissionDenied: "You don’t have permission to stop this session on its device.",
-    assignPermissionDenied: "You don’t have permission to assign this session.",
+    assignPermissionDenied: "You need Gateway write access to assign this session.",
   },
 } satisfies TranslationMap;
 
