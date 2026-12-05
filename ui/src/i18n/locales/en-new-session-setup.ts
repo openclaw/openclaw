@@ -154,8 +154,7 @@ const enNewSessionSetup = {
     nativeTerminalHintTooltip:
       "Opens the native CLI on the selected device with its own account and settings—not an OpenClaw session.",
     chooseNativeHost: "Choose a device for the native CLI",
-    nativeHostsUnavailable:
-      "No native CLI is available. Install it on this computer or connect a device with CLI access, then reconnect to the Gateway.",
+    nativeHostsUnavailable: "No devices are listed for this CLI.",
     nativeTerminalPrompt: "What should the CLI agent do first? (optional)",
     terminalNodeFolder: "Existing absolute folder on this device",
     terminalAttachmentsUnsupported: "Remove any attached files to start in terminal.",
