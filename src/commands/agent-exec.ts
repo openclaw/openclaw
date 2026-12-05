@@ -97,7 +97,12 @@ export async function agentExecCommand(
   });
   const resultForEnvelope = (envelope: AgentExecEnvelope): AgentExecCommandResult => ({
     envelope,
-    exitCode: envelope.status === "ok" ? 0 : envelope.status === "timeout" ? 2 : 1,
+    exitCode:
+      envelope.status === "timeout"
+        ? 2
+        : envelope.ok && !envelope.toolSummary?.unresolvedError
+          ? 0
+          : 1,
     toolCalls: toolBudget.toolCalls,
   });
   let commandResult: AgentExecCommandResult;
