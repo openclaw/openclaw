@@ -63,6 +63,8 @@ openclaw logs --url ws://127.0.0.1:18789 --token "$OPENCLAW_GATEWAY_TOKEN"
 openclaw logs --url ws://127.0.0.1:18789 --password "$OPENCLAW_GATEWAY_PASSWORD"
 ```
 
+In text output (default and `--plain`), terminal control characters inside log text, such as ANSI escape sequences, are removed, and embedded line breaks and tabs print as `\n`, `\r`, and `\t` so one record stays on one line. `--json` output is unchanged.
+
 The command discovers the active file through the Gateway; local recovery uses
 the same log-path resolver. Default files live under the selected state
 directory's `logs/` directory, so `OPENCLAW_STATE_DIR` also isolates logs.
