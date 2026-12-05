@@ -33,7 +33,7 @@ type PlanReplyToConsumption = <T extends OutboundMessageSendOverrides>(overrides
 type DurableMediaFanoutContext = {
   channel: string;
   requiredUnknownSendReconciliation?: boolean;
-  renderedBatchPlan?: { items: Array<{ mediaUrls: readonly string[] }> };
+  renderedBatchPlan?: { items: ReadonlyArray<{ mediaUrls: readonly string[] }> };
 };
 
 export function assertStableMediaFanout(
