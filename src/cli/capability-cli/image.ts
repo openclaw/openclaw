@@ -107,7 +107,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           const { getImageMetadata } = await import("../../media/media-services.js");
           const { writeOutputAsset } = await import("../media-output.js");
           requireProviderModelOverride(model);
-          const { cfg, agentDir } = await resolveLocalCapabilityAgent({
+          const { cfg, agentDir, agentId } = await resolveLocalCapabilityAgent({
             commandName: `infer ${capability}`,
             targetIds: getModelsCommandSecretTargetIds(),
             agent,
@@ -134,6 +134,7 @@ export function registerImageCapabilityCommands(capabilityCommand: Command): voi
           signal?.throwIfAborted();
           const result = await generateImage({
             cfg,
+            agentId,
             agentDir,
             prompt,
             modelOverride: model,

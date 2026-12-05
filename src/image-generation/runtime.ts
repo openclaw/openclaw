@@ -195,6 +195,7 @@ async function runImageGeneration(
           model: candidate.model,
           prompt: params.prompt,
           cfg: params.cfg,
+          agentId: params.agentId,
           agentDir: params.agentDir,
           authStore: params.authStore,
           signal: params.signal,

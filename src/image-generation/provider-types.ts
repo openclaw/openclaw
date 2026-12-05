@@ -23,6 +23,7 @@ export type ImageGenerationRequest = {
   model: string;
   prompt: string;
   cfg: OpenClawConfig;
+  agentId?: string;
   agentDir?: string;
   authStore?: AuthProfileStore;
   timeoutMs?: number;
