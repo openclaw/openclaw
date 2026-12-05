@@ -665,10 +665,12 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     // Results committed to the requester transcript are never replayed: settle what the turn did.
     const currentBatch = readCurrentBatch() ?? settledBatch;
     const settledDelivery = resolveRequesterDeliveryOutcome(currentBatch, delivery);
-    // The controller mailbox owns a queued handoff and settles it itself.
+    // Restart retries an unaccepted wake; the mailbox settles a queued one. Neither needs a history fallback.
     if (
       !settledDelivery.delivered &&
-      ((await settleRevokedBatch()) || delivery.path === "queued")
+      (delivery.reason === "gateway_restarting" ||
+        (await settleRevokedBatch()) ||
+        delivery.path === "queued")
     ) {
       return false;
     }

@@ -7,7 +7,6 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveGatewayConversationReadOrigin } from "../conversation-read-origin.js";
 import { readGatewayRequestAdmission } from "../operator-admission.js";
-import { invokeGatewayTool } from "../tools-invoke-shared.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
@@ -28,6 +27,7 @@ export const toolsInvokeHandlers: GatewayRequestHandlers = {
       return;
     }
 
+    const { invokeGatewayTool } = await import("../tools-invoke-shared.js");
     const outcome = await invokeGatewayTool({
       cfg: context.getRuntimeConfig(),
       input: params,
