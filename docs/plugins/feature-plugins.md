@@ -494,8 +494,10 @@ The picker matches option labels, values, and descriptions.
 Check `host.dock` before offering a dock action. From a mounted view, use
 `context.host.dock.openSession({ sessionKey, agentId, label, context })` to open
 the named conversation alongside your plugin page. `label` supplies the dock
-tab title; the optional `context` is `{ page, detail? }`, where `page` can be
-your plugin page id and `detail` contains string reference fields.
+tab title; the optional `context` is `{ page, title?, detail? }`, where `page`
+can be your plugin page id, `title` labels it, and `detail` contains string
+reference fields. The composer shows it as a removable "Working on" line for the
+next message.
 
 The host reuses the Home dock's placement controls, chat pane, drafts, and
 attachments. Page navigation keeps the conversation dock open; ending the
