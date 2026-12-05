@@ -12,7 +12,7 @@ const enModelAccounts = {
       method: "Sign-in method",
       noMethods: "No personal sign-in methods are available. Ask your admin for help.",
       gateway: "Gateway",
-      gatewayUnavailable: "Endpoint unavailable",
+      gatewayUnavailable: "Address unavailable",
       person: "Person",
       currentPerson: "Current person",
       noPerson: "Not identified",

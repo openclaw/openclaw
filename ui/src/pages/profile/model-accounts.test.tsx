@@ -233,6 +233,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("shows Address unavailable for a connected relative Gateway URL", async () => {
+  const h = await mount(undefined, { gatewayUrl: "/?probe=fictional-address" });
+  await h.openSignIn();
+  expect(h.query(".settings-row__value--mono")?.textContent).toBe("Address unavailable");
+});
+
 it.each(["identity", "write", "profile", "disconnected"] as const)(
   "explains the %s restriction without changing saved accounts",
   async (reason) => {
