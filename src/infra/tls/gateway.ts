@@ -212,7 +212,9 @@ export async function inspectGatewayTlsCertificate(
 export async function loadGatewayTlsServerRuntime(
   cfg: GatewayTlsConfig | undefined,
   log?: GatewayTlsLog,
-): Promise<GatewayTlsRuntime & ({ enabled: false } | { enabled: true; validFrom: Date })> {
+): Promise<
+  GatewayTlsRuntime & ({ enabled: false } | { enabled: true; validFrom: Date; validTo: Date })
+> {
   if (!cfg || cfg.enabled !== true) {
     return { enabled: false };
   }
@@ -299,6 +301,7 @@ export async function loadGatewayTlsServerRuntime(
       caPath,
       fingerprintSha256,
       validFrom: x509.validFromDate,
+      validTo: x509.validToDate,
       tlsOptions,
     };
   } catch (error) {
