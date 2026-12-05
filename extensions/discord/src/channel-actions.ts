@@ -137,6 +137,11 @@ const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[]
     durationMin: optionalNonNegativeIntegerSchema(),
     until: optionalStringSchema(),
   }),
+  actionFields(["channel-edit"], {
+    archived: optionalBooleanSchema(
+      "Archive or unarchive a Discord thread without deleting its messages.",
+    ),
+  }),
   actionFields(channelLayoutActions, {
     channelType: Type.Optional(
       Type.Integer({
