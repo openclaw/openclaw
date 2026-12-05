@@ -132,6 +132,8 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
 export class DurableChatComposerPersistence {
   private restoreGeneration = 0;
   private restoredScopeKey = "";
+  /** Settles once the latest stored draft read has been applied or set aside. */
+  restoring: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly onStorageError: (operation: "save" | "restore") => void,
@@ -199,7 +201,7 @@ export class DurableChatComposerPersistence {
         active.revision === baseline.latestRevision
       );
     };
-    void (async () => {
+    this.restoring = (async () => {
       const { readDurableComposerDraft, prepareDurableComposerRecovery } =
         await loadDurableComposerStore();
       if (baseline.scope.scopeKey.startsWith("chat:v3:")) {

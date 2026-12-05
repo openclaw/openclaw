@@ -144,6 +144,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     if (this.selected && this.presented) {
       this.composerPresentation?.claim();
       this.adoptCreatedComposer();
+      this.adoptWorkContextAttachment();
     }
   }
 
@@ -231,21 +232,34 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     });
   }
 
-  /** Each supplied reference joins the composer once; sending or removing it consumes it. */
+  /** Each supplied reference joins the composer once; sending or removing it consumes it.
+   * It waits for composer custody and the saved draft so neither replaces it or is replaced. */
   protected adoptWorkContextAttachment(): void {
     const context = this.workContextAttachment;
     const state = this.state;
-    if (!context || !state || adoptedWorkContextAttachments.has(context)) {
+    if (
+      !context ||
+      !state ||
+      !this.selected ||
+      !this.presented ||
+      adoptedWorkContextAttachments.has(context)
+    ) {
       return;
     }
     adoptedWorkContextAttachments.add(context);
-    this.stagedAttachmentGatewayOwner ??= this.context.gateway.snapshot.client;
-    this.chatState
-      .attachmentInputProps(state)
-      .onAttachmentsChange([
-        ...state.chatAttachments.filter((attachment) => !attachment.workContext),
-        createChatWorkContextAttachment(context),
-      ]);
+    void this.chatState.composerPersistence.restoring.then(() => {
+      if (this.state !== state || this.workContextAttachment !== context) {
+        adoptedWorkContextAttachments.delete(context);
+        return;
+      }
+      this.stagedAttachmentGatewayOwner ??= this.context.gateway.snapshot.client;
+      this.chatState
+        .attachmentInputProps(state)
+        .onAttachmentsChange([
+          ...state.chatAttachments.filter((attachment) => !attachment.workContext),
+          createChatWorkContextAttachment(context),
+        ]);
+    });
   }
 
   protected readonly handleDocumentKeydown = (event: KeyboardEvent) => {
@@ -431,7 +445,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     if (this.draft !== undefined) {
       this.state.handleChatDraftChange(this.draft, []);
     }
-    this.adoptWorkContextAttachment();
     // Admit the initial history read before installing secondary observers.
     // Its replies run after this task, when all subscriptions below are in place.
     this.applyApplicationConfig(this.context.config.current);

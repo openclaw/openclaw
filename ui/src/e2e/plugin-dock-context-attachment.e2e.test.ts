@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store-scope.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   defaultControlUiFeatureMethods,
@@ -9,6 +10,7 @@ import {
 import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { catalog } from "./native-plugin-ui.test-support.ts";
+import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Plugin dock context attachment" });
 const card = { page: "proof", title: "Welcome email", detail: { cardId: "card-1" } };
@@ -26,20 +28,24 @@ const pluginModule = `export default {
   },
 };`;
 
+const gatewayOptions = {
+  featureMethods: [
+    ...defaultControlUiFeatureMethods,
+    "plugins.controlUi.list",
+    "plugins.controlUi.report",
+  ],
+  methodResponses: {
+    "plugins.controlUi.list": catalog("one"),
+    "plugins.controlUi.report": { ok: true },
+  },
+};
+
 suite.define(() => {
   it("attaches a plugin reference to the dock composer for one accepted send", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
-        featureMethods: [
-          ...defaultControlUiFeatureMethods,
-          "plugins.controlUi.list",
-          "plugins.controlUi.report",
-        ],
+        ...gatewayOptions,
         deferredMethods: ["chat.send"],
-        methodResponses: {
-          "plugins.controlUi.list": catalog("one"),
-          "plugins.controlUi.report": { ok: true },
-        },
       });
       await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
         route.fulfill({ status: 200, contentType: "text/javascript", body: pluginModule }),
@@ -92,6 +98,35 @@ suite.define(() => {
         workContext: card,
       });
       expect(await sendAndWait("Thanks")).not.toHaveProperty("workContext");
+    });
+  });
+
+  it("adds the reference to a saved dock draft after a reload", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
+      await installMockGateway(page, gatewayOptions);
+      await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
+        route.fulfill({ status: 200, contentType: "text/javascript", body: pluginModule }),
+      );
+      const pluginUrl = `${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`;
+      const openCard = () => page.getByRole("button", { name: "Open card", exact: true }).click();
+      const dock = page.locator("openclaw-assistant-panel");
+      const chips = dock.locator(".agent-chat__input .chat-attachment-thumb");
+      await page.goto(pluginUrl);
+      await openCard();
+      await chips.filter({ hasText: card.title }).waitFor();
+      await dock.locator(".agent-chat__file-input").setInputFiles({
+        name: "brief.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("Saved with the draft."),
+      });
+      const scopeKey = `chat:v3:${storedChatOutboxScopeKey({ sessionKey: "agent:main:card", agentId: "main" })}`;
+      await waitForCommittedComposerDraft(page, scopeKey, "", [card.title, "brief.txt"]);
+      await page.goto(pluginUrl);
+      await openCard();
+      await chips.filter({ hasText: card.title }).waitFor();
+      await chips.filter({ hasText: "brief.txt" }).waitFor();
+      expect(await chips.count()).toBe(2);
+      await waitForCommittedComposerDraft(page, scopeKey, "", ["brief.txt", card.title]);
     });
   });
 });
