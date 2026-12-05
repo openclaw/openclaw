@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
@@ -21,6 +22,7 @@ import {
 } from "./api.js";
 import { VOICE_CALL_CLI_DESCRIPTOR } from "./cli-output-mode.js";
 import { createVoiceCallRuntime, type VoiceCallRuntime } from "./runtime-entry.js";
+import { resolveCallSessionCreation } from "./src/call-session-creation.js";
 import {
   createVoiceCallCommandService,
   VoiceCallCommandInputError,
@@ -139,6 +141,19 @@ export default definePluginEntry({
     const continueCoreConfig = api.config;
     const ensureRuntime = () => (runtimeCoordinator.current ?? runtimeRegistration).ensureRuntime();
     const commands = createVoiceCallCommandService(ensureRuntime);
+    // A call's turns start later on carrier webhooks that no longer know who placed it.
+    const resolveCreation = (params: {
+      client?: GatewayRequestHandlerOptions["client"];
+      requesterSessionKey?: string;
+      agentId?: string;
+    }) =>
+      resolveCallSessionCreation({
+        cfg: api.runtime.config.current() as OpenClawConfig,
+        agentRuntime: api.runtime.agent,
+        agentId: params.agentId ?? normalizeAgentId(config.agentId),
+        client: params.client ?? undefined,
+        requesterSessionKey: params.requesterSessionKey,
+      });
     const registerGatewayCommand = (
       method: string,
       handler: (options: GatewayRequestHandlerOptions) => unknown,
@@ -163,18 +178,20 @@ export default definePluginEntry({
 
     registerGatewayCommand(
       "voicecall.initiate",
-      async ({ params }) => {
+      async ({ params, client }) => {
         const message = normalizeOptionalString(params?.message);
         if (!message) {
           throw new VoiceCallCommandInputError("message required");
         }
+        const requesterSessionKey = normalizeOptionalString(params?.requesterSessionKey);
         return await commands.initiate({
           to: normalizeOptionalString(params?.to),
           message,
           mode:
             params?.mode === "notify" || params?.mode === "conversation" ? params.mode : undefined,
           sessionKey: normalizeOptionalString(params?.sessionKey),
-          requesterSessionKey: normalizeOptionalString(params?.requesterSessionKey),
+          requesterSessionKey,
+          sessionCreation: await resolveCreation({ client, requesterSessionKey }),
           brief: params?.brief,
         });
       },
@@ -337,6 +354,7 @@ export default definePluginEntry({
         if (!to) {
           throw new VoiceCallCommandInputError("to required");
         }
+        const requesterSessionKey = normalizeOptionalString(params?.requesterSessionKey);
         return await commands.initiate({
           to,
           message: normalizeOptionalString(params?.message),
@@ -344,7 +362,12 @@ export default definePluginEntry({
             params?.mode === "notify" || params?.mode === "conversation" ? params.mode : undefined,
           dtmfSequence: normalizeOptionalString(params?.dtmfSequence),
           sessionKey: normalizeOptionalString(params?.sessionKey),
-          requesterSessionKey: normalizeOptionalString(params?.requesterSessionKey),
+          requesterSessionKey,
+          sessionCreation: await resolveCreation({
+            client,
+            requesterSessionKey,
+            agentId: normalizedAgentId,
+          }),
           brief: params?.brief,
           agentId: normalizedAgentId,
         });
@@ -428,6 +451,11 @@ export default definePluginEntry({
               requesterSessionKey,
               brief: rawParams.brief,
             };
+            // A tool-placed call keeps the placing session's required sandbox.
+            const placeCall = async () => ({
+              ...initiateParams,
+              sessionCreation: await resolveCreation({ requesterSessionKey, agentId }),
+            });
             if (typeof rawParams.action === "string") {
               switch (rawParams.action) {
                 case "initiate_call": {
@@ -437,7 +465,7 @@ export default definePluginEntry({
                   }
                   return json(
                     await commands.initiate({
-                      ...initiateParams,
+                      ...(await placeCall()),
                       mode:
                         rawParams.mode === "notify" || rawParams.mode === "conversation"
                           ? rawParams.mode
@@ -512,7 +540,7 @@ export default definePluginEntry({
               return json(await commands.status(sid));
             }
 
-            return json(await commands.initiate(initiateParams, "to required for call"));
+            return json(await commands.initiate(await placeCall(), "to required for call"));
           } catch (err) {
             return json({
               error: formatErrorMessage(err),
