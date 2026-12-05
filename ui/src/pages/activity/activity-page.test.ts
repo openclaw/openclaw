@@ -745,6 +745,24 @@ describe("ActivityPage gateway lifecycle", () => {
     }
   });
 
+  it("explains unavailable run inspection when the connected Gateway does not advertise it", async () => {
+    const request = vi.fn();
+    const source = inspectorGateway(createTestGatewayClient(request));
+    Object.assign(source.snapshot.hello!, { features: { methods: ["status"], events: [] } });
+    const page = createActivityPage(activityContext(source), {
+      pathname: "/activity",
+      search: "?view=run&run=run-1",
+      hash: "",
+    });
+    const panel = () => page.container.querySelector('.run-inspector__panel[role="status"]');
+    await waitForSolid(() => expect(panel()).not.toBeNull());
+    expect(request).not.toHaveBeenCalled();
+    expect(panel()?.querySelector("h3")?.textContent).toBe(
+      "Run inspection unavailable on this Gateway",
+    );
+    expect(panel()?.querySelector("button")).toBeNull();
+  });
+
   it.each(["missing scope in hello", "typed read denial"] as const)(
     "explains the required read access without a retry for %s",
     async (scenario) => {

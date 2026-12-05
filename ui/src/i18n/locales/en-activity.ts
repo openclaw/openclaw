@@ -240,7 +240,7 @@ const enActivity = {
           description: "You need read access to inspect this run.",
         },
         unsupported: {
-          title: "Run inspection unsupported",
+          title: "Run inspection unavailable on this Gateway",
           description:
             "This Gateway does not offer audit.run.inspect. Upgrade the Gateway, enable execution identity collection, and record a new run.",
         },
