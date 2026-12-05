@@ -802,12 +802,16 @@ previous one byte for byte: system prompt, tools, and every earlier message stay
 unchanged, and earlier runtime-context carriers stay in history.
 
 State snapshots in those carriers (active exec sessions, subagents,
-media-generation tasks, approved executables, temporal context) are sent only
-when they change. A turn compares each snapshot with the latest copy the request
-already carries and omits an identical one, so history does not grow with
+media-generation tasks, approved executables, temporal context, watched
+sessions, and the deferred tools the turn's requester was granted) are sent
+only when they change. A turn compares each snapshot with the latest copy the
+request already carries and omits an identical one, so history does not grow with
 repeated state. A snapshot the request does not carry, for example after
 compaction or on a route that clears turn-scoped updates, is sent in full,
-including its empty form.
+including its empty form. The granted-tools list is the exception: a missing
+copy means no grant, so its empty form (`none`) is sent only to revoke an
+earlier grant. Execution still checks each call against the current turn's
+grant.
 
 Mid-session changes (skills, workspace files, permissions, exec wakes,
 inter-session input, subagent completions) go out as appended deltas: an

@@ -1,6 +1,8 @@
 import { sql, type RawBuilder } from "kysely";
 import { INTERNAL_SESSION_EFFECTS_SEGMENT } from "../config/sessions/internal-session-key.js";
 import { parseCanonicalSqliteSessionEntry } from "../config/sessions/session-entry-json.js";
+import type { SessionEntry } from "../config/sessions/types.js";
+import { buildUsageSessionOwners, usageSessionIdentity } from "../sessions/usage-session-owners.js";
 import { createUsageCalendar } from "../shared/usage-calendar.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
@@ -55,8 +57,10 @@ export type UsageOverviewSqlCreator = {
 
 /** The unfiltered overview of one agent database, decided and summed in SQL. */
 type UsageOverviewSqlReport = {
-  /** Sessions in the report: transcripts written since the range start, owned by a session. */
+  /** Report rows: sessions, or session families, with a transcript written since the range start. */
   population: number;
+  /** Transcripts the rows fold. */
+  instances: number;
   /** Sessions without usage rows for their current transcript (refresh or backfill pending). */
   pending: number;
   /** Sessions whose transcript changed after their usage rows (their counted prefix stays). */
@@ -100,6 +104,11 @@ type UsageOverviewSqlReport = {
   filters: Record<"provider" | "model" | "tool", Array<{ value: string; sessions: number }>>;
   /** Sessions through the page end in table order, with every session tied with the last. */
   page: UsageOverviewSqlPageRow[];
+  /**
+   * Recorded history of page rows that the agent's whole store gives to another owner, or
+   * to none: the page selection sees only page keys and cannot decide that itself.
+   */
+  pageHistoryElsewhere: Array<{ sessionKey: string; sessionId: string }>;
 };
 
 /** Why a store keeps the per-session overview path. */
@@ -142,9 +151,11 @@ type ReportRow = {
 /**
  * The unfiltered overview of `agentId` from report rows and session rows of this database in
  * the caller's read snapshot, or the reason the store needs per-session rows instead. The
- * session population follows usage discovery: windows whose transcript changed since the
- * range start, without internal session-effects keys, each owned by its current session.
- * Session metadata comes from the stored entry, as the resident session projection reads it.
+ * population follows usage discovery: windows whose transcript changed since the range
+ * start, without internal session-effects keys. Each window belongs to the stored session
+ * that owns it (`buildUsageSessionOwners`): its current session in instance grouping, also
+ * its recorded history in family grouping, where a row also holds the owner's current
+ * session. Session metadata comes from the stored entry, as the resident projection reads it.
  */
 function readUsageOverviewSqlInDatabase(
   db: EngineConnection,
@@ -156,9 +167,10 @@ function readUsageOverviewSqlInDatabase(
     dayStarts: readonly number[];
     pricingFingerprint: string;
     includeUntimestamped: boolean;
+    grouping: "instance" | "family";
     page: UsageOverviewSqlPageOrder;
   },
-): UsageOverviewSqlReport | UsageOverviewSqlRefusal {
+): { report: UsageOverviewSqlReport; members: string[] } | UsageOverviewSqlRefusal {
   if (
     !hasSessionUsageTables(db) ||
     !tableHasColumn(db, "session_usage_sources", "facts_updated_at")
@@ -184,10 +196,6 @@ function readUsageOverviewSqlInDatabase(
   /* kysely-allow-raw: eligibility counts over the usage discovery population. */
   const refusals: Array<[UsageOverviewSqlRefusal, RawBuilder<{ count: number }>]> = [
     [
-      "orphan-windows",
-      sql`SELECT count(*) AS count FROM ${windows} AND NOT EXISTS (SELECT 1 FROM session_nodes n WHERE n.session_key = w.session_key AND n.current_session_id = w.session_id)`,
-    ],
-    [
       "foreign-keys",
       sql`SELECT count(*) AS count FROM ${windows} AND w.session_key LIKE 'agent:%' AND substr(w.session_key, 1, ${agentPrefix.length}) != ${agentPrefix}`,
     ],
@@ -210,37 +218,69 @@ function readUsageOverviewSqlInDatabase(
     }
   }
 
-  // Session metadata decodes in JS through the canonical entry parser, as the resident
-  // session projection reads it; SQL groups sessions by the small ids assigned here.
-  const channelIds = new Map<string, number>();
-  const creators: UsageOverviewSqlCreator[] = [];
-  const creatorIds = new Map<string, number>();
-  // One string per session, `<channel id>:<creator id>:<session id>`, and per entry filter
-  // value, `<p|m><session id length>:<session id><value>`: SQL reads each set once.
-  const attributes: string[] = [];
-  const filters: string[] = [];
-  const metadata = executeSqliteQuerySync(
+  // Stored entries decode in JS through the canonical entry parser, as the resident session
+  // projection reads them; SQL groups transcripts by the small row ids assigned here.
+  const kysely = getNodeSqliteKysely<OverviewDatabase>(db);
+  const store: Record<string, SessionEntry> = {};
+  const targets = new Map<string, { agentId: string }>();
+  for (const node of executeSqliteQuerySync(
     db,
-    getNodeSqliteKysely<OverviewDatabase>(db)
-      .selectFrom(population(params.startMs).as("o"))
-      .select(["session_id", "entry_json", "updated_at"]),
-  ).rows;
-  for (const row of metadata) {
+    kysely
+      .selectFrom("session_nodes")
+      .select(["session_key", "current_session_id", "entry_json", "updated_at"]),
+  ).rows) {
     let entry: ReturnType<typeof parseCanonicalSqliteSessionEntry>;
     try {
-      entry = parseCanonicalSqliteSessionEntry({
-        current_session_id: row.session_id,
-        entry_json: row.entry_json,
-        updated_at: row.updated_at,
-      });
+      entry = parseCanonicalSqliteSessionEntry(node);
     } catch {
       // Entries that need migration keep the per-session path and its own handling.
       return "unreadable-entries";
     }
-    if (!entry) {
-      // The resident projection skips this row, so its window has no current owner.
+    // The resident projection skips rows it cannot read; so does usage selection.
+    if (entry) {
+      store[node.session_key] = entry;
+      targets.set(node.session_key, { agentId: params.agentId });
+    }
+  }
+  const owners = buildUsageSessionOwners(store, targets)[
+    params.grouping === "family" ? "familyOwners" : "storeByIdentity"
+  ];
+  const rowIds = new Map<string, number>();
+  const rowKeys: string[] = [];
+  const memberRows = new Map<string, number>();
+  const rowOf = (key: string) => {
+    let id = rowIds.get(key);
+    if (id === undefined) {
+      id = rowKeys.push(key) - 1;
+      rowIds.set(key, id);
+    }
+    return id;
+  };
+  for (const { session_id } of run<{ session_id: string }>(
+    sql`SELECT w.session_id FROM ${windows}`,
+  )) {
+    const owner = owners.get(usageSessionIdentity(params.agentId, session_id));
+    if (!owner) {
+      // Unowned history is its own instance row with recorded attribution.
       return "orphan-windows";
     }
+    memberRows.set(session_id, rowOf(owner.key));
+  }
+  if (params.grouping === "family") {
+    // A family row always folds its owner's current session.
+    for (const key of rowKeys) {
+      memberRows.set(store[key]!.sessionId, rowIds.get(key)!);
+    }
+  }
+  const channelIds = new Map<string, number>();
+  const creators: UsageOverviewSqlCreator[] = [];
+  const creatorIds = new Map<string, number>();
+  // Strings SQL reads once: per row `<row>:<updated at>:<channel>:<creator>`, per member
+  // `<row>:<session id>`, and per entry filter value `<p|m><row>:<value>`.
+  const rowAttributes: string[] = [];
+  const filters: string[] = [];
+  for (const [rowId, key] of rowKeys.entries()) {
+    const entry = store[key]!;
     const channel = sessionDeliveryChannel(entry);
     const origin = sessionDeliveryOrigin(entry);
     let channelId: number | undefined;
@@ -259,7 +299,7 @@ function readUsageOverviewSqlInDatabase(
       creatorId = creators.push(creator) - 1;
       creatorIds.set(creatorKey, creatorId);
     }
-    attributes.push(`${channelId ?? ""}:${creatorId}:${row.session_id}`);
+    rowAttributes.push(`${rowId}:${entry.updatedAt}:${channelId ?? ""}:${creatorId}`);
     for (const [kind, value] of [
       ["p", entry.modelProvider],
       ["p", entry.providerOverride],
@@ -267,19 +307,26 @@ function readUsageOverviewSqlInDatabase(
       ["m", entry.model],
     ] as const) {
       if (value) {
-        // SQLite substr counts code points.
-        filters.push(`${kind}${Array.from(row.session_id).length}:${row.session_id}${value}`);
+        filters.push(`${kind}${rowId}:${value}`);
       }
     }
   }
+  const members = [...memberRows.keys()];
+  const selectedRows = params.page.selected.flatMap((key) => {
+    const id = rowIds.get(key);
+    return id === undefined ? [] : [String(id)];
+  });
   const entries = (values: readonly string[]) =>
     sqliteStringSetEntries(encodeSqliteStringSet(values));
   // TOTAL_COLUMNS is a closed tuple of report columns; `from` names a CTE of this statement.
-  const ref = (name: (typeof TOTAL_COLUMNS)[number], from?: "q" | "u" | "ps" | "days" | "usage") =>
+  const ref = (
+    name: (typeof TOTAL_COLUMNS)[number],
+    from?: "q" | "u" | "ps" | "days" | "rdays" | "usage",
+  ) =>
     /* kysely-allow-raw: closed TOTAL_COLUMNS names and statement-local aliases. */ sql.ref(
       from ? `${from}.${name}` : name,
     );
-  const totals = (from: "q" | "u" | "ps" | "days") =>
+  const totals = (from: "q" | "u" | "ps" | "days" | "rdays") =>
     sql.join(
       TOTAL_COLUMNS.map((name) => sql`coalesce(sum(${ref(name, from)}), 0) AS ${ref(name)}`),
     );
@@ -322,42 +369,57 @@ function readUsageOverviewSqlInDatabase(
   const pageOrder = params.page.ascending ? sql`ASC` : sql`DESC`;
   const pageBeyond = params.page.ascending ? sql`<` : sql`>`;
   const pageThrough = params.page.ascending ? sql`<=` : sql`>=`;
-  const report = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH
-attr AS MATERIALIZED (
-  SELECT nullif(substr(value, 1, instr(value, ':') - 1), '') AS channel,
-    substr(rest, 1, instr(rest, ':') - 1) AS creator_id,
-    substr(rest, instr(rest, ':') + 1) AS session_id
-  FROM (SELECT value, substr(value, instr(value, ':') + 1) AS rest FROM ${entries(attributes)})
-),
-filt AS MATERIALIZED (
-  SELECT substr(value, 1, 1) AS kind, substr(value, sep + 1, len) AS session_id,
-    substr(value, sep + 1 + len) AS value
+  const statement = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH
+rowattr AS MATERIALIZED (
+  SELECT CAST(substr(value, 1, p1 - 1) AS INTEGER) AS row_id,
+    CAST(substr(r1, 1, instr(r1, ':') - 1) AS INTEGER) AS updated_at,
+    nullif(substr(r2, 1, instr(r2, ':') - 1), '') AS channel,
+    substr(r2, instr(r2, ':') + 1) AS creator_id
   FROM (
-    SELECT value, instr(value, ':') AS sep,
-      CAST(substr(value, 2, instr(value, ':') - 2) AS INTEGER) AS len
-    FROM ${entries(filters)}
+    SELECT value, p1, r1, substr(r1, instr(r1, ':') + 1) AS r2
+    FROM (
+      SELECT value, instr(value, ':') AS p1, substr(value, instr(value, ':') + 1) AS r1
+      FROM ${entries(rowAttributes)}
+    )
   )
 ),
+attr AS MATERIALIZED (
+  SELECT CAST(substr(value, 1, instr(value, ':') - 1) AS INTEGER) AS row_id,
+    substr(value, instr(value, ':') + 1) AS session_id
+  FROM ${entries(members.map((member) => `${memberRows.get(member)}:${member}`))}
+),
+filt AS MATERIALIZED (
+  SELECT substr(value, 1, 1) AS kind, CAST(substr(value, 2, instr(value, ':') - 2) AS INTEGER) AS row_id,
+    substr(value, instr(value, ':') + 1) AS value
+  FROM ${entries(filters)}
+),
+-- session_usage_sources has no session_id index; the member set is estimated small, so a
+-- direct join scans every source per window. A materialized copy gets an automatic index.
+srcs AS MATERIALIZED (
+  SELECT session_id, source_id, rollup_key, rollup_updated_at, checkpoint_mtime_ms,
+    pricing_fingerprint, checkpoint_generation, timed, scanned_at,
+    substr(rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIX.length}) IS ${USAGE_COST_ROLLUP_FACTS_PREFIX} AS current_version
+  FROM session_usage_sources WHERE session_id IS NOT NULL
+),
 windowed AS MATERIALIZED (
-  SELECT w.session_id, w.session_key, w.transcript_updated_at AS mtime_ms, n.updated_at, s.source_id,
+  SELECT w.session_id, w.transcript_updated_at AS mtime_ms, s.source_id,
     CASE WHEN rollup.key IS NULL OR s.checkpoint_mtime_ms IS NULL
         OR s.pricing_fingerprint NOT IN (${params.pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT})
         OR s.checkpoint_generation IS NOT rw.generation
-        OR substr(s.rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIX.length}) IS NOT ${USAGE_COST_ROLLUP_FACTS_PREFIX} THEN 2
+        OR NOT s.current_version THEN 2
       WHEN s.timed = 1 AND s.checkpoint_mtime_ms >= coalesce(w.transcript_updated_at, 0) THEN 0
       ELSE 1 END AS state,
     coalesce(s.scanned_at, 0) AS scanned_at
   FROM session_windows w
-  JOIN session_nodes n ON n.session_key = w.session_key AND n.current_session_id = w.session_id
-  LEFT JOIN session_usage_sources s ON s.session_id = w.session_id
+  LEFT JOIN srcs s ON s.session_id = w.session_id
   LEFT JOIN cache_entries rollup ON rollup.scope = ${USAGE_COST_ROLLUP_SCOPE}
     AND rollup.key = s.rollup_key AND rollup.updated_at = s.rollup_updated_at
   LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
-  WHERE w.transcript_updated_at >= ${params.startMs} AND NOT ${internal}
+  WHERE w.session_id IN (SELECT session_id FROM attr)
 ),
--- The attribute set drives the join: its estimated size is small, so SQLite indexes the windows.
+-- The member set drives the join: its estimated size is small, so SQLite indexes the windows.
 pop AS MATERIALIZED (
-  SELECT windowed.*, a.channel, a.creator_id FROM attr a JOIN windowed ON windowed.session_id = a.session_id
+  SELECT windowed.*, a.row_id FROM attr a JOIN windowed ON windowed.session_id = a.session_id
 ),
 days AS MATERIALIZED (
   SELECT q.source_id, ${day} AS day, ${totals("q")},
@@ -367,31 +429,42 @@ days AS MATERIALIZED (
   WHERE ${quarterRange}
   GROUP BY q.source_id, day
 ),
+rdays AS MATERIALIZED (
+  SELECT pop.row_id, days.day, ${totals("days")},
+    sum(days.messages) AS messages, sum(days.errors) AS errors,
+    min(days.first_at) AS first_at, max(days.last_at) AS last_at
+  FROM days JOIN pop ON pop.source_id = days.source_id
+  GROUP BY pop.row_id, days.day
+),
 usage AS MATERIALIZED (
-  SELECT source_id, ${totals("u")}, sum(u.messages) AS messages, sum(u.errors) AS errors,
+  SELECT row_id, ${totals("u")}, sum(u.messages) AS messages, sum(u.errors) AS errors,
     min(u.first_at) AS first_at, max(u.last_at) AS last_at,
     group_concat(u.day, ',' ORDER BY u.day) AS active_days
   FROM (
-    SELECT source_id, day, ${sql.join(TOTAL_COLUMNS.map((name) => ref(name)))}, messages, errors, first_at, last_at FROM days
+    SELECT row_id, day, ${sql.join(TOTAL_COLUMNS.map((name) => ref(name)))}, messages, errors, first_at, last_at FROM rdays
     UNION ALL
-    SELECT q.source_id, NULL, ${sql.join(TOTAL_COLUMNS.map((name) => ref(name, "q")))}, q.messages_total, q.errors, NULL, NULL
+    SELECT pop.row_id, NULL, ${sql.join(TOTAL_COLUMNS.map((name) => ref(name, "q")))}, q.messages_total, q.errors, NULL, NULL
     FROM session_usage_quarters q JOIN pop ON pop.source_id = q.source_id AND pop.state < 2
     WHERE ${params.includeUntimestamped ? sql`q.quarter_time = ${UNTIMESTAMPED_USAGE_QUARTER}` : sql`0`}
   ) u
-  GROUP BY source_id
+  GROUP BY row_id
 ),
 ps AS MATERIALIZED (
-  SELECT pop.*, ${sql.join(TOTAL_COLUMNS.map((name) => sql`coalesce(${ref(name, "usage")}, 0) AS ${ref(name)}`))},
+  SELECT r.row_id, r.updated_at, r.channel, r.creator_id, m.state, m.scanned_at,
+    ${sql.join(TOTAL_COLUMNS.map((name) => sql`coalesce(${ref(name, "usage")}, 0) AS ${ref(name)}`))},
     coalesce(usage.messages, 0) AS messages, coalesce(usage.errors, 0) AS errors,
     usage.first_at, usage.last_at, coalesce(usage.active_days, '') AS active_days
-  FROM pop LEFT JOIN usage ON usage.source_id = pop.source_id
+  FROM rowattr r
+  JOIN (SELECT row_id, max(state) AS state, max(scanned_at) AS scanned_at FROM pop GROUP BY row_id) m
+    ON m.row_id = r.row_id
+  LEFT JOIN usage ON usage.row_id = r.row_id
 ),
 bound AS MATERIALIZED (
   SELECT ${pageMetric} AS metric, ps.updated_at FROM ps
   ORDER BY 1 ${pageOrder}, ps.updated_at ${pageOrder} LIMIT 1 OFFSET ${Math.max(0, params.page.size - 1)}
 ),
 models AS MATERIALIZED (
-  SELECT DISTINCT pop.session_id, m.provider, m.model
+  SELECT DISTINCT pop.row_id, m.provider, m.model
   FROM session_usage_models m JOIN pop ON pop.source_id = m.source_id AND pop.state < 2
   WHERE ${reported(sql`m.quarter_time`)}
 ),
@@ -404,16 +477,19 @@ mq AS MATERIALIZED (
   GROUP BY m.source_id, m.quarter_time, label
 ),
 miss AS MATERIALIZED (
-  SELECT source_id, quarter_time, label, n FROM mq
-  UNION ALL
-  SELECT q.source_id, q.quarter_time, 'unknown/unknown', q.missing_cost_entries - coalesce(a.n, 0)
-  FROM session_usage_quarters q JOIN pop ON pop.source_id = q.source_id AND pop.state < 2
-  LEFT JOIN (SELECT source_id, quarter_time, sum(n) AS n FROM mq GROUP BY source_id, quarter_time) a
-    ON a.source_id = q.source_id AND a.quarter_time = q.quarter_time
-  WHERE ${reported(sql`q.quarter_time`)} AND q.missing_cost_entries > coalesce(a.n, 0)
+  SELECT pop.row_id, x.quarter_time, x.label, x.n FROM (
+    SELECT source_id, quarter_time, label, n FROM mq
+    UNION ALL
+    SELECT q.source_id, q.quarter_time, 'unknown/unknown', q.missing_cost_entries - coalesce(a.n, 0)
+    FROM session_usage_quarters q JOIN pop ON pop.source_id = q.source_id AND pop.state < 2
+    LEFT JOIN (SELECT source_id, quarter_time, sum(n) AS n FROM mq GROUP BY source_id, quarter_time) a
+      ON a.source_id = q.source_id AND a.quarter_time = q.quarter_time
+    WHERE ${reported(sql`q.quarter_time`)} AND q.missing_cost_entries > coalesce(a.n, 0)
+  ) x JOIN pop ON pop.source_id = x.source_id
 )
 SELECT ${columns({
     kind: "summary",
+    num: sql`(SELECT count(*) FROM pop)`,
     rest: sql`count(*) AS sessions, sum(ps.state < 2) AS cached, sum(${counted}) AS counted,
       sum(ps.state = 2) AS pending, sum(ps.state = 1) AS stale,
       max(CASE WHEN ps.state < 2 THEN ps.scanned_at END) AS latest,
@@ -439,55 +515,56 @@ UNION ALL SELECT ${columns({
 UNION ALL SELECT ${columns({
     kind: "creator-day",
     k1: creator,
-    num: sql`days.day`,
-    totals: totals("days"),
-  })} FROM days JOIN ps ON ps.source_id = days.source_id GROUP BY ${creator}, days.day
+    num: sql`rdays.day`,
+    totals: totals("rdays"),
+  })} FROM rdays JOIN ps ON ps.row_id = rdays.row_id GROUP BY ${creator}, rdays.day
 UNION ALL SELECT ${columns({
     kind: "creator-activity",
     k1: creator,
     num: sql`ps.active_days`,
   })} FROM ps WHERE ${counted} GROUP BY ${creator}, ps.active_days
 UNION ALL SELECT ${columns({ kind: "channel-missing", k1: sql`ps.channel`, k4: sql`miss.label`, rest: missingCount })}
-  FROM miss JOIN ps ON ps.source_id = miss.source_id WHERE ps.channel IS NOT NULL GROUP BY ps.channel, miss.label
+  FROM miss JOIN ps ON ps.row_id = miss.row_id WHERE ps.channel IS NOT NULL GROUP BY ps.channel, miss.label
 UNION ALL SELECT ${columns({
     kind: "creator-missing",
     k1: creator,
     k4: sql`miss.label`,
     rest: missingCount,
-  })} FROM miss JOIN ps ON ps.source_id = miss.source_id GROUP BY ${creator}, miss.label
+  })} FROM miss JOIN ps ON ps.row_id = miss.row_id GROUP BY ${creator}, miss.label
 UNION ALL SELECT ${columns({
     kind: "creator-day-missing",
     k1: creator,
     k4: sql`miss.label`,
     num: dayOf(sql`miss.quarter_time`),
     rest: missingCount,
-  })} FROM miss JOIN ps ON ps.source_id = miss.source_id
+  })} FROM miss JOIN ps ON ps.row_id = miss.row_id
   WHERE miss.quarter_time != ${UNTIMESTAMPED_USAGE_QUARTER}
   GROUP BY ${creator}, ${dayOf(sql`miss.quarter_time`)}, miss.label
 UNION ALL SELECT ${columns({ kind: "provider", k1: sql`value` })} FROM (
-    SELECT session_id, value FROM filt WHERE kind = 'p'
-    UNION SELECT session_id, provider FROM models WHERE provider != ''
+    SELECT row_id, value FROM filt WHERE kind = 'p'
+    UNION SELECT row_id, provider FROM models WHERE provider != ''
   ) GROUP BY value
 UNION ALL SELECT ${columns({ kind: "model", k1: sql`value` })} FROM (
-    SELECT session_id, value FROM filt WHERE kind = 'm'
-    UNION SELECT session_id, model FROM models WHERE model != ''
+    SELECT row_id, value FROM filt WHERE kind = 'm'
+    UNION SELECT row_id, model FROM models WHERE model != ''
   ) GROUP BY value
 UNION ALL SELECT ${columns({ kind: "tool", k1: sql`value` })} FROM (
-    SELECT DISTINCT pop.session_id, t.tool AS value
+    SELECT DISTINCT pop.row_id, t.tool AS value
     FROM session_usage_tools t JOIN pop ON pop.source_id = t.source_id AND pop.state < 2
     WHERE ${reported(sql`t.quarter_time`)}
   ) GROUP BY value
 UNION ALL SELECT ${columns({
     kind: "page",
-    k1: sql`ps.session_id`,
-    k2: sql`ps.session_key`,
-    num: sql`ps.mtime_ms`,
-    rest: sql`0 AS sessions, 0 AS cached, 0 AS counted, 0 AS pending, 0 AS stale, ps.updated_at AS latest, 0 AS messages, 0 AS errors, NULL AS longest, 0 AS duration, 0 AS duration_count`,
-  })} FROM ps LEFT JOIN bound ON 1
-  WHERE bound.metric IS NULL OR ${pageMetric} ${pageBeyond} bound.metric
-    OR (${pageMetric} = bound.metric AND ps.updated_at ${pageThrough} bound.updated_at)
-    OR ps.session_key IN ${sqliteStringSet(params.page.selected)}`;
-  const rows = run(report);
+    k1: sql`pop.session_id`,
+    k2: sql`pop.row_id`,
+    num: sql`pop.mtime_ms`,
+  })} FROM pop JOIN (
+    SELECT ps.row_id FROM ps LEFT JOIN bound ON 1
+    WHERE bound.metric IS NULL OR ${pageMetric} ${pageBeyond} bound.metric
+      OR (${pageMetric} = bound.metric AND ps.updated_at ${pageThrough} bound.updated_at)
+      OR ps.row_id IN ${sqliteStringSet(selectedRows)}
+  ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id`;
+  const rows = run(statement);
   const totalsOf = (row: ReportRow): UsageTotalsColumns => {
     // SAFETY: every TOTAL_COLUMNS key is assigned below before the record is read.
     const values = {} as Record<(typeof TOTAL_COLUMNS)[number], number>;
@@ -514,8 +591,9 @@ UNION ALL SELECT ${columns({
   const of = (kind: string) => rows.filter((row) => row.kind === kind);
   const filter = (kind: string) =>
     of(kind).map((row) => ({ value: row.k1!, sessions: row.sessions }));
-  return {
+  const report: UsageOverviewSqlReport = {
     population: summary?.sessions ?? 0,
+    instances: Number(summary?.num ?? 0),
     pending: summary?.pending ?? 0,
     stale: summary?.stale ?? 0,
     refreshedAt: summary?.latest ?? 0,
@@ -562,11 +640,21 @@ UNION ALL SELECT ${columns({
     filters: { provider: filter("provider"), model: filter("model"), tool: filter("tool") },
     page: of("page").map((row) => ({
       sessionId: row.k1!,
-      sessionKey: row.k2!,
-      updatedAt: row.latest ?? 0,
+      sessionKey: rowKeys[Number(row.k2)]!,
       mtimeMs: Number(row.num),
     })),
+    pageHistoryElsewhere: [],
   };
+  if (params.grouping === "family") {
+    for (const sessionKey of new Set(report.page.map((row) => row.sessionKey))) {
+      for (const sessionId of store[sessionKey]!.usageFamilySessionIds ?? []) {
+        if (owners.get(usageSessionIdentity(params.agentId, sessionId))?.key !== sessionKey) {
+          report.pageHistoryElsewhere.push({ sessionKey, sessionId });
+        }
+      }
+    }
+  }
+  return { report, members };
 }
 
 /** `isInternalSessionEffectsKey` over `w.session_key`: the segment right after `agent:<id>:`. */
@@ -584,26 +672,12 @@ export type UsageOverviewSqlPageOrder = {
   selected: string[];
 };
 
+/** A transcript of a page row: the row's owner key and the transcript's last mutation. */
 type UsageOverviewSqlPageRow = {
   sessionId: string;
   sessionKey: string;
-  updatedAt: number;
-  /** The transcript's last mutation. */
   mtimeMs: number;
 };
-
-/** Sessions of the overview population with their report-row source. */
-function population(startMs: number) {
-  return /* kysely-allow-raw: the population shares the discovery predicate on internal session keys. */ sql<{
-    session_id: string;
-    updated_at: number;
-    source_id: number | null;
-    entry_json: string;
-  }>`(SELECT w.session_id, n.updated_at, s.source_id, n.entry_json
-    FROM session_windows w JOIN session_nodes n ON n.session_key = w.session_key AND n.current_session_id = w.session_id
-    LEFT JOIN session_usage_sources s ON s.session_id = w.session_id
-    WHERE w.transcript_updated_at >= ${startMs} AND NOT ${internalKey()})`;
-}
 
 /**
  * Start of each report day, or `undefined` when the range or its calendar splits a quarter
@@ -643,6 +717,8 @@ export type UsageOverviewSqlOperation = {
   endMs: number;
   dayBucket: UsageDailyBucket;
   includeUntimestamped?: boolean;
+  /** One row per current session, or per session family with its recorded history. */
+  grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
 };
 
@@ -686,18 +762,20 @@ export async function readUsageOverviewSqlInWorker(params: {
   const read = await params.readCache(
     (db) =>
       runSqliteReadSnapshotSync(db, () => {
-        const report = readUsageOverviewSqlInDatabase(db, {
+        const overview = readUsageOverviewSqlInDatabase(db, {
           agentId: params.agentId,
           startMs: operation.startMs,
           endMs: operation.endMs,
           dayStarts,
           pricingFingerprint: operation.pricingFingerprint,
           includeUntimestamped: operation.includeUntimestamped === true,
+          grouping: operation.grouping,
           page: operation.page,
         });
-        if (typeof report === "string") {
-          return report;
+        if (typeof overview === "string") {
+          return overview;
         }
+        const { report } = overview;
         // Refresh and backfill schedule from the per-session path.
         if (report.pending > 0 || report.stale > 0) {
           return "summarizing" as const;
@@ -706,10 +784,10 @@ export async function readUsageOverviewSqlInWorker(params: {
           executeSqliteQuerySync(
             db,
             getNodeSqliteKysely<OverviewDatabase>(db)
-              .selectFrom(population(operation.startMs).as("o"))
+              .selectFrom("session_usage_sources")
               .select("source_id")
-              .where("source_id", "is not", null),
-          ).rows.map((row) => row.source_id!),
+              .where("session_id", "in", sqliteStringSet(overview.members)),
+          ).rows.map((row) => row.source_id),
         );
         // Name whichever side of the summed set is smaller.
         const others = readSessionUsageSourceIdsInDatabase(db).filter((id) => !summed.has(id));
