@@ -18,6 +18,7 @@ import {
   resolveInternalSessionKey,
   resolveMainSessionAlias,
 } from "../../tools/sessions-helpers.js";
+import { inferSpawnRequesterChatType } from "./spawn-requester-chat-type.js";
 
 type AcpSpawnRequesterContext = SpawnRequesterConversationSource & {
   agentChannel?: string;
@@ -109,6 +110,10 @@ export async function resolveAcpSpawnRequesterState(params: {
       requesterAccountId: params.ctx.agentAccountId,
       requesterTo: requesterConversation.to,
       requesterThreadId: requesterConversation.threadId,
+      requesterChatType: inferSpawnRequesterChatType({
+        channel: params.ctx.agentChannel,
+        to: requesterConversation.to,
+      }),
       requesterGroupSpace: params.ctx.agentGroupSpace,
       requesterMemberRoleIds: params.ctx.agentMemberRoleIds,
     }),

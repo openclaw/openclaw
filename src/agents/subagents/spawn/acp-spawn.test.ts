@@ -946,6 +946,51 @@ describe("spawnAcpDirect", () => {
     },
   );
 
+  it.each([
+    { chat: "private-chat topic", to: "telegram:6098642967", accountId: "default" },
+    { chat: "group forum topic", to: "telegram:-1001234567890", accountId: "jira" },
+  ])("pairs an ACP owner's Telegram $chat with $accountId", async ({ to, accountId }) => {
+    hoisted.state.cfg.acp = {
+      ...hoisted.state.cfg.acp,
+      defaultAgent: "reviewer",
+      allowedAgents: ["codex"],
+    };
+    configureAgents({ main: {}, reviewer: acpAgent() });
+    hoisted.state.cfg.bindings = [
+      { type: "route", agentId: "reviewer", match: { channel: "telegram", accountId: "jira" } },
+    ];
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "telegram",
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({ id: "telegram" }),
+            messaging: {
+              inferTargetChatType: ({ to: target }: { to: string }) =>
+                target.replace(/^telegram:/, "").startsWith("-") ? "group" : "direct",
+            },
+          },
+        },
+      ]),
+    );
+
+    const result = await spawn(
+      { agentId: undefined, mode: "run" },
+      { ...requesterContext, agentTo: to, agentThreadId: "42" },
+    );
+
+    expect(result.status).toBe("accepted");
+    expectRegisteredRun({
+      requesterOrigin: expect.objectContaining({
+        channel: "telegram",
+        accountId,
+        to,
+        threadId: "42",
+      }),
+    });
+  });
+
   it("rejects disallowed ACP agents", async () => {
     hoisted.state.cfg.acp = { enabled: true, backend: "acpx", allowedAgents: ["claudecode"] };
     expectRecordFields(await spawn(), { status: "forbidden" });

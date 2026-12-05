@@ -20,6 +20,7 @@ import {
   mapToolContextToSpawnedRunMetadata,
   resolveSpawnedWorkspaceInheritance,
 } from "../../spawned-context.js";
+import { inferSpawnRequesterChatType } from "./spawn-requester-chat-type.js";
 import type { SubagentLaunchAuthorization } from "./subagent-launch-authorization.js";
 import { resolveSpawnBillingRoute } from "./subagent-spawn-billing-route.js";
 import {
@@ -97,6 +98,10 @@ export async function resolveSubagentChildPlan(params: {
     requesterAccountId: params.ctx.agentAccountId,
     requesterTo: requesterConversation.to,
     requesterThreadId: requesterConversation.threadId,
+    requesterChatType: inferSpawnRequesterChatType({
+      channel: params.ctx.agentChannel,
+      to: requesterConversation.to,
+    }),
     requesterGroupSpace: params.ctx.agentGroupSpace,
     requesterMemberRoleIds: params.ctx.agentMemberRoleIds,
   });
