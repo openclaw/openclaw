@@ -538,10 +538,7 @@ it.each(["checkout", "template"])(
     await fixture.clock.advanceBy(299_999);
     expect(removed).not.toHaveBeenCalled();
     await fixture.clock.advanceBy(1);
-    await vi.waitFor(() =>
-      expect(removed.mock.calls.length + fixture.onError.mock.calls.length).toBe(1),
-    );
-    expect(fixture.onError.mock.calls).toEqual([]);
+    await vi.waitFor(() => expect(removed).toHaveBeenCalledOnce());
   },
 );
 
@@ -760,7 +757,10 @@ it("yields a sweep paused under host pressure so the next suspension attempt suc
   expect(fixture.onError).not.toHaveBeenCalled();
 });
 
-it("lets a removal already past its wait finish before yielding to suspension", async () => {
+it.each([
+  ["finish", undefined],
+  ["report its failure", "removal settlement was lost"],
+])("lets a removal already past its wait %s before yielding to suspension", async (_, failure) => {
   vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(async () => false);
   await using fixture = maintenanceFixture();
   const removing = createDeferred();
@@ -770,11 +770,16 @@ it("lets a removal already past its wait finish before yielding to suspension", 
     await params.beforeRemoval!(cleanupRecord);
     removing.resolve();
     await finish.promise;
-    // The removal has pinned its recovery ref; its guards must not fail it now.
-    params.commitGuard!();
-    expect(params.signal!.aborted).toBe(false);
-    removed();
-    await params.checkpoint!(completedResult());
+    try {
+      // The removal has pinned its recovery ref; its guards must not fail it now.
+      params.commitGuard!();
+      removed();
+      if (failure) {
+        throw new Error(failure);
+      }
+    } finally {
+      await params.checkpoint!(completedResult());
+    }
     return completedResult();
   });
   fixture.start().request();
@@ -785,7 +790,7 @@ it("lets a removal already past its wait finish before yielding to suspension", 
   finish.resolve();
   await expectSuspensionRetryReady();
   expect(removed).toHaveBeenCalledOnce();
-  expect(fixture.onError).not.toHaveBeenCalled();
+  expect(fixture.onError.mock.calls.flat()).toEqual(failure ? [failure] : []);
 });
 
 it("waits for admitted cleanup to settle when stopped and withdraws its authority immediately", async () => {

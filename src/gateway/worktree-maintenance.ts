@@ -89,6 +89,7 @@ export function startWorktreeMaintenance(params: {
   const inOwnerContext = AsyncLocalStorage.snapshot();
   let receipt: ManagedWorktreeGcReceipt | undefined;
   let sweepPending = false;
+  const suspended = new Error("Worktree cleanup yielded to Gateway suspension");
   const configChanged = new Error(
     "Worktree cleanup canceled because its runtime configuration changed",
   );
@@ -108,22 +109,23 @@ export function startWorktreeMaintenance(params: {
       );
     }
   };
-  const pause = (delayMs: number, signal: AbortSignal) =>
+  const pause = (delayMs: number, wake?: AbortSignal) =>
     new Promise<void>((resolve, reject) => {
-      signal.throwIfAborted();
-      const abort = () => {
+      const abort = () =>
+        reject(toErrorObject(scheduler.signal.reason, "Worktree cleanup canceled"));
+      scheduler.signal.addEventListener("abort", abort, { once: true });
+      const resume = () => {
+        scheduler.signal.removeEventListener("abort", abort);
+        wake?.removeEventListener("abort", resume);
         job.cancel();
-        reject(toErrorObject(signal.reason, "Worktree cleanup canceled"));
+        resolve();
       };
       const job = scheduler.schedule({
         id: `maintenance:worktrees:resume:${randomUUID()}`,
         delayMs,
-        run: () => {
-          signal.removeEventListener("abort", abort);
-          resolve();
-        },
+        run: resume,
       });
-      signal.addEventListener("abort", abort, { once: true });
+      wake?.addEventListener("abort", resume, { once: true });
     });
   const warmPending = new Map<
     string,
@@ -230,18 +232,14 @@ export function startWorktreeMaintenance(params: {
         error: null,
       };
       receipt = current;
-      // Suspension closes admission only while it inspects work, so a sweep paused
-      // for pacing or host pressure would never notice. It yields when a suspension
-      // starts; the next pass resumes the backlog. The guard reports the yield too, so
-      // gc ends the pass instead of recording the interrupted wait as a failed removal.
-      // A removal past its wait finishes first: it has pinned its recovery ref, and
-      // stopping it would strand it.
-      const yielded = new AbortController();
-      const signal = AbortSignal.any([scheduler.signal, yielded.signal]);
-      let removing = false;
+      // A suspension wakes a paused sweep, which then ends; the next pass resumes the
+      // backlog. Guards also run inside removals, so they only see the suspension once
+      // the sweep has reached a point between removals.
+      const suspension = new AbortController();
+      let yielding = false;
       const assertCurrent = () => {
-        if (!removing) {
-          yielded.signal.throwIfAborted();
+        if (yielding) {
+          throw suspended;
         }
         assertActive();
         const nextConfig = params.getRuntimeConfig();
@@ -260,35 +258,39 @@ export function startWorktreeMaintenance(params: {
           id: "maintenance:worktrees:run",
           delayMs: 0,
           run: () => {
-            const stopYielding = onGatewaySuspendAdmissionChange((phase) => {
-              if (phase !== "accepting") {
-                yielded.abort(new Error("Worktree cleanup yielded to Gateway suspension"));
-              }
-            });
+            let stopObserving: (() => void) | undefined;
             current.state = "running";
             current.startedAt = scheduler.now();
             let batchStartedAt = scheduler.now();
             let batchItems = 0;
-            const beforeRemoval = async () => {
-              removing = false;
+            const assertBetweenRemovals = () => {
+              yielding ||= suspension.signal.aborted;
               assertCurrent();
+            };
+            const beforeRemoval = async () => {
+              assertBetweenRemovals();
               if (scheduler.now() < nextRemovalAt) {
-                await pause(nextRemovalAt - scheduler.now(), signal);
+                await pause(nextRemovalAt - scheduler.now(), suspension.signal);
               }
               while (await hasIoPressure()) {
-                assertCurrent();
-                await pause(PRESSURE_BACKOFF_MS, signal);
+                assertBetweenRemovals();
+                await pause(PRESSURE_BACKOFF_MS, suspension.signal);
               }
-              assertCurrent();
+              assertBetweenRemovals();
               nextRemovalAt = scheduler.now() + REMOVAL_INTERVAL_MS;
               batchStartedAt = scheduler.now();
               batchItems = 0;
-              removing = true;
             };
             // The scheduler already detaches this job and joins its tracked cleanup.
             // Preserve that work scope when admitting the maintenance root.
             return runWithGatewayIndependentRootWorkAdmission(
               async () => {
+                // A pass that had to wait out a suspension must not yield to it afterwards.
+                stopObserving = onGatewaySuspendAdmissionChange((phase) => {
+                  if (phase !== "accepting") {
+                    suspension.abort();
+                  }
+                });
                 await previousDrain;
                 assertCurrent();
                 let scratchPressure = false;
@@ -308,11 +310,11 @@ export function startWorktreeMaintenance(params: {
                       now: scheduler.now(),
                       assertCurrent: assertScratchCurrent,
                       pause: async (milliseconds) => {
-                        await pause(milliseconds, signal);
+                        await pause(milliseconds);
                         scratchPressure = await hasIoPressure();
                       },
                       cursor: scratchCursor,
-                      signal,
+                      signal: scheduler.signal,
                       onProgress: (progress) => {
                         current.scratch = progress;
                       },
@@ -345,25 +347,30 @@ export function startWorktreeMaintenance(params: {
                   },
                   beforeTemplateRemoval: beforeRemoval,
                   checkpoint: async (progress) => {
-                    removing = false;
                     Object.assign(current, progress);
+                    // Runs while removal errors propagate, so it leaves the throw to the next guard.
+                    if ((yielding ||= suspension.signal.aborted)) {
+                      return;
+                    }
                     assertCurrent();
                     if (++batchItems < 8 && scheduler.now() - batchStartedAt < 5_000) {
                       return;
                     }
-                    await pause(1_000, signal);
+                    await pause(1_000, suspension.signal);
+                    if ((yielding ||= suspension.signal.aborted)) {
+                      return;
+                    }
                     assertCurrent();
                     batchItems = 0;
                     batchStartedAt = scheduler.now();
                   },
                 });
-                removing = false;
                 assertCurrent();
                 // Archive wakes reclaim checkouts; the hourly job owns the global CAS scan.
                 if (manifestSweepPending) {
                   manifestSweepPending = false;
                   try {
-                    await sweepLocalWorkspaceManifests({ signal, assertCurrent });
+                    await sweepLocalWorkspaceManifests({ signal: scheduler.signal, assertCurrent });
                   } catch (error) {
                     manifestSweepPending = true;
                     throw error;
@@ -377,21 +384,21 @@ export function startWorktreeMaintenance(params: {
                 current.state = "completed";
               },
               "runtime:worktree-cleanup",
-              signal,
+              scheduler.signal,
             )
               .catch((error: unknown) => {
                 sweepPending ||= error === configChanged;
                 current.state = "failed";
                 current.error = error instanceof Error ? error.message : String(error);
-                if (!yielded.signal.aborted) {
+                if (error !== suspended) {
                   params.onError(current.error);
                 }
               })
               .finally(() => {
-                stopYielding();
+                stopObserving?.();
                 current.completedAt = scheduler.now();
-                // A yielded pass leaves follow-up work to the next pass, so a retried suspension finds it idle.
-                if (sweepPending && !yielded.signal.aborted && isActive()) {
+                // After a suspension attempt the next pass takes this, so a retry finds cleanup idle.
+                if (sweepPending && !suspension.signal.aborted && isActive()) {
                   sweepPending = false;
                   owner.request();
                 }
