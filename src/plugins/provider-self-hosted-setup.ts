@@ -14,6 +14,7 @@ import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
+import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
@@ -70,6 +71,24 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
     normalizeBaseUrl(model?.baseUrl, provider?.baseUrl) === params.baseUrl
       ? model?.reasoning
       : undefined;
+  const contextWindow =
+    params.contextWindow ?? model?.contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
+  const configuredModel: ModelDefinitionConfig = {
+    id: params.modelId,
+    name: params.modelId,
+    reasoning: params.reasoning ?? savedReasoning ?? isSelfHostedReasoningModelId(params.modelId),
+    input: params.input ?? ["text"],
+    cost: SELF_HOSTED_DEFAULT_COST,
+    contextWindow,
+    maxTokens: params.maxTokens ?? model?.maxTokens ?? resolveDefaultModelMaxTokens(contextWindow),
+  };
+  const models = [...(provider?.models ?? [])];
+  const modelIndex = models.findIndex((entry) => entry.id === model?.id);
+  if (modelIndex === -1) {
+    models.push(configuredModel);
+  } else {
+    models[modelIndex] = configuredModel;
+  }
   const modelRef = `${params.providerId}/${params.modelId}`;
   const profileId = `${params.providerId}:default`;
   return {
@@ -81,27 +100,11 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
         providers: {
           ...params.cfg.models?.providers,
           [params.providerId]: {
+            ...provider,
             baseUrl: params.baseUrl,
             api: "openai-completions",
             apiKey: params.providerApiKey,
-            models: [
-              {
-                id: params.modelId,
-                name: params.modelId,
-                reasoning:
-                  params.reasoning ??
-                  savedReasoning ??
-                  isSelfHostedReasoningModelId(params.modelId),
-                input: params.input ?? ["text"],
-                cost: SELF_HOSTED_DEFAULT_COST,
-                contextWindow: params.contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
-                maxTokens:
-                  params.maxTokens ??
-                  resolveDefaultModelMaxTokens(
-                    params.contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
-                  ),
-              },
-            ],
+            models,
           },
         },
       },

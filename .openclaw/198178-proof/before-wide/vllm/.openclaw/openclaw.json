@@ -1,0 +1,76 @@
+{
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "vllm/served-model"
+      },
+      "workspace": "/workspace/.openclaw/198178-proof/before-wide/vllm/workspace"
+    },
+    "entries": {
+      "main": {
+        "models": {
+          "vllm/served-model": {
+            "agentRuntime": {
+              "id": "openclaw"
+            }
+          }
+        },
+        "model": "vllm/served-model@vllm:setup-e86aa1c4-d3f8-43df-9133-3f7ab044e737"
+      }
+    }
+  },
+  "gateway": {
+    "mode": "local",
+    "port": 18789
+  },
+  "models": {
+    "providers": {
+      "vllm": {
+        "baseUrl": "http://127.0.0.1:43311/v1",
+        "api": "openai-completions",
+        "apiKey": "vllm:setup-e86aa1c4-d3f8-43df-9133-3f7ab044e737",
+        "models": [
+          {
+            "id": "served-model",
+            "name": "served-model",
+            "reasoning": false,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 128000,
+            "maxTokens": 32768
+          }
+        ]
+      }
+    }
+  },
+  "auth": {
+    "profiles": {
+      "vllm:setup-e86aa1c4-d3f8-43df-9133-3f7ab044e737": {
+        "provider": "vllm",
+        "mode": "api_key"
+      }
+    }
+  },
+  "plugins": {
+    "entries": {
+      "vllm": {
+        "enabled": true
+      }
+    }
+  },
+  "meta": {
+    "migrations": {
+      "modelPolicyAllowlist": true,
+      "skillWorkshopPlugin": true,
+      "skillLibraryToolSplit": true
+    },
+    "lastTouchedVersion": "2026.12.2"
+  }
+}

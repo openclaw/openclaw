@@ -1,0 +1,6 @@
+{"path": "/v1/chat/completions", "model": "served-model", "max_completion_tokens": 8192, "max_tokens": null, "stream": true, "status": 200}
+{"path": "/v1/chat/completions", "model": "served-model", "max_completion_tokens": 32768, "max_tokens": null, "stream": true, "status": 400}
+{"path": "/v1/chat/completions", "model": "served-model", "max_completion_tokens": 8192, "max_tokens": null, "stream": true, "status": 200}
+{"path": "/v1/chat/completions", "model": "served-model", "max_completion_tokens": 8192, "max_tokens": null, "stream": true, "status": 200}
+{"path": "/v1/chat/completions", "model": "served-model", "max_completion_tokens": 32768, "max_tokens": null, "stream": true, "status": 400}
+{"path": "/v1/chat/completions", "model": "served-model", "max_completion_tokens": 8192, "max_tokens": null, "stream": true, "status": 200}

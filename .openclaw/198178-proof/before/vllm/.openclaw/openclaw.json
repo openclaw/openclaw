@@ -1,0 +1,42 @@
+{
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "vllm/served-model"
+      },
+      "workspace": "/workspace/.openclaw/198178-proof/before/vllm/workspace"
+    }
+  },
+  "gateway": {
+    "mode": "local",
+    "port": 18789
+  },
+  "models": {
+    "providers": {
+      "vllm": {
+        "baseUrl": "http://127.0.0.1:38405/v1",
+        "api": "openai-completions",
+        "apiKey": "fixture-key",
+        "maxTokens": 4096,
+        "timeoutSeconds": 1234,
+        "headers": {
+          "X-Setup-Fixture": "retained"
+        },
+        "models": [
+          {
+            "id": "served-model",
+            "name": "Served model",
+            "contextWindow": 128000,
+            "maxTokens": 8192
+          },
+          {
+            "id": "other-model",
+            "name": "Other model",
+            "contextWindow": 65536,
+            "maxTokens": 2048
+          }
+        ]
+      }
+    }
+  }
+}

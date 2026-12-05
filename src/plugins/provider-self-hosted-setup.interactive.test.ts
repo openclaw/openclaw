@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { buildCatalogModel } from "../plugin-sdk/provider-catalog.test-support.js";
 import { promptAndConfigureOpenAICompatibleSelfHostedProviderAuth as configure } from "./provider-self-hosted-setup.js";
 
 const { fetchWithSsrFGuardMock, upsertAuthProfileWithLockOrThrow } = vi.hoisted(() => ({
@@ -104,6 +105,33 @@ it("returns normalized interactive setup results", async () => {
   expect(upsertAuthProfileWithLockOrThrow).not.toHaveBeenCalled();
   expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
 });
+
+it.each(["vllm", "sglang"])(
+  "keeps saved %s limits through interactive setup",
+  async (providerId) => {
+    const model = buildCatalogModel("served-model", { contextWindow: 200_000, maxTokens: 8192 });
+    const other = buildCatalogModel("other-model");
+    const provider = {
+      baseUrl: fixtureProvider.defaultBaseUrl,
+      maxTokens: 4096,
+      timeoutSeconds: 1234,
+      headers: { "X-Test-Header": "saved" },
+      models: [model, other],
+    };
+    const result = await configure({
+      ...fixtureProvider,
+      providerId,
+      cfg: { models: { providers: { [providerId]: provider } } },
+      prompter: prompts("", "key", model.id),
+    });
+
+    expect(result.configPatch?.models?.providers?.[providerId]).toEqual({
+      ...provider,
+      api: "openai-completions",
+      apiKey: fixtureProvider.defaultApiKeyEnvVar,
+    });
+  },
+);
 
 it.each([
   [undefined, "http://127.0.0.1:8000/v1"],

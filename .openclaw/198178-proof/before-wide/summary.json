@@ -1,0 +1,156 @@
+[
+  {
+    "provider": "vllm",
+    "step": "baseline",
+    "exit": 0,
+    "requests": [
+      {
+        "path": "/v1/chat/completions",
+        "model": "served-model",
+        "max_completion_tokens": 8192,
+        "max_tokens": null,
+        "stream": true,
+        "status": 200
+      }
+    ]
+  },
+  {
+    "provider": "vllm",
+    "step": "onboard",
+    "exit": 1,
+    "requests": []
+  },
+  {
+    "provider": "vllm",
+    "step": "activate",
+    "exit": 0,
+    "requests": [
+      {
+        "path": "/v1/chat/completions",
+        "model": "served-model",
+        "max_completion_tokens": 32768,
+        "max_tokens": null,
+        "stream": true,
+        "status": 200
+      }
+    ]
+  },
+  {
+    "provider": "vllm",
+    "step": "after",
+    "exit": 0,
+    "requests": [
+      {
+        "path": "/v1/chat/completions",
+        "model": "served-model",
+        "max_completion_tokens": 32768,
+        "max_tokens": null,
+        "stream": true,
+        "status": 200
+      }
+    ]
+  },
+  {
+    "provider": "vllm",
+    "configAfter": {
+      "baseUrl": "http://127.0.0.1:43311/v1",
+      "api": "openai-completions",
+      "apiKey": "vllm:setup-e86aa1c4-d3f8-43df-9133-3f7ab044e737",
+      "models": [
+        {
+          "id": "served-model",
+          "name": "served-model",
+          "reasoning": false,
+          "input": [
+            "text"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "contextWindow": 128000,
+          "maxTokens": 32768
+        }
+      ]
+    }
+  },
+  {
+    "provider": "sglang",
+    "step": "baseline",
+    "exit": 0,
+    "requests": [
+      {
+        "path": "/v1/chat/completions",
+        "model": "served-model",
+        "max_completion_tokens": 8192,
+        "max_tokens": null,
+        "stream": true,
+        "status": 200
+      }
+    ]
+  },
+  {
+    "provider": "sglang",
+    "step": "onboard",
+    "exit": 1,
+    "requests": []
+  },
+  {
+    "provider": "sglang",
+    "step": "activate",
+    "exit": 0,
+    "requests": [
+      {
+        "path": "/v1/chat/completions",
+        "model": "served-model",
+        "max_completion_tokens": 32768,
+        "max_tokens": null,
+        "stream": true,
+        "status": 200
+      }
+    ]
+  },
+  {
+    "provider": "sglang",
+    "step": "after",
+    "exit": 0,
+    "requests": [
+      {
+        "path": "/v1/chat/completions",
+        "model": "served-model",
+        "max_completion_tokens": 32768,
+        "max_tokens": null,
+        "stream": true,
+        "status": 200
+      }
+    ]
+  },
+  {
+    "provider": "sglang",
+    "configAfter": {
+      "baseUrl": "http://127.0.0.1:43311/v1",
+      "api": "openai-completions",
+      "apiKey": "sglang:setup-f41a284f-4dfe-48ea-8972-4ba3b81aaf8b",
+      "models": [
+        {
+          "id": "served-model",
+          "name": "served-model",
+          "reasoning": false,
+          "input": [
+            "text"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          },
+          "contextWindow": 128000,
+          "maxTokens": 32768
+        }
+      ]
+    }
+  }
+]
