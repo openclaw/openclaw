@@ -1599,7 +1599,7 @@ const startupEnglish = {
     commandResults: {
       emptyExport: "No messages to export yet.",
       exportPathUnsupported:
-        "The web app exports Markdown through your browser. Run /export without a file path.",
+        "The Control UI downloads Markdown through your browser. Run /export without a file path.",
       help: {},
       compaction: {},
       model: {},
