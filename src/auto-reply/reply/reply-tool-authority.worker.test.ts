@@ -63,7 +63,10 @@ import {
   createTestReplyOperation,
   queueCurrentReplyRunMessage,
 } from "./reply-run-registry.test-helpers.js";
-import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
+import {
+  prepareReplyToolAuthority,
+  type ReplyToolAuthorityNarrow,
+} from "./reply-tool-authority.js";
 import { createQueueTestRun, toolAuthorityOverlay } from "./reply-tool-authority.test-support.js";
 import { admitReplyTurn } from "./reply-turn-admission.js";
 
