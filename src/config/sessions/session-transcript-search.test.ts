@@ -30,6 +30,7 @@ import {
   restoreSessionColdTranscript,
   runSessionColdStorageMaintenance,
 } from "./session-cold-storage.js";
+import { maintainTranscriptCjkIndex } from "./session-transcript-cjk-index.js";
 import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import {
   listSessionsNeedingTranscriptIndexReconcile,
@@ -230,10 +231,35 @@ describe("searchSessionTranscripts", () => {
     ]);
   });
 
-  it("keeps an interior match when the search also covers an exact word", async () => {
+  it("uses word-first search until all historical CJK postings are committed", async () => {
     await appendUserMessage("word", "agent:main:word", "東京");
     await appendUserMessage("sentence", "agent:main:sentence", "明日は東京で会議を開きます");
+    await appendUserMessage("tail", "agent:main:tail", "青森駅に集合");
     const request = { agentId: "main", env: env(), query: "東京" };
+    // The committed prefix includes the interior hit but not the last message.
+    for (const fixture of [
+      "DELETE FROM session_transcript_fts_cjk_postings WHERE id = (SELECT max(id) FROM session_transcript_fts_rows)",
+      "DROP TABLE session_transcript_fts_cjk_postings",
+    ]) {
+      runOpenClawAgentWriteTransaction(({ db }) => db.exec(fixture), request);
+      expect(searchSessionTranscriptsReadOnlySync(request)).toMatchObject({
+        hits: [{ sessionId: "word" }],
+        cjkPending: true,
+        truncated: false,
+      });
+      expect(
+        searchSessionTranscriptsReadOnlySync({
+          ...request,
+          query: "青森",
+          sessionKeys: ["agent:main:tail"],
+        }),
+      ).toMatchObject({
+        hits: [{ sessionId: "tail" }],
+        cjkPending: true,
+        truncated: false,
+      });
+    }
+    runOpenClawAgentWriteTransaction(({ db }) => maintainTranscriptCjkIndex(db, false), request);
     const result = await searchSessionTranscriptsAsync(request);
     expect(result.hits.map((hit) => hit.sessionId)).toEqual(["word", "sentence"]);
     expect(result.truncated).toBe(false);

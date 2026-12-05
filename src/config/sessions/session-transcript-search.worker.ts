@@ -229,14 +229,17 @@ function* readSessionTranscriptSearch(
         cold.select((eb) => eb.fn.countAll<number>().as("count")),
       )?.count ?? 0;
   }
-  const hasCjk = sqliteCjk && tableExists(connection, TRANSCRIPT_CJK_POSTINGS);
-  const cjkPending = sqliteCjk && (!hasCjk || !transcriptCjkIndexCaughtUp(connection));
+  // Until this snapshot covers every mapped row, use the word-first search and its scan on a miss.
+  const useCjkIndex =
+    sqliteCjk &&
+    tableExists(connection, TRANSCRIPT_CJK_POSTINGS) &&
+    transcriptCjkIndexCaughtUp(connection);
   let substringTerms: string[] = [];
   type Candidate = { hit: SessionTranscriptSearchResult["hits"][number]; rowId: string };
   let wordHits: Candidate[] = [];
   let hits: Candidate[];
   do {
-    const indexedSubstring = hasCjk && substringTerms.length > 0;
+    const indexedSubstring = useCjkIndex && substringTerms.length > 0;
     // The picker passes its entire visible roster as sessionKeys. Probe mapped
     // rows only for a single chat or generation; otherwise start at the postings.
     const scopedPostings =
@@ -425,7 +428,7 @@ function* readSessionTranscriptSearch(
           (SELECT ${position} AS pos LIMIT 1 OFFSET 0) WHERE pos > 0 LIMIT 1 OFFSET 0))`;
     }
     const snippets = [
-      sqliteCjk
+      useCjkIndex
         ? expression.cast<string>(fullText.identity(textIndex), "text").as("sort_id")
         : sql.lit("").as("sort_id"),
       snippet,
@@ -440,7 +443,7 @@ function* readSessionTranscriptSearch(
         : sql.lit(null).as("folded_text"),
     ] as const;
     const stream =
-      filtered && !postgres && (useFts || indexedSubstring)
+      filtered && !postgres && ((useFts && substringTerms.length === 0) || indexedSubstring)
         ? db
             // OFFSET prevents flattening: SQLite sorts metadata in a coroutine,
             // then computes snippets only as the visibility cursor consumes hits.
@@ -548,7 +551,7 @@ function* readSessionTranscriptSearch(
             continue;
           }
           const position =
-            sqliteCjk && params.order === "recent"
+            useCjkIndex && params.order === "recent"
               ? -1
               : hits.findIndex(
                   (current) => compareSessionTranscriptSearchHits(candidate.hit, current.hit) < 0,
@@ -569,7 +572,7 @@ function* readSessionTranscriptSearch(
         if (
           (useFts || postgres || indexedSubstring) &&
           last &&
-          ((sqliteCjk && params.order === "recent") ||
+          ((useCjkIndex && params.order === "recent") ||
             candidate.hit.score < last.hit.score ||
             (candidate.hit.score === last.hit.score &&
               candidate.hit.timestamp < last.hit.timestamp))
@@ -639,17 +642,13 @@ function* readSessionTranscriptSearch(
         return hit ? [hit] : [];
       });
     }
-    if (substringTerms.length > 0) {
+    if (
+      substringTerms.length > 0 ||
+      (useCjkIndex ? params.order !== "recent" && hits.length > limit : hits.length > 0)
+    ) {
       break;
     }
-    if (sqliteCjk) {
-      if (!hasCjk || (params.order !== "recent" && hits.length > limit)) {
-        break;
-      }
-      wordHits = hits;
-    } else if (hits.length) {
-      break;
-    }
+    wordHits = hits;
     substringTerms = cjkTerms;
   } while (substringTerms.length > 0);
   if (wordHits.length) {
@@ -664,7 +663,7 @@ function* readSessionTranscriptSearch(
   return {
     found: true,
     hits: hits.slice(0, limit).map(({ hit }) => hit),
-    ...(cjkPending ? { cjkPending: true } : {}),
+    ...(sqliteCjk && !useCjkIndex ? { cjkPending: true } : {}),
     truncated: hits.length > limit,
     ...(archivedTranscriptsExcluded > 0 ? { archivedTranscriptsExcluded } : {}),
   };

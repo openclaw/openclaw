@@ -116,8 +116,10 @@ SQLite also finds Chinese, Japanese, and Korean text inside words. For example, 
 search for `東京` can return both `東京` and `明日は東京で会議を開きます`. Relevance
 searches prefer word matches; recent searches combine both kinds by message time.
 Other terms keep their word or prefix matching. Existing stores build the additional
-index in bounded batches while the Gateway runs. Until it catches up, results may
-be incomplete and search reports `indexing: true`. No configuration change is needed.
+index in bounded batches while the Gateway runs. Until it catches up, SQLite keeps its
+previous search behavior: it returns word matches and checks for interior matches only
+when there are no word matches in scope. Search reports `indexing: true` during the rebuild.
+No configuration change is needed.
 
 The additional SQLite index records which characters and adjacent pairs occur in
 each message. For longer terms it checks the original text to confirm the match.
