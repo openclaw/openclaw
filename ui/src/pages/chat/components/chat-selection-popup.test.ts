@@ -230,7 +230,7 @@ describe("chat selection popup", () => {
 });
 
 describe("chat annotation editor", () => {
-  function editor(options: Partial<Parameters<typeof showChatAnnotationEditor>[0]> = {}) {
+  function editor(options: Partial<Parameters<typeof showChatAnnotationEditor>[0]>) {
     const callbacks = { onSave: vi.fn(), onCancel: vi.fn() };
     showChatAnnotationEditor({
       paneId: "pane-a",

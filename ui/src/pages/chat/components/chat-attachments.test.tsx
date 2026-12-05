@@ -174,7 +174,7 @@ function readFixture(initial: ChatAttachment[] = [], onChange = () => {}) {
 }
 
 function previewFixture(
-  initial: ChatAttachment[] = [],
+  initial: ChatAttachment[],
   extra: ChatAttachmentControlsProps = {},
   withReads = false,
 ) {

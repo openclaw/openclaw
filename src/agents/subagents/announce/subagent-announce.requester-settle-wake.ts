@@ -3,6 +3,7 @@ import { withGoalContinuationSettlement } from "../../../auto-reply/reply/goal-c
 import { getRuntimeConfig } from "../../../config/config.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
   retireSessionControllerInput,
   type SessionControllerInput,
@@ -367,7 +368,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     // While siblings still work, the requester may stay silent and wait for them.
     const requireVisibleReply = policy.requireVisibleReply && pendingMembers.length === 0;
     const preparedFindings = pauseNotice
-      ? { text: pauseNotice.acknowledgment, isCurrent: () => true }
+      ? { text: pauseNotice.acknowledgment, turnTainted: undefined, isCurrent: () => true }
       : await readChildCompletionFindings(completionRows.filter(needsRequesterSettleFindings));
     // Recheck owned descendants after loading findings and before dispatch.
     const currentDescendants = await readRequesterDescendants();
@@ -449,7 +450,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     const directOrigin = resolveAnnounceOrigin(requesterEntry, requesterSessionOrigin);
     // The request hash covers raw input, before transcript hooks. Keep those exact bytes
     // in the wake owner; the accepted transcript may contain only the hook's projection.
-    const wakeMessage = buildRequesterSettleWakeMessage({
+    const liveMessage = buildRequesterSettleWakeMessage({
       findings: preparedFindings.text,
       requireVisibleReply,
       parentOnly,
@@ -459,9 +460,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       pendingMembers,
       completionChannel: directOrigin?.channel,
       requesterOrigin: directOrigin,
-      retainedMessage:
-        state.privateInput?.runId === directIdempotencyKey ? state.privateInput.message : undefined,
     });
+    const wakeMessage =
+      state.privateInput?.runId === directIdempotencyKey ? state.privateInput.message : liveMessage;
     const dispatchState = {
       ...state,
       privateInput: {
@@ -479,6 +480,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     );
     if (!reservedInput) {
       return false;
+    }
+    if (preparedFindings.turnTainted && wakeMessage === liveMessage) {
+      markNetworkChildResult(reservedInput);
     }
     controllerInput = reservedInput;
     params.onControllerInput(reservedInput);

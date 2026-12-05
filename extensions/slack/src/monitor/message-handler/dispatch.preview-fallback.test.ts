@@ -1664,7 +1664,7 @@ it("rotates a top-level native stream when a later human enters through Slack in
     await import("../events/system-event-test-harness.js");
   const { registerSlackMessageEvents } = await import("../events/messages.js");
   const ingress = createSlackSystemEventTestHarness({ channelType: "channel" });
-  registerSlackMessageEvents({ ctx: ingress.ctx, handleSlackMessage: async () => {} });
+  registerSlackMessageEvents({ ctx: ingress.ctx, handleSlackMessage: async () => false });
   const handleHumanMessage = ingress.getHandler("message");
   if (!handleHumanMessage) {
     throw new Error("expected registered Slack message ingress");
@@ -2386,11 +2386,20 @@ it.each(["update", "completion"])(
     });
 
     await dispatch();
-
-    expect(stopSlackStreamMock).not.toHaveBeenCalled();
-    expect(deliverRepliesMock).toHaveBeenCalledOnce();
-    expectDeliverReplyCall(0, FINAL_REPLY_TEXT);
-    expect(emitSlackMessageSentHooksMock).toHaveBeenCalledExactlyOnceWith(
+    if (phase === "update") {
+      // Slack ended the stream mid-turn: it is never stopped, and the card
+      // continues on a new stream that carries the final.
+      expect(startSlackStreamMock).toHaveBeenCalledTimes(2);
+      expect(stopSlackStreamMock).toHaveBeenCalledOnce();
+      expect(stopSlackStreamMock.mock.calls[0]?.[0]).not.toHaveProperty("session", session);
+      expect(deliverRepliesMock).not.toHaveBeenCalled();
+    } else {
+      expect(stopSlackStreamMock).not.toHaveBeenCalled();
+      expect(deliverRepliesMock).toHaveBeenCalledOnce();
+      expectDeliverReplyCall(0, FINAL_REPLY_TEXT);
+    }
+    expect(emitSlackMessageSentHooksMock).toHaveBeenNthCalledWith(
+      1,
       expect.objectContaining({
         content: "acknowledged narration",
         success: true,
@@ -2579,4 +2588,30 @@ it.each([
     expect(draftStream.forceNewMessage).toHaveBeenCalled();
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
+
+it.each([
+  { turn: "explicit mention", mention: { MentionSource: "explicit_bot" }, records: true },
+  { turn: "passive room turn", mention: { MentionSource: "none" }, records: false },
+])(
+  "records thread participation while a failing $turn runs only when addressed",
+  async ({ mention, records }) => {
+    let recordedWhileRunning: unknown[][] = [];
+    mockedReplyOptionEvents = [
+      {
+        kind: "checkpoint",
+        run: async () => {
+          recordedWhileRunning = [...recordSlackThreadParticipationMock.mock.calls];
+        },
+      },
+    ];
+    mockedDispatchError = new Error("agent dispatch failed");
+    await expect(dispatch({ ctxPayload: { ChatType: "channel", ...mention } })).rejects.toThrow(
+      "agent dispatch failed",
+    );
+    const expected = records
+      ? [["default", "C123", THREAD_TS, { agentId: "agent-1", teamId: undefined }]]
+      : [];
+    expect(recordedWhileRunning).toEqual(expected);
+    expect(recordSlackThreadParticipationMock.mock.calls).toEqual(expected);
+  },
+);

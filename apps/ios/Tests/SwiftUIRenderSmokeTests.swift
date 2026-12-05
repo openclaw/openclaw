@@ -58,6 +58,25 @@ struct SwiftUIRenderSmokeTests {
         }
     }
 
+    @Test @MainActor func `Dashboard page without a Dashboard builds the Connection screen`() {
+        var windows: [UIWindow] = []
+        defer { windows.forEach { $0.isHidden = true } }
+
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let appModel = NodeAppModel()
+            let gatewayController = GatewayConnectionController(appModel: appModel, startDiscovery: false)
+
+            let root = DashboardPageScreen(path: "/workboard", title: "Workboard")
+                .environment(AppAppearanceModel())
+                .environment(appModel)
+                .environment(appModel.voiceWake)
+                .environment(gatewayController)
+                .preferredColorScheme(scheme)
+
+            windows.append(Self.host(root))
+        }
+    }
+
     @Test @MainActor func `local device settings build across device widths and text sizes`() {
         var windows: [UIWindow] = []
         defer { windows.forEach { $0.isHidden = true } }
@@ -98,7 +117,8 @@ struct SwiftUIRenderSmokeTests {
         }
     }
 
-    @Test @MainActor func `settings Licenses destination builds in light and dark mode`() {
+    @Test @MainActor func `settings Licenses destination builds in light and dark mode`() throws {
+        let document = try #require(LicenseDocumentLoader.bundledDocuments().first)
         var windows: [UIWindow] = []
         defer { windows.forEach { $0.isHidden = true } }
 
@@ -116,6 +136,9 @@ struct SwiftUIRenderSmokeTests {
             .preferredColorScheme(scheme)
 
             windows.append(Self.host(root, size: CGSize(width: 393, height: 852)))
+            let detail = NavigationStack { LicenseDocumentDetailView(document: document) }
+                .preferredColorScheme(scheme)
+            windows.append(Self.host(detail, size: CGSize(width: 393, height: 852)))
         }
     }
 

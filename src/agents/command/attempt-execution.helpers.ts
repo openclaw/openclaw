@@ -266,7 +266,7 @@ export function resolveFallbackRetryPrompt(params: {
   if (!params.sessionHasHistory && !prelude) {
     return params.body;
   }
-  // Retain the original task: failed history may not contain enough context to reconstruct it. (#65760)
+  // Retain the original task: failed history may not contain enough context to reconstruct it.
   const retryMarked = `[Retry after the previous model attempt failed or timed out]\n\n${params.body}`;
   return prelude ? `${prelude}\n\n${retryMarked}` : retryMarked;
 }

@@ -18,7 +18,7 @@ import { placeComposerDictation } from "./composer-dictation-session.ts";
 
 afterEach(() => resetComposerFixture());
 
-function renderComposer(overrides: Partial<ChatComposerProps> = {}) {
+function renderComposer(overrides: Partial<ChatComposerProps>) {
   const view = renderComposerFixture(overrides);
   return { ...view, onSend: view.props.onSend, onDraftChange: view.props.onDraftChange };
 }
@@ -185,7 +185,10 @@ describe("renderChatComposer controls", () => {
   function renderDictatingComposer({
     submitDisabledReason,
     finalizing = false,
-  }: { submitDisabledReason?: string; finalizing?: boolean } = {}) {
+  }: {
+    submitDisabledReason?: string;
+    finalizing?: boolean;
+  }) {
     let draft = "Typed beginning";
     const onSend = vi.fn();
     const { container, props } = renderComposer({

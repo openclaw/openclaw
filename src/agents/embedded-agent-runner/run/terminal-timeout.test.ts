@@ -8,6 +8,7 @@ import {
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { buildRunEntryTerminal, resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
+import { createUsageAccumulator, type UsageAccumulator } from "../usage-accumulator.js";
 import {
   markEmbeddedRunAuthProfileSuccess,
   reportEmbeddedRunSuccessfulAuthBinding,
@@ -35,7 +36,11 @@ vi.mock("./auth-profile-success.js", () => ({
   reportEmbeddedRunSuccessfulAuthBinding: vi.fn(),
 }));
 
-async function resolveTerminal(overrides: Partial<EmbeddedRunAttemptResult>, commentary?: string) {
+async function resolveTerminal(
+  overrides: Partial<EmbeddedRunAttemptResult>,
+  commentary?: string,
+  usageAccumulator?: UsageAccumulator,
+) {
   const assistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
     content: [
@@ -67,6 +72,7 @@ async function resolveTerminal(overrides: Partial<EmbeddedRunAttemptResult>, com
     attempt,
     currentAttemptCompletedAssistant: attempt.currentAttemptCompletedAssistant,
     terminalState: input.terminalState,
+    ...(usageAccumulator ? { usageAccumulator } : {}),
   });
   const timeout = resolveEmbeddedRunTerminalTimeout({
     ...input,
@@ -158,6 +164,17 @@ it.each(["compaction", "tool_execution"] as const)(
     expect(reportEmbeddedRunSuccessfulAuthBinding).not.toHaveBeenCalled();
   },
 );
+
+it("reports the run tool summary in timeout metadata", async () => {
+  const attemptToolSummary = { calls: 1, tools: ["read"], failures: 0 };
+  const toolSummary = { calls: 3, tools: ["grep", "read"], failures: 1 };
+  const usageAccumulator = Object.assign(createUsageAccumulator(), { toolSummary });
+
+  const { input, result } = await resolveTerminal({}, undefined, usageAccumulator);
+
+  expect(input.prepared.attemptToolSummary).toStrictEqual(attemptToolSummary);
+  expect(result.meta.toolSummary).toStrictEqual(toolSummary);
+});
 
 it("names the run limit that fired and how to raise it", async () => {
   const { result } = await resolveTerminal({

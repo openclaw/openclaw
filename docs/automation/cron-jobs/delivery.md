@@ -17,7 +17,7 @@ Where a finished run sends its output, what happens when a run or a delivery fai
 | ---------- | ------------------------------------------------------------------ |
 | `announce` | Send the result, then record confirmed delivery in the destination |
 | `webhook`  | POST finished event payload to a URL                               |
-| `none`     | No automatic conversation result or notification                   |
+| `none`     | No automatic notification or delivery to another chat              |
 
 A successful primary webhook run with no nonblank summary intentionally skips the POST and records `deliverySuppressionReason: "empty"`, matching announce delivery's optional-output contract. Execution errors still send the error event even without a summary.
 
@@ -44,12 +44,13 @@ A newly committed visible result refreshes the destination's idle freshness, so 
 - Delivery to a different chat or topic writes the result **only in the destination**, not in the creating chat.
 - With no external route, such as a WebChat-created job, the creating conversation receives the result.
 - Jobs created through the CLI or older releases also get a destination transcript when they deliver to a chat, even without a creating conversation.
-- `none` and `webhook` do not write a conversation result.
+- Neither `none` nor `webhook` adds a message to a separate destination chat.
 
 If the destination chat belongs to a different agent, the result is sent but not added to either agent’s conversation.
 Channel-native payloads without a text projection are sent without a conversation entry and record a warning. Without an external route, they are **Not delivered**.
 
 Execution context is separate: `isolated` starts without conversation history, `current` reads bounded creating-conversation context in a child run of that conversation, and `session:<key>` uses a persistent execution session. The private run transcript and tool history are not copied into the destination.
+With `session:<key>` and delivery `none`, a normal final reply still appears in the conversation where the job ran. No message-tool send is needed to put it there.
 When a persistent execution session is already the destination conversation, its final assistant message is the result; OpenClaw does not append a second copy.
 For an announcement without an external route, committing that result also satisfies required delivery for the persistent-session run.
 
@@ -57,7 +58,7 @@ Editing explicit delivery coordinates moves future results to that chat or topic
 
 With no external route, the conversation commit itself completes delivery. WebChat receives the committed result immediately and returns the same message from `chat.history` after reconnect. Failed or uncertain external sends do not add a conversation result. Uncertain sends record a warning and are not blindly replayed. If the channel confirms delivery but the conversation write fails, delivery remains successful and the run records a warning that the result was not added to the conversation.
 
-Conversation results and notifications share silent-reply handling. Suppressing a caption preserves attached media, and internal control tokens stay out of history. `none` disables automatic results and notifications; primary `webhook` delivery remains an external-only mode.
+Conversation results and notifications share silent-reply handling. Suppressing a caption preserves attached media, and internal control tokens stay out of history. `none` disables automatic delivery; primary `webhook` delivery remains an external-only mode.
 
 Do not set `delivery.channel: "webchat"`: internal conversation coordinates are not channel delivery targets. Leave the external route unset to deliver to the creating WebChat conversation.
 
@@ -110,18 +111,12 @@ structured-media delivery keep their existing rules.
 
 A send to the delivery target does not end the job's turn unless it sets `final: true`, so steps after the send, such as updating a state file, still run.
 
-Scheduled `message` actions use the Gateway that owns the live run. Keep the
-job's account, channel, target, and configured delivery route, but do not supply
-per-call `gatewayUrl` or `gatewayToken` fields. Ordinary and standalone message
-calls can still use those fields. To recover an existing trusted job whose
-prompt or template supplies them, edit only that prompt or template to remove
-the two fields, then run the same job again. A Gateway action reports
-`Scheduled message actions require the active bound Gateway. Remove per-call
-gatewayUrl and gatewayToken fields and retry.` until those fields are removed;
-without a scheduler-host binding it reports `Scheduled message actions require
-an active bound Gateway.` Run the job on its owning Gateway instead of copying
-connection fields into the prompt. The next send then uses the live binding,
-including current cancellation and tool-policy withdrawal.
+Scheduled `message` actions use the Gateway that owns the live run, including
+its current cancellation and tool-policy withdrawal. Agent tools have no
+per-call Gateway URL or token; a prompt or template that still names
+`gatewayUrl` or `gatewayToken` runs normally and those fields are ignored.
+Without a scheduler-host binding, a scheduled action reports `Scheduled message
+actions require an active bound Gateway.` Run the job on its owning Gateway.
 
 When an agent creates an isolated reminder from an active chat, OpenClaw stores the preserved live delivery target for the fallback announce route. If it must recover a saved route, it reads the selected agent’s session store—even when the session key is the unqualified `global` alias. Explicit delivery targets still take precedence. When a [default destination](#default-destinations) applies to the job's creator or agent, no chat route is stored and the default is used instead. Internal session keys may be lowercase; provider delivery targets are not reconstructed from those keys when current chat context is available.
 
@@ -208,6 +203,8 @@ A model-backed run can finish successfully even when its final reply says the re
 
 Execution failures use one scheduler-owned threshold and cooldown policy. A job with an existing failure route is covered by default from its first failure, with a 1-hour cooldown between different failures. The same unresolved failure is raised again at most once a day, so a failed fix is noticed on the next run of a daily or weekly job. The route can be a resolved failure destination or the job's primary announce target. A job created from a conversation always has that conversation to notify. Other jobs with no such route stay quiet unless a per-job or global `failureAlert` object explicitly activates the policy.
 
+When delivery was requested, an execution-failure alert in chat also says whether a message from the run reached its destination. It names the run's primary channel when known, even if the alert goes to a different channel. A progress update counts as a message; it does not mean the final report arrived. If delivery cannot be confirmed, the alert says so. Webhook messages are unchanged.
+
 A timed one-shot job that ends after a permanent failure or exhausted retries notifies on that final failure without waiting for the consecutive-failure threshold or the cooldown. A watcher-fired `on-exit` job ends on any execution error, including a transient one: retrying would rerun the watched command. Eligible owned jobs receive a repair request in their owner conversation; other jobs use the enabled failure-alert route. Operator cancellations and runs retired by a Gateway restart send no repair or alert. Removing a job also stops its pending or running repair notice. Editing the job does not stop the notice.
 
 Repeated failures with the same cause form one incident and do not send repeated alerts, even after the cooldown expires or the Gateway restarts. A changed cause or destination can send a new alert after the cooldown. A successful run clears the incident and its cooldown without sending a notification, so the next failure can alert again; the recovery stays visible in automation history. Skipped runs and unknown delivery outcomes do not establish recovery. A successful quiet trigger check can recover a trigger failure, but cannot establish that a previously failed payload has recovered.
@@ -262,8 +259,6 @@ While a provider network failure, request timeout, overload, rate limit, or serv
 Script setup refreshes retired tools after a plugin reload before execution begins. If that recovery fails, the alert explains that tools could not be refreshed and the script did not run, then points to automation history and plugin status. A monitor that could not run has no new evidence about the system it monitors.
 
 A provider rejection of an unsupported model records `model_not_found` in the job state and run history. The failure notice points to `openclaw doctor --fix` for provider-declared retirements, or changing/removing the automation's model override. Known retired automation model routes fail before another inference request. Doctor replaces an override with the provider's declared successor when the agent's model policy allows it. Without a declared successor, it clears the override so the job inherits the agent default. If a pinned override's successor is disallowed, Doctor retains the reference and reports the required policy change. A missing account catalog entry or a discovery outage alone does not authorize a migration.
-
-When a run is refused because its automation has no recorded inference account, direct chat failure alerts name the cause and repair without naming the stored account. Owner-conversation repair requests still include the last error so the agent can identify and repair the account selection; generated repair replies are not covered by the direct-alert redaction. Automation history keeps the full refusal; webhook failure routes receive the raw last error as before.
 
 A failed run never turns a job off. A recurring job keeps its schedule, waits out its error backoff, and records the last error; a successful run resets the failure streak. A one-shot job ends after its final attempt. Only repeated schedule-computation failures auto-disable a job: after 3 errors it records `state.autoDisabled.reason` as `schedule-errors`, which `openclaw doctor` reports, and its owning agent receives a notice. Jobs disabled by earlier releases can still carry `consecutive-failures`. Raw errors stay in automation history. After fixing the cause, run `openclaw automations enable <jobId>`; enabling clears the recorded reason and failure streaks. Because disabled jobs are hidden by the default list, use `openclaw automations list --all` to inspect them.
 

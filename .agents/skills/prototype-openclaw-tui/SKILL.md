@@ -47,8 +47,8 @@ recipes joined only by the tmux comparison loop.
    output; tmux must provide the PTY.
 7. Iterate on the harness with the launcher's `--refresh` mode. Replace the
    comparison grid in the existing session without reopening the user's terminal.
-8. After the user chooses a direction, carry the decision into production code
-   with normal tests and validation. Remove or separately capture the prototype.
+8. Record the chosen direction at handoff. Implement it in production only
+   if the task includes implementation; use normal tests and validation then.
 
 ## Launch the comparison grid
 

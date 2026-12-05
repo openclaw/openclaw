@@ -312,6 +312,47 @@ it("rejects an overdue hosted retry after native worker pricing", () => {
   ).toThrow(/compact hybrid node test plan exceeds the existing .* deadline/);
 });
 
+it("keeps individually admissible hosted retries in separate hourly jobs", () => {
+  vi.stubEnv("CI", "true");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
+  const names = new Set(["agentic-agents-tools", "agentic-command-support"]);
+  // Either retry fits an hour; together they leave no room for a whole config in a two-hour job.
+  const hostedSeconds = 60 * 60;
+  const readTimings = testTimings.readCompactGroupTimings;
+  vi.spyOn(testTimings, "readCompactGroupTimings").mockImplementation((profile) => ({
+    ...readTimings(profile),
+    "changed-agentic-agents-tools": profile === "github" ? hostedSeconds : 20,
+    "changed-agentic-command-support": profile === "github" ? hostedSeconds : 20,
+  }));
+  const selectedOptions = {
+    ...options,
+    runnerBackend: "hybrid",
+    compactMode: "pull-request" as const,
+    mainValidation: true,
+    includePrExemptRuntimeTests: false,
+    includeReleaseOnlyToolingShards: true,
+    compactNodeJobCap: 75,
+  };
+  const owners = createNodeTestShards(selectedOptions).filter((owner) =>
+    names.has(owner.shardName),
+  );
+  expect(owners).toHaveLength(2);
+  const jobs = createNodeTestShardBundles(selectedOptions);
+  const retained = jobs.filter((job) => job.groups.some((group) => names.has(group.shard_name)));
+  expect(retained).toHaveLength(2);
+  expect(
+    retained
+      .flatMap((job) =>
+        job.groups
+          .filter((group) => names.has(group.shard_name))
+          .flatMap((group) => group.includePatterns ?? []),
+      )
+      .toSorted(),
+  ).toEqual(owners.flatMap((owner) => owner.includePatterns ?? []).toSorted());
+  expect(jobs.filter((job) => !job.requiresDist).length).toBeLessThanOrEqual(75);
+});
+
 describe("scripts/lib/ci-node-test-plan.mts", () => {
   type TestGroup = CompactNodeTestShard["groups"][number];
 
@@ -330,11 +371,49 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
 
   const DEFAULT_NODE_TEST_RUNNER = "blacksmith-8vcpu-ubuntu-2404";
 
-  it.each([
+  it.each<{
+    label: string;
+    mainValidation?: boolean;
+    seconds: number;
+    admitted: boolean;
+    retrySeconds?: number;
+    firstTimeout?: number;
+    secondTimeout?: number;
+  }>([
     { label: "hourly", mainValidation: true, seconds: 180, admitted: true },
     { label: "ordinary", mainValidation: undefined, seconds: 180, admitted: false },
     { label: "over-budget hourly", mainValidation: true, seconds: 211, admitted: false },
     { label: "planner-proof", mainValidation: true, seconds: 80, admitted: false },
+    {
+      label: "retry at deadline",
+      mainValidation: true,
+      seconds: 180,
+      retrySeconds: 600,
+      admitted: true,
+    },
+    {
+      label: "retry over deadline",
+      mainValidation: true,
+      seconds: 180,
+      retrySeconds: 601,
+      admitted: false,
+    },
+    {
+      label: "shorter retry deadline",
+      mainValidation: true,
+      seconds: 180,
+      retrySeconds: 601,
+      secondTimeout: 60,
+      admitted: false,
+    },
+    {
+      label: "shorter second retry deadline",
+      mainValidation: true,
+      seconds: 180,
+      retrySeconds: 601,
+      firstTimeout: 60,
+      admitted: false,
+    },
   ])("keeps $label tooling within its budget during final packing", (scenario) => {
     const jobs = [1, 2].map((index): CompactNodeTestShard => ({
       checkName: `checks-node-tooling-${index}`,
@@ -343,7 +422,7 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
       requiresDist: false,
       planConcurrency: 1,
       predictedSeconds: scenario.seconds,
-      timeoutMinutes: 20,
+      timeoutMinutes: index === 2 ? (scenario.secondTimeout ?? 20) : (scenario.firstTimeout ?? 20),
       env: { OPENCLAW_VITEST_MAX_WORKERS: "2" },
       groups: [
         {
@@ -359,11 +438,18 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
         },
       ],
     }));
+    const retrySeconds = scenario.retrySeconds;
     const packingOptions = {
       compactJobCap: 1,
       runnerBackend: "hybrid",
       mainValidation: scenario.mainValidation,
       estimateGroupSeconds: () => scenario.seconds,
+      ...(retrySeconds === undefined
+        ? {}
+        : {
+            canShare: (groups: TestGroup[], timeoutMinutes: number) =>
+              groups.length * retrySeconds <= timeoutMinutes * 60,
+          }),
     };
     if (!scenario.admitted) {
       expect(() => packCompactNodeTestJobsToCapacity(jobs, packingOptions)).toThrow(

@@ -17,6 +17,7 @@ import {
   isNativeCliLoginAttestationEnabled,
   resolveNativeCliLoginOwner,
 } from "../cli-credentials.js";
+import { readLiveCliForkRequester, type LiveCliForkRequester } from "../cli-fork-requester.js";
 import { resolveCliChildEnv } from "./execution-env.js";
 import { resolveCliExecutionTarget } from "./execution-target.js";
 import type { PreparedCliRunContext } from "./types.js";
@@ -29,6 +30,7 @@ export type CliHistoryAdmission = {
   target?: SessionTranscriptRuntimeTarget;
   /** The requesting user entry in this fork's admitted transcript, when present. */
   forkRequesterUserEntryId?: string;
+  liveForkRequester?: LiveCliForkRequester;
   /** Fingerprint of the identified account; absent for an unidentified login. */
   accountFingerprint?: string;
   /** True when the account comes from an attested native CLI login. */
@@ -59,7 +61,7 @@ function resolvePreparedChildEnv(
 }
 
 /**
- * Saved history never moves from one identified CLI account to another (#140294). The session
+ * Saved history never moves from one identified CLI account to another. The session
  * records the first identified account that runs it; a later turn under a different or
  * unidentified account runs without saved history, and the session stays refused until `/new`
  * starts a new session id. Turns written by other runtimes or by an unidentified login before
@@ -165,7 +167,15 @@ export async function admitCliHistoryAccount(
   );
   return {
     replaysHistory,
-    ...(replaysHistory ? { target: source, forkRequesterUserEntryId } : {}),
+    ...(replaysHistory
+      ? {
+          target: source,
+          forkRequesterUserEntryId,
+          liveForkRequester: forkRequesterUserEntryId
+            ? readLiveCliForkRequester(target, provider, forkRequesterUserEntryId)
+            : undefined,
+        }
+      : {}),
     ...(accountFingerprint ? { accountFingerprint } : {}),
     bindsNativeLogin: nativeLoginOwner !== undefined,
   };

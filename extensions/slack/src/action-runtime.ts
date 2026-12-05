@@ -585,11 +585,11 @@ export async function handleSlackAction(
         const text = await slackActionRuntime.applySlackMessageEdit(
           channelId,
           messageId,
-          context?.preparedEditText ?? content ?? "",
+          content ?? "",
           {
             ...buildActionOpts("write", teamId),
             blocks,
-            ...(context?.preparedEditText !== undefined ? { textIsSlackMrkdwn: true } : {}),
+            preparedEditText: context?.preparedEditText,
           },
         );
         return slackResults.slackPostMutationResult(target, account.accountId, messageId, text);
@@ -789,4 +789,3 @@ export async function handleSlackAction(
 
   throw new Error(`Unknown action: ${action}`);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

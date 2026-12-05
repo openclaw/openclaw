@@ -61,6 +61,7 @@ async function buildRuntimeContext(
     sessionKey,
   });
   const compactCurrent = params.runtimeContext?.compactCurrent;
+  const setPermissionModeV1 = params.runtimeContext?.setPermissionModeV1;
   if (!sessionKey && !agentId) {
     return undefined;
   }
@@ -146,6 +147,17 @@ async function buildRuntimeContext(
         }).complete(request);
       },
     },
+    ...(setPermissionModeV1 &&
+    params.sessionTarget &&
+    command.requireAuth === true &&
+    params.isAuthorizedSender
+      ? {
+          setPermissionModeV1: async (request) => {
+            assertInvocationCurrent();
+            await setPermissionModeV1(request, invocationSignal);
+          },
+        }
+      : {}),
     ...(compactCurrent && params.sessionTarget
       ? {
           // Command capabilities require this live invocation; retained references fail closed.

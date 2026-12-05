@@ -11,13 +11,12 @@ import { bindMcpAppResourceHandlers, OpenClawAppBridge } from "./mcp-app-bridge.
 import { McpAppConfirmation } from "./mcp-app-confirm-solid.tsx";
 import { createMcpAppConfirm } from "./mcp-app-confirm.ts";
 import {
-  buildMcpAppHostCapabilities,
-  dispatchMcpAppMessage,
   MCP_APP_MESSAGE_EVENT,
   MCP_APP_FILE_OPEN_EVENT,
   type McpAppFileOpenEventDetail,
   type McpAppMessageEventDetail,
-} from "./mcp-app-security.ts";
+} from "./mcp-app-pane-events.ts";
+import { buildMcpAppHostCapabilities, dispatchMcpAppMessage } from "./mcp-app-security.ts";
 import { mockMcpSandboxProxyReady, mountView } from "./mcp-app-view.test-support.ts";
 
 const transportMocks = vi.hoisted(() => ({ next: undefined as (() => unknown) | undefined }));

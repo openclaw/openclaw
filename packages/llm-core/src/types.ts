@@ -339,6 +339,8 @@ export interface Usage {
    * Omitted on older transcripts and adapters that do not report completeness.
    */
   usageReport?: { state: "available" | "unavailable" };
+  /** Measured output generation rate for a local model call, excluding prompt processing. */
+  generationTokensPerSecond?: number;
   /** Exact context snapshot for the final provider iteration. */
   contextUsage?:
     | { state: "available"; promptTokens: number; totalTokens: number }
@@ -569,6 +571,11 @@ export interface AssistantMessage {
   errorCode?: string;
   /** Transport-owned repair outcome; execution owns whether a deferred request can replay. */
   itemConflictRecovery?: "deferred" | "recovered" | "failed";
+  /**
+   * Transport-owned: the provider rejected an item this request carried from earlier history
+   * (before the request's newest input). The provider's own position label, e.g. `messages.3`.
+   */
+  rejectedEarlierItem?: string;
   errorType?: string;
   errorBody?: string;
   /** Provider retry floor before diagnostic clipping; null means too large to represent. */
@@ -631,6 +638,8 @@ export interface PreparedSystemPrompt {
   readonly text: string;
   readonly stripped: string;
   readonly instructions: string;
+  /** A null relocation records that the prompt has no movable Runtime block. */
+  readonly relocation?: Readonly<{ remainingPrompt: string; relocatable: string }> | null;
 }
 
 export interface Context {
@@ -872,6 +881,8 @@ export interface Model<TApi extends Api = Api> {
   api: TApi;
   provider: Provider;
   baseUrl: string;
+  /** This provider is configured as a relay for hosted inference. */
+  remote?: true;
   reasoning: boolean;
   /**
    * Maps OpenClaw thinking levels to provider/model-specific values.
@@ -911,6 +922,8 @@ export interface Model<TApi extends Api = Api> {
         : never;
   /** Provider-documented media input limits used by attachment preprocessing. */
   mediaInput?: ModelDataMediaInputConfig;
+  /** Image accounting selected by the provider for the resolved request route. */
+  imageTokenProfile?: "openai-astra-patches";
 }
 
 export interface ImagesModel<TApi extends ImagesApi = ImagesApi> extends Omit<

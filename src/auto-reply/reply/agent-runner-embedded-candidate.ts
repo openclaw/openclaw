@@ -39,6 +39,7 @@ import {
 export async function runEmbeddedFallbackCandidate(
   params: AgentFallbackCandidateCommonParams & {
     candidateAgentRuntime: string;
+    candidateThinkingExplicit?: boolean;
     effectiveRun: AgentFallbackCandidateCommonParams["candidateRun"];
     directBlockDeliveries: DirectBlockDelivery[];
     getLifecycleGeneration: () => string;
@@ -83,6 +84,7 @@ export async function runEmbeddedFallbackCandidate(
     ...params.candidateRun,
     ...params.candidateFastMode,
     thinkLevel: params.candidateThinkLevel,
+    thinkingExplicit: params.candidateThinkingExplicit,
   };
   const runBaseParams = await buildEmbeddedRunExecutionParams({
     run: candidateRun,
@@ -169,7 +171,6 @@ export async function runEmbeddedFallbackCandidate(
           });
           return flushed.outcome;
         },
-        ...params.scheduledInference?.runParams(params.provider),
         lifecycleGeneration: params.getLifecycleGeneration(),
         allowGatewaySubagentBinding: true,
         cronCreatorAuthorityCapability: turn.opts?.cronCreatorAuthorityCapability,
@@ -365,10 +366,6 @@ export async function runEmbeddedFallbackCandidate(
           : undefined,
       };
       embeddedRunParams.onSuccessfulAuthProfile = (profileId) => {
-        const scheduled = params.scheduledInference?.runParams(params.provider);
-        if (scheduled && "onSuccessfulAuthProfile" in scheduled) {
-          scheduled.onSuccessfulAuthProfile?.(profileId);
-        }
         maintenanceAuthProfile = {
           authProfileId: profileId,
           authProfileIdSource: profileId
@@ -378,7 +375,6 @@ export async function runEmbeddedFallbackCandidate(
             : undefined,
         };
       };
-      params.scheduledInference?.assertCandidate(params.provider, false);
       return runEmbeddedAgent(embeddedRunParams);
     });
     const resultCompactionCount = Math.max(0, result.meta?.agentMeta?.compactionCount ?? 0);

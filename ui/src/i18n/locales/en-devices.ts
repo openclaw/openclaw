@@ -73,13 +73,16 @@ const enDevices = {
       autoPaired: "auto-paired",
       openclawIdLabel: "Access",
       openclawIdManaged:
-        "Connects through OpenClaw ID. Manage people on the Access page, and your own browsers under Your devices in the account menu.",
+        "Connects through OpenClaw ID. Manage people on the Access page, and your own browsers under Signed-in devices in the account menu.",
       openclawIdOpen: "Open Access",
       versionDrift: "Version drift",
       versionDriftTitle:
         "Device {nodeVersion}; Gateway {gatewayVersion}. Update the older version to match.",
       workerVersion: "Device software {version}",
       workerMissing: "Device software missing",
+      backgroundStopUnavailable: "Background Stop limited",
+      backgroundStopUnavailableTitle:
+        "Update OpenClaw on this device and reconnect it to confirm background-command termination when someone loses access. Run openclaw update, then openclaw node restart on a headless node.",
       workerMissingTitle:
         "Required device software is missing. Start a new session on this device to reinstall it.",
       manualWake: "Manual wake required",

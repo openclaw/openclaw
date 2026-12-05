@@ -522,8 +522,8 @@ const enSettings = {
     hideValue: en.configForm.hideValue,
     revealValue: en.configForm.revealValue,
     unsupportedType: "Unsupported type: {type}. Use Raw mode.",
-    structuredSecretRaw: "Structured value (SecretRef) - use Raw mode to edit",
-    structuredSecretFile: "Structured value (SecretRef) - edit the config file directly",
+    structuredSecretRaw: "Edit reference in Raw.",
+    structuredSecretFile: "Edit reference in config file.",
     environmentSecret: "From environment · {name}",
     defaultValue: en.configForm.defaultValue,
     useDefaultValue: "Use default ({value})",
@@ -535,10 +535,10 @@ const enSettings = {
     enumAuto: "Auto",
     nullValue: "null",
     jsonValue: "JSON value",
-    invalidJson: "Enter valid JSON before leaving this field.",
-    invalidString: "Enter a value that matches this setting’s constraints.",
-    invalidNumber: "Enter a value within the allowed range and step.",
-    draftRejected: "This setting could not be saved. Your draft is still here.",
+    invalidJson: "Enter a JSON value this setting accepts.",
+    invalidString: "Enter a value this setting accepts.",
+    invalidNumber: "Check the number, including the allowed range and step size.",
+    draftRejected: "Couldn’t save this setting. Your draft is still here.",
     unsupportedArray: "Unsupported array schema. Use Raw mode.",
     add: "Add",
     removeItem: "Remove item",
@@ -552,12 +552,12 @@ const enSettings = {
     secretDroppedOnConnectionChange: "{field} wasn't saved because the connection changed",
     secretReview: "Review",
     renameDuplicateKey: "This key is already in use.",
-    renameInvalidKey: "Choose a key that matches this setting’s constraints.",
+    renameInvalidKey: "Enter a key this setting allows.",
     renameChangeRejected:
-      "The containing setting did not accept this rename. Review its documentation and constraints before trying another name.",
+      "This setting doesn’t allow that rename. Check which keys it allows before trying again.",
     renameRedactedBlocked:
       "This entry holds a stored secret. Add the new key with its value, then remove this one.",
-    schemaUnavailable: "Schema unavailable.",
+    schemaUnavailable: "The form doesn’t have the information it needs to show these settings.",
     unsupportedSchema: "Unsupported schema. Use Raw.",
     unsupportedNode: "Unsupported schema node. Use Raw mode.",
     editInAdvancedRaw: "Edit this setting in the Raw tab of Advanced settings.",
@@ -715,7 +715,9 @@ const enSettings = {
     catalogFallback: "Couldn’t load the tool catalog. Showing built-in tools instead.",
     previewTitle: "Tool preview",
     previewSubtitle:
-      "Based on saved session settings and discovered tools. Availability is checked before each reply, when more tools may become available. Saved changes may take time to appear; unsaved edits aren’t included. Session:",
+      "Based on saved session settings and discovered tools. Availability is checked before each reply, when more tools may become available. Saved changes may take time to appear; unsaved edits aren’t included.",
+    previewSession: "Session:",
+    previewSessionKey: "Session key:",
     noSession: "No session",
     switchAgent: "Switch to this agent’s session to view its tool preview.",
     previewLoading: "Loading preview…",
@@ -1080,17 +1082,19 @@ const enSettings = {
     errors: {
       title: "Profile needs attention",
       profileId:
-        "Use a profile ID that starts with a letter or number and contains only letters, numbers, hyphens, or underscores.",
-      profileExists: "Choose another profile ID; this one already exists.",
+        "Start the profile ID with a letter or digit. Use up to 64 characters: A–Z, a–z, 0–9, hyphens, or underscores.",
+      profileExists: "This profile ID is already in use. Enter a different ID.",
       profileMissing: "This profile changed or was removed. Reload the page and try again.",
       backend: "Enter a Crabbox backend, such as aws, azure, or hetzner.",
       target:
         "Use an operating system ID of up to 64 characters without surrounding spaces, or choose Provider default.",
-      warmImage: "Warm images require Linux. Choose Linux, Auto, or Off before saving.",
-      machineClass: "Enter a machine class of 1 to 128 characters.",
-      ttl: "Enter a positive Go duration for max lifetime, such as 8h or 90m.",
-      idleTimeout: "Enter a positive Go duration for idle stop, such as 45m.",
-      binary: "Enter an absolute Crabbox binary path or leave the field empty.",
+      warmImage:
+        "Warm images require Linux. To keep this operating system, set Warm images to Auto or Off.",
+      machineClass: "Enter 1 to 128 characters for Device class.",
+      ttl: "For Max lifetime, enter a time greater than zero with a unit, such as 8h or 90m.",
+      idleTimeout:
+        "For Idle stop, enter a time greater than zero with a unit, such as 45m for 45 minutes.",
+      binary: "Enter the full path to the Crabbox executable, or leave Crabbox binary empty.",
       setupEnv:
         "Enter at most 16 unique POSIX environment variable names. CRABBOX_ENV_ALLOW is reserved.",
       repository: "Enter a valid repository identity, such as github.com/acme/app.",
@@ -1100,9 +1104,9 @@ const enSettings = {
       setupEnvRequiresSetup: "Enter a setup command or clear the setup environment names.",
       readyWorkers: "Enter a whole number of zero or more, or leave ready cloud devices empty.",
       suspendAfter:
-        "Enter a duration of at least 1m, such as 45m or 2h, or leave suspend after empty.",
+        "Enter at least 1 minute for Suspend after, using a unit as in 45m or 2h. Or leave it empty.",
       saveFailed: "Couldn’t save the profile. Reload the config and try again.",
-      deleteFailed: "Couldn’t delete the profile. Reload the config and try again.",
+      deleteFailed: "Couldn’t delete the profile. Reload the page and try again.",
     },
   },
   modelProviders: {
@@ -1264,8 +1268,7 @@ const enSettings = {
       saved: "API key saved.",
       verified: "API key saved and verified.",
       checking: "Checking…",
-      checkFailed:
-        "API key saved, but the provider didn’t accept it. {reason} Enter a different key.",
+      checkFailed: "The provider didn’t accept this key. Enter a different one.",
       checkBillingFailed:
         "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then use Test access to try again.",
       checkInconclusive:
@@ -1417,9 +1420,14 @@ const enSettings = {
       disabledHint: "Enable this app to include its models in the picker.",
       signInHint:
         "Open {name} on the computer running OpenClaw and check its sign-in, then check again.",
+      signInCommandHint:
+        "Run {command} in a terminal on the computer running OpenClaw to sign in, then check again.",
+      updateCommandHint:
+        "{name} could not list models. Update it with {command} in a terminal on the computer running OpenClaw, then check again.",
       discoveryHint:
         "Open {name} on the computer running OpenClaw and check its access and sign-in, then check again.",
       toggle: "Use {name}",
+      signIn: "Sign in to {name}",
       check: "Check again",
       checking: "Checking…",
       empty: "No supported coding apps yet.",

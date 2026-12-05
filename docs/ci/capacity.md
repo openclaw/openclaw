@@ -166,6 +166,10 @@ Hybrid recovery changes only the split targets: native bin budgets stay fixed.
 The same split owner retains a separate hosted retry estimate, including complete
 timing generations and worker-specific observations. Each recovered hybrid job
 must also fit its existing deadline after adding hosted preparation once.
+Packing checks that combined retry cost before joining groups, including runtime
+placement, measured rebalancing, and final row-cap compaction. Native overlap
+does not discount the serial hosted retry. Whole-config jobs retain their existing
+120-minute allowance; a merge retains the shorter contributing job deadline.
 
 Hosted tooling packing searches exchanges only for incoming tooling units.
 Other owner groups remain separate anchors that can receive tooling; moving an
@@ -599,7 +603,8 @@ Oversized CLI and Blacksmith agent-support families use the existing file
 splitter, preserving complete inventories and their serial resource policy.
 Precisely selected, source-only CLI, Gateway client/server, and embedded-agent
 jobs use the 16-class when every serial group has one qualified config, one or
-two explicit files, and a two-worker pin or fallback. An explicit wider worker
+two explicit files, and a two-worker pin or fallback. A job-level two-worker cap
+also qualifies when the group has no explicit pin. An explicit wider worker
 pin keeps the planned capacity. Apply this choice after packing; keep complete
 families, unqualified configs, builds, memory floors, and explicit large-runner
 anchors at their planned capacity. Resource-gated tooling tests remain outside
@@ -912,8 +917,9 @@ measured source.
 Use `--runs <n>` to change the run quota, not the seven-day window.
 Use `--repo <owner/repo>` to select a repository, `--out <path>` to write elsewhere,
 or `--dry-run` to report changes without writing. The report separates main and
-release observations, including run IDs, attempts, workflow SHAs, creation dates,
-workflow conclusions, parsed profiles and timing-job counts.
+release observations, with one row per run showing its attempt range, workflow
+SHA, creation date, conclusion, combined profiles and timing-job count. Reporting
+and sample selection share that run's reduction; retries remain one observation.
 
 For a scoped repair using already downloaded main-job logs, use the same
 `refitTestTimings` reducer with verified successful job metadata and the current

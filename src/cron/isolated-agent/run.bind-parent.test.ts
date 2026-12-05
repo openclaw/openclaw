@@ -108,7 +108,7 @@ afterEach(() => {
 });
 
 /**
- * Seeds a pre-#172590 shape: an account policy naming the parent by key, no incarnation.
+ * Seeds a legacy shape: an account policy naming the parent by key, no incarnation.
  * Older jobs may omit agentId and run as the configured default agent.
  */
 async function seedKeyOnlyJob(

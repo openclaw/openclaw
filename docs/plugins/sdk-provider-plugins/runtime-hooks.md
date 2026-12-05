@@ -91,6 +91,8 @@ as an optional second argument. Use that captured config for checks such as
 regional endpoint compatibility instead of reloading global runtime config.
 Existing one-argument hooks remain compatible, and direct callers can omit config.
 
+Providers with profile-specific refresh requirements can implement `isOAuthRefreshConfigured(profile, config)` alongside `refreshOAuth`. Return false if the saved token endpoint and effective config rule out refresh. Status and Doctor then keep the sign-in guidance. This check must not refresh or probe the provider; omitting it preserves the existing provider capability check.
+
 ## Hook examples
 
 Use `prepareRuntimeAuthV2` for credential exchange. Its context includes

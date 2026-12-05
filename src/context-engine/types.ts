@@ -217,7 +217,7 @@ export type TranscriptRewriteReplacement = {
 };
 
 // Local-only: engines consume this shape structurally via rewriteTranscriptEntries;
-// the last named importer was the deleted destructive rewrite path (#115271).
+// the last named importer was the deleted destructive rewrite path.
 type TranscriptRewriteRequest = {
   /** Message entry replacements to apply in one branch-and-reappend pass. */
   replacements: TranscriptRewriteReplacement[];

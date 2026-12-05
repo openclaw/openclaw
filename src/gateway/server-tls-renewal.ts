@@ -29,7 +29,7 @@ export function startGatewayTlsRenewal(params: {
   let pending = Promise.resolve();
   const isCurrent = (expected: number) =>
     enabled && !scheduler.signal.aborted && epoch === expected;
-  const requestRefresh = () => {
+  const scheduleRefresh = (when: { delayMs: number } | { atMs: number }) => {
     const expected = ++epoch;
     refreshJob?.cancel();
     if (!isCurrent(expected)) {
@@ -40,7 +40,7 @@ export function startGatewayTlsRenewal(params: {
     }
     refreshJob = scheduler.schedule({
       id: "gateway:tls-renewal",
-      delayMs: 300,
+      ...when,
       run: () =>
         (pending = pending
           .then(async () => {
@@ -61,6 +61,18 @@ export function startGatewayTlsRenewal(params: {
               throw new Error(next.error ?? "TLS renewal did not produce listener material");
             }
             if (isDeepStrictEqual(options, next.tlsOptions)) {
+              return;
+            }
+            const now = scheduler.now();
+            if (next.validTo.getTime() <= now) {
+              throw new Error(`certificate expired at ${next.validTo.toISOString()}`);
+            }
+            const validFromMs = next.validFrom.getTime();
+            if (validFromMs > now) {
+              params.log.warn(
+                `gateway TLS renewal deferred: certificate is not yet valid; keeping the current certificate and retrying at ${next.validFrom.toISOString()}`,
+              );
+              scheduleRefresh({ atMs: validFromMs });
               return;
             }
             // No await between ownership validation and publication. Every HTTPS
@@ -86,6 +98,7 @@ export function startGatewayTlsRenewal(params: {
           })),
     });
   };
+  const requestRefresh = () => scheduleRefresh({ delayMs: 300 });
   // Inode watches miss certificate symlinks and projected-secret directory swaps.
   // Poll only these accepted paths outside request handling, at most once a second.
   for (const path of paths) {

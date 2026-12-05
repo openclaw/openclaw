@@ -423,12 +423,13 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
             }
     : evaluateStoredEntry;
   const accountObservations: Array<() => boolean> = [];
-  const isCurrent = () =>
+  const isAuthCurrent = () =>
     Date.now() < authValidUntil &&
     (!hasPluginAuth || getActiveSecretsRuntimeSnapshotRevisionState() === pluginAuthRevision) &&
     personalCatalog?.isCurrent() !== false &&
-    (params.isCurrent?.() ?? params.observationConfig === undefined) &&
     accountObservations.every((current) => current());
+  const isCurrent = () =>
+    (params.isCurrent?.() ?? params.observationConfig === undefined) && isAuthCurrent();
   const prepareSelectedAccountCatalog = async (
     assertCurrent: () => void,
     options: {
@@ -677,6 +678,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     authMaterializations: params.preparedRuntimeAuthMaterializations,
     cliRuntimeBindings,
     pluginRegistry: params.pluginRegistry,
+    isAuthCurrent,
     isCurrent,
     assertCurrent: () => {
       if (!isCurrent()) {

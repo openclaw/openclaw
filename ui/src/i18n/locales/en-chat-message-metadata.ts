@@ -68,6 +68,7 @@ const enChatMessageMetadata = {
       unknownDate: "Unknown date",
       usageUnavailable: "Token usage and cost unavailable",
       turnDuration: "Worked for {duration}",
+      generationRate: "{rate} tok/s",
       unattributedSender: en.chat.messages.unattributedSender,
       toolSender: en.chat.messages.toolSender,
       errorSender: en.chat.messages.errorSender,
@@ -90,6 +91,7 @@ const enChatMessageMetadata = {
     },
     systemNotice: {
       modelChanged: "Model changed from {from} to {to}.",
+      movedToProject: "Moved to the {project} project",
       event: "{count} system event",
       events: "{count} system events",
       guardian: {

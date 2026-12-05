@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { Worker } from "node:worker_threads";
 import { listAgentIds, tryResolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
@@ -11,6 +12,7 @@ import {
 } from "./access.js";
 import { RegistryClient } from "./registry-client.js";
 import { KnowledgeRestartError } from "./restart-error.js";
+import { createStorageWorker } from "./storage-client.js";
 import { bindingState, type RegistrySnapshot } from "./store-registry.js";
 import { StoreRuntime } from "./store-runtime.js";
 import {
@@ -52,6 +54,7 @@ export class Stores {
   /** One activation per service lifetime, including use of cached registry facts. */
   onFirstUse?: () => void;
   private readonly runtimes = new Map<string, StoreRuntime>();
+  private preparedWorker?: Worker;
   private readonly provisioning = new Map<string, Promise<RegistrySnapshot>>();
   private readonly fenced = new Set<string>();
   private memo?: Membership;
@@ -74,6 +77,32 @@ export class Stores {
       path.join(api.runtime.state.resolveStateDir(), "knowledge"),
     );
   }
+
+  prepareStorageCode(): (() => Promise<void>) | undefined {
+    if (this.registry.current || this.preparedWorker || !this.current) {
+      return undefined;
+    }
+    const worker = createStorageWorker();
+    this.preparedWorker = worker;
+    const forget = () => {
+      if (this.preparedWorker === worker) {
+        this.preparedWorker = undefined;
+      }
+    };
+    worker.once("error", forget);
+    worker.once("exit", forget);
+    return async () => {
+      if (this.preparedWorker === worker) {
+        forget();
+        await worker.terminate();
+      }
+    };
+  }
+  private takePreparedWorker = () => {
+    const worker = this.preparedWorker;
+    this.preparedWorker = undefined;
+    return worker;
+  };
 
   hostConfig() {
     return this.api.runtime.config.current();
@@ -422,6 +451,7 @@ export class Stores {
           hubPercentile: this.policy.hubPercentile,
         },
         this.policy.operatorRead ? this.changed : undefined,
+        this.takePreparedWorker,
       );
       this.runtimes.set(vaultId, runtime);
     }
@@ -465,6 +495,7 @@ export class Stores {
     const runtimes = [...this.runtimes.values()];
     this.runtimes.clear();
     const stopped = Promise.allSettled([
+      this.takePreparedWorker()?.terminate(),
       ...runtimes.map((runtime) => runtime.retire()),
       settled,
     ]).then(() => (this.current ? undefined : this.registry.close()));
