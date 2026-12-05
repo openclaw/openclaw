@@ -381,6 +381,16 @@ it("releases a rejected stop's deadline and accepts a retry after the host joins
   expect(agent.endpoint.stop().read().status).toBe("fulfilled");
 });
 
+async function waitForActiveHostWork(endpoint: HostedWorkerEndpoint): Promise<void> {
+  const activeWork = (endpoint as unknown as { host: { activeWork: Int32Array } }).host.activeWork;
+  await vi.waitFor(
+    () => {
+      expect(Atomics.load(activeWork, 0)).toBeGreaterThan(0);
+    },
+    { timeout: 5_000, interval: 5 },
+  );
+}
+
 it.runIf(process.platform === "linux")(
   "defers a graceful sibling stop deadline past 10s while a co-hosted endpoint runs synchronous SQLite work",
   async () => {
@@ -430,10 +440,8 @@ it.runIf(process.platform === "linux")(
         },
         {},
       );
-      // Let the worker enter the synchronous SQLite read before retiring the idle sibling.
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 150);
-      });
+      // Wait until the worker actually enters the locked SQLite read before retiring the sibling.
+      await waitForActiveHostWork(sibling.endpoint);
 
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       let stopOp: ReturnType<HostedWorkerEndpoint["stop"]>;
@@ -554,9 +562,7 @@ it.runIf(process.platform === "linux")(
           {},
         )
         .catch((error: unknown) => ({ rejected: error }));
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 150);
-      });
+      await waitForActiveHostWork(sibling.endpoint);
 
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
