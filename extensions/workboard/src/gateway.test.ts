@@ -213,6 +213,12 @@ describe("workboard gateway methods", () => {
       },
     ]);
 
+    const unlinked = await invoke("boards.upsert", { id: "planning", automationJobId: null });
+    expect(unlinked.error).toBeUndefined();
+    const { boards } = await store.listBoards();
+    expect(boards).toMatchObject([{ id: "planning" }]);
+    expect(boards[0]).not.toHaveProperty("automationJobId");
+
     const createRespond = await invoke("cards.create", {
       title: "Investigate queue drift",
       priority: "urgent",

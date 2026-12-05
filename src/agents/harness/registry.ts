@@ -18,6 +18,7 @@ import { AgentHarnessSessionCleanupError } from "./errors.js";
 import type { ReplyQueueInputAdapter } from "./host-private-capabilities.js";
 import type {
   AgentHarness,
+  AgentHarnessImplementation,
   AgentHarnessNativeCompaction,
   AgentHarnessRegistrationOptions,
   AgentHarnessResetParams,
@@ -48,6 +49,14 @@ function getAgentHarnesses() {
 
 export function registerAgentHarness(
   harness: AgentHarness,
+  options?: AgentHarnessRegistrationOptions & { ownerPluginId?: string },
+): void;
+export function registerAgentHarness(
+  harness: AgentHarnessImplementation,
+  options?: AgentHarnessRegistrationOptions & { ownerPluginId?: string },
+): void;
+export function registerAgentHarness(
+  harness: AgentHarnessImplementation,
   options?: AgentHarnessRegistrationOptions & { ownerPluginId?: string },
 ): void {
   const id = harness.id.trim();
@@ -96,7 +105,7 @@ export function getRegisteredAgentHarness(id: string): RegisteredAgentHarness | 
 }
 
 /** Resolves the registry-owned approval identity for the exact registered harness object. */
-export function resolveAgentHarnessOwnerPluginId(harness: AgentHarness): string {
+export function resolveAgentHarnessOwnerPluginId(harness: AgentHarnessImplementation): string {
   const registration = getRegisteredAgentHarness(harness.id);
   if (registration?.harness !== harness) {
     throw new Error(`Agent harness ${harness.id} changed during owner resolution.`);
@@ -106,7 +115,7 @@ export function resolveAgentHarnessOwnerPluginId(harness: AgentHarness): string 
 
 /** Bundled sinks migrate with this host; external sinks retain the shipped question projection. */
 export function resolveAgentHarnessQueueInputAdapter(
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
 ): ReplyQueueInputAdapter {
   const registry = getPluginRegistryForContext();
   const registration = getAgentHarnesses().find((entry) => entry.harness.id === harness.id);
@@ -128,7 +137,7 @@ export function resolveAgentHarnessQueueInputAdapter(
 
 /** Resolves the private Codex compaction bridge from exact registry-owned capability state. */
 export function resolveCodexAgentHarnessNativeCompaction(
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
 ): AgentHarnessNativeCompaction | undefined {
   if (harness.id !== CODEX_NATIVE_COMPACTION_OWNER_ID) {
     return undefined;
@@ -163,7 +172,7 @@ export async function resetRegisteredAgentHarnessSessions(
 ): Promise<void> {
   const current = getPluginRegistryForContext();
   const registries = new Set([...executionRegistries, ...(current ? [current] : [])]);
-  const visited = new Set<AgentHarness>();
+  const visited = new Set<AgentHarnessImplementation>();
   let cleanupError: AgentHarnessSessionCleanupError | undefined;
   for (const registry of registries) {
     await withPluginRuntimeRegistryScope(registry, async () => {
@@ -198,7 +207,7 @@ export async function resetRegisteredAgentHarnessSessions(
   }
 }
 
-async function disposeAgentHarness(harness: AgentHarness): Promise<void> {
+async function disposeAgentHarness(harness: AgentHarnessImplementation): Promise<void> {
   try {
     await runPluginCleanup(harness, () => harness.dispose?.());
   } catch (error) {

@@ -156,7 +156,10 @@ export function createSlackDraftStream(params: {
             threadTs,
             messageTs: messageId,
             onInterveningMessage: () => {
-              if (streamMessage === sentMessage) {
+              if (
+                streamMessage === sentMessage &&
+                (!streamState.stopped || params.replyRootSessionKey)
+              ) {
                 forceNewMessage("human");
               }
             },
@@ -214,7 +217,7 @@ export function createSlackDraftStream(params: {
       preserveHumanReplies = false;
     });
 
-  const discardPendingAndStopTracking = async () => {
+  const stop = async () => {
     await discardPending();
     stopTrackingConversationBoundary();
   };
@@ -222,7 +225,7 @@ export function createSlackDraftStream(params: {
   const clear = async (options?: { preserveHumanReplies?: boolean }) => {
     // Cleanup is best effort if a caller starts another turn before it finishes.
     await lifecycle.clearWithStop(async () => {
-      await discardPendingAndStopTracking();
+      await stop();
       preserveHumanReplies = options?.preserveHumanReplies === true;
     });
   };
@@ -264,7 +267,9 @@ export function createSlackDraftStream(params: {
     update,
     flush: loop.flush,
     clear,
-    discardPending: discardPendingAndStopTracking,
+    // A replacement send stops edits, but the preview can still become a thread parent.
+    discardPending,
+    stop,
     seal,
     forceNewMessage,
     dropDetachedMessages,

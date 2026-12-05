@@ -404,7 +404,8 @@ it("retains the stored PostgreSQL floor when the newest step declares a lower fl
     ...current.agent,
     postgresSteps: [{ version: 44 }, { version: 45, minReader: 43 }],
   };
-  const head = { ...agent, version: 46, postgresSteps: [{ version: 46, minReader: 44 }] };
+  const version = agent.version + 1;
+  const head = { ...agent, version, postgresSteps: [{ version, minReader: 44 }] };
   const messages = evaluateSchemaReaderFloor({
     base: { ...current, agent },
     head: { ...current, agent: head },
