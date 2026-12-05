@@ -41,7 +41,8 @@ vi.mock("../../agents/bash-tools.js", () => ({
   createExecTool: createExecToolMock,
 }));
 
-vi.mock("../../agents/sandbox/context.js", () => ({
+vi.mock("../../agents/sandbox/context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/sandbox/context.js")>()),
   resolveSandboxContext: resolveSandboxContextMock,
 }));
 
