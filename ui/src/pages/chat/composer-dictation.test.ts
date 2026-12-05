@@ -559,6 +559,62 @@ describe("ComposerDictationOwner", () => {
   );
 
   it.each([
+    {
+      source: "Gateway",
+      message: "Dictation can’t use the Gateway’s audio format.",
+    },
+    {
+      source: "browser",
+      message: "This browser can’t record the needed audio format.",
+    },
+  ])(
+    "reports the unsupported $source dictation format and cleans up",
+    async ({ source, message }) => {
+      const gatewayMismatch = source === "Gateway";
+      const order = recordRequests(async () => {
+        const session = sessionResult();
+        return gatewayMismatch
+          ? { ...session, audio: { inputEncoding: "pcm16", inputSampleRateHz: 16_000 } }
+          : session;
+      });
+      const stop = captureStop();
+      const closeContext = vi.fn(async () => undefined);
+      vi.stubGlobal(
+        "AudioContext",
+        class extends MockAudioContext {
+          constructor() {
+            super();
+            if (!gatewayMismatch) {
+              Object.defineProperty(this, "sampleRate", { value: 48_000 });
+            }
+          }
+          override readonly close = closeContext;
+        },
+      );
+      const { controller, onError, onCommit, target } = createButtonHarness();
+
+      click(target);
+
+      await waitForFast(() => expectClosed("dictation-1", true));
+      expect(order).toEqual([
+        "talk.session.create",
+        ...(gatewayMismatch ? ["talk.session.close"] : []),
+        "talk.session.close",
+      ]);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(message, {
+        kind: "start",
+        preservesText: false,
+      });
+      expect(controller).toMatchObject({ active: false, locksComposer: false });
+      expect(getUserMedia).toHaveBeenCalledTimes(gatewayMismatch ? 0 : 1);
+      expect(stop).toHaveBeenCalledTimes(gatewayMismatch ? 0 : 1);
+      expect(closeContext).toHaveBeenCalledOnce();
+      expect(processors).toHaveLength(0);
+      expect(onCommit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
     [
       new DOMException("blocked", "NotAllowedError"),
       "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",

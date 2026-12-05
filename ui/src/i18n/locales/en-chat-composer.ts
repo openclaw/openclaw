@@ -158,8 +158,8 @@ const catalog = {
       talkCapabilityChecking: "Checking provider availability…",
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
-      dictationAudioUnsupported: "The Gateway returned an unsupported dictation audio format.",
-      dictationBrowserAudioUnsupported: "This browser cannot capture dictation audio at 8 kHz.",
+      dictationAudioUnsupported: "Dictation can’t use the Gateway’s audio format.",
+      dictationBrowserAudioUnsupported: "This browser can’t record the needed audio format.",
       dictationDisconnected: "Dictation stopped because the Gateway disconnected.",
       dictationFailed: "Couldn’t transcribe your voice.",
       dictationInterruptedRecovery:
