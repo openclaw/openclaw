@@ -331,22 +331,24 @@ export async function prepareGitMutation(params: {
 export async function selectGitInspectionTarget(
   params: Parameters<typeof runGitCandidatePreflight>[0] & {
     channel: UpdateChannel;
+    releaseRemote?: string;
     beforeCandidate: (revision: string) => Promise<void>;
   },
 ) {
-  const tag =
-    params.channel === "dev"
-      ? undefined
-      : await resolveChannelTag(
-          params.runCommand,
-          params.gitRoot,
-          params.timeoutMs,
-          params.channel,
-        );
-  if (params.channel !== "dev" && !tag) {
+  const target =
+    (params.channel === "stable" || params.channel === "beta") && params.releaseRemote
+      ? await readGitRemoteChannelTarget({
+          root: params.gitRoot,
+          remote: params.releaseRemote,
+          channel: params.channel,
+          runCommand: params.runCommand,
+          timeoutMs: params.timeoutMs,
+        })
+      : undefined;
+  if (params.channel !== "dev" && !target) {
     return { status: "error" as const, reason: "no-release-tag" };
   }
-  return runGitCandidatePreflight({ ...params, targetRevision: tag ?? undefined });
+  return runGitCandidatePreflight({ ...params, targetRevision: target?.sha });
 }
 
 export async function readBranchName(
@@ -360,17 +362,15 @@ export async function readBranchName(
   return result?.code === 0 ? result.stdout.trim() || null : null;
 }
 
-async function resolveChannelTag(
-  runCommand: CommandRunner,
-  root: string,
-  timeoutMs: number,
-  channel: Exclude<UpdateChannel, "dev">,
-): Promise<string | null> {
-  const result = await runCommand(["git", "-C", root, "tag", "--list", "v*", "--sort=-v:refname"], {
-    timeoutMs,
-  }).catch(() => null);
-  const tags = result?.code === 0 ? result.stdout.split("\n") : [];
-  return selectChannelTag(tags, channel);
+/** Retained main tracking chooses the release authority before conventional remote names. */
+export function selectGitReleaseRemote(remotes: readonly string[], trackedRemote?: string) {
+  return trackedRemote && remotes.includes(trackedRemote)
+    ? trackedRemote
+    : remotes.includes("origin")
+      ? "origin"
+      : remotes.length === 1
+        ? remotes[0]
+        : undefined;
 }
 
 export async function fetchGitUpdateTarget(params: {
@@ -458,14 +458,7 @@ export async function fetchGitUpdateTarget(params: {
     : undefined;
   // Detached release checkouts retain tracking config; a fork's origin can be tag-less.
   // Otherwise prefer origin, then the sole remote; multiple remotes need explicit tracking.
-  const tagRemote =
-    trackedRemote && remotes.includes(trackedRemote)
-      ? trackedRemote
-      : remotes.includes("origin")
-        ? "origin"
-        : remotes.length === 1
-          ? remotes[0]
-          : undefined;
+  const tagRemote = selectGitReleaseRemote(remotes, trackedRemote);
   const readGit = async (...args: string[]) => {
     const options = step("git-config-update-upstream", ...args);
     const probe = await (args[0] === "config" ? runGitConfigReadStep(options) : runStep(options));
@@ -595,6 +588,51 @@ type PreferredGitChannelTarget = {
   sha: string;
 };
 
+export function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
+  const direct = new Map<string, string>();
+  const peeled = new Map<string, string>();
+  for (const line of stdout.split("\n")) {
+    const [sha = "", ref = "", extra] = line.trim().split(/\s+/u);
+    if (extra || !/^[0-9a-f]{40,64}$/iu.test(sha)) {
+      if (line.trim()) {
+        return null;
+      }
+      continue;
+    }
+    const match = /^refs\/tags\/(v.+?)(\^\{\})?$/u.exec(ref);
+    if (!match) {
+      return null;
+    }
+    (match[2] ? peeled : direct).set(match[1]!, sha);
+  }
+  return new Map([...direct, ...peeled]);
+}
+
+/** Local tags are preserved operator state, not the release remote's advertised candidates. */
+export async function readGitRemoteChannelTarget(params: {
+  root: string;
+  remote: string;
+  channel: PreferredGitChannelTarget["channel"];
+  runCommand: CommandRunner;
+  timeoutMs: number;
+}): Promise<PreferredGitChannelTarget | undefined> {
+  const advertised = await params.runCommand(
+    ["git", "-C", params.root, "ls-remote", "--tags", "--", params.remote, "refs/tags/v*"],
+    { timeoutMs: params.timeoutMs, terminateOnOutputLimit: true },
+  );
+  const revisions =
+    advertised.code === 0 &&
+    !advertised.killed &&
+    !advertised.signal &&
+    !advertised.outputLimitExceeded &&
+    (!advertised.termination || advertised.termination === "exit")
+      ? readRemoteTagRevisions(advertised.stdout)
+      : null;
+  const tag = revisions && selectChannelTag([...revisions.keys()], params.channel);
+  const sha = tag ? revisions?.get(tag) : undefined;
+  return tag && sha ? { channel: params.channel, tag, sha } : undefined;
+}
+
 /** Observe the preferred release without entering candidate admission or changing installed refs. */
 export async function readPreferredGitChannelTarget(params: {
   root: string;
@@ -652,41 +690,13 @@ export async function readPreferredGitChannelTarget(params: {
       if (!fetched.ok || !fetched.releaseRemote) {
         return undefined;
       }
-      const tag = await resolveChannelTag(runCommand, root, params.timeoutMs, params.channel);
-      if (!tag) {
-        return undefined;
-      }
-      const ref = `refs/tags/${tag}`;
-      const resolved = await runCommand(
-        ["git", "-C", root, "rev-parse", "--verify", `${ref}^{commit}`],
-        {
-          timeoutMs: params.timeoutMs,
-        },
-      );
-      const sha = resolved.code === 0 ? resolved.stdout.trim() : "";
-      if (!isFullGitObjectId(sha)) {
-        return undefined;
-      }
-      // Fetch preserves operator-only tags. A selected cached tag is not a fresh remote fact.
-      const advertised = await runCommand(
-        ["git", "-C", root, "ls-remote", "--tags", "--", fetched.releaseRemote, ref, `${ref}^{}`],
-        { timeoutMs: params.timeoutMs },
-      );
-      if (advertised.code !== 0) {
-        return undefined;
-      }
-      const refs = new Map(
-        advertised.stdout
-          .trim()
-          .split("\n")
-          .map((line) => {
-            const [oid, name] = line.split("\t");
-            return [name, oid];
-          }),
-      );
-      return (refs.get(`${ref}^{}`) ?? refs.get(ref)) === sha
-        ? { channel: params.channel, tag, sha }
-        : undefined;
+      return readGitRemoteChannelTarget({
+        root,
+        remote: fetched.releaseRemote,
+        channel: params.channel,
+        runCommand,
+        timeoutMs: params.timeoutMs,
+      });
     },
   );
   if (!target || cleanupFailed) {

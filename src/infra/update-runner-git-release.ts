@@ -426,6 +426,7 @@ export async function updateGitRelease(params: {
       release,
       retainCleanup,
       channel,
+      releaseRemote: fetched.releaseRemote,
       devTarget: opts.devTarget,
       // Same source is current only when the running release's artifacts verify.
       // A conversion from a linked worktree can serve a different commit than the checkout.
