@@ -881,7 +881,7 @@ const enSettings = {
       p99: "p99",
       p99Hint: "99% of measured pings completed in this time or less.",
       unit: "ms",
-      failed: "Last ping failed. Retrying…",
+      failed: "The last Gateway ping failed. OpenClaw will try again.",
       unavailable: "Ping isn’t available for this connection.",
     },
     activity: {

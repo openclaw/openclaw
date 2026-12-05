@@ -171,6 +171,7 @@ function pageState(page: HTMLElement) {
     hostSkeleton: page.querySelector(".config-host__name .skeleton"),
     hostElement: page.querySelector(".config-host__name"),
     ping: text(page, ".connection-ping"),
+    pingNotice: text(page, ".connection-ping__error"),
     average: metric("Avg ping"),
     p50: metric("p50"),
     p95: metric("p95"),
@@ -352,7 +353,8 @@ it("keeps one ping in flight, excludes failures and hidden responses, and cancel
     signal: expect.any(AbortSignal),
   });
   responses[1]!.reject(new Error("Gateway request timed out"));
-  await check({ ping: contains("Last ping failed."), average: "20.0 ms" });
+  const failureNotice = "The last Gateway ping failed. OpenClaw will try again.";
+  await check({ pingNotice: failureNotice, average: "20.0 ms" });
   await vi.advanceTimersByTimeAsync(10_000);
   expect(pingRequest).toHaveBeenCalledTimes(3);
   setVisibility("hidden");
@@ -361,11 +363,11 @@ it("keeps one ping in flight, excludes failures and hidden responses, and cancel
   responses[2]!.resolve(null);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(pingRequest).toHaveBeenCalledTimes(3);
-  await check({ average: "20.0 ms", ping: contains("Last ping failed.") });
+  await check({ average: "20.0 ms", pingNotice: failureNotice });
   setVisibility("visible");
   elapse(40);
   responses[3]!.resolve(null);
-  await check({ average: "30.0 ms", ping: excludes("Last ping failed.") });
+  await check({ average: "30.0 ms", pingNotice: "" });
   await vi.advanceTimersByTimeAsync(10_000);
   unmount();
   expect(pingRequest.mock.calls[4]?.[2].signal.aborted).toBe(true);
@@ -839,13 +841,13 @@ it("settles denied pings until a fresh connection and preserves independent host
     .fn()
     .mockRejectedValueOnce(missingReadScopeErrorFixture())
     .mockResolvedValue(null);
-  const { page, request, check, ...current } = await setup(undefined, ping);
+  const { request, check, ...current } = await setup(undefined, ping);
   await check({ hostName: "Gateway" });
   publish(current, { sessionKey: "another-session" });
   await vi.advanceTimersByTimeAsync(20_000);
   expect(ping).toHaveBeenCalledOnce();
   expect(request).toHaveBeenCalledTimes(3);
-  expect(page.textContent).not.toContain("Last ping failed");
+  await check({ pingNotice: "Ping isn’t available for this connection." });
   publish(current, { phase: "reconnecting" });
   publish(current, {
     phase: "connected",
