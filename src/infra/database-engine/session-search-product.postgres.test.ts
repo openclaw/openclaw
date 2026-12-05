@@ -345,6 +345,26 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(await hitIds("deploy status=degra", { match: "prefix" })).toEqual(["late-hit"]);
   });
 
+  it("previews the source phrase after PostgreSQL runs out of word positions", async () => {
+    const polls = "INFO worker poll completed\n".repeat(4_100);
+    const filename = `${"x".repeat(235)}/${"y".repeat(235)}/server.py`;
+    await append("log", "log-hit", `${polls}Final result: open ${filename}${" z".repeat(300)}`);
+    for (const match of ["exact", "prefix"] as const) {
+      const { hits } = await search(match === "exact" ? filename : "server.p", {
+        sessionId: "log",
+        includeMatchLines: true,
+        match,
+      });
+      expect(hits).toMatchObject([
+        {
+          snippet: expect.stringContaining(match === "exact" ? filename : "server.py"),
+          matchLines: [4100],
+        },
+      ]);
+      expect(hits[0]!.snippet.trim().split(/\s+/u).length).toBeLessThanOrEqual(48);
+    }
+  });
+
   it("shows the matching line after long digest tokens", async () => {
     const digests = `${"a".repeat(64)}\n`.repeat(9);
     await append("digests", "digest-hit", `${digests}status=degraded final answer`);
