@@ -5,7 +5,8 @@ import type {
   CronServiceRunOptions,
   CronServiceRunResult,
 } from "./service-contract.js";
-import { assertScriptPayloadSupport } from "./service/jobs-validation.js";
+import { cloneCronJobForMutation } from "./service/jobs-mutation.js";
+import { applyJobPatch } from "./service/jobs.js";
 import type { CronListPageOptions } from "./service/list-page-types.js";
 import * as eventOps from "./service/ops-event.js";
 import * as lifecycleOps from "./service/ops-lifecycle.js";
@@ -210,15 +211,14 @@ export class CronService implements CronServiceContract {
 
   /** Whether this Gateway would save and run `script` as the job's payload. */
   acceptsScriptPayload(job: CronStoredJob, script: string): boolean {
-    const candidate: CronStoredJob = {
-      ...job,
-      payload: { kind: "script", script, toolsAllow: ["exec"] },
-    };
+    // The same patch and checks cron.update applies, on a copy.
+    const candidate = cloneCronJobForMutation(job);
     try {
-      assertScriptPayloadSupport(candidate, {
-        cronConfig: this.state.deps.cronConfig,
-        requireEnabled: true,
-      });
+      applyJobPatch(
+        candidate,
+        { payload: { kind: "script", script, toolsAllow: ["exec"] } },
+        { cronConfig: this.state.deps.cronConfig, defaultAgentId: this.getDefaultAgentId() },
+      );
       assertCronHostExecutionAllowed(this.state, candidate);
       return true;
     } catch {

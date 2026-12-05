@@ -559,6 +559,17 @@ describe("cron.runs session visibility", () => {
       await expectNoOffer(query, jobId);
     }));
 
+  it.each([
+    ["a cyber access program", { cyberAccessProgram: "standard" }],
+    ["an event schedule", { schedule: { kind: "event", source: "mcp-events", options: {} } }],
+  ] as const)("makes no script offer for a job with %s", (_label, patch) =>
+    withCronHistory(async (fixture) => {
+      await recordDiskCheckRuns(fixture);
+      await fixture.cron.update(fixture.jobId, patch);
+      await expectNoOffer(fixture.query, fixture.jobId);
+    }),
+  );
+
   it("makes no script offer while the Gateway refuses host execution", () =>
     withCronHistory(
       async (fixture) => {
