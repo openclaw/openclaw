@@ -29,7 +29,11 @@ function assertQaMemoryIndexStatus(payload: unknown, selectedAgent?: string): vo
       continue;
     }
     if (custom?.searchMode !== "hybrid" || status.fallback) {
-      const mode = status.fallback ? "fallback provider" : (custom?.searchMode ?? "unknown mode");
+      const mode = status.fallback
+        ? "fallback provider"
+        : typeof custom?.searchMode === "string"
+          ? custom.searchMode
+          : "unknown mode";
       throw new Error(
         `Memory indexing reported success for ${entry.agentId} using ${mode} instead of the configured embedding model`,
       );
