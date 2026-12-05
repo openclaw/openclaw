@@ -1765,7 +1765,8 @@ const startupEnglish = {
       sessionMenuMany: "Actions for {count} sessions",
       catalogDiscoveryHelp:
         "{error}. Configure automatic session discovery in Settings > Appearance > Session sources.",
-      catalogPaginationFailed: "Session catalog returned a repeated page cursor",
+      catalogPaginationFailed:
+        "OpenClaw couldn’t continue loading sessions because the source repeated its position in the list",
       catalogPageMissingHost:
         "Couldn’t load more sessions. The session source didn’t include the requested computer",
     },
