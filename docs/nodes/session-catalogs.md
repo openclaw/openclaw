@@ -218,6 +218,9 @@ Gateway response.
 Catalog RPCs keep their normal method scopes: `sessions.catalog.list` and
 `sessions.catalog.read` require `operator.read`; `sessions.catalog.continue`,
 `sessions.catalog.import`, and `sessions.catalog.archive` require `operator.write`.
+Rows from paired nodes also need `operator.write`, because the Gateway reaches
+the node through `node.invoke`. A read-only caller still sees Gateway-local rows;
+each paired-node host reports `NODE_INVOKE_FAILED` with the missing scope.
 
 Catalog visibility also follows the authenticated caller. An `operator.admin`
 connection sees every discovered row. When the Gateway has durable profiles for
