@@ -272,6 +272,47 @@ class GatewayRegistryStoreTest {
     assertEquals(missingVersion, securePrefs.getString(GatewayRegistryStore.STORAGE_KEY, null))
   }
 
+  @Test
+  fun replaceConfigMigratesIdentityStateAndPreservesUserMetadata() {
+    val (prefs, securePrefs) = freshPrefs()
+    val store = prefs.gatewayRegistry
+    val old = manualEntry("old", "old.example")
+    store.upsert(old)
+    store.rename(old.stableId, "My gateway")
+    store.setActive(old.stableId)
+    store.setConnectionEnabled(old.stableId, true)
+    store.markConnected(old.stableId, 42L)
+
+    val newHost = "new.example"
+    val newEndpoint = GatewayEndpoint.manual(newHost, 443, true, "/gw")
+    val newEntry =
+      GatewayRegistryEntry(
+        stableId = newEndpoint.stableId,
+        kind = GatewayRegistryEntryKind.MANUAL,
+        name = newEndpoint.name,
+        host = newEndpoint.host,
+        port = newEndpoint.port,
+        tls = newEndpoint.tlsEnabled,
+        contextPath = newEndpoint.contextPath,
+      )
+
+    assertTrue(store.replaceConfig(old.stableId, newEntry))
+
+    assertEquals(1, store.entries.value.size)
+    val migrated = store.entries.value.single()
+    assertEquals(newEndpoint.stableId, migrated.stableId)
+    assertEquals("My gateway", migrated.displayName)
+    assertEquals(42L, migrated.lastConnectedAtMs)
+    assertEquals("wss://new.example:443/gw", migrated.address)
+    assertEquals(newEndpoint.stableId, store.activeStableId.value)
+    assertEquals(listOf(newEndpoint.stableId), store.connectedStableIds.value)
+    assertNull(store.entries.value.firstOrNull { it.stableId == old.stableId })
+
+    val restored = GatewayRegistryStore(SecurePrefs(RuntimeEnvironment.getApplication(), securePrefs))
+    assertEquals(newEndpoint.stableId, restored.activeStableId.value)
+    assertEquals("My gateway", restored.activeEntry()?.displayName)
+  }
+
   private fun freshPrefs(): Pair<SecurePrefs, android.content.SharedPreferences> {
     val context = RuntimeEnvironment.getApplication()
     context

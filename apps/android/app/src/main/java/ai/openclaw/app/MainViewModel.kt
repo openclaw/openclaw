@@ -891,6 +891,85 @@ class MainViewModel internal constructor(
     }
   }
 
+  /**
+   * Edits an existing gateway's connection config and reconnects when the endpoint changed.
+   * Blank auth fields keep the previously saved credentials (migrated to the new stable id when
+   * host/port/contextPath change); non-blank fields replace them. Display name is preserved.
+   */
+  internal fun editGatewayAndReconnect(
+    oldStableId: String,
+    host: String,
+    port: Int,
+    tls: Boolean,
+    contextPath: String,
+    token: String,
+    bootstrapToken: String,
+    password: String,
+  ) {
+    val oldEntry =
+      prefs.gatewayRegistry.entries.value
+        .firstOrNull { it.stableId == oldStableId }
+        ?: return
+    val endpoint =
+      GatewayEndpoint.manual(
+        host = host,
+        port = port,
+        tlsEnabled = tls,
+        contextPath = contextPath,
+      )
+    val configChanged =
+      endpoint.stableId != oldStableId || oldEntry.tls != tls
+    val newAuthProvided = token.isNotEmpty() || bootstrapToken.isNotEmpty() || password.isNotEmpty()
+
+    launchGatewayConnectionOperation { runtime, operation ->
+      // Migrate credentials to the new stable id, applying explicit replacements when present.
+      val saved =
+        if (endpoint.stableId != oldStableId) {
+          prefs.loadGatewayCredentials(oldStableId).also { prefs.clearGatewayCredentials(oldStableId) }
+        } else {
+          prefs.loadGatewayCredentials(oldStableId)
+        }
+      val merged =
+        GatewayCredentials(
+          token = token.ifEmpty { saved.token },
+          bootstrapToken = bootstrapToken.ifEmpty { saved.bootstrapToken },
+          password = password.ifEmpty { saved.password },
+        )
+      prefs.saveGatewayCredentials(endpoint.stableId, merged)
+
+      // Keep the global "last manual" fields aligned with the edited endpoint.
+      prefs.setManualEnabled(true)
+      prefs.setManualHost(endpoint.host)
+      prefs.setManualPort(endpoint.port)
+      prefs.setManualTls(tls)
+
+      // Reconnect from the freshly resolved endpoint when the address actually changed.
+      if (configChanged || newAuthProvided) {
+        runtime.configureGatewayAndConnect(
+          endpoint = endpoint,
+          explicitAuth = null,
+          operation = operation,
+          replaceAuth = false,
+          clearComposer = { clearChatComposerGateway(oldStableId) },
+        ) {
+          prefs.gatewayRegistry.replaceConfig(
+            oldStableId = oldStableId,
+            newEntry =
+              GatewayRegistryEntry(
+                stableId = endpoint.stableId,
+                kind = GatewayRegistryEntryKind.MANUAL,
+                name = endpoint.name,
+                host = endpoint.host,
+                port = endpoint.port,
+                tls = tls,
+                contextPath = endpoint.contextPath,
+              ),
+          )
+        }
+      }
+    }
+  }
+
   /** Marks onboarding complete and starts the runtime before UI observes connected-state flows. */
   fun setOnboardingCompleted(value: Boolean) {
     if (value) {
