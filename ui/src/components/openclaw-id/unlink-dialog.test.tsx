@@ -111,4 +111,18 @@ it("unlinks nothing when cancelled, and says when Discovery still needs the unli
     message: "studio-k7x2q.claws.example.test is unlinked from OpenClaw ID.",
     description: "OpenClaw ID never registered this claw, so it had no address to retire.",
   });
+  const fourth = client((action) =>
+    action === "unlink_preview"
+      ? preview
+      : { ok: true, unlinked: true, hostname: preview.hostname, discovery: "refused" },
+  );
+  const refused = showUnlinkDialog({ client: fourth.client, hostname: preview.hostname });
+  await click("Unlink");
+  await expect(refused).resolves.toBe(true);
+  expect(notice).toHaveBeenLastCalledWith({
+    severity: "warning",
+    message: "studio-k7x2q.claws.example.test is unlinked from OpenClaw ID.",
+    description:
+      "OpenClaw ID refused to retire the address. It may still be listed, but this computer no longer accepts connections through it.",
+  });
 });

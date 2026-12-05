@@ -166,7 +166,7 @@ const enOpenClawIdDialogs = {
     unlinkPending:
       "OpenClaw ID hasn’t confirmed the unlink. This computer retries automatically while OpenClaw ID is enabled.",
     unlinkRefused:
-      "OpenClaw ID refused the unlink, so the address may still be listed. This computer no longer lets anyone in through it.",
+      "OpenClaw ID refused to retire the address. It may still be listed, but this computer no longer accepts connections through it.",
     unlinkFollowUpFailed:
       "The claw is unlinked. Restart the Gateway to finish closing remote sessions.",
     regenExpiry: "End this device's owner access after (days)",
