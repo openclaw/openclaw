@@ -40,7 +40,7 @@ const catalog = {
       pausedSchedule: "Paused · {schedule}",
       runStarted: "Started {name}",
       removed: "Removed",
-      unavailable: "Automation unavailable",
+      unavailable: "Couldn’t load automation details",
       emptyHint: "Automations attached to this session will appear here.",
       scheduleUnavailable: "Can’t show schedule",
       atTime: "at {time}",
