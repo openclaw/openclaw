@@ -338,6 +338,8 @@ export function planCronJobMutation(
       runtimeAuthority: options.runtimeAuthority,
       explicitlyMutatesToolsAllow,
     });
+    // A transferred job stays held until a fresh operator source (an owner or admin
+    // reauthorization) or native runtime authority arrives; an ordinary edit does not clear it.
     if (mutation.kind === "update" && (options.runtimeAuthority || options.operatorSource)) {
       delete nextJob.ownerTransferPending;
     }

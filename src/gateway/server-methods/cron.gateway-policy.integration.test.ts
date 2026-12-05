@@ -480,10 +480,16 @@ it("allows only the current human owner or admin to edit and transfer an automat
           ownerProfileId: bobId,
           enabled: false,
           runtimeAuthorityRecoveryRequired: true,
+          ownerTransferPending: true,
           createdActor: { id: aliceId },
         });
+        // The former owner is now a non-owner, non-admin client: refused, and the hold stays.
         expectDenied(await update(alice, { description: "former owner" }), "Automation not found");
+        // The new owner's ordinary edit carries no operator source, so it does not clear the hold.
         expect((await update(bob, { description: "new owner" }))[0]).toBe(true);
+        expect(
+          (await fixture.readJobs()).jobs.find((stored) => stored.id === job.id),
+        ).toMatchObject({ ownerTransferPending: true });
         expectDenied(
           await invoke("cron.remove", { id: job.id }, undefined, undefined, alice),
           "Automation not found",

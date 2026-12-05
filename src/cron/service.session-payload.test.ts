@@ -6,6 +6,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import {
   readCronRunRecordsForTests,
   readCronRunHistoryPageForTests,
@@ -113,9 +114,24 @@ describe("ordinary session agent turns", () => {
           enabled: false,
         });
       }
+      // An ordinary edit carries no operator source and keeps the hold.
       await cron.update(job.id, { name: "Still awaiting reauthorization" });
       await cron.run(job.id, "force");
       expect(run).not.toHaveBeenCalled();
+      expect(
+        (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
+      ).toMatchObject({ ownerTransferPending: true });
+      // The reauthorizing enable carries a fresh operator source and releases the job.
+      await cron.update(
+        job.id,
+        { enabled: true },
+        { operatorSource: createTestCronOperatorSource("agent:main:main").source },
+      );
+      await cron.run(job.id, "force");
+      expect(run).toHaveBeenCalledOnce();
+      expect(
+        (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
+      ).not.toHaveProperty("ownerTransferPending");
     },
   );
 
