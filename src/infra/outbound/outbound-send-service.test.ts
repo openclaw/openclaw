@@ -442,3 +442,30 @@ it.each([false, true])("forwards core polls (dryRun: %s)", async (dryRun) => {
         }),
   });
 });
+
+it("prefers sourceReplySessionKey as producer/requester session so confirmed sends to the source conversation do not duplicate delivery-mirror rows (#210119)", async () => {
+  await send({
+    agentId: "main",
+    transcriptRoute: { ...transcriptRoute, sessionKey: "agent:main:main" },
+    input: {
+      sourceReplySessionKey: "agent:main:main",
+      sessionKey: undefined,
+    },
+  });
+  expectCall(mocks.commit, {
+    producer: expect.objectContaining({ key: "agent:main:main" }),
+  });
+
+  mocks.dispatch.mockResolvedValueOnce(null);
+  await send({
+    agentId: "main",
+    transcriptRoute: { ...transcriptRoute, sessionKey: "agent:main:main" },
+    input: {
+      sourceReplySessionKey: "agent:main:main",
+      sessionKey: undefined,
+    },
+  });
+  expectCall(mocks.send, {
+    requesterSessionKey: "agent:main:main",
+  });
+});
