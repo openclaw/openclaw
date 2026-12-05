@@ -30,6 +30,12 @@ function alertLabel(alert: CardAlert) {
     });
   }
   if (alert.kind === "dependency") {
+    if (alert.firstParentTitle && alert.count) {
+      const parent = formatUiExternalText(alert.firstParentTitle);
+      return alert.count === 1
+        ? t("workboard.waitingForParent", { parent })
+        : t("workboard.waitingForParentAndMore", { parent, count: String(alert.count - 1) });
+    }
     return t("workboard.dependenciesBlocked", {
       count: String(alert.count),
     });

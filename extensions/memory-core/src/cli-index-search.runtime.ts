@@ -111,6 +111,9 @@ export async function runMemoryIndex(
         }
         await syncMemoryWithProgress({ sync: syncFn, options: opts, elapsed: true });
         let postIndexStatus = await readMemorySearchManagerStatus(manager);
+        if (postIndexStatus.lastSyncError) {
+          throw new Error(postIndexStatus.lastSyncError);
+        }
         const scan = await scanMemoryManagerSources(postIndexStatus);
         const outcome = formatMemoryIndexOutcome(postIndexStatus, scan, agentId);
         let semanticVectorAvailable = postIndexStatus.vector?.semanticAvailable;

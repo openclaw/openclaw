@@ -121,11 +121,19 @@ describe("ordinary session agent turns", () => {
       expect(
         (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
       ).toMatchObject({ ownerTransferPending: true });
-      // The reauthorizing enable carries a fresh operator source and releases the job.
+      // A kept or retained source (a timing edit that is not a fresh capture) keeps the hold.
+      const { source } = createTestCronOperatorSource("agent:main:main");
+      await cron.update(job.id, { description: "Timing-only edit" }, { operatorSource: source });
+      await cron.run(job.id, "force");
+      expect(run).not.toHaveBeenCalled();
+      expect(
+        (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id),
+      ).toMatchObject({ ownerTransferPending: true });
+      // The reauthorizing enable captures a fresh operator source and releases the job.
       await cron.update(
         job.id,
         { enabled: true },
-        { operatorSource: createTestCronOperatorSource("agent:main:main").source },
+        { operatorSource: source, operatorSourceCaptured: true },
       );
       await cron.run(job.id, "force");
       expect(run).toHaveBeenCalledOnce();

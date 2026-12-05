@@ -704,6 +704,12 @@ export type CronUpdateOptions = Pick<
   | "streamOperatorSource"
   | "sessionEntryCurrent"
 > & {
+  /** A creator edited work now owned by another human; do not execute it on their behalf. */
+  requireOwnerReauthorization?: true;
+  /** The operator source was captured by this request, not kept or retained from the job. */
+  operatorSourceCaptured?: true;
+  /** Narrow a personally managed operator or unbound job to the editing conversation’s cap. */
+  adoptPersonalOwner?: CronStoredJob["owner"];
   /** The watcher observed its command exit while the Gateway was draining. */
   watchedCommandExited?: true;
   /** Parent incarnation recorded by `automations bind`; only fills an absent link. */

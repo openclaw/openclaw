@@ -382,7 +382,8 @@ find other installed plugins through search. Computer use groups interactive
 desktop and browser control. Other and uncategorized plugins remain available
 through search and installed-plugin management instead of homepage sections.
 Search queries
-[ClawHub](https://clawhub.ai/plugins) without leaving the page. Catalog detail
+[ClawHub](https://clawhub.ai/plugins) without leaving the page. In search results,
+**Needs setup** means the plugin is installed but needs configuration before you can enable it. Catalog detail
 links use `/plugins/<catalog-id>`; installed-only links use
 `/settings/plugins/<plugin-id>`. Both show the same overview and actions.
 When you open an entry from browse or search, the overview shows the artwork,

@@ -406,6 +406,10 @@ export function applyJobResult(
           job.enabled = false;
           job.state.nextRunAtMs = undefined;
           terminalOneShot = retryDecision.reason !== "aborted";
+          if (terminalOneShot && runFailed) {
+            // Only an explicit enable releases this fresh slot. Never reuse the failed receipt.
+            job.state.forcePreservedNextRunAtMs = Math.max(result.endedAt, result.startedAt + 1);
+          }
           state.deps.log.warn(
             {
               jobId: job.id,
