@@ -1,7 +1,6 @@
 import {
   buildTemporalContextText,
   buildHarnessVisibleReplyGuidance,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   asOptionalRecord,
@@ -9,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveCodexCyberAccessProgram } from "./access-program.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { codexSandboxPolicyForTurn, type CodexAppServerRuntimeOptions } from "./config.js";
 import {
   neutralizeCodexExplicitMentionSigils,
@@ -39,7 +39,7 @@ type CodexCurrentSender = {
   username?: string;
 };
 
-function readCodexCurrentSender(params: EmbeddedRunAttemptParams): CodexCurrentSender | undefined {
+function readCodexCurrentSender(params: CodexRunAttemptParams): CodexCurrentSender | undefined {
   const metadata = asOptionalRecord(
     asOptionalRecord(params.userTurnTranscriptRecorder?.message)?.["__openclaw"],
   );
@@ -60,7 +60,7 @@ function readCodexCurrentSender(params: EmbeddedRunAttemptParams): CodexCurrentS
 }
 
 export function buildCodexHistoryProvenancePrefix(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
 ): string | undefined {
   const sender = readCodexCurrentSender(params);
   // A label is not identity. Native thread history must only attach provenance
@@ -73,7 +73,7 @@ export function buildCodexHistoryProvenancePrefix(
 }
 
 export async function buildTurnStartParams(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   options: {
     threadId: string;
     cwd: string;
@@ -216,7 +216,7 @@ export async function buildTurnStartParams(
 }
 
 export function buildCodexTemporalAdditionalContext(
-  params: Pick<EmbeddedRunAttemptParams, "config">,
+  params: Pick<CodexRunAttemptParams, "config">,
   options: { sessionStatusAvailable: boolean },
 ): NonNullable<CodexTurnStartParams["additionalContext"]> {
   return {
@@ -233,7 +233,7 @@ export function buildCodexTemporalAdditionalContext(
 type CodexTurnCollaborationMode = NonNullable<CodexTurnStartParams["collaborationMode"]>;
 
 export function buildTurnCollaborationMode(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   options: {
     model?: string;
   } = {},
@@ -255,7 +255,7 @@ export function buildTurnCollaborationMode(
 
 /** Stable shared context rides the cached thread carrier; only the personal overlay stays parent-local. */
 export function buildCodexParentLocalInstructions(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   personalPersonaInstructions?: string,
 ): string | null {
   if (params.trigger === "cron") {
