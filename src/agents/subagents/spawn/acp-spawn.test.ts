@@ -900,6 +900,8 @@ describe("spawnAcpDirect", () => {
     const created = hoisted.upsertSessionEntryMock.mock.calls[0]?.[1] as Partial<SessionEntry>;
     expect(created).toMatchObject({ spawnedBy: "agent:main:custom:channel:123456" });
     expect(created.spawnDepth).toBeUndefined();
+    expect(created.subagentRole).toBeUndefined();
+    expect(created.subagentControlScope).toBeUndefined();
   });
 
   it.each(["bot-alpha", undefined])(

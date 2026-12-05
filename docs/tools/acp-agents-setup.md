@@ -479,6 +479,8 @@ What this does:
   bootstrap.
 - Exposes selected built-in OpenClaw tools. The initial server exposes `cron`.
 - Keeps core-tool exposure explicit and default-off.
+- Follows sub-agent tool policy in one-shot `sessions_spawn` helpers, which leaves
+  out `cron`. Thread-bound ACP sessions keep it.
 
 ### Runtime operation timeout configuration
 
