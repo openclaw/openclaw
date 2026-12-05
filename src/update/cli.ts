@@ -370,12 +370,15 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let request =
     opts.restart && !opts.tag ? await requestGatewayUpdate(target, opts, deadline) : null;
   let record: UpdateRunRecord | undefined;
+  let serviceInstalled: false | undefined;
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
   try {
-    record = request
-      ? await followRun(request.runId, request.connection, opts.json, deadline)
-      : await updateWithoutGateway(opts, deadline);
+    if (request) {
+      record = await followRun(request.runId, request.connection, opts.json, deadline);
+    } else {
+      ({ record, serviceInstalled } = await updateWithoutGateway(opts, deadline));
+    }
     if (opts.tag && opts.restart && record && isPendingActivation(record)) {
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
@@ -427,13 +430,15 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     defaultRuntime.error(UPDATE_TIMEOUT_MESSAGE);
   } else if (isPendingActivation(record)) {
     defaultRuntime.log(
-      !opts.restart
-        ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
-        : followedActivation
-          ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
-          : expiredBeforeRestart
-            ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
-            : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
+      serviceInstalled === false
+        ? `OpenClaw ${record.after?.version} is prepared but not active. No Gateway service is installed. Start the Gateway with: ${formatCliCommand("openclaw gateway run")}`
+        : !opts.restart
+          ? `OpenClaw ${record.after?.version} is ready and starts the next time the Gateway starts.`
+          : followedActivation
+            ? "The CLI's update time limit ended, but the update is still switching to the new release and continues without the CLI. Run `openclaw update status` to see the result."
+            : expiredBeforeRestart
+              ? "The CLI's update time limit ended before requesting the Gateway restart; the update did not finish and the current version keeps serving. Run `openclaw update status` to see the result."
+              : "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result.",
     );
   } else {
     const summary = renderUpdateRunSummary(record);
@@ -663,7 +668,7 @@ async function followRun(
 async function updateWithoutGateway(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
-): Promise<UpdateRunRecord | undefined> {
+): Promise<{ record: UpdateRunRecord | undefined; serviceInstalled?: false }> {
   const remaining = requireUpdateBudget(deadline);
   const run = await createUpdateRunAsync({ trigger: "cli", before: { version: VERSION } });
   if (!opts.json) {
@@ -688,7 +693,7 @@ async function updateWithoutGateway(
     acceptCapabilities: opts.acceptCapabilities,
   });
   if (outcome.status === "failed") {
-    return outcome.record;
+    return { record: outcome.record };
   }
   if (opts.tag && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
     await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
@@ -700,7 +705,10 @@ async function updateWithoutGateway(
       throw error;
     });
   }
-  return await getUpdateRunAsync(run.runId);
+  return {
+    record: await getUpdateRunAsync(run.runId),
+    serviceInstalled: outcome.status === "pending" ? outcome.serviceInstalled : undefined,
+  };
 }
 
 function isPendingActivation(record: UpdateRunRecord | undefined) {
