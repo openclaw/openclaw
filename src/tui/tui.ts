@@ -12,8 +12,6 @@ import {
   resolveSessionAgentId,
   tryResolveDefaultAgentId,
 } from "../agents/agent-scope.js";
-import { reloadSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
-import { clearRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles/runtime-snapshots.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../config/config.js";
@@ -44,7 +42,11 @@ import {
   type TuiRunOutcome,
 } from "./tui-activity-status.js";
 import { createTuiAuthChildOwner } from "./tui-auth-child.js";
-import { resolveCodexCliBin, resolveLocalAuthSpawnInvocation } from "./tui-auth-invocation.js";
+import {
+  resolveCodexCliBin,
+  resolveLocalAuthSpawnInvocation,
+  runLocalProviderLogin,
+} from "./tui-auth-invocation.js";
 import { createTuiAutocompleteProvider } from "./tui-autocomplete.js";
 import type { TuiBackend } from "./tui-backend.js";
 import { createCommandHandlers } from "./tui-command-handlers.js";
@@ -103,16 +105,6 @@ type RunTuiOptions = TuiOptions & {
   config?: OpenClawConfig;
   title?: string;
 };
-
-export function resolveTuiLocalAuthCliInvocation(params: { provider?: string }) {
-  const provider = params.provider?.trim();
-  return resolveCurrentOpenClawCliInvocation([
-    "models",
-    "auth",
-    "login",
-    ...(provider ? ["--provider", provider] : []),
-  ]);
-}
 
 export function formatTuiAuthCommandArgv(command: string, args: readonly string[]): string {
   const value = sanitizeRenderableLine(redactToolPayloadText(JSON.stringify([command, ...args])));
@@ -523,6 +515,8 @@ async function runTuiUnlocked(
   let exitRequested = false;
   let exitResult: TuiResult = { exitReason: "exit" };
   const authChild = createTuiAuthChildOwner();
+  const authAbort = new AbortController();
+  let authCompletion: Promise<void> | undefined;
   let statusTimer: NodeJS.Timeout | null = null;
   let statusIntervalMs = 0;
   let statusStartedAt: number | null = null;
@@ -653,7 +647,13 @@ async function runTuiUnlocked(
       chatLog.addSystem(notice, { coalesceConsecutive: true });
     }
   };
-  const editor = new CustomEditor(tui, editorTheme);
+  let editor = new CustomEditor(tui, editorTheme);
+  const sessionEditors = new Map<string, CustomEditor>();
+  const editorKey = (agentId: string, key: string) =>
+    JSON.stringify([
+      agentId,
+      key === "global" ? key : toAgentStoreSessionKey({ agentId, requestKey: key }),
+    ]);
   const root = new Container();
   for (const component of [header, chatLog, statusContainer, footer, questionStatus, editor]) {
     root.addChild(component);
@@ -991,32 +991,30 @@ async function runTuiUnlocked(
   };
 
   const runAuthFlow = isLocalMode
-    ? async (params: { provider?: string }) =>
-        await withTuiSuspended(async () => {
+    ? (params: { provider?: string }) => {
+        authAbort.signal.throwIfAborted();
+        if (authCompletion) {
+          throw new Error("TUI auth flow is already running");
+        }
+        const run = withTuiSuspended(async () => {
           const provider = params.provider?.trim() || undefined;
 
           // Codex owns its auth store; the command handler already resolves the session provider.
           const codexBin = provider === OPENAI_CODEX_PROVIDER ? await resolveCodexCliBin() : null;
 
-          let command: string;
-          let args: string[];
-          let cwd: string;
-          if (codexBin) {
-            command = codexBin;
-            args = ["login"];
-            cwd = resolveUsableCwd();
-          } else {
-            const invocation = resolveTuiLocalAuthCliInvocation({ provider });
-            ({ command, args, cwd } = invocation);
+          if (!codexBin) {
+            return await runLocalProviderLogin(provider, authAbort.signal);
           }
 
+          const command = codexBin;
+          const args = ["login"];
           const invocation = resolveLocalAuthSpawnInvocation({ command, args });
           const commandArgv = formatTuiAuthCommandArgv(command, args);
           tuiAuthLog.info(`auth child spawn: argv=${commandArgv}`);
           try {
             const result = await authChild.spawnAndWait(() =>
               spawn(invocation.command, invocation.args, {
-                cwd,
+                cwd: resolveUsableCwd(),
                 env: process.env,
                 stdio: "inherit",
                 ...invocation.options,
@@ -1025,12 +1023,6 @@ async function runTuiUnlocked(
             const outcome = `argv=${commandArgv} exitCode=${String(result.exitCode)} signal=${String(result.signal)}`;
             if (result.exitCode === 0 && !result.signal) {
               tuiAuthLog.info(`auth child finished: ${outcome}`);
-              if (!codexBin) {
-                await reloadSharedAuthStoreOwnership();
-                // The auth child persisted outside this process. Invalidate the
-                // published generation so retained local runtimes rebuild from it.
-                clearRuntimeAuthProfileStoreSnapshots();
-              }
             } else {
               tuiAuthLog.error(`auth child failed: ${outcome}`);
             }
@@ -1041,7 +1033,15 @@ async function runTuiUnlocked(
             );
             throw error;
           }
-        })
+        });
+        authCompletion = run.then(
+          () => undefined,
+          () => undefined,
+        );
+        return run.finally(() => {
+          authCompletion = undefined;
+        });
+      }
     : undefined;
 
   const updateFooter = () => {
@@ -1066,7 +1066,7 @@ async function runTuiUnlocked(
     );
   };
 
-  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, editor);
+  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, () => editor);
   const promptContext = {
     client,
     chatLog,
@@ -1114,6 +1114,20 @@ async function runTuiUnlocked(
     invalidateRunOwnership: () => invalidateSessionRunOwnership(),
     clearLocalRunIds: localRunIds.clear,
     rememberSessionKey: sessionMemory.remember,
+    switchEditor: (next): void => {
+      // Flush Enter against its original chat before changing the send target.
+      submitBurst.flush();
+      sessionEditors.set(editorKey(currentAgentId, currentSessionKey), editor);
+      root.removeChild(editor);
+      const nextKey = editorKey(next.agentId, next.key);
+      editor = sessionEditors.get(nextKey) ?? new CustomEditor(tui, editorTheme);
+      sessionEditors.delete(nextKey);
+      bindEditor();
+      root.addChild(editor);
+      if (!tui.hasOverlay()) {
+        tui.setFocus(editor);
+      }
+    },
     onSessionSelection: () => {
       sessionRestore.supersede();
       updateHeader();
@@ -1131,17 +1145,17 @@ async function runTuiUnlocked(
     setSession,
     abortActive,
   } = sessionActions;
-  const loadHistory = async (reconcileReconnect = false) => {
+  const loadHistory = async (reason?: "reconnect" | "toggle-thinking") => {
     const activeRunAtStart = state.activeChatRunId;
     const reconcileMembership = captureHistoryRunMembership();
-    const result = await loadHistorySnapshot();
+    const result = await loadHistorySnapshot({ preserveBtw: reason === "toggle-thinking" });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
       // History can adopt a newer run before returning; terminal outcomes
       // still belong only to the unchanged run captured before the request.
       const recoveredRunId =
         result.runOutcome.state === "active" ? result.runOutcome.runId : activeRunAtStart;
-      if (reconcileReconnect && recoveredRunId && recoveredRunId === state.activeChatRunId) {
+      if (reason === "reconnect" && recoveredRunId && recoveredRunId === state.activeChatRunId) {
         reconcileReconnectRun(result.runOutcome);
       }
       restoreConnectionNotices();
@@ -1234,6 +1248,7 @@ async function runTuiUnlocked(
       return;
     }
     exitRequested = true;
+    authAbort.abort();
     const sessionMemoryClosed = sessionMemory.close();
     const authChildClosed = authChild.close();
     // Exit owns the input boundary before transport teardown can race a buffered submit.
@@ -1253,6 +1268,7 @@ async function runTuiUnlocked(
           localCli.shutdown(),
           sessionMemoryClosed,
           authChildClosed,
+          authCompletion,
           autocompleteReady,
         ]);
         throwSettledAggregate(results, "TUI command cleanup failed");
@@ -1324,7 +1340,9 @@ async function runTuiUnlocked(
     tui.requestRender();
   };
   const submitHandler = createEditorSubmitHandler({
-    editor,
+    get editor() {
+      return editor;
+    },
     handleCommand,
     sendMessage,
     handleBangLine: localShell.runLocalShellLine,
@@ -1340,17 +1358,6 @@ async function runTuiUnlocked(
     onCapture: opts.onSubmitBurstCaptured,
   });
   disposeSubmitBurst = submitBurst.dispose;
-  editor.onSubmit = submitBurst;
-
-  editor.onEscape = () => {
-    if (chatLog.hasVisibleBtw()) {
-      chatLog.dismissBtw();
-      tui.requestRender();
-      return;
-    }
-    localCli.cancel();
-    void abortActive();
-  };
   const handleCtrlC = () => {
     const now = Date.now();
     const decision = resolveTuiCtrlCAction({
@@ -1377,32 +1384,47 @@ async function runTuiUnlocked(
     chatLog.addSystem("press ctrl+c again to exit");
     tui.requestRender();
   };
-  editor.onCtrlC = handleCtrlC;
-  editor.onCtrlD = requestExit;
-  editor.onCtrlO = () => {
-    state.toolsExpanded = !state.toolsExpanded;
-    chatLog.setToolsExpanded(state.toolsExpanded);
-    // Ctrl+O is presentation-only; preserve busy activity so the status loader
-    // does not disappear before the run lifecycle ends.
-    setActivityStatus(
-      resolveTuiToolsToggleActivityStatus({
-        currentStatus: state.activityStatus,
-        toolsExpanded: state.toolsExpanded,
-      }),
-    );
-    tui.requestRender();
-  };
-  editor.onCtrlL = openModelSelector;
-  editor.onCtrlG = () => {
-    void openAgentSelector();
-  };
-  editor.onCtrlP = () => {
-    void openSessionSelector();
-  };
-  editor.onCtrlT = () => {
-    state.showThinking = !state.showThinking;
-    void loadHistory();
-  };
+
+  function bindEditor() {
+    editor.onSubmit = submitBurst;
+
+    editor.onEscape = () => {
+      if (chatLog.hasVisibleBtw()) {
+        chatLog.dismissBtw();
+        tui.requestRender();
+        return;
+      }
+      localCli.cancel();
+      void abortActive();
+    };
+    editor.onCtrlC = handleCtrlC;
+    editor.onCtrlD = requestExit;
+    editor.onCtrlO = () => {
+      state.toolsExpanded = !state.toolsExpanded;
+      chatLog.setToolsExpanded(state.toolsExpanded);
+      // Ctrl+O is presentation-only; preserve busy activity so the status loader
+      // does not disappear before the run lifecycle ends.
+      setActivityStatus(
+        resolveTuiToolsToggleActivityStatus({
+          currentStatus: state.activityStatus,
+          toolsExpanded: state.toolsExpanded,
+        }),
+      );
+      tui.requestRender();
+    };
+    editor.onCtrlL = openModelSelector;
+    editor.onCtrlG = () => {
+      void openAgentSelector();
+    };
+    editor.onCtrlP = () => {
+      void openSessionSelector();
+    };
+    editor.onCtrlT = () => {
+      state.showThinking = !state.showThinking;
+      void loadHistory("toggle-thinking");
+    };
+  }
+  bindEditor();
 
   tui.addInputListener((data) => {
     // A visible overlay owns Enter even while an inline BTW card remains visible.
@@ -1492,7 +1514,7 @@ async function runTuiUnlocked(
           return refreshQuestions();
         },
         () => refreshPendingPrompts(ownsConnection),
-        () => loadHistory(reconnected),
+        () => loadHistory(reconnected ? "reconnect" : undefined),
       ]) {
         await initialize();
         if (!ownsConnection()) {
@@ -1633,4 +1655,3 @@ async function runTuiUnlocked(
   }
   return exitResult;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -11,6 +11,7 @@ import {
   createCronServiceWithStateForTest,
   setupCronServiceSuite,
 } from "./service.test-harness.js";
+import { createHeldCronRunner } from "./service/ops.test-support.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { onTimer } from "./service/timer.test-support.js";
 import { cronStoreKey } from "./store/key.js";
@@ -100,6 +101,89 @@ it("disables a retained one-shot after success and does not replay it when re-en
   await f.tick(atMs + 1_000);
   expect(f.deps.runSessionEvent).toHaveBeenCalledOnce();
 });
+
+it("runs a failed one-shot once more when explicitly re-enabled", async () => {
+  let now = atMs;
+  const run = vi
+    .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+    .mockResolvedValueOnce({ status: "error", error: "command failed" })
+    .mockResolvedValue({ status: "ok" });
+  await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+  const { job } = await f.run(isolatedJob({ deleteAfterRun: false, delivery: { mode: "none" } }));
+  await f.cron.update(job.id, { enabled: true });
+  await f.restart();
+  await f.tick(++now);
+  expect(f.history(job.id).map((entry) => entry.status)).toEqual(["ok", "error"]);
+  expect(f.cron.getJob(job.id)?.enabled).toBe(false);
+});
+
+it("does not schedule an overdue run after disabling a running one-shot", async () => {
+  let now = atMs;
+  const held = createHeldCronRunner();
+  await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: held.runner });
+  const job = await f.cron.add(isolatedJob({ deleteAfterRun: false, delivery: { mode: "none" } }));
+  const running = f.tick(atMs);
+  try {
+    await held.started;
+    now += 1_000;
+    await f.cron.update(job.id, { enabled: false });
+  } finally {
+    held.release.resolve({ status: "ok" });
+    await running;
+  }
+  expect(f.history(job.id).map((entry) => entry.status)).toEqual(["error"]);
+  expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
+});
+
+it("does not replay a stopped retry on enable, even after an earlier failure", async () => {
+  let now = atMs;
+  const run = vi
+    .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+    .mockResolvedValueOnce({ status: "error", error: "429 rate limited" })
+    .mockResolvedValue({ status: "error", errorClassification: { kind: "aborted" } });
+  await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+  const { job } = await f.run(isolatedJob({ delivery: { mode: "none" } }));
+  now = f.cron.getJob(job.id)!.state.nextRunAtMs!;
+  await f.tick(now);
+  expect(f.cron.getJob(job.id)?.enabled).toBe(false);
+  expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
+});
+
+it.each(["before pause", "while paused", "after deadline"] as const)(
+  "runs only the unconsumed retry after a manual success %s",
+  async (when) => {
+    let now = atMs;
+    const retry = now + 120_000;
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({
+        status: "error",
+        error: "429 rate limited",
+        rateLimitResetAt: retry,
+      })
+      .mockResolvedValue({ status: "ok" });
+    await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+    const { job } = await f.run(isolatedJob({ deleteAfterRun: false, delivery: { mode: "none" } }));
+    expect(f.cron.getJob(job.id)?.state.nextRunAtMs).toBe(retry);
+    now += 1_000;
+    if (when === "before pause") {
+      await f.cron.run(job.id, "force");
+    }
+    const paused = await f.cron.update(job.id, { enabled: false });
+    expect(paused.state.nextRunAtMs).toBeUndefined();
+    await f.restart();
+    if (when !== "before pause") {
+      now = when === "after deadline" ? retry + 1 : now;
+      await f.cron.run(job.id, "force");
+    }
+    expect(f.cron.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+    const resumed = await f.cron.update(job.id, { enabled: true });
+    expect(resumed.state.nextRunAtMs).toBe(when === "after deadline" ? undefined : retry);
+    now = retry + 2;
+    await f.tick(now);
+    expect(run).toHaveBeenCalledTimes(when === "after deadline" ? 2 : 3);
+  },
+);
 
 it.each([
   ["default delivery failure", undefined, false, undefined, "failed"],

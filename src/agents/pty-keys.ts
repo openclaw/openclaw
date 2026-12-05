@@ -34,8 +34,8 @@ const modifiableNamedKeys = new Map<string, string>([
   ["down", `${ESC}[B`],
   ["right", `${ESC}[C`],
   ["left", `${ESC}[D`],
-  ["home", `${ESC}[1~`],
-  ["end", `${ESC}[4~`],
+  ["home", `${ESC}[H`],
+  ["end", `${ESC}[F`],
   ["pageup", `${ESC}[5~`],
   ["pgup", `${ESC}[5~`],
   ["ppage", `${ESC}[5~`],
@@ -190,7 +190,6 @@ function encodeKeyToken(
   const baseSeq = namedKeyMap.get(baseLower);
   if (baseSeq) {
     if (modifiableNamedKeys.has(baseLower) && hasAnyModifier(parsed.mods)) {
-      // Bare cursor sequences omit the first parameter; xterm modifiers require it.
       const parameter = baseSeq.slice(2, -1) || "1";
       return `${ESC}[${parameter};${xtermModifier(parsed.mods)}${baseSeq.at(-1)}`;
     }

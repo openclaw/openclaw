@@ -5,8 +5,10 @@ import {
 import { resolveCodexAppServerForModelProvider } from "./app-server-policy.js";
 import { startCodexAttemptThread } from "./attempt-startup.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
+import { listAllCodexAppServerModels } from "./models.js";
 import { flattenCodexDynamicToolFunctions } from "./protocol.js";
 import { createCodexRemoteWorkspaceFileReader } from "./remote-workspace-media.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
 import {
   emitCodexAppServerEvent,
   withCodexAppServerFastModeServiceTier,
@@ -79,11 +81,13 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
         runtime.nativeExecutionPolicy.source?.();
       },
       assertCurrentAsync: runtime.nativeExecutionPolicy.assertCurrent,
+      nativeExecutionPolicy: runtime.nativeExecutionPolicy.policy,
       authority: connection.authority,
       attemptClientFactory,
       callerOwnedAttemptClient,
       bindingStore,
       runtime: connection.options.runtime,
+      preparedRuntimePrompt: runtime.preparedRuntimePrompt,
       appServer: pluginAppServer,
       pluginConfig,
       computerUseConfig,
@@ -105,17 +109,14 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       effectiveWorkspace,
       effectiveCwd,
       dynamicTools: toolBridge.specs,
-      askUserAvailable: toolBridge.availableTools.some((tool) => tool.name === "ask_user"),
+      askUserAvailable: toolBridge.callableTools.some((tool) => tool.name === "ask_user"),
       persistentWebSearchAllowed: toolState.persistentWebSearchAllowed,
       webSearchAllowed: toolState.webSearchAllowed,
       developerInstructions,
       onDeveloperInstructions: prompt.setThreadDeveloperInstructions,
       systemPromptReplaced: turnState.promptBuild.systemPromptReplaced,
-      refreshableInstructions:
-        joinPresentSections(
-          context.refreshableInstructions,
-          turnState.promptBuild.turnDeveloperInstructions,
-        ) || undefined,
+      refreshableInstructions: context.refreshableInstructions,
+      turnRefreshableInstructions: turnState.promptBuild.turnDeveloperInstructions,
       agentWorkspaceDeveloperInstructions: context.agentWorkspaceDeveloperInstructions,
       buildFinalConfigPatch: buildNativeHookRelayFinalConfigPatch,
       nativeModelAdmission: resources.nativeModelAdmission,
@@ -161,6 +162,26 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
     state.sandboxExecEnvironment = startupResult.sandboxEnvironment;
     state.releaseSharedClientLease = startupResult.releaseSharedClientLease;
     state.restartContextEngineCodexThread = startupResult.restartContextEngineCodexThread;
+    const thread = state.thread;
+    let pageTarget: Promise<number> | undefined;
+    toolState.getToolResultMaxBytes = () =>
+      thread.preparedToolResultMaxBytes ??
+      (pageTarget ??= listAllCodexAppServerModels({
+        includeHidden: true,
+        request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+          state.client.request<T>(method, requestParams, {
+            signal: runAbortController.signal,
+            timeoutMs: 2500,
+          }),
+      }).then(
+        // model/list does not expose truncation_policy. Listed models get a modest initial
+        // page; a missing model uses Codex's 10,000-byte fallback (0.172.0 models-manager/src/model_info.rs).
+        ({ models }) =>
+          models.some((row) => row.model === (thread.model ?? effectiveRuntimeModelId))
+            ? 16_000
+            : 10_000,
+        () => 10_000,
+      ));
     prompt.adoptThreadBaseInstructions(state.thread);
     // Capture native authority only after this exact client's managed-policy
     // preflight succeeds; startup retries may have replaced the initial client.

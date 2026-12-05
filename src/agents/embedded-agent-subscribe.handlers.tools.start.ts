@@ -19,6 +19,7 @@ import type { AgentEvent } from "./runtime/index.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "./tool-display.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
+import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
 import {
   cancelAskUserPromptDelivery,
   normalizeAskUserParams,
@@ -52,22 +53,6 @@ function reserveQuestionPromptDelivery(
     // Argument validation owns malformed calls; do not deliver an unusable prompt first.
     return undefined;
   }
-}
-
-type ToolStartRecord = {
-  startTime: number;
-  toolUsageId?: string;
-  args: unknown;
-  hideFromChannelProgress?: boolean;
-  parentToolCallId?: string;
-  hasRepliedRef?: { value: boolean };
-};
-
-/** Track tool execution start data for after_tool_call hook. */
-export const toolStartData = new Map<string, ToolStartRecord>();
-
-export function buildToolStartKey(runId: string, toolCallId: string): string {
-  return `${runId}:${toolCallId}`;
 }
 
 function* iterateRunToolStarts(runId: string) {
@@ -289,6 +274,7 @@ export function handleToolExecutionStart(
       args,
       hideFromChannelProgress: evt.hideFromChannelProgress,
       parentToolCallId: evt.parentToolCallId,
+      issuingAssistant: ctx.state.lastAssistant,
       ...(ctx.params.hasRepliedRef
         ? { hasRepliedRef: { value: ctx.params.hasRepliedRef.value } }
         : {}),

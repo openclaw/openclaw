@@ -65,7 +65,6 @@ async function fixture() {
     OPENCLAW_UPDATE_IN_PROGRESS: undefined,
     OPENCLAW_UPDATE_RUN_ID: undefined,
     OPENCLAW_SERVICE_REPAIR_POLICY: "external",
-    OPENCLAW_IMAGE_ACTIVATION_CAPTURE_MARKER: undefined,
   };
   for (const [key, value] of Object.entries(fixtureEnv)) {
     vi.stubEnv(key, value);
@@ -96,7 +95,6 @@ async function fixture() {
         fullIntegrityCheck,
         root,
         env,
-        runtime,
         signal,
         assertCurrent: getOpenClawDatabaseMaintenanceScope()!.assertAdmission,
       });
@@ -320,6 +318,9 @@ it("rediscovers files, declared paths, config includes, links, permissions, and 
 
 it("verifies retained payloads and seals without changing them, then replaces an unusable original", async () => {
   const f = await fixture();
+  const rootRaw = '{"browser":{"$include":"browser.json"}}';
+  await fs.writeFile(f.config, rootRaw);
+  await fs.writeFile(path.join(f.stateDir, "browser.json"), '{"enabled":true}');
   const original = await f.capture();
   const { ref, payloadPath } = await f.capturedFile(f.file);
   const partial = `${ref.manifestPath}.partial`;
@@ -332,6 +333,12 @@ it("verifies retained payloads and seals without changing them, then replaces an
   await fs.writeFile(payloadPath, "broken");
   expect(await f.reuse()).toBeUndefined();
   expect(await fs.readFile(payloadPath, "utf8")).toBe("broken");
+  const configBackup = await backupReader.readVerifiedOriginalConfigPath(ref);
+  expect(await fs.readFile(configBackup!, "utf8")).toBe(rootRaw);
+  const browserBackup = await backupReader.readVerifiedOriginalConfigPath(ref, "browser.json");
+  expect(await fs.readFile(browserBackup!, "utf8")).toBe('{"enabled":true}');
+  await fs.writeFile(configBackup!, rootRaw.toUpperCase());
+  await expect(backupReader.readVerifiedOriginalConfigPath(ref)).rejects.toThrow("does not match");
   const fresh = await f.capture();
   expect(fresh).toHaveLength(1);
   expect(fresh).not.toEqual(original);

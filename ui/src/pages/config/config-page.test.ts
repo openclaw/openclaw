@@ -47,6 +47,7 @@ beforeAll(() =>
     preloadConfigPage("notifications"),
     preloadConfigPage("advanced"),
     preloadConfigPage("security"),
+    preloadConfigPage("talk"),
   ]),
 );
 
@@ -131,7 +132,7 @@ function updateReadContext(
     .mockReturnValueOnce(first)
     .mockReturnValueOnce(second);
   const context = configContext({
-    gateway: connectedGateway(["update.status"]),
+    gateway: connectedGateway(["update.status", "update.run"]),
     overlays: {
       refreshUpdateStatus,
       snapshot: { updateStatusBanner: { ...(source ? { source } : {}), tone: "warn", text } },
@@ -719,6 +720,44 @@ it.each([
   const { state } = mountConfigPageState(context);
   expect(state.mutationDisabled()).toBe(true);
 });
+
+it.each([
+  ["advanced", ["operator.read"], true],
+  ["talk", ["operator.read"], true],
+  ["advanced", ["operator.admin"], false],
+] as const)(
+  "shows the %s settings document as Gateway-managed for scopes %j: %s",
+  async (pageId, scopes, managed) => {
+    // A read-scope config.get carries only the public display projection, so its absent
+    // values are undisclosed; a form or raw view built from it would present defaults.
+    const context = configContext({
+      gateway: {
+        snapshot: {
+          client: {},
+          phase: "connected",
+          hello: { auth: auth([...scopes]), features: { methods: ["config.get"] } },
+        },
+      },
+      runtimeConfig: {
+        canSet: !managed,
+        state: {
+          connected: true,
+          configSnapshot: { config: { ui: { seamColor: "#ff8800" } }, raw: null },
+        },
+      },
+    });
+    const { container } = mountConfigPage(context, { pageId });
+    const message = "These settings are managed by Gateway operators.";
+    if (managed) {
+      await waitForSolid(() => expect(container.textContent).toContain(message));
+    } else {
+      await waitForSolid(() =>
+        expect(container.querySelector("#config-section-panel")).not.toBeNull(),
+      );
+      expect(container.textContent).not.toContain(message);
+    }
+  },
+);
 
 it.each([false, true])("presents and retries update status reads (failed=%s)", async (failed) => {
   const initial = deferred<boolean>();

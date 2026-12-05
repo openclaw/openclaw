@@ -14,7 +14,7 @@ description: "Review, triage, repair, or land OpenClaw issues and pull requests 
 - Repair-and-land authority covers internal scheduling, database admission, lifecycle design, risk, verification. In-task bug fixes (including compatible SDK fixes) and backed-up repairs removing only invalid or unreachable data need no renewed approval.
 - Bulk close/reopen above 50 items needs explicit count and scope.
 - Advisory workflows need explicit security request.
-- Peter-instructed Team updates use the [release deployer](../update-team-server/SKILL.md); never edit live state outside its owner. Notify Night Watch of every deploy/restart; it coordinates restart timing, not update approval.
+- Peter-instructed Team updates use the [release deployer](https://github.com/openclaw/maintainers/blob/main/.agents/skills/update-team-server/SKILL.md); never edit live state outside its owner. Notify Night Watch of every deploy/restart; it coordinates restart timing, not update approval.
 
 ## Select the scope
 
@@ -58,7 +58,7 @@ ghx issue view <issue> --repo openclaw/openclaw \
 ## Review and publish
 
 - Before committing or landing nontrivial code, use the [selected local review route](../../../docs/reference/pull-request-review-flow.md#local-review-before-a-pr). Resolve likely or high-impact findings unless the user opts out; explain declined low-risk findings in one line. Review-only: independent pass only when requested, no extra mandatory CLI pass.
-- If review times out without a report, continue the authorized work. For a tested, staged repair like [#199675](https://github.com/openclaw/openclaw/pull/199675), commit and push to the authorized PR branch for CI rather than wait for another push instruction. A worker stopping its review does not end the parent’s task.
+- If review times out without a report, continue the authorized work. For a tested, staged repair, commit and push to the authorized PR branch for CI rather than wait for another push instruction. A worker stopping its review does not end the parent’s task.
 - Reopen review for substantive changes/unresolved concerns, not patch-identical rebase/mechanical head change. Address real human/bot findings; explain rejections. Bot scores/Rank-up lists create no separate obligations. ClawSweeper advisory; never wait for comment to land.
 - Current PR template: plain problem/impact; inventories in diff/details. Keep risks, migrations, actions, proof, gaps, credit current; explain material tradeoffs. No invented internal-only user benefit or universal LOC/provenance/alternate-fix essays.
 - `CHANGELOG.md` release-owned; release-note context in PR/commit. Agent transcripts only on explicit request.

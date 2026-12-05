@@ -81,7 +81,11 @@ function sendJson(socket: Pick<WebSocket, "send">, value: unknown) {
 }
 
 function attachTestExtension(handle: ExtensionRelayHandle): void {
-  const handlers = handle.bridge.attachExtensionSocket({ send: () => {}, close: () => {} });
+  const handlers = handle.bridge.attachExtensionSocket({
+    bufferedAmount: 0,
+    send: () => {},
+    close: () => {},
+  });
   handlers.onMessage(JSON.stringify(hello()));
 }
 
@@ -405,11 +409,15 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
         }),
       );
       expect(attachCommand.type).toBe("attach");
-      sendJson(extension, {
-        type: "result",
-        seq: attachCommand.seq,
-        result: { targetId: "target-1" },
-      });
+      const focusCommand = await messageAfter(extension, () =>
+        sendJson(extension, {
+          type: "result",
+          seq: attachCommand.seq,
+          result: { targetId: "target-1" },
+        }),
+      );
+      expect(focusCommand.method).toBe("Emulation.setFocusEmulationEnabled");
+      sendJson(extension, { type: "result", seq: focusCommand.seq, result: {} });
       await vi.waitFor(() =>
         expect(clientFrames.some((frame) => frame.method === "Target.attachedToTarget")).toBe(true),
       );

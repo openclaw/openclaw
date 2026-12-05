@@ -111,6 +111,7 @@ async function createAdmissionFixture() {
     resetTriggered: false,
     systemSent: true,
     sessionKey,
+    runtimePolicySessionKey: sessionKey,
     sessionId,
     storePath,
     sessionStore: { [sessionKey]: entry },
@@ -327,7 +328,7 @@ describe("prepared reply transcript identity", () => {
           hasQueuedFollowups: false,
         });
       } finally {
-        clearFollowupQueue(sessionKey, older.controllerInput?.mailbox);
+        clearFollowupQueue(sessionKey, "reset", older.controllerInput?.mailbox);
         for (const { native, operation } of turns) {
           detachActiveEmbeddedRun(sessionId, native, sessionKey);
           operation.complete();
@@ -382,7 +383,7 @@ describe("prepared reply transcript identity", () => {
         expect(prepared.preparedSessionState.sessionFile).toBe(sessionKey);
       } finally {
         operation.complete();
-        clearFollowupQueue(sessionKey);
+        clearFollowupQueue(sessionKey, "reset");
       }
     },
   );

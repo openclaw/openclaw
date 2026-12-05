@@ -49,11 +49,9 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   clearSessionSelection(): void;
   knownSessionGroups(): string[];
   readonly nativeGatewaySnapshot: NativeGatewaysSnapshot | null;
-  readonly canPairDevice: boolean;
   readonly connected: boolean;
   readonly connectionStatus: GatewayStatus | null;
   readonly gatewayVersion: string | null;
-  readonly onPairMobile?: () => void;
   readonly onRetryConnect?: () => void;
   sidebarAgentsMode: "chip" | "roster";
   navigationView: SidebarNavigationView;

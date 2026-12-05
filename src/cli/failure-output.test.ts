@@ -1,7 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { FailoverError } from "../agents/failover/error.js";
 import { createConfigReadError, createInvalidConfigError } from "../config/io.invalid-config.js";
 import { GatewayCredentialsRequiredError, GatewayTransportError } from "../gateway/call.js";
 import {
+  StateDatabaseAdmissionPendingError,
   StateDatabaseMaintenanceScopeError,
   StateDatabaseOfflineMaintenanceError,
 } from "../infra/gateway-state-owner-record.js";
@@ -10,6 +12,7 @@ import { ExpectedCliError } from "./expected-cli-error.js";
 import {
   formatCliFailureLines,
   formatCliJsonFailure,
+  formatCliOperatorError,
   toPluginCommandFailure,
 } from "./failure-output.js";
 
@@ -93,6 +96,33 @@ it("preserves the typed schema refusal when a runner migration fails before Doct
   });
 });
 
+it("shows provider-authored recovery copy while retaining diagnostics for debug", () => {
+  const copy = "Run the provider's recovery command. api_key=sk-fixture1234567890abcdefghijklmnop";
+  const error = new FailoverError("404 PRIVATE_PROVIDER_BODY", {
+    reason: "model_not_found",
+    userMessage: copy,
+    providerAuthoredUserMessage: true,
+  });
+  const message = formatCliOperatorError(error, { argv: [], env: {} });
+  expect(message).toContain("Run the provider's recovery command.");
+  expect(message).not.toMatch(/PRIVATE_PROVIDER_BODY|sk-fixture/);
+  expect(formatCliJsonFailure(error, { argv: [], env: {} }).error.message).toBe(message);
+  expect(formatCliOperatorError(error, { argv: [], env: { OPENCLAW_DEBUG: "1" } })).toBe(
+    "404 PRIVATE_PROVIDER_BODY",
+  );
+  expect(error.message).toBe("404 PRIVATE_PROVIDER_BODY");
+});
+
+it.each([
+  new FailoverError("original failure", { reason: "unknown", userMessage: "unmarked copy" }),
+  Object.assign(new Error("original failure"), {
+    userMessage: "untyped copy",
+    providerAuthoredUserMessage: true,
+  }),
+])("keeps other failures on the existing CLI path: %s", (error) => {
+  expect(formatCliOperatorError(error, { argv: [], env: {} })).toBe("original failure");
+});
+
 it("uses the canonical typed envelope and redacts the message", () => {
   const token = "sk-abcdefghijklmnopqrstuv";
   const payload = formatCliJsonFailure(new Error(`Authorization: Bearer ${token}`));
@@ -160,6 +190,11 @@ it("emits expected guidance only when not already written even with debug output
 });
 
 it.each([
+  [
+    new StateDatabaseAdmissionPendingError("/fixture/state.sqlite", "waiting for a schema lock"),
+    "waiting for a schema lock",
+    false,
+  ],
   [
     new StateDatabaseOfflineMaintenanceError(
       "/tmp/openclaw.sqlite",

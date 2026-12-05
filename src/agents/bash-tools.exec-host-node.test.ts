@@ -1409,6 +1409,15 @@ describe("executeNodeHostCommand", () => {
     expect(gatewayMock).not.toHaveBeenCalled();
   });
 
+  it("warns when an older Gateway or node runs a terminal request through pipes", async () => {
+    mockGateway({ stdout: "plain output" });
+    const result = await runNode({ pty: true });
+    expect(result.content).toEqual([
+      { type: "text", text: expect.stringMatching(/no terminal.*plain output/is) },
+    ]);
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+  });
+
   it("returns a non-empty placeholder for silent node exec results", async () => {
     mockGateway({ stdout: "" });
 
@@ -1536,4 +1545,3 @@ describe("executeNodeHostCommand", () => {
     expect(gatewayMock).toHaveBeenCalledTimes(1);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

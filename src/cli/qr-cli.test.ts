@@ -1,15 +1,34 @@
+import { writeFile } from "node:fs/promises";
+import { createServer } from "node:https";
+import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../test/helpers/gateway-integration-fixtures.js";
+import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { encodePairingSetupCode } from "../pairing/setup-code.js";
 import {
   FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   PAIRING_SETUP_BOOTSTRAP_PROFILE,
   VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
 } from "../shared/device-bootstrap-profile.js";
+import { PROXY_FIXTURE_CERTIFICATE } from "../test-helpers/proxy-tls-fixture.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
 import { createCliRuntimeCapture, mockRuntimeModule } from "./test-runtime-capture.js";
 
 const mocks = vi.hoisted(() => ({
   loadConfig: vi.fn(),
+  callGateway: vi.fn(async ({ params }: { params: { publicUrl: string } }) => ({
+    setupCode: encodePairingSetupCode({
+      url: params.publicUrl,
+      bootstrapToken: "issued-by-target",
+    }),
+    auth: "token",
+    urlSource: "request.publicUrl",
+    access: "full",
+  })),
   runCommandWithTimeout: vi.fn(),
   resolveCommandSecretRefsViaGateway: vi.fn(async ({ config }: { config: unknown }) => ({
     resolvedConfig: config,
@@ -40,6 +59,10 @@ vi.mock("../config/config.js", async () => {
     ...createTestConfigReadMocks(mocks, "loadConfig"),
   };
 });
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
+  callGateway: mocks.callGateway,
+}));
 vi.mock("../process/exec.js", () => ({ runCommandWithTimeout: mocks.runCommandWithTimeout }));
 vi.mock("../media/qr-terminal.ts", () => ({
   renderQrTerminal: mocks.renderTerminal,
@@ -199,6 +222,31 @@ describe("registerQrCli", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it("does not issue a setup code pinned to a certificate the listener does not serve", async () => {
+    await withTestDir({ prefix: "openclaw-qr-tls-" }, async (dir) => {
+      const server = createServer({ cert: TEST_TLS_CERT_PEM, key: TEST_TLS_KEY_PEM }, (_, res) =>
+        res.end(),
+      );
+      const port = Number(new URL(await listenLoopback(server)).port);
+      try {
+        const certPath = path.join(dir, "cert.pem");
+        await writeFile(certPath, PROXY_FIXTURE_CERTIFICATE);
+        const { gateway } = createTokenGatewayConfig();
+        loadConfig.mockReturnValue({
+          gateway: { ...gateway, port, tls: { enabled: true, certPath } },
+        });
+        vi.stubEnv("OPENCLAW_GATEWAY_PORT", String(port));
+        const gatewayLock = await import("../infra/gateway-lock.js");
+        using _ = vi.spyOn(gatewayLock, "readActiveGatewayLockPort").mockResolvedValue(port);
+        await expect(runQr(["--setup-code-only"])).rejects.toThrow(/certificate/i);
+        expect(issueDevicePairSetupBootstrapToken).not.toHaveBeenCalled();
+        expect(runtimeLog).not.toHaveBeenCalled();
+      } finally {
+        await closeHttpServer(server);
+      }
+    });
   });
 
   it.each([
@@ -406,14 +454,28 @@ describe("registerQrCli", () => {
     expect(runtime.log).not.toHaveBeenCalled();
   });
 
-  it("logs remote secret diagnostics in non-json output mode", async () => {
+  it("does not issue a local code when the configured Gateway refuses the request", async () => {
     loadConfig.mockReturnValue(createRemoteQrConfig());
+    mocks.callGateway.mockRejectedValueOnce(new Error("not authorized"));
+
+    await expectQrExit(["--remote", "--json", "--public-url", "wss://phone.example.test"]);
+
+    expect(mocks.callGateway.mock.lastCall?.[0]).toMatchObject({
+      config: { gateway: { mode: "remote", remote: { url: "wss://remote.example.com:444" } } },
+      params: { publicUrl: "wss://phone.example.test" },
+    });
+    expect(issueDevicePairSetupBootstrapToken).not.toHaveBeenCalled();
+    expect(runtime.writeJson).not.toHaveBeenCalled();
+  });
+
+  it("logs remote secret diagnostics in non-json output mode", async () => {
+    loadConfig.mockReturnValue(createTokenGatewayConfig());
     resolveCommandSecretRefsViaGateway.mockResolvedValueOnce({
-      resolvedConfig: createRemoteQrConfig(),
+      resolvedConfig: createTokenGatewayConfig(),
       diagnostics: ["gateway.remote.token inactive"] as string[],
     });
 
-    await runQr(["--remote"]);
+    await runQr(["--remote", "--url", "wss://phone.example.test"]);
 
     expect(
       runtimeLog.mock.calls.some((call) =>
@@ -423,20 +485,61 @@ describe("registerQrCli", () => {
   });
 
   it("routes remote secret diagnostics to stderr for json output", async () => {
-    loadConfig.mockReturnValue(createRemoteQrConfig());
+    loadConfig.mockReturnValue(createTokenGatewayConfig());
     resolveCommandSecretRefsViaGateway.mockResolvedValueOnce({
-      resolvedConfig: createRemoteQrConfig(),
+      resolvedConfig: createTokenGatewayConfig(),
       diagnostics: ["gateway.remote.password inactive"] as string[],
     });
-    await runQr(["--json", "--remote"]);
+    await runQr(["--json", "--remote", "--url", "wss://phone.example.test"]);
 
     const payload = parseLastLoggedQrJson();
-    expect(payload.gatewayUrl).toBe("wss://remote.example.com:444");
+    expect(payload.gatewayUrl).toBe("wss://phone.example.test");
     expect(
       runtimeError.mock.calls.some((call) =>
         readRuntimeCallText(call).includes("gateway.remote.password inactive"),
       ),
     ).toBe(true);
+  });
+
+  it("uses the configured issuer's credential and SSH port independently of the advertised URL", async () => {
+    vi.stubEnv("QR_ISSUER_TOKEN", "issuer-token");
+    vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://other.example.test");
+    const url = "wss://127.0.0.1:443";
+    const pin = "ab".repeat(32);
+    loadConfig.mockReturnValue({
+      gateway: {
+        remote: {
+          url,
+          sshTarget: "host.test",
+          tlsFingerprint: pin,
+          token: { source: "env", provider: "default", id: "QR_ISSUER_TOKEN" },
+        },
+      },
+    });
+    await runQr(["--remote", "--json"]);
+    expect(resolveCommandSecretRefsViaGateway).not.toHaveBeenCalled();
+    expect(mocks.callGateway.mock.lastCall?.[0]).toMatchObject({
+      token: "issuer-token",
+      ignoreEnvUrlOverride: true,
+      config: { gateway: { remote: { url } } },
+    });
+    expect(parseLastLoggedQrJson().setupCode).toBe(
+      encodePairingSetupCode({
+        url: "wss://127.0.0.1",
+        bootstrapToken: "issued-by-target",
+        tlsFingerprint: pin,
+      }),
+    );
+  });
+
+  it("rejects a present but empty remote TLS pin before connecting", async () => {
+    const cfg = createRemoteQrConfig();
+    loadConfig.mockReturnValue({
+      gateway: { ...cfg.gateway, remote: { ...cfg.gateway.remote, tlsFingerprint: "" } },
+    });
+    await expectQrExit(["--remote", "--json"]);
+    expect(mocks.callGateway).not.toHaveBeenCalled();
+    expect(runtime.writeJson).not.toHaveBeenCalled();
   });
 
   it("errors when --remote is set but no remote URL is configured", async () => {

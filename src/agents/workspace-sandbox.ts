@@ -10,15 +10,17 @@ import {
 } from "./admitted-run-context.js";
 import { resolveSessionAgentIds } from "./agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "./agent-tool-source-execution-guard.js";
+import { resolveAttemptFsWorkspaceOnly } from "./embedded-agent-runner/run/attempt-prompt-helpers.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import type { resolveSandboxContext } from "./sandbox/context.js";
 import {
   type resolveSandboxRuntimeStatus,
+  resolveSessionSandboxGrant,
+  type SandboxExecutionGrant,
   withSandboxRuntimeStatusInWorker,
 } from "./sandbox/runtime-status.js";
 import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
 import { prepareSessionPlacementSandbox } from "./session-placement-admission.js";
-import { resolveEffectiveToolFsWorkspaceOnly } from "./tool-fs-policy.js";
 import { recordRegistryWorktreeActivity } from "./worktrees/registry.js";
 import { resolveSessionWorktree } from "./worktrees/session-lifecycle.js";
 
@@ -140,6 +142,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
   const sessionKey = params.sessionKey?.trim() || params.sessionId;
   const sandboxSessionKey = params.sandboxSessionKey?.trim() || sessionKey;
   let preparedWorktreePath: string | undefined;
+  let grant: SandboxExecutionGrant | undefined;
   if (params.sessionKey?.trim()) {
     const entry = await readSessionEntryReadOnlyInWorker(
       {
@@ -151,9 +154,19 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
       },
       assertCurrent,
     );
+    // A separate policy key classifies the mode; the run session's own row fixes its requirement.
+    if (sandboxSessionKey !== sessionKey) {
+      grant = resolveSessionSandboxGrant({
+        cfg: params.config,
+        agentId: sessionAgentId,
+        sessionKey,
+        entry,
+      });
+    }
     if (entry?.worktree) {
       const prepared = await resolveSessionWorktree({
         binding: entry.worktree,
+        label: entry.label ?? entry.displayName,
         sessionKey,
         assertCurrent,
         turn: true,
@@ -242,13 +255,12 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
           effectiveCwd: sandbox?.enabled
             ? effectiveWorkspace
             : (requestedCwd ?? effectiveWorkspace),
-          effectiveFsWorkspaceOnly:
-            participationCeiling !== undefined ||
-            params.requireWorkspaceOnly === true ||
-            resolveEffectiveToolFsWorkspaceOnly({
-              cfg: params.config,
-              agentId: sessionAgentId,
-            }),
+          effectiveFsWorkspaceOnly: resolveAttemptFsWorkspaceOnly({
+            config: params.config,
+            sessionAgentId,
+            requireWorkspaceOnly: params.requireWorkspaceOnly,
+            admittedRunContext: params.admittedRunContext,
+          }),
           effectiveWorkspace,
           resolvedWorkspace,
           sessionPermissionRoot,
@@ -277,6 +289,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
             params.sandboxAgentId ??
             (sandboxSessionKey === sessionKey ? sessionAgentId : undefined),
           sessionKey: sandboxSessionKey,
+          grant,
         },
         { env: process.env, cwd: process.cwd(), assertCurrent },
         prepareWorkspace,

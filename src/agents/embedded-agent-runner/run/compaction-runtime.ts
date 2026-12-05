@@ -96,6 +96,8 @@ type RecoveryCompactionRequest = {
   attempt: number;
   maxAttempts: number;
   currentTokenCount?: number;
+  /** Prepare as `/compact` does with its minimum tail, so a rejected earlier row is summarized. */
+  manualPreparation?: true;
 };
 
 /** The host owns recovery progress even when the engine produces no hook notices. */
@@ -253,6 +255,7 @@ async function executeRecoveryCompaction(
       ? { currentTokenCount: recovery.currentTokenCount }
       : {}),
     force: true,
+    reason: recoveryKind,
     compactionTarget: "budget",
     runtimeContext,
     runtimeSettings,
@@ -270,7 +273,10 @@ async function executeRecoveryCompaction(
                 requestBudget: input.state.compactionRequestBudget,
                 requestFromEntryId,
                 pendingRequestState:
-                  recovery.trigger === "timeout_recovery" ? undefined : "unresolved",
+                  recovery.trigger === "timeout_recovery" || recovery.manualPreparation
+                    ? undefined
+                    : "unresolved",
+                ...(recovery.manualPreparation ? { manualPreparation: true } : {}),
                 memoryTranscript: owner.sessionManager
                   ? {
                       sessionManager: owner.sessionManager,

@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show, createMemo, createStore, createUniqueId, onSettled } from "solid-js";
+import type { GatewaySessionRow } from "../../../api/types.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
@@ -17,6 +18,7 @@ import "./chat-subagents-working.css";
 import "./chat-subagents-panel-desktop.css";
 import { SubagentDesktopAvatar } from "./chat-subagent-avatar.tsx";
 import { SubagentListName } from "./chat-subagent-list-name.tsx";
+import { SubagentModel } from "./chat-subagent-model.tsx";
 import { ChatSubagentsNative } from "./chat-subagents-native.tsx";
 import type { createSubagentsPresentation } from "./chat-subagents-presentation.ts";
 
@@ -65,6 +67,14 @@ function groupFor(row: SubagentsPanelRow): Group {
     : isUnfinishedSubagent(row.session)
       ? "waiting"
       : (endedWithoutFinishing(row.session) ?? "done");
+}
+
+/** What a paused subagent waits on; undefined when it is not paused or waits on children. */
+export function pausedSubagentStatus(row: GatewaySessionRow): string | undefined {
+  const background = Boolean(row.backgroundProcessCount);
+  return row.subagentRunState === "paused" && (background || !row.hasActiveSubagentRun)
+    ? t(`chat.handoffSessionStatus.${background ? "background" : "paused"}`)
+    : undefined;
 }
 
 function DesktopRow(props: {
@@ -142,7 +152,8 @@ function DesktopRow(props: {
                       group() === "waiting"
                         ? props.row.session.status === "queued"
                           ? t("common.queued")
-                          : t("chat.subagentsPanel.desktopWaiting")
+                          : (pausedSubagentStatus(props.row.session) ??
+                            t("chat.subagentsPanel.desktopWaiting"))
                         : groupLabel(group())
                     }
                   >
@@ -164,9 +175,11 @@ function DesktopRow(props: {
               {props.row.modelLabel && (
                 <>
                   {group() !== "done" && <span aria-hidden="true">·</span>}
-                  <span class="chat-subagents__model" title={props.row.modelLabel}>
-                    {props.row.modelLabel}
-                  </span>
+                  <SubagentModel
+                    label={props.row.modelLabel}
+                    compactLabel={props.row.modelCompactLabel}
+                    provider={props.row.modelProvider}
+                  />
                 </>
               )}
             </span>

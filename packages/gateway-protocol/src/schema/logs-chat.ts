@@ -112,6 +112,7 @@ export const ChatPendingInputsPageSchema = closedObject({
     { maxItems: 20 },
   ),
   total: Type.Integer({ minimum: 0 }),
+  hasQueuedInput: Type.Optional(Type.Boolean()),
   queuedCount: Type.Optional(Type.Integer({ minimum: 0 })),
   nextBefore: Type.Optional(Type.Integer({ minimum: 1 })),
 });
@@ -446,6 +447,8 @@ export const ChatSendParamsSchema = closedObject({
   ),
   workContext: Type.Optional(ChatWorkContextSchema),
   intent: Type.Optional(ChatSendIntentSchema),
+  // Resolve the server-configured run preferences for a split Talk turn.
+  useTalkSettings: Type.Optional(Type.Literal(true)),
   thinking: Type.Optional(Type.String()),
   fastMode: Type.Optional(
     Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")]),
@@ -468,6 +471,12 @@ export const ChatSendParamsSchema = closedObject({
   systemInputProvenance: Type.Optional(InputProvenanceSchema),
   systemProvenanceReceipt: Type.Optional(Type.String()),
   suppressCommandInterpretation: Type.Optional(Type.Boolean()),
+  // One-way provenance claim: this text came from an agent-authored widget prompt
+  // (inline show_widget frames, board widget frames, or MCP App message channels).
+  // The server forces command/directive interpretation off for such sends; setting
+  // this flag can only reduce privilege, never elevate it, so any authenticated
+  // client may send it. A widget prompt is conversational text, never a command.
+  widgetPrompt: Type.Optional(Type.Literal(true)),
   // Transcript-branch CAS for non-steer interactive sends: the client's displayed
   // branch leaf (null = authoritative empty transcript). Steer sends ignore it;
   // the Gateway steers the session's direct run or starts a turn when idle.

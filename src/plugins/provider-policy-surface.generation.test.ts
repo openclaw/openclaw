@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveModelProviderAuthConfig } from "../agents/model-auth-provider-route.js";
+import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { canonicalizeProviderModelId } from "../agents/provider-model-route.js";
 import { expectCollected } from "../test-utils/retention.js";
 import { createPluginModuleLoader } from "./loader-module-runtime.js";
@@ -47,14 +49,18 @@ afterEach(async () => {
   resetPluginCache();
 });
 
-function preparePolicy(root: string, version: string) {
+function preparePolicy(
+  root: string,
+  version: string | undefined,
+  origin: PluginRecord["origin"] = "bundled",
+) {
   policyFiles(root, "module", version)("index.ts", "export default {};\n");
   const registry = createEmptyPluginRegistry();
   const record = createPluginRecord({
     id: "policy-fixture",
     source: path.join(root, "index.ts"),
     rootDir: root,
-    origin: "bundled",
+    origin,
   });
   registry.plugins.push(record);
   records.push(record);
@@ -165,6 +171,44 @@ describe("provider policy generations", () => {
 
     getPluginInstance(firstRecord)!.quiesce();
     check(read(firstCache), 5);
+  });
+
+  it("reads the current managed policy when a registry view changes owners", async () => {
+    const root = tempDirs.make("openclaw-policy-owner-");
+    const first = preparePolicy(path.join(root, "first"), "first", "global");
+    const missing = preparePolicy(path.join(root, "missing"), undefined, "global");
+    const next = preparePolicy(path.join(root, "next"), "next", "global");
+    stageActivePluginRegistry(first.registry, "selected", "default");
+    expect(canonicalize()).toBe("first");
+
+    first.registry.plugins.splice(0, 1, missing.record);
+    await getPluginInstance(first.record)!.dispose();
+    expect(directPolicy("policy-fixture")).toBeNull();
+
+    first.registry.plugins.splice(0, 1, next.record);
+    await getPluginInstance(missing.record)!.dispose();
+    expect(canonicalize()).toBe("next");
+  });
+
+  it("keeps default account lookup independent of a quiesced policy when models inherit the provider URL", () => {
+    const { registry, record } = preparePolicy(
+      tempDirs.make("openclaw-policy-account-"),
+      "first",
+      "global",
+    );
+    stageActivePluginRegistry(registry, "selected", "default");
+    expect(canonicalize()).toBe("first");
+    getPluginInstance(record)!.quiesce();
+
+    const inherited = configFor(record.id, "https://provider.example/v1", {
+      models: [modelDefinition("authored-id")],
+    });
+    for (const config of [{}, inherited]) {
+      expect(
+        resolveModelProviderAuthConfig({ config, provider: record.id, modelId: "authored-id" }),
+      ).toBe(config);
+    }
+    expect(canonicalize).toThrow("was reloaded or disabled");
   });
 
   it("does not retain an absent policy while an unpublished registry is assembled", () => {

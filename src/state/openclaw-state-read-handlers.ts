@@ -229,14 +229,6 @@ export async function prepareOpenClawStateRead(
     const { prepareUpdateRunAdmissionRead } = await import("../infra/update-run-admission.read.js");
     return prepareUpdateRunAdmissionRead(command);
   }
-  if (command.type === "updateRuns.status") {
-    const { runSqliteReadSnapshotSync } = await import("../infra/sqlite-transaction.js");
-    const { readUpdateRunStatusInDatabase } = await import("../infra/update-run-read.kernel.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      status: runSqliteReadSnapshotSync(db, () => readUpdateRunStatusInDatabase(db)),
-    });
-  }
   if (command.type === "updateRuns.historyStatus") {
     const { runSqliteReadSnapshotSync } = await import("../infra/sqlite-transaction.js");
     const { readUpdateRunHistoryStatusInDatabase } =
@@ -251,24 +243,6 @@ export async function prepareOpenClawStateRead(
     return (db: EngineConnection) => ({
       type: command.type,
       run: readInterruptedUpdateCandidate(db),
-    });
-  }
-  if (command.type === "updateRuns.pluginCohortRecoveries") {
-    const { runSqliteReadSnapshotSync } = await import("../infra/sqlite-transaction.js");
-    const { inspectPluginCohortRecoveryRows } =
-      await import("../infra/update-run-recovery-store.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      pairs: runSqliteReadSnapshotSync(db, () => inspectPluginCohortRecoveryRows(db)),
-    });
-  }
-  if (command.type === "updateRuns.pluginSnapshotCollection") {
-    const { runSqliteReadSnapshotSync } = await import("../infra/sqlite-transaction.js");
-    const { canCollectPluginSourceSnapshotsInDatabase } =
-      await import("../infra/update-run-recovery-store.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      allowed: runSqliteReadSnapshotSync(db, () => canCollectPluginSourceSnapshotsInDatabase(db)),
     });
   }
   if (command.type === "exec-approvals.read") {

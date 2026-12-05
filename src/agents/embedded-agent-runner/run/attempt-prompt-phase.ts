@@ -20,6 +20,7 @@ import type { CompactionRequestBudget } from "../../sessions/compaction/preparat
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
+import { clearsTurnScopedSystemUpdates } from "../../transcript-policy.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import {
@@ -138,9 +139,11 @@ export async function runEmbeddedAttemptPromptPhase(
     operation: attempt.operation,
     trigger: attempt.trigger,
   });
+  // The request boundary is our own client compaction. When it does not own this route,
+  // a provider-owned threshold (Anthropic, OpenAI server compaction) defers client
+  // maintenance, never the hard window guard.
   const providerCompactionAtRequestBoundary = requestBoundaryCompaction !== undefined;
   const previousThresholdDeferral = activeSession[agentSessionDeferThresholdCompaction];
-  // Provider-owned thresholds defer client maintenance, never the hard window guard.
   if (
     providerCompactionAtRequestBoundary ||
     (compactionReplayEnabled &&
@@ -239,6 +242,10 @@ export async function runEmbeddedAttemptPromptPhase(
       },
       appendOnlyRuntimeContext,
       inHistorySystemUpdates,
+      clearsTurnScopedSystemUpdates: clearsTurnScopedSystemUpdates(
+        { inHistorySystemUpdates },
+        attempt.model.api,
+      ),
       ...(boundaryTimezone ? { boundaryTimezone } : {}),
       includeBoundaryTimestamp,
       isRawModelRun,

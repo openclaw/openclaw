@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
+import { resolveOpenAIResponsesServerCompactionPlan } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import {
   captureOpenAIResponsesCompaction,
   requestPreparedOpenAIResponsesCompaction,
@@ -71,15 +72,23 @@ export function requestBoundaryOwnsCompaction(params: {
   );
 }
 
-/** Capability, not provider identity, selects the native checkpoint variant. */
+/**
+ * Capability, not provider identity, selects the native checkpoint variant. A route
+ * whose params explicitly turn on OpenAI server-side compaction leaves the threshold to
+ * the provider; the pre-prompt budget check and the window guard still apply.
+ */
 export function resolveRequestBoundaryCompaction(
   params: Parameters<typeof requestBoundaryOwnsCompaction>[0] & {
-    model: Pick<Model, "api" | "provider" | "baseUrl">;
+    model: Pick<Model, "api" | "provider" | "baseUrl" | "compat">;
     extraParams: Record<string, unknown>;
     compactionReplayEnabled: boolean;
   },
 ): RequestBoundaryCompaction | undefined {
-  if (!requestBoundaryOwnsCompaction(params)) {
+  if (
+    !requestBoundaryOwnsCompaction(params) ||
+    (params.extraParams.responsesServerCompaction === true &&
+      resolveOpenAIResponsesServerCompactionPlan(params.model, params.extraParams).enabled)
+  ) {
     return undefined;
   }
   return params.compactionReplayEnabled &&
@@ -119,7 +128,10 @@ export function createRequestBoundaryCompaction(params: {
   >;
   postCompaction?: Omit<Parameters<typeof runPostCompactionSideEffects>[0], "assertActive">;
 }): (
-  streamFn: StreamFn,
+  /** Receives the request's measured anchor only for a request that appends to it. */
+  streamFn: (
+    ...args: [...Parameters<StreamFn>, extendsRequest?: MeasuredRequestContext]
+  ) => ReturnType<StreamFn>,
   model: Model,
   context: Context,
   options: Parameters<StreamFn>[2],
@@ -155,18 +167,25 @@ export function createRequestBoundaryCompaction(params: {
       context,
       previousRequest: requestAnchor,
     });
-    // Saved usage and preflight's margin can still request early maintenance.
-    const preflight = requestAnchor
-      ? undefined
-      : shouldPreemptivelyCompactBeforePrompt({
-          ...budget,
-          messages: context.messages,
-          systemPrompt: context.systemPrompt,
-          prompt: "",
-          toolSchemaTokens: fixedTokenPressure
-            ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
-            : estimateToolSchemaTokenPressure(context.tools),
-        });
+    // Text checkpoint replay can price the current projection directly. Saved
+    // usage already included a system prompt; native replay has an opaque prefix.
+    const priceTextReplay =
+      !requestAnchor &&
+      !native &&
+      params.session.messages[0]?.role === "compactionSummary" &&
+      outgoing.pressureSource === "transcript_estimate";
+    const preflight =
+      requestAnchor || priceTextReplay
+        ? undefined
+        : shouldPreemptivelyCompactBeforePrompt({
+            ...budget,
+            messages: context.messages,
+            systemPrompt: context.systemPrompt,
+            prompt: "",
+            toolSchemaTokens: fixedTokenPressure
+              ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
+              : estimateToolSchemaTokenPressure(context.tools),
+          });
     const maintenance = preflight ? (preflight.compactionReplay ?? preflight) : outgoing;
     // The boundary sends the complete window plus its summary request. It starts at
     // the client threshold ratio, capped by the reserve-based prompt budget, so every
@@ -184,7 +203,9 @@ export function createRequestBoundaryCompaction(params: {
     );
     const conservativeInputTokens = Math.max(
       outgoing.estimatedPromptTokens,
-      maintenance.estimatedPromptTokens,
+      priceTextReplay
+        ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
+        : maintenance.estimatedPromptTokens,
     );
     if (conservativeInputTokens < softTriggerTokens) {
       return undefined;
@@ -274,13 +295,21 @@ export function createRequestBoundaryCompaction(params: {
         });
       }
       let failure = "compaction did not complete";
+      // A tool-only reply ends this boundary but not later ones: the call was never run.
+      let toolOnlyReply = false;
+      // The warm request may differ only outside the cached prefix. Where the protocol keeps
+      // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
+      const summaryOptions = isToolChoiceCacheNeutral(model.api)
+        ? { ...requestOptions, toolChoice: "none" as const }
+        : requestOptions;
       const compacted = await params.session[agentSessionRunWarmCompaction](
         async (instructions, signal) => {
           try {
             const response = await compactWithSafetyTimeout(
               (timeoutSignal) =>
                 // The unchanged request plus one instruction reads the warm prompt cache;
-                // the instruction is never replayed, so it takes no cache checkpoint.
+                // the instruction is never replayed, so it takes no cache checkpoint. It
+                // appends to this request, so this request's measured anchor prices it.
                 consumeAgentCoreStream(
                   streamFn(
                     model,
@@ -296,7 +325,8 @@ export function createRequestBoundaryCompaction(params: {
                         },
                       ],
                     },
-                    { ...requestOptions, signal: timeoutSignal },
+                    { ...summaryOptions, signal: timeoutSignal },
+                    requestAnchor,
                   ),
                 ),
               params.timeoutMs,
@@ -307,12 +337,13 @@ export function createRequestBoundaryCompaction(params: {
               },
             );
             recordSessionModelUsage(params.session.sessionManager, response.usage);
+            // Summary text beside a tool call is the summary; the call is never executed.
             const summary =
-              response.stopReason === "stop" &&
-              !response.content.some((block) => block.type === "toolCall")
+              response.stopReason === "stop" || response.stopReason === "toolUse"
                 ? extractSummaryText(response)
                 : undefined;
             if (summary === undefined) {
+              toolOnlyReply = response.stopReason === "toolUse";
               throw new Error(
                 `the reply ended with ${response.stopReason} and no usable summary${
                   response.errorMessage ? `: ${response.errorMessage}` : ""
@@ -329,7 +360,7 @@ export function createRequestBoundaryCompaction(params: {
       );
       assertActive();
       if (!compacted) {
-        failed = true;
+        failed = !toolOnlyReply;
         return fallback(failure);
       }
       if (params.postCompaction) {
@@ -416,7 +447,9 @@ export function createRequestBoundaryCompaction(params: {
           const compacted = await compactWithSafetyTimeout(
             (timeoutSignal) =>
               requestPreparedOpenAIResponsesCompaction(
-                streamFn,
+                // V2 sends this foreground context plus a transport-level compaction trigger.
+                (compactionModel, compactionContext, compactionOptions) =>
+                  streamFn(compactionModel, compactionContext, compactionOptions, requestAnchor),
                 model,
                 context,
                 { ...requestOptions, signal: timeoutSignal },

@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { Errored, Loading, Show, createMemo, createSignal, isPending, latest } from "solid-js";
+import {
+  Errored,
+  Loading,
+  Show,
+  createMemo,
+  createSignal,
+  isPending,
+  latest,
+  onSettled,
+} from "solid-js";
 import type { ChatInputRegion } from "../../../app/chat-input-owner.ts";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -29,7 +38,10 @@ import { ChatSubagentsMobileList, type ChatSubagentMobileItem } from "./chat-sub
 import "./chat-session-panels.css";
 import "./chat-subagents-panel.css";
 import { ChatSubagentsNative } from "./chat-subagents-native.tsx";
-import { ChatSubagentsPanelDesktop } from "./chat-subagents-panel-desktop.tsx";
+import {
+  ChatSubagentsPanelDesktop,
+  pausedSubagentStatus,
+} from "./chat-subagents-panel-desktop.tsx";
 import { createSubagentsPresentation } from "./chat-subagents-presentation.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -67,6 +79,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         agentId: host.agentId,
         presented: host.presented,
         includeDescendants: host.mobile !== true,
+        mobile: host.mobile === true,
       }),
       SubagentsPanelData,
       syncSelection,
@@ -267,7 +280,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
           : status === "running"
             ? t("common.running")
             : status === "waiting"
-              ? t("chat.waitingOnSubagents")
+              ? (pausedSubagentStatus(row.session) ?? t("chat.waitingOnSubagents"))
               : status === "failed"
                 ? t("common.failed")
                 : status === "stopped"
@@ -277,6 +290,8 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         key: row.session.key,
         title,
         modelLabel: row.modelLabel,
+        modelCompactLabel: row.modelCompactLabel,
+        modelProvider: row.modelProvider,
         status,
         statusLabel,
         elapsed: renderElapsed(row),
@@ -531,26 +546,33 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
             </Show>
           }
         >
-          {(identity) => (
-            <openclaw-chat-pane
-              class="chat-subagents__detail-pane"
-              prop:paneId={props.paneId}
-              prop:presentationId={identity}
-              prop:sessionKey={selected()!.key}
-              prop:agentId={selected()!.agentId}
-              prop:inputRegion={props.inputRegion}
-              prop:mergedChrome={props.mobile === true}
-              prop:compact={true}
-              prop:active={false}
-              prop:presented={props.presented}
-              prop:onBackToSubagents={() => setSelected(null)}
-              prop:onPaneSessionChange={(
-                _paneId: string,
-                key: string,
-                options?: PaneSessionChangeOptions,
-              ) => props.onSessionSelect?.(key, options)}
-            />
-          )}
+          {(identity) => {
+            onSettled(() => {
+              const owner = data();
+              owner.inspect(selected()?.key ?? null);
+              return () => owner.inspect(null);
+            });
+            return (
+              <openclaw-chat-pane
+                class="chat-subagents__detail-pane"
+                prop:paneId={props.paneId}
+                prop:presentationId={identity}
+                prop:sessionKey={selected()!.key}
+                prop:agentId={selected()!.agentId}
+                prop:inputRegion={props.inputRegion}
+                prop:viewport={{ mergedChrome: props.mobile === true }}
+                prop:compact={true}
+                prop:active={false}
+                prop:presented={props.presented}
+                prop:onBackToSubagents={() => setSelected(null)}
+                prop:onPaneSessionChange={(
+                  _paneId: string,
+                  key: string,
+                  options?: PaneSessionChangeOptions,
+                ) => props.onSessionSelect?.(key, options)}
+              />
+            );
+          }}
         </Show>
       </>
     );

@@ -149,7 +149,7 @@ export async function runAnnounceAgentCall(params: {
               materializeErrorStack(reason);
               sourceLifecycle.abort(reason);
               // Classify execution immediately, before Gateway observes cancellation.
-              throw createAgentRunDirectAbortError();
+              throw createAgentRunDirectAbortError("source-changed");
             }
             // Execution can be observed before acceptance on an already-running replay.
             clearTimeout(timer);
@@ -280,7 +280,6 @@ export async function deliverCompletionDirect(params: {
   cfg: OpenClawConfig;
   requesterSessionKey: string;
   requesterSessionId?: string;
-  requesterLifecycleRevision?: string;
   requesterAgentId?: string;
   directIdempotencyKey: string;
   deliveryTarget: {

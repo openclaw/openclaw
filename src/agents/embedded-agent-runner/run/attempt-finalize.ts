@@ -9,6 +9,7 @@ import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE } from "../../bootstrap-files.js";
 import { hasAnyNonEmptyString } from "../../delivery-evidence-values.js";
 import { countActiveToolExecutions } from "../../embedded-agent-subscribe.handlers.tools.start.js";
@@ -408,7 +409,9 @@ export async function completeEmbeddedAttemptAfterTurn(
         ),
         authProfileId: attempt.authProfileId,
         // Prompt hooks can narrow the bundle; report the surface the model could call.
-        toolNames: promptToolPolicy.current.uncompactedEffectiveTools.map((tool) => tool.name),
+        toolNames: promptToolPolicy.current.uncompactedEffectiveTools
+          .filter(isAgentToolExecutionAvailable)
+          .map((tool) => tool.name),
         compacted: compactionOccurredThisAttempt,
         ...(attempt.config ? { config: attempt.config } : {}),
       },

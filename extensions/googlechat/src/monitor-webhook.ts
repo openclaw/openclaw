@@ -217,7 +217,7 @@ export function createGoogleChatWebhookRequestHandler(params: {
           }
           if (admission.kind === "durable") {
             // Only durably persisted turns claim the marker; ignored non-turn
-            // actions ack without it (same contract as #104407).
+            // actions ack without it.
             res.setHeader(GOOGLECHAT_WEBHOOK_ACCEPTED_HEADER, GOOGLECHAT_WEBHOOK_ACCEPTED_VALUE);
           }
         } catch (error) {

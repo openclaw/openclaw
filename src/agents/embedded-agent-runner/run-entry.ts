@@ -27,7 +27,6 @@ import type {
   ModelFallbackResultClassification,
 } from "../model-fallback.types.js";
 import { isOperatorAccessProgramAllowed } from "../operator-access-program.js";
-import { forgetPromptBuildDrainCacheForRun } from "../plugin-turn-context.js";
 import { withAgentPromptProjects } from "../prompt-projects.js";
 import { settleFailedRequesterRun, settleRequesterRun } from "../requester-run-settlement.js";
 import { resolveAgentRunAbortLifecycleFields } from "../run-termination.js";
@@ -57,6 +56,7 @@ import {
   preserveFollowupResultForDelivery,
   resolveRunEntryTerminalOutcome,
 } from "./run-entry-terminal.js";
+import { releaseRunEntryTurnState } from "./run-entry-turn-state.js";
 import type {
   EmbeddedAgentRunEntryParams,
   EmbeddedAgentRunEntryResult,
@@ -81,6 +81,7 @@ export async function runEmbeddedAgentEntry<T extends EmbeddedAgentRunResult>(
   const requester = {
     ...params.identity,
     preparedRunAdmission: admission,
+    implicitChildSettlement: params.implicitChildSettlement,
     abortSignal: params.abortSignal,
   };
   try {
@@ -713,7 +714,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     };
     return { ...fallbackResult, result, terminal, settleSessionOverride };
   } finally {
-    forgetPromptBuildDrainCacheForRun(params.identity.runId);
+    releaseRunEntryTurnState(params.identity.runId);
     try {
       assistantErrorTranscript.settle(failed && !params.abortSignal?.aborted);
     } finally {

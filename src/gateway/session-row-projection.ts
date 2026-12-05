@@ -93,6 +93,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   );
   let epoch = 0;
   const revisions = createSessionRowProjectionRevisions(rows, byKey);
+  // Fence committed and reconciled membership, not its later copy into a display row.
+  membership.onMembershipChange(() => revisions.invalidate());
   let materializedCount = 0;
   let scope: ReturnType<typeof rowScope.prepareSessionRowScopes>;
   const ensureMaterialized = createSessionProjectionDrain({
@@ -143,6 +145,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     rows,
     indexes,
     dirty,
+    publishFacts: revisions.publishFacts,
     put,
     config: () => cfg,
     context: () => metadata.current,
@@ -159,7 +162,6 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       recents.track(row);
     },
   });
-  const { markRelated } = archive;
   function remove(id: string) {
     archive.forget(id);
     transcriptUpdates.remove(id);
@@ -170,7 +172,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       rowFacts.track(row, undefined);
       revisions.invalidate(true);
       invalidateRowMembership(row);
-      markRelated(row);
+      archive.markRelated(row);
       creators.update(row);
       rowIdentities.indexSessionRow(row, indexes, true);
       restoredRuns.update(row.storedEntry);
@@ -178,7 +180,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       revisions.publishFacts(row);
       revisions.publishSelection(row, true);
       // Cold dependents reselect only after the removed parent is absent from the inventory.
-      markRelated(row);
+      archive.markRelated(row);
       if (row.entry && !byKey.has(`id:${row.entry.sessionId}`)) {
         placementFacts.forget(row.entry.sessionId);
       }
@@ -217,7 +219,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       referenced,
       remove,
       put,
-      markRelated,
+      markRelated: archive.markRelated,
       archive,
     });
   }
@@ -414,6 +416,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       context: metadata.current,
       subagentInputs: metadata.subagentInputs,
       gatewayContext: params.context,
+      physicalPaths: scope.physicalPaths,
       placementFactsReader: placementFacts,
       links,
       readSourceEntry: (key) => readSourceEntry(row, key, databaseFacts !== undefined),
@@ -499,7 +502,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const generationMutations = createSessionRowGenerationMutations({
     stores: () => stores,
     matching,
-    markRelated,
+    markRelated: archive.markRelated,
     put,
     remove,
     dirty,
@@ -562,7 +565,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     recents.dispose();
     archive.clear();
   }
-  const selectEntries = rowScope.createSessionRowEntrySelector({
+  const entrySelection = rowScope.createSessionRowEntrySelector({
     isActive: () => !disposed,
     runAsOwner: inOwnerContext,
     prepare: prepareRead,
@@ -570,6 +573,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       cfg,
       scope,
       byAgent,
+      byKey,
       byParent,
       rows,
       dirty,
@@ -610,6 +614,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
+    readLinkedWorkParents: (row: records.EntryRow) =>
+      Array.from(row.parents, referenced).filter(records.hasEntry),
     ...childRows.readers,
     ...rowReads.createSessionRowLookup({
       assertCurrent: assertActive,
@@ -700,7 +706,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       };
     },
     isCurrent,
-    selectEntries,
+    ...entrySelection,
     projectRecentCandidates: recents.candidates,
     listCreatedActors: (): ReturnType<typeof creators.list> =>
       creators.list(() => projection.state.scope({}).paths, matching),

@@ -5,7 +5,6 @@ import {
   isGatewayRestartDrainError,
   runWithGatewayDetachedWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
-import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import {
   reconcileRetiredSubagentCancellation,
@@ -13,24 +12,11 @@ import {
 } from "../completion/subagent-completion-admission.store.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import type { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
-import {
-  PROVISIONAL_KILL_RECONCILIATION_MS,
-  safeRemoveAttachmentsDir,
-} from "./subagent-registry-helpers.js";
+import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
-import { getRecordedSubagentChildAuthority, subagentRuns } from "./subagent-registry-memory.js";
-import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
-import {
-  createSubagentSweepReadScope,
-  deleteSweptSession,
-  mutateCleanup,
-  freezeSessionIdentity,
-  sweptContext,
-  isSessionCleanupDeferred,
-  isCollectorArchiveReady,
-  isCleanupCurrent,
-  type FrozenSessionIdentity,
-} from "./subagent-registry-sweep-cleanup.js";
+import { subagentRuns } from "./subagent-registry-memory.js";
+import { noticeStalledSubagentRuns } from "./subagent-registry-stall-notice.js";
+import { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
 import {
   reconcileDurableSubagentKillIntent,
   reconcileProvisionalSubagentKill,
@@ -40,17 +26,12 @@ import {
   settleRestartInterruptedSubagentRun,
   settleUnreachableYieldedSubagentRun,
 } from "./subagent-registry-sweep-settle.js";
-import { SUBAGENT_SESSION_RUN_TTL_MS } from "./subagent-registry-work-index.js";
 import type {
   ContextEngineSubagentEndedParams,
   SubagentRunRecord,
 } from "./subagent-registry.types.js";
-import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isYieldedSubagentRun } from "./subagent-run-liveness.js";
-import {
-  shouldSuppressSubagentSessionCleanup,
-  shouldSuppressSubagentSessionEffects,
-} from "./subagent-session-effects-policy.js";
 export { retireSupersededSubagentRun } from "./subagent-registry-sweeper-retire.js";
 
 type CompletionRuntime = ReturnType<typeof createSubagentRegistryCompletionRuntime>;
@@ -179,43 +160,13 @@ export function createSubagentRegistrySweeper(params: {
         stopIfIdle();
         return;
       }
-      const readScope = createSubagentSweepReadScope(runs);
-      const deleteSession = (entry: SubagentRunRecord, identity: FrozenSessionIdentity) =>
-        deleteSweptSession(
-          entry,
-          identity,
-          runs,
-          params.callGateway,
-          () => readScope.assertRunCurrent(entry),
-          readScope.gatewayResolver,
-        );
-      const collectorArchiveCandidates = new Map<
-        string,
-        { requesterSessionKey: string; groupId: string; requesterAgentId?: string }
-      >();
-      // Completion stays fresh across awaits, but deletion must retain the earlier
-      // CAS identity. Bind it to the exact run so replacements wait for another pass.
-      const cleanupIdentities = new Map<object, FrozenSessionIdentity | undefined>();
-      for (const [, entry] of runEntries) {
-        if (
-          getRecordedSubagentChildAuthority(entry).status === "mismatch" ||
-          typeof entry.execution.endedAt !== "number" ||
-          (entry.requesterSettleWake && !subagentRuns.isCompletionAuthorityRetired(entry)) ||
-          isDeliverySuspended(entry) ||
-          ((entry.killIntent || entry.killReconciliation) &&
-            !subagentRuns.isCompletionAuthorityRetired(entry)) ||
-          !(entry.collect && entry.collectorCompletion
-            ? entry.collectorLaunchCleanupPending || isCollectorArchiveReady(entry, now)
-            : entry.archiveAtMs && entry.archiveAtMs <= now && !isSessionCleanupDeferred(entry))
-        ) {
-          continue;
-        }
-        // Suppressed session cleanup still requires the captured member for artifact cleanup.
-        cleanupIdentities.set(
-          getSubagentRunRuntimeKey(entry),
-          shouldSuppressSubagentSessionCleanup(entry) ? undefined : freezeSessionIdentity(entry),
-        );
-      }
+      const readScope = createSubagentSweepContext(
+        runs,
+        { ...params, runCleanupTail },
+        now,
+        drainSignal,
+      );
+      readScope.prepareCleanup(runEntries);
       let yieldAt = performance.now() + 4;
       let visited = 0;
       for (const [runId, snapshot] of runEntries) {
@@ -229,357 +180,105 @@ export function createSubagentRegistrySweeper(params: {
           return;
         }
         readScope.assertCurrent();
-        const selected = runs.get(runId);
-        if (!selected || !isSameSubagentRunOwner(selected, snapshot)) {
-          continue;
-        }
-        if (
-          selected.killReconciliation &&
-          (await reconcileRetiredSubagentCancellation(selected, now)) === false
-        ) {
-          continue;
-        }
-        const reconciled = runs.get(runId);
-        if (!reconciled || !isSameSubagentRunOwner(reconciled, selected)) {
-          continue;
-        }
-        let entry = reconciled;
-        // A yielded run no continuation can reach settles instead of parking forever.
-        const executionRetired = subagentRuns.isCompletionAuthorityRetired(entry);
-        if (
-          isYieldedSubagentRun(entry) &&
-          (await settleUnreachableYieldedSubagentRun({
-            runId,
-            entry,
-            readScope,
-            complete: params.completeSubagentRunWithRecovery,
-          }))
-        ) {
-          continue;
-        }
-        if (isDeliverySuspended(entry)) {
-          // Older builds parked this result. Settle it into requester history once, then
-          // finish cleanup as delivered.
-          if (await settleSubagentCompletionInHistory({ subagent: entry })) {
-            params.startSubagentAnnounceCleanupFlow(runs.get(runId) ?? entry);
+        try {
+          const selected = runs.get(runId);
+          if (!selected || !isSameSubagentRunOwner(selected, snapshot)) {
+            continue;
           }
-          continue;
-        }
-        // Retry live receipts even when the last child has already settled.
-        // The lifecycle and controller still own evaluation and turn admission.
-        if (
-          !executionRetired &&
-          entry.requesterSettleWake &&
-          entry.execution.status !== "running" &&
-          hasSubagentRunEnded(entry)
-        ) {
-          params.resumeRequesterSettleWake(runId, entry);
-          continue;
-        }
-        if (!executionRetired && entry.killIntent) {
-          await reconcileDurableSubagentKillIntent({
-            ...params,
-            runId,
-            entry,
-          });
-          continue;
-        }
-        if (!executionRetired && entry.killReconciliation) {
-          // Live operation settlement confirms kills immediately; this is the dormant fallback.
-          if (entry.killReconciliation.killedAt + PROVISIONAL_KILL_RECONCILIATION_MS <= now) {
-            await reconcileProvisionalSubagentKill({
+          if (
+            selected.killReconciliation &&
+            (await reconcileRetiredSubagentCancellation(selected, now)) === false
+          ) {
+            continue;
+          }
+          const reconciled = runs.get(runId);
+          if (!reconciled || !isSameSubagentRunOwner(reconciled, selected)) {
+            continue;
+          }
+          const entry = reconciled;
+          // A yielded run no continuation can reach settles instead of parking forever.
+          const executionRetired = subagentRuns.isCompletionAuthorityRetired(entry);
+          if (
+            isYieldedSubagentRun(entry) &&
+            (await settleUnreachableYieldedSubagentRun({
+              runId,
+              entry,
+              readScope,
+              complete: params.completeSubagentRunWithRecovery,
+            }))
+          ) {
+            continue;
+          }
+          if (isDeliverySuspended(entry)) {
+            // Older builds parked this result. Settle it into requester history once, then
+            // finish cleanup as delivered.
+            if (await settleSubagentCompletionInHistory({ subagent: entry })) {
+              params.startSubagentAnnounceCleanupFlow(runs.get(runId) ?? entry);
+            }
+            continue;
+          }
+          // Retry live receipts even when the last child has already settled.
+          // The lifecycle and controller still own evaluation and turn admission.
+          if (
+            !executionRetired &&
+            entry.requesterSettleWake &&
+            entry.execution.status !== "running" &&
+            hasSubagentRunEnded(entry)
+          ) {
+            params.resumeRequesterSettleWake(runId, entry);
+            continue;
+          }
+          if (!executionRetired && entry.killIntent) {
+            await reconcileDurableSubagentKillIntent({
               ...params,
               runId,
               entry,
-              now,
             });
-          }
-          continue;
-        }
-        if (typeof entry.execution.endedAt !== "number") {
-          // A running row from an earlier process never resumes; its requester still
-          // needs a terminal outcome. Any other unended row is retained history.
-          await settleRestartInterruptedSubagentRun({
-            runId,
-            entry,
-            readScope,
-            complete: params.completeSubagentRunWithRecovery,
-            now,
-          });
-          continue;
-        }
-
-        if (entry.collect && entry.collectorCompletion) {
-          if (entry.collectorLaunchCleanupPending) {
-            let suppressSessionCleanup = shouldSuppressSubagentSessionCleanup(entry);
-            if (!suppressSessionCleanup) {
-              if (!cleanupIdentities.has(getSubagentRunRuntimeKey(entry))) {
-                continue;
-              }
-              const sessionIdentity = cleanupIdentities.get(getSubagentRunRuntimeKey(entry));
-              if (!sessionIdentity) {
-                continue;
-              } else {
-                try {
-                  suppressSessionCleanup =
-                    (await deleteSession(entry, sessionIdentity)) === "changed";
-                  if (!isCleanupCurrent(runs.get(runId), entry)) {
-                    continue;
-                  }
-                  if (!suppressSessionCleanup) {
-                    if (
-                      !(await params.cleanupCollectorLaunchResources(entry)) ||
-                      !isCleanupCurrent(runs.get(runId), entry)
-                    ) {
-                      continue;
-                    }
-                    emitSessionLifecycleEvent({
-                      sessionKey: entry.childSessionKey,
-                      reason: "delete",
-                      parentSessionKey: entry.swarmRequesterSessionKey ?? entry.requesterSessionKey,
-                    });
-                  }
-                } catch (error) {
-                  params.warn("failed to retry collector launch cleanup", {
-                    runId,
-                    childSessionKey: entry.childSessionKey,
-                    error,
-                  });
-                  continue;
-                }
-              }
-            }
-            const updated = await mutateCleanup(
-              runs,
-              entry,
-              (current) =>
-                current.collect === true &&
-                current.collectorCompletion !== undefined &&
-                current.collectorLaunchCleanupPending === true,
-              (draft) => {
-                if (suppressSessionCleanup) {
-                  draft.execution.suppressSessionEffects = true;
-                }
-                draft.collectorLaunchCleanupPending = false;
-                draft.cleanupCompletedAt = now;
-              },
-            );
-            if (!updated) {
-              continue;
-            }
-            entry = updated;
-          }
-          const groupId = entry.groupId?.trim();
-          const requesterSessionKey = entry.swarmRequesterSessionKey ?? entry.requesterSessionKey;
-          if (groupId) {
-            collectorArchiveCandidates.set(
-              JSON.stringify([entry.requesterAgentId, requesterSessionKey, groupId]),
-              { requesterSessionKey, groupId, requesterAgentId: entry.requesterAgentId },
-            );
-          }
-          continue;
-        }
-        if (
-          isSessionCleanupDeferred(entry) ||
-          (!entry.archiveAtMs && entry.cleanup === "keep" && entry.spawnMode !== "session")
-        ) {
-          continue;
-        }
-        if (!entry.archiveAtMs) {
-          const deleted = await mutateCleanup(
-            runs,
-            entry,
-            (current) =>
-              !current.archiveAtMs &&
-              typeof current.cleanupCompletedAt === "number" &&
-              now - current.cleanupCompletedAt > SUBAGENT_SESSION_RUN_TTL_MS,
-            null,
-          );
-          if (deleted === null) {
-            params.clearPendingLifecycleError(runId);
-            if (!shouldSuppressSubagentSessionEffects(entry)) {
-              runCleanupTail(runId, "context-engine cleanup", () =>
-                params.notifyContextEngineSubagentEnded(sweptContext(entry)),
-              );
-            }
-            if (!entry.retainAttachmentsOnKeep) {
-              await safeRemoveAttachmentsDir(entry);
-            }
-          }
-          continue;
-        }
-        if (entry.archiveAtMs > now) {
-          continue;
-        }
-        const suppressSessionCleanup = shouldSuppressSubagentSessionCleanup(entry);
-        let sessionOwnershipChanged = false;
-        if (!suppressSessionCleanup) {
-          if (!cleanupIdentities.has(getSubagentRunRuntimeKey(entry))) {
             continue;
           }
-          const sessionIdentity = cleanupIdentities.get(getSubagentRunRuntimeKey(entry));
-          if (!sessionIdentity) {
+          if (!executionRetired && entry.killReconciliation) {
+            // Live operation settlement confirms kills immediately; this is the dormant fallback.
+            if (entry.killReconciliation.killedAt + PROVISIONAL_KILL_RECONCILIATION_MS <= now) {
+              await reconcileProvisionalSubagentKill({
+                ...params,
+                runId,
+                entry,
+                now,
+              });
+            }
             continue;
           }
-          try {
-            sessionOwnershipChanged = (await deleteSession(entry, sessionIdentity)) === "changed";
-          } catch (error) {
-            params.warn("sessions.delete failed during subagent sweep; keeping run for retry", {
+          if (typeof entry.execution.endedAt !== "number") {
+            // A running row from an earlier process never resumes; its requester still
+            // needs a terminal outcome. Any other unended row is retained history.
+            await settleRestartInterruptedSubagentRun({
               runId,
-              childSessionKey: entry.childSessionKey,
-              error,
+              entry,
+              readScope,
+              complete: params.completeSubagentRunWithRecovery,
             });
             continue;
           }
-        }
-        const deleted = await mutateCleanup(
-          runs,
-          entry,
-          (current) =>
-            current.archiveAtMs !== undefined &&
-            current.archiveAtMs <= now &&
-            !(current.collect && current.collectorCompletion),
-          null,
-        );
-        if (deleted !== null) {
-          continue;
-        }
-        params.clearPendingLifecycleError(runId);
-        await safeRemoveAttachmentsDir(entry);
-        if (!shouldSuppressSubagentSessionEffects(entry) && !sessionOwnershipChanged) {
-          runCleanupTail(runId, "context-engine cleanup", () =>
-            params.notifyContextEngineSubagentEnded(sweptContext(entry)),
-          );
+
+          await readScope.sweepRun(runId, entry);
+        } catch (error) {
+          // One run's unreadable state (a cold requester transcript) must not starve every
+          // later run: keep it for the next sweep and continue while this sweep stays current.
+          if (isGatewayRestartDrainError(error)) {
+            throw error;
+          }
+          readScope.assertCurrent();
+          params.warn("subagent sweep skipped a run; retrying next sweep", { runId, error });
         }
       }
-      collectorGroups: for (const {
-        requesterSessionKey,
-        groupId,
-        requesterAgentId,
-      } of collectorArchiveCandidates.values()) {
-        const readGroup = () => [
-          ...params.getRunsForCollectorGroup(requesterSessionKey, groupId, requesterAgentId),
-        ];
-        const groupEntries = readGroup();
-        if (
-          groupEntries.some(
-            ([, candidate]) =>
-              getRecordedSubagentChildAuthority(candidate).status === "mismatch" ||
-              !isCollectorArchiveReady(candidate, now) ||
-              !cleanupIdentities.has(getSubagentRunRuntimeKey(candidate)) ||
-              (!shouldSuppressSubagentSessionCleanup(candidate) &&
-                !cleanupIdentities.get(getSubagentRunRuntimeKey(candidate))) ||
-              !isCleanupCurrent(candidate, candidate),
-          )
-        ) {
-          continue;
-        }
-        for (const [candidateRunId, candidate] of groupEntries) {
-          if (drainSignal.aborted) {
-            return;
-          }
-          const warnCleanup = (message: string, failure?: { error: unknown }) =>
-            params.warn(message, {
-              runId: candidateRunId,
-              childSessionKey: candidate.childSessionKey,
-              groupId,
-              ...failure,
-            });
-          let current = runs.get(candidateRunId);
-          if (!isCleanupCurrent(current, candidate) || !isCollectorArchiveReady(current, now)) {
-            continue collectorGroups;
-          }
-          if (!shouldSuppressSubagentSessionCleanup(current)) {
-            const sessionIdentity = cleanupIdentities.get(getSubagentRunRuntimeKey(candidate));
-            try {
-              const changed =
-                !sessionIdentity || (await deleteSession(current, sessionIdentity)) === "changed";
-              if (changed) {
-                const updated = await mutateCleanup(
-                  runs,
-                  current,
-                  (row) => isCollectorArchiveReady(row, now),
-                  (draft) => {
-                    draft.execution.suppressSessionEffects = true;
-                  },
-                );
-                if (!updated) {
-                  continue collectorGroups;
-                }
-                current = updated;
-              }
-            } catch (error) {
-              warnCleanup("sessions.delete failed during collector group sweep; keeping group", {
-                error,
-              });
-              continue collectorGroups;
-            }
-          }
-          if (!isCleanupCurrent(runs.get(candidateRunId), candidate)) {
-            continue collectorGroups;
-          }
-          if (!(await safeRemoveAttachmentsDir(current))) {
-            warnCleanup("attachment cleanup failed during collector group sweep; keeping group");
-            continue collectorGroups;
-          }
-          if (
-            current.cleanup !== "delete" &&
-            !shouldSuppressSubagentSessionEffects(current) &&
-            typeof current.contextEngineCleanupCompletedAt !== "number"
-          ) {
-            try {
-              await params.runContextEngineSubagentEnded(sweptContext(current));
-              if (
-                !(await mutateCleanup(
-                  runs,
-                  current,
-                  (row) => isCollectorArchiveReady(row, now),
-                  (draft) => {
-                    draft.contextEngineCleanupCompletedAt = Date.now();
-                  },
-                ))
-              ) {
-                continue collectorGroups;
-              }
-            } catch (error) {
-              warnCleanup(
-                "context-engine cleanup failed during collector group sweep; keeping group",
-                { error },
-              );
-              continue collectorGroups;
-            }
-          }
-        }
-        const deleted = await mutateSubagentRuns(
-          groupEntries.map(([runId]) => runId),
-          (rows) => {
-            const liveGroup = readGroup();
-            if (
-              liveGroup.length !== groupEntries.length ||
-              groupEntries.some(([runId, expected]) => {
-                const current = rows.get(runId);
-                return (
-                  !isCleanupCurrent(current, expected) ||
-                  !isCollectorArchiveReady(current, now) ||
-                  !liveGroup.some(([liveRunId]) => liveRunId === runId)
-                );
-              })
-            ) {
-              return { value: false };
-            }
-            return {
-              value: true,
-              postimages: new Map(groupEntries.map(([runId]) => [runId, null])),
-              removalReason: "retention",
-            };
-          },
-          { runs, deleteOnly: true },
-        );
-        if (deleted) {
-          for (const [runId] of groupEntries) {
-            params.clearPendingLifecycleError(runId);
-          }
-        }
+      await noticeStalledSubagentRuns({
+        runs: runs.values(),
+        now,
+        runDetached: runCleanupTail,
+        warn: params.warn,
+      });
+      if (!(await readScope.sweepCollectorGroups())) {
+        return;
       }
       params.sweepPendingLifecycle(now);
 

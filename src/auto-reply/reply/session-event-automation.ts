@@ -1,6 +1,8 @@
+import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
 import { resolveCronConfigurationRefusal } from "../../cron/configuration-refusal.js";
+import { resolveCronRateLimitResetAt } from "../../cron/rate-limit-reset.js";
 import {
   createCronRunDiagnosticsFromAgentResult,
   createCronRunDiagnosticsFromError,
@@ -179,6 +181,14 @@ export async function settleSessionEventTurn(params: {
   const failed = params.outcome !== "completed";
   const failureCause = deliveryEvidence?.failureCause;
   const configurationRefusal = failed ? resolveCronConfigurationRefusal(failureCause) : undefined;
+  const signInReason = failed
+    ? findErrorProperty(failureCause, (candidate) =>
+        isFailoverError(candidate) &&
+        (candidate.reason === "auth" || candidate.reason === "auth_permanent")
+          ? candidate.reason
+          : undefined,
+      )
+    : undefined;
   const presentedError =
     deliveryEvidence?.meta?.error?.message ||
     deliveryEvidence?.payloads?.find((payload) => payload.isError && payload.text?.trim())?.text;
@@ -237,6 +247,13 @@ export async function settleSessionEventTurn(params: {
             finalStatus: failed ? "error" : "ok",
           }),
       ...configurationRefusal,
+      // A run that could not sign in to its provider is classified from its own cause; the
+      // lifecycle observation leaves pre-request refusals unclassified for chat.
+      ...(failed && !configurationRefusal && signInReason
+        ? { errorClassification: { kind: "reason" as const, reason: signInReason } }
+        : {}),
+      // The settled cause is in-process only; cron keeps the reset as a transient schedule fact.
+      ...(failed ? { rateLimitResetAt: resolveCronRateLimitResetAt(failureCause) } : {}),
     },
   };
 

@@ -143,14 +143,12 @@ const catalog = {
       realtimeTalkCapability: "Tap to talk",
       dictationCapability: "Dictation",
       realtimeTalkProviderUnavailable: "No realtime voice provider is configured.",
+      splitTalkProvidersUnavailable: "Talk needs a transcription provider and a speech provider.",
+      splitTalkSpeechUnavailable: "No speech provider is configured.",
       dictationProviderUnavailableShort: "No transcription provider is configured.",
       talkCapabilityChecking: "Checking provider availability…",
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
-      holdToRecordSetting: "Hold the mic button to dictate",
-      holdToDictate: "Hold to dictate",
-      holdToRecordSettingDescription:
-        "Hold until dictation starts, then release and keep speaking. Tap Stop to insert the transcript.",
       dictationAudioUnsupported: "The Gateway returned an unsupported dictation audio format.",
       dictationBrowserAudioUnsupported: "This browser cannot capture dictation audio at 8 kHz.",
       dictationDisconnected: "Dictation stopped because the Gateway disconnected.",
@@ -171,8 +169,6 @@ const catalog = {
         "The selected microphone is unavailable. Choose another input or System default.",
       selectedCameraUnavailable:
         "The selected camera is unavailable. Choose another camera or System default.",
-      startVoiceInput: "Start voice input",
-      voiceGestureHint: "Tap for voice chat · Hold to dictate",
       stillListening: "Still listening",
       stopVoiceInput: "Stop voice input",
       systemDefaultMicrophone: "System default",
@@ -185,6 +181,10 @@ const catalog = {
     },
     queue: {
       storageFailed: "Couldn’t save this message. Free browser storage or reconnect to send it.",
+      removeFailed:
+        "Couldn’t confirm that your browser removed this message. If Remove is still available, try it again.",
+      discardFailed:
+        "Couldn’t confirm that your browser discarded this message. If Discard is still available, try it again.",
       draftStorageFailed:
         "Couldn’t save the previous draft. Keep this tab open or copy it before reloading.",
       reviewEdit: "Review edit",
@@ -246,14 +246,34 @@ const catalog = {
       empty: "No people found",
       truncated: "Keep typing to find more people.",
       online: "Online",
+      invitePending: "Invited · pending",
+      inviteNew: "Invite someone new…",
+      inviteTitle: "Invite someone new",
+      inviteBody:
+        "They get a link to join this claw. Once you approve them, they see this conversation and your mention.",
+      inviteOwnerOnly: "Only an owner browser can invite people. Use an approved owner browser.",
+      inviteEmail: "Email address to invite",
+      inviteEmailPlaceholder: "name@example.com",
+      inviteCreate: "Create invite link",
+      inviteConfirmAdmin: "Invite as administrator",
+      inviteExistingMember:
+        "{name} is already a member of this claw. Close this and mention them from the list instead, or create a new link anyway.",
+      inviteAnyway: "Create a new link anyway",
+      inviteCreated: "Invite link for {email}",
+      inviteCopy: "Copy link",
+      inviteShare:
+        "Send this link privately. Anyone with it can request access, but only you can approve them. It expires in 7 days.",
+      inviteMention: "Mention them",
+      inviteNotMentionable:
+        "The invite is ready, but they can't be mentioned in this conversation. Their role or this conversation doesn't allow invited people.",
       unavailable: "Could not load people. Try again.",
       accessDenied: "Mention access denied. Sign in or contact an admin.",
       profileUnavailable: "Profile unverified. Reconnect or contact an admin.",
       rejected: "Mention search rejected. Check access or use another session.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
-      selected: "Notify or invite: {names}",
-      invite: "Guest invitations require the session creator or an admin.",
+      invite:
+        "Mentioned people are notified when you send. If you created this session or are an admin, mentioning someone outside it invites them.",
       remove: "Remove mention",
       restoreFailed:
         "Mention selection could not be restored. Edit this message and select its recipients again.",
@@ -328,6 +348,7 @@ const catalog = {
         "Could not preview this file. Text previews require UTF-8 files up to 256 KiB. Download it to read the full file.",
       htmlPreviewUnavailable:
         "Could not preview this HTML file. HTML previews require UTF-8 files up to 2 MiB. Download it to read the full file.",
+      emptyFile: "OpenClaw can’t attach empty files.",
       readFailed: "Could not attach file. Try again.",
       imagesOnly: "Side chat accepts image attachments only.",
       tooLarge: "Too large to send: {names}{more}",

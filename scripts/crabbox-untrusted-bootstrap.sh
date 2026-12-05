@@ -110,7 +110,7 @@ install_root="$1"
 archive_path="$2"
 /bin/rm -rf -- "$install_root"
 /usr/bin/mkdir -p "$install_root"
-/usr/bin/tar -xJf "$archive_path" -C "$install_root" --strip-components=1
+/usr/bin/tar --no-same-owner -xJf "$archive_path" -C "$install_root" --strip-components=1
 INSTALL_NODE
 
 candidate_package_json="$PWD/package.json"
@@ -203,7 +203,7 @@ if [[ -n "$pnpm_native_sha512" ]] &&
 fi
 
 # Only public toolchain artifacts need shared access; keep caller state private.
-sudo /usr/bin/env -i PATH=/usr/bin:/bin /bin/bash -s -- \
+sudo /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -s -- \
   "$install_root" "$corepack_home" "$pnpm_spec" "$pnpm_seed" "$node_arch" <<'INSTALL'
 set -euo pipefail
 umask 022
@@ -236,8 +236,12 @@ fs.writeFileSync(file, JSON.stringify({
 METADATA
   export COREPACK_ENABLE_NETWORK=0
 fi
-# Corepack must select and warm the approved pin outside the untrusted checkout.
+# Keep system package setup and Corepack outside the untrusted checkout.
 cd "$install_root"
+if [[ ! -x /usr/bin/unzip ]]; then
+  /usr/bin/apt-get update --allow-releaseinfo-change-label
+  /usr/bin/apt-get install -y --no-install-recommends unzip
+fi
 /usr/bin/env \
   COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
   COREPACK_HOME="$corepack_home" \

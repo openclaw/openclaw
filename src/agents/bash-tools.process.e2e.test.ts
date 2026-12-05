@@ -253,6 +253,51 @@ function processActions(scopeKey: string, sessionId: string) {
   return { tool, call, waitFor, checkRunning, checkDetails };
 }
 
+test.skipIf(process.platform === "win32")("pastes the bytes requested by a terminal", async () => {
+  const scopeKey = "agent:main:paste-bytes";
+  const tool = createGatewayExecTool({ allowBackground: true, scopeKey, notifyOnExit: false });
+  const started = await tool.execute("start", {
+    command: [
+      "for mode in plain enabled disabled reset; do",
+      'case "$mode" in enabled) printf "\\033[?2004h";; disabled) printf "\\033[?2004l";; reset) printf "\\033[?2004h\\033c";; esac',
+      'echo "ready:$mode"; IFS= read -r answer || exit 1',
+      'echo "$mode:$(printf %s "$answer" | od -An -tx1 | tr -d " ")!"',
+      "done",
+    ].join("\n"),
+    pty: true,
+    background: true,
+  });
+  const { sessionId } = runningSession(started.details);
+  const { checkRunning, waitFor } = processActions(scopeKey, sessionId);
+  for (const [mode, hex] of [
+    ["plain", "796573"],
+    ["enabled", "1b5b3230307e7965731b5b3230317e"],
+    ["disabled", "796573"],
+    ["reset", "796573"],
+  ]) {
+    await waitFor("log", `ready:${mode}`);
+    await checkRunning("paste", { text: "yes" });
+    await checkRunning("submit");
+    await waitFor("log", `${mode}:${hex}!`);
+  }
+});
+
+test("pastes multiline JSON unchanged into piped stdin", async () => {
+  const scopeKey = "agent:main:paste-json";
+  const run = await runSandboxProcess({
+    command: "read-json",
+    child: 'console.log(JSON.parse(require("node:fs").readFileSync(0, "utf8")).answer)',
+    stdinMode: "pipe-open",
+    finalizeExec: async () => {},
+    scopeKey,
+  });
+  markBackgrounded(run.session);
+  const { checkRunning } = processActions(scopeKey, run.session.id);
+  await checkRunning("paste", { text: '{\n\t"answer": 42\n}\n' });
+  await checkRunning("write", { eof: true });
+  expect(await run.promise).toMatchObject({ exitCode: 0, aggregated: "42" });
+});
+
 const FINALIZER_SECRET = ["sk", "synthetic", "fixture", "never", "real"].join("-");
 
 test.skipIf(process.platform === "win32")(

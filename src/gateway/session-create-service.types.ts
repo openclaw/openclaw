@@ -18,7 +18,10 @@ import type {
 import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { SessionTranscriptAssistantMessage } from "../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { AgentRuntimeSpawnModelAutoSelection } from "./agent-runtime-session-spawn-context.js";
+import type {
+  AgentRuntimeSessionSpawnContext,
+  AgentRuntimeSpawnModelAutoSelection,
+} from "./agent-runtime-session-spawn-context.js";
 import type {
   ModelAccountConnectAction,
   UserModelAccountSelection,
@@ -150,12 +153,8 @@ export type CreateGatewaySessionParams = {
    */
   spawnDepth?: number;
   /** Trusted effective policy captured by an in-process visible spawn. */
-  spawnToolPolicy?: {
-    version: 1;
+  spawnToolPolicy?: AgentRuntimeSessionSpawnContext["inheritedToolPolicy"] & {
     completionOwnerSessionKey?: string;
-    delegatedToolPolicy?: SessionEntry["delegatedToolPolicy"];
-    allow: string[];
-    deny: string[];
   };
   deviceFolder?: SessionEntry["deviceFolder"];
   spawnedCwd?: string;
@@ -233,6 +232,8 @@ export type CreateGatewaySessionParams = {
     gitContributorProfileId?: string;
     /** Trusted owner status of the spawning invocation, never synthetic child launch authority. */
     requesterSenderIsOwner?: boolean;
+    /** Spawn label titles the child task and is stored without the agent-wide unique claim. */
+    unclaimedLabel?: true;
     sandbox?: "required";
     openclawIdPrincipal?: import("./openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
     skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];

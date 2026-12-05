@@ -3,13 +3,22 @@ import { isDeepStrictEqual } from "node:util";
 import { isCronJobActive } from "../active-jobs.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { reconcileCronSourceIdentity } from "../source-schedule.js";
+import { parseCronScheduledRunId } from "../store/run-request-id.js";
 import {
   parseCronStreamSandboxTarget,
   type CronStreamSandboxTarget,
 } from "../stream-sandbox-target.js";
 import type { CronJobPatch, CronStoredJob } from "../types.js";
-import { computeJobNextRunAtMs, hasScheduledNextRunAtMs, isJobEnabled } from "./jobs-scheduling.js";
-import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
+import {
+  computeJobNextRunAtMs,
+  hasScheduledNextRunAtMs,
+  isJobEnabled,
+  resolveJobLastRunStatus,
+} from "./jobs-scheduling.js";
+import {
+  pendingOneShotFollowUpAtMs,
+  resolveForcePreservedOneShotAtMs,
+} from "./one-shot-schedule.js";
 
 /** Keep the harness-owned immutable envelope intact when copying mutable job fields. */
 export function cloneCronJobForMutation(job: CronStoredJob): CronStoredJob {
@@ -105,6 +114,18 @@ export function finalizeUpdatedJob(params: {
   const schedulingInputsChanged =
     params.schedulingInputsRequested && !cronSchedulingInputsEqual(job, nextJob);
 
+  // The occurrence is still due. Recheck admission under the edited policy
+  // without resetting the waiting episode or the schedule.
+  const deferred = nextJob.state.admissionDeferred;
+  if (
+    deferred &&
+    nextJob.schedule.kind === "at" &&
+    (!isDeepStrictEqual(job.activeHours, nextJob.activeHours) ||
+      (job.idleOnly && !nextJob.idleOnly))
+  ) {
+    deferred.retryAtMs = now;
+  }
+
   if (params.scheduleChanged && nextJob.schedule.kind === "cron" && !isJobEnabled(nextJob)) {
     computeJobNextRunAtMs({ ...nextJob, enabled: true }, now);
   }
@@ -113,7 +134,7 @@ export function finalizeUpdatedJob(params: {
   if (schedulingInputsChanged) {
     // Anchor restart catch-up to the new inputs. Without this, startup replays a
     // slot the previous schedule never had, because lastRunAtMs still belongs to
-    // the old one and looks perpetually stale against the new slots (#91944).
+    // the old one and looks perpetually stale against the new slots.
     delete nextJob.state.admissionDeferred;
     nextJob.state.scheduleActivatedAtMs = now;
     nextJob.state.startupCatchupAtMs = undefined;
@@ -121,16 +142,37 @@ export function finalizeUpdatedJob(params: {
     // trigger mode that produced it. Configuration changes release both the
     // slot and its provenance so natural schedule math can take ownership.
     nextJob.state.pacedNextRunAtMs = undefined;
-    // Enablement alone cannot consume a one-shot retained by manual verification.
-    nextJob.state.forcePreservedNextRunAtMs = cronSchedulingInputsEqual(
-      { ...job, enabled: nextJob.enabled },
-      nextJob,
-    )
+    // While paused there is no runnable slot. A real schedule edit replaces the
+    // retained occurrence; an enablement edit alone cannot consume it.
+    const enablementOnly = cronSchedulingInputsEqual({ ...job, enabled: nextJob.enabled }, nextJob);
+    nextJob.state.forcePreservedNextRunAtMs = enablementOnly
       ? resolveForcePreservedOneShotAtMs(job)
       : undefined;
     if (isJobEnabled(nextJob)) {
-      nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now);
+      nextJob.state.nextRunAtMs =
+        nextJob.state.forcePreservedNextRunAtMs ?? computeJobNextRunAtMs(nextJob, now);
     } else {
+      if (
+        enablementOnly &&
+        job.state.runningAtMs === undefined &&
+        job.state.queuedAtMs === undefined
+      ) {
+        nextJob.state.forcePreservedNextRunAtMs ??= pendingOneShotFollowUpAtMs(
+          job,
+          resolveJobLastRunStatus(job),
+        );
+      } else if (
+        enablementOnly &&
+        job.schedule.kind === "at" &&
+        job.state.runningScheduleChangeId === undefined &&
+        job.state.runningReceiptId &&
+        job.state.nextRunAtMs !== undefined &&
+        parseCronScheduledRunId(job.state.runningReceiptId)?.scheduledSlotMs ===
+          job.state.nextRunAtMs
+      ) {
+        // Disable cancels this scheduled occurrence. Its stale result cannot retire it later.
+        nextJob.state.oneShotEnded = true;
+      }
       nextJob.state.nextRunAtMs = undefined;
       nextJob.state.queuedAtMs = undefined;
       // Preserve only genuine execution. Queued reservations must clear so a
@@ -139,6 +181,13 @@ export function finalizeUpdatedJob(params: {
         Object.assign(nextJob.state, { runningAtMs: undefined, runningReceiptId: undefined });
         delete nextJob.state.runningScheduleChangeId;
       }
+    }
+    if (
+      !isDeepStrictEqual(job.schedule, nextJob.schedule) ||
+      nextJob.state.nextRunAtMs !== undefined ||
+      (isJobEnabled(nextJob) && nextJob.schedule.kind === "on-exit")
+    ) {
+      delete nextJob.state.oneShotEnded;
     }
   } else if (isJobEnabled(nextJob) && !hasScheduledNextRunAtMs(nextJob.state.nextRunAtMs)) {
     nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now);

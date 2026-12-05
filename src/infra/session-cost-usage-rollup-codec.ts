@@ -6,7 +6,7 @@ import { resolveZstdCodec } from "./zstd-codec.js";
 
 // Cache data is rebuildable. Semantic changes get a new version; old rows are
 // ignored and rebuilt instead of normalized through a runtime compatibility path.
-export const USAGE_COST_ROLLUP_VERSION = 13;
+export const USAGE_COST_ROLLUP_VERSION = 14;
 const USAGE_COST_ROLLUP_FORMAT_VERSION = 1;
 export const USAGE_COST_ROLLUP_SCOPE = "session-cost-usage-rollup-v3";
 /**
@@ -47,6 +47,7 @@ export type UsageCostRollupEntry = {
   scannedAt: number;
   parsedRecords: number;
   countedRecords: number;
+  includesTimedUsage?: true;
   rollup: SessionUsageRollupData;
 };
 
@@ -66,6 +67,100 @@ export type UsageCostRollupEnvelope = Omit<UsageCostRollupEntry, "rollup"> & {
   };
 };
 
+/** Envelope facts a reader checks for validity and freshness, stored beside report rows. */
+export type UsageCostRollupFacts = Pick<
+  UsageCostRollupEnvelope,
+  "pricingFingerprint" | "checkpoint" | "scannedAt" | "includesTimedUsage"
+>;
+
+/** Facts of one rollup update; `updatedAt` binds them to the rollup row they describe. */
+export function encodeUsageCostRollupFacts(entry: UsageCostRollupEntry, updatedAt: number): string {
+  return JSON.stringify({
+    version: USAGE_COST_ROLLUP_VERSION,
+    format: USAGE_COST_ROLLUP_FORMAT_VERSION,
+    updatedAt,
+    pricingFingerprint: entry.pricingFingerprint,
+    checkpoint: entry.checkpoint,
+    scannedAt: entry.scannedAt,
+    ...(entry.includesTimedUsage ? { includesTimedUsage: true } : {}),
+  });
+}
+
+/**
+ * Facts written with the rollup update `updatedAt` under the current version, or `undefined`
+ * when a reader must check the rollup envelope instead. Pricing follows the envelope rule.
+ */
+export function decodeUsageCostRollupFacts(
+  text: string | null,
+  updatedAt: number,
+  pricingFingerprint: string,
+): UsageCostRollupFacts | undefined {
+  const facts = parseUsageCostRollupFacts(text, updatedAt);
+  return facts &&
+    (facts.pricingFingerprint === pricingFingerprint ||
+      facts.pricingFingerprint === USAGE_COST_UNPRICED_FINGERPRINT)
+    ? facts
+    : undefined;
+}
+
+/**
+ * Column values of the facts written with rollup update `updatedAt`, for SQL validity and
+ * freshness checks; `undefined` when the facts do not describe that update. Only SQLite
+ * checkpoints carry a mutation time and generation; JSONL sources leave them `null`.
+ */
+export function usageCostRollupFactColumns(
+  text: string | null,
+  updatedAt: number,
+):
+  | {
+      checkpointMtimeMs: number | null;
+      checkpointGeneration: string | null;
+      timed: number;
+      scannedAt: number;
+    }
+  | undefined {
+  const facts = parseUsageCostRollupFacts(text, updatedAt);
+  if (!facts) {
+    return undefined;
+  }
+  const { checkpoint } = facts;
+  return {
+    checkpointMtimeMs: checkpoint.kind === "sqlite" ? checkpoint.mtimeMs : null,
+    checkpointGeneration: checkpoint.kind === "sqlite" ? (checkpoint.generation ?? null) : null,
+    timed: facts.includesTimedUsage ? 1 : 0,
+    scannedAt: facts.scannedAt,
+  };
+}
+
+function parseUsageCostRollupFacts(
+  text: string | null,
+  updatedAt: number,
+): UsageCostRollupFacts | undefined {
+  if (text === null) {
+    return undefined;
+  }
+  try {
+    const record: unknown = JSON.parse(text);
+    if (
+      !isRecord(record) ||
+      record.version !== USAGE_COST_ROLLUP_VERSION ||
+      record.format !== USAGE_COST_ROLLUP_FORMAT_VERSION ||
+      record.updatedAt !== updatedAt ||
+      typeof record.pricingFingerprint !== "string" ||
+      !isRecord(record.checkpoint) ||
+      (record.checkpoint.kind !== "jsonl" && record.checkpoint.kind !== "sqlite") ||
+      typeof record.scannedAt !== "number" ||
+      (record.includesTimedUsage !== undefined && record.includesTimedUsage !== true)
+    ) {
+      return undefined;
+    }
+    // SAFETY: The producer above owns the checkpoint shape; the reader validates the envelope.
+    return record as UsageCostRollupFacts;
+  } catch {
+    return undefined;
+  }
+}
+
 export function encodeUsageCostRollup(entry: UsageCostRollupEntry): {
   valueJson: string;
   blob: Uint8Array<ArrayBuffer>;
@@ -82,6 +177,7 @@ export function encodeUsageCostRollup(entry: UsageCostRollupEntry): {
     scannedAt: entry.scannedAt,
     parsedRecords: entry.parsedRecords,
     countedRecords: entry.countedRecords,
+    includesTimedUsage: entry.includesTimedUsage,
     format: USAGE_COST_ROLLUP_FORMAT_VERSION,
     body: {
       encoding: useCompressed ? "zstd" : "identity",
@@ -167,6 +263,7 @@ export function decodeUsageCostRollupEnvelope(
       typeof record.scannedAt !== "number" ||
       typeof record.parsedRecords !== "number" ||
       typeof record.countedRecords !== "number" ||
+      (record.includesTimedUsage !== undefined && record.includesTimedUsage !== true) ||
       !isRecord(record.body) ||
       (record.body.encoding !== "identity" && record.body.encoding !== "zstd") ||
       typeof record.body.bytes !== "number" ||
