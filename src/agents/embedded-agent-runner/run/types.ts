@@ -495,6 +495,8 @@ export type EmbeddedRunAttemptResult = {
   yieldMessageWaitRegistered?: boolean;
   /** This attempt's sessions_yield armed background commands whose exit resumes the session. */
   yieldExecWakeArmed?: boolean;
+  /** This attempt's sessions_yield re-paused an adopted task turn whose retained task children resume it. */
+  yieldTaskChildrenPending?: boolean;
   /**
    * True when code mode owned this attempt's model tool surface. Absent means
    * the harness did not report engagement (treated as not engaged), which is
