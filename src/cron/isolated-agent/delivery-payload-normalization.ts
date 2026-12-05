@@ -112,7 +112,9 @@ export function labelCronDeliveryPayloads(
     return payloads;
   }
   const payload = payloads[index]!;
-  const text = `[${normalizeOptionalString(job.name) ?? job.id}]\n${payload.text}`;
+  const directives = /^(?:\s*\[\[[^\]]*\]\])*/.exec(payload.text ?? "")?.[0] ?? "";
+  const body = (payload.text ?? "").slice(directives.length).trimStart();
+  const text = `${directives}[${normalizeOptionalString(job.name) ?? job.id}]\n${body}`;
   const labeled = copyReplyPayloadMetadata(payload, { ...payload, text });
   return payloads.map((entry, at) => {
     if (at === index) {

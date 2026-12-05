@@ -133,3 +133,9 @@ it("keeps a fallback text in step with the labeled payload", () => {
   );
   expect(labeled[1]?.fallbackText?.text).toBe("[nightly]\ntick");
 });
+
+it("drops the whitespace a stripped directive leaves before the labeled text", () => {
+  expect(labelCronDeliveryPayloads([{ text: " tick" }], { id: "job-1", name: "nightly" })).toEqual([
+    { text: "[nightly]\ntick" },
+  ]);
+});

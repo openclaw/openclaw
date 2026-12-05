@@ -106,7 +106,7 @@ describe("automation results after an ambiguous transport failure", () => {
     const result = await withoutWaiting(send(true));
     expect(result.status).toBe("sent");
     expect(channel.attempts()).toBe(4);
-    expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+    expect(channel.visible).toEqual(["[job-1]\nBackups finished: 3 of 3 hosts, 41 GB."]);
     expect(onDeliveryReceipt).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ messageId: "sent-4" }),
     );
