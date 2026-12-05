@@ -161,7 +161,9 @@ describe("sandboxRecreateCommand", () => {
     const containers = [...removed, "test-session"].map((sessionKey) =>
       createContainer({ sessionKey, containerName: sessionKey }),
     );
-    mocks.listSandboxContainers.mockImplementation(async (matches) => containers.filter(matches));
+    mocks.listSandboxContainers.mockImplementation(async ({ matches }) =>
+      containers.filter(matches),
+    );
     await recreate({ agent: "work", force: false });
     expect(mocks.removeSandboxContainer.mock.calls).toEqual(removed.map((name) => [name]));
     expectOutput("log", `${removed.length} removed, 0 failed`);
