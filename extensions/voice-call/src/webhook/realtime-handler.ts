@@ -40,7 +40,10 @@ import {
 import { resolveCallTranscriptionLanguage } from "../call-brief.js";
 import { resolveVoiceCallPublicPathPrefix, type VoiceCallRealtimeConfig } from "../config.js";
 import type { CallManager } from "../manager.js";
-import { REALTIME_VOICE_END_CALL_TOOL_NAME } from "../realtime-call-control.js";
+import {
+  REALTIME_VOICE_END_CALL_TOOL_NAME,
+  REALTIME_VOICE_STAY_SILENT_TOOL_NAME,
+} from "../realtime-call-control.js";
 import type { CallRecord, EndReason, NormalizedEvent, ToolHandlerContext } from "../types.js";
 import type { WebhookResponsePayload } from "../webhook.types.js";
 import { createRealtimeCallPlayback } from "./realtime-call-playback.js";
@@ -51,6 +54,7 @@ import {
   speakOnRealtimeBridge,
   type RealtimeCallControlResult,
 } from "./realtime-call-session-control.js";
+import { passOverBackgroundSpeech, runEndCallTool } from "./realtime-call-tools.js";
 import {
   appendTranscriptText,
   resolveFinalTranscriptText,
@@ -139,6 +143,8 @@ type ForcedConsultState = {
   cancelled: boolean;
   cancel: () => void;
   completedAt?: number;
+  /** When the caller speech this consult answers began. */
+  heardAt: number;
 };
 
 type UserTranscript = { text: string; raw?: string; updatedAt?: number };
@@ -149,7 +155,17 @@ type UserTranscriptState = {
   partial?: UserTranscript;
   recentFinal?: UserTranscript;
   recentFinalTimer?: ReturnType<typeof setTimeout>;
+  /** When the most recently heard caller speech began. */
+  lastSpeechAt?: number;
+  /** Caller speech the model answered with silence, by when it began. */
+  passedOver?: { from: number; until: number };
 };
+
+/** Whether the model already chose silence for caller speech that began at `heardAt`. */
+function wasPassedOver(state: UserTranscriptState, heardAt: number): boolean {
+  const passedOver = state.passedOver;
+  return passedOver !== undefined && heardAt >= passedOver.from && heardAt <= passedOver.until;
+}
 
 type NativeConsultState = {
   owner: ActiveRealtimeVoiceBridge;
@@ -812,6 +828,7 @@ export class RealtimeCallHandler {
     const scheduleForcedAgentConsult = (
       transcript: string,
       consultTranscript: TranscriptSnapshot | undefined,
+      heardAt: number,
     ): void => {
       if (
         this.config.consultPolicy !== "always" ||
@@ -850,6 +867,7 @@ export class RealtimeCallHandler {
         const state: ForcedConsultState = {
           owner: session,
           handle,
+          heardAt,
           sendSpeechPrompt: true,
           cancelled: false,
           // Forced consult delivery and generation share one owner. Teardown must abort
@@ -918,6 +936,11 @@ export class RealtimeCallHandler {
         }
       };
       coordinator.schedule(pending, FORCED_CONSULT_FALLBACK_DELAY_MS, (handle) => {
+        // The model may pass over this speech before or after its transcript arrives.
+        if (wasPassedOver(userTranscriptOwner, heardAt)) {
+          coordinator.remove(handle);
+          return;
+        }
         const activeForcedConsult = this.forcedConsultsByCallId.get(callId);
         if (activeForcedConsult && !activeForcedConsult.completedAt) {
           return;
@@ -1011,6 +1034,9 @@ export class RealtimeCallHandler {
           activity.noteSpeech();
         }
         const timestamp = (transcriptStartedAt[role] ??= Date.now());
+        if (role === "user") {
+          userTranscriptOwner.lastSpeechAt = timestamp;
+        }
         const turnId = harness.ensureTurn();
         const eventType =
           role === "assistant"
@@ -1087,7 +1113,7 @@ export class RealtimeCallHandler {
           ) {
             return;
           }
-          scheduleForcedAgentConsult(transcript, consultTranscript);
+          scheduleForcedAgentConsult(transcript, consultTranscript, timestamp);
         });
         void transcriptPersistence.catch(reportTranscriptFailure);
       },
@@ -1156,6 +1182,7 @@ export class RealtimeCallHandler {
         }
         if (event.type === "input_audio_buffer.speech_started" && !outboundGreeting.isBlocked()) {
           transcriptStartedAt.user = Date.now();
+          userTranscriptOwner.lastSpeechAt = transcriptStartedAt.user;
           outboundGreeting.claim();
           activity.noteSpeech();
           harness.ensureTurn();
@@ -1415,6 +1442,31 @@ export class RealtimeCallHandler {
     return telephonyBinding;
   }
 
+  /**
+   * The model answered the latest caller speech with silence, so the forced consult for that
+   * same speech must not speak either. A consult for earlier speech keeps running.
+   */
+  private dropConsultForPassedOverSpeech(
+    callId: string,
+    owner: ActiveRealtimeVoiceBridge,
+    heard: UserTranscriptState,
+  ): void {
+    const now = Date.now();
+    heard.passedOver = { from: heard.lastSpeechAt ?? now, until: now };
+    const forced = this.forcedConsultsByCallId.get(callId);
+    if (
+      forced?.owner !== owner ||
+      forced.completedAt !== undefined ||
+      !wasPassedOver(heard, forced.heardAt)
+    ) {
+      return;
+    }
+    forced.cancelled = true;
+    forced.sendSpeechPrompt = false;
+    forced.cancel();
+    this.forcedConsultsByCallId.delete(callId);
+  }
+
   private cancelConsultSession(
     callId: string,
     owner: ActiveRealtimeVoiceBridge,
@@ -1506,44 +1558,24 @@ export class RealtimeCallHandler {
       if (!binding || binding.bridge !== bridge || !this.isActiveBridgeOwner(callId, bridge)) {
         return undefined;
       }
-
-      let result: { success: boolean; error?: string };
-      try {
-        result = await this.manager.endCall(callId);
-      } catch (error) {
-        result = { success: false, error: formatErrorMessage(error) };
-      }
-
-      if (
-        this.activeTelephonyBindingsByCallId.get(callId) !== binding ||
-        !this.isActiveBridgeOwner(callId, bridge)
-      ) {
-        return undefined;
-      }
-      if (!result.success) {
-        const detail = result.error?.trim() || "the telephony provider returned no reason";
-        const toolResult = {
-          error: `Could not end the current phone call: ${detail}. Tell the caller the call could not be ended and they can hang up or ask you to try again.`,
-        };
-        await bridge.submitToolResult(bridgeCallId, toolResult);
-        harness.emit({
-          type: "tool.error",
-          turnId,
-          callId: bridgeCallId,
-          payload: { name: REALTIME_VOICE_END_CALL_TOOL_NAME, result: toolResult },
-          final: true,
-        });
-        return undefined;
-      }
-
-      harness.emit({
-        type: "tool.result",
+      await runEndCallTool({
+        bridge,
+        bridgeCallId,
         turnId,
-        callId: bridgeCallId,
-        payload: { name: REALTIME_VOICE_END_CALL_TOOL_NAME, result: { success: true } },
-        final: true,
+        harness,
+        ownsCall: () =>
+          this.activeTelephonyBindingsByCallId.get(callId) === binding &&
+          this.isActiveBridgeOwner(callId, bridge),
+        endCall: () => this.manager.endCall(callId),
+        closeStream: () => binding.endCall(),
       });
-      binding.endCall();
+      return undefined;
+    }
+    if (name === REALTIME_VOICE_STAY_SILENT_TOOL_NAME) {
+      if (this.isActiveBridgeOwner(callId, bridge)) {
+        this.dropConsultForPassedOverSpeech(callId, bridge, userTranscriptOwner);
+        await passOverBackgroundSpeech({ bridge, callId, bridgeCallId, turnId, harness });
+      }
       return undefined;
     }
     const handler = this.toolHandlers.get(name);
