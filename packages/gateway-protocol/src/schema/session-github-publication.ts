@@ -45,7 +45,15 @@ export const GitHubPullRequestInspectSchema = closedObject({
   pullRequestUrl: Type.String({ minLength: 1, maxLength: 2048 }),
 });
 // API-observed owners include Enterprise Managed Users; linked-profile schemas stay separate.
-export const GITHUB_PULL_REQUEST_LOGIN_PATTERN = "^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9])?$";
+const githubLoginStem = "[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9])?";
+export const GITHUB_PULL_REQUEST_LOGIN_PATTERN = `^${githubLoginStem}$`;
+// GitHub reports App PR authors with a literal [bot] suffix. This is not a collaborator login.
+export const GITHUB_PULL_REQUEST_AUTHOR_LOGIN_PATTERN = `^${githubLoginStem}(?:\\[bot\\])?$`;
+const GitHubCollaboratorLoginSchema = Type.String({
+  minLength: 1,
+  maxLength: 39,
+  pattern: GITHUB_PULL_REQUEST_LOGIN_PATTERN,
+});
 export const GitHubPullRequestPrepareSchema = closedObject({
   action: Type.Literal("prepare_pr"),
   pullRequestUrl: GitHubPullRequestInspectSchema.properties.pullRequestUrl,
@@ -65,7 +73,11 @@ export const SessionGitHubPullRequestInspectResultSchema = closedObject({
   number: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
   author: closedObject({
     accountId: PersonalGitHubAccountSchema.properties.accountId,
-    login: Type.String({ minLength: 1, maxLength: 39, pattern: GITHUB_PULL_REQUEST_LOGIN_PATTERN }),
+    login: Type.String({
+      minLength: 1,
+      maxLength: 44,
+      pattern: GITHUB_PULL_REQUEST_AUTHOR_LOGIN_PATTERN,
+    }),
   }),
   state: stringLiteralUnion(["open", "draft", "closed", "merged"]),
   base: GitHubPullRequestRefSchema,
@@ -126,7 +138,7 @@ export const GitHubPublicationAddAssigneeSchema = closedObject({
   publishingSessionKey: GitHubPublicationActionSchema.properties.publishingSessionKey,
   requestId: GitHubPublicationActionSchema.properties.requestId,
   expectedHeadCommit: GitHubPublicationReviewRequestSchema.properties.expectedHeadCommit,
-  assignee: SessionGitHubPullRequestInspectResultSchema.properties.author.properties.login,
+  assignee: GitHubCollaboratorLoginSchema,
 });
 export const GITHUB_PUBLICATION_EVIDENCE_MAX_BYTES = 10_000_000;
 export const GitHubPublicationEvidenceSchema = closedObject({
