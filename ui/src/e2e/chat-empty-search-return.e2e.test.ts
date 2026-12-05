@@ -209,7 +209,8 @@ suite.define(() => {
     await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
       const log = Array.from(
         { length: 150 },
-        (_, index) => `line ${index + 1}: ${index === 74 ? "CHECKPOINT_ORCHID" : "steady"}`,
+        (_, index) =>
+          `line ${index + 1}: ${index === 74 ? "route/".repeat(50) + "CHECKPOINT_ORCHID" : "steady"}`,
       ).join("\n");
       await installMockGateway(page, {
         historyMessages: [
@@ -233,7 +234,15 @@ suite.define(() => {
             const viewport = element.getBoundingClientRect();
             return Array.from(CSS.highlights.get("openclaw-chat-search") ?? [], (range) => {
               const rect = (range as Range).getBoundingClientRect();
-              return rect.top >= viewport.top && rect.bottom <= viewport.bottom;
+              const code = element.querySelector(".code-block-viewport")!;
+              const clip = code.getBoundingClientRect();
+              const fade = Number.parseFloat(getComputedStyle(code).scrollPaddingRight);
+              return (
+                rect.top >= viewport.top &&
+                rect.bottom <= viewport.bottom &&
+                rect.left >= clip.left &&
+                rect.right <= clip.right - fade
+              );
             });
           }),
         )

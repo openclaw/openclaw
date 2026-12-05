@@ -545,10 +545,9 @@ function renderCliPreservedTurns(
     );
     return content ? { entry, images, message: { role: message.role, content } } : undefined;
   };
-  const opener =
-    params.liveForkRequester && (params.nativeSessionId || params.liveForkRequester.freshImages)
-      ? entries.find((entry) => entry.id === params.forkRequesterUserEntryId)
-      : undefined;
+  const opener = params.liveForkRequester
+    ? entries.find((entry) => entry.id === params.forkRequesterUserEntryId)
+    : undefined;
   const requester =
     opener && renderTurn(opener, () => true)?.message.role === "user"
       ? params.liveForkRequester

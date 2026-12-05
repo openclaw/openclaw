@@ -31,7 +31,7 @@ import {
   type UsageQuarterRange,
 } from "./session-cost-usage-quarters.js";
 import {
-  USAGE_COST_ROLLUP_FACTS_PREFIX,
+  USAGE_COST_ROLLUP_FACTS_PREFIXES,
   USAGE_COST_ROLLUP_SCOPE,
   USAGE_COST_UNPRICED_FINGERPRINT,
 } from "./session-cost-usage-rollup-codec.js";
@@ -389,7 +389,7 @@ filt AS MATERIALIZED (
 srcs AS MATERIALIZED (
   SELECT session_id, source_id, rollup_key, rollup_updated_at, checkpoint_mtime_ms,
     pricing_fingerprint, checkpoint_generation, timed, scanned_at,
-    substr(rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIX.length}) IS ${USAGE_COST_ROLLUP_FACTS_PREFIX} AS current_version
+    coalesce(substr(rollup_facts, 1, ${USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length}) IN (${sql.join(USAGE_COST_ROLLUP_FACTS_PREFIXES)}), 0) AS current_version
   FROM session_usage_sources WHERE session_id IS NOT NULL
 ),
 -- The member set drives the join: its estimated size is small, so SQLite indexes the windows.

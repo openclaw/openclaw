@@ -25,7 +25,7 @@ import {
 } from "./session-cost-usage-partitions.js";
 import { QUARTER_MS, USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
-  USAGE_COST_ROLLUP_FACTS_PREFIX,
+  USAGE_COST_ROLLUP_FACTS_PREFIXES,
   USAGE_COST_ROLLUP_SCOPE,
   USAGE_COST_UNPRICED_FINGERPRINT,
   usageCostRollupFactColumns,
@@ -342,10 +342,10 @@ export function readSessionUsageSourceStatesInDatabase(
         eb.fn<string>("substr", [
           "source.rollup_facts",
           eb.val(1),
-          eb.val(USAGE_COST_ROLLUP_FACTS_PREFIX.length),
+          eb.val(USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length),
         ]),
-      "=",
-      USAGE_COST_ROLLUP_FACTS_PREFIX,
+      "in",
+      USAGE_COST_ROLLUP_FACTS_PREFIXES,
     )
     .where("source.session_id", "is not", null)
     .where("source.checkpoint_mtime_ms", "is not", null)

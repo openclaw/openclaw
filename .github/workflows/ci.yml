@@ -3814,6 +3814,14 @@ jobs:
         if: matrix.requires_ripgrep == true && runner.os == 'Linux'
         uses: ./.ci-harness/.github/actions/setup-ripgrep
 
+      - name: Install strace for the Code Mode thread test
+        if: matrix.requires_strace == true && runner.os == 'Linux'
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends strace
+          fi
+
       - name: Prepare Docker sandbox image
         if: matrix.requires_sandbox_image == true && runner.os == 'Linux'
         shell: bash

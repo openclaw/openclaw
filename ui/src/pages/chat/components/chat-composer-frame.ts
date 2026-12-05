@@ -186,6 +186,7 @@ export function createChatComposerContext(
     commitDraft: commitMenuDraft,
     getTextarea: () => state.composerTextarea,
     refreshCommands: props.onSlashIntent,
+    getSkillCommands: props.getSkillCommands,
   };
   const slashMenuHost: SlashMenuHost = {
     ...skillMenuHost,

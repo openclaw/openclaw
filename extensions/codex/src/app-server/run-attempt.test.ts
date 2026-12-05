@@ -1498,7 +1498,20 @@ describe("runCodexAppServerAttempt", () => {
     expect(startParams?.config?.project_doc_max_bytes).toBe(131_072);
     expect(startParams?.developerInstructions?.split(agentsGuidance)).toHaveLength(2);
     expect(startParams?.config?.["tools.update_plan.enabled"]).toBe(false);
-    expect(dynamicToolNames.toSorted()).toEqual(["apply_patch", "progress_card", "read"]);
+    // The session lists its tools; the conversation policy refuses the denied ones at call time.
+    expect(dynamicToolNames.toSorted()).toEqual([
+      "apply_patch",
+      "edit",
+      "exec",
+      "process",
+      "progress_card",
+      "read",
+      "write",
+    ]);
+    const denied = await callTool(harness, "request-denied-1", "call-denied-1", "exec", {
+      command: "echo denied",
+    });
+    expect(denied).toMatchObject({ success: false });
     const progressCardSpec = flattenSpecsWithNamespace(startParams?.dynamicTools ?? []).find(
       (tool) => tool.name === "progress_card",
     );

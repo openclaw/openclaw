@@ -526,15 +526,13 @@ it("never delegates or captures a tool the guest sender is refused", async () =>
     expect(run.cronCreator ?? []).not.toContain(name);
   }
 });
-
-it("keeps removing a host ring-zero tool the run allowlist does not name", async () => {
-  // Ring-zero tools join after agent policy. Their harness runs without Tool Search, so
-  // the allowlist still narrows the list there, as on main.
+it("lists a host ring-zero tool the run allowlist does not name and refuses its calls", async () => {
+  // Ring-zero tools join after agent policy; the session still lists one set.
   const run = await runWithAgentRingZeroTools([createStubTool("host_probe")], () =>
     prepareTools({ ...scheduled, runId: "ring" }),
   );
-  expect(run.listed).not.toContain("tool_search");
-  expect(run.listed).not.toContain("host_probe");
+  expect(run.listed).toContain("host_probe");
+  expect(run.callable).not.toContain("host_probe");
 });
 
 it("keeps a sender's optional-plugin grant when building the fixed listing", async () => {
