@@ -68,7 +68,15 @@ export async function verifyQaMemoryIndexCommand(
   const statusArgs = ["memory", "status", "--json"];
   for (let i = 0; i < args.length; i++) {
     const token = args[i];
-    if (token === undefined || token === "--") {
+    if (token === undefined) {
+      break;
+    }
+    if (token === "--") {
+      // Commander can still dispatch literal command names, but never options after `--`.
+      const remainingNames = 2 - command.length;
+      if (remainingNames > 0) {
+        command.push(...args.slice(i + 1, i + 1 + remainingNames));
+      }
       break;
     }
     const count = consumeRootOptionToken(args, i);
