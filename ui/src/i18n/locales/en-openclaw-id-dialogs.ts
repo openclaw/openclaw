@@ -59,8 +59,10 @@ const enOpenClawIdDialogs = {
     welcomeAskPhoto: "Nice to meet you, {name}. Want to add a photo?",
     welcomePhoto: "Upload photo",
     welcomePhotoSkip: "Not now",
-    welcomePhotoFailed: "That photo was not saved. Try again.",
-    welcomePhotoInvalid: "That image could not be read. Choose a PNG, JPEG or WebP image.",
+    welcomePhotoFailed:
+      "OpenClaw couldn’t confirm that it saved your photo. Choose Upload photo to try again, or select Not now.",
+    welcomePhotoInvalid:
+      "OpenClaw couldn’t prepare that photo. Choose a different PNG, JPEG, or WebP image.",
     welcomePhotoSourceTooLarge: "Choose an image that is 10 MB or smaller.",
     welcomePhotoTooLarge: "That image is still too large after resizing. Choose a simpler image.",
     welcomeDone: "People here see you as {name}. You can change this in Profile.",
