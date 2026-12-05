@@ -259,7 +259,6 @@ it.each(["HTTP", "WebSocket", "terminated"])("finalizes after %s failure", async
       config: {},
       provider: model.provider,
       modelId: model.id,
-      thinkLevel: "off",
       resolvedApiKey: apiKey,
       agentId: target.agentId,
       sessionKey: target.sessionKey,
