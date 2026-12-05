@@ -113,7 +113,7 @@ describe("committed agent database reads", () => {
         const writer = new DatabaseSync(databasePath);
         try {
           writer.exec(`BEGIN IMMEDIATE;
-            UPDATE schema_meta SET schema_version = ${version} WHERE meta_key = 'primary';
+            UPDATE schema_meta SET schema_version = ${version}, min_reader = NULL WHERE meta_key = 'primary';
             PRAGMA user_version = ${version};
             COMMIT;`);
         } finally {

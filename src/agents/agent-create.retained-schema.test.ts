@@ -111,7 +111,9 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     if (kind === "recovery-hold") {
       {
         using database = openNodeSqliteDatabase(pathname);
-        database.exec("PRAGMA user_version=0; UPDATE schema_meta SET schema_version=0");
+        database.exec(
+          "PRAGMA user_version=0; UPDATE schema_meta SET schema_version=0, min_reader=NULL",
+        );
       }
       const unsupported = await fs.readFile(pathname);
       await expect(createAgent(params)).resolves.toMatchObject({ status: "error" });
@@ -128,9 +130,15 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     }
     {
       using database = openNodeSqliteDatabase(pathname);
-      database.exec(
-        "DROP TABLE agent_tool_usage; DROP TABLE session_pending_inputs; ALTER TABLE session_nodes DROP COLUMN archive_undo_marker; ALTER TABLE session_members DROP COLUMN access; PRAGMA user_version=41; UPDATE schema_meta SET schema_version=41",
-      );
+      database.exec(`
+        DROP TABLE agent_tool_usage;
+        DROP TABLE session_pending_inputs;
+        ALTER TABLE session_nodes DROP COLUMN archive_undo_marker;
+        ALTER TABLE session_members DROP COLUMN access;
+        ALTER TABLE schema_meta DROP COLUMN min_reader;
+        PRAGMA user_version=41;
+        UPDATE schema_meta SET schema_version=41;
+      `);
     }
     const original = await fs.readFile(pathname);
     if (kind === "retained-deletion") {
