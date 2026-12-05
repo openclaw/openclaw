@@ -296,43 +296,56 @@ describe("searchSessionTranscripts", () => {
     expect(search("会议 🦞").hits).toEqual([expect.objectContaining({ sessionId: "symbol" })]);
   });
 
-  it("matches mixed-case CJK literals in the source before applying the limit", async () => {
-    const scope = transcriptScope("case", "agent:main:case");
-    const context = "路".repeat(159) + "前";
-    for (const [id, letter, timestamp] of [
-      ["lower", "é", 1],
-      ["upper", "É", 2],
-      ["decoy", "e", 3],
-    ] as const) {
-      const text = "intro\n" + "İ🚉".repeat(200) + context + letter + "東京後";
-      await appendTranscriptMessage(scope, {
-        eventId: id,
-        now: timestamp,
-        message: { role: "user", timestamp, content: [{ type: "text", text }] },
-      });
-    }
-    for (const query of ["É東京", "é東京", "é東京 É東京", "é東京 intr"]) {
-      const request = {
-        ...scope,
-        query,
-        includeMatchLines: true,
-        order: "recent" as const,
-        match: "prefix" as const,
-      };
-      const lines = query.endsWith("intr") ? [0, 1] : [1];
-      const { hits } = searchSessionTranscriptsReadOnlySync(request);
-      expect(
-        hits.map(({ messageId, snippet, matchLines }) => [messageId, snippet, matchLines]),
-      ).toEqual([
-        ["upper", "… " + context + "É東京後", lines],
-        ["lower", "… " + context + "é東京後", lines],
-      ]);
-      expect(searchSessionTranscriptsReadOnlySync({ ...request, limit: 1 })).toMatchObject({
-        hits: [{ messageId: "upper" }],
-        truncated: true,
-      });
-    }
-  });
+  it.each(["ready", "pending"])(
+    "matches mixed-case CJK literals before the limit with %s postings",
+    async (phase) => {
+      const scope = transcriptScope("case", "agent:main:case");
+      const context = "路".repeat(159) + "前";
+      for (const [id, letter, timestamp] of [
+        ["lower", "é", 1],
+        ["upper", "É", 2],
+        ["decoy", "e", 3],
+      ] as const) {
+        const text = "intro\n" + "İ🚉".repeat(200) + context + letter + "東京後";
+        await appendTranscriptMessage(scope, {
+          eventId: id,
+          now: timestamp,
+          message: { role: "user", timestamp, content: [{ type: "text", text }] },
+        });
+      }
+      if (phase === "pending") {
+        // The uppercase message is present in the word projection but beyond the committed postings.
+        runOpenClawAgentWriteTransaction(
+          ({ db }) =>
+            db.exec(
+              "DELETE FROM session_transcript_fts_cjk_postings WHERE id > (SELECT min(id) FROM session_transcript_fts_rows)",
+            ),
+          scope,
+        );
+      }
+      for (const query of ["É東京", "é東京", "é東京 É東京", "é東京 intr"]) {
+        const request = {
+          ...scope,
+          query,
+          includeMatchLines: true,
+          order: "recent" as const,
+          match: "prefix" as const,
+        };
+        const lines = query.endsWith("intr") ? [0, 1] : [1];
+        const { hits } = searchSessionTranscriptsReadOnlySync(request);
+        expect(
+          hits.map(({ messageId, snippet, matchLines }) => [messageId, snippet, matchLines]),
+        ).toEqual([
+          ["upper", "… " + context + "É東京後", lines],
+          ["lower", "… " + context + "é東京後", lines],
+        ]);
+        expect(searchSessionTranscriptsReadOnlySync({ ...request, limit: 1 })).toMatchObject({
+          hits: [{ messageId: "upper" }],
+          truncated: true,
+        });
+      }
+    },
+  );
 
   it("checks the original substring when distinct pairs match out of order or too few times", async () => {
     await appendUserMessage("keep", "agent:main:keep", "前𠀀東人人人한後 前É東京後");

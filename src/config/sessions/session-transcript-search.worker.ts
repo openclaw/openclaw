@@ -266,15 +266,19 @@ function* readSessionTranscriptSearch(
     const ranking = fullText.rank(textIndex, literalQuery);
     const expression = expressionBuilder<DB, "session_transcript_fts">();
     const foldedText = expression.fn<string>("lower", ["text"]);
-    // SQLite lower() cannot compare Unicode case variants. Stream only posting candidates
-    // for cased literals; verify the original spelling before counting a hit toward the limit.
+    // SQLite lower() cannot compare Unicode case variants. Verify the original text before
+    // counting a literal hit, whether the candidates came from postings or a word-miss scan.
     const patterns =
-      indexedSubstring && substringTerms.some((term) => /\p{Cased}/u.test(term))
+      !postgres && substringTerms.some((term) => /\p{Cased}/u.test(term))
         ? substringTerms.map(transcriptLiteralPattern)
         : undefined;
     const needles = patterns ? [] : substringTerms.map((term) => term.toLowerCase());
     const substringPosition = (needle: string) =>
-      engineStringPosition(database.db, foldedText, expression.val(needle));
+      engineStringPosition(
+        database.db,
+        patterns ? expression.ref("text") : foldedText,
+        expression.val(needle),
+      );
     // A single scalar or adjacent pair is proven by its posting. Other terms
     // must occur literally: sharing all pairs does not prove order, gaps, or repeats.
     const verify = indexedSubstring
@@ -286,10 +290,15 @@ function* readSessionTranscriptSearch(
             term.match(TRANSCRIPT_CJK_RUN)?.[0] !== term
           );
         })
-      : needles;
+      : patterns
+        ? // The legacy scan can still reject rows missing this uncased CJK run in SQLite;
+          // compare the complete mixed literal against the original text of the remaining rows.
+          [substringTerms[0]!.match(TRANSCRIPT_CJK_RUN)![0]!]
+        : needles;
     const wordMatch = useFts ? fullText.match(textIndex, literalQuery) : undefined;
     const match = expression.and([
       ...(wordMatch ? [wordMatch] : []),
+
       ...(indexedSubstring && verify.length > 1
         ? [
             expression.not(
@@ -385,6 +394,8 @@ function* readSessionTranscriptSearch(
         // A numeric literal keeps PostgreSQL's fallback score numeric; an untyped bind returns text.
         useFts ? ranking.value.as("rank") : sql.lit(0).as("rank"),
       ]);
+    const orderedStream = Boolean(useFts || postgres || indexedSubstring || patterns);
+    const recentStream = Boolean(useCjkIndex || patterns) && params.order === "recent";
     const ordered = candidates
       .select([
         "session_transcript_fts.session_id",
@@ -392,7 +403,7 @@ function* readSessionTranscriptSearch(
         "session_transcript_fts.role",
         "session_transcript_fts.timestamp",
       ])
-      .$if(useFts || postgres || indexedSubstring, (builder) =>
+      .$if(orderedStream, (builder) =>
         builder.orderBy(order).orderBy(fullText.identity(textIndex)),
       );
     const nativeSnippet = (markers?: { start: string; end: string; omission?: string }) =>
@@ -466,9 +477,8 @@ function* readSessionTranscriptSearch(
         : sql.lit(null).as("folded_text"),
     ] as const;
     const stream =
-      (filtered || patterns) &&
-      !postgres &&
-      ((useFts && substringTerms.length === 0) || indexedSubstring)
+      patterns ||
+      (filtered && !postgres && ((useFts && substringTerms.length === 0) || indexedSubstring))
         ? db
             // OFFSET prevents flattening: SQLite sorts metadata in a coroutine,
             // then computes snippets only as the visibility cursor consumes hits.
@@ -593,12 +603,11 @@ function* readSessionTranscriptSearch(
           if (!allowed[index]) {
             continue;
           }
-          const position =
-            useCjkIndex && params.order === "recent"
-              ? -1
-              : hits.findIndex(
-                  (current) => compareSessionTranscriptSearchHits(candidate.hit, current.hit) < 0,
-                );
+          const position = recentStream
+            ? -1
+            : hits.findIndex(
+                (current) => compareSessionTranscriptSearchHits(candidate.hit, current.hit) < 0,
+              );
           hits.splice(position < 0 ? hits.length : position, 0, candidate);
           if (hits.length > limit + 1) {
             hits.pop();
@@ -620,9 +629,9 @@ function* readSessionTranscriptSearch(
         }
         const last = hits[limit];
         if (
-          (useFts || postgres || indexedSubstring) &&
+          orderedStream &&
           last &&
-          ((useCjkIndex && params.order === "recent") ||
+          (recentStream ||
             candidate.hit.score < last.hit.score ||
             (candidate.hit.score === last.hit.score &&
               candidate.hit.timestamp < last.hit.timestamp))
