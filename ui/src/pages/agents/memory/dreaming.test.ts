@@ -519,19 +519,40 @@ describe("dreaming controller", () => {
     expect(state.dreamDiaryActionArchivePath).toBeNull();
   });
 
-  it.each([
-    { copied: true, kind: "success", text: "Archive path copied." },
-    { copied: false, kind: "error", text: "Couldn’t copy the archive path. Try again." },
-  ])("reports clipboard result: $kind", async ({ copied, kind, text }) => {
+  it("does not report an old archive copy as failed after the archive changes", async () => {
     const { state } = createState();
-    state.dreamDiaryActionArchivePath = "/tmp/openclaw/archive";
-    const writeText = copied
-      ? vi.fn().mockResolvedValue(undefined)
-      : vi.fn().mockRejectedValue(new Error("denied"));
-    vi.stubGlobal("navigator", { clipboard: { writeText } } as unknown as Navigator);
+    state.dreamDiaryActionArchivePath = "/tmp/old-archive";
+    const pending = createDeferred();
+    const writeText = vi.fn(() => pending.promise);
+    const onFailure = vi.fn();
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
 
-    await expect(copyDreamingArchivePath(state)).resolves.toBe(copied);
-    expect(writeText).toHaveBeenCalledWith("/tmp/openclaw/archive");
-    expect(state.dreamDiaryActionMessage).toEqual({ kind, text });
+    const copy = copyDreamingArchivePath(state, () => true, onFailure);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("/tmp/old-archive");
+    state.dreamDiaryActionArchivePath = "/tmp/new-archive";
+    pending.reject(new Error("denied"));
+    await expect(copy).resolves.toBe(false);
+    expect(onFailure).not.toHaveBeenCalled();
+    expect(state.dreamDiaryActionMessage).toBeNull();
   });
+
+  it.each([true, false])(
+    "only replaces the repair receipt after a successful copy (%s)",
+    async (copied) => {
+      const { state } = createState();
+      const receipt = { kind: "success", text: "Synthetic repair receipt" } as const;
+      state.dreamDiaryActionMessage = receipt;
+      state.dreamDiaryActionArchivePath = "/tmp/openclaw/archive";
+      const writeText = copied
+        ? vi.fn().mockResolvedValue(undefined)
+        : vi.fn().mockRejectedValue(new Error("denied"));
+      vi.stubGlobal("navigator", { clipboard: { writeText } } as unknown as Navigator);
+
+      await expect(copyDreamingArchivePath(state)).resolves.toBe(copied);
+      expect(writeText).toHaveBeenCalledWith("/tmp/openclaw/archive");
+      expect(state.dreamDiaryActionMessage).toEqual(
+        copied ? { kind: "success", text: "Archive path copied." } : receipt,
+      );
+    },
+  );
 });

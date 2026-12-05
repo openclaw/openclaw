@@ -36,6 +36,7 @@ afterEach(() => {
   cleanupSolid();
   document.body.replaceChildren();
   vi.mocked(showConfirmDialog).mockReset();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -496,6 +497,42 @@ it.each([false, true])(
     });
   },
 );
+
+it("toasts a confirmed archive copy failure without replacing the repair receipt", async () => {
+  const archiveDir = "/tmp/synthetic-dreaming-repair";
+  const page = await createPage(
+    { [REPAIR]: () => ({ archivedSessionCorpus: true, archiveDir }) },
+    "main",
+    gatewayHelloForMethods([REPAIR], ["operator.read", "operator.write"]),
+  );
+  vi.mocked(showConfirmDialog).mockResolvedValueOnce(true);
+  page.dreaming.onRepairDreamingArtifacts();
+  await waitForSolid(() => expect(page.dreaming.dreamDiaryActionArchivePath).toBe(archiveDir));
+  const receipt = page.dreaming.dreamDiaryActionMessage;
+  expect(receipt?.text).toContain(archiveDir);
+
+  const pending = deferred();
+  const writeText = vi.fn(() => pending.promise);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const showToast = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const copy = getByRole<HTMLButtonElement>(page.container, "button", {
+    name: "Copy archive path",
+  });
+  await waitForSolid(() => expect(copy.disabled).toBe(false));
+  copy.click();
+  await waitForSolid(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(archiveDir));
+  expect(showToast).not.toHaveBeenCalled();
+  pending.reject(new Error("clipboard denied"));
+  await waitForSolid(() =>
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "Couldn’t copy the archive path. Try again.",
+    }),
+  );
+  expect(page.dreaming.dreamDiaryActionMessage).toEqual(receipt);
+  expect(page.dreaming.dreamDiaryActionArchivePath).toBe(archiveDir);
+  expect(copy.disabled).toBe(false);
+});
 
 it("shows the replacement agent's diary while the retired action is pending", async () => {
   const pending = deferred<unknown>();

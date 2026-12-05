@@ -545,7 +545,26 @@ export function createAgentMemory(
             }
           : null,
         onBackfillDiary: () => void runDiaryAction("doctor.memory.backfillDreamDiary"),
-        onCopyDreamingArchivePath: () => void runDreamingTask(copyDreamingArchivePath),
+        onCopyDreamingArchivePath: () => {
+          const scope = captureTaskScope();
+          if (!scope) {
+            return;
+          }
+          void runDreamingTask(
+            (current) =>
+              copyDreamingArchivePath(
+                current,
+                () => isTaskScopeCurrent(scope),
+                () => {
+                  showToast({
+                    severity: "error",
+                    message: t("dreaming.actions.archivePathCopyFailed"),
+                  });
+                },
+              ),
+            scope,
+          );
+        },
         onDedupeDreamDiary: () =>
           void confirmDreamingTask("doctor.memory.dedupeDreamDiary", {
             title: t("dreaming.scene.dedupeDiary"),

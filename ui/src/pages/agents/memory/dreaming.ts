@@ -509,19 +509,24 @@ export async function runDreamDiaryAction(
   }
 }
 
-export async function copyDreamingArchivePath(state: DreamingState): Promise<boolean> {
+export async function copyDreamingArchivePath(
+  state: DreamingState,
+  isCurrent: () => boolean = () => true,
+  onFailure?: () => void,
+): Promise<boolean> {
   const path = state.dreamDiaryActionArchivePath;
   if (!path) {
     return false;
   }
-  const copied = await copyToClipboard(path);
+  const isCurrentArchive = () => isCurrent() && state.dreamDiaryActionArchivePath === path;
+  if (!(await copyToClipboard(path, isCurrentArchive, onFailure)) || !isCurrentArchive()) {
+    return false;
+  }
   state.dreamDiaryActionMessage = {
-    kind: copied ? "success" : "error",
-    text: t(
-      copied ? "dreaming.actions.archivePathCopied" : "dreaming.actions.archivePathCopyFailed",
-    ),
+    kind: "success",
+    text: t("dreaming.actions.archivePathCopied"),
   };
-  return copied;
+  return true;
 }
 
 export type DreamingConfigPathSupport = "supported" | "unsupported" | "unknown";
