@@ -45,7 +45,7 @@ const enModelAccounts = {
       checkStatusAction: "Check status",
       actionFailed: "Couldn’t update saved accounts. Try again.",
       signInFailed: "Couldn’t finish sign-in. Try again.",
-      statusFailed: "Couldn’t check sign-in status. Check again or cancel this attempt.",
+      statusFailed: "Couldn’t check sign-in status. Select Check status or Cancel.",
       statusTimedOut: "Sign-in hasn’t finished. Check its status or cancel and sign in again.",
       notices: {
         connected: "Account added.",

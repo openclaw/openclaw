@@ -676,15 +676,17 @@ it("keeps repeated failed status checks retryable and retains the answer while c
   });
   await h.start();
   await advance(2_000);
-  expect(h.error()).toContain(copy("statusFailed"));
-  expect(h.error()).toContain("Gateway disconnected");
+  expect(h.error()).toBe(
+    "Couldn’t check sign-in status. Select Check status or Cancel. Gateway disconnected",
+  );
+  expect(h.button(auth("connect-check")).disabled).toBe(false);
+  expect(h.button(auth("connect-cancel")).disabled).toBe(false);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(polls).toBe(1);
   const answer = await h.input(ui.answer, "https://example.test/callback");
   h.button(auth("connect-check")).click();
   await waitForSolid(() => {
-    expect(h.error()).toContain(copy("actionFailed"));
-    expect(h.error()).toContain("Gateway disconnected");
+    expect(h.error()).toBe("Couldn’t update saved accounts. Try again. Gateway disconnected");
     expect(h.button(auth("connect-check")).disabled).toBe(false);
   });
   expect(answer.value).toBe("https://example.test/callback");
