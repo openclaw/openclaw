@@ -59,6 +59,82 @@ const matchesTaskPolicy = (xml: string, expected: string) =>
 const receiptPath = (receipt: GatewayServiceDefinitionBackupReceipt) =>
   `${receipt.files[0]!.sourcePath}.reconcile-${receipt.id}.receipt.bak`;
 
+const settledMarkerPath = (receipt: GatewayServiceDefinitionBackupReceipt) =>
+  `${receipt.files[0]!.sourcePath}.reconcile-${receipt.id}.settled`;
+
+async function markReconcileBackupSettled(
+  params: Context,
+  receipt: GatewayServiceDefinitionBackupReceipt,
+) {
+  await publishServiceFile({
+    filePath: settledMarkerPath(receipt),
+    contents: "",
+    mode: 0o600,
+    assertCurrent: params.assertCurrent,
+  });
+}
+
+async function prunePreviousReconcileBackups(receipt: GatewayServiceDefinitionBackupReceipt) {
+  const primarySource = receipt.files[0]!.sourcePath;
+  const primaryDir = path.dirname(primarySource);
+  const primaryBase = path.basename(primarySource);
+  const settledPrefix = `${primaryBase}.reconcile-`;
+  let primaryEntries: string[];
+  try {
+    primaryEntries = await fs.readdir(primaryDir);
+  } catch {
+    return;
+  }
+  const settledIds = new Set<string>();
+  for (const name of primaryEntries) {
+    if (name.startsWith(settledPrefix) && name.endsWith(".settled")) {
+      const id = name.slice(settledPrefix.length, -".settled".length);
+      if (id && id !== receipt.id) {
+        settledIds.add(id);
+      }
+    }
+  }
+  if (settledIds.size === 0) {
+    return;
+  }
+  const sourcePaths = [
+    ...receipt.files.map((file) => file.sourcePath),
+    ...(receipt.task ? [`${primarySource}.task.xml`] : []),
+  ];
+  const byDir = new Map<string, string[]>();
+  for (const sourcePath of sourcePaths) {
+    const dir = path.dirname(sourcePath);
+    const list = byDir.get(dir) ?? [];
+    list.push(path.basename(sourcePath));
+    byDir.set(dir, list);
+  }
+  await Promise.all(
+    [...byDir.entries()].map(async ([dir, basenames]) => {
+      let entries: string[];
+      try {
+        entries = dir === primaryDir ? primaryEntries : await fs.readdir(dir);
+      } catch {
+        return;
+      }
+      const targets = new Set<string>();
+      for (const id of settledIds) {
+        for (const base of basenames) {
+          targets.add(`${base}.reconcile-${id}.bak`);
+          targets.add(`${base}.reconcile-${id}.receipt.bak`);
+        }
+        if (dir === primaryDir) {
+          targets.add(`${primaryBase}.reconcile-${id}.settled`);
+        }
+      }
+      await Promise.all(
+        entries
+          .filter((name) => targets.has(name))
+          .map((name) => fs.rm(path.join(dir, name), { force: true }).catch(() => {})),
+      );
+    }),
+  );
+}
+
 async function checkpointReceipt(params: Context, receipt: GatewayServiceDefinitionBackupReceipt) {
   await publishServiceFile({
     filePath: receiptPath(receipt),
@@ -341,6 +417,8 @@ export async function captureGatewayServiceDefinitionBackup(
     hooks,
     finish: async () => {
       await hooks.beforeWrite();
+      await prunePreviousReconcileBackups(receipt);
+      await markReconcileBackupSettled(params, receipt);
       return receipt;
     },
     compensate: async (): Promise<boolean> => {
@@ -351,9 +429,11 @@ export async function captureGatewayServiceDefinitionBackup(
           prepared.receipt.task?.afterPolicySha256 !==
             taskPolicy(prepared.task.subarray(2).toString("utf16le")));
       if (!changed) {
+        await markReconcileBackupSettled(params, receipt);
         return false;
       }
       await restorePreparedGatewayServiceDefinitionBackup(params, prepared);
+      await markReconcileBackupSettled(params, receipt);
       return true;
     },
   };

@@ -12,7 +12,10 @@ import { restartLaunchAgent } from "./launchd-lifecycle.js";
 import { buildLaunchAgentPlist } from "./launchd-plist.js";
 import { readScheduledTaskCommand, resolveStartupEntryPaths } from "./schtasks-layout.js";
 import { setScheduledTaskXmlEnabled } from "./schtasks-xml-enabled.js";
-import { restoreGatewayServiceDefinitionBackup } from "./service-definition-backup.js";
+import {
+  captureGatewayServiceDefinitionBackup,
+  restoreGatewayServiceDefinitionBackup,
+} from "./service-definition-backup.js";
 import { fixture, native, readRetainedReceipt } from "./service-definition-backup.test-support.js";
 import {
   GatewayServiceDefinitionBackupReceiptSchema,
@@ -854,4 +857,48 @@ describe("service definition backup receipts", () => {
       }
     },
   );
+
+  it("prunes older reconcile backup pairs on finish so at most the newest pair remains", async () => {
+    const first = await fixture(process.platform === "win32" ? "win32" : "linux");
+    const firstReceipt = await first.capture.finish();
+    expect(firstReceipt.id).toBeTruthy();
+    for (const file of first.capture.backupPaths) {
+      await expect(fs.stat(file)).resolves.toBeDefined();
+    }
+
+    const second = await captureGatewayServiceDefinitionBackup({
+      env: first.env,
+      command: first.command,
+      assertCurrent: () => {},
+    });
+    await second.finish();
+
+    for (const file of first.capture.backupPaths) {
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    for (const file of second.backupPaths) {
+      await expect(fs.stat(file)).resolves.toBeDefined();
+    }
+  });
+
+  it("preserves unresolved reconcile backup pairs when finish did not complete", async () => {
+    const unresolved = await fixture(process.platform === "win32" ? "win32" : "linux");
+    for (const file of unresolved.capture.backupPaths) {
+      await expect(fs.stat(file)).resolves.toBeDefined();
+    }
+
+    const later = await captureGatewayServiceDefinitionBackup({
+      env: unresolved.env,
+      command: unresolved.command,
+      assertCurrent: () => {},
+    });
+    await later.finish();
+
+    for (const file of unresolved.capture.backupPaths) {
+      await expect(fs.stat(file)).resolves.toBeDefined();
+    }
+    for (const file of later.backupPaths) {
+      await expect(fs.stat(file)).resolves.toBeDefined();
+    }
+  });
 });
