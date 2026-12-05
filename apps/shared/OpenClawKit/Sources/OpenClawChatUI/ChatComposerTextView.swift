@@ -291,7 +291,13 @@ final class ChatComposerNSTextView: NSTextView {
     }
 
     override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        self.handleAttachmentPaste(from: pboard, matching: type) || super.readSelection(from: pboard, type: type)
+        if self.handleAttachmentPaste(from: pboard, matching: type) {
+            return true
+        }
+        if type != .fileURL, self.handleAttachmentPaste(from: pboard, matching: .fileURL) {
+            return true
+        }
+        return super.readSelection(from: pboard, type: type)
     }
 
     override func paste(_ sender: Any?) {
