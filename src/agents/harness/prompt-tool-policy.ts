@@ -120,7 +120,9 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
         return {
           tools: allowedTools,
           toolSchemaDirectoryPrompt: undefined,
-          callableToolNames: normalizeUniqueStringEntries(allowedTools.map((tool) => tool.name)),
+          callableToolNames: normalizeUniqueStringEntries(
+            allowedTools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
+          ),
         };
       }
       const allowedEntries = filterTools(catalog.entries, toolsAllow, (entry) =>
@@ -179,8 +181,12 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
                 )
             : undefined,
         callableToolNames: normalizeUniqueStringEntries([
-          ...tools.map((tool) => tool.name),
-          ...(catalogReachable ? allowedEntries.map((entry) => entry.name) : []),
+          ...tools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
+          ...(diagnosticCatalogReachable
+            ? allowedEntries
+                .filter((entry) => isAgentToolExecutionAvailable(entry.tool))
+                .map((entry) => entry.name)
+            : []),
         ]),
       };
     },
