@@ -364,8 +364,7 @@ export async function pruneGenerations(
           absolute,
           retained: keep.has(generation!) || keep.has(absolute),
           database:
-            databases.has(path.join(directory, original!)) &&
-            !/\.convergence$|\.tmp-\d+$/u.test(generation!),
+            databases.has(path.join(directory, original!)) && !/\.tmp-\d+$/u.test(generation!),
         });
       }
     }

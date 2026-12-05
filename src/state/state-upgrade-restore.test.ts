@@ -110,11 +110,9 @@ it("removes obsolete SQLite images without inspecting bytes and keeps exact pend
   expect(fs.existsSync(`${f.file}.pre-pinned`)).toBe(true);
 });
 
-it("does not inspect partial or convergence images even beside a PostgreSQL candidate", async () => {
+it("does not inspect partial images even beside a PostgreSQL candidate", async () => {
   const f = await fixture();
-  for (const suffix of ["old.convergence", "old.tmp-456"]) {
-    fs.writeFileSync(`${f.file}.pre-${suffix}`, "partial image");
-  }
+  fs.writeFileSync(`${f.file}.pre-old.tmp-456`, "partial image");
   expect(
     await pruneGenerations(f.root, f.generation, new Set(), new Set([f.file]), {
       config: {},
@@ -123,7 +121,7 @@ it("does not inspect partial or convergence images even beside a PostgreSQL cand
         throw new Error(message);
       },
     }),
-  ).toHaveLength(2);
+  ).toHaveLength(1);
 });
 
 it.each(["pending", "committed", "rolled-back"] as const)(
