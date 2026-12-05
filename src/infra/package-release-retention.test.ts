@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { withEnvAsync } from "../test-utils/env.js";
 import { acquirePackageReleaseLease } from "./package-release-lease.js";
 import {
   collectPackageReleases,
@@ -98,16 +99,25 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     fs.rmSync(missing, { recursive: true });
     fs.mkdirSync(releasePrefix("alias"));
     fs.symlinkSync(outside, root("alias"));
+    const broken = path.join(dir, "broken");
+    fs.mkdirSync(broken);
+    fs.writeFileSync(path.join(broken, ".git"), "gitdir: missing\n");
+    fs.mkdirSync(releasePrefix("broken-alias"));
+    fs.symlinkSync(broken, root("broken-alias"));
     const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
-    for (const id of ["old", "selected", "locked", "alias"]) {
+    for (const id of ["old", "selected", "locked", "alias", "broken-alias"]) {
       fs.utimesSync(releasePrefix(id), past, past);
     }
 
-    const outcome = await collectPackageReleases({
-      slot: path.join(prefix, "openclaw"),
-      prefix,
-      readOpenRuns: noOpenRuns,
-    });
+    const outcome = await withEnvAsync(
+      { GIT_DIR: path.join(dir, "absent-git-dir"), GIT_COMMON_DIR: repo, GIT_WORK_TREE: repo },
+      () =>
+        collectPackageReleases({
+          slot: path.join(prefix, "openclaw"),
+          prefix,
+          readOpenRuns: noOpenRuns,
+        }),
+    );
     const registrations = git("worktree", "list", "--porcelain", "-z")
       .split("\0")
       .filter((field) => field.startsWith("worktree "))
@@ -119,8 +129,9 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       expect(fs.existsSync(path.join(kept, "package.json"))).toBe(true);
     }
     expect(registrations).toContain(missing);
+    expect(fs.readFileSync(path.join(broken, ".git"), "utf8")).toBe("gitdir: missing\n");
     expect(outcome.removed.toSorted()).toEqual(
-      [releasePrefix("alias"), releasePrefix("old")].toSorted(),
+      [releasePrefix("alias"), releasePrefix("broken-alias"), releasePrefix("old")].toSorted(),
     );
     expect(outcome.warnings).toEqual([expect.stringContaining(releasePrefix("locked"))]);
   });

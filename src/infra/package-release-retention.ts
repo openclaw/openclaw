@@ -147,6 +147,11 @@ export async function collectPackageReleases(params: {
       const physicalPrefix = await fs.realpath(releasePrefix);
       // Git owns a linked release's registration and must approve removal before its files go.
       for (const root of packageRootsIn(releasePrefix, selected)) {
+        const physicalRoot = await fs.realpath(root).catch(ignoreMissingPath);
+        // Removing a package alias must not inspect or remove its outside checkout.
+        if (!physicalRoot || !isPathStrictlyInside(physicalPrefix, physicalRoot)) {
+          continue;
+        }
         if (!(await fs.lstat(path.join(root, ".git")).catch(ignoreMissingPath))) {
           continue;
         }
@@ -154,16 +159,27 @@ export async function collectPackageReleases(params: {
         if (!metadata) {
           throw new Error(`Could not resolve Git metadata for release ${root}.`);
         }
-        // Removing a package alias must not remove an outside checkout it names.
-        if (
-          !isPathStrictlyInside(physicalPrefix, metadata.physicalRoot) ||
-          metadata.gitDir === metadata.commonDir
-        ) {
+        if (metadata.gitDir === metadata.commonDir) {
           continue;
         }
         const removal = await runCommandWithTimeout(
-          gitCommandArgv(metadata.commonDir, ["worktree", "remove", "--", metadata.physicalRoot]),
-          { cwd: params.prefix, timeoutMs: 30_000, killProcessTree: true },
+          gitCommandArgv(metadata.commonDir, [
+            "--git-dir",
+            metadata.commonDir,
+            "worktree",
+            "remove",
+            "--",
+            metadata.physicalRoot,
+          ]),
+          {
+            cwd: params.prefix,
+            // Ambient Git selectors must not redirect cleanup to the caller's repository.
+            baseEnv: Object.fromEntries(
+              Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)),
+            ),
+            timeoutMs: 30_000,
+            killProcessTree: true,
+          },
         );
         if (removal.code !== 0 || removal.killed || removal.signal) {
           throw new Error(removal.stderr || `Git could not remove release worktree ${root}.`);
