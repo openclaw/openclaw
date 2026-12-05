@@ -1,4 +1,3 @@
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
 import { ensureCustomElementDefined } from "../app/lazy-custom-element.ts";
@@ -158,7 +157,11 @@ function decorateMarkdownAnchor(node: Element): void {
 
 const markdownParser = createMarkdownParser();
 
-function normalizeMarkdownInput(source: string): string {
+export function parseMarkdownTokens(source: string, options: MarkdownRenderEnv) {
+  return markdownParser.parse(source, options);
+}
+
+export function normalizeMarkdownInput(source: string): string {
   return normalizeMarkdownLineBreaks(stripUnsupportedCitationControlMarkers(source));
 }
 
@@ -205,7 +208,7 @@ export function renderSanitizedMarkdown(
   let rendered: string | HTMLDivElement;
   try {
     if (renderTokens) {
-      const tokens = markdownParser.parse(input, renderOptions);
+      const tokens = parseMarkdownTokens(input, renderOptions);
       const fragment = renderTokens(tokens, renderOptions, sanitizer, decorateMarkdownAnchor);
       if (fragment) {
         const template = document.createElement("template");
@@ -243,33 +246,6 @@ export function toSanitizedMarkdownHtml(
   options: MarkdownRenderOptions = {},
 ): string {
   return markdownContentHtml(prepareSanitizedMarkdown(markdownLocal, options, false));
-}
-
-/** Keep the source cap, but don't let the excerpt decide whether this message has a palette. */
-export function toSanitizedMarkdownPreview(markdown: string, limit: number): string {
-  const prefix = truncateUtf16Safe(markdown.trim(), limit);
-  const options = { codeBlockChrome: "none" } as const;
-  if (prefix === markdown || (!prefix.includes("#") && !prefix.includes("&"))) {
-    return toSanitizedMarkdownHtml(prefix, options);
-  }
-  const source = normalizeMarkdownInput(markdown);
-  const env = normalizeMarkdownRenderOptions(options);
-  if (source.length <= MARKDOWN_PARSE_LIMIT) {
-    try {
-      const blocks = markdownParser.parse(source, env);
-      if (env.hexPalette) {
-        env.hexPalette = (color) =>
-          blocks.some((block) =>
-            block.children?.some((token) => token.type === "hex_color" && token.content === color),
-          );
-      }
-    } catch {
-      // The full message falls back to literal text if parsing fails.
-      env.hexPalette = false;
-    }
-  }
-  env.hexPalette ??= false;
-  return markdownContentHtml(renderSanitizedMarkdown(normalizeMarkdownInput(prefix), env));
 }
 
 /** Chat can mount a fresh fragment or consume one prepared during idle time. */

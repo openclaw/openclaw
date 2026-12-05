@@ -42,23 +42,6 @@ export function syncPositionRailTabStop(
   }
 }
 
-export function syncPositionRailPreview(
-  preview: HTMLElement | undefined,
-  marker: HTMLElement | undefined,
-  description: string,
-  center: number,
-  viewportHeight: number,
-): void {
-  if (!preview || !marker) {
-    return;
-  }
-  if (marker.getAttribute("aria-description") !== description) {
-    marker.setAttribute("aria-description", description);
-  }
-  preview.style.setProperty("--chat-position-preview", `${center}px`);
-  preview.style.visibility = center < 0 || center > viewportHeight ? "hidden" : "";
-}
-
 export type PositionRailAssistant = {
   id: string;
   name: string;
@@ -74,11 +57,14 @@ export type PositionRailViewParams = {
   activeId: string | undefined;
   visibleIds: ReadonlySet<string>;
   rovingId: string;
-  previewId: string | null | undefined;
+  previewMarker?: ChatPositionIndex["markers"][number];
   hoveredId: string | null;
   bindMarker: (id: string, element?: HTMLButtonElement) => void;
   bindScroller: (element?: Element) => void;
-  bindPreview: (element?: Element, description?: () => string) => void;
+  bindPreview: (
+    layout?: (marker: HTMLElement | undefined, center: number, height: number) => void,
+  ) => void;
+  dismissPreview: (event: KeyboardEvent) => void;
   onScroll: () => void;
   stopScrollInput: (event: Event) => void;
   onPointerLeave: () => void;
@@ -139,18 +125,6 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
       return () => bindMarker(id);
     });
   };
-  const previewMarker = createMemo(() => {
-    const id = props.previewId;
-    if (!id) {
-      return undefined;
-    }
-    const marker = props.markers.find((candidate) => candidate.id === id);
-    if (!marker) {
-      return undefined;
-    }
-    const message = marker.message;
-    return { ...marker, message: props.resolveLiveMessage?.(message) ?? message };
-  });
   return (
     <aside
       class="chat-position-rail"
@@ -207,14 +181,16 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
             </For>
           </div>
         </div>
-        <Show when={previewMarker()}>
+        <Show when={props.previewMarker}>
           {(marker) => (
             <Loading>
               <Preview
                 marker={marker()}
                 markerLabel={markerLabel(marker())}
                 assistant={props.assistant}
+                resolveLiveMessage={props.resolveLiveMessage}
                 bindPreview={props.bindPreview}
+                dismissPreview={props.dismissPreview}
               />
             </Loading>
           )}

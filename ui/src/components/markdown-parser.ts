@@ -27,6 +27,7 @@ import { installMarkdownSessionLinks } from "./markdown-session-links.ts";
 import { installMarkdownTables } from "./markdown-tables.ts";
 import {
   markdownInlineChildren,
+  replaceMarkdownProseMatches,
   replaceMarkdownTextMatches,
 } from "./markdown-text-replacements.ts";
 import { installMarkdownWindowsPaths } from "./markdown-windows-paths.ts";
@@ -638,41 +639,23 @@ export function createMarkdownParser(): MarkdownItParser {
       return;
     }
     const labels = new Map(references);
-    for (const children of markdownInlineChildren(state.tokens)) {
-      let linkDepth = 0;
-      for (let index = 0; index < children.length; index++) {
-        const token = children[index]!;
-        if (token.type === "link_open" || token.type === "link_close") {
-          linkDepth += token.nesting;
-        }
-        if (token.type !== "text" || linkDepth || !token.content.includes("$")) {
-          continue;
-        }
-        index = replaceMarkdownTextMatches(
-          state,
-          children,
-          index,
-          SKILL_REFERENCE_TOKEN,
-          (match) => {
-            const literal = match[0].replace(/:+$/u, "");
-            const label = labels.get(literal);
-            if (!label) {
-              return null;
-            }
-            const chip = new state.Token("skill_reference", "", 0);
-            chip.content = label;
-            chip.markup = literal;
-            const punctuation = match[0].slice(literal.length);
-            if (!punctuation) {
-              return [chip];
-            }
-            const suffix = new state.Token("text", "", 0);
-            suffix.content = punctuation;
-            return [chip, suffix];
-          },
-        );
+    replaceMarkdownProseMatches(state, "$", SKILL_REFERENCE_TOKEN, (match) => {
+      const literal = match[0].replace(/:+$/u, "");
+      const label = labels.get(literal);
+      if (!label) {
+        return null;
       }
-    }
+      const chip = new state.Token("skill_reference", "", 0);
+      chip.content = label;
+      chip.markup = literal;
+      const punctuation = match[0].slice(literal.length);
+      if (!punctuation) {
+        return [chip];
+      }
+      const suffix = new state.Token("text", "", 0);
+      suffix.content = punctuation;
+      return [chip, suffix];
+    });
   });
   markdownParser.renderer.rules.skill_reference = (tokens, index) => {
     const token = tokens[index]!;
@@ -684,39 +667,22 @@ export function createMarkdownParser(): MarkdownItParser {
       return;
     }
     let hasPalette = false;
-    for (const children of markdownInlineChildren(state.tokens)) {
-      let linkDepth = 0;
-      for (let index = 0; index < children.length; index += 1) {
-        const token = children[index]!;
-        if (token.type === "link_open" || token.type === "link_close") {
-          linkDepth += token.nesting;
-        }
-        if (
-          token.type !== "text" ||
-          token.meta?.githubItemReference ||
-          linkDepth !== 0 ||
-          !token.content.includes("#")
-        ) {
-          continue;
-        }
-        index = replaceMarkdownTextMatches(state, children, index, HEX_COLOR_RE, (match) => {
-          const end = match.index + match[0].length;
-          if (
-            !hasMarkdownLinkBoundaries(token.content, match.index, end) ||
-            /^[.-]\w/u.test(token.content.slice(end))
-          ) {
-            return null;
-          }
-          const color = new state.Token("hex_color", "", 0);
-          color.content = match[0];
-          if (!hasPalette && /[a-f]/i.test(color.content)) {
-            hasPalette = true;
-            color.markup = "hex-palette";
-          }
-          return [color];
-        });
+    replaceMarkdownProseMatches(state, "#", HEX_COLOR_RE, (match) => {
+      const end = match.index + match[0].length;
+      if (
+        !hasMarkdownLinkBoundaries(match.input, match.index, end) ||
+        /^[.-]\w/u.test(match.input.slice(end))
+      ) {
+        return null;
       }
-    }
+      const color = new state.Token("hex_color", "", 0);
+      color.content = match[0];
+      if (!hasPalette && /[a-f]/i.test(color.content)) {
+        hasPalette = true;
+        color.markup = "hex-palette";
+      }
+      return [color];
+    });
     state.env.hexPalette ??= hasPalette;
   });
   markdownParser.renderer.rules.hex_color = (tokens, index, _options, env) => {
