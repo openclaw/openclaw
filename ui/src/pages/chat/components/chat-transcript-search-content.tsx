@@ -77,7 +77,51 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
               const transcript = props.chat.transcript;
               onSettled(() => {
                 if (transcript.scrollElement && search.snapshot.query.trim() === query) {
-                  transcript.scrollToOffset(0);
+                  // Rows for the new offset and sections Find opens can appear after it settles.
+                  let frames = 0;
+                  const reveal = () => {
+                    const element = transcript.scrollElement;
+                    const matcher = search.snapshot.highlightMatcher;
+                    if (!element || !matcher || search.snapshot.query.trim() !== query) {
+                      return;
+                    }
+                    const viewport = element.getBoundingClientRect();
+                    let first: DOMRect | undefined;
+                    let shown = false;
+                    let hidden = false;
+                    for (const block of element.querySelectorAll<HTMLElement>(".chat-text")) {
+                      const box = block.getBoundingClientRect();
+                      if (box.bottom > viewport.top && box.top < viewport.bottom) {
+                        shown = true;
+                        const entry = matcher.matchBlock(block).nodes[0];
+                        const match = entry?.matches[0];
+                        if (entry && match) {
+                          const range = document.createRange();
+                          range.setStart(entry.node, match.from);
+                          range.setEnd(entry.node, match.to);
+                          const rect = range.getBoundingClientRect();
+                          hidden ||= !rect.height;
+                          if (rect.height && (!first || rect.top < first.top)) {
+                            first = rect;
+                          }
+                        }
+                      }
+                    }
+                    if ((!shown || hidden) && ++frames < 60) {
+                      requestAnimationFrame(reveal);
+                    } else if (
+                      first &&
+                      (first.top < viewport.top || first.bottom > viewport.bottom)
+                    ) {
+                      transcript.scrollToOffset(
+                        element.scrollTop +
+                          first.top -
+                          viewport.top -
+                          (viewport.height - first.height) / 2,
+                      );
+                    }
+                  };
+                  transcript.scrollToOffset(0, () => requestAnimationFrame(reveal));
                 }
               });
             }
