@@ -4,6 +4,7 @@ import type {
   PreparedTextSender,
 } from "../../channels/message/command-reply-pages.types.js";
 // Persists queue state around the irreversible platform-send boundary.
+import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
 import { executeDeliveryQueueOperation } from "../delivery-queue-worker-store.js";
@@ -58,7 +59,9 @@ type QueuedDeliveryFailureRecorder = (
 export function createCommandPageProgress(initial: CommandReplyPages) {
   let plan = initial;
   let failure: unknown;
+  let observingCheckpoint = false;
   return {
+    observingCheckpoint: () => observingCheckpoint,
     pending: () => plan.remaining.length !== 0,
     incomplete: () => !plan.remaining.length && Boolean(plan.skipped),
     failure: () => failure,
@@ -100,25 +103,41 @@ export function createCommandPageProgress(initial: CommandReplyPages) {
           throw new Error("Invalid physical Telegram command receipt");
         }
         // No provider-supplied replacement text: the next part always comes from the committed row.
-        const next = await executeDeliveryQueueOperation(context, owner.stateDir, {
-          type: "deliveryQueue.mutateOutbound",
-          input: {
-            kind: "page-result",
-            id: owner.queueId,
-            expectedPlatformSendAttemptId: claimId,
-            position,
-            expectedFormatted,
-            ...(step.kind === "sent"
-              ? { outcome: "sent", messageId: step.result.messageId }
-              : { outcome: step.kind }),
-          },
-        });
-        if (!next) throw new Error("Missing command page checkpoint receipt");
-        plan = next;
+        try {
+          const next = await executeDeliveryQueueOperation(context, owner.stateDir, {
+            type: "deliveryQueue.mutateOutbound",
+            input: {
+              kind: "page-result",
+              id: owner.queueId,
+              expectedPlatformSendAttemptId: claimId,
+              position,
+              expectedFormatted,
+              ...(step.kind === "sent"
+                ? { outcome: "sent", messageId: step.result.messageId }
+                : { outcome: step.kind }),
+            },
+          });
+          if (!next) throw new Error("Missing command page checkpoint receipt");
+          plan = next;
+        } catch (error) {
+          if (step.kind !== "sent") throw error;
+          const { result } = step;
+          throw new OutboundDeliveryError(formatErrorMessage(error), {
+            cause: createChannelPartialDeliveryError(error, {
+              visibleReplySent: true,
+              messageIds: [result.messageId],
+              receipt: result.receipt,
+            }),
+            stage: "queue",
+            results: [result],
+          });
+        }
         if (step.kind === "sent") {
           ids.add(step.result.messageId);
+          observingCheckpoint = true;
           await onAccepted(step.result);
           await step.afterCheckpoint?.();
+          observingCheckpoint = false;
         }
       }
       if (plan.skipped)
@@ -216,6 +235,8 @@ export function createQueuedDeliveryOwner(
       error: string,
       ambiguousTransportError?: true,
     ): Promise<void> {
+      // Bookkeeping failed after commit, before the next dispatch. Leave the paid suffix with recovery.
+      if (params.commandProgress?.observingCheckpoint()) return Promise.resolve();
       owner.signal?.throwIfAborted();
       // Internal transitions retain captured state; caller-supplied recorders keep their public arguments.
       let recorder = record;

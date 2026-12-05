@@ -651,6 +651,18 @@ export async function deliverOutboundPayloadsCore(
           results: failedPayloadResults,
         });
       }
+      // The provider accepted this head even if its checkpoint failed. Keep its receipt in the
+      // caller's partial result, without publishing it to delivery or commit observers.
+      const checkpointFailure =
+        command && err instanceof OutboundDeliveryError && err.stage === "queue" ? err : undefined;
+      if (checkpointFailure) {
+        for (const receipt of checkpointFailure.results) {
+          if (!results.includes(receipt)) {
+            results.push(receipt);
+            failedPayloadResults.push(receipt);
+          }
+        }
+      }
       recordPayloadOutcome({
         index: payloadIndex,
         status: "failed",
@@ -659,7 +671,7 @@ export async function deliverOutboundPayloadsCore(
         sentBeforeError:
           failedPayloadResults.length > 0 ||
           payloadEvidence.suppressionReason === "adapter_returned_no_identity",
-        stage: "platform_send",
+        stage: checkpointFailure?.stage ?? "platform_send",
         results: failedPayloadResults,
       });
       finishDeliveryDiagnostics({ error: err });
@@ -675,13 +687,13 @@ export async function deliverOutboundPayloadsCore(
           : {}),
       });
       if (!params.bestEffort) {
-        throw err instanceof OutboundDeliveryError
+        throw err instanceof OutboundDeliveryError && !checkpointFailure
           ? err
           : new OutboundDeliveryError(formatErrorMessage(err), {
-              cause: err,
+              cause: checkpointFailure?.cause ?? err,
               results,
               payloadOutcomes,
-              stage: "platform_send",
+              stage: checkpointFailure?.stage ?? "platform_send",
             });
       }
       params.onError?.(err, payloadSummary);

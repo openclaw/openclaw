@@ -179,7 +179,7 @@ describe("outbound enqueue worker", () => {
       retryCount: 0,
       attemptCount: 0,
     };
-    const context = captureDeliveryQueueStateContext(stateDir);
+    let context = captureDeliveryQueueStateContext(stateDir);
     const rejectedCommit = vi.fn();
     const publish = (token: string, cancelBeforeCommit = false) =>
       executeDeliveryQueueOperation(
@@ -296,6 +296,7 @@ describe("outbound enqueue worker", () => {
       remaining: [literal(tailText), page("Third.")],
     });
     await closeOpenClawStateDatabaseAsync();
+    context = captureDeliveryQueueStateContext(stateDir);
     const reopened = readQueuedEntry(stateDir, entry.id);
     const tail = tailText + "\nThird.";
     expect(reopened).toMatchObject({
@@ -316,6 +317,7 @@ describe("outbound enqueue worker", () => {
       remaining: [page("Third.")],
     });
     await closeOpenClawStateDatabaseAsync();
+    context = captureDeliveryQueueStateContext(stateDir);
     expect(readQueuedEntry(stateDir, entry.id)).toMatchObject({
       preparedBatch: {
         entries: [

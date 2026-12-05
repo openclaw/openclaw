@@ -30,7 +30,9 @@ import {
   isTelegramVoiceMessagesForbiddenError,
 } from "./send-error-predicates.js";
 import {
-  deliverTelegramTextPage,
+  attemptTelegramTextHead,
+  runTelegramTextPage,
+  type TelegramTextContent,
   type TelegramTextDeliveryPage,
 } from "./telegram-text-delivery.js";
 

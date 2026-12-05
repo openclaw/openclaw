@@ -518,7 +518,7 @@ export function createTelegramOutboundAdapter(
         // Never ignore it and make a real platform request. Inject the matching send module instead.
         throw new PlatformMessageNotDispatchedError(
           "Injected Telegram sender does not support prepared text parts",
-          { retryable: false },
+          { cause: undefined, retryable: false },
         );
       }
       const send = await native.openTelegramPreparedTextSender(outboundTo, baseOpts);

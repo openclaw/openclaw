@@ -1247,7 +1247,12 @@ export async function recoverLiveFinalDelivery(
   stateContext: DeliveryQueueStateContext,
 ): Promise<LiveFinalDeliveryResult> {
   const entry = await loadUnfinishedDelivery(params.entryId, params.stateDir, stateContext);
-  if (!entry || !canReplayAmbiguousFinalText(entry) || entry.settlement) {
+  if (
+    !entry ||
+    entry.settlement ||
+    params.shouldContinue?.() === false ||
+    !canReplayAmbiguousFinalText(entry)
+  ) {
     return { status: "not-attempted" };
   }
   const eligibility = isDeliveryRecoveryRetryEligible(entry, Date.now());
