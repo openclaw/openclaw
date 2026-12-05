@@ -100,6 +100,22 @@ describe("qa suite runtime agent session helpers", () => {
     };
   }
 
+  it("credits Codex text output but not a synthetic terminal failure", async () => {
+    const { append, sessionKey } = await makeTranscript();
+    const message = {
+      ...textMessage("assistant", "Check the provider configuration.", 1),
+      __openclaw: { mirrorOrigin: "codex-app-server", mirrorIdentity: "turn-1:assistant" },
+    };
+    await append({ ...message, stopReason: "error" });
+    await expect(sessionApi.hasQaSessionModelOutput(env, sessionKey)).resolves.toBe(false);
+    await append({
+      ...message,
+      stopReason: "stop",
+      content: [{ type: "text", text: "Already finished." }],
+    });
+    await expect(sessionApi.hasQaSessionModelOutput(env, sessionKey)).resolves.toBe(true);
+  });
+
   it("credits the active handoff turn across metadata, but not a side append", async () => {
     const { sessionKey, append } = await makeTranscript();
     const appendEvent = (event: Record<string, unknown>) =>
@@ -710,6 +726,10 @@ describe("qa suite runtime agent session helpers", () => {
     });
     const trace = `Pending restart checkpoint not observed; checkpoint=2 nativeWait=${expected}`;
     expect(result.details).toBe(trace);
+    expect(result.restartTrace).toMatchObject({
+      checkpoint: `checkpoint=2 nativeWait=${expected}`,
+      turn: "session-model-output",
+    });
     for (const file of [artifacts.reportPath, artifacts.summaryPath, artifacts.evidencePath]) {
       const report = await fs.readFile(file, "utf8");
       expect(report).toContain(trace);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   execFile: vi.fn(),
   fetchWithSsrFGuard: vi.fn(),
   resolveLlamaCppDataDir: vi.fn(),
+  warn: vi.fn(),
 }));
 
 vi.mock("node:child_process", () => ({ execFile: mocks.execFile }));
@@ -25,6 +26,16 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
   fetchWithSsrFGuard: mocks.fetchWithSsrFGuard,
 }));
+vi.mock("openclaw/plugin-sdk/logging-core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/logging-core")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (name: string) => ({
+      ...actual.createSubsystemLogger(name),
+      warn: mocks.warn,
+    }),
+  };
+});
 vi.mock("./defaults.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./defaults.js")>()),
   resolveLlamaCppDataDir: mocks.resolveLlamaCppDataDir,
@@ -130,6 +141,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   mocks.fetchWithSsrFGuard.mockReset();
   mocks.resolveLlamaCppDataDir.mockReset();
+  mocks.warn.mockReset();
   await Promise.all(
     tempRoots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })),
   );
@@ -290,7 +302,7 @@ async function archiveFixture(
         )
       : [TEST_ARCHIVE_ROOT];
     // node-tar's async hard-link queue can close gzip twice for tiny fixtures.
-    tar.c({ file: archivePath, cwd: stage, gzip: true, sync: true }, entries);
+    tar.createSync({ file: archivePath, cwd: stage, gzip: true }, entries);
     bytes = await fs.readFile(archivePath);
   }
   const destDir = path.join(root, "dest");
@@ -310,6 +322,63 @@ async function archiveFixture(
 }
 
 describe("managed installer archive admission", () => {
+  it("removes stale runtime staging but preserves recent work and unrelated entries", async () => {
+    const { destDir, command, install } = await archiveFixture();
+    const archiveName = selectLlamaServerAsset("linux", "x64").name;
+    const stale = [
+      `.download-${randomUUID()}-${archiveName}`,
+      `.download-${randomUUID()}-${archiveName}.partial-${randomUUID()}`,
+      `.extract-${randomUUID()}`,
+    ];
+    const fresh = [
+      `.download-${randomUUID()}-${archiveName}`,
+      `.download-${randomUUID()}-${archiveName}.partial-${randomUUID()}`,
+      `.extract-${randomUUID()}`,
+    ];
+    const unrelated = [
+      ".download-not-a-uuid-llama-b10809-bin-ubuntu-x64.tar.gz",
+      `.download-${randomUUID()}-notes.tar.gz`,
+      ".extract-not-a-uuid",
+      `.extract-${randomUUID()}.bak`,
+      "models.ini",
+    ];
+    const old = new Date(Date.now() - 11 * 60_000);
+    for (const name of [...stale, ...fresh, ...unrelated]) {
+      const target = path.join(destDir, name);
+      if (name.startsWith(".extract-")) {
+        await fs.mkdir(target);
+        await fs.writeFile(path.join(target, "in-progress"), "bytes");
+        await fs.utimes(path.join(target, "in-progress"), old, old);
+      } else {
+        await fs.writeFile(target, "bytes");
+      }
+      if (!fresh.includes(name)) {
+        await fs.utimes(target, old, old);
+      }
+    }
+    // The parent directory can be old while a nested extraction or dependency
+    // download is still writing.
+    const activeTree = path.join(destDir, `.extract-${randomUUID()}`);
+    await fs.mkdir(path.join(activeTree, "nested"), { recursive: true });
+    await fs.writeFile(path.join(activeTree, "nested", "active"), "bytes");
+    await fs.utimes(path.join(activeTree, "nested"), old, old);
+    await fs.utimes(activeTree, old, old);
+    const fetch = mocks.fetchWithSsrFGuard.getMockImplementation()!;
+    mocks.fetchWithSsrFGuard.mockImplementation(async (...args) => {
+      for (const name of stale) {
+        await expectMissing(path.join(destDir, name));
+      }
+      return await fetch(...args);
+    });
+
+    await expect(install()).resolves.toEqual({ command });
+
+    for (const name of [...fresh, ...unrelated, path.basename(activeTree)]) {
+      await expect(fs.lstat(path.join(destDir, name))).resolves.toBeDefined();
+    }
+    await expectFile(command, "binary");
+  });
+
   it("materializes the pinned SONAME manifest as regular files", async () => {
     const aliases = selectLlamaServerAsset("linux", "x64").regularFileAliases;
     const { install, command, installDir } = await archiveFixture({
@@ -518,6 +587,69 @@ describe("cached file integrity", () => {
 });
 
 describe("downloadVerifiedFile", () => {
+  it("removes only stale partials for this destination before starting a download", async () => {
+    const { destination, root } = await createDestination();
+    const stale = `${destination}.partial-${randomUUID()}`;
+    const preserved = [
+      `${destination}.partial-${randomUUID()}`,
+      `${destination}.partial-not-a-uuid`,
+      `${destination}.partial-${randomUUID()}.bak`,
+      path.join(root, `other.gguf.partial-${randomUUID()}`),
+      destination,
+    ];
+    const old = new Date(Date.now() - 11 * 60_000);
+    for (const file of [stale, ...preserved]) {
+      await fs.writeFile(file, "previous");
+      if (file !== preserved[0]) {
+        await fs.utimes(file, old, old);
+      }
+    }
+    const payload = Buffer.from("GGUFnew");
+    mocks.fetchWithSsrFGuard.mockImplementation(async () => {
+      await expectMissing(stale);
+      for (const file of preserved) {
+        await expectFile(file, "previous");
+      }
+      return { response: new Response(new Uint8Array(payload)), release: vi.fn() };
+    });
+
+    await download(destination, payload);
+
+    await expectFile(destination, payload);
+    await expectEntries(
+      root,
+      preserved.map((file) => path.basename(file)),
+    );
+  });
+
+  it("warns on failed stale cleanup and still downloads and cleans other leftovers", async () => {
+    const { destination } = await createDestination();
+    const blocked = `${destination}.partial-${randomUUID()}`;
+    const removable = `${destination}.partial-${randomUUID()}`;
+    const old = new Date(Date.now() - 11 * 60_000);
+    for (const file of [blocked, removable]) {
+      await fs.writeFile(file, "leftover");
+      await fs.utimes(file, old, old);
+    }
+    const remove = fs.rm.bind(fs);
+    vi.spyOn(fs, "rm").mockImplementation(async (file, options) => {
+      if (file === blocked) {
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      }
+      return await remove(file, options);
+    });
+    const payload = Buffer.from("GGUFnew");
+    mockDownload(payload);
+
+    await download(destination, payload);
+
+    await expectFile(destination, payload);
+    await expectFile(blocked, "leftover");
+    await expectMissing(removable);
+    expect(mocks.warn).toHaveBeenCalledWith(expect.stringContaining(blocked));
+    expect(mocks.warn).toHaveBeenCalledWith(expect.stringContaining("permission denied"));
+  });
+
   it("verifies a progressing download that takes forty minutes", async () => {
     const { destination, root } = await createDestination();
     const started = await mockStreamingDownload();

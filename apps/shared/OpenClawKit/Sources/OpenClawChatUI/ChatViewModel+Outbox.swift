@@ -370,7 +370,9 @@ extension OpenClawChatViewModel {
     /// change (that park may follow an accepted attempt). It needs a bound
     /// durable draft to move into.
     public func canEditOutboxMessage(_ messageID: UUID) -> Bool {
-        guard self.composerDraftKey != nil, let state = self.outboxStatesByMessageID[messageID] else { return false }
+        // A reply pill in the composer would claim the moved text; cancel it to edit.
+        guard self.composerDraftKey != nil, self.replyTarget == nil,
+              let state = self.outboxStatesByMessageID[messageID] else { return false }
         guard state.isFailed else { return state == .queued }
         guard let lastError = self.outboxFailuresByMessageID[messageID]?.version.lastError else { return true }
         return lastError != OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError &&
@@ -432,7 +434,7 @@ extension OpenClawChatViewModel {
     private var canRestoreOutboxMessageIntoComposer: Bool {
         self.outboxRestoreEvidence.isComposerPresentationActive && !self.usesWebConversation &&
             !self.isTransportDetached && self.composerDraftKey != nil && self.input.isEmpty &&
-            self.attachments.isEmpty
+            self.attachments.isEmpty && self.replyTarget == nil
     }
 
     /// The proof page belongs to the visible session's delivery target; a row
@@ -581,6 +583,7 @@ extension OpenClawChatViewModel {
         draftComposerKey: String,
         draftAttachments: [OpenClawPendingAttachment] = [],
         queueMode: OpenClawChatQueueMode? = nil,
+        replyToId: String? = nil,
         session: SessionSnapshot) async -> Bool
     {
         guard let outbox else { return false }
@@ -633,6 +636,7 @@ extension OpenClawChatViewModel {
             },
             thinking: thinking,
             queueMode: queueMode,
+            replyToId: replyToId,
             expectedSessionSettings: expectedSessionSettings,
             createdAt: Date().timeIntervalSince1970,
             status: .queued,
@@ -690,9 +694,10 @@ extension OpenClawChatViewModel {
     /// changes remain queued; ambiguous results fail closed until canonical
     /// history or explicit retry resolves them.
     /// Returns false when the queue refuses (caller keeps the failure path).
-    func preserveFailedLiveSend(
+    func preserveFailedLiveSend( // swiftlint:disable:this function_parameter_count
         runId: String,
         text: String,
+        replyToId: String?,
         thinking: String,
         messageID: UUID,
         session: SessionSnapshot,
@@ -713,6 +718,7 @@ extension OpenClawChatViewModel {
             agentID: agentID,
             text: text,
             thinking: thinking,
+            replyToId: replyToId,
             expectedSessionSettings: expectedSessionSettings,
             createdAt: Date().timeIntervalSince1970,
             status: deliveryIsAmbiguous ? .failed : .queued,
@@ -1227,13 +1233,15 @@ extension OpenClawChatViewModel {
         }
         self.setOutboxState(.sending, forCommandID: command.id)
         do {
+            var target = OpenClawChatSendTarget(
+                agentID: command.agentID,
+                expectedSessionRoutingContract: command.routingContract,
+                expectedSessionSettings: command.expectedSessionSettings,
+                queueMode: command.queueMode)
+            target.replyToId = command.replyToId
             let response = try await routeLease.sendMessage(
                 sessionKey: command.deliverySessionKey,
-                target: OpenClawChatSendTarget(
-                    agentID: command.agentID,
-                    expectedSessionRoutingContract: command.routingContract,
-                    expectedSessionSettings: command.expectedSessionSettings,
-                    queueMode: command.queueMode),
+                target: target,
                 message: command.text,
                 // Preserve the queued level when supported, but never send an
                 // explicit unsupported level after the gate changes.
