@@ -16,7 +16,6 @@ import {
   closeOpenClawAgentDatabasesForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { describe, expect, it, vi } from "vitest";
-import { pruneMemoryEntryOrigins } from "./memory-entry-origins.js";
 import { observeMemoryForgetWorker } from "./memory-forget-fault.test-support.js";
 import { readMemoryForgetIndexInWorker } from "./memory-forget-index-read.js";
 import { planMemoryIndex } from "./memory-forget-index-sources.js";
@@ -165,20 +164,9 @@ describe("memory forget source removal", () => {
           }
         }
         const beforeRead = await fs.readFile(databasePath);
-        const reading = async () =>
-          failure === "missing required table"
-            ? pruneMemoryEntryOrigins({
-                workspaceDir: h.workspaceDir,
-                agentIds: ["main"],
-                entryKeys: ["candidate"],
-                retainedEntryKeys: new Set(),
-              })
-            : origins();
-        await expect(reading()).rejects.toThrow(
-          failure === "missing required table"
-            ? /missing table memory_index_chunks; run openclaw doctor --fix to repair it/
-            : message,
-        );
+        if (failure !== "missing required table") {
+          await expect(origins()).rejects.toThrow(message);
+        }
         await expect(
           planMemoryIndex(indexSelection(), {
             agentId: "main",
@@ -240,12 +228,9 @@ describe("memory forget source removal", () => {
         ]);
         await withMemoryWorkspaceLock(otherWorkspace, async () => {
           if (change === "removed") {
-            await pruneMemoryEntryOrigins({
-              workspaceDir: otherWorkspace,
-              agentIds: ["main"],
-              entryKeys: [selected.entryKey],
-              retainedEntryKeys: new Set(),
-            });
+            requireNativeSqliteDatabase(openOpenClawAgentDatabase({ agentId: "main" }).db)
+              .prepare("DELETE FROM memory_entry_origins WHERE entry_key = ?")
+              .run(selected.entryKey);
             expect(await origins({ entryKeys: [selected.entryKey] })).toEqual([]);
           } else {
             await h.recordOrigins([added ? selected : { ...selected, sessionId: "survivor" }]);

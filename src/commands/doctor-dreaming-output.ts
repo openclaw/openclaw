@@ -4,13 +4,19 @@ import path from "node:path";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { extractErrorCode, formatErrorMessage } from "../infra/errors.js";
 import { readRegularFile } from "../infra/fs-safe.js";
+import {
+  readLegacyMigrationReceiptFromDatabase,
+  recordLegacyMigrationReceipt,
+  resolveLegacyMigrationSourceKey,
+} from "../infra/state-migrations.receipts.js";
 import type { MigrationMessages } from "../infra/state-migrations.types.js";
 import { resolveMemoryWorkspaces } from "../memory-host-sdk/workspaces.js";
-import { writeConfigMachineState } from "../state/config-machine-state-write.js";
-import { readConfigMachineState } from "../state/config-machine-state.js";
+import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
+import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 
 const DATE = /^\d{4}-\d{2}-\d{2}\.md$/;
+const MIGRATION_KIND = "retired-dreaming-output";
 const EXPORT_DIR = ".openclaw-retired-dreaming";
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const DIARY_OPEN = "# Dream Diary\n\n<!-- openclaw:dreaming:diary:start -->\n";
@@ -209,14 +215,18 @@ export async function offerDreamingOutputRetirement(params: {
       if (!workspace) {
         continue;
       }
-      const options = { env: params.env };
-      const key =
-        "doctor.retiredDreamingOutput." + createHash("sha256").update(workspace).digest("hex");
-      if (readConfigMachineState<Choice>(key, options, { artifactPreservingReadOnly: true })) {
-        continue;
-      }
       const artifacts = await listArtifacts(workspace);
       if (!artifacts.length) {
+        continue;
+      }
+      const options = { env: params.env };
+      const key = resolveLegacyMigrationSourceKey(MIGRATION_KIND, workspace);
+      if (
+        withExistingOpenClawStateDatabaseReadOnly(
+          ({ db }) => readLegacyMigrationReceiptFromDatabase(db, key),
+          options,
+        )
+      ) {
         continue;
       }
       const exportDir = path.join(workspace, EXPORT_DIR);
@@ -264,7 +274,25 @@ export async function offerDreamingOutputRetirement(params: {
           }
         }
       }
-      writeConfigMachineState(key, choice, options);
+      runOpenClawStateWriteTransaction(
+        ({ db }) => {
+          recordLegacyMigrationReceipt(db, {
+            sourceKey: key,
+            migrationKind: MIGRATION_KIND,
+            sourcePath: workspace,
+            targetTable: "",
+            sourceSha256: null,
+            sourceSizeBytes: null,
+            sourceRecordCount: artifacts.length,
+            runId: key,
+            reportJson: JSON.stringify({ choice }),
+            now: Date.now(),
+            upsert: true,
+          });
+        },
+        options,
+        { operationLabel: "state-migration.retired-dreaming-output" },
+      );
       changes.push(
         choice === "export"
           ? "Moved Dreaming output to " + exportDir + " (permanent; no expiry)."

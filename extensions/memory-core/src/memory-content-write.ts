@@ -238,6 +238,7 @@ export async function commitMemoryContent(
       throw error;
     }
   }
+  const mode = resolveWorkspaceCreationMode(params.workspaceFileMode);
   await assertMemoryFileEntry(params.filePath);
   if (params.content === null) {
     if ((await readMemoryContent(params.filePath)) !== params.expectedContent) {
@@ -247,7 +248,6 @@ export async function commitMemoryContent(
     await fs.unlink(params.filePath);
     return;
   }
-  const mode = resolveWorkspaceCreationMode(params.workspaceFileMode);
   const expectedHash = params.expectedHash;
   const replacementContent = params.content;
   const publication: {
