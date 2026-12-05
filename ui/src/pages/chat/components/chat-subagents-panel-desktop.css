@@ -25,6 +25,10 @@
   margin-top: 28px;
 }
 
+.subagents-desktop__group > [role="list"] {
+  display: grid;
+}
+
 .subagents-desktop__heading {
   display: flex;
   align-items: center;
@@ -283,6 +287,25 @@
 .subagents-desktop__row[data-group="done"] .subagents-desktop__open {
   min-height: 43px;
   padding: 9px 0;
+}
+
+.subagents-desktop__row:is([data-has-children], :not([data-depth="0"])) > .subagents-desktop__open {
+  min-height: 44px;
+  padding-block: 6px;
+}
+
+/* Keep the outer edges of a compact family aligned with standalone rows. */
+.subagents-desktop__row[data-depth="0"][data-has-children] {
+  margin-block-start: 9px;
+}
+
+.subagents-desktop__row:not([data-depth="0"]):last-child,
+.subagents-desktop__row:not([data-depth="0"]):has(+ [data-depth="0"]) {
+  margin-block-end: 9px;
+
+  &::after {
+    inset-block-end: -9px;
+  }
 }
 
 .subagents-desktop__more {
