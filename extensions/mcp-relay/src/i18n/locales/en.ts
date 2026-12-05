@@ -11,7 +11,7 @@ export default {
       appsConnectedAs: "Apps connected as {principal}",
       emptyTitle: "No connected apps yet",
       emptyBody: "Sign in with your Gateway from an app, or pair with a single-use code.",
-      emptyNoPair: "Your Gateway role cannot connect apps. Ask your administrator for access.",
+      emptyNoPair: "You don’t have access to connect apps. Ask your Gateway admin about access.",
       gatewayOwner: "Gateway owner",
       anotherPerson: "Another person",
       grantSummary: "{principal} · {access}",

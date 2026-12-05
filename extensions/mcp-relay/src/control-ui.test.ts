@@ -134,7 +134,7 @@ it.each([true, false])(
     expect(body()).toContain(
       canPair
         ? "Sign in with your Gateway from an app, or pair with a single-use code."
-        : "Your Gateway role cannot connect apps. Ask your administrator for access.",
+        : "You don’t have access to connect apps. Ask your Gateway admin about access.",
     );
     expect(request).toHaveBeenCalledExactlyOnceWith("mcp-relay.grants", {});
   },
