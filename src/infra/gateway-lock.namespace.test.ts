@@ -223,6 +223,62 @@ describe("gateway lock namespaces", () => {
     },
   );
 
+  it.each([
+    {
+      kind: "same boot and PID namespace",
+      identity: undefined,
+      pidNsInode: undefined,
+      state: "dead",
+    },
+    {
+      kind: "different PID namespace",
+      identity: undefined,
+      pidNsInode: "other-pid-namespace",
+      state: "unknown",
+    },
+    {
+      kind: "different boot",
+      identity: "87654321-abcd-0123-abcd-0123456789ab",
+      pidNsInode: undefined,
+      state: "unknown",
+    },
+  ] as const)(
+    "classifies a Linux owner recorded under another hostname by its $kind",
+    async (row) => {
+      const env = await makeEnv();
+      const namespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
+      const payload = {
+        ...createLockPayload({ configPath: env.OPENCLAW_CONFIG_PATH, startTime: 1 }),
+        processNamespace: {
+          ...namespace,
+          host: `${namespace.host}-before-rename`,
+          identity: row.identity ?? namespace.identity,
+          pidNsInode: row.pidNsInode ?? namespace.pidNsInode,
+        },
+      };
+      await expect(resolveGatewayOwnerStatus(2_147_483_647, payload, "linux")).resolves.toBe(
+        row.state,
+      );
+    },
+  );
+
+  it("reclaims a dead Linux Gateway lock after the hostname changed within the same boot", async () => {
+    const env = await makeEnv();
+    const namespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
+    const { lockPath, configPath } = resolveLockPath(env);
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        ...createLockPayload({ configPath, startTime: 1, port: 18789 }),
+        pid: 2_147_483_647,
+        processNamespace: { ...namespace, host: `${namespace.host}-before-rename` },
+      }),
+    );
+    const lock = await acquireForTest(env);
+    expect(lock).not.toBeNull();
+    await lock?.release();
+  });
+
   it("reads Android's Linux namespace identity without following its procfs magic link", () => {
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     const boot = vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader");
