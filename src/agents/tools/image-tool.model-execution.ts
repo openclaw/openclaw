@@ -15,6 +15,7 @@ import {
 import type { MediaUnderstandingProvider } from "../../media-understanding/provider-types.js";
 import {
   resolveImageRequestEndpoint,
+  resolveModelEntries,
   resolveTimeoutMs,
 } from "../../media-understanding/resolve.js";
 import type { ImageCompressionPolicy } from "../../media/web-media.js";
@@ -148,11 +149,12 @@ export async function runImagePrompt(params: {
     modelOverride: params.modelOverride,
     operatorAuthority: params.operatorAuthority,
     abortSignal: params.signal,
-    run: (provider, modelId) =>
+    run: (provider, modelId, configuredDefault) =>
       runWithAsyncWorkResources(async (onAcquired) => {
         const execution = bindOperatorModelExecution(params.operatorAuthority, {
           provider,
           model: modelId,
+          configuredDefault,
         });
         if (execution) {
           onAcquired({ release: execution.release });
@@ -190,6 +192,13 @@ export async function runImagePrompt(params: {
         const sharedEntry = media?.models?.find((entry) =>
           matchesImageModelEntry({ entry, provider, model: modelId, providerRegistry }),
         );
+        // Endpoint and timeout defaults may match a whole provider; credentials belong to an exact model entry.
+        const [selected] = resolveModelEntries({
+          cfg: providerCfg,
+          capability: "image",
+          providerRegistry,
+          modelOverride: { provider, model: modelId },
+        });
         const timeoutMs = resolveTimeoutMs(
           sharedEntry?.timeoutSeconds ?? media?.image?.timeoutSeconds,
           MEDIA_CAPABILITY_DEFAULTS.image.timeoutSeconds,
@@ -202,6 +211,8 @@ export async function runImagePrompt(params: {
           maxTokens: 4096,
           timeoutMs,
           requestEndpoint: resolveImageRequestEndpoint(media?.image, sharedEntry),
+          profile: selected?.entry.profile,
+          preferredProfile: selected?.entry.preferredProfile,
           ...(signal ? { signal } : {}),
           cfg: providerCfg,
           ...(params.agentId ? { agentId: params.agentId } : {}),

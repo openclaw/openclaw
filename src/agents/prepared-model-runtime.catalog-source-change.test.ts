@@ -178,6 +178,7 @@ describe("catalog source change on a running Gateway", () => {
         sessionEntry,
         sessionStore,
         sessionKey,
+        runtimePolicySessionKey: sessionKey,
         elevatedEnabled: false,
         elevatedAllowed: false,
         defaultProvider: "custom",

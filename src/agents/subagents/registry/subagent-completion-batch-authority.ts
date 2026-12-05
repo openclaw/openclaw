@@ -35,6 +35,7 @@ function sameCompletionAuthority(
   source: SubagentCompletionCustody["authority"] | undefined,
 ): boolean {
   return (
+    source?.runtimePolicySessionKey === first?.runtimePolicySessionKey &&
     source?.operatorAuthority?.source === first?.operatorAuthority?.source &&
     source?.operatorAuthority?.invocation === first?.operatorAuthority?.invocation &&
     isDeepStrictEqual(

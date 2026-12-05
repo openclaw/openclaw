@@ -4,7 +4,8 @@ import { en } from "./en.ts";
 const enRoles = {
   rolesPage: {
     title: "Roles",
-    configPath: "Saved in {path}. Changes apply right away; people whose access changes reconnect.",
+    editHint:
+      "Role edits take effect when you select Save. People whose access changes reconnect automatically.",
     adminOnly:
       "Only administrators can manage roles. Ask an administrator to give you a role with Gateway admin access. If nobody can, run openclaw config unset gateway.roles.default on the Gateway host to stop applying roles to everyone.",
     loading: "Loading roles…",

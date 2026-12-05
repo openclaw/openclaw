@@ -25,9 +25,8 @@ import { clawHubSecurityResponse } from "../plugins/clawhub.test-fixtures.js";
 import { createClawHubArchiveFactory } from "../plugins/clawhub.test-support.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
+import { captureGatewayRootWorkReleaseObserver } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { withOpenClawStateLeaseAsync } from "../state/openclaw-state-lease.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import {
@@ -261,7 +260,7 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
     const clients: GatewayClient[] = [];
     const release = createDeferredCore();
     const reached = createDeferredCore<string>();
-    const policyReturned = createDeferredCore();
+    const addReleased = createDeferredCore<"settled" | "reset">();
     const deliverOpening = createDeferredCore();
     let setupRequests = 0;
     const recoveryRestart = vi.fn(() => {
@@ -393,10 +392,12 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
             }
           }
           if (final) {
+            const observeRelease = captureGatewayRootWorkReleaseObserver();
+            assert(observeRelease, "Expected the admitted Add request");
+            observeRelease(addReleased.resolve);
             finalPolicySources.push(request.sourcePath);
             reached.resolve(request.sourcePath);
             await release.promise;
-            policyReturned.resolve();
           }
         }
         return {
@@ -877,26 +878,13 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
       });
       await withinTest(device.closed, signal);
       release.resolve();
-      await withinTest(policyReturned.promise, signal);
       await reply;
-      // Authority is checked once, when Add starts: revoking the device while installation is in
-      // flight applies to the next request, so the admitted Add finishes its publication. Join the
-      // allocation owner so the check sees the finished installation, not work still in flight.
-      await withOpenClawStateLeaseAsync(
-        {
-          scope: "core:template-add-allocation",
-          key: revoked.agentId,
-          leaseMs: 60_000,
-          waitMs: 5_000,
-        },
-        captureOpenClawStateWorkerContext({ env: state.env }),
-        async () => {
-          expect(await effects(revoked, revokedWorkspace)).toMatchObject({
-            agent: expect.objectContaining({}),
-            published: true,
-          });
-        },
-      );
+      // Losing the caller's socket settles its RPC, not the admitted Add on the server.
+      await expect(withinTest(addReleased.promise, signal)).resolves.toBe("settled");
+      expect(await effects(revoked, revokedWorkspace)).toMatchObject({
+        agent: expect.objectContaining({}),
+        published: true,
+      });
       expect(finalPolicySources).toHaveLength(1);
       expect(recoveryRestart).not.toHaveBeenCalled();
     } catch (error) {

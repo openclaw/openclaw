@@ -96,6 +96,7 @@ export async function repairLaunchAgentBootstrap(args: {
   // env file before the plist becomes world-readable for launchd.
   const warn = args.warn ?? ((message: string) => console.warn(formatLine("Warning", message)));
   await rewriteLaunchAgentPlistForRestart({ env, label, plistPath, warn });
+  let status: "repaired" | "already-loaded" = "already-loaded";
   try {
     const bootstrap = await bootstrapLaunchAgentOrThrow({
       domain,
@@ -105,7 +106,7 @@ export async function repairLaunchAgentBootstrap(args: {
       deadline: args.deadline,
     });
     if (bootstrap === "bootstrapped") {
-      return { ok: true as const, status: "repaired" as const };
+      status = "repaired";
     }
   } catch (error) {
     if (hasCommandProcessCleanupError(error)) {
@@ -146,11 +147,10 @@ export async function repairLaunchAgentBootstrap(args: {
     }
   }
 
-  // Service is already bootstrapped. Only kickstart if it is not actively running —
-  // kickstarting a healthy running service causes unnecessary session disconnects.
+  // Bootstrap registers demand-only jobs without starting them.
   const runtime = await readLaunchAgentRuntime(env, { timeoutMs: args.deadline?.remainingMs() });
   if (runtime.status === "running") {
-    return { ok: true as const, status: "already-loaded" as const };
+    return { ok: true as const, status };
   }
 
   const kick = await execLaunchctl(["kickstart", serviceTarget], args.deadline);
@@ -161,7 +161,7 @@ export async function repairLaunchAgentBootstrap(args: {
       detail: (kick.stderr || kick.stdout).trim() || undefined,
     };
   }
-  return { ok: true as const, status: "already-loaded" as const };
+  return { ok: true as const, status };
 }
 type LaunchAgentRestoreResult =
   | { loaded: true; stopped?: boolean }
@@ -309,10 +309,8 @@ async function prepareLaunchAgentActivation(
       ...options,
     });
     // Loading only registers demand-only jobs. Without -k, an auto-started job stays running.
-    if (action === "start" || preserveDefinition) {
-      assertCurrent?.();
-      finishKickstart(await execLaunchctl(["kickstart", serviceTarget], deadline));
-    }
+    assertCurrent?.();
+    finishKickstart(await execLaunchctl(["kickstart", serviceTarget], deadline));
   };
   return {
     serviceEnv,

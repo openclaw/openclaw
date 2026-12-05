@@ -138,14 +138,16 @@ test.skipIf(process.platform === "win32")(
         sessionId,
         literal: "你好😀",
         hex: ["c3", "a9", "00", "ff"],
-        keys: ["Up", "C-c", "Enter"],
+        keys: ["Up", "Home", "End", "C-c", "Enter"],
       });
       const outcome = await run.promise;
       expect(outcome).toMatchObject({ status: "completed", exitCode: 0 });
-      expect(outcome.aggregated).toContain("RECEIVED=e4bda0e5a5bdf09f9880c3a900ff1b5b41030d");
+      expect(outcome.aggregated).toContain(
+        "RECEIVED=e4bda0e5a5bdf09f9880c3a900ff1b5b411b5b481b5b46030d",
+      );
       expect(result.content).toContainEqual({
         type: "text",
-        text: `Sent 19 bytes to session ${sessionId}.`,
+        text: `Sent 25 bytes to session ${sessionId}.`,
       });
     } finally {
       await stopProcess(run);
@@ -162,6 +164,12 @@ test("PTY cursor queries and key modes survive output chunk boundaries", async (
     process.stdin.on('data', data => {
       if (phase === 'arrow') {
         console.log('ARROW=' + data.toString('hex'));
+        phase = 'reset';
+        process.stdout.write('\\x1bcRESET_READY\\n');
+        return;
+      }
+      if (phase === 'reset') {
+        console.log('RESET=' + data.toString('hex'));
         process.exit(0);
       }
       received[phase] += data.toString('hex');
@@ -194,12 +202,15 @@ test("PTY cursor queries and key modes survive output chunk boundaries", async (
       sessionId,
       keys: ["Up"],
     });
+    await expect.poll(() => run.session.aggregated, { timeout: 5_000 }).toContain("RESET_READY");
+    await processTool.execute("after-reset", { action: "send-keys", sessionId, keys: ["Home"] });
     const outcome = await run.promise;
     expect(warnings).toEqual([]);
     expect(outcome.exitCode).toBe(0);
     expect(outcome.aggregated).toContain("WHOLE=1b5b313b3152");
     expect(outcome.aggregated).toContain("SPLIT=1b5b313b3152");
     expect(outcome.aggregated).toContain("ARROW=1b4f41");
+    expect(outcome.aggregated).toContain("RESET=1b5b48");
   } finally {
     await stopProcess(run);
     deleteSession(run.session.id);

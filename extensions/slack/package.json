@@ -9,11 +9,11 @@
   "type": "module",
   "dependencies": {
     "@slack/bolt": "5.1.0",
-    "@slack/types": "3.3.0",
-    "@slack/web-api": "8.3.0",
+    "@slack/types": "3.3.1",
+    "@slack/web-api": "8.5.0",
     "get-east-asian-width": "1.7.0",
-    "typebox": "1.4.3",
-    "undici": "8.12.4",
+    "typebox": "1.4.5",
+    "undici": "8.13.1",
     "zod": "4.6.7"
   },
   "devDependencies": {

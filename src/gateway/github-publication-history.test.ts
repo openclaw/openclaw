@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -479,6 +480,30 @@ describe("GitHub publication branch history", () => {
       expect(f.calls.some((args) => args.includes("POST"))).toBe(false);
     },
   );
+
+  it("reports the HTTP status of a failed fast-forward push without exposing transport output", async () => {
+    await f.published("initial");
+    const before = await f.remoteHead();
+    await f.write("update\n");
+    await withServer(
+      (_req, res) => res.writeHead(503).end("private-server-detail"),
+      async (baseUrl) => {
+        const transport = mocks.runCommand.getMockImplementation()!;
+        mocks.runCommand.mockImplementation((argv: string[], options) =>
+          argv.includes("push")
+            ? f.local(argv.with(argv.indexOf("--") + 1, `${baseUrl}/private-path`))
+            : transport(argv, options),
+        );
+        const receipt = await f.publish("http-rejection");
+        expect(receipt).toMatchObject({
+          code: "push_rejected",
+          nextAction: expect.stringMatching(/(?:HTTP |returned error: )503\b/u),
+        });
+        expect(JSON.stringify(receipt)).not.toMatch(/private-path|private-server-detail/u);
+        expect(await f.remoteHead()).toBe(before);
+      },
+    );
+  });
 
   it("continues the canonical PR when the configured repository uses different casing", async () => {
     const repository = await mocks.resolveRepository(f.cwd);

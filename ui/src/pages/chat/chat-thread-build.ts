@@ -135,6 +135,7 @@ export function buildChatItems(
       queuedSends,
       handedOff ? segments.filter((segment) => segment.runId !== handedOff) : segments,
       handedOff ? tools.filter((message) => message.runId !== handedOff) : tools,
+      props.initialTurnId ?? null,
     );
     return progress;
   };
@@ -298,11 +299,6 @@ export function buildChatItems(
       continue;
     }
 
-    for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
-      facts?.firsts.set(inline.key, msg);
-      hideSearchMiss(inline.message, inline.key);
-      items.push(inline);
-    }
     const isToolResult = normalized.role.toLowerCase() === "toolresult";
     const persistedCanvasSource = isToolResult ? extractChatMessagePreview(msg) : null;
     let duplicatePersistedCanvas = false;
@@ -346,27 +342,24 @@ export function buildChatItems(
       });
     }
 
-    if (
+    const hideTool =
       !props.showToolCalls &&
       isToolResult &&
       !(raw.role === "assistant" && extractTextCached(msg)?.trim()) &&
       !hasHandoffToolCall(msg) &&
       !actionRequiredInMessage(msg) &&
       // A resumed run's first row keeps its Resumed rule; its hidden tools render nothing.
-      !readProjectedContinuation(msg)
-    ) {
-      continue;
+      !readProjectedContinuation(msg);
+    if (!hideTool && (hasRenderableNormalizedMessage(msg, normalized) || role === "assistant")) {
+      hideSearchMiss(msg, itemKey);
+      items.push(...projectChatSystemNotice(item, normalized));
     }
-
-    hideSearchMiss(msg, itemKey);
-    if (
-      !hasRenderableNormalizedMessage(msg, normalized) &&
-      normalized.role.toLowerCase() !== "assistant"
-    ) {
-      continue;
+    // The result's visible output follows its tool, even when the tool itself is hidden.
+    for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
+      facts?.firsts.set(inline.key, msg);
+      hideSearchMiss(inline.message, inline.key);
+      items.push(inline);
     }
-
-    items.push(...projectChatSystemNotice(item, normalized));
   }
   let streamOnset: Extract<ChatItem, { kind: "stream" }> | undefined;
   // History probes must not adopt inputs, resolve timing, or retire live progress.
@@ -644,12 +637,16 @@ export function buildChatItems(
     toolItems.map((tool) => tool.projection),
   );
   for (const tool of toolItems) {
-    for (const item of [
-      ...(automation?.cards.get(tool.projection.item.message) ?? []),
-      ...pluginInlineViewItems(tool.projection.item, inlineInvocations),
-    ]) {
+    const views = pluginInlineViewItems(tool.projection.item, inlineInvocations);
+    // Timestamp insertion is stable on ties. Queue each view beside its own tool,
+    // rather than after every simultaneous invocation.
+    let index =
+      props.showToolCalls && views.length
+        ? projections.indexOf(tool.projection) + 1
+        : projections.length;
+    for (const item of [...(automation?.cards.get(tool.projection.item.message) ?? []), ...views]) {
       hideSearchMiss(item.message, item.key);
-      projections.push({
+      projections.splice(index++, 0, {
         ...tool.projection,
         bounds: tool.projection.bounds ?? resolveProjectionBounds(tool.runId, tool.afterSend),
         item,

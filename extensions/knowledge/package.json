@@ -6,9 +6,9 @@
   "type": "module",
   "dependencies": {
     "@openclaw/fs-safe": "0.28.2",
-    "dompurify": "3.4.17",
-    "marked": "18.1.2",
-    "typebox": "1.4.3",
+    "dompurify": "3.5.0",
+    "marked": "18.3.0",
+    "typebox": "1.4.5",
     "yaml": "2.9.1"
   },
   "devDependencies": {

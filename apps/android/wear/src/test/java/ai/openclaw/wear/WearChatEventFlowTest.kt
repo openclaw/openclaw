@@ -1699,6 +1699,51 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun retryOfCancelledInputSendsTheSameTextOnceWithAFreshKey() =
+    withFlow { flow ->
+      flow.sendFails = true
+      flow.send()
+      val cancelled = flow.runId
+      flow.sendErrorCode = "chat-input-cancelled"
+      val rejection = CompletableDeferred<Unit>()
+      flow.sendGate = rejection
+      flow.send()
+      flow.sendFails = false
+      rejection.complete(Unit)
+      flow.idle()
+      assertTrue(flow.runId != cancelled)
+      assertEquals(listOf(cancelled, cancelled, flow.runId), flow.sentRunIds)
+      assertEquals(listOf("Hello", "Hello", "Hello"), flow.sentMessages)
+      assertEquals(flow.runId, flow.state.pendingReply?.runId)
+      assertNull(flow.state.failure)
+    }
+
+  @Test
+  fun stopDuringCancelledReplayNeverStartsAReplacement() {
+    for (stopAnswersFirst in listOf(false, true)) {
+      withFlow { flow ->
+        flow.sendFails = true
+        flow.send()
+        val cancelled = flow.runId
+        flow.sendErrorCode = "chat-input-cancelled"
+        flow.sendGate = CompletableDeferred()
+        flow.send()
+        flow.abortAccepted = !stopAnswersFirst
+        if (!stopAnswersFirst) flow.abortGate = CompletableDeferred()
+        flow.vm.abort()
+        flow.idle()
+        flow.sendGate?.complete(Unit)
+        flow.idle()
+        flow.abortGate?.complete(Unit)
+        flow.idle()
+        assertEquals(listOf(cancelled, cancelled), flow.sentRunIds)
+        assertNull(flow.vm.drafts.value[flow.state.draftTarget])
+        assertEquals(WearReplyOutcome.Canceled, flow.state.replyCompletion?.outcome)
+      }
+    }
+  }
+
+  @Test
   fun rejectedRetryPreservesUncertainDeliveryAcrossFailureAndRediscovery() {
     for (code in listOf("INVALID_REQUEST", "invalid_request")) {
       for (disconnected in listOf(false, true)) {

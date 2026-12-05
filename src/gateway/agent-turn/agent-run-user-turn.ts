@@ -72,6 +72,7 @@ export type PreparedAgentRunUserTurn = {
   inputProvenance?: InputProvenance;
   recorder?: UserTurnTranscriptRecorder;
   requesterOrigin?: RequesterOrigin;
+  runtimePolicySessionKey?: string;
   senderIsOwner: boolean;
   suppressPromptPersistence: boolean;
   releaseProcessingAbortObserver?: () => void;
@@ -506,6 +507,10 @@ export async function prepareAgentRunUserTurn(params: {
       ...(recorder ? { recorder } : {}),
       senderIsOwner,
       requesterOrigin,
+      runtimePolicySessionKey:
+        caller?.sessionKey === params.resolvedSessionKey
+          ? caller?.runtimePolicySessionKey
+          : undefined,
       suppressPromptPersistence,
     };
   } catch (error) {

@@ -10,6 +10,7 @@ import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-tr
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { markAgentToolExecutionUnavailable } from "../../agent-tool-availability.js";
 import { FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE } from "../../bootstrap-files.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import * as contextEngineLifecycle from "../../harness/context-engine-lifecycle.js";
@@ -421,8 +422,10 @@ describe("embedded attempt phase lifecycle state", () => {
       await completeEmbeddedAttemptAfterTurn(
         {
           ...finalizationInput(
+            // A listed tool this turn refuses is not part of the surface the model could call.
             prepared(sessionManager, true, [{ name: "read" }, { name: "write" }], null, [
               { name: "read" },
+              markAgentToolExecutionUnavailable({ name: "edit" }),
             ]),
           ),
           attempt: new Proxy(
