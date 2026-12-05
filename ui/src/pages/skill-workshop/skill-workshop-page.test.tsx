@@ -346,7 +346,7 @@ describe("without the skill-workshop plugin", () => {
     const page = await mount(request, { withoutPlugin: true, methods: pluginMethods });
 
     const enable = await click(page, "Turn on Skill Workshop");
-    await waitText(page, "Couldn’t turn on Skill Workshop. Try again.");
+    await waitText(page, "Couldn’t confirm Skill Workshop is on.");
     expect(enable.getAttribute("aria-disabled")).toBeNull();
     const details = page.querySelector("details");
     expect(details?.open).toBe(false);
@@ -388,7 +388,7 @@ describe("without the skill-workshop plugin", () => {
     await waitText(page, "Couldn’t check whether Skill Workshop is on.");
     expect(page.querySelector("details")?.textContent).toContain("catalog offline");
     await click(page, "Retry");
-    await waitText(page, "Skill Workshop is not part of this OpenClaw install.");
+    await waitText(page, "This Gateway doesn’t list the Skill Workshop plugin.");
   });
 
   it("tells operators without admin access who can turn it on", async () => {
@@ -423,8 +423,8 @@ describe("without the skill-workshop plugin", () => {
   });
 
   it.each([
-    [null, "Skill Workshop is not part of this OpenClaw install."],
-    [{ enabled: true }, "Skill Workshop is turned on but did not load."],
+    [null, "This Gateway doesn’t list the Skill Workshop plugin."],
+    [{ enabled: true }, "Skill Workshop is on, but it isn’t available on this connection."],
   ])("explains a plugin that cannot be turned on (%j)", async (entry, expected) => {
     const request = pluginGateway(entry);
     const page = await mount(request, { withoutPlugin: true, methods: pluginMethods });
