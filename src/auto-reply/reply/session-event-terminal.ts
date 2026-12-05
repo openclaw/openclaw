@@ -18,7 +18,6 @@ import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.j
 import { claimSystemEventTurn } from "../../infra/system-events.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -255,6 +254,7 @@ export async function settleSessionEventAttempt(params: {
   occurrenceId: string;
   ownership: { release: () => void; cancel: () => void };
   retry: SessionEventReadmission;
+  privateExec: boolean;
   facts: () => SessionEventReadmissionFacts;
   waitingProvider?: string;
   onSettling: (error?: Error | string) => SessionEventTerminal;
@@ -269,7 +269,7 @@ export async function settleSessionEventAttempt(params: {
   receipt?: SessionEventReceipt;
   failure?: Error | string;
 }> {
-  const { signal, ownership, options } = params;
+  const { signal, ownership, options, privateExec } = params;
   const finish = (terminal: SessionEventTerminal) => {
     if (terminal.status === "failed") {
       params.log.error("session event execution failed", {
@@ -282,12 +282,6 @@ export async function settleSessionEventAttempt(params: {
     }
     return { terminal };
   };
-  const privateExec =
-    options.source === "exec" &&
-    (options.deliver === false ||
-      options.expectedTarget?.deliver === false ||
-      (options.deliveryContext ?? options.expectedTarget?.deliveryContext)?.channel ===
-        INTERNAL_MESSAGE_CHANNEL);
   const next = await prepareSessionEventReadmission(
     params.retry,
     signal,
