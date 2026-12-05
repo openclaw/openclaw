@@ -602,10 +602,9 @@ export async function prepareUpdate(params: {
           prefix,
         );
       } catch (error) {
-        // A directory sync can fail after the rename. Once this exact trial is
-        // visible, its successor owns the run; never reopen it to report failure.
-        const retained = firstSwitch && (await readTrial(prefix));
-        if (!retained || retained.runId !== params.runId || retained.target !== trialTarget) {
+        // This switch holds the update lock and built a fresh worktree. If the rename
+        // published that worktree before directory sync failed, the successor owns settlement.
+        if (!firstSwitch || (await readTrial(prefix))?.target !== trialTarget) {
           throw error;
         }
       }
