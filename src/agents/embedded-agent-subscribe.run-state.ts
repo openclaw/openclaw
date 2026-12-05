@@ -16,7 +16,6 @@ import type { BlockReplyPayload } from "./embedded-agent-payloads.js";
 import { createEmbeddedRunReplayState } from "./embedded-agent-runner/replay-state.js";
 import type { EmbeddedRunAttemptResult } from "./embedded-agent-runner/run/types.js";
 import type { EmbeddedRunLivenessState } from "./embedded-agent-runner/types.js";
-import type { createCommentaryStream } from "./embedded-agent-subscribe.handlers.messages.stream.js";
 import type { SubscribeEmbeddedAgentSessionParams } from "./embedded-agent-subscribe.types.js";
 import {
   createAssistantStreamBlockState,
@@ -65,6 +64,14 @@ export type StreamingReplyResolver = (params: {
   replyDirectives: ReplyDirectiveParseResult | null;
   audioDirectiveCount: number;
 };
+
+export type CommentaryAppend = { index: number; delta: string };
+export type CommentaryStream = (
+  parts: readonly { text: string }[],
+  index: number,
+  append?: CommentaryAppend,
+  breaks?: readonly number[],
+) => { visible: string; text: string | undefined };
 
 /** Incremental tag and Markdown parsing state, owned by one stream lane. */
 export type StreamBlockState = {
@@ -153,10 +160,10 @@ export class EmbeddedAgentSubscribeState {
   deltaBufferIsCommentary = false;
   declare nextCommentaryAt?: number;
   declare commentaryStreams?: {
-    groups: Map<string | undefined, ReturnType<typeof createCommentaryStream>>;
-    raw?: ReturnType<typeof createCommentaryStream>;
+    groups: Map<string | undefined, CommentaryStream>;
+    raw?: CommentaryStream;
   };
-  declare commentaryAppend?: { index: number; delta: string } | null;
+  declare commentaryAppend?: CommentaryAppend | null;
   declare commentaryDelta?: string;
   declare commentaryTextProjection?: ReturnType<typeof createAssistantVisibleStreamText>;
   /** Whether timeout settlement committed visible text for this message. */

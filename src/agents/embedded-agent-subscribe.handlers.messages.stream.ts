@@ -35,6 +35,7 @@ import type {
   EmbeddedAgentSubscribeState,
   StreamingReplyResolver,
 } from "./embedded-agent-subscribe.handlers.types.js";
+import type { CommentaryAppend, CommentaryStream } from "./embedded-agent-subscribe.run-state.js";
 import {
   createAssistantCommentaryProjection,
   extractAssistantCommentaryText,
@@ -167,7 +168,7 @@ export function scopeAssistantMessageToStreamBlock<T extends AssistantHistoryMes
   return { ...message, content: [block] };
 }
 
-export function createCommentaryStream(projectDirectives = true) {
+function createCommentaryStream(projectDirectives = true): CommentaryStream {
   const protocol = createStreamingDirectiveSnapshotAccumulator();
   let rawProjection = createAssistantCommentaryProjection();
   let preparedProjection: ReturnType<typeof createAssistantCommentaryProjection> | undefined;
@@ -176,13 +177,7 @@ export function createCommentaryStream(projectDirectives = true) {
   let prefixSettled = false;
   let source = "";
   let previousIndex: number | undefined;
-  return (
-    parts: readonly { text: string }[],
-    final: boolean,
-    append?: { index: number; delta: string },
-    index?: number,
-    breaks: readonly number[] = [],
-  ) => {
+  return (parts, index, append, breaks = []) => {
     const last = parts.length - 1;
     const raw = parts[last]!.text;
     const layoutChanged =
@@ -242,7 +237,7 @@ export function createCommentaryStream(projectDirectives = true) {
             : undefined,
       };
     }
-    const preparedDelta = protocol.consumeSnapshot(raw, { final, append: delta ?? undefined });
+    const preparedDelta = protocol.consumeSnapshot(raw, { append: delta ?? undefined });
     if (protocol.sourceText === raw) {
       preparedProjection = undefined;
       return { visible, text: visible };
@@ -256,7 +251,7 @@ export function emitAssistantCommentaryStreamData(
   ctx: EmbeddedAgentSubscribeContext,
   message: AssistantHistoryMessage,
   finalMessage = false,
-  append?: { index: number; delta: string },
+  append?: CommentaryAppend,
   onVisible?: (text: string) => void,
 ) {
   const isResponsesCommentary = isResponsesApiAssistantMessage(message);
@@ -309,7 +304,7 @@ export function emitAssistantCommentaryStreamData(
   const project = (id: string | undefined, parts: typeof blocks, index: number) => {
     const stream = streams.groups.get(id) ?? createCommentaryStream();
     streams.groups.set(id, stream);
-    return stream(parts, finalMessage, append, index);
+    return stream(parts, index, append);
   };
   const only = blocks.length === 1 ? blocks[0] : undefined;
   if (only && (isResponsesCommentary || only.type === "text") && canProject) {
@@ -360,8 +355,7 @@ export function emitAssistantCommentaryStreamData(
       return;
     }
     const visible = canProject
-      ? (streams.raw ??= createCommentaryStream(false))(blocks, false, append, lastIndex, breaks)
-          .visible
+      ? (streams.raw ??= createCommentaryStream(false))(blocks, lastIndex, append, breaks).visible
       : extractAssistantCommentaryText(message);
     if (!visible) {
       streams.groups.clear();
