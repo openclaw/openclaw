@@ -178,6 +178,31 @@ it("names a failed publication options read in the pill’s accessible badge", (
   expect(button.textContent?.trim()).toBe("Publication unavailable");
 });
 
+it("names the last known PR details when an update fails", () => {
+  const view = mountPills({
+    pullRequests: {
+      items: [
+        {
+          owner: "example",
+          repo: "project",
+          number: 42,
+          branch: "change-42",
+          title: "Review change",
+          url: "https://github.com/example/project/pull/42",
+          state: "open",
+        },
+      ],
+      status: "unavailable",
+      onOpen: vi.fn(),
+    },
+  });
+  const name =
+    "example/project #42, Review change, open, showing the last known details because the update failed";
+  const button = view.button(name);
+  expect(button.title).toBe(name);
+  expect(button.textContent?.trim()).toBe("#42");
+});
+
 it("follows the current pill order after pull requests move or leave the strip", () => {
   const pullRequest = (
     number: number,
