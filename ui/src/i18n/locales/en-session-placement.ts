@@ -42,9 +42,9 @@ const enSessionPlacement = {
     chooseWorker: "Choose device…",
     dispatchingSession: "Preparing device…",
     repositoryWorkerRequiredLabel: "Device required",
-    repositoryWorkerRequiredTitle: "This repository needs a device",
+    repositoryWorkerRequiredTitle: "This session needs a device",
     repositoryWorkerRequiredPrompt:
-      "Choose a paired or cloud device before sending another message in this repository session.",
+      "Choose a device before sending another message in this repository session.",
     moveSessionRequiredProfile:
       "This Gateway requires its configured cloud profile and device defaults.",
     moveToCloud: "Move to cloud…",

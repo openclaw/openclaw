@@ -93,7 +93,7 @@ it.each([
 });
 
 it.each([
-  ["local", "This repository needs a device", "Choose device…"],
+  ["local", "This session needs a device", "Choose device…"],
   ["failed", "Couldn’t continue this session", "Stop cloud device…"],
 ] as const)("offers the matching composer action for %s placement", (state, title, actionLabel) => {
   const onRecover = vi.fn();
