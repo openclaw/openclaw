@@ -20,6 +20,7 @@ import {
   foldUsageOverviewFamilies,
   type UsageOverviewLoad,
 } from "./session-cost-usage-overview-load.js";
+import type { UsageOverviewSqlPageOrder } from "./session-cost-usage-overview-sql.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import {
   prepareUsageCostWorker,
@@ -456,7 +457,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
   endMs: number;
   includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
-  pageSize: number;
+  page: UsageOverviewSqlPageOrder;
 }): Promise<Extract<UsageCostWorkerResult, { kind: "overview-sql" }>> {
   const prepared = prepareUsageCostWorker(params);
   if (prepared.memory) {
@@ -472,7 +473,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
     endMs: params.endMs,
     includeUntimestamped: params.includeUntimestamped,
     dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
-    pageSize: params.pageSize,
+    page: params.page,
   });
   if (result.kind !== "overview-sql") {
     throw new Error("Usage worker returned an invalid overview");
