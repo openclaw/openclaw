@@ -168,6 +168,7 @@ if [ "$UPGRADE_TARGET_TRAIN" = extended-stable ]; then
   chmod 0755 "$UPGRADE_SCENARIO_STAGE"
   UPGRADE_SCENARIO_ARGS+=(
     -v "$UPGRADE_SCENARIO_STAGE:/app/scripts/e2e/lib/upgrade-survivor:ro"
+    -v "$HARNESS_ROOT_DIR/extensions/qa-lab/update-oracle.ts:/tmp/openclaw-release-harness/extensions/qa-lab/update-oracle.ts:ro"
     -v "$UPGRADE_NPM_REGISTRY_SERVER:/app/scripts/e2e/lib/plugins/npm-registry-server.mjs:ro"
     -v "$UPGRADE_NPM_PUBLISH_PLAN:/app/scripts/lib/npm-publish-plan.mjs:ro"
     -v "$UPGRADE_BOUNDED_RESPONSE:/app/scripts/lib/bounded-response.mjs:ro"

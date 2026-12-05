@@ -1174,6 +1174,8 @@ function assertCompanionPluginRecords(
       const isolatedScripts = join(root, "production-assertion-runtime", "scripts");
       const isolatedLib = join(isolatedScripts, "e2e", "lib");
       cpSync("scripts/e2e/lib", isolatedLib, { recursive: true });
+      const updateOracle = "extensions/qa-lab/update-oracle.ts";
+      cpSync(updateOracle, join(isolatedScripts, "..", updateOracle));
       mkdirSync(join(isolatedScripts, "lib"), { recursive: true });
       for (const file of [
         "release-version.mjs",
@@ -1298,6 +1300,10 @@ publishDiagnostics(artifacts, destination, value => value, "passed");`,
                 "-v",
                 expect.stringMatching(
                   /openclaw-upgrade-scenario\.[^/]+:\/app\/scripts\/e2e\/lib\/upgrade-survivor:ro$/u,
+                ),
+                "-v",
+                expect.stringContaining(
+                  "/extensions/qa-lab/update-oracle.ts:/tmp/openclaw-release-harness/extensions/qa-lab/update-oracle.ts:ro",
                 ),
                 "-v",
                 expect.stringMatching(

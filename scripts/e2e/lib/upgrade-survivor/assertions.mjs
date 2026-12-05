@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { assertServingUpdate } from "../../../../extensions/qa-lab/update-oracle.ts";
 import {
   readSqliteTranscriptPayload,
   sqliteTranscriptPayloadColumns,
@@ -1763,8 +1764,23 @@ function assertOptionalConfiguredPluginIndex(
   }
 }
 
-function assertStatusJson([file]) {
+function assertStatusJson([file, candidate, trial]) {
   const status = readJson(file);
+  if (candidate) {
+    assertStrict.equal(status.rpc?.ok, true, "Updated Gateway must answer RPC");
+    const build = readJson(candidate);
+    assertServingUpdate(
+      build.buildId,
+      status.rpc.server?.buildId,
+      trial ? readJson(trial) : undefined,
+    );
+    assertStrict.equal(
+      status.rpc.server?.version,
+      build.version,
+      "Gateway is not serving the candidate version",
+    );
+    return;
+  }
   assert(status && typeof status === "object", "gateway status JSON was not an object");
   const text = JSON.stringify(status);
   assert(/running|connected|ok|ready/u.test(text), "gateway status did not report a healthy state");
