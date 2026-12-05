@@ -134,6 +134,10 @@ reload mode, hook policy changes hot-reload the existing plugin runtime.
   that grant. Its bounded `ctx.endedTranscript` reader is available only when
   the effective conversation-access policy allows it; see the
   [session lifecycle contract](/plugins/hooks/reference#hook-catalog).
+- `after_compaction` likewise stays metadata-only without that grant. Its
+  `summary` and `compactedMessages` fields reach only handlers whose effective
+  conversation-access policy allows them; see
+  [sessions and compaction](/plugins/hooks/reference#sessions-and-compaction).
 - `allowPromptModification: false` blocks `agent_turn_prepare`,
   `before_prompt_build`, `before_model_request`, `heartbeat_prompt_contribution`,
   and durable next-turn injections. It defaults to allowed, but does not grant

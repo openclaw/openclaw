@@ -148,6 +148,48 @@ it("records equal projected wrappers from their distinct source rows", () => {
   expect(result.plan.selections.history.map((entry) => entry.source)).toEqual([40, 41]);
 });
 
+it("records who wrote each folded message without carrying its content", () => {
+  const user = (
+    id: string,
+    parentId: string | null,
+    content: string,
+    extra: object,
+  ): SessionEntry => ({
+    type: "message",
+    id,
+    parentId,
+    timestamp: "2026-01-01T00:00:00.000Z",
+    message: Object.assign({ role: "user" as const, content, timestamp: 1 }, extra),
+  });
+  const entries: SessionEntry[] = [
+    user("admin", null, "Ship the release notes.", {
+      provenance: { kind: "external_user" },
+      __openclaw: { senderId: "admin", senderName: "Display name", senderIsOwner: true },
+    }),
+    user("guest", "admin", "What does it cost?", {
+      provenance: { kind: "external_user" },
+      __openclaw: { senderId: "guest", senderIsOwner: false },
+    }),
+    user("worker", "guest", "Worker finished the export.", {
+      provenance: { kind: "inter_session" },
+    }),
+    user("request", "worker", "Summarize where we are.", {}),
+  ];
+  const result = prepareCompactionPlan(
+    entries,
+    new Map(entries.map((entry, index) => [entry.id, index])),
+    options,
+  );
+  if (result.status !== "prepared") {
+    throw new Error("Attributed history lost its compaction plan: " + result.reason);
+  }
+  expect(result.plan.compactedMessages).toEqual([
+    { role: "user", provenanceKind: "external_user", senderId: "admin", senderIsOwner: true },
+    { role: "user", provenanceKind: "external_user", senderId: "guest", senderIsOwner: false },
+    { role: "user", provenanceKind: "inter_session" },
+  ]);
+});
+
 it.each([false, true])(
   "only calculates the consumed replay fallback (foreground budget=%s)",
   (budgeted) => {

@@ -10,6 +10,7 @@ import {
 } from "../../logging/diagnostic-run-activity.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import type { PluginHookCompactedMessage } from "../../plugins/hook-types.js";
 import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
 import {
   consumeCompactionSafeguardCancellation,
@@ -489,6 +490,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             })
           : undefined;
         let clientResult: Awaited<ReturnType<AgentSession["compact"]>> | undefined;
+        let compactedMessages: PluginHookCompactedMessage[] | undefined;
         let viewResult:
           | {
               tokensAfter: number;
@@ -604,6 +606,8 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
               return await completeSkippedCompaction(outcome.reason);
             }
             clientResult = outcome.result;
+            compactedMessages =
+              "compactedMessages" in outcome ? outcome.compactedMessages : undefined;
           } finally {
             resetCompactionTimeout = undefined;
           }
@@ -645,6 +649,8 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           summaryLength: clientResult?.summary.length,
           tokensBefore,
           firstKeptEntryId: clientResult?.firstKeptEntryId,
+          summary: clientResult?.summary,
+          compactedMessages,
         });
         const resultSessionTarget: ContextEngineSessionTarget = {
           agentId: sessionTarget.agentId,

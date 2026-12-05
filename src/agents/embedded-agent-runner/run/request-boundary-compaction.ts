@@ -378,6 +378,8 @@ export function createRequestBoundaryCompaction(params: {
           firstKeptEntryId: compacted.result.firstKeptEntryId,
           summaryLength: compacted.result.summary.length,
           sessionFile: params.session.sessionFile ?? "",
+          summary: compacted.result.summary,
+          compactedMessages: compacted.compactedMessages,
         });
       }
       // The loop still holds the uncompacted context. Stop at this settled boundary;

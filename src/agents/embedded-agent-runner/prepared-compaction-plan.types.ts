@@ -10,6 +10,7 @@ import type { ConversationEntryDescriptor } from "../../../packages/agent-core/s
 import type { ConversationMessageFact } from "../../../packages/agent-core/src/harness/compaction/utils.js";
 import type { CompactionError } from "../../../packages/agent-core/src/harness/types.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import type { PluginHookCompactedMessage } from "../../plugins/hook-types.js";
 import type { CompactionContextMessageFact } from "../agent-hooks/compaction-safeguard-context.js";
 import type { PreparedCompactionSafeguardFacts } from "../agent-hooks/compaction-safeguard-prepared.types.js";
 import type { ToolFailure } from "../agent-hooks/compaction-safeguard-tool-failures.js";
@@ -40,6 +41,7 @@ export type PreparedCompactionMessageFact = {
   ask: boolean | undefined;
   sourceAsk: boolean;
   conversation: ConversationMessageFact<PreparedCompactionMessageSource>[];
+  provenance: PluginHookCompactedMessage;
 };
 
 export type PreparedCompactionEntryFact = AgentCompactionPreparationEntryFact & {
@@ -84,6 +86,8 @@ export type PreparedCompactionPlan = {
   };
   /** Only the future retained suffix; never the history being summarized. */
   retainedSequences: number[];
+  /** Authorship of every message this plan folds, in transcript order. */
+  compactedMessages: PluginHookCompactedMessage[];
 } & (
   | {
       deterministic: Extract<ReturnType<typeof compactWithoutSummary>, { ok: true }>["value"];

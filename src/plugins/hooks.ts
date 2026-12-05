@@ -15,7 +15,11 @@ import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
-import { projectAgentEndEvent, withAgentRunId } from "./hook-agent-observations.js";
+import {
+  projectAfterCompactionEvent,
+  projectAgentEndEvent,
+  withAgentRunId,
+} from "./hook-agent-observations.js";
 import { mergeBeforeAgentFinalize } from "./hook-before-agent-finalize.js";
 import { createChannelIngressHookRunner } from "./hook-channel-ingress.js";
 import { readClaimingHookAdmission } from "./hook-claim-admission.js";
@@ -415,6 +419,7 @@ export function createHookRunner(
     optionsValue: VoidHookRunOptions = {},
     matcherToolName?: string,
     projectContext?: VoidHookContextProjection<HookContext<K>, K>,
+    eventForHandler?: (hook: PluginHookRegistration<K>, ctx: HookContext<K>) => HookEvent<K>,
   ): Promise<void> {
     const ctx = projectHookRequesterDevice(hostCtx);
     const hooks = getHooksForName(registry, hookName, undefined, matcherToolName);
@@ -437,7 +442,7 @@ export function createHookRunner(
         try {
           const invoke = () =>
             (current.handler as (event: unknown, ctx: unknown) => Promise<void> | void)(
-              event,
+              eventForHandler ? eventForHandler(current, ctx) : event,
               projectHookTurnTaint(hookName, projected?.context ?? ctx),
             );
           const handlerPromise =
@@ -998,7 +1003,13 @@ export function createHookRunner(
       optionsLocal?: VoidHookRunOptions,
     ) => runVoidHook("agent_end", projectAgentEndEvent(event, ctx), ctx, optionsLocal),
     runBeforeCompaction: bindVoidHook("before_compaction"),
-    runAfterCompaction: bindVoidHook("after_compaction"),
+    runAfterCompaction: (
+      event: HookEvent<"after_compaction">,
+      ctx: HookContext<"after_compaction">,
+    ) =>
+      runVoidHook("after_compaction", event, ctx, {}, undefined, undefined, (hook, context) =>
+        projectAfterCompactionEvent(event, context, hook),
+      ),
     runBeforeReset: bindVoidHook("before_reset"),
     runBeforeChannelIngress: createChannelIngressHookRunner({
       getHooks: () => getHooksForName(registry, "before_channel_ingress"),

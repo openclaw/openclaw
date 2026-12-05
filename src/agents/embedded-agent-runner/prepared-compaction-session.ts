@@ -487,6 +487,10 @@ export async function prepareEmbeddedCompactionSession(
         tokensAfter: finalized.tokensAfter,
         reportingTokensAfter: finalized.reportingTokensAfter,
         messageCountAfter: finalized.messageCountAfter,
+        // A hook may retain a different boundary; then the planned range is not what folded.
+        ...(completed.firstKeptEntryId === preparation.firstKeptEntryId
+          ? { compactedMessages: plan.compactedMessages }
+          : {}),
       };
     },
   };
