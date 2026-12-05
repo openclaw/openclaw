@@ -36,6 +36,7 @@ import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
 import {
   applyEmbeddedAttemptToolsAllow,
+  gateEmbeddedAttemptToolsAllow,
   shouldCreateBundleLspRuntimeForAttempt,
   shouldCreateBundleMcpRuntimeForAttempt,
 } from "./attempt-tool-construction-plan.js";
@@ -56,6 +57,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     cronCreatorToolAllowlist,
     cronCreatorToolAllowlistCaptureRef,
     effectiveToolsAllow,
+    fixedListing,
     inheritedToolAllowlist,
     additionalInheritedToolNamesRef,
     localModelLeanPreserveToolNames,
@@ -238,9 +240,16 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         conversationCapabilityProfile: runtimeCapabilityProfile,
         warn: (message) => log.warn(message),
       });
+    // A fixed session listing keeps bundled tools the run allowlist omits and refuses them.
+    const listRuntimeAllowlist = (bundleTools: typeof toolsRaw) =>
+      fixedListing
+        ? gateEmbeddedAttemptToolsAllow(bundleTools, effectiveToolsAllow, {
+            toolMeta: getPluginToolMeta,
+          })
+        : applyRuntimeAllowlist(bundleTools);
     const filteredBundledTools = applyBundlePolicy([
-      ...applyRuntimeAllowlist(bundleMcpRuntime?.tools ?? []),
-      ...applyRuntimeAllowlist(bundleLspRuntime?.tools ?? []),
+      ...listRuntimeAllowlist(bundleMcpRuntime?.tools ?? []),
+      ...listRuntimeAllowlist(bundleLspRuntime?.tools ?? []),
     ]);
     if (bundleMcpRuntime?.restrictAppTools) {
       // The view outlives this attempt; capture policy against the complete MCP catalog now.

@@ -4,7 +4,10 @@ import {
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
-import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+} from "../agents/agent-tool-availability.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import {
@@ -371,10 +374,24 @@ async function constructMcpLoopbackTools(
   const scoped = await resolveGatewayScopedTools(scopeOptions, params.assertCurrent);
   params.assertCurrent();
   const permissionTools = scoped.permissionTools ?? scoped.tools;
-  const tools =
+  const allowedTools = new Set(
     mode === "exact"
       ? applyGrantToolsAllow(permissionTools, toolsAllow)
-      : applyPolicyToolsAllow(permissionTools, toolsAllow);
+      : applyPolicyToolsAllow(permissionTools, toolsAllow),
+  );
+  // A session's loopback lists one tool set; its grant refuses what it omits at call time.
+  // A sessionless grant, or a grant that allows nothing, keeps removing tools.
+  const tools =
+    params.admittedRunContext && toolsAllow?.length
+      ? permissionTools.map((tool) =>
+          allowedTools.has(tool) || !isAgentToolExecutionAvailable(tool)
+            ? tool
+            : gateAgentToolExecution(
+                tool,
+                `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
+              ),
+        )
+      : [...allowedTools];
   const toolSchema = buildMcpToolSchema(tools);
   scoped.captureFinalCronCreatorTools?.(new Set(toolSchema.map((tool) => tool.name)));
   const presentedNames = new Set(scoped.tools.map((tool) => tool.name));

@@ -447,7 +447,7 @@ it("carries the run-granted listing that the cached deferred directory omits", a
 });
 
 it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
-  "excludes execution-gated tools from guidance without removing their definitions (toolsAllow=$toolsAllow)",
+  "keeps every definition and refuses calls a prompt-hook allowlist omits (toolsAllow=$toolsAllow)",
   async ({ toolsAllow }) => {
     const execute = vi.fn<AnyAgentTool["execute"]>();
     const source = tool("remote", execute);
@@ -465,13 +465,14 @@ it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
     expect(runtime.applyPromptToolsAllow(toolsAllow)).toEqual(
       toolsAllow ? ["ready"] : ["ready", "other"],
     );
-    expect(surface.tools.map(({ definition }) => definition.name)).toEqual(
-      toolsAllow ? ["remote", "ready"] : ["remote", "ready", "other"],
-    );
+    // The session's definitions stay; a refused tool answers at the Gateway.
+    expect(surface.tools.map(({ definition }) => definition.name)).toEqual([
+      "remote",
+      "ready",
+      "other",
+    ]);
     const updatedProjection = await runtime.getPromptProjection(identity);
-    expect(updatedProjection.tools.map(({ name }) => name)).toEqual(
-      toolsAllow ? ["remote", "ready"] : ["remote", "ready", "other"],
-    );
+    expect(updatedProjection.tools.map(({ name }) => name)).toEqual(["remote", "ready", "other"]);
     await expect(runtime.invoke(identity, gatedRequest, sink)).resolves.toMatchObject({
       content: [{ type: "text", text: reason }],
       details: { gated: true },
@@ -479,10 +480,13 @@ it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
     expect(execute).not.toHaveBeenCalled();
 
     if (toolsAllow) {
-      expect(runtime.applyPromptToolsAllow(["remote", "ready", "other"])).toEqual(["ready"]);
-      await expect(runtime.invoke(identity, otherRequest, sink)).rejects.toThrow(
-        "Worker tool handle is unavailable",
+      expect(surface.tools.find(({ definition }) => definition.name === "other")?.execution).toBe(
+        "gateway",
       );
+      expect(runtime.applyPromptToolsAllow(["remote", "ready", "other"])).toEqual(["ready"]);
+      await expect(runtime.invoke(identity, otherRequest, sink)).resolves.toMatchObject({
+        details: { gated: true },
+      });
     }
   },
 );

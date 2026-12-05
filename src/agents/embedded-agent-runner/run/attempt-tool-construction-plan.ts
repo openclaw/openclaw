@@ -1,4 +1,9 @@
 import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+} from "../../agent-tool-availability.js";
+import type { AnyAgentTool } from "../../agent-tools.types.js";
 import { mayMatchGlobWithPrefix } from "../../glob-pattern.js";
 import {
   type CoreToolFactoryFamily,
@@ -77,6 +82,29 @@ export function applyEmbeddedAttemptToolsAllow<T extends { name: string }>(
       (tool) => matches(tool.name) || options?.toolAliases?.(tool).some(matches),
     );
   }, tools);
+}
+
+/**
+ * A session lists one tool set: what a run allowlist omits stays listed and refuses its
+ * calls. A tool another owner already refused keeps that refusal and its metadata.
+ */
+export function gateEmbeddedAttemptToolsAllow<T extends AnyAgentTool>(
+  tools: T[],
+  toolsAllow?: string[],
+  options?: { toolMeta?: (tool: T) => { pluginId: string } | undefined },
+): T[] {
+  if (!toolsAllow) {
+    return tools;
+  }
+  const allowed = new Set(applyEmbeddedAttemptToolsAllow(tools, toolsAllow, options));
+  return tools.map((tool) =>
+    allowed.has(tool) || !isAgentToolExecutionAvailable(tool)
+      ? tool
+      : gateAgentToolExecution(
+          tool,
+          `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
+        ),
+  );
 }
 
 /**

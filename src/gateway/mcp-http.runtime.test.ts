@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import {
+  createTestAdmittedRunContext,
+  createTestOperatorAuthority,
+} from "../agents/admitted-run-context.test-support.js";
 import {
   gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
@@ -252,6 +256,26 @@ describe("McpLoopbackToolCache", () => {
     // Duplicate entries do not change the granted set.
     await cache.resolve(scopeParams({ cfg, toolsAllow: ["memory_search", "memory_search"] }));
     expect(resolveGatewayScopedTools).toHaveBeenCalledTimes(3);
+  });
+
+  it("lists one tool set for every grant of a session and refuses what a grant omits", async () => {
+    const cfg = {};
+    const admittedRunContext = createTestAdmittedRunContext("run-session-grants");
+    const unrestricted = await cache.resolve({ ...scopeParams({ cfg }), admittedRunContext });
+    const restricted = await cache.resolve({
+      ...scopeParams({ cfg, toolsAllow: ["memory_search"] }),
+      admittedRunContext,
+    });
+
+    expect(toolNames(restricted)).toEqual(toolNames(unrestricted));
+    expect(restricted.toolSchema.map((tool) => tool.name)).toEqual(
+      unrestricted.toolSchema.map((tool) => tool.name),
+    );
+    expect(
+      restricted.tools
+        .filter((tool) => isAgentToolExecutionAvailable(tool))
+        .map((tool) => tool.name),
+    ).toEqual(["memory_search"]);
   });
 
   it.each(["modelHasVision", "pinnedWidgetAuthoring"] as const)(

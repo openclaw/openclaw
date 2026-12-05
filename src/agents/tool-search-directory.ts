@@ -1,6 +1,7 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { isCoreCodingSurfaceToolName, isRunGrantedCoreToolId } from "./core-tool-facts.js";
 import { compactCompleteToolInputHint } from "./tool-schema-hints.js";
 import {
@@ -133,9 +134,9 @@ export function buildToolSchemaDirectoryPrompt(
 }
 
 /**
- * A run-granted core tool exists only on turns whose requester granted it, so a
- * system-started wake of the same session lacks it. The cached directory omits
- * these rows; the granting turn lists them beside its own input instead.
+ * A run-granted core tool is callable only on turns whose requester granted it; a session
+ * lists it on every turn and refuses the call elsewhere. The cached directory omits these
+ * rows; a turn that can call one lists it beside its own input instead.
  */
 function isRunGrantedDirectoryEntry(entry: ToolSearchCatalogEntry): boolean {
   return entry.source === "openclaw" && isRunGrantedCoreToolId(entry.name);
@@ -151,7 +152,12 @@ export function buildRunGrantedToolDirectory(
     nameCounts.set(entry.name, (nameCounts.get(entry.name) ?? 0) + 1);
   }
   const rows = entries
-    .filter((entry) => !entry.directVisible && isRunGrantedDirectoryEntry(entry))
+    .filter(
+      (entry) =>
+        !entry.directVisible &&
+        isRunGrantedDirectoryEntry(entry) &&
+        isAgentToolExecutionAvailable(entry.tool),
+    )
     .map((entry) => {
       const row = prepareToolDirectoryRow(entry);
       // A bare name that collides or needs an exact id would fail lookup; list the id.

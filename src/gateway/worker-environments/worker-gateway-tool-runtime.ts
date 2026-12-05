@@ -11,7 +11,10 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validation.js";
-import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+} from "../../agents/agent-tool-availability.js";
 import { getAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
@@ -84,15 +87,29 @@ export function createWorkerGatewayToolRuntime(params: {
         additionalInheritedToolNames.map((name) => ({ name })),
         toolsAllow,
       ).map((tool) => tool.name);
+      // Prompt-hook restrictions gate execution and keep the session's definitions; a
+      // refused tool answers at the Gateway, never at the placement.
       const callableNames = new Set<string>();
+      const refusedIds = new Set<string>();
       for (const [id, tool] of handles) {
         if (!allowed.has(tool.name)) {
-          handles.delete(id);
+          refusedIds.add(id);
+          if (isAgentToolExecutionAvailable(tool)) {
+            handles.set(
+              id,
+              gateAgentToolExecution(
+                tool,
+                `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
+              ),
+            );
+          }
         } else if (isAgentToolExecutionAvailable(tool)) {
           callableNames.add(tool.name);
         }
       }
-      preparedSurface.tools = preparedSurface.tools.filter((tool) => handles.has(tool.id));
+      preparedSurface.tools = preparedSurface.tools.map((tool) =>
+        refusedIds.has(tool.id) ? { ...tool, execution: "gateway" as const } : tool,
+      );
       modelTools = undefined;
       return [...callableNames];
     },
