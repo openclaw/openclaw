@@ -301,7 +301,11 @@ const maintainerAuthorLabel = "maintainer";
 const privilegedAuthorAssociations = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const privilegedRepositoryRoles = new Set(["admin", "maintain", "write"]);
 const candidateLabelValues = Object.values(candidateLabels);
-const structuralContextLabelValues = [NEEDS_PR_CONTEXT_LABEL, skillCloseLabel];
+const structuralContextLabelValues = [
+  candidateLabels.blankTemplate,
+  NEEDS_PR_CONTEXT_LABEL,
+  skillCloseLabel,
+];
 const noisyPrMessage =
   "Closing this PR because it looks dirty (too many unrelated or unexpected changes). This usually happens when a branch picks up unrelated commits or a merge went sideways. Please recreate the PR from a clean branch.";
 
@@ -832,15 +836,14 @@ async function applyPullRequestCandidateLabels(github, context, core, pullReques
     },
     files,
   );
-  const preserveSkillCloseLabel =
-    context.payload.action === "labeled" &&
-    context.payload.label?.name === skillCloseLabel &&
-    !isAutomationActor(context);
+  // A label a person just applied is their call, so the classifier never undoes it.
+  const humanAppliedLabel =
+    context.payload.action === "labeled" && !isAutomationActor(context)
+      ? context.payload.label?.name
+      : undefined;
   const staleContextLabels = structuralContextLabelValues.filter(
     (label) =>
-      (!preserveSkillCloseLabel || label !== skillCloseLabel) &&
-      labelSet.has(label) &&
-      !candidateLabelsToApply.includes(label),
+      label !== humanAppliedLabel && labelSet.has(label) && !candidateLabelsToApply.includes(label),
   );
   await removeLabels(github, context, pullRequest.number, staleContextLabels, labelSet);
   await addMissingLabels(

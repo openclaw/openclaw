@@ -502,6 +502,7 @@ describe("barnacle-auto-response", () => {
           body: prContextBody("pnpm test passed."),
         },
         [
+          candidateLabels.blankTemplate,
           candidateLabels.needsPrContext,
           "triage: mock-only-proof",
           clawSweeperProofSuppliedLabel,
@@ -512,9 +513,23 @@ describe("barnacle-auto-response", () => {
       [file("src/gateway/server.ts")],
     );
     expect(calls.removeLabel).toStrictEqual([
+      expectedRemoveLabel(123, candidateLabels.blankTemplate),
       expectedRemoveLabel(123, candidateLabels.needsPrContext),
     ]);
     expectNoActions(calls, ["addLabels", "update"]);
+  });
+
+  it("keeps a manually applied blank-template close on a filled PR body", async () => {
+    const calls = await runBarnacle(
+      barnacleContext(
+        { body: prContextBody("pnpm test passed.") },
+        [candidateLabels.blankTemplate],
+        labelEvent(candidateLabels.blankTemplate),
+      ),
+      [file("src/gateway/server.ts")],
+    );
+    expect(calls.removeLabel).toEqual([]);
+    expectClosed(calls, 123, "template is mostly blank");
   });
 
   it("keeps context labels when sufficient proof is already present", async () => {
