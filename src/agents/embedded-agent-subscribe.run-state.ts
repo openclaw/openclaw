@@ -16,6 +16,7 @@ import type { BlockReplyPayload } from "./embedded-agent-payloads.js";
 import { createEmbeddedRunReplayState } from "./embedded-agent-runner/replay-state.js";
 import type { EmbeddedRunAttemptResult } from "./embedded-agent-runner/run/types.js";
 import type { EmbeddedRunLivenessState } from "./embedded-agent-runner/types.js";
+import type { createCommentaryStream } from "./embedded-agent-subscribe.handlers.messages.stream.js";
 import type { SubscribeEmbeddedAgentSessionParams } from "./embedded-agent-subscribe.types.js";
 import {
   createAssistantStreamBlockState,
@@ -151,6 +152,12 @@ export class EmbeddedAgentSubscribeState {
    */
   deltaBufferIsCommentary = false;
   declare nextCommentaryAt?: number;
+  declare commentaryStreams?: {
+    groups: Map<string | undefined, ReturnType<typeof createCommentaryStream>>;
+    raw?: ReturnType<typeof createCommentaryStream>;
+  };
+  declare commentaryAppend?: { index: number; delta: string } | null;
+  declare commentaryDelta?: string;
   declare commentaryTextProjection?: ReturnType<typeof createAssistantVisibleStreamText>;
   /** Whether timeout settlement committed visible text for this message. */
   hasFlushedPartialText = false;
