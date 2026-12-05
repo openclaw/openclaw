@@ -20,7 +20,7 @@ import type {
   ToolCallSummary,
   ToolHandlerContext,
 } from "./embedded-agent-subscribe.handlers.types.js";
-import { extractAssistantVisibleText } from "./embedded-agent-utils.js";
+import { type AssistantTextSource, extractAssistantVisibleText } from "./embedded-agent-utils.js";
 import type { AgentEvent } from "./runtime/index.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "./tool-display.js";
 import { buildToolMutationState } from "./tool-mutation.js";
@@ -188,12 +188,13 @@ function extendExecMeta(toolName: string, args: unknown, meta?: string): string 
 }
 
 /** Unphased text the issuing message wrote before its first tool call. Phased text has its own lane. */
-function readPreToolCommentary(message: ToolHandlerContext["state"]["lastAssistant"]): string {
+function readPreToolCommentary(message: AssistantTextSource | undefined): string {
   if (!message || !Array.isArray(message.content) || normalizeAssistantPhase(message.phase)) {
     return "";
   }
-  const toolIndex = message.content.findIndex((block) => block?.type === "toolCall");
-  const content = toolIndex < 0 ? message.content : message.content.slice(0, toolIndex);
+  const blocks = message.content as Array<{ type?: unknown; textSignature?: unknown } | null>;
+  const toolIndex = blocks.findIndex((block) => block?.type === "toolCall");
+  const content = toolIndex < 0 ? blocks : blocks.slice(0, toolIndex);
   const phased = content.some(
     (block) =>
       isAssistantTextContentBlockType(block?.type) && parseAssistantTextSignature(block)?.phase,

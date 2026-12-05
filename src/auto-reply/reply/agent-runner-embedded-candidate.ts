@@ -283,13 +283,14 @@ export async function runEmbeddedFallbackCandidate(
           turn.opts?.onItemEvent &&
           shouldBridgePreambleEvents(turn.opts) &&
           !turn.blockStreamingEnabled
-            ? ({ itemId, text }) =>
-                turn.opts?.onItemEvent?.({
+            ? async ({ itemId, text }) => {
+                await turn.opts?.onItemEvent?.({
                   itemId,
                   kind: "preamble",
                   phase: "end",
                   progressText: text,
-                })
+                });
+              }
             : undefined,
         onReasoningStream:
           turn.typingSignals.shouldStartOnReasoning || turn.opts?.onReasoningStream
