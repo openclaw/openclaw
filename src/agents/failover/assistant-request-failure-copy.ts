@@ -84,6 +84,7 @@ const API_KEY_EXPIRED_USER_TEXT =
   "This API key has expired. Create a new API key in your provider's console and replace it in OpenClaw or its secret store. Signing in again will not renew this key.";
 const MODEL_MEMORY_FAILURE_COPY =
   "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
+export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
 const ITEM_CONFLICT_USER_TEXT =
   "⚠️ The AI service could not recover saved conversation state (item_conflict). Retry this turn. If it still fails, run /compact or choose another model, and share the Gateway logs with the operator.";
 
@@ -302,7 +303,7 @@ export function renderModelLoadFailureCopy(
       isModelLoadMemoryErrorMessage,
     )
   ) {
-    return `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
+    return MODEL_MEMORY_FAILURE_NOTICE;
   }
   if (
     message.errorCode !== "model_load_failed" ||

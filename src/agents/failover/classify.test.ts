@@ -12,6 +12,7 @@ import { shouldRetryFailoverSignal } from "./retry-evidence.js";
 import { renderRateLimitOrOverloadedCopy } from "./user-copy.js";
 
 const noPlugin = { providerPlugin: null };
+const llamaStartupBanner = `llama.cpp backend initialized\n${".".repeat(180)}\n`;
 type Signal = Parameters<typeof classifyFailoverSignal>[0];
 type Options = Parameters<typeof classifyFailoverSignal>[1];
 const validation = { errorType: "invalid_request_error", code: "unknown_parameter" };
@@ -41,6 +42,7 @@ describe("failover classification", () => {
     "llama_model_load: failed to allocate memory",
     "llama_model_load: unable to allocate CUDA0 buffer",
     "llama_context: failed to allocate compute buffers",
+    `${llamaStartupBanner}llama_context: failed to allocate compute buffers`,
     "insufficient memory to load model",
     "failed to load model: not enough system memory",
     "process ran out of memory while loading model weights",
@@ -71,6 +73,7 @@ describe("failover classification", () => {
     "out of memory",
     "insufficient memory",
     "failed to allocate memory for the HTTP response",
+    `${llamaStartupBanner}failed to allocate compute buffers`,
     "model endpoint failed: out of memory in request cache",
     "oMLX memory guard aborted this request mid-prefill: process memory limit exceeded",
     "oMLX prefill memory guard rejected this prompt",

@@ -333,9 +333,10 @@ describe("handleEmbeddedAssistantFailure", () => {
     ).toBe("Ollama isn’t responding. Check that it’s running.");
   });
 
-  it.each([false, true])(
+  it.each(["none", "succeeds", "fails"] as const)(
     "surfaces model memory failure or falls back without rotating or cooling credentials (fallback=%s)",
-    async (fallbackConfigured) => {
+    async (fallback) => {
+      const fallbackConfigured = fallback !== "none";
       const input = makeAssistantFailureInput(
         {
           provider: "ollama",
@@ -363,6 +364,16 @@ describe("handleEmbeddedAssistantFailure", () => {
         run: async (provider, model) => {
           candidates.push(`${provider}/${model}`);
           if (provider === "fallback") {
+            if (fallback === "fails") {
+              throw new FailoverError("503 FALLBACK_RAW_CANARY", {
+                provider,
+                model,
+                reason: "server_error",
+                status: 503,
+                userMessage: "FALLBACK_COPY_CANARY",
+                providerAuthoredUserMessage: true,
+              });
+            }
             return "Fallback answered";
           }
           await handleEmbeddedAssistantFailure(input);
@@ -374,7 +385,7 @@ describe("handleEmbeddedAssistantFailure", () => {
       expect(candidates).toEqual(
         fallbackConfigured ? ["ollama/local-test", "fallback/small"] : ["ollama/local-test"],
       );
-      if (fallbackConfigured) {
+      if (fallback === "succeeds") {
         expect(result).toMatchObject({
           outcome: "completed",
           provider: "fallback",
@@ -387,11 +398,11 @@ describe("handleEmbeddedAssistantFailure", () => {
       if (!(result instanceof FailoverError)) {
         throw new Error("Expected a classified failure");
       }
-      expect(result.reason).toBe("route_unavailable");
+      expect(result.reason).toBe(fallback === "fails" ? "server_error" : "route_unavailable");
       const reply = buildExternalRunFailureReply({ message: result.message, error: result });
       expect(reply.text).toContain("ran out of memory");
       expect(reply.text).toContain("smaller model");
-      expect(reply.text).not.toMatch(/10\.2|5\.1|PRIVATE_MEMORY_CANARY|Internal Server Error/);
+      expect(reply.text).not.toMatch(/10\.2|5\.1|CANARY|Internal Server Error/);
     },
   );
 

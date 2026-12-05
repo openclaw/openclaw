@@ -7,7 +7,7 @@ type ErrorPattern = RegExp | string;
 const MODEL_MEMORY_SIGNATURE_RE =
   /\bmodel requires more system memory\b|\bCUDA(?: error:)? out of memory\b/i;
 const MODEL_EXECUTION_CONTEXT_RE =
-  /\b(?:(?:load(?:ing)?|run(?:ning)?) (?:the |a )?model|model (?:load(?:ing)?|loader|inference)|llama(?:\.cpp|-server|_[a-z_]+)|ggml_[a-z0-9_]+)\b/i;
+  /\b(?:(?:load(?:ing)?|run(?:ning)?) (?:the |a )?model|model (?:load(?:ing)?|loader|inference)|llama(?:\.cpp|-server|_[a-z_]+)|ggml_[a-z0-9_]+)\b/gi;
 const MODEL_MEMORY_FAILURE_RE =
   /\bout[ -]of[ -]memory\b|\b(?:insufficient|not enough) (?:(?:system|GPU|device|host) )?memory\b|\b(?:failed|unable) to allocate\b[^\r\n]{0,80}\b(?:memory|buffers?|graph)\b/i;
 
@@ -15,14 +15,17 @@ export function isModelLoadMemoryErrorMessage(raw: string): boolean {
   if (MODEL_MEMORY_SIGNATURE_RE.test(raw)) {
     return true;
   }
-  // Keep the memory failure near its model context, in either order.
-  const context = MODEL_EXECUTION_CONTEXT_RE.exec(raw);
-  return Boolean(
-    context &&
-    MODEL_MEMORY_FAILURE_RE.test(
-      raw.slice(Math.max(0, context.index - 160), context.index + context[0].length + 160),
-    ),
-  );
+  // A loader banner may match before the model context next to the failure.
+  for (const context of raw.matchAll(MODEL_EXECUTION_CONTEXT_RE)) {
+    const nearby = raw.slice(
+      Math.max(0, context.index - 160),
+      context.index + context[0].length + 160,
+    );
+    if (MODEL_MEMORY_FAILURE_RE.test(nearby)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const EXECUTION_APPROVAL_FAILURE_MESSAGES = new Set([
