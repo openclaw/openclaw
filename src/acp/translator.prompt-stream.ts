@@ -142,12 +142,15 @@ export class AcpTranslatorPromptStream {
           limit: 1,
         })
         .then(({ inFlightRun: run }) => {
-          if (run?.runId !== pending.idempotencyKey || !run.text.startsWith(sent)) {
+          if (
+            !run ||
+            this.getPendingPrompt(pending.sessionId, run.runId) !== pending ||
+            !run.text.startsWith(sent)
+          ) {
             return previous;
           }
           const end = run.events?.findLast(
             (event) =>
-              event.runId === run.runId &&
               event.stream === "tool" &&
               event.data.phase === "start" &&
               !event.data.parentToolCallId &&
