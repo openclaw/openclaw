@@ -460,7 +460,7 @@ describe("harness context engine lifecycle", () => {
       const messages = [...original];
       const contextEngine = createContextEngine({
         assemble: vi.fn(async ({ messages: workingMessages }) => {
-          expect(workingMessages).toEqual([first, second]);
+          expect(workingMessages).toEqual(original);
           workingMessages.reverse();
           workingMessages.pop();
           throw new Error("assembly failed after windowing");

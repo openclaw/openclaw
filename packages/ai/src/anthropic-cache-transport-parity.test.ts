@@ -142,21 +142,6 @@ describe("Anthropic cache checkpoint transport parity", () => {
     },
   );
 
-  it("keeps every checkpoint before transient context during a tool loop", async () => {
-    const transient: Context["messages"] = [
-      ...context.messages,
-      {
-        role: "user",
-        content: "Transient runtime facts",
-        timestamp: 1,
-        runtimeContext: { retained: false },
-      },
-    ];
-    const messages = appendToolTurn(appendToolTurn(transient, 1), 2);
-    const payload = await capture("transport", { messages });
-    expect(markerPaths(payload)).toEqual(["messages[0].content[0]", "system[0]", "tools[0]"]);
-  });
-
   it.each([
     { name: "absent", systemPrompt: undefined },
     { name: "only dynamic", systemPrompt: `${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic` },

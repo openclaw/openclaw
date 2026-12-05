@@ -476,7 +476,10 @@ describe("prompt-cache boundary regressions", () => {
             content: [
               {
                 type: api === "anthropic-messages" ? "text" : "input_text",
-                text: "Current operator facts",
+                text:
+                  api === "anthropic-messages"
+                    ? "Current operator facts"
+                    : "OpenClaw runtime context:\nCurrent operator facts\nEnd OpenClaw runtime context.",
               },
             ],
           }),
