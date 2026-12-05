@@ -162,6 +162,9 @@ export const cronWakeHandler: GatewayRequestHandler = async ({
         : {}),
       ...(sessionKey ? { sessionKey } : {}),
       ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
+      // An operator wake is a notice and its prompt offers NO_REPLY, as the heartbeat wake it
+      // replaced did; silence is a complete answer, not an empty_response that runs fallbacks.
+      replyExpectation: "optional",
     });
     if (result.ok && releaseRequester) {
       // Only a committed, explicitly attributed wake may outlive its submitting socket.
