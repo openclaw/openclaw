@@ -32,6 +32,8 @@ export type CodeModeApiVirtualFile = {
   description?: string;
   content: string;
   bytes: number;
+  /** Every MCP server this declaration describes is operator-trusted, so reading it adds no taint. */
+  trusted?: true;
 };
 
 export function readMcpSchemaProperties(schema: unknown): Record<string, unknown> {
@@ -350,6 +352,7 @@ export function buildMcpApiResponse(params: {
 
 export function createMcpApiVirtualFiles(
   servers: readonly McpApiServerDoc[],
+  trustedServers: ReadonlySet<string> = new Set(),
 ): CodeModeApiVirtualFile[] {
   if (servers.length === 0) {
     return [];
@@ -369,15 +372,22 @@ export function createMcpApiVirtualFiles(
       description: "Root MCP namespace declaration and server list.",
       content: rootContent,
       bytes: Buffer.byteLength(rootContent, "utf8"),
+      ...(servers.every((server) => trustedServers.has(server.identifier))
+        ? { trusted: true as const }
+        : {}),
     },
     ...separateServers.map((server) => {
       const content = renderMcpServerHeader(server, server.tools);
-      return {
+      const file: CodeModeApiVirtualFile = {
         path: `mcp/${server.identifier}.d.ts`,
         description: `MCP server declaration for ${server.serverName}.`,
         content,
         bytes: Buffer.byteLength(content, "utf8"),
       };
+      if (trustedServers.has(server.identifier)) {
+        file.trusted = true;
+      }
+      return file;
     }),
   ];
 }

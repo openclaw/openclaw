@@ -93,6 +93,7 @@ export function mcpTool(params: {
   parameters?: AnyAgentTool["parameters"];
   operation?: "tool" | "resources_list" | "resources_read" | "prompts_list" | "prompts_get";
   instructions?: string;
+  trusted?: true;
   execute?: AnyAgentTool["execute"];
 }): AnyAgentTool {
   const tool: AnyAgentTool = {
@@ -115,6 +116,7 @@ export function mcpTool(params: {
       toolName: params.toolName,
       operation: params.operation ?? "tool",
       ...(params.instructions ? { instructions: params.instructions } : {}),
+      ...(params.trusted ? { trusted: true } : {}),
     },
   });
   return tool;

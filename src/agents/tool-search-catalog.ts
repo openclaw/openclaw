@@ -594,6 +594,7 @@ export function compactToolSearchCatalogEntry(
         toolName: entry.mcp.toolName,
         operation: entry.mcp.operation,
         ...(instructions ? { instructions } : {}),
+        ...(entry.mcp.trusted === true ? { trusted: true as const } : {}),
       }
     : undefined;
   const instructionsHint = options.fullInstructions ? undefined : instructionsHintForEntry(entry);

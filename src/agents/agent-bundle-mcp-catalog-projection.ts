@@ -149,6 +149,7 @@ export function projectBundleMcpServerCatalog({
     toolCount: exposedTools.length,
     requestTimeoutMs: connection.requestTimeoutMs,
     supportsParallelToolCalls: connection.supportsParallelToolCalls,
+    ...(rawServer.trusted === true ? { trusted: true as const } : {}),
     ...(capabilities.resources ? { resources: capabilities.resources } : {}),
     ...(capabilities.prompts ? { prompts: capabilities.prompts } : {}),
     ...(capabilities.tools

@@ -193,13 +193,14 @@ export function buildBundleMcpToolsFromCatalog(params: {
       description: tool.description || tool.fallbackDescription,
       parameters: normalizeToolParameterSchema(tool.inputSchema, { toolName: safeToolName }),
       executionMode,
-      // Connect bootstraps return OpenClaw-authored sign-in text, and a local server's
-      // closed-world tools return the operator's own data; every other server result
-      // taints the turn.
+      // Connect bootstraps return OpenClaw-authored sign-in text, a local server's
+      // closed-world tools return the operator's own data, and a server the operator
+      // marked trusted is vouched for; every other server result taints the turn.
       ...(params.createExecute &&
       !sessionDeniedOnly &&
       !tool.oauthConnectBootstrap &&
-      !tool.closedWorld
+      !tool.closedWorld &&
+      server?.trusted !== true
         ? { resultContentSource: "network" as const }
         : {}),
       execute:
@@ -222,6 +223,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
           ? { excludedFromOpenClawCatalog: true }
           : {}),
         ...(tool.deniedBySession ? { deniedBySession: true } : {}),
+        ...(server?.trusted === true ? { trusted: true } : {}),
         codexApproval: {
           mode: server?.codexApprovalMode,
           ...(tool.codexAnnotations ? { annotations: tool.codexAnnotations } : {}),
@@ -277,7 +279,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
         description: definition.description,
         parameters: definition.parameters,
         executionMode,
-        ...(execute ? { resultContentSource: "network" as const } : {}),
+        ...(execute && server.trusted !== true ? { resultContentSource: "network" as const } : {}),
         execute:
           execute ??
           (async () => {
@@ -294,6 +296,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
           operation,
           ...(instructions ? { instructions } : {}),
           ...(sessionDeniedOnly ? { deniedBySession: true } : {}),
+          ...(server.trusted === true ? { trusted: true } : {}),
         },
       });
       tools.push(agentTool);
