@@ -10,7 +10,7 @@ import {
   parseStrictPositiveInteger,
 } from "openclaw/plugin-sdk/number-runtime";
 import { mergeTelegramAccountConfig } from "./account-config.js";
-import { hasTelegramAccountConfig } from "./account-selection.js";
+import { hasTelegramAccountConfig } from "./account-config.js";
 import { readTelegramThreadId } from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./bot/helpers.js";
