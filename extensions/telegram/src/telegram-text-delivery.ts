@@ -75,7 +75,11 @@ export function freezeTelegramCommandPages(
   return pages.map(({ fullSourceText: _draftSource, ...page }) => {
     const chunks = page.richMessage && splitTelegramPlainTextChunks(page.plainText);
     if (chunks && chunks.length > 1) {
-      page.fallback = chunks.map((text) => ({ ...plainPage(text), literalOnly: page.literalOnly }));
+      page.fallback = chunks.map((text) => {
+        const fallback = plainPage(text);
+        fallback.literalOnly = page.literalOnly;
+        return fallback;
+      });
     }
     return page;
   });
