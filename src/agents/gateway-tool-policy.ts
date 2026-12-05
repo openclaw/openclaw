@@ -45,6 +45,60 @@ function hasAction(schema: unknown): boolean {
   );
 }
 
+/** Literal action values a schema declares directly, if it declares any. */
+/**
+ * Keep only the action values the policy permits. A tool may declare `action` as a plain
+ * string (optionally with `enum`/`const`, the common case) or as a union of literal variants
+ * (`anyOf`/`oneOf`/`allOf`), as the built-in presence tool does; both narrow to the permitted
+ * subset.
+ */
+function narrowActionSchema(
+  schema: Record<string, unknown>,
+  actions: readonly string[],
+): Record<string, unknown> | undefined {
+  if (schema.type === "string") {
+    const allowed = actions.filter(
+      (value) =>
+        (!Array.isArray(schema.enum) || schema.enum.includes(value)) &&
+        (schema.const === undefined || schema.const === value),
+    );
+    if (!allowed.length) {
+      return undefined;
+    }
+    const narrowed: Record<string, unknown> = { ...schema, enum: allowed };
+    delete narrowed.default;
+    return narrowed;
+  }
+  for (const key of ["anyOf", "oneOf", "allOf"] as const) {
+    const variants = schema[key];
+    if (!Array.isArray(variants)) {
+      continue;
+    }
+    const kept: unknown[] = [];
+    for (const variant of variants) {
+      const narrowed = isRecord(variant) ? narrowActionSchema(variant, actions) : undefined;
+      if (narrowed) {
+        kept.push(narrowed);
+      }
+    }
+    return kept.length ? { ...schema, [key]: kept } : undefined;
+  }
+  return undefined;
+}
+
+function isNarrowableAction(schema: unknown): boolean {
+  if (!isRecord(schema)) {
+    return false;
+  }
+  return (
+    schema.type === "string" ||
+    [schema.anyOf, schema.oneOf, schema.allOf].some(
+      (variants) =>
+        Array.isArray(variants) && variants.some((variant) => isNarrowableAction(variant)),
+    )
+  );
+}
+
 function narrowActions(
   tool: GatewayToolPolicyTarget,
   actions: readonly string[],
@@ -56,28 +110,19 @@ function narrowActions(
     !isRecord(schema) ||
     !isRecord(properties) ||
     !isRecord(action) ||
-    action.type !== "string" ||
-    action.anyOf ||
-    action.oneOf ||
-    action.allOf
+    !isNarrowableAction(action)
   ) {
     throw new Error(
       `Gateway tool policy requires ${tool.name} to declare a top-level string action field.`,
     );
   }
-  const allowed = actions.filter(
-    (value) =>
-      (!Array.isArray(action.enum) || action.enum.includes(value)) &&
-      (action.const === undefined || action.const === value),
-  );
-  if (!allowed.length) {
+  const narrowedAction = narrowActionSchema(action, actions);
+  if (!narrowedAction) {
     return undefined;
   }
-  const actionSchema: Record<string, unknown> = { ...action, enum: allowed };
-  delete actionSchema.default;
   return {
     ...schema,
-    properties: { ...properties, action: actionSchema },
+    properties: { ...properties, action: narrowedAction },
     required: [...new Set([...(Array.isArray(schema.required) ? schema.required : []), "action"])],
   };
 }

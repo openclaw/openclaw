@@ -47,6 +47,40 @@ function actionTool() {
   };
 }
 
+const presenceConfig: OpenClawConfig = {
+  tools: {
+    gatewayPolicy: { allow: ["read", "presence"], actions: { presence: ["list", "person"] } },
+  },
+};
+
+function openStringActionTool() {
+  return {
+    ...createStubTool("video_generate"),
+    parameters: Type.Object({
+      action: Type.Optional(Type.String({ description: "list or generate" })),
+      details: Type.Optional(Type.String()),
+    }),
+    execute: vi
+      .fn()
+      .mockResolvedValue({ content: [{ type: "text", text: "completed" }], details: {} }),
+  };
+}
+
+function unionActionTool() {
+  return {
+    ...createStubTool("presence"),
+    parameters: Type.Object({
+      action: Type.Optional(
+        Type.Union([Type.Literal("list"), Type.Literal("person"), Type.Literal("device")]),
+      ),
+      person: Type.Optional(Type.String()),
+    }),
+    execute: vi
+      .fn()
+      .mockResolvedValue({ content: [{ type: "text", text: "completed" }], details: {} }),
+  };
+}
+
 afterEach(async () => {
   await resetCodeModeTestState();
   clearRuntimeConfigSnapshot();
@@ -71,6 +105,45 @@ describe("required Gateway tool policy", () => {
     expect(() => applyGatewayToolPolicy([createStubTool("sessions")], config)).toThrow(
       "top-level string action",
     );
+  });
+
+  it("narrows an action declared as a union of literal variants", () => {
+    const [tool] = applyGatewayToolPolicy([unionActionTool()], presenceConfig);
+    const parameters = expectDefined(tool, "union action tool").parameters;
+    expect(Value.Check(parameters, { action: "list" })).toBe(true);
+    expect(Value.Check(parameters, { action: "person", person: "me" })).toBe(true);
+    expect(Value.Check(parameters, { action: "device" })).toBe(false);
+    expect(parameters).toMatchObject({
+      properties: { action: { anyOf: [{ const: "list" }, { const: "person" }] } },
+    });
+  });
+
+  it("narrows an open string action by adding the permitted enum", () => {
+    const [tool] = applyGatewayToolPolicy([openStringActionTool()], {
+      tools: {
+        gatewayPolicy: { allow: ["video_generate"], actions: { video_generate: ["list"] } },
+      },
+    });
+    const parameters = expectDefined(tool, "open string action tool").parameters;
+    expect(Value.Check(parameters, { action: "list" })).toBe(true);
+    expect(Value.Check(parameters, { action: "generate" })).toBe(false);
+    expect(parameters).toMatchObject({
+      properties: { action: { type: "string", enum: ["list"] } },
+    });
+  });
+
+  it("drops a union action tool when the policy lists none of its variants", () => {
+    const tool = unionActionTool();
+    expect(
+      applyGatewayToolPolicy([tool], {
+        tools: { gatewayPolicy: { allow: ["presence"], actions: { presence: ["device"] } } },
+      }).map((entry) => entry.name),
+    ).toEqual(["presence"]);
+    expect(
+      applyGatewayToolPolicy([tool], {
+        tools: { gatewayPolicy: { allow: ["presence"], actions: { presence: ["unlisted"] } } },
+      }),
+    ).toEqual([]);
   });
 
   it("normalizes tool aliases and honors an empty allowlist", () => {
