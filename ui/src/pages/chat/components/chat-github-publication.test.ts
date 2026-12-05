@@ -133,7 +133,7 @@ it.each([
   ),
   availability(
     "rate_limited",
-    "Couldn’t verify the GitHub account because of a rate limit. Wait and try publishing again; you don’t need to reconnect.",
+    "GitHub’s rate limit is blocking account verification. Wait, then select Refresh publication instead of reconnecting.",
   ),
   availability(
     "unverified",
