@@ -1,4 +1,8 @@
-import { onAgentEvent, type AgentEventPayload } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  onAgentEvent,
+  type AgentEventPayload,
+  type HarnessContextEngine,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   createProcessPollDeliveryContract,
   createRequiredExecRuntimeContract,
@@ -34,7 +38,9 @@ import {
   setCodexTestModelSupportsTools,
   setupRunAttemptTestHooks,
   tempDir,
+  userMessage,
 } from "./run-attempt-test-harness.js";
+import { createContextEngine } from "./run-attempt.context-engine.test-support.js";
 
 function callTool(
   harness: ReturnType<typeof createStartedThreadHarness>,
@@ -118,6 +124,93 @@ function observeDiagnostics() {
 setupRunAttemptTestHooks();
 
 describe("runCodexAppServerAttempt dynamic tools", () => {
+  it("preserves selected history with a large searchable tool catalog", async () => {
+    const inputSchema = {
+      type: "object",
+      properties: Object.fromEntries(
+        Array.from({ length: 60 }, (_, index) => [
+          `field_${index}`,
+          { type: "string", description: "x".repeat(230) },
+        ]),
+      ),
+      additionalProperties: false,
+    };
+    const deferred = Array.from({ length: 207 }, (_, index) => ({
+      ...createRuntimeDynamicTool(`example__tool_${String(index).padStart(3, "0")}`),
+      parameters: inputSchema,
+    }));
+    const direct = createRuntimeDynamicTool("sessions_spawn");
+    direct.parameters = {
+      type: "object",
+      properties: { task: { type: "string" } },
+      required: ["task"],
+      additionalProperties: false,
+    };
+    const directSpec = {
+      type: "function",
+      name: direct.name,
+      description: direct.description,
+      inputSchema: direct.parameters,
+    };
+    const namespace = { type: "namespace", name: "openclaw", description: "" };
+    const stubs = deferred.map(({ name, description }) => ({
+      type: "function",
+      name,
+      description,
+      deferLoading: true,
+    }));
+    const history = "Selected earlier request.";
+    const assemble = vi.fn<HarnessContextEngine["assemble"]>(async () => ({
+      messages: [userMessage(history, 1)],
+      estimatedTokens: 10,
+    }));
+    const hostAssembly = vi.spyOn(
+      await import("openclaw/plugin-sdk/agent-harness-runtime"),
+      "assembleHarnessContextEngine",
+    );
+    onTestFinished(() => hostAssembly.mockRestore());
+    const { harness, run } = await startTool([direct, ...deferred], {
+      authoredContextTokenCap: 272_000,
+      contextTokenBudget: 272_000,
+      contextEngine: createContextEngine({ assemble }),
+    });
+
+    await run.waitForTurnAccepted();
+    await completeRun(harness, run);
+    expect(assemble.mock.calls[0]?.[0].tokenBudget).toBeGreaterThan(100_000);
+    expect(
+      harness.requests.some(
+        ({ method, params }) =>
+          method === "thread/inject_items" && JSON.stringify(params).includes(history),
+      ),
+    ).toBe(true);
+    const budgetCatalog = hostAssembly.mock.calls[0]?.[0].promptBudget?.systemPrompt
+      ?.split("\n\n")
+      .at(-1);
+    expect(JSON.parse(budgetCatalog ?? "null")).toEqual([
+      directSpec,
+      { ...namespace, tools: stubs },
+    ]);
+    const start = harness.requests.find(({ method }) => method === "thread/start")?.params as
+      | CodexThreadStartParams
+      | undefined;
+    expect(JSON.stringify(start?.dynamicTools)).toBe(
+      JSON.stringify([
+        directSpec,
+        {
+          ...namespace,
+          tools: stubs.map(({ type, name, description, deferLoading }) => ({
+            type,
+            name,
+            description,
+            inputSchema,
+            deferLoading,
+          })),
+        },
+      ]),
+    );
+  });
+
   it("enforces Gateway policy on an owner turn's tool declarations and callbacks", async () => {
     const task = createRuntimeDynamicTool("managed_task");
     task.parameters = {
