@@ -17,6 +17,7 @@ import {
 } from "../../app/server-prefs-profile.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import type { SessionBackground } from "../../components/session-background-host.tsx";
+import * as toasts from "../../lib/toast.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
@@ -31,6 +32,8 @@ import "../../styles.css";
 import "../../styles/config.css";
 import "../../styles/settings.css";
 
+vi.mock("../../lib/toast.ts", { spy: true });
+
 let host: HTMLDivElement;
 beforeEach(() => {
   vi.stubGlobal("localStorage", createStorageMock());
@@ -43,6 +46,7 @@ afterEach(() => {
   host.remove();
   resetProfileAppearancePrefs();
   vi.restoreAllMocks();
+  vi.mocked(toasts.showToast).mockReset();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -336,7 +340,8 @@ it("leaves the background page while an upload is still pending", async () => {
   }
 });
 
-it("presents background upload failure and retry without losing the selected controls", async () => {
+it("toasts an upload rejection once and preserves the ordinary replacement controls", async () => {
+  const showToast = vi.mocked(toasts.showToast).mockReturnValue(true);
   const first = createDeferred<UsersBackgroundResult>();
   const second = createDeferred<UsersBackgroundResult>();
   let uploads = 0;
@@ -359,14 +364,29 @@ it("presents background upload failure and retry without losing the selected con
     expect(upload.disabled).toBe(true);
     expect(element.querySelector('[role="status"]')?.textContent).toContain("Preparing your image");
   });
-  first.reject(new Error("Synthetic upload failure"));
+  first.reject(new Error("Synthetic upload failure token=fakeValueForLocalRedactionOnly"));
   await waitForSolid(() => {
-    expect(element.querySelector('[role="alert"]')?.textContent).toContain(
-      "Synthetic upload failure",
-    );
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "Couldn’t save your background. Check your connection and try again.",
+      description: "Synthetic upload failure token=[redacted]",
+      signal: expect.any(AbortSignal),
+    });
+    expect(element.querySelector('[role="alert"]')).toBeNull();
     expect(upload.disabled).toBe(false);
   });
+  const notice = showToast.mock.calls[0]![0];
+  const beforeRefresh = request.mock.calls.length;
+  gateway.publishEvent({
+    type: "event",
+    event: "users.prefs.changed",
+    payload: { keys: ["ui.background"] },
+  });
+  await waitForSolid(() => expect(request.mock.calls.length).toBeGreaterThan(beforeRefresh));
+  expect(showToast).toHaveBeenCalledTimes(1);
+  expect(notice.signal?.aborted).toBe(false);
   chooseBackgroundFile(input);
+  expect(notice.signal?.aborted).toBe(true);
   await waitForSolid(() => {
     expect(uploads).toBe(2);
     expect(upload.disabled).toBe(true);
@@ -393,10 +413,12 @@ it("presents background upload failure and retry without losing the selected con
       "Synthetic metadata failure after saving",
     );
     expect(element.querySelector('[role="status"]')).toBeNull();
+    expect(showToast).toHaveBeenCalledTimes(1);
   });
 });
 
 it("retires an unresolved upload before admitting the replacement profile's upload", async () => {
+  const showToast = vi.mocked(toasts.showToast).mockReturnValue(true);
   const abandoned = createDeferred<UsersBackgroundResult>();
   let uploads = 0;
   const request = vi.fn((method: string) => {
@@ -424,10 +446,14 @@ it("retires an unresolved upload before admitting the replacement profile's uplo
   abandoned.reject(new Error("Retired upload failure"));
   await waitForSolid(() => expect(element.querySelector('[role="alert"]')).toBeNull());
   chooseBackgroundFile(input);
-  await waitForSolid(() => expect(uploads).toBe(3));
+  await waitForSolid(() => {
+    expect(uploads).toBe(3);
+    expect(showToast).not.toHaveBeenCalled();
+  });
 });
 
 it("keeps the current profile's upload while its background metadata refresh is pending", async () => {
+  const showToast = vi.mocked(toasts.showToast).mockReturnValue(true);
   const firstUpload = createDeferred<UsersBackgroundResult>();
   const replacementUpload = createDeferred<UsersBackgroundResult>();
   const replacementMetadata = createDeferred<UsersBackgroundResult>();
@@ -450,13 +476,14 @@ it("keeps the current profile's upload while its background metadata refresh is 
   await waitForSolid(() => expect(uploads).toBe(1));
   firstUpload.reject(new Error("Previous profile's upload failed"));
   await waitForSolid(() =>
-    expect(element.querySelector('[role="alert"]')?.textContent).toContain(
-      "Previous profile's upload failed",
+    expect(showToast).toHaveBeenCalledWith(
+      expect.objectContaining({ description: "Previous profile's upload failed" }),
     ),
   );
+  const previousNotice = showToast.mock.calls[0]![0];
   holdMetadata = true;
   gateway.publish({ ...gateway.gateway.snapshot, selfUser: { id: "replacement-demo" } });
-  await waitForSolid(() => expect(element.querySelector('[role="alert"]')).toBeNull());
+  await waitForSolid(() => expect(previousNotice.signal?.aborted).toBe(true));
   chooseBackgroundFile(input);
   await waitForSolid(() => {
     expect(uploads).toBe(2);
