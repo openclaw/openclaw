@@ -7,6 +7,7 @@ import { resolveSessionAgentIds } from "../agents/agent-scope.js";
 import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
+  markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
@@ -386,9 +387,13 @@ async function constructMcpLoopbackTools(
       ? permissionTools.map((tool) =>
           allowedTools.has(tool) || !isAgentToolExecutionAvailable(tool)
             ? tool
-            : gateAgentToolExecution(
-                tool,
-                `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
+            : // A grant refusal is a run-policy denial: authority readers must not count it.
+              markAgentToolExecutionUnavailable(
+                gateAgentToolExecution(
+                  tool,
+                  `${tool.name} is outside the tools this run's grant allows. Do not retry ${tool.name}.`,
+                ),
+                true,
               ),
         )
       : [...allowedTools];

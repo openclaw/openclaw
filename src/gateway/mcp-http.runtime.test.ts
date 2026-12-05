@@ -8,6 +8,7 @@ import {
 import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
+  isAgentToolRunPolicyDenied,
   markAgentToolExecutionUnavailable,
 } from "../agents/agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
@@ -276,6 +277,10 @@ describe("McpLoopbackToolCache", () => {
         .filter((tool) => isAgentToolExecutionAvailable(tool))
         .map((tool) => tool.name),
     ).toEqual(["memory_search"]);
+    // A CLI runner mints its grant from the listed names; grant refusals must stay distinguishable.
+    expect(
+      restricted.tools.filter((tool) => isAgentToolRunPolicyDenied(tool)).map((tool) => tool.name),
+    ).toEqual(toolNames(unrestricted).filter((name) => name !== "memory_search"));
   });
 
   it("carries only a grant's allowed tools into automation authority", async () => {
