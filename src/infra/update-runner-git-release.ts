@@ -227,6 +227,7 @@ export async function updateGitRelease(params: GitReleaseParams, prepareOnly?: t
       gitRoot,
       artifactRoot: prefix,
       frozenLockfile: true,
+      sourceRuntimePrepared: prepareOnly ? false : undefined,
       refreshedRemotes: fetched.refreshedRemotes,
       devSource: fetched.devSource,
       beforeSha,
@@ -448,14 +449,14 @@ export async function updateGitRelease(params: GitReleaseParams, prepareOnly?: t
         !packageFallback && recovery.serviceRestartSafe && beforeSha === runningSha,
       validateCandidate: opts.validateCandidate,
       needsCheckoutMain: channel === "dev" && !opts.devTarget && branch !== DEV_BRANCH,
-      beforeCandidate: async (revision) => {
+      beforeCandidate: async (revision, cursor) => {
         // The caller admits the target and observes its service here, reused release or not.
         await prepareGitMutation({
           runCommand,
           root: gitRoot,
           revision,
           timeoutMs,
-          beforeGitMutation: opts.inspectGitTarget,
+          beforeGitMutation: (metadata) => opts.inspectGitTarget(metadata, cursor),
         });
         // Only the call after checkout and local replay sees the tree that would be built.
         const checkedOut = placedTree
@@ -505,27 +506,37 @@ export async function updateGitRelease(params: GitReleaseParams, prepareOnly?: t
   // A converted install that is already current keeps its first release.
   const releaseRoot = target.status === "ok" ? target.releaseRoot : previousRelease!;
   const afterSha = target.status === "ok" ? target.candidateSha : beforeSha;
-  const version = await readPackageVersion(releaseRoot);
-  // The service's Node must load the release before the link names it.
-  const smoke = await runStep(
-    step(
-      "git-release-smoke",
-      [opts.releaseNode ?? process.execPath, path.join(releaseRoot, "openclaw.mjs"), "--version"],
-      releaseRoot,
-      defaultCommandEnv,
-    ),
-  );
-  if (isFailedUpdateStep(smoke) || (version && !smoke.stdoutTail?.includes(version))) {
-    if (prepareOnly && target.status === "ok") await target.cleanup?.();
-    return result("error", "git-release-smoke-failed");
-  }
-  if (prepareOnly) {
-    const buildId = await readBuiltGatewayBuildId(releaseRoot);
-    if (!version || !afterSha || !buildId) {
-      if (target.status === "ok") await target.cleanup?.();
-      return result("error", "git-release-identity-unavailable");
+  let version: string | null;
+  let discard = prepareOnly && target.status === "ok" ? target.cleanup : undefined;
+  try {
+    version = await readPackageVersion(releaseRoot);
+    // The service's Node must load the release before the link names it.
+    const smoke = await runStep(
+      step(
+        "git-release-smoke",
+        [opts.releaseNode ?? process.execPath, path.join(releaseRoot, "openclaw.mjs"), "--version"],
+        releaseRoot,
+        defaultCommandEnv,
+      ),
+    );
+    if (isFailedUpdateStep(smoke) || (version && !smoke.stdoutTail?.includes(version))) {
+      return result("error", "git-release-smoke-failed");
     }
-    return { releaseRoot, sha: afterSha, version, buildId };
+    if (prepareOnly) {
+      const buildId = await readBuiltGatewayBuildId(releaseRoot);
+      if (
+        !version ||
+        !afterSha ||
+        !buildId ||
+        (await readBuiltRuntimeCommit(releaseRoot)) !== afterSha
+      ) {
+        return result("error", "git-release-identity-unavailable");
+      }
+      discard = undefined; // The resident now owns the worktree and its cleanup.
+      return { releaseRoot, sha: afterSha, version, buildId };
+    }
+  } finally {
+    await discard?.();
   }
   await prepareGitMutation({
     runCommand,

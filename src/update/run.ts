@@ -17,7 +17,7 @@ import { gitCommandArgv } from "../infra/git-exec.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
-import type { DevUpdateTarget } from "../infra/update-dev-target.js";
+import type { DevUpdateTarget, HistoricalDevTarget } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
@@ -38,7 +38,6 @@ import {
   recordUpdateRunPhaseAsync,
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
-import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
@@ -86,7 +85,7 @@ export type UpdateRunOutcome =
       releaseRoot: string;
       record?: UpdateRunRecord;
     }
-  | { status: "in-place"; sha: string }
+  | ({ status: "in-place" } & HistoricalDevTarget)
   | { status: "current"; version: string; pluginsChanged: boolean }
   | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
 
@@ -260,10 +259,7 @@ export async function prepareUpdate(params: {
           await assertMacosGitForUnownedCheckout(ownership, { missingGit });
         }
       } catch (error) {
-        if (
-          error instanceof SystemPackageOwnershipError ||
-          error instanceof UpdatePreMutationError
-        ) {
+        if (error instanceof UpdatePreMutationError) {
           return await fail(error.reason, error.message);
         }
         throw error;
@@ -304,7 +300,7 @@ export async function prepareUpdate(params: {
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
         : undefined;
-      const checkCandidate = async (target: UpdateTarget) => {
+      const checkCandidate = async (target: UpdateTarget, allowHistorical = false) => {
         // Keep the final check: access can change after campaign admission.
         if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
           throw new UpdatePreMutationError(
@@ -325,26 +321,27 @@ export async function prepareUpdate(params: {
           throw new UpdatePreMutationError(checked.reason, checked.message);
         }
         if (target.kind === "git") {
-          let supported: boolean;
-          try {
-            supported = await gitTargetSupportsReleaseUpdates(
-              target.checkout,
-              target.sha,
-              remainingMs(),
-            );
-          } catch {
+          const supported = await gitTargetSupportsReleaseUpdates(
+            target.checkout,
+            target.sha,
+            remainingMs(),
+          ).catch(() => {
             throw new UpdatePreMutationError(
               "git-target-lookup-failed",
               "Git could not read the selected version to check whether it supports updates. The current version is still running. Check that your checkout is complete, then retry the update.",
             );
-          }
+          });
           if (!supported) {
+            if (allowHistorical) {
+              return false;
+            }
             throw new UpdatePreMutationError(
               "release-updates-unsupported",
               `This commit predates release updates. In your OpenClaw Git checkout, run: git checkout ${target.sha} && pnpm install --frozen-lockfile && pnpm build && pnpm ui:build. The current version is still running.`,
             );
           }
         }
+        return true;
       };
       const recordTarget = (target: UpdateTarget) =>
         recordPhase("staging", {
@@ -360,35 +357,24 @@ export async function prepareUpdate(params: {
         // The walker qualifies and builds at the permanent path. It does not publish or
         // change the operator checkout; this lock and run own the entire switch.
         const built = await buildDevSwitch({
-          runningRoot,
-          servingVersion: serving.version,
-          servingSha: serving.sha,
-          servingSchemas: serving.schemas,
-          env,
+          serving,
           node,
           timeoutMs: remainingMs(),
           devTarget: firstSwitch.devTarget,
           checkCandidate,
         });
-        if (!built.ok) {
-          if ("sha" in built) {
-            if (residentPackage) {
-              return await fail(
-                "installation-mismatch",
-                "The resident launcher owns this installation; the in-place updater cannot replace it.",
-              );
-            }
-            return { status: "in-place", sha: built.sha };
+        if (!("releaseRoot" in built)) {
+          if (residentPackage) {
+            return await fail(
+              "installation-mismatch",
+              "The resident launcher owns this installation; the in-place updater cannot replace it.",
+            );
           }
-          return await fail(
-            built.reason,
-            built.detail ||
-              "The Git candidate could not be prepared. The current version is still running.",
-          );
+          return built;
         }
         gitCheckout = built.checkout;
         releaseRoot = built.releaseRoot;
-        target = { kind: "git", checkout: built.checkout, sha: built.sha, version: built.version };
+        target = built;
         prepared = built;
         await beginRun();
         await recordTarget(target);
@@ -600,11 +586,12 @@ export async function prepareUpdate(params: {
         },
       });
       await verifyServingRelease(serving);
+      const trialTarget = path.relative(prefix, releaseRoot);
       try {
         await createTrialPending(
           {
             runId: params.runId,
-            target: path.relative(prefix, releaseRoot),
+            target: trialTarget,
             previous,
             version: prepared.version,
             buildId: prepared.buildId,
@@ -618,11 +605,7 @@ export async function prepareUpdate(params: {
         // A directory sync can fail after the rename. Once this exact trial is
         // visible, its successor owns the run; never reopen it to report failure.
         const retained = firstSwitch && (await readTrial(prefix));
-        if (
-          !retained ||
-          retained.runId !== params.runId ||
-          retained.target !== path.relative(prefix, releaseRoot)
-        ) {
+        if (!retained || retained.runId !== params.runId || retained.target !== trialTarget) {
           throw error;
         }
       }

@@ -135,17 +135,33 @@ export async function tryRunReleaseUpdateCommand(
     if (!releaseRoute) {
       return legacyRoute(owned);
     }
-    if (prepared.installKind === "package" && !owned && (await isNodeOnlyUpdateInstallation(env))) {
+    const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
+    if (
+      !resume &&
+      prepared.installKind === "package" &&
+      !owned &&
+      (await isNodeOnlyUpdateInstallation(env))
+    ) {
       return false;
     }
-    if (
+    const helper =
       switching &&
       (await isCurrentManagedServiceUpdateHandoffProcess({
         root: prepared.discoveredRoot,
         runId: opts.run?.runId ?? env[UPDATE_RUN_ID_ENV],
         env,
-      }))
-    ) {
+      }));
+    if (resume) {
+      const pin = prepared.devTarget ?? readDevUpdateTarget();
+      if (!helper || pin?.mode !== "detached" || pin.ref !== resume.sha) {
+        throw new UpdatePreMutationError(
+          "invalid-dev-target",
+          "The native helper does not own this historical Git selection. Retry the original update.",
+        );
+      }
+      prepared.devTarget = { ...pin, cursor: resume.cursor };
+    }
+    if (helper) {
       // This executor already owns the native run and its parked service.
       return legacyRoute(owned);
     }
@@ -165,19 +181,18 @@ export async function tryRunReleaseUpdateCommand(
     const { runReleaseUpdateCli } = await import("../../update/cli.js");
     let tag: string | undefined;
     if (prepared.installKind === "package" && !switching) {
-      tag = tagOverride ?? undefined;
-      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: tag ?? "" });
-      if (spec !== `openclaw@${tag ?? ""}`) {
-        tag = spec;
-      }
+      const requested = tagOverride ?? "";
+      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
+      tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
     }
     const legacy = await runReleaseUpdateCli({
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
       operatorEnv,
-      firstDevSwitch: switching ? { devTarget } : undefined,
-      assertOptions: switching ? () => assertReleaseOptions(opts) : undefined,
+      firstDevSwitch: switching
+        ? { devTarget, assertOptions: () => assertReleaseOptions(opts) }
+        : undefined,
       channel: prepared.requestedChannel ?? undefined,
       storedChannel: channelConfig.storedChannel ?? undefined,
       sha: opts.sha,
@@ -190,7 +205,11 @@ export async function tryRunReleaseUpdateCommand(
       prepared.devTarget =
         devTarget?.mode === "tracked"
           ? { ...devTarget, upstreamSha: legacy.sha }
-          : { mode: "detached", ref: legacy.sha };
+          : {
+              mode: "detached",
+              ref: legacy.sha,
+              ...(legacy.cursor ? { cursor: legacy.cursor } : {}),
+            };
       prepared.timeoutMs = legacy.timeoutMs;
       return legacyRoute(owned || (await hasReleaseUpdateOwner(env)));
     }

@@ -4,17 +4,28 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as shared from "../cli/update-cli/shared.js";
+import { tryRunReleaseUpdateCommand } from "../cli/update-cli/update-command-admission-report.js";
+import { prepareUpdateCommand } from "../cli/update-cli/update-command-run.js";
+import * as nodeService from "../daemon/node-service.js";
+import * as gatewayService from "../daemon/service.js";
+import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceFiles from "../daemon/systemd-service-files.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
-import { isolateGitIdentity } from "../infra/update-runner-git-candidate.test-support.js";
+import { buildUpdateCommandRunner } from "../infra/update-runner-command.js";
+import {
+  isolateGitIdentity,
+  writeFixtureFiles,
+} from "../infra/update-runner-git-candidate.test-support.js";
+import { updateGitRelease } from "../infra/update-runner-git-release.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import * as devSwitch from "./build-dev-switch.js";
-import { node, repository, root } from "./prepare.test-support.js";
+import { bin, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, readUpdateLock, resolvePrefix, switchLink, writeTrial } from "./store.js";
 
@@ -77,6 +88,10 @@ it.each([true, false])(
   "retains only an admitted first dev worktree under the original run (admit=%s)",
   async (admit) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    // This fixture runs the CLI without a registered service, regardless of the test host.
+    const uninstalled = createMockGatewayService({ hasInstalledDefinition: async () => false });
+    vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(uninstalled);
+    vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(uninstalled);
     const { checkout, sha } = await repository(false, ">=1", { ok: admit, surfaces: [] });
     const serving = path.join(root, "npm-package");
     await fs.mkdir(serving);
@@ -93,7 +108,7 @@ it.each([true, false])(
       await createUpdateRunAsync({ runId, trigger: "cli", before: { version: servingVersion } });
     });
     const built = vi.spyOn(devSwitch, "buildDevSwitch").mockImplementation(async (params) => {
-      expect(params.runningRoot).toBe(await fs.realpath(serving));
+      expect(params.serving.root).toBe(await fs.realpath(serving));
       expect(await readUpdateLock(prefix)).toMatchObject({ runId });
       expect(start).not.toHaveBeenCalled();
       await params.checkCandidate({ kind: "git", checkout, sha, version: targetVersion });
@@ -101,6 +116,7 @@ it.each([true, false])(
       await git("worktree", "add", "--detach", releaseRoot, sha);
       return {
         ok: true,
+        kind: "git",
         checkout,
         sha,
         releaseRoot,
@@ -145,6 +161,85 @@ it.each([true, false])(
     }
   },
 );
+
+it("continues an implicit historical switch past a failed build without dropping local commits", async () => {
+  const { source, checkout } = await repository();
+  const git = (dir: string, ...args: string[]) => exec("git", ["-C", dir, ...args]);
+  const bare = path.join(root, "remote.git");
+  const log = path.join(root, "builds");
+  vi.stubEnv("GIT_COMMIT", "a".repeat(40));
+  const manifest = JSON.parse(await fs.readFile(path.join(source, "package.json"), "utf8"));
+  await writeFixtureFiles(source, {
+    "package.json": JSON.stringify({ ...manifest, packageManager: "pnpm@10.0.0" }),
+    ".gitignore": "dist/\nsteps.txt\nui-builds.txt\n",
+    generation: "parent",
+    "openclaw.mjs": `console.log(${JSON.stringify(manifest.version)})`,
+    "build.cjs": `const fs=require('node:fs'); const gen=fs.readFileSync('generation','utf8'); fs.appendFileSync(${JSON.stringify(log)}, gen + ':' + fs.existsSync('local') + '\\n'); if(gen==='tip') process.exit(42); if(process.env.GIT_COMMIT !== require('node:child_process').execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()) process.exit(43); fs.mkdirSync('dist/control-ui/assets',{recursive:true}); fs.writeFileSync('dist/control-ui/index.html','<script type="module" src="./assets/ui.js"></script>'); fs.writeFileSync('dist/control-ui/assets/ui.js','export {};');`,
+  });
+  await git(source, "add", ".");
+  await git(source, "commit", "-m", "historical parent");
+  await git(source, "push", bare, "HEAD:main");
+  await git(checkout, "pull", "--ff-only", "origin", "main");
+  await git(checkout, "config", "user.name", "Fixture");
+  await git(checkout, "config", "user.email", "fixture@example.invalid");
+  await fs.writeFile(path.join(checkout, "local"), "operator change");
+  await git(checkout, "add", "local");
+  await git(checkout, "commit", "-m", "local change");
+  await fs.writeFile(path.join(source, "generation"), "tip");
+  await git(source, "commit", "-am", "unbuildable historical tip");
+  await git(source, "push", bare, "HEAD:main");
+  const pkg = path.join(root, "npm-package");
+  await fs.mkdir(pkg);
+  await writeFixtureFiles(pkg, {
+    "package.json": JSON.stringify({ name: "openclaw", version: "2026.12.3" }),
+  });
+  vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+  vi.stubEnv("OPENCLAW_UPDATE_DEV_TARGET_REF", undefined);
+  const service = createMockGatewayService({ hasInstalledDefinition: async () => false });
+  vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(service);
+  vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(service);
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(pkg);
+  openOpenClawStateDatabase({ env: process.env });
+  const opts = { channel: "dev", yes: true, restart: false, fullIntegrityCheck: true };
+  const prepared = await prepareUpdateCommand(opts);
+  expect(await tryRunReleaseUpdateCommand(opts, prepared)).toBe(false);
+  await expect(fs.access(log)).rejects.toMatchObject({ code: "ENOENT" });
+  // The branch is moving; the accepted walk and local replay base must be immutable.
+  await git(source, "commit", "--allow-empty", "-m", "unrelated new upstream tip");
+  await git(source, "push", bare, "HEAD:main");
+  const runner = await buildUpdateCommandRunner();
+  const result = await updateGitRelease({
+    ...runner,
+    // Service Node discovery can put a system pnpm ahead of the fixture. Use the fixture tool, which runs the actual build script.
+    runCommand: (argv, options) =>
+      runner.runCommand(
+        argv[0] === "pnpm" ? [path.join(bin, "pnpm"), ...argv.slice(1)] : argv,
+        options,
+      ),
+    gitRoot: checkout,
+    previousPackageRoot: pkg,
+    timeoutMs: 30_000,
+    startedAt: Date.now(),
+    opts: {
+      channel: "dev",
+      devTarget: prepared.devTarget,
+      deferReleaseActivation: true,
+      inspectGitTarget: async () => {},
+      beforeGitMutation: async () => {},
+      validateCandidate: async () => [],
+    },
+  });
+  const failures = result.steps
+    .filter((step) => step.exitCode !== 0)
+    .map((step) => [step.name, step.exitCode, step.stderrTail, step.stdoutTail]);
+  expect(result.status, JSON.stringify(failures)).toBe("ok");
+  expect((await fs.readFile(log, "utf8")).trim().split("\n")).toEqual(["tip:true", "parent:true"]);
+  const winner = result.after?.sha;
+  expect((await git(checkout, "show", `${winner}:local`)).stdout).toBe("operator change");
+  expect((await git(checkout, "show", `${winner}:generation`)).stdout).toBe("parent");
+});
 
 describe("preparing the selected Git release", () => {
   it.each(["committed", "rolled-back"] as const)(

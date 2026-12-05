@@ -28,7 +28,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
-import type { DevUpdateTarget } from "../infra/update-dev-target.js";
+import type { DevUpdateTarget, HistoricalDevTarget } from "../infra/update-dev-target.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -114,9 +114,8 @@ export type ReleaseUpdateOptions = {
   runningRoot: string;
   /** The invoking operator's environment, before selecting the managed service's state. */
   operatorEnv?: NodeJS.ProcessEnv;
-  firstDevSwitch?: { devTarget?: DevUpdateTarget };
-  /** Checked only when the resident, not a historical installer, owns the target. */
-  assertOptions?: () => void;
+  /** Only check prepared-update options when the winner belongs to the resident. */
+  firstDevSwitch?: { devTarget?: DevUpdateTarget; assertOptions?: () => void };
   /** Requested with --channel; persisted before the update. */
   channel?: UpdateChannel;
   /** The saved `update.channel`, used when nothing was requested. */
@@ -300,7 +299,7 @@ export async function tryRunSystemServicePackageUpdate(
 
 export async function runReleaseUpdateCli(
   opts: ReleaseUpdateOptions,
-): Promise<{ sha: string; timeoutMs?: number } | void> {
+): Promise<(HistoricalDevTarget & { timeoutMs?: number }) | void> {
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
     return;
@@ -405,6 +404,7 @@ export async function runReleaseUpdateCli(
     if (result?.status === "in-place") {
       return {
         sha: result.sha,
+        cursor: result.cursor,
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       };
     }
@@ -731,7 +731,7 @@ async function updateWithoutGateway(
       devTarget: opts.firstDevSwitch.devTarget,
       start: async () => {
         requireUpdateBudget(deadline);
-        opts.assertOptions?.();
+        opts.firstDevSwitch?.assertOptions?.();
         await beforeFirstSwitch();
         await start(runId);
       },
