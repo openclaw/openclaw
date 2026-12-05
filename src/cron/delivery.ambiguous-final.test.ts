@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannelMessageAdapterFromOutbound } from "../channels/message/outbound-bridge.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
+import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-types.js";
 import {
   installDeliveryQueueTmpDirHooks,
   loadPendingDeliveries,
@@ -21,7 +22,10 @@ function connectionResetAfterWrite() {
 
 describe("automation results after an ambiguous transport failure", () => {
   const fixtures = installDeliveryQueueTmpDirHooks();
-  beforeEach(() => vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir()));
+  beforeEach(() => {
+    onDeliveryReceipt.mockClear();
+    vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
+  });
   afterEach(() => {
     closeOpenClawAgentDatabasesForTest();
     vi.unstubAllEnvs();
@@ -30,7 +34,7 @@ describe("automation results after an ambiguous transport failure", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
-  function register(cutOffSends = 1) {
+  function register(cutOffSends = 1, sendError: () => Error = connectionResetAfterWrite) {
     const visible: string[] = [];
     let attempts = 0;
     const outbound: ChannelOutboundAdapter = {
@@ -38,7 +42,7 @@ describe("automation results after an ambiguous transport failure", () => {
       sendText: async ({ text, onPlatformSendDispatch }) => {
         await onPlatformSendDispatch?.();
         if (attempts++ < cutOffSends) {
-          throw connectionResetAfterWrite();
+          throw sendError();
         }
         visible.push(text);
         return { channel: "matrix", messageId: `sent-${attempts}` };
@@ -51,6 +55,7 @@ describe("automation results after an ambiguous transport failure", () => {
   }
 
   const job = makeJob({ kind: "agentTurn", message: "Summarize the overnight backups" });
+  const onDeliveryReceipt = vi.fn();
   const send = (completion: boolean) =>
     sendCronAnnouncePayloadStrict({
       deps: {},
@@ -60,6 +65,7 @@ describe("automation results after an ambiguous transport failure", () => {
       target: { channel: "matrix", to: "!room:example" },
       payload: { text: "Backups finished: 3 of 3 hosts, 41 GB." },
       abortSignal: new AbortController().signal,
+      onDeliveryReceipt,
       ...(completion
         ? { completion: { job, runStartedAt: 1000, deliveryAttemptFence: null } }
         : {}),
@@ -81,7 +87,14 @@ describe("automation results after an ambiguous transport failure", () => {
   it("resends an automation result once instead of losing it", async () => {
     const channel = register();
     const result = await withoutWaiting(send(true));
-    expect(result.status).toBe("sent");
+    // The run record and the conversation get the resent message as if the first send had worked.
+    expect(result).toMatchObject({
+      status: "sent",
+      payloads: [{ text: "Backups finished: 3 of 3 hosts, 41 GB." }],
+    });
+    expect(onDeliveryReceipt).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ messageId: "sent-2" }),
+    );
     expect(channel.attempts()).toBe(2);
     expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
     expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
@@ -94,6 +107,16 @@ describe("automation results after an ambiguous transport failure", () => {
     );
     expect(channel.attempts()).toBe(2);
     expect(channel.visible).toEqual([]);
+  });
+
+  it("keeps every retry of a send that provably never left", async () => {
+    const channel = register(
+      3,
+      () => new PlatformMessageNotDispatchedError("connect ECONNREFUSED", { cause: undefined }),
+    );
+    const result = await withoutWaiting(send(true));
+    expect(result.status).toBe("sent");
+    expect(channel.attempts()).toBe(4);
   });
 
   it("does not blindly replay a failure alert", async () => {
