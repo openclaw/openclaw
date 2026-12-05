@@ -79,7 +79,13 @@ it("retains the producing DM policy key for threaded exec continuations", async 
       sessionId: "exec-policy-key",
       updatedAt: Date.now(),
       chatType: "direct",
-      deliveryContext: { channel: "slack", to: "user:U123", accountId: "default" },
+      // The stored DM route has no thread; the exit notice below carries one.
+      delivery: {
+        kind: "external",
+        route: { channel: "slack", target: { to: "user:U123" } },
+        context: { channel: "slack", to: "user:U123", accountId: "default" },
+        origin: { provider: "slack", to: "user:U123", surface: "slack" },
+      },
     });
     const process = createProcessSessionFixture({
       id: "exec-policy-key",
