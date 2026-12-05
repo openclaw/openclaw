@@ -37,6 +37,8 @@ minimumReleaseAgeExclude:
   - "@openclaw/fs-safe-win32-arm64-msvc@0.28.2"
   - "@openclaw/fs-safe-win32-x64-msvc@0.28.2"
   - "@openclaw/fs-safe@0.28.2"
+  # Reviewed tar 8.0.5 release for the December 2026 advisory batch; remove after 2026-12-09T00:05:33.721Z.
+  - "tar@8.0.5"
 
 # Isolated installs let pnpm reuse whole-package APFS clones instead of relinking every file.
 nodeLinker: isolated
@@ -92,7 +94,7 @@ overrides:
   qs: 6.17.1
   node-domexception: "npm:@nolyfill/domexception@1.0.28"
   typebox: 1.4.3
-  tar: 7.5.22
+  tar: 8.0.5
   tough-cookie: 6.0.2
   "tsdown>rolldown-plugin-dts": 0.28.8
   # Keep both Lit analyzers on the same classic compiler until they support native TS7.

@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import { constants as fsConstants, createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { finished, pipeline } from "node:stream/promises";
+import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import { valid } from "semver";
 import * as tar from "tar/raw";
@@ -520,7 +519,6 @@ export async function prepareNodeBootstrapArtifact(
   const prebuiltManifest = usePrebuilt
     ? await copyNodeBootstrapPrebuiltArchive(packageRoot, temporaryRoot)
     : undefined;
-  let entryConsumed = Promise.resolve();
   const pack = prebuiltManifest
     ? undefined
     : new tar.Pack({
@@ -528,16 +526,12 @@ export async function prepareNodeBootstrapArtifact(
         noMtime: true,
         portable: true,
         strict: true,
-        onWriteEntry(entry) {
-          entryConsumed = finished(entry, { readable: true, writable: false, cleanup: true });
-          void entryConsumed.catch(() => undefined);
-        },
       });
   const archiveHash = createHash("sha256");
   const archiveDone = pack
     ? pipeline(
         pack,
-        async function* (chunks: AsyncIterable<Buffer>) {
+        async function* (chunks: AsyncIterable<Uint8Array>) {
           for await (const chunk of chunks) {
             archiveHash.update(chunk);
             yield chunk;
@@ -565,67 +559,84 @@ export async function prepareNodeBootstrapArtifact(
               (includeTypeScript && /\.[cm]?ts$/u.test(importerPath))));
         const decoder = needsText ? new StringDecoder("utf8") : undefined;
         let text = "";
-        const input = pack
-          ? new tar.ReadEntry(
-              new tar.Header({
-                path: `package/${relative}`,
-                size,
-                mode,
-                type: "File",
-              }),
-            )
-          : undefined;
-        if (input && pack) {
-          pack.add(input);
-        }
         const hash = createHash("sha256");
         let bytes = 0;
-        for await (const chunk of chunks) {
-          archiveAbort.signal.throwIfAborted();
-          bytes += chunk.byteLength;
-          if (bytes > size) {
-            throw new Error(`Node distribution changed while packaging: ${relative}`);
+        let entryDone!: () => void;
+        let entryFailed!: (error: unknown) => void;
+        const entryConsumed = new Promise<void>((resolve, reject) => {
+          entryDone = resolve;
+          entryFailed = reject;
+        });
+        void entryConsumed.catch(() => undefined);
+        async function* body(): AsyncGenerator<Uint8Array> {
+          try {
+            for await (const chunk of chunks) {
+              archiveAbort.signal.throwIfAborted();
+              bytes += chunk.byteLength;
+              if (bytes > size) {
+                throw new Error(`Node distribution changed while packaging: ${relative}`);
+              }
+              hash.update(chunk);
+              if (decoder) {
+                text += decoder.write(chunk);
+              }
+              yield chunk;
+            }
+            if (bytes !== size) {
+              throw new Error(`Node distribution changed while packaging: ${relative}`);
+            }
+            text += decoder?.end() ?? "";
+            if (packageMetadata) {
+              mainScope.packageJsons.set(relative, text);
+              entry.scope.packageJsons.set(importerPath, text);
+            }
+            const identity = {
+              path: `package/${relative}`,
+              size,
+              mode: process.platform === "win32" ? WORKER_BUNDLE_ARTIFACT_MODE : mode,
+              sha256: hash.digest("hex"),
+            };
+            if (entry.scope.patchedMcp) {
+              entry.scope.patchedMcp.hashes.set(importerPath, identity.sha256);
+            } else if (entry.scope.inspectImports) {
+              entry.scope.imports.push(
+                ...(inspected?.imports ??
+                  collectPackageDistImports({
+                    files: [importerPath],
+                    includeTypeScript,
+                    packageJsons: entry.scope.packageJsons,
+                    readText: () => text,
+                  })),
+              );
+            }
+            manifest.push(identity);
+            entryDone();
+          } catch (error) {
+            entryFailed(error);
+            throw error;
           }
-          hash.update(chunk);
-          if (decoder) {
-            text += decoder.write(chunk);
-          }
-          if (input && !input.write(chunk)) {
-            await once(input, "drain", { signal: archiveAbort.signal });
-          }
         }
-        if (bytes !== size) {
-          throw new Error(`Node distribution changed while packaging: ${relative}`);
-        }
-        input?.end();
-        text += decoder?.end() ?? "";
-        if (packageMetadata) {
-          mainScope.packageJsons.set(relative, text);
-          entry.scope.packageJsons.set(importerPath, text);
-        }
-        const identity = {
-          path: `package/${relative}`,
-          size,
-          mode: process.platform === "win32" ? WORKER_BUNDLE_ARTIFACT_MODE : mode,
-          sha256: hash.digest("hex"),
-        };
-        if (entry.scope.patchedMcp) {
-          entry.scope.patchedMcp.hashes.set(importerPath, identity.sha256);
-        } else if (entry.scope.inspectImports) {
-          entry.scope.imports.push(
-            ...(inspected?.imports ??
-              collectPackageDistImports({
-                files: [importerPath],
-                includeTypeScript,
-                packageJsons: entry.scope.packageJsons,
-                readText: () => text,
-              })),
-          );
-        }
-        manifest.push(identity);
+        const entryBody = body();
         if (pack) {
-          // Pack's jobs limit does not bound ReadEntry input; drain this entry first.
+          pack.add(
+            new tar.WriteEntry(
+              { path: `package/${relative}`, size, mode, type: "File" },
+              entryBody,
+            ),
+          );
+          if (size === 0) {
+            // Pack never iterates a zero-length body, so drain it here to finish
+            // hashing the entry and recording its manifest identity.
+            for await (const chunk of entryBody) {
+              void chunk;
+            }
+          }
+          // Pack's jobs limit does not bound an added body; drain this entry first.
           await Promise.race([entryConsumed, archiveDone]);
+        } else {
+          for await (const chunk of entryBody) {
+            void chunk;
+          }
         }
       });
     }
@@ -663,26 +674,22 @@ export async function prepareNodeBootstrapArtifact(
     };
     manifest.push(runtimeManifestEntry);
     if (pack) {
-      const input = new tar.ReadEntry(
-        new tar.Header({
-          path: runtimeManifestEntry.path,
-          size: runtimeManifestEntry.size,
-          mode: modes[0]!,
-          type: "File",
-        }),
+      pack.add(
+        new tar.WriteEntry(
+          {
+            path: runtimeManifestEntry.path,
+            size: runtimeManifestEntry.size,
+            mode: modes[0]!,
+            type: "File",
+          },
+          runtimeManifest,
+        ),
       );
-      pack.add(input);
-      input.end(runtimeManifest);
-      await Promise.race([entryConsumed, archiveDone]);
+      pack.end();
     }
-    pack?.end();
     await archiveDone;
   } catch (error) {
-    // Minipass needs an error event; argumentless destroy does not settle Node's pipeline.
-    pack?.destroy(
-      error instanceof Error ? error : new Error("Node bootstrap archive failed", { cause: error }),
-    );
-    pack?.zip?.destroy();
+    await pack?.return().catch(() => undefined);
     await archiveDone.catch(() => undefined);
     throw error;
   }
