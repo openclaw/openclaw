@@ -606,17 +606,9 @@ export function acknowledgeNotifyOnExitFrom(
     session.agentId === reader?.agentId &&
     instance.ownerDigest === (reader?.sessionKey ? sha256Hex(reader.sessionKey) : undefined)
   ) {
-    acknowledgeNotifyOnExit(session);
+    session.terminalPollObserved = true;
+    removeNotifyOnExit(session);
   }
-}
-
-/** Acknowledges one completion event without touching unrelated queue entries. */
-export function acknowledgeNotifyOnExit(record: {
-  notifyOnExitRemoval?: NotifyOnExitRemoval;
-  terminalPollObserved?: boolean;
-}): void {
-  record.terminalPollObserved = true;
-  removeNotifyOnExit(record);
 }
 
 /** Retire notification custody without claiming that retained output was observed. */
