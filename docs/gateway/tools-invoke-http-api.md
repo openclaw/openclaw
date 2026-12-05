@@ -153,6 +153,7 @@ To help group policies resolve context, you can optionally set:
 | `413`  | Request body exceeded the max payload size                                                     |
 | `429`  | Auth rate-limited (`Retry-After` set)                                                          |
 | `500`  | `{ ok: false, error: { type, message } }` (unexpected tool execution error; sanitized message) |
+| `503`  | Tool policies are starting. The tool did not run; retry after the `Retry-After` delay.         |
 
 ## Example
 
