@@ -124,10 +124,11 @@ Group chats are supported by the plugin (`chatTypes: ["direct", "group"]`) and g
 
 ## Delivery targets (CLI/cron)
 
-Use a chat ID as the target:
+Use a chat ID as the target. Zalo chat IDs do not show whether a chat is a group, so a bare ID is a direct chat. Prefix a group chat ID with `group:`:
 
 ```bash
 openclaw message send --channel zalo --target 123456789 --message "hi"
+openclaw message send --channel zalo --target group:987654321 --message "hi"
 ```
 
 ## Troubleshooting
