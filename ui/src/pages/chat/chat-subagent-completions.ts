@@ -252,6 +252,7 @@ export function projectSubagentCompletions(
   showToolCalls: boolean,
   hidden?: Set<string>,
   matchesSearch?: (message: unknown) => boolean,
+  soleActiveRunId?: string,
 ): ChatItem[] {
   if (showToolCalls) {
     insertCollectedSubagentCompletions(items, hidden, matchesSearch);
@@ -259,21 +260,32 @@ export function projectSubagentCompletions(
   const seen = new Set<string>();
   const projected: ChatItem[] = [];
   let continuation:
-    | { runId: string; source: ProjectedContinuationSource; key: string; timestamp: number }
+    | {
+        runId: string;
+        source: ProjectedContinuationSource;
+        key: string;
+        timestamp: number;
+        live?: true;
+      }
     | undefined;
   for (let item of items) {
     if (item.kind !== "message") {
       if (continuation && chatItemStartsUserTurn(item)) {
         continuation = undefined;
-      } else if (
-        continuation &&
-        (item.kind === "stream" || item.kind === "reading-indicator") &&
-        item.runId
-      ) {
-        if (item.runId === continuation.runId) {
-          projected.push(projectedContinuationBoundary(continuation.key, continuation.timestamp));
+      } else if (continuation && (item.kind === "stream" || item.kind === "reading-indicator")) {
+        // Before the first output, only a matching active run can identify an anonymous indicator.
+        const runId = item.runId ?? soleActiveRunId;
+        if (runId === continuation.runId) {
+          if (!continuation.live) {
+            projected.push(projectedContinuationBoundary(continuation.key, continuation.timestamp));
+            continuation.live = true;
+          }
+          if (!item.runId) {
+            item = { ...item, runId };
+          }
+        } else if (runId) {
+          continuation = undefined;
         }
-        continuation = undefined;
       }
       projected.push(item);
       continue;

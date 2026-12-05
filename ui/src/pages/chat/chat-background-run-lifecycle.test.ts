@@ -342,28 +342,32 @@ describe("self-woken continuation projection", () => {
       row("answer", 2, "ask", { content: "I will check with the other chat.", stopReason: "stop" }),
       settleReceipt([]),
     ];
-    const live = buildChatItems(
-      createProps({
-        sessionKey,
-        messages: beforeReply,
-        runId: "settle",
-        stream: "Continuing the review.",
-        streamStartedAt: 4 * 60_000,
-        runWorking: true,
-        showToolCalls: true,
-      }),
-    );
-    expect(
-      frames(
-        projectTranscriptChain(live, {
+    for (const streaming of [false, true]) {
+      const live = buildChatItems(
+        createProps({
           sessionKey,
           messages: beforeReply,
-          activeRunId: "settle",
+          runId: streaming ? "settle" : null,
+          soleActiveRunId: "settle",
+          stream: streaming ? "Continuing the review." : null,
+          streamStartedAt: streaming ? 4 * 60_000 : null,
           runWorking: true,
-          searchActive: false,
+          showToolCalls: true,
         }),
-      ).map(({ runId, outcome }) => [runId, outcome.kind]),
-    ).toEqual([["settle", "active"]]);
+      );
+      expect(
+        frames(
+          projectTranscriptChain(live, {
+            sessionKey,
+            messages: beforeReply,
+            activeRunId: streaming ? "settle" : null,
+            activeRunIds: ["settle"],
+            runWorking: true,
+            searchActive: false,
+          }),
+        ).map(({ runId, outcome }) => [runId, outcome.kind]),
+      ).toEqual([["settle", "active"]]);
+    }
 
     const messages = [
       ...beforeReply,

@@ -525,6 +525,7 @@ it("keeps child chats out of completion notices without losing a parent continua
     label: "Verify build",
     outcome: "failed" as const,
   };
+  const pluginWorker = { runId: "plugin-run", sessionKey: "agent:main:plugin:verify" };
   const receipt = (
     id: string,
     completions: NonNullable<
@@ -558,9 +559,9 @@ it("keeps child chats out of completion notices without losing a parent continua
   });
   expect(JSON.stringify(live)).not.toMatch(/iOS planning|Private completion handoff/);
 
-  const mixed = receipt("mixed", [interactive, subagent, acpWorker]);
+  const mixed = receipt("mixed", [interactive, subagent, acpWorker, pluginWorker]);
   expect(projectChatDisplayMessages([announce, mixed])).toMatchObject([
-    { role: "assistant", subagentCompletions: [subagent, acpWorker] },
+    { role: "assistant", subagentCompletions: [subagent, acpWorker, pluginWorker] },
   ]);
 });
 
