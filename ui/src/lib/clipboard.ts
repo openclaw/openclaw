@@ -10,6 +10,8 @@ export function beginClipboardCopy(): number {
 export async function copyToClipboard(
   text: string,
   shouldFallback?: () => boolean,
+  /** Runs only on an unsuccessful fallback, not on a skipped copy. */
+  onFailure?: () => void,
 ): Promise<boolean> {
   const attempt = beginClipboardCopy();
   if (!text) {
@@ -30,10 +32,14 @@ export async function copyToClipboard(
   if (attempt !== clipboardWriteAttempt || (shouldFallback && !shouldFallback())) {
     return false;
   }
-  return copyWithExecCommand(
+  const copied = copyWithExecCommand(
     text,
     overlay?.open && overlay.surface.isConnected ? overlay.surface : undefined,
   );
+  if (!copied) {
+    onFailure?.();
+  }
+  return copied;
 }
 
 function copyWithExecCommand(text: string, overlaySurface?: HTMLElement): boolean {
