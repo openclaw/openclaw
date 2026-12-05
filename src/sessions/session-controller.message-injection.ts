@@ -104,6 +104,9 @@ export function captureReplyMessageInjectionTarget(
           ? toolAuthority?.requesterPrincipalKey
           : operation.requesterPrincipalKey;
       },
+      get continuationRequesterPrincipalKey() {
+        return operationAuthority ? operation.requesterPrincipalKey : this.requesterPrincipalKey;
+      },
       acceptParticipant: (overlay) => participants?.accept(overlay),
       projectToolAuthorityFingerprint: (overlay) => {
         try {

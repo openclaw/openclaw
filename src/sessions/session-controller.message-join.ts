@@ -65,7 +65,8 @@ export async function prepareReplyMessageContinuation(params: {
     if (
       !selected ||
       !observation ||
-      (!selected.continuationKind && (!principal || principal !== owner.requesterPrincipalKey))
+      (!selected.continuationKind &&
+        (!principal || principal !== owner.continuationRequesterPrincipalKey))
     ) {
       // Released snapshots keep their existing complete-policy compatibility path.
       return { kind: "unsupported" as const };
