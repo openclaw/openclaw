@@ -611,9 +611,11 @@ export function createProcessTool(
           let payload = inputAction === "submit" ? "\r" : (params.data ?? "");
           if (inputAction === "paste") {
             const text = params.text ?? "";
-            // A shell can interpret newlines and other control characters as keystrokes.
+            // A terminal can interpret control characters as keystrokes; pipes carry data.
             const bracketed =
-              params.bracketed ?? (scopedSession.bracketedPasteEnabled || /\p{Cc}/u.test(text));
+              params.bracketed ??
+              (scopedSession.bracketedPasteEnabled !== undefined &&
+                (scopedSession.bracketedPasteEnabled || /\p{Cc}/u.test(text)));
             payload = encodePaste(text, bracketed);
             if (!payload) {
               return failText("No paste text provided.");

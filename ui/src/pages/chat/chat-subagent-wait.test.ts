@@ -3,11 +3,11 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
+import { projectProgressCardRuntime } from "./chat-progress-card-runtime.ts";
 import {
   handoffSessionLinks,
   listResumedHandoffSessions,
   listSubagents,
-  projectProgressCardRuntime,
   projectSubagentStatus,
 } from "./chat-subagent-wait.ts";
 import { ChatHandoffResume } from "./components/chat-handoff-sessions.tsx";
@@ -562,6 +562,8 @@ describe("chat waiting on subagents", () => {
 });
 
 it("counts only hydrated direct children and keeps current failures separate from saved progress", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(4000);
+  onTestFinished(() => now.mockRestore());
   const rows: GatewaySessionRow[] = [
     child,
     { ...child, key: "agent:main:queued", hasActiveRun: false, status: "queued" },
@@ -588,6 +590,7 @@ it("counts only hydrated direct children and keeps current failures separate fro
   expect(projectProgressCardRuntime(parent, roster, 2000)).toMatchObject({
     hasActiveSubagentRun: true,
     children: { running: 1, queued: 1, waiting: 1, failed: 1, stopped: 1 },
+    waitingOn: "Backend implementation",
     childError: "Backend implementation: Access denied",
   });
   expect(
@@ -600,6 +603,8 @@ it("counts only hydrated direct children and keeps current failures separate fro
 });
 
 it("counts an interrupted child as stopped only for its current progress snapshot", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(4000);
+  onTestFinished(() => now.mockRestore());
   const session = { ...parent, hasActiveSubagentRun: false };
   const roster = {
     subagentSessions: [
@@ -612,4 +617,9 @@ it("counts an interrupted child as stopped only for its current progress snapsho
     children: { running: 0, queued: 0, waiting: 0, failed: 0, stopped: 1 },
   });
   expect(projectProgressCardRuntime(session, roster, 3001).children?.stopped).toBe(0);
+  expect(
+    projectProgressCardRuntime({ ...session, startedAt: 3500 }, roster, 2000).children?.stopped,
+  ).toBe(0);
+  now.mockReturnValue(3000 + 30 * 60 * 60_000);
+  expect(projectProgressCardRuntime(session, roster, 2000).children?.stopped).toBe(0);
 });

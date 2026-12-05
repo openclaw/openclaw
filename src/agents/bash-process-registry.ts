@@ -160,6 +160,7 @@ export interface ProcessSession {
   };
   /** PTY cursor key mode: unknown until a PTY reports smkx/rmkx. */
   cursorKeyMode: "unknown" | "normal" | "application";
+  /** Undefined for pipes; a terminal starts with bracketed paste disabled. */
   bracketedPasteEnabled?: boolean;
 }
 
