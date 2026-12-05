@@ -156,6 +156,7 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   // Usage remains owned by their callers; this lifecycle records only the request.
   const callId = randomUUID();
   const lifecycle = createModelLifecycle({
+    modelReasoning: completionModel.reasoning,
     ctx: {
       config: params.cfg,
       runId: callId,

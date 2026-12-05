@@ -12,10 +12,12 @@ import {
   type ParticipationCeiling,
 } from "../agents/participation-ceiling.js";
 import { intersectSessionPermissionModes } from "../agents/session-permission-mode.js";
+import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import { captureSessionParticipationSource } from "../config/sessions/session-participation-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readParticipantPublicationAuthority } from "./github-publication-participation.js";
 import { requiresSessionParticipation } from "./method-scopes.js";
+import { readGatewayRequestAdmission } from "./operator-admission.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./server-methods/gateway-personal-caller.js";
 import { isParticipantPublicationMethod } from "./session-method-policy.js";
 import type { SessionMutationAuthorizationParams } from "./session-sharing-authorization.js";
@@ -28,6 +30,8 @@ export function createSessionParticipationAuthorization(
 ) {
   // Later run assertions can execute inside a tool-caller context; keep the admitted person.
   const personalProfileId = resolveAuthenticatedPersonalGatewayProfileId(params.client);
+  const personalAutomationAccess =
+    personalProfileId && readGatewayRequestAdmission(params.client).grant.automations !== "none";
   const isBoundedMethod = () =>
     requiresSessionParticipation(
       params.method,
@@ -118,6 +122,15 @@ export function createSessionParticipationAuthorization(
           target.entry.permissionMode ?? "full",
         ),
       };
+      // An invitation need not lend automation access: a verified speaker can edit their own
+      // jobs. An explicit invited tool policy still controls the whole surface.
+      if (
+        personalAutomationAccess &&
+        policy?.usesDefaultInvitedTools &&
+        !participationAllowsTool(ceiling, AUTOMATIONS_TOOL_NAME)
+      ) {
+        ceiling = { ...ceiling, personalAutomationEdits: true };
+      }
       return { error: null };
     },
   };

@@ -244,6 +244,10 @@ export function admitSources(ctx: PassContext): Generations {
             Boolean(presenceOwned && deferred && !activationEligible),
           activationEligible,
         });
+      } else if (demand === null) {
+        throw new Error(
+          "Demand validation is unavailable. Check the repository integration and cloud profile.",
+        );
       } else {
         skipRefill(ctx, record, "activation demand expired or provider idle policy is ineligible");
       }

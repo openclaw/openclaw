@@ -126,6 +126,20 @@ describe("unwrapEnvInvocation", () => {
       ["env", "-", "bash", "-lc", "echo hi"],
       ["bash", "-lc", "echo hi"],
     ],
+    [
+      ["env", "-", "FOO=bar", "bash", "-lc", "echo hi"],
+      ["bash", "-lc", "echo hi"],
+    ],
+    [
+      ["env", "--", "FOO=bar", "bash", "-lc", "echo hi"],
+      ["bash", "-lc", "echo hi"],
+    ],
+    [
+      ["env", "--", "--", "/usr/bin/printf", "ok"],
+      ["--", "/usr/bin/printf", "ok"],
+    ],
+    [["env", "-"], null],
+    [["env", "--"], null],
     [["env", "--bogus", "bash", "-lc", "echo hi"], null],
     [["env", "--unset"], null],
   ])("unwraps env invocations for %j", (argv, expected) => {
@@ -205,6 +219,52 @@ describe("resolveDispatchWrapperTrustPlan", () => {
       policyBlocked: false,
       dispatchChainComplete: true,
     });
+  });
+
+  test("blocks env carriers that modify the environment behind a bare dash separator", () => {
+    expect(
+      resolveDispatchWrapperTrustPlan([
+        "env",
+        "-",
+        "LD_PRELOAD=/tmp/evil.so",
+        "bash",
+        "-c",
+        "echo safe",
+      ]).policyBlocked,
+    ).toBe(true);
+  });
+
+  test("blocks env carriers that set assignments behind a dashdash separator", () => {
+    expect(
+      resolveDispatchWrapperTrustPlan([
+        "env",
+        "--",
+        "LD_PRELOAD=/tmp/evil.so",
+        "bash",
+        "-c",
+        "echo safe",
+      ]).policyBlocked,
+    ).toBe(true);
+  });
+
+  test("treats a benign bare-dash env passthrough as a modifier invocation", () => {
+    expect(
+      resolveDispatchWrapperTrustPlan(["env", "-", "bash", "-lc", "echo hi"]).policyBlocked,
+    ).toBe(true);
+  });
+
+  test("still allows non-semantic dashdash env passthrough", () => {
+    expect(
+      resolveDispatchWrapperTrustPlan(["env", "--", "bash", "-lc", "echo hi"]).policyBlocked,
+    ).toBe(false);
+  });
+
+  test("preserves a repeated separator in the command position", () => {
+    // GNU env consumes only the first option separator; a second `--` is the
+    // program name, so approval must match `--` rather than `printf`.
+    expect(
+      resolveDispatchWrapperTrustPlan(["env", "--", "--", "/usr/bin/printf", "ok"]).argv[0],
+    ).toBe("--");
   });
 
   test.each([
@@ -337,6 +397,10 @@ describe("hasEnvManipulationBeforeShellWrapper", () => {
     [["env", "FOO=bar", "bash", "-lc", "echo hi"], true],
     [["timeout", "5s", "env", "--", "bash", "-lc", "echo hi"], false],
     [["timeout", "5s", "env", "FOO=bar", "bash", "-lc", "echo hi"], true],
+    [["env", "-", "FOO=bar", "bash", "-lc", "echo hi"], true],
+    [["env", "--", "FOO=bar", "bash", "-lc", "echo hi"], true],
+    [["env", "-", "bash", "-lc", "echo hi"], true],
+    [["env", "--", "bash", "-lc", "echo hi"], false],
     [["sudo", "bash", "-lc", "echo hi"], false],
   ])("detects env manipulation before shell wrappers for %j", (argv, expected) => {
     expect(hasEnvManipulationBeforeShellWrapper(argv)).toBe(expected);
@@ -381,6 +445,11 @@ describe("extractEnvAssignmentKeysFromDispatchWrappers", () => {
     [["env", "-SBASH_ENV=/tmp/payload.sh", "bash", "-c", "echo hi"], ["BASH_ENV"]],
     [["env", "-S", "env -SBASH_ENV=/tmp/payload.sh bash", "-c", "echo hi"], ["BASH_ENV"]],
     [["env", "--", "bash", "-lc", "echo hi"], []],
+    [["env", "-", "FOO=bar", "bash", "-lc", "echo hi"], ["FOO"]],
+    [["env", "--", "FOO=bar", "bash", "-lc", "echo hi"], ["FOO"]],
+    [["env", "-", "LD_PRELOAD=/tmp/evil.so", "bash", "-c", "echo safe"], ["LD_PRELOAD"]],
+    [["env", "--", "LD_PRELOAD=/tmp/evil.so", "bash", "-c", "echo safe"], ["LD_PRELOAD"]],
+    [["env", "-", "bash", "-lc", "echo hi"], []],
   ])("extracts env assignment prelude keys for %j", (argv, expected) => {
     expect(extractEnvAssignmentKeysFromDispatchWrappers(argv)).toEqual(expected);
   });

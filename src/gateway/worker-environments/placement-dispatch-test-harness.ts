@@ -93,7 +93,6 @@ export async function createHarness(
     afterMoveBegin?: () => Promise<void> | void;
     afterDestroy?: () => Promise<void> | void;
     afterReconcile?: () => Promise<void> | void;
-    afterStopTunnel?: () => Promise<void> | void;
     deviceRunnerAvailable?: boolean;
     isCurrentNodePlacement?: DispatchOptions["isCurrentNodePlacement"];
   } = {},
@@ -418,7 +417,6 @@ export async function createHarness(
     }),
     stopTunnel: vi.fn(async () => {
       log.push("teardown:stop");
-      await options.afterStopTunnel?.();
     }),
     destroy: vi.fn<WorkerDispatchEnvironmentService["destroy"]>(
       async (_environmentId, _abandonment, forceAbandon) => {

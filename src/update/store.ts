@@ -35,6 +35,8 @@ export type Trial = {
     buildId?: string;
     reason?: string;
     stderrTail?: string;
+    /** Launcher-measured monotonic ms from the old Gateway's exit to the new one's ready. */
+    downtimeMs?: number;
     at: number;
   };
   reported?: boolean;

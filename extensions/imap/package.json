@@ -5,9 +5,9 @@
   "description": "OpenClaw inbound IMAP email trigger plugin",
   "type": "module",
   "dependencies": {
-    "imapflow": "2.10.0",
+    "imapflow": "2.12.2",
     "mailauth": "7.3.1",
-    "mailparser": "3.14.1"
+    "mailparser": "3.15.0"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*",
