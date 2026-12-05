@@ -2290,9 +2290,9 @@ openclaw-tooltip:last-child > .refresh-button,
   height: var(--settings-control-height);
   padding: 0 var(--field-padding-inline);
   font-size: var(--field-font-size);
-  color: var(--text);
-  background: var(--field-bg);
-  border: 1px solid var(--field-border);
+  color: var(--text-strong);
+  background: var(--control-field-surface);
+  border: 1px solid var(--control-field-edge);
   border-radius: var(--field-radius);
   outline: none;
 }

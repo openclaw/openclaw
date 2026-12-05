@@ -38,7 +38,7 @@
   height: 32px;
   padding-inline-end: 4px;
   border-radius: var(--field-radius);
-  background: var(--field-bg);
+  background: var(--control-field-surface);
   color: var(--muted);
   cursor: text;
 }

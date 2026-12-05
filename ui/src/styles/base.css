@@ -49,6 +49,11 @@
   --control-track: color-mix(in srgb, var(--text) 18%, transparent);
   --control-focus-edge: color-mix(in srgb, var(--text-strong) 55%, transparent);
   --control-focus-ring: color-mix(in srgb, var(--text-strong) 12%, transparent);
+  /* Sub-tab ink and switch knobs; light mode sets its own steps below. */
+  --control-tab-ink: var(--text);
+  --control-tab-ink-hover: var(--text-strong);
+  --control-knob: var(--text-strong);
+  --control-knob-on: var(--text-strong);
   --navigation-selected-border: transparent;
 
   --card: #161920;
@@ -698,6 +703,13 @@
 /* Light theme tokens apply to every light-mode family. */
 /* Defaults must lose to named palettes even when their link precedes the app CSS. */
 :root:where([data-theme-mode="light"]) {
+  /* In light mode --text sits too close to --text-strong to tell idle, hover and
+     active tabs apart, and a near-black knob reads as on. Tabs and the off knob
+     step down to --muted; the on knob uses the accent foreground. */
+  --control-tab-ink: var(--muted);
+  --control-tab-ink-hover: var(--text);
+  --control-knob: var(--muted);
+  --control-knob-on: var(--accent-foreground);
   /* Empty hints are quieter than reading text, but still AA on the composer surface. */
   --chat-composer-placeholder: color-mix(
     in srgb,
