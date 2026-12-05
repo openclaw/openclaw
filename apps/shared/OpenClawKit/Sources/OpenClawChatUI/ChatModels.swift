@@ -1167,6 +1167,10 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         return ids
     }
 
+    func hasInputReceipt(for runID: String) -> Bool {
+        self.inputReceipts?.contains { $0.runId == runID && ($0.state == "pending" || $0.state == "consumed") } == true
+    }
+
     public struct InputConsumption: Codable, Sendable {
         public let runId: String
         public let consumedByEventId: String
@@ -1557,8 +1561,10 @@ public struct OpenClawChatAttachmentPayload: Codable, Sendable, Hashable {
     public let mimeType: String
     public let fileName: String
     public let content: String
+    public let videoUploadID: String?
 
-    public init(type: String, mimeType: String, fileName: String, content: String) {
+    public init(type: String, mimeType: String, fileName: String, content: String, videoUploadID: String? = nil) {
+        self.videoUploadID = videoUploadID
         self.type = type
         self.mimeType = mimeType
         self.fileName = fileName
