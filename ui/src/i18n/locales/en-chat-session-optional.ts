@@ -260,7 +260,7 @@ const catalog = {
       emptyTitle: "No changes yet.",
       notGit: "OpenClaw couldn’t find or read a Git repository for this workspace.",
       unknownSession: "No workspace is associated with this session.",
-      unknownCommit: "This commit is no longer available in the session checkout.",
+      unknownCommit: "OpenClaw can’t show this commit here. Choose All changes.",
       workspaceStopped:
         "Saved changed files are shown. Start the cloud session to load full diffs and line counts.",
       workspaceStoppedFile: "Start the cloud session to load this diff.",

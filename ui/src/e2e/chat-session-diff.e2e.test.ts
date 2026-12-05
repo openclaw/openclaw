@@ -431,6 +431,42 @@ suite.define(() => {
     expect(await reviewReads(gateway)).toEqual([allChanges]);
   });
 
+  it("returns to All changes when the selected commit is unavailable", async () => {
+    const commit = { sha: "abc1234", subject: "Earlier review change" };
+    const { page, gateway } = await openDiff({
+      "sessions.diff": {
+        cases: [
+          {
+            match: { scope: "all" },
+            response: diffResponse([APP_FILE], { commits: [commit] }),
+          },
+          {
+            match: { scope: "commit", commit: commit.sha },
+            response: diffResponse([], { unavailableReason: "unknown_commit" }),
+          },
+        ],
+      },
+    });
+    await activateChatHeaderPanelAction(page, "Show session changes");
+    const review = page.locator(".session-diff");
+    const scope = review.getByRole("button", { name: "Choose change scope", exact: true });
+    await expect.poll(() => scope.textContent()).toBe("All changes");
+    await scope.click();
+    await page.getByRole("menuitem", { name: "Commits", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "abc1234 Earlier review change" }).click();
+    await text(review, ".session-diff__note").toBe(
+      "OpenClaw can’t show this commit here. Choose All changes.",
+    );
+    await scope.click();
+    await page.getByRole("menuitemradio", { name: "All changes", exact: true }).click();
+    await text(review, ".session-diff__filename").toBe("app.ts");
+    expect(await reviewReads(gateway)).toEqual([
+      allChanges,
+      { ...allChanges, scope: "commit", commit: commit.sha },
+      allChanges,
+    ]);
+  });
+
   it("explains when a changed file has no preview", async () => {
     const { page, gateway } = await openDiff({
       "sessions.diff": diffResponse([
