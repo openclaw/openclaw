@@ -104,9 +104,9 @@ export default {
         due_at: "Due",
       },
       invalidSince:
-        "Since must be a real YYYY-MM-DD date or ISO timestamp with seconds and an explicit timezone.",
+        "Enter a date for Since (inclusive), like 2026-12-04. For a date and time, include seconds and a time zone, like 2026-12-04T12:00:00Z.",
       invalidUntil:
-        "Until must be a real YYYY-MM-DD date or ISO timestamp with seconds and an explicit timezone.",
+        "Enter a date for Until (inclusive), like 2026-12-04. For a date and time, include seconds and a time zone, like 2026-12-04T12:00:00Z.",
       sinceAfterUntil: "Since can’t be after Until.",
       label: "Search date filters",
       field: "Date field",
