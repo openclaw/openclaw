@@ -1,7 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
+import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
 import { getAgentCommandAdmissionFacts } from "../../agents/agent-command-admission-facts.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
-import { withPluginRuntimeGatewayContextResolver as withGateway } from "../../plugins/runtime/gateway-request-scope.js";
+import { prepareGatewayContextBindingOwner } from "../../plugins/runtime/gateway-context-binding-owner.js";
+import {
+  getGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver as withGateway,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   captureSessionTarget,
@@ -432,4 +437,36 @@ it("runs the consult as a typed turn of the same chat with the caller's owner au
   } finally {
     fixture.close();
   }
+});
+
+it("binds the consult's Gateway context to the admitted run so Gateway tools see it", async () => {
+  const resolveGatewayContext: GatewayContextResolver = () => undefined;
+  let admittedContext: AdmittedRunContext | undefined;
+  model.run.mockImplementation(async (received: AgentCommandGatewayIngressOpts) => {
+    // Mirrors the command owner: the admitted run is what embedded Gateway tools read.
+    const admitted = prepareGatewayContextBindingOwner({}) as AdmittedRunContext;
+    received.onAdmittedRunContext?.(admitted);
+    admittedContext = admitted;
+    return { payloads: [{ text: "Bound" }], meta: { durationMs: 0 } };
+  });
+  // The consultation registers its source under the Gateway that owns the run, exactly as a
+  // Talk consult does on the live connection.
+  await withGateway(resolveGatewayContext, async () => {
+    const fixture = consultation("synthetic-admitted-binding", "agent:main:admitted-binding-proof");
+    const runtime = createTalkClientAgentRuntime({
+      config: { plugins: { enabled: false } },
+      rawSourceRef: "synthetic-connection",
+      getRegisteredSource: () => fixture.registration.entry,
+      resolveGatewayContext,
+    });
+    try {
+      await runtime.runEmbeddedAgent(fixture.request);
+      expect(admittedContext).toBeDefined();
+      // Voice is a turn of the same chat: Gateway-backed tools (sessions_spawn) resolve the
+      // caller's current binding from the admitted run, so it must carry the consult's resolver.
+      expect(getGatewayContextResolver(admittedContext!)).toBe(resolveGatewayContext);
+    } finally {
+      fixture.close();
+    }
+  });
 });

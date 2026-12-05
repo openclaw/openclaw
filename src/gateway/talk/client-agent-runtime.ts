@@ -6,6 +6,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
+import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -261,6 +262,10 @@ export function createTalkClientAgentRuntime(params: {
                     },
                     onAdmittedRunContext: (context) => {
                       admitted = context;
+                      // Voice is a turn of the same chat: the consult's Gateway binding must reach
+                      // its tools, or Gateway-backed ones (sessions_spawn, sessions_create) refuse a
+                      // caller that has operator authority but no current binding.
+                      bindGatewayContextResolver(context, params.resolveGatewayContext);
                       // Closes the admission-to-listener race.
                       if (runParams.abortSignal?.aborted) {
                         revoke();
