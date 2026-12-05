@@ -2128,7 +2128,7 @@ const enSettings = {
       importFailed: "Couldn’t import the theme. Check the link and try again.",
       importErrors: {
         empty: "Paste a tweakcn theme link.",
-        invalidUrl: "Enter a complete tweakcn URL.",
+        invalidUrl: "Enter a tweakcn theme link or a theme ID.",
         unsupportedHost: "Use a theme link from tweakcn.com.",
         unsupportedLink: "Use a tweakcn theme share link.",
         responseUrl: "tweakcn returned an unexpected response URL.",
@@ -2140,7 +2140,7 @@ const enSettings = {
           "tweakcn sent a response in a format OpenClaw couldn’t read. Try a different theme.",
         invalidTheme:
           "The theme file doesn’t have the settings OpenClaw expects. Try a different theme.",
-        timeout: "The request to tweakcn timed out.",
+        timeout: "The theme download from tweakcn took too long. Try importing again.",
       },
       importedTheme: "Imported theme",
       import: "Import",

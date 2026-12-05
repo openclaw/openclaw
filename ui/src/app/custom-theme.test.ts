@@ -155,6 +155,69 @@ describe("custom theme import helpers", () => {
     expect(firstFetchCall()[0]).toBe("https://tweakcn.com/r/themes/cmlhfpjhw000004l4f4ax3m7z");
   });
 
+  it("explains the accepted input forms before fetching an invalid theme link", async () => {
+    await expect(importCustomThemeFromUrl("not a theme link")).rejects.toHaveProperty(
+      "message",
+      "Enter a tweakcn theme link or a theme ID.",
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["before headers", "while the body is still streaming"])(
+    "times out ten seconds after starting the download %s",
+    async (phase) => {
+      vi.useFakeTimers();
+      try {
+        const abortError = new DOMException("The fixture download was aborted", "AbortError");
+        let signal: AbortSignal | undefined;
+        let reads = 0;
+        vi.mocked(fetch).mockImplementation((_url, init) => {
+          const abortSignal = init!.signal!;
+          signal = abortSignal;
+          return new Promise<Response>((resolve, reject) => {
+            if (phase === "before headers") {
+              abortSignal.addEventListener("abort", () => reject(abortError), {
+                once: true,
+              });
+              return;
+            }
+            setTimeout(() => {
+              const body = new ReadableStream<Uint8Array>(
+                {
+                  start(controller) {
+                    abortSignal.addEventListener("abort", () => controller.error(abortError), {
+                      once: true,
+                    });
+                  },
+                  pull(controller) {
+                    if (++reads === 1) {
+                      controller.enqueue(new TextEncoder().encode('{"name":'));
+                    }
+                  },
+                },
+                { highWaterMark: 0 },
+              );
+              resolve(new Response(body, { status: 200 }));
+            }, 4_000);
+          });
+        });
+
+        const outcome = importCustomThemeFromUrl("test-theme").catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(reads).toBe(phase === "before headers" ? 0 : 2);
+        expect(signal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(signal?.aborted).toBe(true);
+        expect(await outcome).toMatchObject({
+          message: "The theme download from tweakcn took too long. Try importing again.",
+          cause: abortError,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("rejects oversized tweakcn theme responses before parsing", async () => {
     const response = createResponse("{}", {
       headers: { "content-length": "200001" },
