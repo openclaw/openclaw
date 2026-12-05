@@ -100,11 +100,12 @@ describe("tool-catalog", () => {
     }
   });
 
-  it("opts out of GitHub tools by group:github, not group:sessions", () => {
+  it("removes only GitHub tools by group:github and keeps group:sessions policies' meaning", () => {
     const coding = resolveCoreToolProfilePolicy("coding");
     for (const tool of ["github_publish", "github_identity_status"]) {
-      expectAccess(tool, [coding, { deny: ["group:sessions"] }]);
+      expectAccess(tool, [coding, { deny: ["group:sessions"] }], false);
       expectAccess(tool, [coding, { deny: ["group:github"] }], false);
+      expectAccess(tool, [{ allow: ["group:sessions"] }]);
     }
     expectAccess("sessions_spawn", [coding, { deny: ["group:github"] }]);
   });
