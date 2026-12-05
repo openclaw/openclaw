@@ -111,7 +111,7 @@ const enMemoryImport = {
         "Session backfill cursors are rewound, so the same candidates can be staged again.",
       rollbackComplete: "Session backfill rolled back",
       rollbackCounts: "{diary} diary entries and {staged} staged entries removed",
-      unavailable: "Session backfill is unavailable on this Gateway.",
+      unavailable: "Importing from past sessions isn’t available on this Gateway.",
     },
   },
 } satisfies TranslationMap;
