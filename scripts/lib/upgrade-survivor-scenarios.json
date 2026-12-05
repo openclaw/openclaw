@@ -6,8 +6,6 @@
     "git-release",
     "release-update",
     "session-share",
-    "transcript-search",
-    "transcript-search-git-restore",
     "backup-schedule",
     "abandoned-update",
     "package-publication-recovery",
