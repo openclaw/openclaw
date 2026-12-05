@@ -126,7 +126,7 @@ const enChatSession = {
         "Saved copies of this conversation from rewinds or repairs. You can return to an earlier version here.",
       versionsEmptyTitle: "No earlier versions yet.",
       versionsEmptyDescription: "Saved versions appear after a rewind or repair.",
-      branchSwitchUnavailable: "Versions cannot be switched while the agent is working.",
+      branchSwitchUnavailable: "Wait for the agent to finish before switching versions.",
       untitledBranch: "Untitled version",
       oneMessage: "{count} message",
       messages: "{count} messages",
