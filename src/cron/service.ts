@@ -5,6 +5,7 @@ import type {
   CronServiceRunOptions,
   CronServiceRunResult,
 } from "./service-contract.js";
+import { assertScriptPayloadSupport } from "./service/jobs-validation.js";
 import type { CronListPageOptions } from "./service/list-page-types.js";
 import * as eventOps from "./service/ops-event.js";
 import * as lifecycleOps from "./service/ops-lifecycle.js";
@@ -20,6 +21,7 @@ import {
   type CronRunMode,
   type CronUpdatePrecondition,
   type CronUpdateOptions,
+  assertCronHostExecutionAllowed,
   createCronServiceState,
   prepareCronServiceStore,
 } from "./service/state.js";
@@ -204,6 +206,24 @@ export class CronService implements CronServiceContract {
 
   getJob(id: string): CronStoredJob | undefined {
     return this.state.store?.jobs.find((job) => job.id === id);
+  }
+
+  /** Whether this Gateway would save and run `script` as the job's payload. */
+  acceptsScriptPayload(job: CronStoredJob, script: string): boolean {
+    const candidate: CronStoredJob = {
+      ...job,
+      payload: { kind: "script", script, toolsAllow: ["exec"] },
+    };
+    try {
+      assertScriptPayloadSupport(candidate, {
+        cronConfig: this.state.deps.cronConfig,
+        requireEnabled: true,
+      });
+      assertCronHostExecutionAllowed(this.state, candidate);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Prepare the selected partition without loading jobs for diagnostics. */

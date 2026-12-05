@@ -94,7 +94,12 @@ async function withCronHistory(
     viewer: GatewayClient;
     owner: GatewayClient;
   }) => Promise<void>,
-  options: { unresolvedDefault?: boolean; agentId?: string; scheduled?: boolean } = {},
+  options: {
+    unresolvedDefault?: boolean;
+    agentId?: string;
+    scheduled?: boolean;
+    hostExecutionDisabled?: boolean;
+  } = {},
 ) {
   await withOpenClawTestState(profileState, async (state) => {
     const agentId = options.agentId ?? "main";
@@ -130,6 +135,7 @@ async function withCronHistory(
       cronEnabled: false,
       enqueueSystemEvent: vi.fn(),
       runIsolatedAgentJob: vi.fn(),
+      hostExecutionDisabled: options.hostExecutionDisabled,
     });
     try {
       const jobs = [];
@@ -496,28 +502,48 @@ describe("cron.runs session visibility", () => {
       }),
   );
 
+  /** A disk check whose six agent runs a script would have matched. */
+  async function recordDiskCheckRuns({
+    jobId,
+    cron,
+    rows,
+    storePath,
+  }: Parameters<Parameters<typeof withCronHistory>[0]>[0]) {
+    const message = "Run `cat disk.txt`. If usage is at or above 85, say so.";
+    const { payload } = await cron.update(jobId, { payload: { kind: "agentTurn", message } });
+    const definition = payload.kind === "agentTurn" ? scriptEvidenceDefinition(payload) : "";
+    const ownRun = expectDefined(rows[1], "own run");
+    persistRuns(
+      [62, 91, 70, 88, 55, 93].map((usage, index) => {
+        const entry = makeRun(jobId, `disk-${index}`, {
+          sessionKey: ownRun.sessionKey,
+          ts: ownRun.endedAt + 100 + index,
+          ...(usage >= 85 ? { summary: `Disk usage is ${usage}%.` } : {}),
+        });
+        const record = historyRecord(entry, storePath, "main", `cron:${jobId}:disk-${index}`);
+        const reading = { args: { command: "cat disk.txt" }, value: usage };
+        record.detail = cronRunLogEntryToDetail(entry, {
+          storeKey: ownRun.storeKey,
+          scriptEvidence: { definition, reading },
+        });
+        return record;
+      }),
+    );
+  }
+
+  async function expectNoOffer(
+    query: (params: Record<string, unknown>) => Promise<ReturnType<typeof vi.fn<RespondFn>>>,
+    jobId: string,
+  ) {
+    const reply = (await query({ id: jobId })).mock.calls[0]?.[1];
+    expect(reply).toMatchObject({ scriptComparison: { runs: expect.any(Object) } });
+    expect(reply).not.toHaveProperty("scriptComparison.offer");
+  }
+
   it("offers a script for the current job version only while the job can take one", () =>
-    withCronHistory(async ({ jobId, cron, query, rows, storePath }) => {
-      const message = "Run `cat disk.txt`. If usage is at or above 85, say so.";
-      const { payload } = await cron.update(jobId, { payload: { kind: "agentTurn", message } });
-      const definition = payload.kind === "agentTurn" ? scriptEvidenceDefinition(payload) : "";
-      const ownRun = expectDefined(rows[1], "own run");
-      persistRuns(
-        [62, 91, 70, 88, 55, 93].map((usage, index) => {
-          const entry = makeRun(jobId, `disk-${index}`, {
-            sessionKey: ownRun.sessionKey,
-            ts: ownRun.endedAt + 100 + index,
-            ...(usage >= 85 ? { summary: `Disk usage is ${usage}%.` } : {}),
-          });
-          const record = historyRecord(entry, storePath, "main", `cron:${jobId}:disk-${index}`);
-          const reading = { args: { command: "cat disk.txt" }, value: usage };
-          record.detail = cronRunLogEntryToDetail(entry, {
-            storeKey: ownRun.storeKey,
-            scriptEvidence: { definition, reading },
-          });
-          return record;
-        }),
-      );
+    withCronHistory(async (fixture) => {
+      const { jobId, cron, query } = fixture;
+      await recordDiskCheckRuns(fixture);
       const offered = await query({ id: jobId });
       const job = expectDefined(cron.getJob(jobId), "job");
       expectReply(
@@ -530,10 +556,17 @@ describe("cron.runs session visibility", () => {
       );
 
       await cron.update(jobId, { trigger: { script: "return true" } });
-      const reply = (await query({ id: jobId })).mock.calls[0]?.[1];
-      expect(reply).toMatchObject({ scriptComparison: { runs: expect.any(Object) } });
-      expect(reply).not.toHaveProperty("scriptComparison.offer");
+      await expectNoOffer(query, jobId);
     }));
+
+  it("makes no script offer while the Gateway refuses host execution", () =>
+    withCronHistory(
+      async (fixture) => {
+        await recordDiskCheckRuns(fixture);
+        await expectNoOffer(fixture.query, fixture.jobId);
+      },
+      { hostExecutionDisabled: true },
+    ));
 
   it("refreshes run and job visibility after session creation and deletion", () =>
     withCronHistory(async ({ jobId, query, owner, rows, recordRun }) => {
