@@ -377,12 +377,30 @@ suite.define(() => {
         },
       ],
     });
+    // An interrupted preview settles as skipped, but it is a failed update, not a quiet check.
+    const interruptedPreview = createUpdateRunRecordFixture(
+      "6f0c3a1e-1d2b-4c3d-8e4f-5a6b7c8d9e07",
+      {
+        trigger: "control-ui",
+        status: "skipped",
+        reason: "interrupted",
+        createdAtMs: now - 3600 * S,
+        updatedAtMs: now - 3590 * S,
+        finishedAtMs: now - 3590 * S,
+        target: { channel: "stable", kind: "package", version: "2026.12.2" },
+        before: { version: "2026.12.1" },
+        steps: phases(now - 3600 * S, [["requested", 10 * S]], "skipped"),
+      },
+    );
     await suite.withPage(options, async ({ page }) => {
-      await openUpdates(page, [pluginRun], pluginRun);
+      // The newest in-place run's plugin failure stays selected over an older staged release.
+      await openUpdates(page, [pluginRun, interruptedPreview, seededRuns(now)[0]!], pluginRun);
       const failure = page.locator(".updates-history .updates-history__failure");
       await expect
         .poll(() => failure.textContent())
         .toContain("Next: Run `openclaw plugins update acme-widgets` to retry.");
+      expect(await page.locator(".updates-history__row").count()).toBe(3);
+      expect(await page.locator(".updates-history__quiet").count()).toBe(0);
       expect(await failure.textContent()).toContain("Failed at plugins.");
       expect(await failure.textContent()).not.toContain("Retry the update.");
       // The core update finished; a core retry would not repair the plugin.

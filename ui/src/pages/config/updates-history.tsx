@@ -84,8 +84,8 @@ function timeRun(run: UpdateRunRecord): TimedRun {
     ),
     attempt:
       status === "running" ||
-      status === "failed" ||
-      status === "rolled-back" ||
+      // Failed, rolled back, or an interrupted preview that settled as skipped.
+      isReportableUpdateRun(run) ||
       run.repair.length > 0 ||
       run.steps.some((step) => step.status === "failed") ||
       isUpdateRepairRun(run) ||
@@ -1030,11 +1030,13 @@ function HistoryContent(props: UpdatesHistoryProps & { client: GatewayBrowserCli
   const [showOlder, setShowOlder] = createSignal(false);
   // An older run is selected from its own list; keep its record without another read.
   const [olderSelection, setOlderSelection] = createSignal<TimedRun | null>(null);
-  // The newest update, unless it is still running or failed: then the newest side-by-side
-  // update with stage timings, which has the most to show.
+  // The newest update when it is running, failed or partly failed: its outcome matters most.
+  // Otherwise the newest side-by-side update with stage timings, which has the most to show.
   const preferred = () => {
     const newest = attempts()[0];
-    return newest && newest.run.status !== "succeeded"
+    return newest &&
+      (newest.run.status !== "succeeded" ||
+        newest.run.steps.some((step) => step.status === "failed"))
       ? newest
       : (attempts().find((entry) => entry.timing.updater === "release" && entry.staged) ??
           newest ??
