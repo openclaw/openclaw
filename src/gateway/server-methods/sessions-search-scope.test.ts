@@ -379,6 +379,12 @@ test("recall intersects tool visibility and sharing over mixed physical owners",
             if (visibility !== "agent") {
               allowed.add(foreignChild);
             }
+            if (restriction.sandboxed) {
+              allowed.add(archived);
+              if (!visibility || (visibility !== "agent" && crossAgent)) {
+                allowed.add(foreign);
+              }
+            }
             if (!childrenOnly && visibility !== "tree") {
               allowed.add(archived).add(invited).add("global");
               if (!visibility || (visibility === "all" && crossAgent)) {
@@ -469,7 +475,7 @@ test("recall keeps transcript order after a committed visibility change", async 
 });
 
 test.each([false, true])(
-  "agent recall retains child-only visibility (sandboxed: %s)",
+  "agent recall preserves tree policy and admits sandbox creator reads (sandboxed: %s)",
   async (sandboxed) => {
     await withSearchState(async () => {
       const owner = ensureProfileForEmail("recall-tree@example.test").id;
@@ -486,7 +492,7 @@ test.each([false, true])(
         spawnedBy: requesterSessionKey,
         spawnDepth: 1,
       });
-      await seed("main", "other", owner, "needle");
+      const independent = await seed("main", "other", owner, "needle");
       const result = await search(requestContext(cfg), identifiedClient(owner), {
         query: "needle",
         recall: {
@@ -498,7 +504,9 @@ test.each([false, true])(
         },
       });
       expect(result.ok, result.error?.message).toBe(true);
-      expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([child]);
+      expect(result.payload?.results.map((hit) => hit.sessionKey).toSorted()).toEqual(
+        (sandboxed ? [child, independent] : [child]).toSorted(),
+      );
     });
   },
 );

@@ -43,6 +43,8 @@ export type SessionVisibilityDecisionRow = {
   parentSessionKey?: string;
   /** Canonical Gateway relationship projection; raw display lineage is not a fallback when present. */
   childOwnerSessionKeys?: readonly string[];
+  /** Prepared creator match from the authenticated reader, never assigned ownership. */
+  requesterCreated?: boolean;
 };
 export type SessionVisibilityDenialReason =
   | "agent_to_agent_disabled"
@@ -80,6 +82,8 @@ type SessionVisibilityDecisionParams = {
   sessionReadAgentOnly?: boolean;
   watch?: boolean;
   visibility: SessionVisibilityDecisionMode;
+  /** Read-only visibility before the sandbox's spawned-tree clamp. */
+  creatorReadVisibility?: SessionVisibilityDecisionMode;
   a2aPolicy: SessionVisibilityDecisionPolicy;
 };
 
@@ -164,6 +168,21 @@ export function createSessionVisibilityDecisionChecker(params: SessionVisibility
           ["runtime.sessionReadAgentOnly"],
           ["requesterAgentId", "targetAgentId"],
         );
+      }
+      if (
+        params.action !== "send" &&
+        row.requesterCreated &&
+        targetSessionKey !== "global" &&
+        targetSessionKey !== "unknown" &&
+        params.creatorReadVisibility &&
+        params.creatorReadVisibility !== "self" &&
+        params.visibility !== "self" &&
+        (!isCrossAgent ||
+          (params.creatorReadVisibility === "all" &&
+            params.a2aPolicy.enabled &&
+            params.a2aPolicy.isAllowed(requesterAgentId, targetAgentId)))
+      ) {
+        return { allowed: true };
       }
       const isRequesterOwned =
         rowOwnedByRequester(row, params.requesterSessionKey) ||

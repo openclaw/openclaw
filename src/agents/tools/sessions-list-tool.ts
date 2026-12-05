@@ -161,7 +161,12 @@ export function createSessionsListTool(opts?: {
         restrictToSpawned,
         sessionVisibility: visibility,
         a2aPolicy,
-      } = resolveSessionToolContext(opts);
+        creatorReadProfileId,
+        creatorReadVisibility,
+      } = resolveSessionToolContext(
+        opts,
+        resolveGatewayToolOperatorSelection().operatorAuthority?.profileId,
+      );
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
         sessionKey: effectiveRequesterKey,
@@ -226,6 +231,7 @@ export function createSessionsListTool(opts?: {
         mainSessionKey,
         sessionReadAgentOnly: opts?.sessionReadAgentOnly,
         visibility,
+        creatorReadVisibility,
         a2aPolicy,
       });
       const visibleReference = (key: string, parentSessionKey?: string) => {
@@ -281,8 +287,8 @@ export function createSessionsListTool(opts?: {
             hasBoard: typeof params.hasBoard === "boolean" ? params.hasBoard : undefined,
             includeDerivedTitles: false,
             includeLastMessage: false,
-            includeGlobal: !restrictToSpawned,
-            includeUnknown: !restrictToSpawned,
+            includeGlobal: !restrictToSpawned && !creatorReadProfileId,
+            includeUnknown: !restrictToSpawned && !creatorReadProfileId,
             spawnedBy: restrictToSpawned ? effectiveRequesterKey : undefined,
           },
         });
@@ -347,6 +353,11 @@ export function createSessionsListTool(opts?: {
             spawnedBy: readStringValue(entry.spawnedBy),
             parentSessionKey: readStringValue(entry.parentSessionKey),
             childOwnerSessionKeys: entry.childOwnerSessionKeys,
+            requesterCreated: Boolean(
+              creatorReadProfileId &&
+              entry.createdActor?.identity?.type === "profile" &&
+              entry.createdActor.identity.id === creatorReadProfileId,
+            ),
           });
           const kind = classifySessionListKind(entry);
           if (
@@ -612,7 +623,7 @@ export function createSessionsListTool(opts?: {
           : {
               mode: visibility,
               restricted: true,
-              warning: `Session visibility is restricted (effective tools.sessions.visibility=${visibility}: ${describeSessionVisibilityScope(visibility, { spawnRestricted: restrictToSpawned })}). Sessions outside that scope are omitted from results and count.`,
+              warning: `Session visibility is restricted (effective tools.sessions.visibility=${visibility}: ${creatorReadProfileId ? "current session, own spawn subtree, and sessions created by the requesting user (read-only; agent policy still applies)" : describeSessionVisibilityScope(visibility, { spawnRestricted: restrictToSpawned })}). Sessions outside that scope are omitted from results and count.`,
             };
 
       const finalize = (visible: readonly boolean[]) => {

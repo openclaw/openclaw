@@ -29,7 +29,10 @@ import {
   readToolStringParam,
   ToolInputError,
 } from "./common.js";
-import { wrapGatewayPersonalToolExecution } from "./gateway-caller-context.js";
+import {
+  wrapGatewayPersonalToolExecution,
+  resolveGatewayToolOperatorSelection,
+} from "./gateway-caller-context.js";
 import {
   callAgentToolGatewayRequest,
   type AgentToolGatewayRequestCaller as GatewayCaller,
@@ -260,7 +263,12 @@ export function createSessionsSearchTool(opts?: {
           restrictToSpawned,
           sessionVisibility: visibility,
           a2aPolicy,
-        } = resolveSessionToolContext(opts);
+          creatorReadProfileId,
+          creatorReadVisibility,
+        } = resolveSessionToolContext(
+          opts,
+          resolveGatewayToolOperatorSelection().operatorAuthority?.profileId,
+        );
         // Host-bound and self scopes already identify the complete search universe.
         // Reuse targeted authorization instead of enumerating unrelated sessions.
         const requestedSessionKey =
@@ -348,6 +356,8 @@ export function createSessionsSearchTool(opts?: {
             targetAgentId: agentId,
             targetSessionKey: key,
             requesterOwned,
+            creatorReadProfileId,
+            creatorReadVisibility,
             visibility,
             a2aPolicy,
             callGateway: gatewayCall,

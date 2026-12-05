@@ -745,10 +745,22 @@ These scopes remain the read and control boundary. An explicit per-agent
 The `agent` scope does not include children owned by another agent.
 Keep explicit `tree` when relying on its owned native/ACP child exception, or
 use the default `all` with the appropriate `tools.agentToAgent` policy. A sandboxed
-caller under the default spawned-only session
-tool clamp stays limited to its spawn subtree. Incognito sessions remain hidden
-from every cross-session tool. Ambient group watches still add activity notices
-and prompt hints; they do not grant access.
+caller under the default spawned-only session tool clamp can also list, read,
+search, and inspect sessions created by its authenticated human requester.
+Reassigning a session's owner does not change its creator. This read-only access
+does not permit sending, changing models, or other session mutations. Explicit
+`self`, same-agent `agent` scope, agent-to-agent policy, sharing, and host-bound
+read limits still apply. Runs without an authenticated requester keep the spawn
+subtree limit. Incognito sessions remain hidden from every cross-session tool.
+Ambient group watches still add activity notices and prompt hints; they do not
+grant access.
+
+**Shared-session disclosure:** When you ask the agent to read private material in
+a shared session, the retrieved tool result is saved in that session's transcript.
+Other people who can read that transcript may see more private content than the
+agent includes in its final answer. Creator-scoped reads use the authenticated
+requester's creator identity, not the session's assigned owner; they do not keep
+retrieved content private from the shared session's readers.
 
 <a id="further-reading" />
 

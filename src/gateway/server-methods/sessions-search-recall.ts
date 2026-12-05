@@ -2,10 +2,7 @@ import type {
   SessionsSearchParams,
   SessionsSearchResult,
 } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  createSessionVisibilityRowChecker,
-  resolveSessionToolContext,
-} from "../../agents/tools/sessions-helpers.js";
+import { resolveSessionToolContext } from "../../agents/tools/sessions-helpers.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import { compareSessionTranscriptSearchHits } from "../../config/sessions/session-transcript-search-policy.js";
 import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
@@ -13,6 +10,7 @@ import {
   resolveConfiguredSessionStoreTargets,
   type SessionStoreTarget,
 } from "../../config/sessions/targets.js";
+import { createSessionVisibilityDecisionChecker } from "../../plugin-sdk/session-visibility-internal.js";
 import { createAgentToAgentPolicy } from "../../plugin-sdk/session-visibility.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import {
@@ -63,25 +61,41 @@ export async function searchRecallSessionTranscripts(params: {
     select: (key: string) => SelectionRow | undefined,
   ) => {
     const { cfg, policyConfig, rowContext } = read.state;
-    const context = resolveSessionToolContext({
-      config: cfg,
-      agentId: recall.requesterAgentId,
-      agentSessionKey: recall.requesterSessionKey,
-      sandboxed: recall.sandboxed,
-    });
+    const sharing =
+      params.client === undefined
+        ? undefined
+        : prepareProjectedSessionSharing({
+            cfg: policyConfig,
+            client: params.client,
+            isMember: ({ agentId, storePath, storeKey }, id) =>
+              read.hasMembership(storePath, storeKey, id, agentId),
+          });
+    const context = resolveSessionToolContext(
+      {
+        config: cfg,
+        agentId: recall.requesterAgentId,
+        agentSessionKey: recall.requesterSessionKey,
+        sandboxed: recall.sandboxed,
+      },
+      sharing?.identity?.id,
+    );
     const restrictToSpawned = context.restrictToSpawned || recall.restrictToSpawned;
     const checker = (
       visibility: typeof context.sessionVisibility,
       mainSessionKey: string | undefined,
       a2aPolicy: typeof context.a2aPolicy,
     ) =>
-      createSessionVisibilityRowChecker({
+      createSessionVisibilityDecisionChecker({
         action: "history",
         defaultAgentId: recall.requesterAgentId,
         requesterAgentId: recall.requesterAgentId,
         requesterSessionKey: context.effectiveRequesterKey,
         mainSessionKey,
         visibility,
+        creatorReadVisibility:
+          visibility === "self" || visibility === "agent"
+            ? visibility
+            : context.creatorReadVisibility,
         a2aPolicy,
       });
     const current = checker(context.sessionVisibility, context.mainSessionKey, context.a2aPolicy);
@@ -94,15 +108,6 @@ export async function searchRecallSessionTranscripts(params: {
       : undefined;
     const now = Date.now();
     const subagentRuns = rowContext.subagentRuns.atTime(now);
-    const sharing =
-      params.client === undefined
-        ? undefined
-        : prepareProjectedSessionSharing({
-            cfg: policyConfig,
-            client: params.client,
-            isMember: ({ agentId, storePath, storeKey }, id) =>
-              read.hasMembership(storePath, storeKey, id, agentId),
-          });
     return keys.map((key) => {
       if (isIncognitoSessionKey(key) || key === "unknown") {
         return false;
@@ -113,6 +118,7 @@ export async function searchRecallSessionTranscripts(params: {
           key !== "global" ||
           target.agentId !== recall.requesterAgentId ||
           restrictToSpawned ||
+          context.creatorReadProfileId ||
           (owner.kind !== "none" &&
             (owner.kind !== "configured" || owner.agentId !== target.agentId))
         ) {
@@ -145,7 +151,12 @@ export async function searchRecallSessionTranscripts(params: {
       ) {
         return false;
       }
-      const facts = { key, agentId: row.agentId, childOwnerSessionKeys };
+      const facts = {
+        key,
+        agentId: row.agentId,
+        childOwnerSessionKeys,
+        requesterCreated: sharing?.isCreator(row.entry.createdActor) === true,
+      };
       return current.check(facts).allowed && requested?.check(facts).allowed !== false;
     });
   };

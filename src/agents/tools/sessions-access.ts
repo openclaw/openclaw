@@ -61,7 +61,10 @@ type SessionToolActionFact = "committed" | "conflict" | "no-op" | "scheduled";
 
 type DescribedSessionVisibilityRow = SessionVisibilityRow & { sessionId?: string };
 
-function readDescribedSessionVisibilityRow(value: unknown): DescribedSessionVisibilityRow | null {
+function readDescribedSessionVisibilityRow(
+  value: unknown,
+  profileId?: string,
+): DescribedSessionVisibilityRow | null {
   if (!isRecord(value)) {
     return null;
   }
@@ -71,6 +74,13 @@ function readDescribedSessionVisibilityRow(value: unknown): DescribedSessionVisi
   }
   return {
     key,
+    requesterCreated: Boolean(
+      profileId &&
+      isRecord(value.createdActor) &&
+      isRecord(value.createdActor.identity) &&
+      value.createdActor.identity.type === "profile" &&
+      value.createdActor.identity.id === profileId,
+    ),
     agentId: normalizeOptionalString(value.agentId),
     ownerSessionKey: normalizeOptionalString(value.ownerSessionKey),
     spawnedBy: normalizeOptionalString(value.spawnedBy),
@@ -218,6 +228,8 @@ export async function resolveSessionToolAccess(params: {
   targetAgentId: string;
   targetSessionKey: string;
   requesterOwned: boolean;
+  creatorReadProfileId?: string;
+  creatorReadVisibility?: SessionToolsVisibility;
   visibility: SessionToolsVisibility;
   a2aPolicy: AgentToAgentPolicy;
   readConfig?: () => OpenClawConfig;
@@ -293,6 +305,7 @@ export async function resolveSessionToolAccess(params: {
         : params.mainSessionKey,
       explicitTargetAgentOwnership: !parseAgentSessionKey(authorizationTargetSessionKey),
       watch: params.watch,
+      creatorReadVisibility: params.creatorReadVisibility,
       visibility: cfg
         ? resolveEffectiveSessionToolsVisibility({ cfg, sandboxed: params.sandboxed === true })
         : params.visibility,
@@ -301,10 +314,11 @@ export async function resolveSessionToolAccess(params: {
         : params.a2aPolicy,
     });
   };
-  const check = (requesterOwned: boolean) =>
+  const check = (requesterOwned: boolean, requesterCreated = false) =>
     createChecker().check({
       key: authorizationTargetSessionKey,
       agentId: params.targetAgentId,
+      requesterCreated,
       ...(requesterOwned ? { spawnedBy: params.requesterSessionKey } : {}),
     });
   const finish = (requesterOwned: boolean) => {
@@ -349,7 +363,10 @@ export async function resolveSessionToolAccess(params: {
   const requesterOwnedAccess = check(true);
   // Ownership proof can only widen tree visibility; do not let an operational
   // lookup failure replace a deterministic self/A2A policy denial.
-  if (!requesterOwnedAccess.allowed) {
+  if (
+    !requesterOwnedAccess.allowed &&
+    !check(false, Boolean(params.creatorReadProfileId)).allowed
+  ) {
     return initial.allowed ? finish(false) : deny(initial);
   }
   if (authorizationTargetSessionKey === params.targetSessionKey) {
@@ -360,11 +377,15 @@ export async function resolveSessionToolAccess(params: {
         method: "sessions.describe",
         params: { key: params.targetSessionKey, agentId: params.targetAgentId },
       });
-      const row = readDescribedSessionVisibilityRow(described?.session);
+      const row = readDescribedSessionVisibilityRow(
+        described?.session,
+        params.creatorReadProfileId,
+      );
       if (
         row?.key === params.targetSessionKey &&
         (row.agentId ?? parseAgentSessionKey(row.key)?.agentId) === params.targetAgentId &&
         (row.childOwnerSessionKeys !== undefined ||
+          params.creatorReadProfileId ||
           (params.action === "history" && params.displayAction !== "search"))
       ) {
         // Protocol-v4 Gateways published display-only empty owner arrays after

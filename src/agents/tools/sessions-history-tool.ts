@@ -45,7 +45,10 @@ import {
   readToolStringParam,
   ToolInputError,
 } from "./common.js";
-import { wrapGatewayPersonalToolExecution } from "./gateway-caller-context.js";
+import {
+  wrapGatewayPersonalToolExecution,
+  resolveGatewayToolOperatorSelection,
+} from "./gateway-caller-context.js";
 import {
   callAgentToolGatewayRequest,
   type AgentToolGatewayRequestCaller,
@@ -578,7 +581,12 @@ export function createSessionsHistoryTool(opts?: {
         restrictToSpawned,
         sessionVisibility: visibility,
         a2aPolicy,
-      } = resolveSessionToolContext(opts);
+        creatorReadProfileId,
+        creatorReadVisibility,
+      } = resolveSessionToolContext(
+        opts,
+        resolveGatewayToolOperatorSelection().operatorAuthority?.profileId,
+      );
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
         sessionKey: effectiveRequesterKey,
@@ -673,6 +681,8 @@ export function createSessionsHistoryTool(opts?: {
         targetAgentId,
         targetSessionKey: resolvedKey,
         requesterOwned: visibleSession.requesterOwned,
+        creatorReadProfileId,
+        creatorReadVisibility,
         visibility,
         a2aPolicy,
         callGateway: gatewayCall,

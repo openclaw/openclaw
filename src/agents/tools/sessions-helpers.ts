@@ -7,6 +7,7 @@ import {
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewaySessionRow } from "../../gateway/session-utils.types.js";
+import { resolveSessionToolsVisibility } from "../../plugin-sdk/session-visibility.js";
 import { parseRawSessionConversationRef } from "../../sessions/session-key-utils.js";
 import { stringEnum } from "../schema/typebox.js";
 import {
@@ -109,29 +110,46 @@ export type GatewaySessionListRow = Omit<
 
 export type SessionListRow = Static<typeof SessionListRowSchema>;
 
-export function resolveSessionToolContext(opts?: {
-  agentId?: string;
-  agentSessionKey?: string;
-  sessionReadScopeKey?: string;
-  requesterAgentIdOverride?: string;
-  sandboxed?: boolean;
-  config?: OpenClawConfig;
-}) {
+export function resolveSessionToolContext(
+  opts?: {
+    agentId?: string;
+    agentSessionKey?: string;
+    sessionReadScopeKey?: string;
+    requesterAgentIdOverride?: string;
+    sandboxed?: boolean;
+    config?: OpenClawConfig;
+  },
+  readRequesterProfileId?: string,
+) {
   const cfg = opts?.config ?? getRuntimeConfig();
+  const sandbox = resolveSandboxedSessionToolContext({
+    cfg,
+    agentSessionKey: opts?.sessionReadScopeKey ?? opts?.agentSessionKey,
+    requesterAgentId: opts?.requesterAgentIdOverride ?? opts?.agentId,
+    sandboxed: opts?.sandboxed,
+  });
+  const configuredVisibility = resolveSessionToolsVisibility(cfg);
+  const creatorReadProfileId =
+    opts?.sandboxed &&
+    sandbox.visibility === "spawned" &&
+    !opts.sessionReadScopeKey &&
+    configuredVisibility !== "self"
+      ? readRequesterProfileId
+      : undefined;
   return {
     cfg,
+    ...sandbox,
+    creatorReadProfileId,
+    creatorReadVisibility: creatorReadProfileId ? configuredVisibility : undefined,
+    // Discovery must not discard creator rows before the visibility owner sees them.
+    restrictToSpawned: sandbox.restrictToSpawned && !creatorReadProfileId,
     a2aPolicy: createAgentToAgentPolicy(cfg, { sandboxed: opts?.sandboxed }),
     // Only read-tool constructors accept this host-bound scope. The temporary
     // auxiliary run keeps its execution identity but can read just the observed session.
-    sessionVisibility: opts?.sessionReadScopeKey
-      ? ("self" as const)
-      : resolveEffectiveSessionToolsVisibility({ cfg, sandboxed: opts?.sandboxed === true }),
-    ...resolveSandboxedSessionToolContext({
-      cfg,
-      agentSessionKey: opts?.sessionReadScopeKey ?? opts?.agentSessionKey,
-      requesterAgentId: opts?.requesterAgentIdOverride ?? opts?.agentId,
-      sandboxed: opts?.sandboxed,
-    }),
+    sessionVisibility:
+      opts?.sessionReadScopeKey || (readRequesterProfileId && configuredVisibility === "self")
+        ? ("self" as const)
+        : resolveEffectiveSessionToolsVisibility({ cfg, sandboxed: opts?.sandboxed === true }),
   };
 }
 

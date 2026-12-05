@@ -226,7 +226,12 @@ export function createSessionStatusTool(opts?: {
         restrictToSpawned,
         sessionVisibility,
         a2aPolicy,
-      } = resolveSessionToolContext(opts);
+        creatorReadProfileId,
+        creatorReadVisibility,
+      } = resolveSessionToolContext(
+        opts,
+        params.model === undefined ? operatorSelection.operatorAuthority?.profileId : undefined,
+      );
       const requesterAgentId = resolveSessionAgentIds({
         config: cfg,
         sessionKey: opts?.agentSessionKey ?? effectiveRequesterKey,
@@ -281,6 +286,8 @@ export function createSessionStatusTool(opts?: {
             action: "status",
             requesterAgentId,
             requesterSessionKey: visibilityRequesterKey,
+            creatorReadProfileId,
+            creatorReadVisibility,
             mainSessionKey,
             visibility: sessionVisibility,
             a2aPolicy,
