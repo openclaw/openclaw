@@ -37,6 +37,18 @@ function history(usages: Array<number | undefined>) {
   return usages.map((usage, index) => run(index, usage)).toReversed();
 }
 
+function offerAfterMatchingRuns(message: string) {
+  const candidate = { ...job, message };
+  const definition = scriptEvidenceDefinition(candidate);
+  return compareCronJobWithScript(
+    candidate,
+    history([72, 93, 81, 87, 70, 92, 77, 88]).map(({ entry, evidence }) => ({
+      entry,
+      evidence: { ...evidence, definition },
+    })),
+  );
+}
+
 async function runScript(script: string, output: string) {
   const exec = async () => ({ status: "completed", exitCode: 0, aggregated: output });
   return (await vm.runInNewContext(`(async () => {\n${script}\n})()`, { exec })) as {
@@ -61,26 +73,33 @@ describe("compareCronJobWithScript", () => {
   });
 
   it("keeps an unseen exception on the agent even when every recorded decision matches", () => {
-    const offerFor = (message: string) => {
-      const candidate = { ...job, message };
-      const definition = scriptEvidenceDefinition(candidate);
-      return compareCronJobWithScript(
-        candidate,
-        history([72, 93, 81, 87, 70, 92, 77, 88]).map(({ entry, evidence }) => ({
-          entry,
-          evidence: { ...evidence, definition },
-        })),
-      );
-    };
     const prompt = job.message.replace(
       "say so",
       "say so, like: Disk usage is 91%, above the 85% limit",
     );
-    expect(offerFor(prompt)?.checkedRuns).toBe(6);
+    expect(offerAfterMatchingRuns(prompt)?.checkedRuns).toBe(6);
     expect(
-      offerFor(prompt.replace("85, say so", "85 except at exactly 90%, say so")),
+      offerAfterMatchingRuns(prompt.replace("85, say so", "85 except at exactly 90%, say so")),
     ).toBeUndefined();
-    expect(offerFor(prompt + " Maintenance windows are silent.")).toBeUndefined();
+    expect(offerAfterMatchingRuns(prompt + " Maintenance windows are silent.")).toBeUndefined();
+  });
+
+  it("binds a named metric to the printed reading, not to an unrelated or converted field", () => {
+    const prompt = [
+      "Run `cat disk.txt`. Alert if the allocation skew is at or above 85%.",
+      'For an alert, say "Allocation skew: N%." with N replaced by the reading.',
+      "Otherwise stay quiet.",
+      "Example reply: “Allocation skew is 91%, above the 85% limit.”",
+    ].join(" ");
+    expect(offerAfterMatchingRuns(prompt)?.checkedRuns).toBe(6);
+    expect(
+      offerAfterMatchingRuns(prompt.replace("the allocation skew", "the free space")),
+    ).toBeUndefined();
+    expect(
+      offerAfterMatchingRuns(prompt.replace("the allocation skew", "twice the allocation skew")),
+    ).toBeUndefined();
+    expect(offerAfterMatchingRuns(prompt.replace("N%.", "N seconds."))).toBeUndefined();
+    expect(offerAfterMatchingRuns(prompt + "\nNever repeat the call on holidays.")).toBeUndefined();
   });
 
   it("makes no offer from quiet runs, past a run it could not check, or after an edit", () => {

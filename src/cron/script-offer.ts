@@ -31,27 +31,30 @@ const REPLAYED_EXEC_ARGS = new Set(["command", "workdir", "env", "timeoutSeconds
 const IGNORED_EXEC_ARGS = new Set(["title", "yieldMs"]);
 /** Recording the outcome is what a script's return value does; every other action reads or changes state. */
 const IGNORED_AUTOMATION_ACTIONS = new Set(["record_result"]);
-// Instructions for performing the one recorded call. Nothing here changes when to alert.
-const REPLAY_DIRECTIONS = new Set([
-  "make exactly one direct exec tool call",
-  "use the printed result, then give your final reply immediately",
-  "do not repeat the call, invoke another tool, or add optional arguments",
-]);
-// These are scalar names, not arbitrary prose before the comparator: "twice the reading"
-// and "Monday and the reading" would each change what the script has to compute.
-const READING_NAME =
-  /(?:the )?(?:it|(?:printed |returned )?(?:reading|number|value|result|output)|(?:(?:archive|buffer|cpu|disk|export|import|memory|orchard|queue|spool|storage|supplier) )*(?:usage|depth|backlog|count|price|quote|temperature))/;
+// Each permitted procedural step concerns the same exec, its arguments, or the final reply.
+// A qualifier on one of these steps must not disappear along with it.
+const REPLAY_STEP =
+  /^(?:(?:make|use) (?:exactly )?one (?:direct )?exec (?:tool )?call|use the (?:printed |returned )?(?:result|output|reading)|(?:give|return) (?:your |the )?final reply(?: immediately)?)$/i;
+const PROHIBITED_STEP =
+  /^(?:repeat (?:the|this) (?:exec )?call|(?:invoke|use|call) another tool|(?:add|pass|supply) (?:extra|optional) arguments)$/i;
+const SCALAR = /^(?:it|(?:printed |returned )?(?:reading|number|value|result|output))$/i;
 const COMPARISON =
   /at or above|at least|at or below|at most|greater than|more than|higher than|exceeds?|above|over|less than|lower than|below|under/;
 const NUMBER = /-?\d+(?:\.\d+)?/;
 const UNIT = /(?:\s*%|\s*°[CF]| (?:jobs?|items?|units?|seconds?|bytes|USD(?: per unit)?))?/;
 const CONDITION = new RegExp(
-  `^(?:${READING_NAME.source} (?:is )?)?(${COMPARISON.source}) (${NUMBER.source})${UNIT.source}$`,
+  `^(?:(?:the )?([a-z]+(?: [a-z]+)*?) (?:is )?)?(${COMPARISON.source}) (${NUMBER.source})(${UNIT.source})$`,
   "i",
 );
-// An unquoted example is usable only if its entire text describes a sample number, not a rule.
+// A literal field with an explicit N substitution names the unmodified reading. Do not infer
+// aliases from similar words in the command, the agent’s observed replies, or the job name.
+const ALERT_FIELD = new RegExp(
+  `^([a-z]+(?: [a-z]+)*?)(?: is |: )(?:(\\$)N( per unit)?|N(${UNIT.source}))\\.?$`,
+  "i",
+);
+// An unquoted sample must be a numeric example, not another sentence of instructions.
 const EXAMPLE_REPLY = new RegExp(
-  `(?:^|,? )(?:like|example reply): ${READING_NAME.source} is ${NUMBER.source}${UNIT.source}` +
+  `(?:^|,? )(?:like|example reply): (?:[a-z]+ )?[a-z]+ is ${NUMBER.source}${UNIT.source}` +
     `(?:, (?:above|below) the ${NUMBER.source}${UNIT.source} limit)?$`,
   "i",
 );
@@ -167,13 +170,15 @@ type Rule = { args: Record<string, unknown>; limit: Limit };
  * instruction, even in a separate sentence, could be another one.
  */
 function instructedLimit(message: string, args: Record<string, unknown>): Limit | undefined {
-  let limit: Limit | undefined;
+  let comparison: RegExpExecArray | undefined;
   let hasCommand = false;
+  let field: RegExpExecArray | null | undefined;
   for (const part of message.trim().split(/(?<=\.)\s+|;\s+|[\r\n]+/)) {
     const sentence = part.trim().replace(/\.$/, "");
-    const command = /^(?:use exec to )?run (?:this exact (?:read-only )?command: )?(.+)$/i.exec(
-      sentence,
-    )?.[1];
+    const command =
+      /^(?:use exec to )?run (?:(?:this |the )?(?:exact )?(?:read-only )?command: )?(.+)$/i.exec(
+        sentence,
+      )?.[1];
     if (command) {
       if (hasCommand || command.replace(/^`(.+)`$/, "$1") !== args.command) {
         return undefined;
@@ -181,17 +186,42 @@ function instructedLimit(message: string, args: Record<string, unknown>): Limit 
       hasCommand = true;
       continue;
     }
-    if (
-      sentence === `Its entire arguments object is: ${JSON.stringify(args)}` ||
-      REPLAY_DIRECTIONS.has(sentence.toLowerCase()) ||
-      /^(?:otherwise,? (?:stay quiet|(?:reply|return)(?: only)? NO_REPLY)|if there is nothing to report, return only NO_REPLY)$/i.test(
+    const argumentLiteral =
+      /^(?:(?:its|the) (?:entire )?arguments(?: object)? (?:is|are)|use these arguments): (.+)$/i.exec(
         sentence,
-      ) ||
-      /^for an alert, say (?:“[^”]*”|"[^"]*")(?: with N replaced by the reading)?$/i.test(sentence)
+      )?.[1];
+    if (argumentLiteral) {
+      if (argumentLiteral !== JSON.stringify(args)) {
+        return undefined;
+      }
+      continue;
+    }
+    const prohibition = /^(?:do not|never) (.+)$/i.exec(sentence)?.[1];
+    if (
+      (prohibition &&
+        prohibition.split(/, (?:or )?| or /i).every((step) => PROHIBITED_STEP.test(step))) ||
+      sentence.split(/(?:,? then | and then )/i).every((step) => REPLAY_STEP.test(step)) ||
+      /^(?:otherwise,? (?:stay quiet|(?:reply|return)(?: only)? NO_REPLY)|if there is nothing to report, (?:reply|return)(?: only)? NO_REPLY)$/i.test(
+        sentence,
+      )
     ) {
       continue;
     }
-    const decision = sentence.replace(EXAMPLE_REPLY, "");
+    const format =
+      /^for an alert, (?:say|reply) (?:“([^”]*)”|"([^"]*)")( with N replaced by the (?:printed )?(?:reading|value|number))?$/i.exec(
+        sentence,
+      );
+    if (format) {
+      if (field !== undefined) {
+        return undefined;
+      }
+      const literal = format[1] ?? format[2]!;
+      field = format[3] ? ALERT_FIELD.exec(literal) : null;
+      continue;
+    }
+    const decision = sentence
+      .replace(/(?:^|,? )(?:like|example reply): (?:“[^”]*”|"[^"]*")$/i, "")
+      .replace(EXAMPLE_REPLY, "");
     if (!decision && decision !== sentence) {
       continue;
     }
@@ -199,12 +229,38 @@ function instructedLimit(message: string, args: Record<string, unknown>): Limit 
       /^(?:alert|notify)(?: me)? (?:(?:if|when) )?(.+)$/i.exec(decision)?.[1] ??
       /^(?:if|when) (.+), (?:say so|alert|notify(?: me)?)$/i.exec(decision)?.[1];
     const match = condition && CONDITION.exec(condition);
-    if (!match || limit) {
+    if (!match || comparison) {
       return undefined;
     }
-    limit = { operator: LIMIT_OPERATORS[match[1]!.toLowerCase()] ?? ">", value: Number(match[2]) };
+    comparison = match;
   }
-  return limit;
+  if (!comparison) {
+    return undefined;
+  }
+  const [, subject, operator, bound, unit] = comparison;
+  if (subject && !SCALAR.test(subject)) {
+    const name = subject.toLowerCase();
+    const words = name.split(" ");
+    const commandWords =
+      typeof args.command === "string" ? args.command.toLowerCase().split(/[^a-z]+/) : [];
+    const fromCommand = (word: string) => commandWords.includes(word);
+    // The original disk check calls its reading "usage" without an explicit output field.
+    const matchesField = field
+      ? name === field[1]?.toLowerCase()
+      : words.at(-1) === "usage" && words.slice(0, -1).every(fromCommand);
+    // A label cannot redefine the bare command value ("twice the reading"). Interior words
+    // in a compound must name the source, not join the metric to another condition.
+    if (!matchesField || SCALAR.test(words.at(-1)!) || !words.slice(1, -1).every(fromCommand)) {
+      return undefined;
+    }
+  }
+  if (field && unit) {
+    const fieldUnit = field[2] ? `USD${field[3] ?? ""}` : field[4]?.trim();
+    if (fieldUnit && unit.trim().toLowerCase() !== fieldUnit.toLowerCase()) {
+      return undefined;
+    }
+  }
+  return { operator: LIMIT_OPERATORS[operator!.toLowerCase()] ?? ">", value: Number(bound) };
 }
 
 function readValue(run: RunFacts, rule: Pick<Rule, "args">): number | undefined {
