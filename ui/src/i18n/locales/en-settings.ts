@@ -1321,7 +1321,7 @@ const enSettings = {
       saved: "API key saved.",
       verified: "API key saved and verified.",
       checking: "Checking…",
-      checkFailed: "The provider didn’t accept this key. Enter a different one.",
+      checkFailed: "API key saved, but OpenClaw couldn’t verify access.",
       checkBillingFailed:
         "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then use Test access to try again.",
       checkInconclusive:

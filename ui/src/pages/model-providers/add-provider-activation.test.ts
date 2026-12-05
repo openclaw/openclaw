@@ -22,7 +22,7 @@ it.each([
     status: "auth",
     kind: "error",
     reason: "The provider rejected this credential.",
-    feedback: "Enter a different one.",
+    feedback: "API key saved, but OpenClaw couldn’t verify access.",
   },
   {
     status: "timeout",
