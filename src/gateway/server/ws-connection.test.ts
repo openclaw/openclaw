@@ -866,6 +866,7 @@ it.each([
         ? {
             pingWriteState: write === "threw" ? "failed" : write,
             lastPongAgeMs: write === "pending" ? 50_000 : undefined,
+            ...(write === "pending" ? { lastInboundAgeMs: 50_000 } : {}),
             bufferedBytes: 41,
           }
         : {}),
