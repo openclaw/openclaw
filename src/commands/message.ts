@@ -126,13 +126,16 @@ async function runOwnedGatewaySend(
     };
   }
   const receipt = asOptionalRecord(payload);
-  const sendResult =
+  let sendResult: MessageSendResult | undefined;
+  if (
     (receipt?.via === "direct" || receipt?.via === "gateway") &&
     typeof receipt.channel === "string" &&
     typeof receipt.to === "string" &&
     (receipt.mediaUrl === null || typeof receipt.mediaUrl === "string")
-      ? (receipt as MessageSendResult)
-      : undefined;
+  ) {
+    // SAFETY: A core send envelope carries the delivery fields produced by the Gateway handler.
+    sendResult = receipt as MessageSendResult;
+  }
   return {
     kind: "send",
     action: "send",

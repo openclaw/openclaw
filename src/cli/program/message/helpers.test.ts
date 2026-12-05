@@ -33,9 +33,11 @@ const stateOwnerMock = vi.fn(async (options: StateOwnerOptions) => options.runLo
 const readGatewayDispatchConfigMock = vi.fn<() => { gateway?: { mode: "remote" } }>(() => ({}));
 // mock-isolation: Parser fixtures never inspect or acquire the operator state owner.
 vi.mock("../../local-state-owner.js", () => ({ runWithLocalStateOwner: stateOwnerMock }));
+// mock-isolation: Connection selection uses test config without reading operator files.
 vi.mock("../../../config/gateway-dispatch-config.js", () => ({
   readGatewayDispatchConfig: readGatewayDispatchConfigMock,
 }));
+// mock-isolation: Parser fixtures do not load operator config or publish plugin metadata.
 vi.mock("../../command-config-snapshot.js", () => ({
   readCommandConfigSnapshot: async () => ({ snapshot: { config: {} } }),
 }));

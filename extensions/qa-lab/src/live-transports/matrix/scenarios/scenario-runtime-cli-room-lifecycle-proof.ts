@@ -1,4 +1,5 @@
 import { listSessionEntriesAsync } from "openclaw/plugin-sdk/session-store-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { runMatrixQaOpenClawCli } from "./scenario-runtime-cli.js";
 import { readMatrixQaGatewayMatrixAccount } from "./scenario-runtime-config.js";
 import { parseMatrixQaCliJson } from "./scenario-runtime-e2ee-cli-shared.js";
@@ -47,8 +48,8 @@ export async function runMatrixQaCliRoomLifecycleProof(context: MatrixQaScenario
     accountId: sutAccountId,
     configPath: gatewayConfigPath,
   });
-  const state = (await context.gatewayCall("config.get")) as { hash?: string };
-  if (!state.hash) {
+  const state = await context.gatewayCall("config.get");
+  if (!isRecord(state) || typeof state.hash !== "string" || !state.hash) {
     throw new Error("Missing isolated Gateway config hash");
   }
   await context.gatewayCall("config.patch", {
@@ -105,8 +106,14 @@ export async function runMatrixQaCliRoomLifecycleProof(context: MatrixQaScenario
       ],
       timeoutMs: 45_000,
     });
-    const result = parseMatrixQaCliJson(cli) as { messageId?: string; payload?: { via?: string } };
-    if (!result.messageId || result.payload?.via !== "direct") {
+    const result = parseMatrixQaCliJson(cli);
+    if (
+      !isRecord(result) ||
+      typeof result.messageId !== "string" ||
+      !result.messageId ||
+      !isRecord(result.payload) ||
+      result.payload.via !== "direct"
+    ) {
       throw new Error("Matrix CLI did not return its direct transport receipt");
     }
   };
@@ -136,11 +143,15 @@ export async function runMatrixQaCliRoomLifecycleProof(context: MatrixQaScenario
     );
   }
   process.stdout.write(`MATRIX_LIFECYCLE_PROOF replies after CLI route write: ${delivered}/2\n`);
-  const logs = (await context.gatewayCall("logs.tail", { limit: 3000 })) as {
-    lines: string[];
-  };
-  const conflicts = logs.lines.filter((line) =>
-    line.includes("SQLite session entry changed before lifecycle upsert"),
+  const logs = await context.gatewayCall("logs.tail", { limit: 3000 });
+  if (!isRecord(logs) || !Array.isArray(logs.lines) || !logs.lines.length) {
+    throw new Error("Missing Matrix QA Gateway logs");
+  }
+  const conflicts = logs.lines.filter(
+    (line: unknown) =>
+      typeof line === "string" &&
+      line.includes("SQLite session entry ") &&
+      line.includes(" lifecycle upsert for "),
   ).length;
   process.stdout.write(`MATRIX_LIFECYCLE_PROOF SQLite lifecycle upsert conflicts = ${conflicts}\n`);
   if (after.account !== cliAccountId) {
