@@ -32,9 +32,7 @@ export function appendSessionResetBoundary(
     projection,
   );
   const event = buildSessionResetBoundaryEvent({
-    events: loadTranscriptEventsFromDatabase(database, scope.sessionId, {
-      projection: "reset-boundary",
-    }),
+    events: loadTranscriptEventsFromDatabase(database, scope.sessionId),
     ...boundary,
   });
   if (appendTranscriptEventInTransaction(database, scope, event, projection) === false) {
