@@ -136,7 +136,7 @@ const enOpenClawId = {
       "If you have the original key files, restore them on the computer running OpenClaw and restart the Gateway. Or use your recovery kit to move to new keys on that computer.",
     bindingSuperseded: "Newer keys are in use for this claw",
     bindingSupersededDetail:
-      "Its keys were moved on another computer, or a restored backup is older. If you didn't move them, move to new keys now with your recovery kit.",
+      "Moving the Claw or restoring a backup can leave its keys out of sync with OpenClaw ID. If you didn’t move the keys, use your recovery kit to move to new keys on the computer running the Claw.",
     needsLinkCode: "New keys aren't published yet",
     needsLinkCodeDetail: "Publish them so your devices can reach this claw.",
     publishNewKeys: "Publish new keys",
