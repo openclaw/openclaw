@@ -47,7 +47,7 @@ const enMcpApp = {
       sandboxTimedOut: "This app took too long to load. Try again.",
       sandboxUnavailable: "The app’s display frame wasn’t available.",
       initializationTimedOut: "This app took too long to load. Try again.",
-      requestFailed: "Couldn’t complete this app request. Try again.",
+      requestFailed: "OpenClaw couldn’t confirm that this app request succeeded.",
       unsupportedResources: "This app returned a resource list OpenClaw can’t read.",
       invalidSandboxUrl: "OpenClaw couldn’t use the address for displaying this app.",
     },
