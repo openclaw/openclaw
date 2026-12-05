@@ -1832,7 +1832,8 @@ const enSettings = {
       triggerWordsUnavailable: "Voice wake trigger editing is not enabled on this Gateway.",
       triggerWordsError: "Couldn’t save trigger words. Try again. {error}",
       triggerWordsLoadError: "Couldn’t load trigger words. Try again. {error}",
-      triggerWordsSaveFailed: "Couldn’t save trigger words. Try again.",
+      triggerWordsSaveFailed:
+        "OpenClaw couldn’t confirm the save, but your trigger word edits are still here. Edit the trigger words to save again.",
       triggerWordsLoadFailed: "Couldn’t load trigger words. Try again.",
       triggerWordsDisconnected:
         "Trigger words have not been saved. Your edits are retained. Reconnect to this Gateway, then retry.",
