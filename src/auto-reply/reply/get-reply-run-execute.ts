@@ -13,7 +13,6 @@ import {
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
-import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
 import {
@@ -51,6 +50,7 @@ import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { PreparedReplyRunAdmission } from "./get-reply-run-admission.js";
 import {
   buildPersistedMediaImageLayout,
+  resolveReplyOwnerPromptNumbers,
   suppressUnresolvedPromptMedia,
   updateRoomEventAmbientTranscriptWatermark,
 } from "./get-reply-run-helpers.js";
@@ -645,10 +645,9 @@ export async function executePreparedReplyRun(
           ? timeoutMs
           : undefined,
       blockReplyBreak: resolvedBlockStreamingBreak,
-      ownerNumbers: resolveOwnerPromptNumbers({
-        ownerNumbers: command.ownerList,
-        senderId: command.senderId,
-        senderIsOwner: command.senderIsOwner,
+      ownerNumbers: resolveReplyOwnerPromptNumbers(cfg, command, replyRoute, {
+        sessionEntry: preparedSessionState.sessionEntry,
+        isInternalTurn: (ctx.InternalTurnSource ?? sessionCtx.InternalTurnSource) !== undefined,
       }),
       inputProvenance,
       ...(opts?.suppressNextUserMessagePersistence
