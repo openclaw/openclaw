@@ -7,7 +7,7 @@ const runtime = registerNewSessionRuntimeEnglish.catalog.newSession;
 // Session setup messages load with their consumers instead of every UI startup.
 const enNewSessionSetup = {
   newSession: {
-    incognitoPermissionDenied: "You don’t have permission to start an Incognito session.",
+    incognitoPermissionDenied: "You need admin access to start an Incognito session.",
     fullAccessPermissionDenied: "You don’t have permission to turn on Full access.",
     openClawWorker: "Cloud device",
     deviceFolder: "Existing folder",
