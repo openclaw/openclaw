@@ -1,8 +1,12 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { resolveConfigPathCandidate, resolveStateDir } from "../config/paths.js";
+import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { readLockPayloadSync, resolveGatewayLockPaths } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
 import { readGatewayOwnerLeaseFromDatabase } from "../infra/gateway-owner-lease.read.js";
+import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { formatPortDiagnostics } from "../infra/ports-format.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { probePortUsage } from "../infra/ports-probe.js";
@@ -23,6 +27,7 @@ import {
   isPidDefinitelyDead,
 } from "../shared/pid-alive.js";
 import { sleep } from "../utils.js";
+import { parseLaunchctlJob } from "./launchctl-job.js";
 import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
 import {
   execLaunchctl,
@@ -31,7 +36,10 @@ import {
 } from "./launchd-exec.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { recordLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
-import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "./launchd-plist.js";
+import {
+  LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS,
+  readLaunchAgentProgramArgumentsFromFile,
+} from "./launchd-plist.js";
 import { scheduleDetachedLaunchdMaintenancePark } from "./launchd-restart-handoff.js";
 import {
   probeLaunchAgentState,
@@ -40,6 +48,7 @@ import {
   resolveLaunchAgentGatewayContext,
   resolveLaunchAgentGuiDomain,
 } from "./launchd-runtime.js";
+import { resolveLaunchAgentEnvironmentReadOptions } from "./launchd-service-files.js";
 import { formatLine } from "./output.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
@@ -365,20 +374,75 @@ export async function stopLaunchAgent({
   );
 }
 
+// Gateway startup can move its target through these keys in a trusted dotenv or config `env`
+// (the same rule as resolveLauncherConfig in src/update/launcher-config.ts).
+const GATEWAY_SELECTOR_TEXT =
+  /\b(?:OPENCLAW_(?:CONFIG_PATH|STATE_DIR|PROFILE|HOME)|HOME|USERPROFILE)\b|\$include/;
+
+/** The target `env` selects, unless a file Gateway startup reads may select another one. */
+function resolveUnmovedGatewaySelection(
+  env: GatewayServiceEnv,
+): { config: string; stateDir: string } | undefined {
+  const selection = { config: resolveConfigPath(env), stateDir: resolveStateDir(env) };
+  for (const file of [
+    selection.config,
+    path.join(selection.stateDir, ".env"),
+    path.join(path.dirname(selection.config), ".env"),
+    path.join(resolveRequiredHomeDir(env, os.homedir), ".config", "openclaw", "gateway.env"),
+  ]) {
+    let text: string;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    if (GATEWAY_SELECTOR_TEXT.test(text)) {
+      return undefined;
+    }
+  }
+  return selection;
+}
+
 /**
- * Ancestry alone also matches a separate Gateway started from inside the job's
- * process tree (an agent exec, a test harness). Park only when the job's own
- * definition selects the state and config this process refused to open.
+ * Ancestry also matches a separate Gateway started from inside the job's process tree (an agent
+ * exec, a test harness). Skip parking only on positive evidence that the job serves another
+ * instance. An unreadable definition, or one whose startup dotenv/config files may move its
+ * selection, parks as before.
  */
-async function launchAgentDefinitionServesCurrentState(env: GatewayServiceEnv): Promise<boolean> {
-  const command = await readLaunchAgentProgramArguments(env);
+async function launchAgentServesAnotherGateway(
+  env: GatewayServiceEnv,
+  serviceTarget: string,
+): Promise<boolean> {
+  // Read the definition launchd registered: the caller's own HOME may point elsewhere.
+  const printed = await execLaunchctl(["print", serviceTarget]);
+  let plistPath: string | undefined;
+  try {
+    plistPath =
+      printed.code === 0
+        ? parseLaunchctlJob(printed.stdout, serviceTarget).fields.get("path")
+        : undefined;
+  } catch {
+    return false;
+  }
+  if (!plistPath || !path.isAbsolute(plistPath)) {
+    return false;
+  }
+  const command = await readLaunchAgentProgramArgumentsFromFile(
+    plistPath,
+    resolveLaunchAgentEnvironmentReadOptions(env, resolveLaunchAgentLabel(env)),
+  );
   if (!command) {
     return false;
   }
   const serviceEnv = mergeGatewayServiceEnv(env, command);
+  if (!command.environment?.HOME?.trim()) {
+    // launchd gives a job without HOME the account's home, not the caller's override.
+    serviceEnv.HOME = os.userInfo().homedir;
+  }
+  const service = resolveUnmovedGatewaySelection(serviceEnv);
   return (
-    resolveStateDir(serviceEnv) === resolveStateDir(env) &&
-    resolveConfigPathCandidate(serviceEnv) === resolveConfigPathCandidate(env)
+    service !== undefined &&
+    (service.stateDir !== resolveStateDir(env) || service.config !== resolveConfigPath(env))
   );
 }
 
@@ -388,7 +452,7 @@ export async function parkCurrentLaunchAgentForMaintenance(): Promise<boolean> {
   const label = resolveLaunchAgentLabel(serviceEnv);
   if (
     !(await isCurrentProcessInsideLaunchdService(label)) ||
-    !(await launchAgentDefinitionServesCurrentState(serviceEnv))
+    (await launchAgentServesAnotherGateway(serviceEnv, `${domain}/${label}`))
   ) {
     return false;
   }
