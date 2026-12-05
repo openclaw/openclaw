@@ -189,8 +189,9 @@ Without a failure route, withheld replies are discarded and logged as
 `reply withheld post=<id> reason=<failure|error|unclassified> route=none`. With
 `failureRoute`, OpenClaw sends a notice through the target channel's normal
 outbound delivery: the mention's post URL, the author's handle, and a redacted
-summary of at most 500 characters. Delivery is best-effort; a failed notice is
-logged with its result and never falls back to X.
+summary of at most 500 characters. The summary is text only. Mentions, attachment
+directives, reply tags, Markdown images, and local file links in it are not acted on. Delivery is
+best-effort; a failed notice is logged with its result and never falls back to X.
 
 ```json5
 {
