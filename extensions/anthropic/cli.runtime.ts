@@ -506,6 +506,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   }
   let completesTurn = false;
   let holdsForInput = false;
+  let priorInputResult = false;
   let failed = false;
   if (message.type === "result") {
     failed = isFailedClaudeResult(message);
@@ -520,7 +521,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       : undefined;
     // A prior input's continuation answers that input, not this one. Without a run ID
     // the queue order is the only correlation, so a failure still ends this turn.
-    const priorInputResult =
+    priorInputResult =
       notifiedTaskId !== undefined &&
       session.taskOwners.get(notifiedTaskId) !== turn.inputUuid &&
       (!failed || runTaskId !== undefined);
@@ -562,7 +563,12 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   // delivered through normal reply hooks without waiting for the children.
   const outputMessage =
     message.type === "result" && !completesTurn
-      ? { ...message, openclaw_interim_result: true }
+      ? {
+          ...message,
+          openclaw_interim_result: true,
+          // Forward a prior input's answer without billing it to this turn.
+          usage: priorInputResult ? undefined : message.usage,
+        }
       : message;
   if (!turn.events.write(outputMessage)) {
     await once(turn.events, "drain", { signal: turn.controller.signal });
@@ -719,7 +725,7 @@ export async function* executeClaudeCli(
       }
       context.registerTurnStatus?.(createClaudeTurnStatus(context, session, turn));
       context.registerTurnInterrupt?.({
-        async interrupt() {
+        async interrupt(reason) {
           context.assertCurrent?.();
           if (session.currentTurn !== turn && turn.sawTerminalResult) {
             return;
@@ -730,6 +736,15 @@ export async function* executeClaudeCli(
           turn.interrupted = true;
           // The host requests this only after a consumed yield or final source-reply result.
           // Native interrupt would persist a false user stop in the resumable transcript.
+          const sourceReply = reason === "source_reply";
+          const usage = sourceReply
+            ? await transport.drainReplyUsage(async (frame) => {
+                if (!turn.events.write(frame)) {
+                  await once(turn.events, "drain", { signal: turn.controller.signal });
+                }
+              })
+            : undefined;
+          turn.controller.signal.throwIfAborted();
           turn.sawTerminalResult = true;
           // Native output owns the session ID; the input ID may still name a fork's parent.
           if (
@@ -738,6 +753,7 @@ export async function* executeClaudeCli(
               subtype: "success",
               is_error: false,
               result: "",
+              ...(sourceReply ? { usage, openclaw_source_reply: true } : {}),
             })
           ) {
             await once(turn.events, "drain", { signal: turn.controller.signal });

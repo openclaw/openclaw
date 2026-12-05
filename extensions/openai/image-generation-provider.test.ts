@@ -405,6 +405,7 @@ describe("openai image generation provider", () => {
 
     it.each([
       ["", "fast-image-host"],
+      ["", "gpt-6-luna"],
       ["x-request-id", "openai/gpt-6-luna"],
       ["request-id", "openai/gpt-6-luna"],
     ])("retries rejection (%s) with %s", async (header, fallback) => {
