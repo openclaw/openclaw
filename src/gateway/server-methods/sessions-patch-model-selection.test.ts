@@ -450,6 +450,7 @@ it.each([
         cfg,
         agentId: "main",
         sessionKey,
+        runtimePolicySessionKey: sessionKey,
         storePath: path.join(state.sessionsDir(), "sessions.json"),
         sessionEntry,
         sessionStore: { [sessionKey]: sessionEntry },

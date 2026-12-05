@@ -212,7 +212,7 @@ export async function inspectGatewayTlsCertificate(
 export async function loadGatewayTlsServerRuntime(
   cfg: GatewayTlsConfig | undefined,
   log?: GatewayTlsLog,
-): Promise<GatewayTlsRuntime> {
+): Promise<GatewayTlsRuntime & ({ enabled: false } | { enabled: true; validFrom: Date })> {
   if (!cfg || cfg.enabled !== true) {
     return { enabled: false };
   }
@@ -230,7 +230,7 @@ export async function loadGatewayTlsServerRuntime(
       : path.join(baseDir, "gateway-key.pem"),
   );
   const caPath = cfg.caPath ? resolveUserPath(cfg.caPath) : undefined;
-  const runtime = { enabled: false, certPath, keyPath };
+  const runtime = { enabled: false, certPath, keyPath } as const;
 
   const hasCert = await pathExists(certPath);
   const hasKey = await pathExists(keyPath);
@@ -298,6 +298,7 @@ export async function loadGatewayTlsServerRuntime(
       enabled: true,
       caPath,
       fingerprintSha256,
+      validFrom: x509.validFromDate,
       tlsOptions,
     };
   } catch (error) {

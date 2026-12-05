@@ -381,7 +381,7 @@ describe("buildAttemptSystemPrompt", () => {
               "## Your Role",
               "Focus: assigned task only.",
               "## Output Format",
-              "No automations/persistent state.",
+              "Schedule only when tasked and allowed.",
               kind === "leaf"
                 ? "Leaf worker: cannot spawn. Assigned task only."
                 : "May delegate descendants for parallel/complex work. Decide local vs child ownership.",
