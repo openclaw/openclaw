@@ -223,7 +223,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
                 commandPath: ["message", action],
                 suppressDoctorStdout: opts.json === true,
                 validateConfigOnly: explicitGateway || !preloadPlugins,
-                measure: (stage, run) => measureCliCommandStartup(stage, run),
+                measure: (stage, runCheck) => measureCliCommandStartup(stage, runCheck),
               });
             });
             const ownerConfig =
