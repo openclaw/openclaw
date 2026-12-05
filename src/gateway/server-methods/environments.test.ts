@@ -284,6 +284,38 @@ it.each([
   },
 );
 
+it("reports unreadable worker ids without hiding healthy environments or advertising unconfirmed nodes", async () => {
+  const service = workerService({
+    listForDisplay: () => ({
+      environments: [workerRecord()],
+      unreadable: [
+        {
+          kind: "unreadable",
+          environmentId: "worker-corrupt",
+          reason: "Saved environment JSON is malformed.",
+        },
+      ],
+    }),
+    readPreparedPoolSummary: () => {
+      throw new Error("incomplete inventory");
+    },
+  });
+  const [ok, payload] = await call(
+    "environments.list",
+    { includePreparedDetails: true },
+    { service, scopes: ["operator.admin"] },
+  );
+  expect(ok).toBe(true);
+  const { environments, preparedPool } = payload as EnvironmentsListResult;
+  expect(environments.map((row) => row.id)).toEqual(["gateway", "worker-1", "worker-corrupt"]);
+  expect(environments.at(-1)).toMatchObject({
+    status: "error",
+    label: expect.stringMatching(/worker-corrupt.*malformed.*repair/),
+  });
+  expect(environments.at(-1)).not.toHaveProperty("worker");
+  expect(preparedPool).toBeUndefined();
+});
+
 it.each([
   ["environments.list", {}, "list", "Error: environment inventory unavailable"],
   [
