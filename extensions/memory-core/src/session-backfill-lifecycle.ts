@@ -404,10 +404,11 @@ export function openSessionBackfillJournal(
       }
       // Live Dreaming, and applies whose receipts a rollback reset, leave the quotation in the
       // corpus without a receipt. Reuse an unowned copy instead of appending a duplicate.
+      // Identical wrapped segments of one source line own their occurrences in order.
       // An unreadable corpus falls through to the append, which reports the failure.
       const corpus = await corpusDay(candidate.day).catch(() => undefined);
       for (
-        let occurrence = 0;
+        let occurrence = candidate.renderedRepeat ?? 0;
         occurrence < (corpus?.count(candidate.rendered) ?? 0);
         occurrence++
       ) {

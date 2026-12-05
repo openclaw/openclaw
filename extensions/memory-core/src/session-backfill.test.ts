@@ -654,6 +654,48 @@ describe("runSessionBackfill", () => {
     ]);
   });
 
+  it("appends a wrapped segment Dreaming left pending even when an identical segment is in the corpus", async () => {
+    const workspaceDir = await createIsolatedWorkspace("wrapped-segment-");
+    const chunk = Array.from({ length: 200 }, () => "lamp")
+      .join(" ")
+      .slice(0, 799);
+    await seedCanonicalTranscript("wrapped", [
+      ...Array.from({ length: 79 }, (_, index) =>
+        ownerMessage(`Router note number ${index + 1} for the uplink.`, "2026-12-04T10:00:00.000Z"),
+      ),
+      // Rendered as two identical 800-character segments of one source line.
+      ownerMessage(`${chunk} ${chunk}`, "2026-12-04T11:00:00.000Z"),
+    ]);
+    await ingestDreamingPhaseSignals({
+      workspaceDir,
+      nowMs: Date.parse("2026-12-04T18:00:00.000Z"),
+      cfg: { agents: { defaults: { workspace: workspaceDir, userTimezone: "UTC" } } },
+      config: { enabled: true, lookbackDays: 7, limit: 20, timezone: "UTC" },
+    } as unknown as Parameters<typeof ingestDreamingPhaseSignals>[0]);
+    const corpusPath = path.join(
+      workspaceDir,
+      "memory",
+      ".dreams",
+      "session-corpus",
+      "2026-12-04.txt",
+    );
+    const segmentLines = async () =>
+      (await fs.readFile(corpusPath, "utf-8")).split("\n").filter((line) => line.includes("lamp"));
+    // The sweep's 80-candidate cap imports the first segment and leaves the second pending.
+    expect(await segmentLines()).toHaveLength(1);
+
+    const applied = await runBackfill(workspaceDir, { apply: true });
+    expect(applied.candidateCount).toBe(1);
+    expect(await segmentLines()).toHaveLength(2);
+    expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
+    expect(await segmentLines()).toHaveLength(2);
+
+    // After a rollback reset, each identical segment reuses its own occurrence.
+    await runBackfill(workspaceDir, { rollback: true });
+    await runBackfill(workspaceDir, { apply: true });
+    expect(await segmentLines()).toHaveLength(2);
+  });
+
   it("resets agent ingestion state when legacy staged entries have no rewind journal", async () => {
     const workspaceDir = await createIsolatedWorkspace("legacy-rollback-");
     await seedOwner("legacy", "The preferred terminal is Ghostty", "2026-04-01T10:00:00.000Z");
