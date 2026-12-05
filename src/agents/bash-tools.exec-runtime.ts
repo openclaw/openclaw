@@ -54,7 +54,11 @@ import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
 import { emitExecProcessCompleted } from "./bash-tools.exec-diagnostics.js";
 import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-host-spawn.js";
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
-import { maybeNotifyOnExit, prepareExecExitNotification } from "./bash-tools.exec-notify.js";
+import {
+  armExecStallNotice,
+  maybeNotifyOnExit,
+  prepareExecExitNotification,
+} from "./bash-tools.exec-notify.js";
 import {
   buildExecExitOutcome,
   buildExecRuntimeErrorOutcome,
@@ -635,14 +639,18 @@ export async function runExecProcess({
     }
   };
 
-  // Sandboxed reads cannot reach host temp files, and durable commands keep their own log.
-  if (!opts.sandbox && !opts.durable) {
-    session.outputFile = openPrivateTempFileStream("openclaw-exec", EXEC_OUTPUT_FILE_MAX_BYTES, {
-      owner: opts.spillOwner,
-    });
-  }
   try {
     releaseOperatorAuthority = operatorAuthority?.retain?.();
+    // Sandboxed reads cannot reach host temp files, and durable commands keep their own log.
+    if (!opts.sandbox && !opts.durable) {
+      session.outputFile = await openPrivateTempFileStream(
+        "openclaw-exec",
+        EXEC_OUTPUT_FILE_MAX_BYTES,
+        {
+          owner: opts.spillOwner,
+        },
+      );
+    }
     const spawnSpec = await prepareSpawnSpec();
     usingPty = spawnSpec.mode === "pty";
     const spawnBase = {
@@ -717,6 +725,9 @@ export async function runExecProcess({
     prepareSandboxCurrent = undefined;
   }
   session.processActivity = managedRun.activity;
+  if (session.notifySessionTarget) {
+    armExecStallNotice(session, opts.subagentSession === true);
+  }
   phase = "running";
   recordDiagnosticToolExecutionDeadline(managedRun.activity.deadlineAtMs);
   session.stdin = managedRun.stdin;

@@ -1,6 +1,11 @@
+import fs from "node:fs/promises";
 import { isUpdateDoctorInspectionReportMode } from "../../commands/doctor/shared/update-phase.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
+import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
+import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import { ignoreMissingPath } from "../../infra/errno.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { sameFsObject } from "../../infra/path-case.js";
 import { buildControlPlaneUpdateRestartHealthPendingResult } from "../../infra/update-control-plane-sentinel.js";
 import { unsafeUpdateRecovery } from "../../infra/update-recovery.js";
 import { recordUpdateRunStep } from "../../infra/update-run-ledger.js";
@@ -61,6 +66,15 @@ import {
   recordUpdatePackageCompletion,
 } from "./update-command-terminal.js";
 import { releaseLaunchedState } from "./update-command-verification.js";
+
+async function sameInstalledFile(left: string | undefined, right: string | undefined) {
+  if (!left || !right) {
+    return false;
+  }
+  const stat = (file: string) => fs.stat(file, { bigint: true }).catch(ignoreMissingPath);
+  const [a, b] = await Promise.all([stat(left), stat(right)]);
+  return Boolean(a?.isFile() && b?.isFile() && a.ino !== 0n && sameFsObject(a, b));
+}
 
 export async function finishUpdate(
   params: FinishUpdateParams,
@@ -528,6 +542,28 @@ async function finishSettledUpdate(
           reason: "service-revalidation-failed",
         });
         throw createFailure(reported, message, { cause: error });
+      }
+      const startup = restartContext.stoppedStartupCommand;
+      if (
+        startup &&
+        !deferPluginConvergence &&
+        // CLI admission also sets the run ID; only a managed handoff has a handoff ID.
+        !params.controlPlaneUpdateSentinelMeta?.handoffId &&
+        process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1" &&
+        !currentServiceStop()?.windowsTaskAutoStartRecovery &&
+        (await sameInstalledFile(
+          startup.programArguments[0],
+          params.packageUpdateNodeRunner ?? process.execPath,
+        )) &&
+        (await sameInstalledFile(
+          resolveServiceEntrypoint(startup),
+          await resolveGatewayInstallEntrypoint(postUpdateRoot),
+        ))
+      ) {
+        resultWithPostUpdate.reason = "manual-gateway-start";
+        resultWithPostUpdate.verification = { serviceRunning: false };
+        await completeMaintenance();
+        return resultWithPostUpdate;
       }
       const notifyRestart = () =>
         writeRestartSentinel(

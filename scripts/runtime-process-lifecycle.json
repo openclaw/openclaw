@@ -15,6 +15,14 @@
       "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
+  "containerEnvFileResource": {
+    "stagedEnvironment": {
+      "owner": "src/infra/container-env-file-staging.ts",
+      "start": "lazy",
+      "retire": "Release the staged environment and its directory descriptors when the container command settles. The shared native spawn broker owns process retirement.",
+      "memory": { "scope": "process-rss", "expectedMiB": 128 }
+    }
+  },
   "controlUiFile": {
     "assetReads": {
       "owner": "src/gateway/server-control-ui-root.ts",

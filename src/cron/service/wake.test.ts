@@ -103,6 +103,7 @@ describe("wake (cron timer)", () => {
   it.each<[CronJob["schedule"], string, string]>([
     [oneShot, "09:00", "09:00"],
     [{ kind: "every", everyMs: 120_000 }, "09:00", "09:00"],
+    [{ kind: "every", everyMs: 86_400_000, anchorMs: 60_000 }, "09:00", "17:00"],
     [{ kind: "cron", expr: "*/5 * * * *", tz: "Etc/UTC" }, "09:01", "09:04"],
   ])(
     "skips a receiver with no in-window occurrence and accepts a later receiver (%j)",

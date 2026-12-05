@@ -15,7 +15,10 @@ import type { GatewayClient } from "../src/gateway/client.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import { readActiveGatewayLockIdentity } from "../src/infra/gateway-lock.js";
 import { writeGatewayRestartIntentSync } from "../src/infra/restart-intent.js";
-import { readSqliteCleanCloseSeal } from "../src/infra/sqlite-clean-close-seal.js";
+import {
+  readSqliteCleanCloseSeal,
+  type SqliteCleanCloseSealRefusal,
+} from "../src/infra/sqlite-clean-close-seal.js";
 import { closeOpenClawAgentDatabasesAsync } from "../src/state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../src/state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseAsync } from "../src/state/openclaw-state-db.js";
@@ -40,6 +43,10 @@ import { awaitGateBeforeSettlement, createDeferred, withinTest } from "./helpers
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const RESUME = "The Gateway restarted while you were working.";
+const MISSING_REQUESTER_NOTICE =
+  "I did not resume this run after the Gateway restarted. " +
+  "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
+  "Send a new message to start the task with your current permissions.";
 const SHELL_CHECKPOINT = "no saved terminal result";
 const shellCases = [
   { cycle: 30, effect: "committed", expected: "Verified the file; no repeat." },
@@ -578,7 +585,7 @@ it.skipIf(process.platform === "win32").for(["SIGKILL", "SIGTERM"] as const)(
 );
 
 it.skipIf(process.platform === "win32")(
-  "resumes the interrupted predecessor after SIGKILL and incomplete shutdown marking",
+  "resumes recorded predecessor work and refuses source-less incomplete shutdown work",
   { timeout: 180_000 },
   async ({ signal, onTestFailed }) => {
     const proofStartedAt = performance.now();
@@ -711,17 +718,10 @@ it.skipIf(process.platform === "win32")(
         provider.restart();
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
-        await vi.waitFor(
-          () =>
-            expect(
-              provider.calls.filter((call) => call.resumeInput),
-              instance.logs(),
-            ).toHaveLength(1),
-          { timeout: 15_000 },
-        );
-        provider.release(0);
-        await waitFinal(sessionKey, "RESUMED_0_stream");
-        elapsedMs.crashResumeCompleted = Math.round(performance.now() - proofStartedAt);
+        await waitFinal(sessionKey, MISSING_REQUESTER_NOTICE);
+        expect(provider.calls.filter((call) => call.cycle === 0 && call.resumeInput)).toEqual([]);
+        expect(JSON.stringify((await history(sessionKey)).messages)).toContain(marker(0, "stream"));
+        elapsedMs.crashRefusalCompleted = Math.round(performance.now() - proofStartedAt);
         expect(JSON.stringify((await history(staleKey)).messages)).not.toContain(RESUME);
         expectSettled(staleKey, staleRun);
         expect(provider.calls.filter((call) => call.cycle === 9 && call.resumeInput)).toEqual([]);
@@ -776,7 +776,7 @@ it.skipIf(process.platform === "win32")(
           unmarkedKey,
         )?.startedAt;
         assert(typeof unmarkedStartedAt === "number");
-        // Partial marking must not hide unfinished work from this predecessor in another store.
+        // Historical unfinished work with no captured requester cannot inherit the chat owner.
         const olderPartialRun = await seedUnfinished(staleKey, staleStartedAt);
         await seedUnfinished(unmarkedKey, unmarkedStartedAt);
         provider.restart();
@@ -793,7 +793,8 @@ it.skipIf(process.platform === "win32")(
         provider.release(1);
         phase = "partial-shutdown final reply";
         await waitFinal(partialKey, "RESUMED_1_stream");
-        await waitFinal(unmarkedKey, "RESUMED_10_idle");
+        await waitFinal(unmarkedKey, MISSING_REQUESTER_NOTICE);
+        expect(provider.calls.filter((call) => call.cycle === 10 && call.resumeInput)).toEqual([]);
         elapsedMs.thirdResumeCompleted = Math.round(performance.now() - proofStartedAt);
         phase = "partial-shutdown history and settlement";
         expect(JSON.stringify((await history(staleKey)).messages)).not.toContain(RESUME);
@@ -802,11 +803,7 @@ it.skipIf(process.platform === "win32")(
             .filter((call) => call.resumeInput)
             .map(({ cycle, name }) => ({ cycle, name }))
             .toSorted((left, right) => left.cycle - right.cycle),
-        ).toEqual([
-          { cycle: 0, name: "stream" },
-          { cycle: 1, name: "stream" },
-          { cycle: 10, name: "idle" },
-        ]);
+        ).toEqual([{ cycle: 1, name: "stream" }]);
         await client.stopAndWait();
         client = undefined;
         await instance.stopGateway();
@@ -903,6 +900,7 @@ it.skipIf(process.platform === "win32")(
           [1],
         );
         expect(instance.logs()).not.toContain("Queued operator authority cannot be recovered");
+        expect(instance.logs()).not.toContain("requester-source-unavailable");
       },
       () => client?.stopAndWait(),
       () => instance.cleanup(),
@@ -1500,10 +1498,11 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32").for([true, false])(
-  "restart markers survive graceful shutdown (suspend/reopen and blocked store: %s)",
+it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "managed"] as const)(
+  "restart markers survive graceful shutdown (%s)",
   { timeout: 180_000 },
-  async (suspended, { signal }) => {
+  async (mode, { signal }) => {
+    const suspended = mode === "suspend-reopened";
     const provider = await providerFixture(signal);
     const model = buildMockOpenAiResponsesProvider(provider.baseUrl);
     model.config.models[0].params = { responsesCompactEndpoint: false };
@@ -1647,10 +1646,8 @@ it.skipIf(process.platform === "win32").for([true, false])(
         }
         client = await connectRestartClient(instance, {}, signal);
         const { profile } = await client.request<{ profile: { id: string } }>("users.self", {});
-        for (const [cycle, mode] of (suspended
-          ? ["suspend-reopened"]
-          : ["SIGTERM", "managed"]
-        ).entries()) {
+        {
+          const cycle = mode === "managed" ? 1 : 0;
           const cases: readonly Case[] = suspended
             ? ["stream"]
             : CASES.filter((name) => name !== "compact" || cycle === 1);
@@ -1868,9 +1865,17 @@ it.skipIf(process.platform === "win32").for([true, false])(
           expect(closingDatabases, shutdownLogs).toBeGreaterThan(markerSummary);
           expect(allDatabasesClosed, shutdownLogs).toBeGreaterThan(closingDatabases);
           // Identical close receipts can be silent. Only the seal certifies this store's final bytes.
+          let sealRefusal: SqliteCleanCloseSealRefusal | undefined;
+          const cleanCloseSeal = readSqliteCleanCloseSeal(
+            sessionStore,
+            await stat(sessionStore, { bigint: true }),
+            (reason) => {
+              sealRefusal = reason;
+            },
+          );
           expect(
-            readSqliteCleanCloseSeal(sessionStore, await stat(sessionStore, { bigint: true })),
-            `Expected a valid clean-close seal for ${sessionStore}`,
+            cleanCloseSeal,
+            `Expected a valid clean-close seal for ${sessionStore}; mode=${mode}; cycle=${cycle}; refusal=${sealRefusal ?? "none"}\n${shutdownLogs}`,
           ).toBeDefined();
           expect(shutdownLogs).not.toMatch(
             /shutdown failed in|agent-databases resources remain after grace/,
@@ -2043,6 +2048,9 @@ it.skipIf(process.platform === "win32").for([true, false])(
             expect(summary?.ordinal).toBeLessThan(resume?.ordinal ?? 0);
           }
         }
+        if (mode !== "managed") {
+          return;
+        }
         provider.prepare();
         const crashKey = key(2, "stream");
         await client.request("sessions.create", { key: crashKey, agentId: "other" });
@@ -2056,9 +2064,7 @@ it.skipIf(process.platform === "win32").for([true, false])(
         provider.restart();
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
-        await waitProvider("resume:2:stream");
-        provider.release(2);
-        await waitFinal(crashKey, "RESUMED_2_stream");
+        await waitFinal(crashKey, MISSING_REQUESTER_NOTICE);
         await send(crashKey, AFTER_CRASH);
         await waitFinal(crashKey, `HANDLED_${CRASH_QUEUED}`);
         await waitFinal(crashKey, `HANDLED_${AFTER_CRASH}`);
@@ -2066,17 +2072,30 @@ it.skipIf(process.platform === "win32").for([true, false])(
           .filter((call) => call.cycle === 2 && call.name === "stream")
           .map((call) => call.current);
         const crashQueuedIndex = crashInputs.findIndex((input) => input.includes(CRASH_QUEUED));
-        expect(crashQueuedIndex).toBeGreaterThan(
-          crashInputs.findIndex((input) => input.includes(RESUME)),
-        );
+        expect(crashQueuedIndex).toBeGreaterThanOrEqual(0);
         expect(crashInputs.findIndex((input) => input.includes(AFTER_CRASH))).toBeGreaterThan(
           crashQueuedIndex,
         );
-        expect(
-          provider.calls.filter((call) => call.cycle === 2 && call.current.includes(RESUME)),
-        ).toHaveLength(1);
+        expect(provider.calls.filter((call) => call.cycle === 2 && call.resumeInput)).toHaveLength(
+          0,
+        );
         const crashHistory = await history(crashKey);
-        expectCleanHistory(crashHistory.messages);
+        expect(
+          crashHistory.messages.filter(
+            (message) =>
+              isRecord(message) &&
+              message.role === "user" &&
+              JSON.stringify(message.content).includes(marker(2, "stream")),
+          ),
+        ).toHaveLength(1);
+        const crashNotices = crashHistory.messages.filter(
+          (message) => isRecord(message) && message.customType === "run-failed-before-reply",
+        );
+        expect(crashNotices).toHaveLength(1);
+        expect(JSON.stringify(crashNotices[0])).toContain(MISSING_REQUESTER_NOTICE);
+        expectCleanHistory(
+          crashHistory.messages.filter((message) => !crashNotices.includes(message)),
+        );
         provider.prepare();
         await send(crashKey, `${marker(2, "stream")} GRACEFUL_AFTER_CRASH`);
         await waitProvider("ready:graceful-after-crash");

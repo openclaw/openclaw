@@ -62,7 +62,11 @@ vi.mock("../../agents/node-exec-availability.js", () => ({
 
 installRequesterCronAuthorityTestHooks();
 
-async function withSuccessor<T>(admin: boolean | "channel-owner", run: RequesterRun<T>) {
+async function withSuccessor<T>(
+  admin: boolean | "channel-owner",
+  run: RequesterRun<T>,
+  personalProfileId?: string,
+) {
   const originalRunId = "original-requester";
   const requesterTurn = {
     requesterSessionKey: SESSION,
@@ -95,7 +99,7 @@ async function withSuccessor<T>(admin: boolean | "channel-owner", run: Requester
   if (admin === "channel-owner") {
     setRuntimeConfigSnapshot({ ...cfg, commands: { ownerAllowFrom: ["discord:owner-1"] } });
   }
-  await inRun(originalRunId, admitted, () =>
+  await inRun(originalRunId, admitted && { ...admitted, personalProfileId }, () =>
     markRequesterTurnYieldedWithAuthority({ ...requesterTurn, runs, transfer }),
   );
   await settleRequesterTurnAfterSessionSpawns({
@@ -132,7 +136,12 @@ async function withSuccessor<T>(admin: boolean | "channel-owner", run: Requester
         if (admin) {
           const management = bindCronManagementGrant(runId);
           expect(management?.managementOnly).toBe(true);
-          expect(() => management?.mint("cron.add")).toThrow("management-only");
+          if (personalProfileId) {
+            expect(management?.mint("cron.add")).toBeUndefined();
+            expect(() => management?.mint("wake")).toThrow("management-only");
+          } else {
+            expect(() => management?.mint("cron.add")).toThrow("management-only");
+          }
         }
         await mutateSubagentRuns(
           [child.runId],
@@ -367,6 +376,53 @@ describe("requester continuation persisted automation management", () => {
       expect(await fixture.read()).toEqual([]);
     });
   });
+
+  it.each([false, true])(
+    "creates a personal automation after a verified requester handoff (admin=%s)",
+    async (admin) => {
+      const config: OpenClawConfig = { ...cfg, tools: { allow: [AUTOMATIONS_TOOL_NAME] } };
+      setRuntimeConfigSnapshot(config);
+      const fixture = createCronFixture(undefined, config);
+      await withSuccessor(
+        admin,
+        async (_identity, admitted, creator) => {
+          bindGatewayContextResolver(admitted, () => fixture.context);
+          try {
+            const tools = await createCreatorTransportTools({
+              transport: "embedded",
+              config,
+              admitted,
+              creator,
+              senderIsOwner: admin,
+            });
+            await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "plan", names: ["Replacement"] });
+            await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+              action: "add",
+              job: {
+                name: "Replacement",
+                enabled: false,
+                schedule: { kind: "every", everyMs: 60000 },
+                sessionTarget: "isolated",
+                payload: { kind: "script", script: "return 1", toolsAllow: [] },
+                delivery: { mode: "none" },
+              },
+            });
+            expect(await fixture.read()).toMatchObject([
+              {
+                name: "Replacement",
+                enabled: false,
+                ownerProfileId: "fixture-operator",
+                payload: { toolsAllow: [] },
+              },
+            ]);
+          } finally {
+            clearGatewayContextResolver(admitted);
+          }
+        },
+        "fixture-operator",
+      );
+    },
+  );
 
   it("blocks creation after requester handoff", async () => {
     const config: OpenClawConfig = { ...cfg, tools: { allow: [AUTOMATIONS_TOOL_NAME] } };

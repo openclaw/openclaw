@@ -30,6 +30,7 @@ import {
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { resolveUserPath } from "../../utils.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
+import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
   createSandboxBridgeReadFile,
@@ -163,17 +164,20 @@ export async function isCapabilityProviderConfiguredAsync<T extends CapabilityPr
     : isCapabilityProviderConfigured({ ...params, provider });
 }
 
+/** Runtime deps for generation: the prepared providers and the requester's admitted authority. */
 export function createCapabilityProviderRuntimeDeps<T extends CapabilityProvider>(
   providers: readonly T[] | undefined,
+  operatorAuthority: AdmittedRunOperatorAuthority | undefined,
 ) {
   const prepared = providers ? [...providers] : undefined;
-  return prepared
-    ? {
-        getProvider: (providerId?: string) =>
-          findCapabilityProviderById({ providers: prepared, providerId, normalizeProviderId }),
-        listProviders: () => prepared,
-      }
-    : undefined;
+  return {
+    ...(prepared && {
+      getProvider: (providerId?: string) =>
+        findCapabilityProviderById({ providers: prepared, providerId, normalizeProviderId }),
+      listProviders: () => prepared,
+    }),
+    operatorAuthority,
+  };
 }
 
 export function resolveSelectedCapabilityProvider<T extends CapabilityProvider>(params: {
