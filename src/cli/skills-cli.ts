@@ -134,7 +134,7 @@ async function loadSkillsStatusReport(
 }
 
 async function runSkillsAction(
-  render: (report: SkillStatusReport) => string,
+  render: (report: SkillStatusReport, agentId?: string) => string,
   agentId: string | undefined,
 ): Promise<void> {
   const signal = getAsyncWorkSignal();
@@ -142,7 +142,7 @@ async function runSkillsAction(
     try {
       const report = await loadSkillsStatusReport(agentId, signal);
       if (!signal?.aborted) {
-        defaultRuntime.writeStdout(render(report));
+        defaultRuntime.writeStdout(render(report, agentId));
       }
     } catch (error) {
       if (!signal?.aborted) {
@@ -204,13 +204,11 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
     Boolean(opts?.json || skills.opts<{ json?: boolean }>().json);
   const reportAction =
     (format: typeof formatSkillsList) =>
-    (opts: Parameters<typeof formatSkillsList>[1], command: Command) => {
-      const agentId = resolveOptionFromCommand<string>(command, "agent");
-      return runSkillsAction(
-        (report) => format(report, { ...opts, json: hasJsonOutput(opts) }, agentId),
-        agentId,
+    (opts: Parameters<typeof formatSkillsList>[1], command: Command) =>
+      runSkillsAction(
+        (report, agentId) => format(report, { ...opts, json: hasJsonOutput(opts) }, agentId),
+        resolveOptionFromCommand<string>(command, "agent"),
       );
-    };
   const runSkillsList = reportAction(formatSkillsList);
   setCommandJsonMode(skills, "output", ({ argv: commandArgv, command }) =>
     isSkillsMachineOutput(commandArgv, command),
@@ -570,12 +568,14 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
     .option("--agent <id>", "Target agent workspace (defaults to cwd-inferred, then default agent)")
     .action(async (name: string, opts: { json?: boolean; agent?: string }, command: Command) => {
       const signal = getAsyncWorkSignal();
-      const agentId = resolveOptionFromCommand<string>(command, "agent");
       let skillFound = false;
-      await runSkillsAction((report) => {
-        skillFound = resolveSkillStatusEntry(report.skills, name) !== null;
-        return formatSkillInfo(report, name, { json: hasJsonOutput(opts) }, agentId);
-      }, agentId);
+      await runSkillsAction(
+        (report, agentId) => {
+          skillFound = resolveSkillStatusEntry(report.skills, name) !== null;
+          return formatSkillInfo(report, name, { json: hasJsonOutput(opts) }, agentId);
+        },
+        resolveOptionFromCommand<string>(command, "agent"),
+      );
       if (!skillFound && !signal?.aborted) {
         defaultRuntime.exit(1);
       }
