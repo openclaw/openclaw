@@ -7,6 +7,7 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { captureMemoryExactSessionReader } from "../config/sessions/session-accessor.memory-exact-read.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toAgentStoreSessionKey } from "../routing/session-key.js";
@@ -183,7 +184,9 @@ export function prepareSessionMutationAuthorizationRequest(
     targetOwnership: {
       requireOwner:
         requiresCommunicationAuthority ||
-        isSessionArchiveMutation(params.method, params.requestParams),
+        isSessionArchiveMutation(params.method, params.requestParams) ||
+        // Restoring a removed workspace is the same creator-or-admin action as unarchiving.
+        params.method === "worktrees.restore",
       ownerAction: requiresCommunicationAuthority ? "change communication settings" : undefined,
     },
   };
@@ -251,7 +254,8 @@ export function expectedSessionMutationTargetError(
     (!target ||
       target.agentId !== expected.agentId ||
       target.canonicalKey !== expected.sessionKey ||
-      target.storePath !== expected.storePath ||
+      (target.storePath !== expected.storePath &&
+        !sameSessionTranscriptStorePath(target.readSource?.path, expected.storePath)) ||
       target.entry.sessionId?.trim() !== expected.sessionId)
     ? sessionMutationTargetChanged(method, expected.sessionKey).error
     : null;

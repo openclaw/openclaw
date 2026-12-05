@@ -201,7 +201,11 @@ export function acquireGatewayStateOwner(params: {
       params.databasePath,
       undefined,
       describeGatewayLockHolder(held.payload, pathname, "live"),
-      { pid: held.payload.pid, role: held.payload.role },
+      {
+        pid: held.payload.pid,
+        role: held.payload.role,
+        stateOwnerKind: held.payload.stateOwnerKind,
+      },
     );
   }
   const payload = params.payload
@@ -508,6 +512,7 @@ async function captureAdmittedGatewayStateOwner(admission: StateOwnerAdmission, 
     ownerId: owner.payload.ownerId,
     role: owner.payload.role ?? "gateway",
     signal: owner.lost.signal,
+    processNamespace: owner.payload.processNamespace,
     assertCurrent,
     assertReadAllowed,
     prepareAccess: access.prepareAccess,

@@ -20,6 +20,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
 
   return {
     workerThreadLoader: loaderFreeEntrypoint("infra/runtime-worker-loader"),
+    launchAgentOperatorDisable: runtimeProcessEntrypoint("daemon/launchd-operator-disable.worker"),
     daemonRuntimeProbe: runtimeProcessEntrypoint("infra/daemon-runtime-probe.entry"),
     pluginToolsServe: runtimeProcessEntrypoint("mcp/plugin-tools-serve"),
     openclawToolsServe: runtimeProcessEntrypoint("mcp/openclaw-tools-serve"),
@@ -487,6 +488,10 @@ export function createPluginRuntimeProcessEntrypoint<
 export const runtimeProcessDeployManifest = {
   worker: { source: "src/worker/worker-deploy-entry.ts", split: true },
   "code-mode-node.worker": { source: "src/agents/code-mode-node.worker.ts", split: false },
+  "code-mode-quickjs.worker": {
+    source: "extensions/code-mode-quickjs/src/code-mode.worker.ts",
+    split: false,
+  },
   "client-credential.worker": {
     source: "src/worker/worker-deploy-client-credentials.ts",
     split: false,
@@ -497,11 +502,13 @@ export const runtimeProcessDeployManifest = {
     split: false,
   },
   "file-tool-read.worker": { source: "src/worker/worker-deploy-file-tool-read.ts", split: false },
+  "fs-safe-copy.worker": { source: "src/infra/fs-safe-copy.worker.ts", split: false },
   "gateway-state-owner-heartbeat.worker": {
     source: "src/infra/gateway-state-owner-heartbeat.worker.ts",
     split: false,
   },
   "image-processor.worker": { source: "src/worker/worker-deploy-image-processor.ts", split: false },
+  "session-transcript.worker": { source: "src/worker/worker-deploy-transcript.ts", split: true },
   "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: false },
   "sqlite-source-revision.worker": {
     source: "src/worker/worker-deploy-sqlite-source-revision.ts",
@@ -550,6 +557,7 @@ export const runtimeProcessSealedManifest = {
       ["githubExec", "github-exec-launcher"],
       ["imageProcessor", "image-processor.worker"],
       ["serviceChildRelay", "service-child-relay"],
+      ["sessionTranscript", "session-transcript.worker"],
       ["sqliteSourceRevision", "sqlite-source-revision.worker"],
       ["sqliteStore", "sqlite-store.worker"],
       ["sharedStateStore", "sqlite-store.worker"],
@@ -557,7 +565,10 @@ export const runtimeProcessSealedManifest = {
   },
   serviceChildRelay: {
     ownerSource: "src/process/supervisor/service-child-relay.ts",
-    entries: [["serviceChildGroupAnchor", "service-child-group-anchor"]],
+    entries: [
+      ["serviceChildRelay", "service-child-relay"],
+      ["serviceChildGroupAnchor", "service-child-group-anchor"],
+    ],
   },
 } as const satisfies Record<
   string,

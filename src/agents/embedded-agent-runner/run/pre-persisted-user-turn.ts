@@ -76,6 +76,14 @@ function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   if (message.role === "custom") {
     return readOwnNestedToolActivity(message)?.details.runId === runId;
   }
+  // Context-free command exchanges are visible in history without advancing the foreground turn.
+  if (
+    (message.role === "user" || message.role === "assistant") &&
+    Reflect.get(message, "excludeFromContext") === true &&
+    asOptionalRecord(Reflect.get(message, "__openclaw"))?.contextFreeCommand === true
+  ) {
+    return true;
+  }
   const delivery = isOpenClawDeliveryMirrorAssistantMessage(message)
     ? asOptionalRecord(Reflect.get(message, "openclawDeliveryMirror"))
     : undefined;
@@ -564,12 +572,7 @@ const compactedTurnReplayKeyPrefix = (turnKey: string) => `${turnKey}:replay:`;
  */
 export async function persistCompactedCurrentUserTurnReplay(params: {
   activeSession: { agent: { state: { messages: AgentMessage[] } } };
-  sessionManager: Pick<
-    SessionManager,
-    "appendMessageAsync" | "buildSessionContext" | "getBranch"
-  > & {
-    setNextUserMessagePersistence?: (mode: "normal" | "suppress") => void;
-  };
+  sessionManager: Pick<SessionManager, "appendMessageAsync" | "buildSessionContext" | "getBranch">;
   currentUserTurnMessage: PersistedUserTurnMessage | undefined;
 }): Promise<void> {
   const { activeSession, sessionManager, currentUserTurnMessage } = params;
@@ -591,9 +594,7 @@ export async function persistCompactedCurrentUserTurnReplay(params: {
     idempotencyKey: replayKey,
     display: false,
   };
-  sessionManager.setNextUserMessagePersistence?.("normal");
   await sessionManager.appendMessageAsync(replayed);
-  sessionManager.setNextUserMessagePersistence?.("suppress");
   activeSession.agent.state.messages = sanitizeCompactionReplayMessages(
     sessionManager.buildSessionContext().messages,
   );

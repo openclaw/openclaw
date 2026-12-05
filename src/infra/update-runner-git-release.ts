@@ -200,7 +200,7 @@ export async function updateGitRelease(params: {
   let rebuiltFallback = false;
 
   // A release is built and validated at the path it serves from: a path rule that breaks
-  // the release (#201874: Node refuses to strip types under node_modules) breaks the build.
+  // the release (Node refuses to strip types under node_modules) breaks the build.
   const buildRelease = async (
     select: (
       release: Parameters<typeof runGitCandidatePreflight>[0]["release"] & {},
@@ -427,7 +427,7 @@ export async function updateGitRelease(params: {
       retainCleanup,
       channel,
       devTarget: opts.devTarget,
-      // Same source is current only when the running release's artifacts verify (#158931).
+      // Same source is current only when the running release's artifacts verify.
       // A conversion from a linked worktree can serve a different commit than the checkout.
       beforeRuntimeVerified:
         !packageFallback && recovery.serviceRestartSafe && beforeSha === runningSha,
@@ -540,7 +540,7 @@ export async function updateGitRelease(params: {
       pending: opts.deferReleaseActivation,
     });
   }
-  // The 7db69bedeab6-era launcher and CLI enter through lib/node_modules: keep that path, but
+  // The legacy launcher and CLI enter through lib/node_modules: keep that path, but
   // make it follow the new link, so there is one selection. A --no-restart update leaves it (the
   // running Gateway reads its build through it, and a changed build would restart it); the
   // launcher redirects it when that deferred release starts, and any later update repairs it.

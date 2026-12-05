@@ -37,15 +37,40 @@ export type FsSafeStoreOperation = { rootDir: string } & (
 );
 export type FsSafeStoreCommand = FsSafeStoreOperation & { nativeMode: FsSafeNativeMode };
 
+export type FsSafeExecCommand =
+  | {
+      type: "exec-scratch";
+      workspaceDir: string;
+      stateDir: string;
+      preferredDir: string;
+      nativeMode: FsSafeNativeMode;
+    }
+  | { type: "exec-state-paths"; stateDir: string; targets: string[] };
+export type FsSafeExecReply =
+  | { type: "exec-scratch"; directory: string }
+  | { type: "exec-state-paths"; inside: boolean };
+
+export type FsSafeCanonicalPathsCommand = {
+  type: "canonical-path-pair";
+  paths: readonly [string, string];
+  requireExistingRoot?: true;
+  nativeMode: FsSafeNativeMode;
+};
+export type FsSafeCanonicalPathsReply = { type: "canonical-path-pair"; paths: [string, string] };
+
 export type FsSafeFilesystemCommand =
   | WorkspaceFilesystemCommand
   | WorkspaceFilesystemReadCommand
-  | FsSafeStoreCommand;
+  | FsSafeStoreCommand
+  | FsSafeExecCommand
+  | FsSafeCanonicalPathsCommand;
 export type FsSafeStoreReply = Extract<FsSafeCopyReply, { type: "written" | "failed" }>;
 export type FsSafeFilesystemReply =
   | WorkspaceFilesystemReply
   | WorkspaceFilesystemReadReply
-  | FsSafeStoreReply;
+  | FsSafeStoreReply
+  | FsSafeExecReply
+  | FsSafeCanonicalPathsReply;
 
 export type FsSafeProvisionCopy = FsSafeProvisionCopyInput & { decision: SharedArrayBuffer };
 
@@ -91,6 +116,8 @@ export type FsSafeCopyReply =
   | { type: "captures-reclaimed"; failures: number; firstFailure?: string }
   | WorkspaceFilesystemReply
   | WorkspaceFilesystemReadReply
+  | FsSafeExecReply
+  | FsSafeCanonicalPathsReply
   | { type: "probe"; backend: TreeCloneBackend | undefined; nativeMode: FsSafeNativeMode }
   | { type: "metadata"; entries: (CloneFileMetadata | undefined)[] }
   | { type: "acl"; acl: DarwinAclInspection }

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Value } from "typebox/value";
 import {
   isWorkerGatewayToolFrameWithinBudget,
+  WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
   WorkerToolSurfaceSchema,
   type WorkerGatewayToolInvokeResult,
@@ -10,6 +11,7 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validation.js";
+import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { getAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
 import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
@@ -95,6 +97,12 @@ export function createWorkerGatewayToolRuntime(params: {
       assertCurrent();
       return additionalInheritedToolNames;
     },
+    isToolCallable(name) {
+      assertCurrent();
+      return [...(issuedTools?.values() ?? [])].some(
+        (tool) => tool.name === name && isAgentToolExecutionAvailable(tool),
+      );
+    },
     async getSurface(identity) {
       assertCurrent();
       const surface = await (prepared ??= params
@@ -134,7 +142,8 @@ export function createWorkerGatewayToolRuntime(params: {
                 definition: {
                   ...projectAgentToolDefinition(tool),
                   outputSchema: tool.outputSchema,
-                  catalogMode: tool.catalogMode,
+                  // Workers have no on-demand promotion; on-demand tools keep the direct contract.
+                  catalogMode: tool.catalogMode ? "direct-only" : undefined,
                 },
               };
             }),
@@ -148,6 +157,12 @@ export function createWorkerGatewayToolRuntime(params: {
           return catalog;
         }));
       assertCurrent();
+      if (
+        surface.policy.execDefaults &&
+        !identity.protocolFeatures.includes(WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE)
+      ) {
+        throw new Error("Configured exec defaults require an updated worker");
+      }
       return surface;
     },
     async getPromptProjection(identity) {

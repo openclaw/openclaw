@@ -7,6 +7,7 @@ import {
 } from "../../../api/gateway-connect-errors.ts";
 import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
+import { openMentionInviteDialog } from "../../../lib/openclaw-id/mention-invite-availability.ts";
 import {
   findMentionTarget,
   type HumanMentionAccess,
@@ -26,6 +27,7 @@ type MentionEngineOwner = {
   timer: ReturnType<typeof setTimeout> | undefined;
   setState: StoreSetter<MentionMenuState>;
   selectedAvatars: Map<string, string>;
+  selectedInviteOptions: Map<string, NonNullable<MentionPerson["inviteAccessOptions"]>>;
   cancelSearch: () => void;
   update: (draft: MentionMenuState, input: MentionInput, intent?: MentionIntent) => void;
   close: (draft: MentionMenuState) => void;
@@ -208,6 +210,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
     host: HumanMentionMenuHost,
     target: MentionTarget,
     prefix = "",
+    access?: NonNullable<MentionPerson["inviteAccessOptions"]>[number],
   ) {
     const textarea = host.getTextarea();
     const current = textarea?.value ?? host.getDraft();
@@ -226,6 +229,17 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
       }),
       {
         profileId: person.profileId,
+        ...(owner.directory?.inviteAccessAvailable && person.inviteAccessOptions?.length
+          ? {
+              access:
+                access ??
+                host
+                  .getMentions()
+                  .find((mention) => mention.profileId === person.profileId && mention.access)
+                  ?.access ??
+                ("read" as const),
+            }
+          : {}),
         start: target.start + prefix.length,
         end: target.start + prefix.length + label.length,
       },
@@ -242,6 +256,11 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
     } else {
       owner.selectedAvatars.delete(person.profileId);
     }
+    if (owner.directory?.inviteAccessAvailable && person.inviteAccessOptions?.length) {
+      owner.selectedInviteOptions.set(person.profileId, person.inviteAccessOptions);
+    } else {
+      owner.selectedInviteOptions.delete(person.profileId);
+    }
     host.commitDraft(next, mentions);
     const caret = target.start + replacement.length;
     owner.close(draft);
@@ -255,6 +274,49 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
       selectComposerInput(currentTextarea, caret, caret);
     });
     return true;
+  }
+
+  /**
+   * Opens the invite dialog for the typed query. Once the owner has the link, the invitee's
+   * placeholder replaces the typed `@query` (or lands at the caret if the draft changed),
+   * with the most session access their role allows.
+   */
+  function inviteNew(draft: MentionMenuState, host: HumanMentionMenuHost) {
+    const target = draft.target;
+    const source = owner.directory;
+    if (!target || !source?.inviteNew) {
+      return;
+    }
+    owner.close(draft);
+    const resolvePerson = async (email: string, profileId: string) => {
+      results.delete(email);
+      const result = await requestPeople(email, source);
+      return result.users.find((user) => user.profileId === profileId);
+    };
+    void openMentionInviteDialog({ client: source.client, email: target.query, resolvePerson })
+      .then((person) => {
+        const textarea = host.getTextarea();
+        if (!person || owner.directory !== source || !textarea) {
+          return;
+        }
+        const options = person.inviteAccessOptions ?? [];
+        const access = options.includes("send") ? "send" : options.at(-1);
+        owner.setState((next) => {
+          const value = textarea.value;
+          if (value === target.value) {
+            insert(next, person, host, target, "", access);
+            return;
+          }
+          const start = textarea.selectionStart;
+          const end = textarea.selectionEnd;
+          const prefix = start && !/[\s([{]/u.test(value[start - 1]!) ? " " : "";
+          const candidate = value.slice(0, start) + prefix + "@" + value.slice(end);
+          if (findMentionTarget(candidate, start + prefix.length + 1)) {
+            insert(next, person, host, { start, end, value, query: "" }, prefix, access);
+          }
+        });
+      })
+      .catch(reportError);
   }
 
   function externalAccess(
@@ -342,6 +404,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
   return {
     searchPeople,
     select,
+    inviteNew,
     externalAccess,
     clear() {
       results.clear();

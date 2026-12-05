@@ -8,7 +8,7 @@ import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admissi
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
-import { enqueueSystemEventEntry } from "../../infra/system-events.js";
+import { enqueueSystemEventEntry, SystemEventQueueFullError } from "../../infra/system-events.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import {
   buildAgentMainSessionKey,
@@ -92,19 +92,30 @@ export async function notifySessionsSendSession(params: {
   assertCurrent?: () => void;
 }): Promise<ReturnType<typeof jsonResult>> {
   const selection = resolveGatewayToolOperatorSelection();
+  let error = "Notification was not queued.";
   const enqueue = () => {
     selection.assertCurrent();
     params.assertCurrent?.();
-    return enqueueSystemEventEntry(
-      annotateInterSessionPromptText(params.message, params.inputProvenance),
-      withSystemEventOwner(
-        {
-          sessionKey: params.sessionKey,
-          contextKey: `session-notify:${params.runId}`,
-        },
-        params.targetAgentId,
-      ),
-    );
+    try {
+      return enqueueSystemEventEntry(
+        annotateInterSessionPromptText(params.message, params.inputProvenance),
+        withSystemEventOwner(
+          {
+            sessionKey: params.sessionKey,
+            contextKey: `session-notify:${params.runId}`,
+            inputProvenance: params.inputProvenance,
+          },
+          params.targetAgentId,
+        ),
+        { throwOnFull: true },
+      );
+    } catch (cause) {
+      if (!(cause instanceof SystemEventQueueFullError)) {
+        throw cause;
+      }
+      error = cause.message;
+      return null;
+    }
   };
   const event = selection.operatorAuthority
     ? await runWithInProcessGatewaySessionMutation(
@@ -120,7 +131,7 @@ export async function notifySessionsSendSession(params: {
       runId: params.runId,
       status: "error",
       sessionKey: params.displayKey,
-      error: "Notification was not queued.",
+      error,
     });
   }
   return jsonResult({

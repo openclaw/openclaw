@@ -234,7 +234,6 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(connectFrame.params?.caps).toEqual([
       GATEWAY_CLIENT_CAPS.AGENT_KIND,
       GATEWAY_CLIENT_CAPS.APPROVALS,
-      GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS,
       GATEWAY_CLIENT_CAPS.TERMINAL_OFFSET_SEQ,
       GATEWAY_CLIENT_CAPS.TERMINAL_SESSION_METADATA,
       GATEWAY_CLIENT_CAPS.TERMINAL_UPLOAD_PATH_STYLE,
@@ -245,13 +244,17 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.HEALTH_SUMMARY,
       GATEWAY_CLIENT_CAPS.HELLO_PRESENCE_SELF,
       GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
+      GATEWAY_CLIENT_CAPS.PERSONAL_SESSION_PINS,
       GATEWAY_CLIENT_CAPS.PRESENCE_DELTAS,
+      GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
       GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS,
       GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS,
       GATEWAY_CLIENT_CAPS.ROSTER_MESSAGE_BODIES_OPTIONAL,
       GATEWAY_CLIENT_CAPS.INLINE_WIDGETS,
+      GATEWAY_CLIENT_CAPS.INVITE_PENDING_PROFILES,
       GATEWAY_CLIENT_CAPS.MODEL_SELECTION_POLICY,
       GATEWAY_CLIENT_CAPS.MODEL_WAIT_STATUS,
+      GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
       GATEWAY_CLIENT_CAPS.UI_AGENT_GITHUB_SETTINGS,
       GATEWAY_CLIENT_CAPS.UI_COMMANDS,
       GATEWAY_CLIENT_CAPS.ULTRAFAST,
@@ -273,7 +276,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     },
   );
 
-  it("leaves the native-auth capability list unchanged", async () => {
+  it("requests search match lines but not browser roster deltas with native auth", async () => {
     client = createClient({
       url: "ws://127.0.0.1:18789",
       includeSessionMessageBodies: true,
@@ -285,6 +288,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       }),
     });
     const { connectFrame } = await startConnect(client);
+    expect(connectFrame.params.caps).toContain(GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS);
     expect(connectFrame.params.caps).not.toContain(GATEWAY_CLIENT_CAPS.SESSION_EVENT_FIELD_REFS);
     expect(connectFrame.params.caps).not.toContain(

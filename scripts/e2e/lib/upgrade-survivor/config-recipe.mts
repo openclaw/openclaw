@@ -124,6 +124,11 @@ const scenarioConfigSteps = new Map<string, ConfigStep[]>([
         argv: ["config", "set", "tools.allow", '["read","skill_workshop"]', "--strict-json"],
       },
       {
+        id: "workspace-only-read",
+        intent: "workspace-only-read",
+        argv: ["config", "set", "tools.fs.workspaceOnly", "true", "--strict-json"],
+      },
+      {
         id: "logging-file",
         intent: "logging",
         // Raw debug output stays in the isolated home, outside uploaded artifact roots.
@@ -491,6 +496,7 @@ function applyRecipe() {
     baselineVersion: string | null;
     scenario: string;
     acceptedIntents: string[];
+    baselineSkillLibraryToolSplit?: boolean;
     steps: ReturnType<typeof runUpgradeSurvivorOpenClawStep>[];
   } = {
     source: "baseline-cli-command-recipe",
@@ -516,6 +522,16 @@ function applyRecipe() {
       const detail = outcome.errorCode ?? outcome.signal ?? outcome.status ?? "unknown";
       throw new Error(`baseline config recipe failed at ${step.id}: ${detail}`);
     }
+  }
+  if (summary.acceptedIntents.includes("skill-library-split")) {
+    // The published CLI may already stamp post-split policy on a config write.
+    const configPath = process.env.OPENCLAW_CONFIG_PATH;
+    if (!configPath) {
+      throw new Error("OPENCLAW_CONFIG_PATH is required to record baseline Skill Library policy");
+    }
+    const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    summary.baselineSkillLibraryToolSplit = config.meta?.migrations?.skillLibraryToolSplit === true;
+    writeJson(summaryPath, summary);
   }
 }
 

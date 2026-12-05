@@ -58,6 +58,7 @@ import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { recordSessionModelUsage } from "../sessions/session-model-usage.js";
 import type { SettingsManager } from "../sessions/settings-manager.js";
 import type { TranscriptPolicy } from "../transcript-policy.types.js";
+import { resolveCompactionTimeoutMs } from "./compaction-safety-timeout.js";
 import { resolveEmbeddedCompactionSafeguard } from "./extensions.js";
 import { getHistoryLimitFromSessionKey } from "./history.js";
 import type { PreparedCompactionRuntime } from "./prepared-compaction-runtime.js";
@@ -112,19 +113,24 @@ export async function prepareEmbeddedCompactionSession(
     model,
   });
   const settings = settingsManager.getCompactionSettings();
+  // Preparation reads the whole active window in one worker task; it gets the compaction budget.
+  const readTimeoutMs = resolveCompactionTimeoutMs(params.config);
+  // Rejected-history recovery prepares as `/compact` does and keeps only the newest turn,
+  // because the rejected row usually sits in the configured recent tail.
+  const manualPreparation = runtime.trigger === "manual" || accounting?.manualPreparation === true;
   const work = {
     itemId: runtime.diagId,
-    settings,
+    settings: accounting?.manualPreparation ? { ...settings, keepRecentTokens: 0 } : settings,
     // The SDK's explicit automatic-compaction entry point also prepares in manual mode.
     mode: "manual" as const,
     requestState:
       accounting?.pendingRequestState ??
       (runtime.trigger === "overflow" ? ("unresolved" as const) : undefined),
-    requestBudget: runtime.trigger === "manual" ? undefined : accounting?.requestBudget,
+    requestBudget: manualPreparation ? undefined : accounting?.requestBudget,
     requestFromEntryId: accounting?.requestFromEntryId,
     pendingUserEntryId: accounting?.pendingUserEntryId,
     requestRequiresCompaction: accounting?.requestRequiresCompaction,
-    contextWindow: runtime.trigger === "manual" ? runtime.contextTokenBudget : model.contextWindow,
+    contextWindow: manualPreparation ? runtime.contextTokenBudget : model.contextWindow,
     systemPrompt: systemPromptText.trim(),
     tools: runtime.effectiveTools.map(projectAgentToolDefinition),
   };
@@ -195,6 +201,7 @@ export async function prepareEmbeddedCompactionSession(
         replay,
       },
       signal,
+      readTimeoutMs,
     );
     assertActive();
     if (value.status !== "prepared" && value.status !== "skipped") {
@@ -300,6 +307,7 @@ export async function prepareEmbeddedCompactionSession(
           target,
           { kind: "render", entries: plan.selections[source], version, maxChars },
           options.signal,
+          readTimeoutMs,
         );
         assertCurrent();
         if (rendered.status !== "rendered") {
@@ -331,9 +339,7 @@ export async function prepareEmbeddedCompactionSession(
                 {
                   ...request,
                   messageCount:
-                    source === "history"
-                      ? plan.facts.reconciliationCount
-                      : plan.facts.turnPrefixCount,
+                    source === "history" ? plan.facts.historyCount : plan.facts.turnPrefixCount,
                 },
                 (maxChars) => render(source, maxChars),
               ),
@@ -373,7 +379,7 @@ export async function prepareEmbeddedCompactionSession(
         const generate = () =>
           compactFromSource(
             preparation,
-            { history: plan.facts.reconciliationCount, turnPrefix: plan.facts.turnPrefixCount },
+            { history: plan.facts.historyCount, turnPrefix: plan.facts.turnPrefixCount },
             (source, previousSummary, summaryPrompt) =>
               runSummarizationCompletionFromSource(
                 {
@@ -440,6 +446,7 @@ export async function prepareEmbeddedCompactionSession(
           },
         },
         options.signal,
+        readTimeoutMs,
       );
       assertCurrent();
       if (finalized.status !== "finalized") {

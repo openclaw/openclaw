@@ -1,6 +1,10 @@
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   MAX_HUMAN_MENTIONS,
   MAX_MENTIONABLE_USERS,
@@ -19,6 +23,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
+import { foldSearchCase } from "../shared/search-case.js";
 import { readUserProfileVersion } from "../state/user-profile-events.js";
 import { readUserProfileDirectory } from "../state/user-profile-reads.js";
 import {
@@ -39,6 +44,7 @@ import type { GatewayClient } from "./server-methods/types.js";
 import { resolveOperatorSessionCreation } from "./session-creation-provenance.js";
 import { isSessionCreatorProfile } from "./session-creator.js";
 import { resolveSessionMemberAccess } from "./session-member-access.js";
+import { readSessionMemberFacts } from "./session-member-profile.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import type { SessionSharingTarget } from "./session-sharing-policy.js";
 import {
@@ -193,8 +199,11 @@ export function createHumanMentionPolicy(params: {
       profile,
       rolePolicy: policy,
       canRead: (target) =>
-        entryFilter?.(target.sessionKey, target.entry, target.membership?.has(profile.profileId)) ??
-        true,
+        entryFilter?.(
+          target.sessionKey,
+          target.entry,
+          readSessionMemberFacts(profile.profileId, target).present,
+        ) ?? true,
       canInvite: (target) =>
         admin || isSessionCreatorProfile(target.entry.createdActor, profile.profileId),
     });
@@ -224,10 +233,7 @@ export function createHumanMentionPolicy(params: {
       scopes,
       creator: isSessionCreatorProfile(target.entry.createdActor, profile.profileId),
       admin: false,
-      member: {
-        present: target.membership?.has(profile.profileId) ?? false,
-        access: target.memberAccess?.[profile.profileId],
-      },
+      member: readSessionMemberFacts(profile.profileId, target),
       visibility: resolveSessionVisibility(target.entry),
       incognito: target.entry.incognito,
     });
@@ -534,8 +540,7 @@ export function createHumanMentionPolicy(params: {
         const users = directory.profiles.flatMap(({ id, logins }) => {
           const candidate = recipientProfile(id, target, cfg, canInvite);
           const policy = candidate && resolveOperatorRolePolicyForProfile(candidate.profileId, cfg);
-          const ceiling =
-            policy?.sessions.others === "invited" ? policy.sessions.maxInvitedAccess : undefined;
+          const ceiling = policy?.sessions.maxInvitedAccess;
           const levels = ["read", "suggest", "send"] as const;
           return candidate
             ? [
@@ -548,6 +553,7 @@ export function createHumanMentionPolicy(params: {
                   avatarUrl: candidate.avatarUrl,
                   logins,
                   online: false,
+                  invitePending: candidate.invitePending,
                   ...(canInvite && ceiling
                     ? { inviteAccessOptions: levels.slice(0, levels.indexOf(ceiling) + 1) }
                     : {}),
@@ -557,15 +563,17 @@ export function createHumanMentionPolicy(params: {
         });
         eligibleDirectory = { key, users, truncated: directory.truncated };
       }
-      const query = input.query?.trim().toLocaleLowerCase() ?? "";
+      const query = foldSearchCase(input.query?.trim().toLocaleLowerCase() ?? "");
       const users = eligibleDirectory.users.filter(
         (candidate) =>
           (displayProfileIds
             ? displayProfileIds.includes(candidate.profileId)
             : candidate.profileId !== profile.profileId) &&
           (!query ||
-            candidate.displayName.toLocaleLowerCase().includes(query) ||
-            candidate.logins.some((login) => login.toLocaleLowerCase().includes(query))),
+            foldSearchCase(candidate.displayName.toLocaleLowerCase()).includes(query) ||
+            candidate.logins.some((login) =>
+              foldSearchCase(login.toLocaleLowerCase()).includes(query),
+            )),
       );
       const names = new Map<string, number>();
       for (const candidate of users) {
@@ -581,16 +589,34 @@ export function createHumanMentionPolicy(params: {
           }
         }
       }
-      const projected = users.map((candidate) => ({
-        profileId: candidate.profileId,
-        displayName:
-          (names.get(candidate.displayName) ?? 0) > 1
-            ? `${truncateUtf16Safe(candidate.displayName, 244)} (${candidate.profileId.slice(0, 8)})`
-            : candidate.displayName,
-        avatarUrl: candidate.avatarUrl,
-        online: online.has(candidate.profileId),
-        inviteAccessOptions: canInvite ? candidate.inviteAccessOptions : undefined,
-      }));
+      const showsInvitePending = hasGatewayClientCap(
+        client?.connect?.caps,
+        GATEWAY_CLIENT_CAPS.INVITE_PENDING_PROFILES,
+      );
+      const projected = users.map((candidate) => {
+        const user: {
+          profileId: string;
+          displayName: string;
+          avatarUrl: typeof candidate.avatarUrl;
+          online: boolean;
+          invitePending?: true;
+          inviteAccessOptions: typeof candidate.inviteAccessOptions;
+        } = {
+          profileId: candidate.profileId,
+          displayName:
+            (names.get(candidate.displayName) ?? 0) > 1
+              ? `${truncateUtf16Safe(candidate.displayName, 244)} (${candidate.profileId.slice(0, 8)})`
+              : candidate.displayName,
+          avatarUrl: candidate.avatarUrl,
+          online: online.has(candidate.profileId),
+          inviteAccessOptions: canInvite ? candidate.inviteAccessOptions : undefined,
+        };
+        // Older clients validate a closed shape; only clients that advertise the cap get the field.
+        if (showsInvitePending && candidate.invitePending) {
+          user.invitePending = true;
+        }
+        return user;
+      });
       const ranking = prepared?.readRanking?.();
       const speakers = new Map<string, number>();
       for (const record of ranking?.participants ?? []) {

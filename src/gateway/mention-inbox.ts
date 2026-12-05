@@ -472,6 +472,7 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
         agentId: projected.agentId,
         senderLabel: projected.senderLabel,
         sessionTitle: projected.sessionTitle,
+        ...(projected.excerpt ? { excerpt: projected.excerpt } : {}),
         prepare: () =>
           enqueue(async () => {
             await maintain();

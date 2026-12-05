@@ -12,6 +12,11 @@ In **New session**, choose a device under **Cloud**. The picker uses **This comp
 
 Administrators can run an authorized session on a configured cloud profile, including a fresh workspace without a repository. An operator with `operator.write` can also dispatch a session they created to a profile listed in their current role’s `workerProfiles`. An omitted or empty list grants no additional cloud dispatch access. Session ownership and current role grants are revalidated before placement lifecycle changes commit. Setup scripts and moves to cloud profiles remain administrator-only.
 
+Shared-secret CLI connections have no named role grant. For explicit profile
+dispatch, pass `--admin` to `openclaw gateway call sessions.dispatch` to request
+`operator.admin`. The Gateway still checks that the connection may hold that scope.
+See [Gateway calls](/cli/gateway/query#gateway-call-%3Cmethod%3E).
+
 Fresh workspaces can be created and dispatched concurrently. Creating another session's workspace does not invalidate a dispatch already in preparation; changes to the selected session's own workspace binding or archive status still prevent stale dispatch.
 
 If the session already has an active turn, `sessions.dispatch` returns a busy error without interrupting the turn or starting worker provisioning. Wait for the turn to finish and retry dispatch.
@@ -42,7 +47,11 @@ While a placement is active, OpenClaw automatically samples available space on t
 
 When an OpenClaw worker uses `sessions_spawn`, the Gateway creates a visible child session in a separate managed worktree, provisions a worker with the parent's profile, and submits the initial task before returning acceptance. The call does not wait for the child task to finish.
 
-While that call is waiting, the parent remains an active turn under its existing run timeout. Quiet provisioning alone does not let a queued message take over the parent or make recovery abort it early. Worker progress does not extend the timeout, and the **Stop** control on **Chat** or `/stop` can still cancel the turn. Use **Stop cloud device…** separately to reconcile the workspace and release the cloud device.
+Put the complete assignment in `task`. The Gateway submits that literal text as the child's first message. `label` only names the run in the UI. The placed-worker interface accepts only `task`, `label`, `agentId`, `model`, and `runTimeoutSeconds`. It cannot fork the parent conversation, attach files, or select a working directory. Include the background, expected output, and any small source excerpts in `task`. Otherwise, point the child to files you have verified are available in its own worktree. A path on the parent's device is not enough. See the [sub-agent tool reference](/tools/subagents/tool-reference).
+
+The spawn receipt identifies the child run and says that a completion message is expected. Wait for that completion. Acceptance is not the child's answer. If you need to inspect the answer afterward and the tool and session access permit it, call `sessions_history` with the returned `childSessionKey`. For example, `{"sessionKey": "<childSessionKey>", "limit": 1}` reads the latest session message. The latest message may belong to a later task or have no text after message-tool delivery. Read a larger history window or page backward to match the intended task with its assistant reply before quoting it. Check `truncated`, `contentTruncated`, and `droppedMessages` before relying on exact text. These flags describe the returned content and do not identify its task. History has size limits and cannot guarantee recovery of a complete truncated reply. See [sub-agent announce](/tools/subagents/announce#why-prefer-sessions_history).
+
+While `sessions_spawn` is waiting, the parent remains an active turn under its existing run timeout. Quiet provisioning alone does not let a queued message take over the parent or make recovery abort it early. Worker progress does not extend the timeout, and the **Stop** control on **Chat** or `/stop` can still cancel the turn. Use **Stop cloud device…** separately to reconcile the workspace and release the cloud device.
 
 ### Runtime support
 

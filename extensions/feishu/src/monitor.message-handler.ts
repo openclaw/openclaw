@@ -1,3 +1,4 @@
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord, readStringValue as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ClawdbotConfig, HistoryEntry, PluginRuntime, RuntimeEnv } from "../runtime-api.js";
@@ -172,11 +173,15 @@ export function createFeishuMessageReceiveHandler({
       isControlCommandMessage: (text) =>
         channelRuntime.commands.isControlCommandMessage(text, readConfig()),
     });
+    let admittedHandling: Promise<void> | undefined;
     const task = async () => {
       if (turnAdoptionLifecycle?.abortSignal.aborted) {
         await turnAdoptionLifecycle.onAbandoned();
         return;
       }
+      // Core owns the turn once it adopts or defers it: free the chat lane then so a
+      // follow-up can steer, while same-chat messages still reach core in order.
+      const admitted = createDeferred<void>();
       const handling = handleMessage({
         trackTask,
         cfg,
@@ -189,12 +194,29 @@ export function createFeishuMessageReceiveHandler({
         accountId,
         processingClaim,
         messageDedupeKey,
-        turnAdoptionLifecycle,
+        turnAdoptionLifecycle: turnAdoptionLifecycle && {
+          ...turnAdoptionLifecycle,
+          onAdopted: async () => {
+            await turnAdoptionLifecycle.onAdopted();
+            admitted.resolve();
+          },
+          onDeferred: () => {
+            turnAdoptionLifecycle.onDeferred();
+            admitted.resolve();
+          },
+        },
       });
       trackTask?.(handling);
-      await handling;
+      await Promise.race([
+        handling,
+        admitted.promise.then(() => {
+          admittedHandling = handling;
+        }),
+      ]);
     };
     await enqueue(sequentialKey, task);
+    // An admitted turn is still awaited so its failure and replay settlement are unchanged.
+    await admittedHandling;
   };
 
   const resolveDebounceText = (event: FeishuMessageEvent): string => {

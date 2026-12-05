@@ -40,7 +40,6 @@ import { SECRET_DEGRADATION_RETRY_HINT } from "../secrets/runtime-degraded-state
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { buildWorkspaceSkillReadiness } from "../skills/discovery/status.js";
 import { getRemoteSkillEligibility } from "../skills/runtime/remote.js";
-import { formatDeliveryQueueHealthLine } from "./health-format.js";
 import {
   buildStatusChannelsTableRows,
   statusChannelsTableColumns,
@@ -53,7 +52,11 @@ import {
   statusAgentsTableColumns,
   statusOverviewTableColumns,
 } from "./status-all/report-tables.js";
-import { appendStatusReportHeading, appendStatusReportTable } from "./status-all/text-report.js";
+import {
+  appendStatusDeliveryHealth,
+  appendStatusReportHeading,
+  appendStatusReportTable,
+} from "./status-all/text-report.js";
 import { resolveStatusDatabaseEngines } from "./status-database-engines.js";
 import { buildStatusAllOverviewRows } from "./status-overview-rows.ts";
 import { buildStatusSecretDiagnostics, countActiveStatusAgents } from "./status-overview-values.js";
@@ -288,7 +291,7 @@ export async function statusAllCommand(
       runtime,
       // status --all can afford gateway overrides so channel summaries reflect live runtime state.
       useGatewayCallOverridesForChannelsStatus: true,
-      includeAdvertisedControlUiLinks: true,
+      textOverview: true,
       progress,
       labels: {
         loadingConfig: "Loading config…",
@@ -721,10 +724,7 @@ export async function statusAllCommand(
           emitDetail(redactStatusSecrets(diagnosis.health.error));
         }
       } else {
-        const deliveryQueueLine = formatDeliveryQueueHealthLine(diagnosis.health);
-        if (deliveryQueueLine) {
-          emitCheck(redactStatusSecrets(deliveryQueueLine), "warn");
-        }
+        appendStatusDeliveryHealth(diagnosis.health, emitCheck, emitDetail);
       }
     }
 

@@ -130,6 +130,25 @@ describe("createCopilotToolBridge", () => {
     ]);
   });
 
+  it("forwards the prepared Tool Search mode and selected limits to host tool construction", async () => {
+    const settings = {
+      enabled: true,
+      mode: "directory",
+      searchDefaultLimit: 3,
+      maxSearchLimit: 4,
+    } as const;
+    const config = { tools: { codeMode: false, toolSearch: settings } } as const;
+    const options = await captureOptions({ attemptParams: { ...searchAttempt, config } });
+
+    expect(options.includeToolSearchControls).toBe(true);
+    expect(options.toolSearchConfig).toEqual({
+      ...settings,
+      // Only registered declarations have Copilot SDK handlers.
+      mode: "tools",
+    });
+    expect(config.tools.toolSearch.mode).toBe("directory");
+  });
+
   it("binds retained code-mode source and SDK controls exactly once", async () => {
     let active = true;
     const cwd = "/tmp/copilot-code-mode-cwd";
@@ -429,6 +448,23 @@ describe("createCopilotToolBridge", () => {
 });
 
 describe("createCopilotToolBridge tool conversion", () => {
+  // The SDK forwards content unbounded; the shared bound keeps head, tail and a saved file.
+  it("bounds an oversized tool result before the SDK sees it", async () => {
+    const full = [...Array.from({ length: 6_000 }, (_, i) => `row ${i}`), "LAST-ROW"].join("\n");
+    const sourceTool = makeTool({}, { content: [{ type: "text", text: full }], details: {} });
+    const result = await invoke(await toSdk(sourceTool, {}), {});
+    const field = (result as { textResultForLlm?: unknown }).textResultForLlm;
+    const text = typeof field === "string" ? field : "";
+    const spillPath = /Full output: (\S+)\]/u.exec(text)?.[1];
+
+    expect(text.length).toBeLessThan(full.length);
+    expect(text).toContain("row 0");
+    expect(text).toContain("LAST-ROW");
+    expect(spillPath).toBeDefined();
+    expect(await fs.readFile(spillPath!, "utf8")).toBe(full);
+    await fs.rm(spillPath!, { force: true });
+  });
+
   it("returns a failure result when prepareArguments throws", async () => {
     const error = new Error("bad args");
     const sourceTool = makeTool({

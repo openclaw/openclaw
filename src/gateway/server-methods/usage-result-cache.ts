@@ -26,6 +26,7 @@ import { listGatewayAgentsBasic } from "../agent-list.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { loadUsageResultCached, type UsageCacheEntry } from "./usage-cache.js";
 import type { UsageOverviewUsage } from "./usage-overview-report.js";
+import type { UsageOverviewSqlSummary } from "./usage-overview-sql.js";
 import { mergeUsageCacheStatus, runUsageAgentTasks } from "./usage-session-loading.js";
 import type { UsageSessionSelection, UsageGroupingMode } from "./usage-session-selection.js";
 
@@ -37,6 +38,8 @@ export type SessionsUsageSnapshot = Pick<
   sources: UsageSessionSelection[];
   /** Overview projections keep folded usage packed; rows reference it by agent and key. */
   overviewUsage?: UsageOverviewUsage;
+  /** Unfiltered overviews summed in SQL; `sessions` then holds only the page candidates. */
+  summed?: UsageOverviewSqlSummary;
   accessRevision: number;
   sessionRevision: number;
 };
@@ -67,10 +70,11 @@ type SessionsUsageCacheKeyParams = {
   groupingMode: UsageGroupingMode;
   specificKey: string | null;
   includeContextWeight: boolean;
-  overview: boolean;
   /** Overview rows fold quarter summaries; detail rows carry per-quarter arrays. */
   projection: "overview" | "detail";
   includeAllContext: boolean;
+  /** Rows the summed overview reads for its page (`offset + limit`); others read every row. */
+  summedPageSize?: number;
 };
 
 // Revisions replace the value for a stable query instead of retaining every rollup.
@@ -85,9 +89,9 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
     params.specificKey,
     params.includeContextWeight,
     params.creatorKey,
-    params.overview,
     params.projection,
     params.includeAllContext,
+    params.summedPageSize,
     ...(params.visibilityIdentity ? [params.visibilityIdentity] : []),
   ]);
 }

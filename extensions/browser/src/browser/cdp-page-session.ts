@@ -170,7 +170,7 @@ export async function prepareCdpTargetSession(
 export async function waitForCdpCommittedNavigationUrl(opts: {
   wsUrl: string;
   configuredCdpUrl: string;
-  cdpPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   requestedUrl: string;
   signal?: AbortSignal;
   timeouts?: CdpActionTimeouts;

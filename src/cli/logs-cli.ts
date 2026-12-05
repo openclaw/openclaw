@@ -41,9 +41,10 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatCliCommand } from "./command-format.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { resolveGatewayLocalPortOverride } from "./gateway-port-option.js";
-import { addGatewayClientOptions, callGatewayFromCli } from "./gateway-rpc.js";
+import { addGatewayClientOptions } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 import { formatDocsHelp } from "./help-format.js";
+import { requestLogsTail, type LogsFollowConnection } from "./logs-cli.gateway.js";
 import { parseLogsPositiveInt } from "./logs-cli.options.js";
 
 type LogsTailPayload = Partial<Omit<LogsTailResult, "cursor">> & {
@@ -92,14 +93,14 @@ const LOCAL_FALLBACK_NOTICE = "Local Gateway RPC unavailable; reading configured
 const JOURNAL_FALLBACK_NOTICE =
   "Local Gateway RPC unavailable; reading active systemd gateway journal instead.";
 const JOURNAL_CURSOR_PREFIX = "-- cursor: ";
-const JOURNAL_MAX_LIMIT = 5000;
-const JOURNAL_MAX_BYTES = 1_000_000;
+const LOGS_MAX_LIMIT = 5000;
+const LOGS_MAX_BYTES = 1_000_000;
 
 async function fetchGatewayLogs(
   opts: LogsRequestOptions,
   gatewayCursor: number | undefined,
   showProgress: boolean,
-  params: { limit: number; maxBytes: number; signal?: AbortSignal },
+  params: { limit: number; maxBytes: number; signal?: AbortSignal; follow?: LogsFollowConnection },
 ): Promise<LogsTailPayload> {
   params.signal?.throwIfAborted();
   const gatewayExtra =
@@ -111,11 +112,11 @@ async function fetchGatewayLogs(
           mode: GATEWAY_CLIENT_MODES.BACKEND,
           deviceIdentity: null,
         };
-  const payload = await callGatewayFromCli(
-    "logs.tail",
+  const payload = await requestLogsTail(
     opts,
     { cursor: gatewayCursor, limit: params.limit, maxBytes: params.maxBytes },
     params.signal ? { ...gatewayExtra, signal: params.signal } : gatewayExtra,
+    params.follow,
   );
   params.signal?.throwIfAborted();
   if (!payload || typeof payload !== "object") {
@@ -181,8 +182,8 @@ async function readSystemdJournalFallback(params: {
   if (service.status !== "running" || typeof service.pid !== "number") {
     return null;
   }
-  const limit = resolveIntegerOption(params.limit, 1, { min: 1, max: JOURNAL_MAX_LIMIT });
-  const maxBytes = resolveIntegerOption(params.maxBytes, 1, { min: 1, max: JOURNAL_MAX_BYTES });
+  const limit = resolveIntegerOption(params.limit, 1, { min: 1, max: LOGS_MAX_LIMIT });
+  const maxBytes = resolveIntegerOption(params.maxBytes, 1, { min: 1, max: LOGS_MAX_BYTES });
   const unitOverride = process.env.OPENCLAW_SYSTEMD_UNIT?.trim();
   const unitName = unitOverride
     ? unitOverride.endsWith(".service")
@@ -282,8 +283,8 @@ export function registerLogsCli(program: Command) {
   const logs = program
     .command("logs")
     .description("Tail gateway file logs via RPC")
-    .option("--limit <n>", "Max lines to return", "200")
-    .option("--max-bytes <n>", "Max bytes to read", "250000")
+    .option("--limit <n>", `Max lines to return (up to ${LOGS_MAX_LIMIT})`, "200")
+    .option("--max-bytes <n>", `Max bytes to read (up to ${LOGS_MAX_BYTES})`, "250000")
     .option("--follow", "Follow log output", false)
     .option("--interval <ms>", "Polling interval in ms", "1000")
     .option("--json", "Emit JSON log lines", false)
@@ -319,6 +320,7 @@ export function registerLogsCli(program: Command) {
       ...(configUnavailable ? { config } : {}),
       localConfigUnavailable: configUnavailable && isImplicitLoopbackGatewayConnection(connection),
     };
+    const follow: LogsFollowConnection | undefined = opts.follow ? {} : undefined;
     let gatewayRecovery: GatewayRecoveryState = { kind: "idle" };
     const abortGatewayRecoveryProbe = () => {
       if (gatewayRecovery.kind === "probing") {
@@ -348,8 +350,20 @@ export function registerLogsCli(program: Command) {
       parseLogsPositiveInt(opts.interval, 1000, "--interval"),
       1000,
     );
-    const limit = parseLogsPositiveInt(opts.limit, 200, "--limit");
-    const maxBytes = parseLogsPositiveInt(opts.maxBytes, 250_000, "--max-bytes");
+    const limit = Math.min(parseLogsPositiveInt(opts.limit, 200, "--limit"), LOGS_MAX_LIMIT);
+    const maxBytes = Math.min(
+      parseLogsPositiveInt(opts.maxBytes, 250_000, "--max-bytes"),
+      LOGS_MAX_BYTES,
+    );
+    const adjustableLimits = [
+      limit < LOGS_MAX_LIMIT && "--limit",
+      maxBytes < LOGS_MAX_BYTES && "--max-bytes",
+    ]
+      .filter(Boolean)
+      .join(" or ");
+    const truncationNotice = adjustableLimits
+      ? `Log tail truncated (increase ${adjustableLimits}).`
+      : "Log tail truncated at the maximum line and byte limits.";
     let gatewayCursor: number | undefined;
     let gatewayFile: string | undefined;
     let journalCursor: string | undefined;
@@ -437,6 +451,7 @@ export function registerLogsCli(program: Command) {
         limit,
         maxBytes,
         signal: signal ? AbortSignal.any([signal, abortController.signal]) : abortController.signal,
+        follow,
       }).then(
         (payload): GatewayRecoveryResult => ({ ok: true, payload, startedAt }),
         (error: unknown): GatewayRecoveryResult => ({ ok: false, error }),
@@ -510,6 +525,7 @@ export function registerLogsCli(program: Command) {
                 limit,
                 maxBytes,
                 signal,
+                follow,
               });
             } catch (error) {
               signal?.throwIfAborted();
@@ -558,6 +574,7 @@ export function registerLogsCli(program: Command) {
                   limit,
                   maxBytes,
                   signal,
+                  follow,
                 });
           }
         } catch (err) {
@@ -681,10 +698,7 @@ export function registerLogsCli(program: Command) {
             }
           }
         }
-        if (
-          payload.truncated &&
-          !emitNotice("Log tail truncated (increase --limit or --max-bytes).")
-        ) {
+        if (payload.truncated && !emitNotice(truncationNotice)) {
           return;
         }
         if (payload.reset && !emitNotice(formatLogResetNotice(payload.skippedBytes))) {
@@ -732,6 +746,8 @@ export function registerLogsCli(program: Command) {
       // The command signal owner records SIGINT/SIGTERM/output status after teardown.
     } finally {
       await abortGatewayRecoveryProbe();
+      follow?.close?.();
+      await follow?.closed;
     }
   });
 }

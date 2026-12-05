@@ -27,6 +27,11 @@ export type ToolSearchCallOptions = CatalogVisibilityOptions &
     mcpNamespaceGuest?: boolean;
   };
 
+export type ToolSearchExactCallOptions = Pick<
+  ToolSearchCallOptions,
+  "parentToolCallId" | "signal" | "onUpdate" | "recoverySurface" | "mcpNamespaceGuest"
+>;
+
 export type ToolSearchCatalogToolExecutor = (params: {
   tool: CatalogTool;
   /** Stable catalog identity captured by the catalog owner before execution. */
@@ -52,6 +57,7 @@ export type ToolSearchToolContext = {
   modelContextWindowTokens?: number;
   config?: OpenClawConfig;
   runtimeConfig?: OpenClawConfig;
+  toolSearchConfig?: ToolSearchConfig;
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
@@ -77,6 +83,8 @@ export type ToolSearchCatalogEntry = {
   directVisible?: boolean;
   /** Its bare name also belongs to an eligible tool kept direct outside the catalog. */
   requiresExactId?: boolean;
+  /** Runs only as a direct call by name; catalog bridges refuse it. */
+  onDemand?: true;
   parameters?: unknown;
   outputSchema?: TSchema;
   tool: CatalogTool;
@@ -97,6 +105,20 @@ export type ToolSearchCatalogTelemetry = Omit<ToolSearchCatalogSession, "entries
 
 export type ToolSearchCatalogRef = {
   current?: ToolSearchCatalogSession;
+  /**
+   * Set by a runner that loads an on-demand tool on its first direct call by name. Without it,
+   * compaction keeps on-demand tools direct, like direct-only ones.
+   */
+  loadsOnDemandTools?: true;
+  /** On-demand tools this session already loaded; compaction keeps them direct. */
+  promotedToolNames?: ReadonlySet<string>;
+  /**
+   * Set only by a runner that pins the session's tool listing: the names its pin sends, or on a
+   * series' first request the MCP tools chosen by size. Unset, every MCP tool stays deferred.
+   */
+  sessionPinnedToolNames?: ReadonlySet<string>;
+  /** Set by a runner that loads an on-demand tool as soon as the model looks it up. */
+  loadOnDemandTool?: (name: string) => void;
   directOnlyToolNames?: ReadonlySet<string>;
   baselineDirectOnlyToolNames?: ReadonlySet<string>;
   closedTelemetry?: ToolSearchCatalogTelemetry;

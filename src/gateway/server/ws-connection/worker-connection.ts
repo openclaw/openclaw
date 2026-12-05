@@ -1,5 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { RawData, WebSocket } from "ws";
 import {
   ErrorCodes,
@@ -15,16 +16,24 @@ import {
   validateWorkerConnectRequestFrame,
   validateWorkerTranscriptCommitParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_EXEC_APPROVAL_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
 import {
   WORKER_GATEWAY_TOOL_METHODS,
   WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
 } from "../../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_INFERENCE_METHODS } from "../../../../packages/gateway-protocol/src/schema/worker-inference.js";
+import {
+  WORKER_MODEL_OBSERVATION_METHOD,
+  WORKER_MODEL_OBSERVATION_MAX_BYTES,
+  WORKER_MODEL_OBSERVATION_MAX_PENDING,
+  WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
+} from "../../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { WORKER_TURN_ADMISSION_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { GATEWAY_STARTUP_RETRY_AFTER_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../../../../packages/gateway-protocol/src/worker-transcript-budget.js";
+import { wantsToolAttemptEvents } from "../../../agents/tool-attempt-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { rawDataByteLength } from "../../../infra/ws.js";
 import {
@@ -37,7 +46,10 @@ import { AUTH_RATE_LIMIT_SCOPE_WORKER_ADMISSION } from "../../auth-rate-limit.js
 import { withSerializedRateLimitAttempt } from "../../rate-limit-attempt-serialization.js";
 import type { GatewayConnectionWork } from "../../server-connection-work.js";
 import type { WorkerConnectionIdentity } from "../../worker-environments/connection-identity.js";
-import { runWorkerTurnAdmissionContinuation } from "../../worker-environments/placement-turn-claim-events.js";
+import {
+  getWorkerTurnModelObserver,
+  runWorkerTurnAdmissionContinuation,
+} from "../../worker-environments/placement-turn-claim-events.js";
 import { isReplayableWorkerTranscriptCommitError } from "../../worker-environments/transcript-commit-failure.js";
 import type { PublicWorkerIngressContext } from "../public-worker-ingress-context.js";
 import { raiseGatewayReceiverPayloadLimit } from "../ws-receiver.js";
@@ -72,6 +84,7 @@ const workerMethods = new Set<string>([
   ...WORKER_PROTOCOL_METHODS,
   ...WORKER_INFERENCE_METHODS,
   WORKER_TURN_ADMISSION_METHOD,
+  WORKER_MODEL_OBSERVATION_METHOD,
 ]);
 
 type WorkerWsMessageHandlerParams = {
@@ -100,6 +113,7 @@ type WorkerWsMessageHandlerParams = {
 export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParams): () => void {
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+  let modelReportsSupported = false;
   const toolOperations = new Set<string>();
   const connectionToolLifetime = new AbortController();
   const cleanup = () => {
@@ -277,6 +291,21 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       return;
     }
     const hello = buildWorkerHello(admission.identity);
+    const supportsModelReports = admission.identity.protocolFeatures.includes(
+      WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE,
+    );
+    if (supportsModelReports && getWorkerTurnModelObserver(admission.identity)) {
+      hello.reportModelCalls = true;
+    }
+    // Paired node hosts parse the launch assignment with their own installed schema.
+    // Negotiate optional observation directly with the admitted worker.
+    if (
+      admission.identity.sessionId !== null &&
+      admission.identity.protocolFeatures.includes(WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE) &&
+      wantsToolAttemptEvents()
+    ) {
+      hello.observeToolAttempts = true;
+    }
     if (
       admission.identity.sessionId !== null &&
       admission.identity.protocolFeatures.includes(WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE)
@@ -315,6 +344,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       });
       return;
     }
+    modelReportsSupported = supportsModelReports;
     params.setHandshakeState("connected");
     params.advanceHandshakePhase("session_attached");
     params.advanceHandshakePhase("hello_payload_prepared");
@@ -343,6 +373,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
     data: RawData,
     admissionOpen: boolean,
     timing: GatewayRpcQueueTiming | undefined,
+    preDecoded?: { value: unknown },
   ) => {
     const client = params.getClient();
     if (client?.invalidated) {
@@ -362,11 +393,15 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       return;
     }
     let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawDataToString(data));
-    } catch {
-      failConnection(1008);
-      return;
+    if (preDecoded) {
+      parsed = preDecoded.value;
+    } else {
+      try {
+        parsed = JSON.parse(rawDataToString(data));
+      } catch {
+        failConnection(1008);
+        return;
+      }
     }
     if (!client) {
       if (!validateWorkerConnectRequestFrame(parsed)) {
@@ -386,7 +421,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       closeWorker(1008, "invalid-frame");
       return;
     }
-    const mediaTranscript =
+    const transcriptWithinBudget =
       parsed.method === "worker.transcript.commit" &&
       validateWorkerTranscriptCommitParams(parsed.params) &&
       isWorkerTranscriptFrameWithinBudget({
@@ -398,7 +433,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       frameBytes > WORKER_PROTOCOL_MAX_PAYLOAD_BYTES &&
       parsed.method !== WORKER_INFERENCE_METHODS[0] &&
       parsed.method !== WORKER_TURN_ADMISSION_METHOD &&
-      !mediaTranscript
+      !transcriptWithinBudget
     ) {
       failConnection(1009);
       return;
@@ -524,6 +559,8 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
 
   let queue = Promise.resolve();
   let pendingFrames = 0;
+  let pendingObservations = 0;
+  let warnedObservationOverflow = false;
   let pendingBytes = 0;
   function onMessage(data: RawData) {
     // Drain already-received frames without admitting new work from an open socket.
@@ -531,22 +568,47 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       return;
     }
     const frameBytes = rawDataByteLength(data);
-    if (
-      pendingFrames >= MAX_QUEUED_WORKER_FRAMES ||
-      pendingBytes + frameBytes > MAX_QUEUED_WORKER_BYTES
-    ) {
-      failConnection(1008);
-      return;
+    // Small reports share the socket and ordering, but cannot consume the
+    // ordinary RPC budget. Malformed frames still go through normal validation.
+    let preDecoded: { value: unknown } | undefined;
+    if (modelReportsSupported && frameBytes <= WORKER_MODEL_OBSERVATION_MAX_BYTES) {
+      try {
+        preDecoded = { value: JSON.parse(rawDataToString(data)) };
+      } catch {
+        failConnection(1008);
+        return;
+      }
     }
-    pendingFrames += 1;
-    pendingBytes += frameBytes;
+    const isObservation =
+      isRecord(preDecoded?.value) &&
+      preDecoded.value.type === "req" &&
+      preDecoded.value.method === WORKER_MODEL_OBSERVATION_METHOD;
+    if (isObservation) {
+      if (pendingObservations >= WORKER_MODEL_OBSERVATION_MAX_PENDING) {
+        if (!warnedObservationOverflow) {
+          warnedObservationOverflow = true;
+          params.logGateway.warn("worker model observation queue full");
+        }
+        return;
+      }
+      pendingObservations += 1;
+    } else {
+      if (
+        pendingFrames >= MAX_QUEUED_WORKER_FRAMES ||
+        pendingBytes + frameBytes > MAX_QUEUED_WORKER_BYTES
+      ) {
+        failConnection(1008);
+        return;
+      }
+      pendingFrames += 1;
+      pendingBytes += frameBytes;
+    }
     const receivedAt = captureGatewayRpcReceivedAt();
     const previous = queue;
     queue = params.connectionWork.track(() =>
       previous
         .then(async () => {
-          // Preserve the FIFO wait before parsing/classifying the request. This
-          // starts at the JS socket callback, not at network or event-loop receipt.
+          // Measure the FIFO wait from the socket callback to dispatch.
           const timing =
             receivedAt === undefined ? undefined : { receivedAt, dequeuedAt: performance.now() };
           if (disposed || params.isClosed()) {
@@ -566,18 +628,18 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
               params.service?.validateWorkerConnection(identity) === null
             ) {
               const continuation = runWorkerTurnAdmissionContinuation(identity, () =>
-                handleMessage(data, true, timing),
+                handleMessage(data, true, timing, preDecoded),
               );
               if (continuation) {
                 await continuation;
                 return;
               }
             }
-            await handleMessage(data, false, timing);
+            await handleMessage(data, false, timing, preDecoded);
             return;
           }
           try {
-            await admission.run(() => handleMessage(data, true, timing));
+            await admission.run(() => handleMessage(data, true, timing, preDecoded));
           } finally {
             admission.release();
           }
@@ -589,8 +651,12 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
           failConnection(1011, "gateway-unavailable");
         })
         .finally(() => {
-          pendingFrames -= 1;
-          pendingBytes -= frameBytes;
+          if (isObservation) {
+            pendingObservations -= 1;
+          } else {
+            pendingFrames -= 1;
+            pendingBytes -= frameBytes;
+          }
         }),
     );
   }

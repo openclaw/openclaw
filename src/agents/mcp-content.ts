@@ -28,6 +28,13 @@ export function setMcpCodeModeGuestResultFromAgentResult(
   });
 }
 
+/** Reads the owned guest snapshot without consuming it, so middleware can scrub it in place. */
+export function peekMcpCodeModeGuestResult(result: AgentToolResult<unknown>): unknown {
+  return mcpCodeModeGuestResults.has(result)
+    ? toToolSearchJsonSafe(mcpCodeModeGuestResults.get(result))
+    : undefined;
+}
+
 export function transferMcpCodeModeGuestResult(
   source: AgentToolResult<unknown>,
   target: AgentToolResult<unknown>,
@@ -49,6 +56,37 @@ export function consumeMcpCodeModeGuestResult(result: AgentToolResult<unknown>):
     delete safe._meta;
   }
   return safe;
+}
+
+export function projectMcpJsonAgentToolResult(params: {
+  serverName: string;
+  operation: string;
+  value: unknown;
+}): AgentToolResult<unknown> {
+  const publicValue = toToolSearchJsonSafe(
+    params.operation === "resources_list" && Array.isArray(params.value)
+      ? { resources: params.value }
+      : params.operation === "prompts_list" && Array.isArray(params.value)
+        ? { prompts: params.value }
+        : params.value,
+  );
+  if (isRecord(publicValue)) {
+    delete publicValue._meta;
+  }
+  const result: AgentToolResult<unknown> = {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(publicValue),
+      },
+    ],
+    details: {
+      mcpServer: params.serverName,
+      mcpOperation: params.operation,
+      untrustedMcpOutput: true,
+    },
+  };
+  return setMcpCodeModeGuestResult(result, publicValue);
 }
 
 function stringifyMcpContent(value: unknown): string {

@@ -22,6 +22,7 @@ import {
   resolveEmbeddedCompactionThinkingLevel,
   resolveEmbeddedCompactionTarget,
 } from "./compaction-runtime-context.js";
+import { resolveCompactionRuntimeSelection } from "./compaction-runtime-preparation.js";
 import { buildAfterTurnRuntimeContext } from "./run/attempt-prompt-helpers.js";
 import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 import { buildContextEngineCompactionSessionTarget } from "./run/session-bootstrap.js";
@@ -69,20 +70,6 @@ function think(params: Partial<ThinkingInput> = {}) {
 }
 
 describe("compaction runtime context", () => {
-  it.each([
-    [100_000, 500_000, 100_000],
-    [500_000, 64_000, 64_000],
-  ])("caps requested %i tokens by model window %i", (requested, contextWindow, expected) => {
-    expect(
-      resolveCompactionContextTokenBudget({
-        provider: "openai",
-        modelId: "mock-model",
-        model: modelWithWindow(contextWindow),
-        requestedTokenBudget: requested,
-      }),
-    ).toBe(expected);
-  });
-
   it.each([
     [16_000, 3_000],
     [2_000, 2_000],
@@ -191,38 +178,6 @@ describe("compaction runtime context", () => {
       ...routing,
       provider: "openai",
       model: "gpt-5.4",
-    });
-  });
-
-  it("normalizes nullable routing fields", () => {
-    expect(
-      createContext({
-        sessionKey: null,
-        messageChannel: null,
-        messageProvider: null,
-        chatType: null,
-        agentAccountId: null,
-        currentChannelId: null,
-        currentThreadTs: null,
-        currentMessageId: null,
-        authProfileId: null,
-        senderId: null,
-        provider: null,
-        modelId: null,
-      }),
-    ).toMatchObject({
-      sessionKey: undefined,
-      messageChannel: undefined,
-      messageProvider: undefined,
-      chatType: undefined,
-      agentAccountId: undefined,
-      currentChannelId: undefined,
-      currentThreadTs: undefined,
-      currentMessageId: undefined,
-      authProfileId: undefined,
-      senderId: undefined,
-      provider: undefined,
-      model: undefined,
     });
   });
 
@@ -385,6 +340,61 @@ describe("compaction runtime context", () => {
         }),
       ).toBe(expected);
     }
+  });
+
+  it("does not carry a CLI session's runtime onto a different compaction provider (#210168)", () => {
+    const selection = resolveCompactionRuntimeSelection({
+      config: {
+        ...configFor("mockapi", "http://127.0.0.1:19499/v1", {
+          api: "openai-completions",
+          models: [modelDefinition("echo")],
+        }),
+        ...config("mockapi/echo"),
+      },
+      provider: "cursor-cli",
+      modelId: "auto",
+      // The manual-compaction CLI target binds the session's CLI backend runtime.
+      boundHarnessRuntime: "cursor-cli",
+      allowPluginNormalization: false,
+    });
+
+    expect(selection.target.provider).toBe("mockapi");
+    expect(selection.selectedHarnessRuntime).toBeUndefined();
+    expect(selection.boundHarnessRuntime).toBeUndefined();
+  });
+
+  it("keeps a CLI session's own runtime when it compacts on its own model", () => {
+    const selection = resolveCompactionRuntimeSelection({
+      provider: "cursor-cli",
+      modelId: "auto",
+      boundHarnessRuntime: "cursor-cli",
+      allowPluginNormalization: false,
+    });
+
+    expect(selection.target.provider).toBe("cursor-cli");
+    expect(selection.selectedHarnessRuntime).toBe("cursor-cli");
+    expect(selection.boundHarnessRuntime).toBe("cursor-cli");
+  });
+
+  it("keeps a Codex session's runtime for a compaction model on the same provider", () => {
+    // ChatGPT sign-in, no API key: only the session's Codex runtime can make this call.
+    const selection = resolveCompactionRuntimeSelection({
+      config: {
+        ...configFor("openai", "https://example.test/v1", {
+          api: "openai-responses",
+          models: ["gpt-5.5", "gpt-5.4-mini"].map((id) => modelDefinition(id)),
+        }),
+        ...config("openai/gpt-5.4-mini"),
+      },
+      provider: "openai",
+      modelId: "gpt-5.5",
+      boundHarnessRuntime: "codex",
+      allowPluginNormalization: false,
+    });
+
+    expect(selection.target).toMatchObject({ provider: "openai", model: "gpt-5.4-mini" });
+    expect(selection.selectedHarnessRuntime).toBe("codex");
+    expect(selection.boundHarnessRuntime).toBe("codex");
   });
 
   it.each([

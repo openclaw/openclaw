@@ -17,6 +17,11 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveLlamaCppDataDir } from "./defaults.js";
 import {
+  cleanupLlamaCppModelDownloads,
+  cleanupLlamaCppRuntimeDownloads,
+} from "./download-cleanup.js";
+import {
+  CUSTOM_LLAMA_SERVER_GUIDE,
   LLAMA_SERVER_BUILD,
   LLAMA_SERVER_COMMIT,
   LLAMA_SERVER_RELEASE,
@@ -113,7 +118,7 @@ async function runExpand(command: string, args: string[], signal?: AbortSignal):
   });
 }
 
-const DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
+const DOWNLOAD_IDLE_TIMEOUT_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 15_000;
 // Version checks initialize backends and can trigger macOS security assessment.
 // Publication or a previous successful launch does not guarantee a warm runtime.
@@ -152,13 +157,13 @@ function assertSupportedLinuxRuntime(asset: LlamaServerAsset): void {
   const glibc = typeof header?.glibcVersionRuntime === "string" ? header.glibcVersionRuntime : "";
   if (!glibc) {
     throw new UnsupportedLlamaServerHostError(
-      "The verified Ubuntu llama-server build requires glibc and cannot run on musl/Alpine. Install llama-server manually for this host and configure its absolute path.",
+      `The verified Ubuntu llama-server build requires glibc and cannot run on musl/Alpine. To use a compatible build, follow ${CUSTOM_LLAMA_SERVER_GUIDE}`,
     );
   }
   const minimum = asset.arch === "arm64" ? "2.38" : "2.34";
   if (compareVersion(glibc, minimum) < 0) {
     throw new UnsupportedLlamaServerHostError(
-      `The verified llama-server build requires glibc ${minimum}+ on Linux ${asset.arch}; this host has ${glibc}. Install a compatible llama-server manually and configure its absolute path.`,
+      `The verified llama-server build requires glibc ${minimum}+ on Linux ${asset.arch}; this host has ${glibc}. To use a compatible build, follow ${CUSTOM_LLAMA_SERVER_GUIDE}`,
     );
   }
 }
@@ -185,7 +190,7 @@ async function assertSupportedMacosRuntime(
     return;
   }
   throw new UnsupportedLlamaServerHostError(
-    `The verified llama-server ${LLAMA_SERVER_RELEASE} build requires macOS ${MACOS_MINIMUM}+; this Mac runs macOS ${version}. Build llama-server for this Mac and set models.providers.llama-cpp.localService.command to its absolute path, or use a remote model or embedding provider.`,
+    `The verified llama-server ${LLAMA_SERVER_RELEASE} build requires macOS ${MACOS_MINIMUM}+; this Mac runs macOS ${version}. Use a remote model or embedding provider, or configure a compatible build for this Mac: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
     cause === undefined ? undefined : { cause },
   );
 }
@@ -263,15 +268,20 @@ export async function downloadVerifiedFile(params: {
 }): Promise<void> {
   const partialPath = `${params.destination}.partial-${randomUUID()}`;
   await fsp.mkdir(path.dirname(params.destination), { recursive: true });
+  await cleanupLlamaCppModelDownloads(
+    path.dirname(params.destination),
+    [path.basename(params.destination)],
+    params.signal,
+  );
   // Setup/doctor closure must not cold-load the SSRF barrel (DNS, proxy state,
   // logging); defer it to actual download time per the closure guard contract.
   const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
     await import("openclaw/plugin-sdk/ssrf-runtime");
   try {
-    const { response, release } = await fetchWithSsrFGuard({
+    const { response, release, refreshTimeout } = await fetchWithSsrFGuard({
       url: params.url,
       signal: params.signal,
-      timeoutMs: DOWNLOAD_TIMEOUT_MS,
+      timeoutMs: DOWNLOAD_IDLE_TIMEOUT_MS,
       policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.url),
       requireHttps: true,
       auditContext: "llama-cpp-download",
@@ -299,6 +309,7 @@ export async function downloadVerifiedFile(params: {
       try {
         // Unlock on every exit; the guard owns aborting an unfinished download.
         for await (const value of response.body.values({ preventCancel: true })) {
+          refreshTimeout?.();
           const chunk = Buffer.from(value);
           await handle.writeFile(chunk);
           hash.update(chunk);
@@ -432,6 +443,31 @@ type LlamaServerInstallOptions = {
   onProgress?: LlamaDownloadProgress;
 };
 
+async function downloadLlamaServerArchive(
+  archive: LlamaServerArchive | LlamaServerDependency,
+  destination: string,
+  options: LlamaServerInstallOptions,
+): Promise<void> {
+  const url = assetUrl(archive);
+  try {
+    await downloadVerifiedFile({
+      url,
+      destination,
+      expectedSha256: archive.sha256,
+      expectedSize: archive.archive === "vc-redist" ? archive.size : undefined,
+      signal: options.signal,
+      onProgress: options.onProgress,
+    });
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Cannot download verified llama.cpp runtime artifact ${archive.name} from ${new URL(url).hostname}. If this source is unreachable, check the Gateway host's network/proxy access to this source and its download redirects, then retry setup. To use a compatible build without the download, follow ${CUSTOM_LLAMA_SERVER_GUIDE} (download error: ${detail})`,
+      { cause: error },
+    );
+  }
+}
+
 function formatVcRuntimeFallbackError(startupError: unknown, fallbackError: unknown): Error {
   const startupDetail = startupError instanceof Error ? startupError.message : String(startupError);
   const fallbackDetail =
@@ -469,14 +505,9 @@ async function installLlamaServer(
   const archivePath = path.join(dataDir, `.download-${randomUUID()}-${asset.name}`);
   const extractDir = path.join(dataDir, `.extract-${randomUUID()}`);
   await fsp.mkdir(dataDir, { recursive: true });
+  await cleanupLlamaCppRuntimeDownloads(options.signal);
   try {
-    await downloadVerifiedFile({
-      url: assetUrl(asset),
-      destination: archivePath,
-      expectedSha256: asset.sha256,
-      signal: options.signal,
-      onProgress: options.onProgress,
-    });
+    await downloadLlamaServerArchive(asset, archivePath, options);
     const serverExtractDir = path.join(extractDir, "server");
     await fsp.mkdir(serverExtractDir, { recursive: true });
     const extractedCommand = path.join(
@@ -490,14 +521,7 @@ async function installLlamaServer(
     ): Promise<void> => {
       options.signal?.throwIfAborted();
       const dependencyArchive = path.join(extractDir, dependency.name);
-      await downloadVerifiedFile({
-        url: assetUrl(dependency),
-        destination: dependencyArchive,
-        expectedSha256: dependency.sha256,
-        expectedSize: dependency.archive === "vc-redist" ? dependency.size : undefined,
-        signal: options.signal,
-        onProgress: options.onProgress,
-      });
+      await downloadLlamaServerArchive(dependency, dependencyArchive, options);
       const dependencyExtractDir = path.join(extractDir, `dependency-${index}`);
       await fsp.mkdir(dependencyExtractDir);
       let dependencyRoot: string;

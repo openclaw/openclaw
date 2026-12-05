@@ -50,7 +50,10 @@ import {
   type QualificationAdmissionDispatch,
 } from "./lib/full-release-dispatch-request.mts";
 import { execPlainGh } from "./lib/plain-gh.mjs";
-import { validateCandidateChangelog } from "./lib/release-candidate-changelog.mts";
+import {
+  inspectCandidateChangelogRange,
+  validateCandidateChangelog,
+} from "./lib/release-candidate-changelog.mts";
 import { parseReleaseContextRef, resolveReleaseContextIdentity } from "./lib/release-context.mjs";
 import {
   resolveQualificationBaselines,
@@ -891,12 +894,25 @@ function validatePublishCandidateChangelog(
     resolveReleaseContextIdentity(targetContextRef, targetVersion)?.releaseTag ??
     `v${targetVersion}`;
   try {
-    validateCandidateChangelog({
+    const checked = validateCandidateChangelog({
       rootDir: process.cwd(),
       repository: REPOSITORY,
       tag: releaseTag,
       targetSha,
     });
+    const range = inspectCandidateChangelogRange({
+      rootDir: process.cwd(),
+      repository: REPOSITORY,
+      recordedTarget: checked.releaseNotesProvenance.target,
+      targetSha,
+      changelogPaths: checked.changelogPaths,
+    });
+    if (range.latestChangeOutsideChangelog) {
+      console.warn("Changelog warning: " + range.summary);
+    }
+    for (const diagnostic of checked.releaseNotesProvenance.diagnostics ?? []) {
+      console.warn("Changelog warning: " + diagnostic);
+    }
   } catch (error) {
     throw new Error(
       `Candidate ${targetSha} would fail the pnpm release:candidate changelog gates for ${releaseTag}: ${error instanceof Error ? error.message : String(error)}. Fix the release notes or contribution record on the release branch (its recorded target must be reachable from the candidate), then validate the new candidate SHA.`,
@@ -2522,6 +2538,17 @@ async function main() {
   console.log(`Tooling SHA: ${workflowSha}`);
   console.log(`Trusted workflow ref: ${args.trustedWorkflowRef}`);
   console.log(`Temporary workflow ref: ${branch}`);
+
+  if (
+    candidateOwned &&
+    publicationIntent.validationPurpose === "publish" &&
+    selection.inputs.rerun_group === "all" &&
+    !args.inputs.publication_artifact_source_json
+  ) {
+    console.warn(
+      "Pinned recovery unavailable: no publication_artifact_source_json selected. Ordinary reuse_evidence alone does not retain publication bytes for --prepare-recovery.",
+    );
+  }
 
   await executeFrozenDispatch({
     args,

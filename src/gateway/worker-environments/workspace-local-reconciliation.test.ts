@@ -5,7 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { requireGit } from "../../agents/worktrees/git.js";
 import { verifyReconciledWorkspaceFinal } from "./workspace-finalize.js";
 import { prepareLocalWorkspaceReconciliation } from "./workspace-local-reconciliation.js";
-import { emptyJournal } from "./workspace-manifest-fixtures.test-support.js";
+import { emptyJournal, workspaceJournal } from "./workspace-manifest-fixtures.test-support.js";
 import { captureWorkspaceManifest } from "./workspace-manifest-worker.js";
 import {
   parseWorkerWorkspaceManifest,
@@ -13,6 +13,7 @@ import {
 } from "./workspace-manifest.js";
 import { expectWorkspaceFiles } from "./workspace-recovery.test-support.js";
 import {
+  adoptStagedWorkerWorkspaceHistory,
   applyStagedWorkerWorkspaceResult,
   hasWorkerWorkspaceResultRef,
   preparedWorkerWorkspaceResultRef,
@@ -37,7 +38,6 @@ function prepare(root: string, baseManifestRef: string, options: RequestOptions)
 type CapturedManifest = Awaited<ReturnType<typeof captureWorkspaceManifest>>;
 function manifestPair(base: CapturedManifest, current = base) {
   return {
-    base: base.manifest,
     current: current.manifest,
     baseRaw: serializeWorkerWorkspaceManifest(base.manifest),
     currentRaw: serializeWorkerWorkspaceManifest(current.manifest),
@@ -60,6 +60,7 @@ async function commitFixture(root: string) {
   return await requireGit(root, ["rev-parse", "HEAD"]);
 }
 async function prepareUnchangedWorkspace(options?: {
+  applied?: boolean;
   localContent?: string;
   assertCurrent?: () => void;
   beforeRemoteFence?: () => Promise<void>;
@@ -74,7 +75,13 @@ async function prepareUnchangedWorkspace(options?: {
   }
   const ref = workerWorkspaceResultRef("unchanged-result");
   const journal = {
-    load: async () => undefined,
+    load: async () =>
+      options?.applied
+        ? {
+            ...workspaceJournal(base.manifestRef, base.manifestRef),
+            appliedManifestRef: base.manifestRef,
+          }
+        : undefined,
     begin: vi.fn(async () => {}),
     commit: vi.fn(async () => {}),
     abort: vi.fn(async () => {}),
@@ -112,6 +119,50 @@ async function prepareUnchangedWorkspace(options?: {
 }
 
 describe("unchanged local workspace reconciliation", () => {
+  it("finishes an applied result without undoing the files or accepting a changed worktree", async () => {
+    const f = await prepareUnchangedWorkspace({ applied: true });
+    await verifyReconciledWorkspaceFinal(f.reconciliation, f.quiescence);
+    expect(f.journal.commit).toHaveBeenCalledWith(f.base.manifestRef);
+    expect(f.journal.abort).not.toHaveBeenCalled();
+    await expect(
+      prepareUnchangedWorkspace({ applied: true, localContent: "later edit" }),
+    ).rejects.toThrow("awaits fence acceptance");
+  });
+
+  it("retains unavailable Git history when file bytes were already reconciled", async () => {
+    const root = tempDirs.make("openclaw-unavailable-history-");
+    await requireGit(root, ["init", "--quiet"]);
+    await fs.writeFile(path.join(root, "result.txt"), "kept file\n");
+    const baseCommit = await commitFixture(root);
+    const base = await captureWorkspaceManifest({ root, baseCommit });
+    const ref = workerWorkspaceResultRef("unavailable-history");
+    const record = vi.fn();
+    const reconcile = await prepare(root, base.manifestRef, {
+      journal: emptyJournal(),
+      stagedResult: { ref, record },
+    });
+    const reconciliation = await reconcile({
+      ...manifestPair(base),
+      stagingRoot: root,
+      manifestRef: () => base.manifestRef,
+      publishAcceptedManifest: async () => {},
+      verifyStable: async () => {},
+      gitHistory: {
+        baseCommit,
+        headCommit: baseCommit,
+        descendsFromBase: false,
+        unavailableReason: "worker Git repository is not a standalone checkout",
+      },
+    });
+    await verifyReconciledWorkspaceFinal(reconciliation, inactiveQuiescence);
+    expect(record).toHaveBeenCalledExactlyOnceWith(ref);
+    await expect(adoptStagedWorkerWorkspaceHistory({ root, stagedResultRef: ref })).resolves.toBe(
+      "Cloud worker commits were not adopted: worker Git repository is not a standalone checkout. File changes were reconciled and kept for review.",
+    );
+    expect(await requireGit(root, ["rev-parse", "HEAD"])).toBe(baseCommit);
+    await expect(fs.readFile(path.join(root, "result.txt"), "utf8")).resolves.toBe("kept file\n");
+  });
+
   it("retains published host additions across accepted replay and a later worker deletion", async () => {
     const root = tempDirs.make("openclaw-accepted-host-recovery-");
     const worker = tempDirs.make("openclaw-accepted-host-worker-");

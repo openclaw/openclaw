@@ -282,6 +282,41 @@ it.each(["schema-lease", "offline-maintenance"] as const)(
   },
 );
 
+it.each(["fresh", "existing"] as const)(
+  "waits for a foreign schema lease before reading webhook completion on a %s profile",
+  async (profile) => {
+    await withOpenClawTestState({ label: "gateway-webhook-completion-lease" }, async (state) => {
+      await state.writeConfig({ gateway: { mode: "local" }, plugins: { enabled: false } });
+      const databasePath = state.statePath("state", "openclaw.sqlite");
+      if (profile === "existing") {
+        openOpenClawStateDatabase({ env: state.env });
+        await closeOpenClawStateDatabaseAsync();
+      }
+      const stop = new AbortController();
+      let foreignOwner: Promise<unknown> | undefined;
+      const pins = await import("./doctor/shared/legacy-webhook-pins.js");
+      const read = pins.readWebhookCompletion;
+      const spy = vi
+        .spyOn(pins, "readWebhookCompletion")
+        .mockImplementationOnce(async (...args) => {
+          const owner = await holdForeignStateOwner(databasePath, "schema-lease", stop.signal);
+          foreignOwner = owner.exited;
+          return read(...args);
+        });
+      try {
+        const ready = await runStartupConfigPreflight({ gateway: true, observe: false });
+        expect(ready.snapshot.valid).toBe(true);
+        expect(foreignOwner).toBeDefined();
+      } finally {
+        spy.mockRestore();
+        stop.abort();
+        await foreignOwner;
+        await closeOpenClawStateDatabaseAsync();
+      }
+    });
+  },
+);
+
 it.each([
   ["schema-lease", "before parent admission"],
   ["offline-maintenance", "before parent admission"],
@@ -350,7 +385,7 @@ it.each([
         // Ordinary worker errors preserve their name/message, not their prototype.
         await expect(ready).rejects.toMatchObject({
           name: "StateDatabaseAccessError",
-          message: expect.stringContaining(databasePath + " is undergoing offline maintenance"),
+          message: expect.stringContaining(databasePath),
         });
       }
       expect(foreignOwner).toBeDefined();

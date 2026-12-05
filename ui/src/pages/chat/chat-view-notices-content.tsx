@@ -5,7 +5,10 @@ import type {
   SessionPlacementWorkerRuntimeInstall,
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import { hasTerminalControl } from "../../../../packages/terminal-core/src/safe-text.js";
-import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
+import {
+  readRunFailureNotice,
+  SESSION_REFRESH_GUIDANCE,
+} from "../../../../src/shared/run-failure-notice.js";
 import { shellEscapeBackslash as shellQuote } from "../../../../src/shared/shell-quote.js";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { handleCopyButton } from "../../components/copy-button-state.ts";
@@ -22,6 +25,8 @@ import { formatUiErrorDetails } from "../../lib/format-error.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ToastNotice } from "../../lib/toast-notice.tsx";
+import { openModelProviderSettings } from "../model-providers/navigation.ts";
+import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
 import type { ChatComposerNoticesProps, ChatViewNoticesProps } from "./chat-view-notices.tsx";
 import { ChatGPTUsageLimit } from "./chatgpt-usage-limit.tsx";
@@ -300,11 +305,17 @@ function renderWorkerRuntimeInstallNotice(
   );
 }
 
+// Composer neighbors share the composer's quiet card frame instead of a
+// floating toast surface, whose shadow the scrolling context would clip.
+const COMPOSER_ERROR_CARD = "chat-composer-neighbor-card chat-composer-neighbor-card--danger";
+
 function ChatErrorNotice(props: {
+  class?: string;
   error: string;
   detail?: unknown;
   action?: JSX.Element;
   displayError?: string;
+  reportIssue?: boolean;
   summary?: string;
   onDismiss?: () => void;
 }) {
@@ -315,11 +326,8 @@ function ChatErrorNotice(props: {
   // Keep an expanded diagnostic stable across unrelated session refreshes.
   const toast = createMemo(
     () => {
-      const message =
-        props.summary ??
-        (props.detail === undefined
-          ? displayError().trim().split(/\r?\n/u)[0]?.trim() || props.error
-          : props.error);
+      const summary = props.detail === undefined ? displayError() : props.error;
+      const message = props.summary ?? (summary.trim().split(/\r?\n/u)[0]?.trim() || props.error);
       // Offer details only when they add something beyond the visible message.
       const diagnostic = displayError().trim();
       return {
@@ -339,13 +347,13 @@ function ChatErrorNotice(props: {
   // The toast reads its action for presence and rendering; retain one DOM slot.
   const actions = (
     <div class="stack chat-error__actions">
+      {props.reportIssue !== false ? <ReportIssueLink /> : undefined}
       {props.action}
-      <ReportIssueLink />
     </div>
   );
   return (
     <ToastNotice
-      class="chat-error"
+      class={props.class ? `chat-error ${props.class}` : "chat-error"}
       toast={toast()}
       action={actions}
       onDismiss={props.onDismiss}
@@ -372,6 +380,8 @@ function ChatReplyErrorNotice(props: {
   const app = useOptionalApplication();
   const busy = () => props.error.kind === "state_contention";
   const signIn = () => props.error.kind === "auth_refresh";
+  const refreshHistory = () =>
+    (busy() || props.error.summary.startsWith(SESSION_REFRESH_GUIDANCE)) && props.onRefresh;
   const message = createMemo(() =>
     formatUiErrorDetails(formatWebUiIconErrorText(props.error.summary)).trim(),
   );
@@ -395,12 +405,14 @@ function ChatReplyErrorNotice(props: {
         {message()}
       </div>
       <div class="row chat-error__actions">
-        <Show when={signIn() ? app : props.onRefresh}>
+        <Show when={signIn() ? app : refreshHistory()}>
           <button
             type="button"
             class="btn btn--sm chat-error__refresh"
             disabled={!signIn() && !props.connected}
-            onClick={() => (signIn() ? app?.navigate("model-providers") : props.onRefresh?.())}
+            onClick={() =>
+              signIn() ? openModelProviderSettings(app, props.error.provider) : props.onRefresh?.()
+            }
           >
             {t(
               signIn()
@@ -435,7 +447,8 @@ export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
         {(error) => (
           <ChatErrorNotice
             error={error()}
-            detail={props.errorDetail}
+            detail={props.errorDetail === EXPECTED_CHAT_REFUSAL ? undefined : props.errorDetail}
+            reportIssue={props.errorDetail !== EXPECTED_CHAT_REFUSAL}
             onDismiss={props.onDismissError}
           />
         )}
@@ -462,7 +475,7 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
   const refresh = (
     <Show when={props.onRefresh}>
       <button
-        class="app-toast__action app-toast__action--primary chat-error__refresh"
+        class="btn btn--sm chat-error__refresh"
         type="button"
         disabled={!props.connected}
         onClick={() => props.onRefresh?.()}
@@ -489,6 +502,7 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
             when={error().kind !== "stop"}
             fallback={
               <ChatErrorNotice
+                class={COMPOSER_ERROR_CARD}
                 error={error().summary}
                 action={refresh}
                 onDismiss={props.onDismissRunError}
@@ -582,6 +596,7 @@ export function ChatPlacementStartupNotice(props: {
       </Show>
       <Show when={props.status?.phase === "failed"}>
         <ChatErrorNotice
+          class={COMPOSER_ERROR_CARD}
           error={error()}
           action={
             <Show

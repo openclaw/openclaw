@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { detectMime, normalizeMimeType } from "@openclaw/media-core/mime";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
@@ -14,8 +15,10 @@ import {
 import { collectTextContentBlocks } from "../../agents/content-blocks.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { normalizeThinkLevel, THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { MODEL_RUN_OUTPUT } from "../../gateway/events.js";
 import { ADMIN_SCOPE } from "../../gateway/operator-scopes.js";
 import { resolveFilesystemPath } from "../../infra/home-dir.js";
 import { decodeUtf8Input } from "../../infra/utf8-input.js";
@@ -167,7 +170,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
             resolveCapabilityProviderAgentId,
             resolveLocalCapabilityRuntimeConfig,
           } = await import("./shared.js");
-          const { getModelsCommandSecretTargetIds } = await import("../command-secret-targets.js");
+          const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
           const { captureRuntimeConfigAsyncReader } = await import("../../config/config.js");
           const { canonicalizeCaseOnlyCatalogModelRef } =
             await import("../../agents/model-selection.js");
@@ -410,12 +413,20 @@ export function registerModelCapabilityCommands(capability: Command): void {
             );
           }
           const agentMeta = response.result?.meta?.agentMeta;
+          const pinnedProfile = gatewayModel && splitTrailingAuthProfile(gatewayModel).profile;
+          const modelAttempts = agentMeta?.fallbackAttempts ?? [];
+          // The trace starts with those same model failures. Keep their existing details.
+          const accountAttempts = response.result?.meta?.executionTrace?.attempts?.slice(
+            modelAttempts.length,
+          );
           return {
             ok: true,
             capability: "model.run",
             transport: "gateway" as const,
             provider: agentMeta?.provider,
             model: agentMeta?.model,
+            requestedAuthProfileIdHash: pinnedProfile ? redactIdentifier(pinnedProfile) : undefined,
+            authProfileIdHash: agentMeta?.authProfileIdHash,
             usage:
               agentMeta?.usage?.costStatus !== undefined || hasObservedModelUsage(agentMeta?.usage)
                 ? agentMeta?.usage
@@ -423,7 +434,10 @@ export function registerModelCapabilityCommands(capability: Command): void {
             lastCallUsage: hasObservedModelUsage(agentMeta?.lastCallUsage)
               ? agentMeta.lastCallUsage
               : undefined,
-            attempts: agentMeta?.fallbackAttempts ?? [],
+            attempts: [
+              ...modelAttempts,
+              ...(accountAttempts ?? []).filter((attempt) => attempt.result !== "success"),
+            ],
             outputs: (response?.result?.payloads ?? []).map((payload) => ({
               text: payload.text,
               mediaUrl: payload.mediaUrl,
@@ -439,6 +453,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
               method: "agent",
               params,
               expectFinal: true,
+              caps: [MODEL_RUN_OUTPUT],
               signal,
               timeoutMs: 120_000,
               // Provider/model overrides require trusted-operator scope. Use the backend
@@ -452,7 +467,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
           );
         }
         // A running Gateway owns the shared credentials, including OAuth refresh. A local
-        // run must not refresh them beside it, so it runs through that Gateway (#198108).
+        // run must not refresh them beside it, so it runs through that Gateway.
         const { runWithLocalStateOwner } = await import("../local-state-owner.js");
         return await runWithLocalStateOwner({
           method: "infer model run",

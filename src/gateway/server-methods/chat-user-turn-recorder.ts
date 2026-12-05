@@ -29,6 +29,7 @@ import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
+import { readSuggestedBy } from "../../sessions/user-turn-transcript.metadata.js";
 import type { UserTurnOriginalInputCommit } from "../../sessions/user-turn-transcript.types.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -110,6 +111,11 @@ export function createGatewayChatUserTurnController(params: {
   const senderProfileId = recoveredInput
     ? recoveredInput.requesterProfile?.id
     : params.client?.authenticatedUserProfile?.profileId;
+  const suggestedBy = readSuggestedBy(
+    recoveredInput
+      ? recoveredInput.target.message["__openclaw"]?.suggestedBy
+      : params.client?.internal?.suggestedBy,
+  );
   const toolCaller = params.client?.internal?.agentToolCaller;
   const requesterOrigin = captureRequesterOrigin({
     requesterOrigin: toolCaller?.requesterOrigin,
@@ -149,6 +155,7 @@ export function createGatewayChatUserTurnController(params: {
     idempotencyKey: sourceId,
     ...(request.p.replyToId ? { replyToId: request.p.replyToId } : {}),
     ...(sender ? { sender } : {}),
+    ...(suggestedBy ? { suggestedBy } : {}),
     ...(sourceClients.length ? { transport: { clients: sourceClients } } : {}),
     ...(admission.operatorAuthority?.grant.owner
       ? { senderIsOwner: admission.operatorAuthority.grant.owner }
@@ -303,6 +310,7 @@ export function createGatewayChatUserTurnController(params: {
         delete metadata.activeSteer;
         delete metadata.chatRequestIdentity;
         delete metadata.suppressCommandInterpretation;
+        delete metadata.widgetPrompt;
         delete metadata.chatSendDelivery;
         delete metadata.chatSendRuntime;
         delete metadata.modelSelection;
@@ -334,6 +342,7 @@ export function createGatewayChatUserTurnController(params: {
             ...(request.suppressCommandInterpretation || request.participating
               ? { suppressCommandInterpretation: true }
               : {}),
+            ...(request.widgetPrompt ? { widgetPrompt: true } : {}),
             ...(request.p.deliver !== undefined || request.explicitOrigin
               ? {
                   chatSendDelivery: {

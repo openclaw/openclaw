@@ -83,6 +83,8 @@ export async function prepareSessionsSendCommunication(params: {
   assertAccessCurrent?: () => void;
   /** An accepted request's result is not a fresh reverse-direction send. */
   acceptedReply?: SessionSendReplyAdmission;
+  /** Keep host-authored failure notices in the model transcript, out of visible chat/queue. */
+  hideInput?: boolean;
   callGateway: AgentToolGatewayRequestCaller;
 }) {
   const message = params.message;
@@ -621,9 +623,15 @@ export async function prepareSessionsSendCommunication(params: {
               },
               sandboxed,
               message: dispatchMessage,
-              ...(request.replyExpectation === "optional" &&
-              typeof input.extraSystemPrompt === "string"
-                ? { returnedResult: { extraSystemPrompt: input.extraSystemPrompt } }
+              ...(request.replyExpectation === "optional" && params.acceptedReply
+                ? {
+                    returnedResult: {
+                      ...(typeof input.extraSystemPrompt === "string" && {
+                        extraSystemPrompt: input.extraSystemPrompt,
+                      }),
+                      ...(params.hideInput ? { hideInput: true } : {}),
+                    },
+                  }
                 : {}),
             },
           },

@@ -1,7 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { UI_RAIL_SHORTCUTS_PREFERENCE_KEY } from "../../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
+import { isConversationConfigChange } from "../../../../src/config/read-dependencies.js";
 import type { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import { SESSIONS_LIST_OWNER_LIMIT } from "../../../../src/shared/session-list-limits.js";
+import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
 import { compareSessionRowsByUpdatedAt, sessionMatchesArchivedFilter } from "./navigation.ts";
@@ -15,6 +18,7 @@ import {
   buildSessionListParams,
   DEFAULT_SESSION_LIST_QUERY,
   normalizeManagedSessionListQuery,
+  type SessionWindowExpiry,
 } from "./session-requests.ts";
 import {
   hasSessionChangedAncestorCoverage,
@@ -34,6 +38,28 @@ import type {
 } from "./session-types.ts";
 
 type SessionListRowLookup = (key: string, agentId?: string | null) => GatewaySessionRow | undefined;
+
+function changesOwnerExecution(reason: string | null | undefined, phase: unknown): boolean {
+  return (
+    phase === "start" ||
+    phase === "end" ||
+    phase === "error" ||
+    reason === "run-capacity" ||
+    reason === "subagent-status" ||
+    reason === "agent.run.started" ||
+    reason === "agent.input.settled"
+  );
+}
+
+/** Config and profile-targeted pin writes can move a window boundary without a row event. */
+export function isSessionListInvalidation(event: GatewayEventFrame): boolean {
+  if (event.event !== "users.prefs.changed") {
+    return isConversationConfigChange(event);
+  }
+  // The Gateway targets the authenticated connection, including aliases of the canonical profile.
+  const keys = asOptionalRecord(event.payload)?.keys;
+  return Array.isArray(keys) && keys.includes(UI_RAIL_SHORTCUTS_PREFERENCE_KEY);
+}
 
 /** Held members and certified query exclusions can replace a list read. */
 export function canApplySessionListSnapshot(
@@ -69,7 +95,7 @@ export function canApplySessionListSnapshot(
   ) {
     return false;
   }
-  const [, event] = parsed;
+  const [change, event] = parsed;
   if (
     !asOptionalRecord(event.session) ||
     event.catalogChanged === true ||
@@ -80,6 +106,7 @@ export function canApplySessionListSnapshot(
   }
   const snapshots = sessionChangedSnapshots(payload);
   const complete = Array.isArray(event.ancestorSessions);
+  const ownerExecutionChanged = countsOnly && changesOwnerExecution(change.reason, event.phase);
   let covered = false;
   for (const snapshot of snapshots) {
     const parsedSnapshot = parseSessionChangedEvent(snapshot);
@@ -94,6 +121,11 @@ export function canApplySessionListSnapshot(
       normalizeAgentId(options.agentId) !== normalizeAgentId(agentId)
     ) {
       continue;
+    }
+    // A worker or a readable ancestor is in scope. Another descriptor can already
+    // hold the new execution state while the count still reflects the old one.
+    if (ownerExecutionChanged) {
+      return false;
     }
     // The owner-count adapter consumes the aggregate, not the single sampled row.
     let existing =
@@ -146,7 +178,7 @@ export function canApplySessionListSnapshot(
     ) {
       return false;
     }
-    if (subagentExcluded) {
+    if (subagentExcluded && !countsOnly) {
       covered = true;
       continue;
     }
@@ -230,6 +262,8 @@ export function canApplySessionListSnapshot(
       (existing.archived === true) !== (next.archived === true) ||
       (existing.pinned === true) !== (next.pinned === true) ||
       existing.pinnedAt !== next.pinnedAt ||
+      // A row event cannot replace the Gateway wake deadline for the whole list.
+      existing.snoozedUntil !== next.snoozedUntil ||
       JSON.stringify(existing.owner) !== JSON.stringify(next.owner) ||
       JSON.stringify(existing.createdActor) !== JSON.stringify(next.createdActor) ||
       existing.spawnedBy !== next.spawnedBy ||
@@ -251,6 +285,7 @@ export function canApplySessionListSnapshot(
         (existing.hasActiveRun !== next.hasActiveRun ||
           existing.hasActiveSubagentRun !== next.hasActiveSubagentRun ||
           existing.status !== next.status ||
+          existing.subagentRunState !== next.subagentRunState ||
           existing.visibility !== next.visibility ||
           existing.sharingRole !== next.sharingRole ||
           existing.category !== next.category ||
@@ -346,13 +381,24 @@ function sessionListSnapshotMatcher(payload: unknown) {
     source?.parentSessionKey,
     event?.parentSessionKey,
   ];
+  // A patch reports the current sidebar placement, without listing the fields that changed.
+  // Persistent workers can leave or rejoin their requester's running total when promoted or nested.
+  const possibleWorkerPlacement =
+    info?.reason === "patch" &&
+    !isSubagentSessionKey(info.key) &&
+    typeof source?.sidebarRoot === "boolean" &&
+    (source.sidebarRoot || owners.some((owner) => typeof owner === "string" && owner.length > 0));
+  const countWithoutAncestry =
+    !Array.isArray(event?.ancestorSessions) &&
+    (possibleWorkerPlacement || changesOwnerExecution(info?.reason, event?.phase));
   return (scope: SessionListScope, result?: SessionsListResult | null): boolean => {
     const parent = scope.spawnedBy;
     if (parent && info && areUiSessionKeysEquivalent(info.key, parent)) {
       return true;
     }
     if (!matchesAgent(scope.agentId)) {
-      return false;
+      // A worker may contribute to a different agent's owner count through an unreported ancestor.
+      return scope.includeOwnerSessionCounts === true && countWithoutAncestry;
     }
     if (!parent || !info) {
       return true;
@@ -461,8 +507,8 @@ export type ManagedSessionListRefresh = {
 
 export type PrimarySessionListPresentation = {
   isCurrent: () => boolean;
+  finishWindowRead: (error?: unknown) => void;
   accept: (
-    read: SessionListRead,
     result: SessionsListResult | null,
     failure?: { error: unknown },
   ) => SessionRefreshAttempt | null;
@@ -476,11 +522,14 @@ export type PrimarySessionListRead = {
 };
 type ManagedRead = {
   refresh: ManagedSessionListRefresh;
+  finishWindowRead: (error?: unknown) => void;
   completion: ReturnType<typeof createDeferredCore<void>>;
 };
 /** One admitted transport attempt, independent of either consumer's publication lifetime. */
 export type SessionListRead = {
   entry: ManagedSessionList;
+  issuedAt: number;
+  expiry?: SessionWindowExpiry;
   params: Readonly<ReturnType<typeof buildSessionListParams> & { pageSize?: number }>;
   scope: SessionConnectionScope;
   revision: number;
