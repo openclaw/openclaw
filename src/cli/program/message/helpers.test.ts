@@ -6,6 +6,7 @@ import {
   applyResolvedCommandOutputMode,
   withConsoleLogsRoutedToStderrForJson,
 } from "../../json-output-mode.js";
+import type { runWithLocalStateOwner } from "../../local-state-owner.js";
 
 const messageCommandMock = vi.fn(
   async (_options: Record<string, unknown>): Promise<unknown> => undefined,
@@ -19,6 +20,27 @@ vi.mock("../config-guard.js", () => ({ ensureConfigReady: ensureConfigReadyMock 
 const getChannelPluginMock = vi.fn();
 // mock-isolation: Action support comes from synthetic plugins, not the runtime registry.
 vi.mock("../../../channels/plugins/index.js", () => ({ getChannelPlugin: getChannelPluginMock }));
+
+const offlineOwner = {
+  config: {},
+  env: {},
+  signal: new AbortController().signal,
+  assertCurrent: () => {},
+  localGatewayAbsent: true as const,
+};
+type StateOwnerOptions = Parameters<typeof runWithLocalStateOwner>[0];
+const stateOwnerMock = vi.fn(async (options: StateOwnerOptions) => options.runLocal(offlineOwner));
+const readGatewayDispatchConfigMock = vi.fn<() => { gateway?: { mode: "remote" } }>(() => ({}));
+// mock-isolation: Parser fixtures never inspect or acquire the operator state owner.
+vi.mock("../../local-state-owner.js", () => ({ runWithLocalStateOwner: stateOwnerMock }));
+// mock-isolation: Connection selection uses test config without reading operator files.
+vi.mock("../../../config/gateway-dispatch-config.js", () => ({
+  readGatewayDispatchConfig: readGatewayDispatchConfigMock,
+}));
+// mock-isolation: Parser fixtures do not load operator config or publish plugin metadata.
+vi.mock("../../command-config-snapshot.js", () => ({
+  readCommandConfigSnapshot: async () => ({ snapshot: { config: {} } }),
+}));
 
 // mock-isolation: Terminal styling and verbose state must not affect parser output assertions.
 vi.mock("../../../globals.js", () => ({ danger: (s: string) => s, setVerbose: vi.fn() }));
@@ -164,6 +186,7 @@ function expectMessageCommandOptions(expected: Record<string, unknown>): void {
     expect.objectContaining(expected),
     expect.anything(),
     expect.anything(),
+    ...(expected.action === "send" ? [offlineOwner] : []),
   );
   expect(messageCommandMock.mock.calls[0]?.[0]).not.toHaveProperty("account");
 }
@@ -214,10 +237,45 @@ describe("message actions through the CLI parser", () => {
     getChannelPluginMock.mockReset();
     mockChannelExecutionModes({ telegram: "gateway" });
     ensureConfigReadyMock.mockReset().mockResolvedValue(undefined);
+    stateOwnerMock
+      .mockReset()
+      .mockImplementation(async (options) => options.runLocal(offlineOwner));
+    readGatewayDispatchConfigMock.mockReset().mockReturnValue({});
     messageCommandMock.mockResolvedValue(undefined);
     pluginRegistry.typedHooks.length = 0;
     resetGlobalHookRunner();
     runGatewayStopMock.mockResolvedValue(undefined);
+  });
+
+  it("selects the live state owner before loading a channel plugin", async () => {
+    const requestOwner = vi.fn();
+    stateOwnerMock.mockImplementationOnce(async (options) => {
+      expect(options.scopes).toEqual(["operator.write"]);
+      const visit = options.onForeignOwner;
+      assert(typeof visit === "function");
+      return await visit({ ...offlineOwner, requestOwner });
+    });
+    await runSendAction({ channel: "matrix" });
+    expect(stateOwnerMock).toHaveBeenCalledOnce();
+    expectConfigReady("send", true);
+    expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+    expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channel: "matrix", action: "send" }),
+      expect.anything(),
+      expect.anything(),
+      { config: {}, requestOwner },
+    );
+  });
+
+  it("leaves a delegated send on its explicitly configured Gateway connection", async () => {
+    readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+    await runSendAction({ channel: "telegram" });
+    expect(stateOwnerMock).not.toHaveBeenCalled();
+    expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ action: "send", channel: "telegram" }),
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it.each([
@@ -339,6 +397,7 @@ describe("message actions through the CLI parser", () => {
     expectConfigReady("send", false);
     expectRegistryLoad(["telegram"]);
     expect(messageCommandMock).toHaveBeenCalledTimes(1);
+    expect(stateOwnerMock).not.toHaveBeenCalled();
   });
 
   it("exits with failure when plugin registry loading fails before dispatch", async () => {
