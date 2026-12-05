@@ -277,8 +277,9 @@ async function fetchWithMatrixGuardedRedirects(params: {
           error instanceof Error ? error.message : "Matrix request rejected before dispatch",
           { cause: error },
         );
-        if (error instanceof MatrixSdkAuthorityError) {
-          // Retain proven-unsent custody while stopping the SDK's network backoff.
+        if (error instanceof Error && error.name === "AbortError") {
+          // Retain proven-unsent custody while stopping the SDK's network backoff
+          // for expired authority and aborted requests alike.
           rejected.name = "AbortError";
         }
         throw rejected;
