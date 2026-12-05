@@ -324,6 +324,16 @@ describe("config cli integration", () => {
     });
   });
 
+  it("points config get to the deployment source for an unset read-only setting", async () => {
+    vi.stubEnv("OPENCLAW_CONFIG_READONLY", "1");
+    vi.stubEnv("OPENCLAW_NIX_MODE", undefined);
+    await withConfig("{}", async () => {
+      const message = await getError("browser.executablePath", true);
+      expect(message).toContain("external deployment source");
+      expect(message).not.toContain("config set");
+    });
+  });
+
   it("explains unset managed metadata without recommending a refused write", async () => {
     await withConfig('{"gateway":{"port":18789}}', async ({ configPath }) => {
       const original = read(configPath);

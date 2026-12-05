@@ -635,6 +635,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
     security: discordSecurityAdapter,
     threading: {
       matchesToolContextTarget: matchesDiscordToolContextTarget,
+      resolveCurrentChannelId: resolveDiscordAttachedOutboundTarget,
       isThreadAddressedByTarget: ({ to, threadId }) =>
         /^\d+$/.test(String(threadId)) &&
         to === resolveDiscordAttachedOutboundTarget({ to, threadId }),
