@@ -3,6 +3,7 @@ import path from "node:path";
 import "./dynamic-tool-build.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { resolveAgentHarnessBeforePromptBuildResult } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { gateAgentToolExecution } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import {
   createMockPluginRegistry,
   initializeGlobalHookRunner,
@@ -168,6 +169,27 @@ it.each([
       "Docker container-path bind layout",
     );
   }
+});
+
+it("adds no shell alias for a listed exec and process this turn refuses", async () => {
+  setCodexTestToolFactory(params, () => [
+    ...["exec", "process"].map((name) =>
+      gateAgentToolExecution(
+        createRuntimeDynamicTool(name),
+        `${name} is outside the tools this run allows. Do not retry ${name}.`,
+      ),
+    ),
+    createRuntimeDynamicTool("message"),
+  ]);
+  const sandbox = {
+    enabled: false,
+    backendId: "ssh",
+    docker: { binds: ["/tmp/openclaw-data:/data:rw"] },
+  } as never;
+
+  const tools = await buildTools({ sandbox });
+
+  expect(tools.map((tool) => tool.name)).toEqual(["exec", "process", "message"]);
 });
 
 it("preserves completion-only sandbox exec when policy denies process", async () => {
