@@ -26,8 +26,7 @@ const enOpenClawId = {
     errorIssuerUnavailable: "Could not reach OpenClaw ID. Try again shortly.",
     errorIssuerInvalid:
       "Sign-in stopped because OpenClaw ID could not be verified. Ask the person who manages this claw to check its setup.",
-    errorAccountInvalid:
-      "Sign-in stopped because your account could not be verified. Start sign-in again.",
+    errorAccountInvalid: "OpenClaw couldn’t verify your OpenClaw ID account. Start sign-in again.",
     errorSignInExpired: "This sign-in expired or was already used. Start sign-in again.",
     errorSignedOut: "Your OpenClaw ID sign-in expired. Sign in again.",
     errorTokenExchange: "Could not finish signing in. Start again.",

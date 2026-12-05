@@ -10,7 +10,6 @@ function refusal(code: string, message = "internal diagnostic") {
 describe("OpenClaw ID display errors", () => {
   it.each([
     ["issuer_invalid", "Sign-in stopped because OpenClaw ID could not be verified"],
-    ["id_token_invalid", "your account could not be verified"],
     ["registration_mismatch", "does not match the saved ownership details"],
     ["target_mismatch", "could not be verified"],
     ["wrong_domain", "claw address did not match"],
@@ -23,6 +22,17 @@ describe("OpenClaw ID display errors", () => {
     expect(result.message).toContain(expected);
     expect(result.message).not.toContain("internal diagnostic");
     expect(result.detail).toBe("internal diagnostic");
+  });
+
+  it("distinguishes an unverified account from an unfinished sign-in", () => {
+    const diagnostic = "Sign-in did not finish. Try again.";
+    expect(openClawIdUiError(refusal("id_token_invalid", diagnostic), "signIn")).toEqual({
+      message: "OpenClaw couldn’t verify your OpenClaw ID account. Start sign-in again.",
+      detail: diagnostic,
+    });
+    expect(openClawIdUiError(new Error(diagnostic), "signIn").message).toBe(
+      "Sign-in with OpenClaw ID didn’t finish. You can start sign-in again.",
+    );
   });
 
   it("keeps local-only instructions specific to sign-in and setup", () => {
