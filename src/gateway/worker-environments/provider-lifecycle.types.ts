@@ -12,6 +12,7 @@ import type {
 import type { NodeWorkerPreparedWorkspaceResult } from "../../worker/node-workspace-prepared-protocol.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import type { WorkerCredentialBroker } from "./credential-broker.js";
+import type { NodeBootstrapTarget } from "./node-bootstrap-artifact-contract.js";
 import type { GatewayNodeWorkerBundleInstall } from "./node-worker-bundle-installer.js";
 import type { WorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import type { WorkerPreparationArtifacts } from "./preparation-identity.schema.js";
@@ -33,6 +34,11 @@ export type WorkerEnvironmentAbandonment = {
 
 export type WorkerProviderLifecycleInputOptions = {
   store: WorkerEnvironmentStore;
+  resolveGatewayContext?: import("../server-methods/types.js").GatewayContextResolver;
+  waitForRetainedNode?: (
+    nodeId: string,
+    options: { signal: AbortSignal; assertCurrent: () => void },
+  ) => Promise<void>;
   getConfig: () => OpenClawConfig;
   resolveProvider: (providerId: string) => WorkerProvider | undefined;
   prepareInstallation: (
@@ -64,6 +70,7 @@ export type WorkerProviderLifecycleInputOptions = {
   prepareNodeArtifacts?: (
     profileSnapshot: WorkerProfile,
     signal?: AbortSignal,
+    target?: NodeBootstrapTarget,
   ) => Promise<{ artifacts: WorkerPreparationArtifacts }>;
   registerPreparedWorkspace?: (params: {
     record: WorkerEnvironmentRecord;
@@ -119,6 +126,7 @@ export type WorkerProviderLifecycleOptions = Omit<
   ) => Promise<T>;
   callProvider: <T>(
     environmentId: string,
+    operationName: string,
     run: () => Promise<T>,
     timeoutMs?: number,
     observationSignal?: AbortSignal,

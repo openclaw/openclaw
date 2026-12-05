@@ -5,11 +5,16 @@ import type {
 } from "@openclaw/gateway-protocol";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { t } from "../../i18n/index.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
 import type { SessionCapability } from "../../lib/sessions/session-capability.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
-import { resolveChatPaneDesktopTarget } from "../../pages/chat/chat-pane-placement.ts";
-import { loadDesktopEnvironments } from "./desktop-source.ts";
+import {
+  loadDesktopEnvironments,
+  resolveChatPaneDesktopTarget,
+  sameDesktopTarget,
+  type DesktopTarget,
+} from "./desktop-source.ts";
 
 type DesktopSessionContext = {
   isConnected: boolean;
@@ -18,7 +23,7 @@ type DesktopSessionContext = {
   available: boolean;
   documentMode: boolean;
   embedded: boolean;
-  requestedSource: string | null;
+  requestedSource: DesktopTarget;
   sessionKey: string | null;
   suppliedEnvironments: readonly EnvironmentSummary[] | null;
 };
@@ -92,8 +97,10 @@ export class DesktopSessionOwner {
       if (changed && areUiSessionKeysEquivalent(changed.key, this.context.sessionKey)) {
         const resolution = this.resolveTarget();
         if (resolution) {
-          void resolution.target
-            .then((target) => {
+          void resolution
+            .read()
+            .then((source) => {
+              const target = source && typeof source === "object" ? source.id : source;
               // Preserve live input when the exact-row refresh leaves its target unchanged.
               if (
                 resolution.isCurrent() &&
@@ -193,7 +200,7 @@ export class DesktopSessionOwner {
     const client = this.context.client;
     const resolution = options.automatic
       ? this.resolveTarget(options.target, options.refresh)
-      : { target: Promise.resolve(options.target), isCurrent: () => true };
+      : { read: () => Promise.resolve(options.target), isCurrent: () => true };
     const isCurrent = () =>
       this.context.isConnected &&
       this.context.available &&
@@ -207,7 +214,7 @@ export class DesktopSessionOwner {
           ? this.waitForStartup(
               () =>
                 loadDesktopEnvironments(client, {
-                  target: resolution.target,
+                  target: resolution.read(),
                   isCurrent,
                   recoverToPicker: this.context.documentMode && !this.context.embedded,
                 }),
@@ -299,19 +306,42 @@ export class DesktopSessionOwner {
       sessionKey === this.context.sessionKey &&
       documentMode === this.context.documentMode &&
       this.context.available &&
-      requestedSource === this.context.requestedSource;
+      sameDesktopTarget(requestedSource, this.context.requestedSource);
     // Embedded presenters and placement events already carry the authoritative target.
     const target = requestedSource ?? resolvedSessionTarget;
     if (target === undefined && documentMode && sessionKey !== null && !sessions) {
-      throw new Error("Desktop session capability is unavailable");
+      throw new Error(t("desktop.sourceUnavailable"));
     }
+    const selection =
+      target === undefined && documentMode && sessionKey !== null && sessions
+        ? sessions
+            .describe({ key: sessionKey }, { client, refresh })
+            .then(({ session }) => resolveChatPaneDesktopTarget(session ?? undefined))
+        : (target ?? (sessionKey !== null ? null : undefined));
     return {
-      target:
-        target === undefined && documentMode && sessionKey !== null && sessions
-          ? sessions
-              .describe({ key: sessionKey }, { client, refresh })
-              .then(({ session }) => resolveChatPaneDesktopTarget(session ?? undefined))
-          : Promise.resolve(target ?? (sessionKey !== null ? null : undefined)),
+      read: async () => {
+        const selected = await selection;
+        if (!selected || typeof selected === "string") {
+          return selected;
+        }
+        if (!isCurrent()) {
+          return null;
+        }
+        const status = await client.request<
+          | { attachment: null }
+          | { attachment: { sessionId: string }; closed: boolean; environment: EnvironmentSummary }
+        >("environments.session.status", {
+          sessionKey: selected.sessionKey,
+          agentId: selected.agentId,
+        });
+        if (status.attachment === null) {
+          return "gateway";
+        }
+        if (status.attachment.sessionId !== selected.sessionId) {
+          return null;
+        }
+        return status.closed ? "gateway" : status.environment;
+      },
       // Carry this owner across both target resolution and the selected status request.
       isCurrent,
     };

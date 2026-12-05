@@ -15,6 +15,7 @@ import type { OpenClawPluginService, OpenClawPluginServiceContext } from "../run
 import { prepareAcpxCodexAuthConfig } from "./codex-auth-bridge.js";
 import { DEFAULT_ACPX_TIMEOUT_SECONDS } from "./config-schema.js";
 import { resolveAcpxPluginConfig, toAcpMcpServers } from "./config.js";
+import { withNativeCliLaunches } from "./native-cli-launch.js";
 import {
   ACPX_PROBE_LEASE_SESSION_KEY,
   createAcpxProcessLeaseStore,
@@ -50,13 +51,14 @@ type AcpxBackendLifecycle = {
 };
 
 type CreateAcpxRuntimeServiceParams = {
+  runtimeSource?: string;
   probeAtStartup?: boolean;
   startupPurpose?: "gateway" | "inspection";
   assertCurrent?: () => void;
   backendLifecycle: AcpxBackendLifecycle;
   pluginConfig?: unknown;
   getAllowedAgents?: () => readonly string[] | undefined;
-  openKeyedStore?: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>;
+  openKeyedStore: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>;
 };
 
 function resolveAcpxTimerTimeoutMs(timeoutSeconds: number | undefined): number | undefined {
@@ -222,9 +224,6 @@ export function createAcpxRuntimeService(
         return;
       }
       const openKeyedStore = params.openKeyedStore;
-      if (!openKeyedStore) {
-        throw new Error("ACPX runtime service requires plugin keyed state");
-      }
 
       const basePluginConfig = await measureAcpxStartup(ctx, "config.resolve", () =>
         resolveAcpxPluginConfig({
@@ -252,6 +251,7 @@ export function createAcpxRuntimeService(
       const pluginConfig = await measureAcpxStartup(ctx, "config.prepare-codex-auth", () =>
         prepareAcpxCodexAuthConfig({
           pluginConfig: basePluginConfig,
+          runtimeSource: params.runtimeSource,
           stateDir: ctx.stateDir,
         }),
       );
@@ -306,12 +306,16 @@ export function createAcpxRuntimeService(
         return new AcpxRuntime({
           cwd: pluginConfig.cwd,
           agentProcessEnv: resolveAgentProcessEnv(),
+          agentProcessEnvAllow: pluginConfig.agentProcessEnvAllow,
+          agentProcessEnvBlock: pluginConfig.agentProcessEnvBlock,
           openclawLegacyBareSessionKeys: legacyBareSessionKeys,
           openclawGatewayInstanceId: gatewayInstanceId,
           openclawProcessLeaseStore: processLeaseStore,
           openclawWrapperRoot: wrapperRoot,
           sessionStore: createFileSessionStore({ stateDir: pluginConfig.stateDir }),
-          agentRegistry: createAgentRegistry({ overrides: pluginConfig.agents }),
+          agentRegistry: createAgentRegistry({
+            overrides: withNativeCliLaunches(pluginConfig.agents),
+          }),
           getProbeAgent,
           mcpServers: toAcpMcpServers(pluginConfig.mcpServers),
           pluginToolsMcpBridgeEnabled: pluginConfig.pluginToolsMcpBridge,

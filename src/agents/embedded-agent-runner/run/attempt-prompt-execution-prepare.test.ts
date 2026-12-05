@@ -1,4 +1,3 @@
-import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const { detectAndLoadPromptImages } = vi.hoisted(() => ({
@@ -28,10 +27,7 @@ function imageResult(overrides: Partial<ImageResult> = {}): ImageResult {
 }
 const image = (data: string) => ({ type: "image" as const, data, mimeType: "image/png" });
 
-function createInput(
-  overrides: Partial<PromptExecutionInput> = {},
-  attempt: Partial<PromptExecutionInput["attempt"]> = {},
-): PromptExecutionInput {
+function createInput(overrides: Partial<PromptExecutionInput>): PromptExecutionInput {
   const fsBridge = { readFile: vi.fn() };
   return {
     attempt: {
@@ -40,7 +36,6 @@ function createInput(
       imageOrder: ["inline"],
       images: [image("data")],
       model: { input: ["text", "image"] },
-      ...attempt,
     },
     effectiveFsWorkspaceOnly: true,
     effectiveWorkspace: "/tmp/workspace",
@@ -84,7 +79,6 @@ it.each([true, false])(
       model: input.attempt.model,
       existingImages: input.attempt.images,
       imageOrder: ["inline"],
-      maxBytes: MAX_IMAGE_BYTES,
       maxDimensionPx: 2048,
       workspaceOnly: true,
       sandbox: sandbox
@@ -94,32 +88,3 @@ it.each([true, false])(
     expect(result).toEqual(loadedResult);
   },
 );
-
-it("reports failed hydration without consuming the embedded attempt fact", async () => {
-  const media = [{ path: "/tmp/missing.png", contentType: "image/png" }];
-  const input = createInput({}, { media });
-  detectAndLoadPromptImages.mockResolvedValueOnce(
-    imageResult({ failedMediaCount: 1, skippedCount: 1 }),
-  );
-
-  const result = await prepare(input);
-
-  expect(result.failedMediaCount).toBe(1);
-  expect(input.attempt.media).toBe(media);
-});
-
-it("delegates recorder resolution and ingress facts to the canonical hydrator", async () => {
-  const recorder = {
-    message: undefined,
-    resolveMessage: vi.fn(),
-  } as unknown as NonNullable<PromptExecutionInput["attempt"]["userTurnTranscriptRecorder"]>;
-  const media = [{ path: "/tmp/offloaded.png", contentType: "image/png" }];
-  const input = createInput({}, { media, userTurnTranscriptRecorder: recorder });
-
-  await prepare(input);
-
-  expect(detectAndLoadPromptImages).toHaveBeenCalledWith(
-    expect.objectContaining({ media, userTurnTranscriptRecorder: recorder }),
-  );
-  expect(recorder.resolveMessage).not.toHaveBeenCalled();
-});

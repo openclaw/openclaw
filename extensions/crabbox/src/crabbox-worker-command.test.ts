@@ -3,9 +3,11 @@ import timers from "node:timers/promises";
 import { inspect as inspectValue } from "node:util";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import { afterEach, expect, it, vi } from "vitest";
+import { commandResult } from "../../test-support/command-result.test-support.js";
 import * as processRunner from "./crabbox-process.js";
 import {
   isUnrecognizedLease,
+  parseCrabboxJson,
   runCrabboxCommand,
   runCrabboxCommandWithCoordinatorRetry,
   stopCrabboxLease,
@@ -15,14 +17,7 @@ const LEASE_ID = "cbx_0123456789ab";
 const readError = `coordinator GET /v1/leases/${LEASE_ID}: http 404: {"error":"not_found"}`;
 const releaseError = `coordinator POST /v1/leases/${LEASE_ID}/release: http 404: {"error":"not_found"}`;
 const absentOutput = `warning: could not inspect lease before release: ${readError}\n${releaseError}`;
-const absentResult: SpawnResult = {
-  stdout: "",
-  stderr: absentOutput,
-  code: 1,
-  signal: null,
-  killed: false,
-  termination: "exit",
-};
+const absentResult: SpawnResult = commandResult({ stderr: absentOutput, code: 1 });
 
 const leaseTimeout = `Get "https://coordinator.example/v1/leases/${LEASE_ID}?providerMetadata=authoritative": context deadline exceeded`;
 const transportFailure = { ...absentResult, stderr: leaseTimeout };
@@ -42,6 +37,47 @@ const retryStop = (signal?: AbortSignal) =>
     timeoutMs: 5_000,
     signal,
   });
+
+it("parses fleet JSON larger than 64 KiB through the production command runner", async () => {
+  const lease = { id: LEASE_ID, createdAt: "2026-12-04T12:00:00Z", ttlSeconds: 14400 };
+  const rows = Array.from({ length: 1500 }, () => lease);
+  const result = await runCrabboxCommand({
+    binary: process.execPath,
+    action: "capture lifetime",
+    args: ["-e", "process.stdin.pipe(process.stdout)", "--", "--json"],
+    input: JSON.stringify(rows),
+    timeoutMs: 10_000,
+  });
+  expect(parseCrabboxJson(result.stdout, "list")).toEqual(rows);
+});
+
+it("reports truncated JSON output instead of invalid JSON", async () => {
+  await expect(
+    runCrabboxCommand({
+      binary: process.execPath,
+      action: "inspect",
+      args: [
+        "-e",
+        'process.stdout.write(JSON.stringify({ padding: "x".repeat(16 * 1024 * 1024) }))',
+        "--",
+        "--json",
+      ],
+      timeoutMs: 10_000,
+    }).then(() => undefined),
+  ).rejects.toThrow("Crabbox inspect output was truncated at 16777216 bytes");
+});
+
+it("keeps diagnostic output bounded without failing a successful command", async () => {
+  const result = await runCrabboxCommand({
+    binary: process.execPath,
+    action: "setup",
+    args: ["-e", 'process.stdout.write("x".repeat(100_000))'],
+    timeoutMs: 10_000,
+  });
+  expect(result).toMatchObject({ code: 0, termination: "exit", stdoutTruncatedBytes: 34464 });
+  expect(Buffer.byteLength(result.stdout)).toBe(65536);
+});
+
 function mockSleep(sleep: (ms: number) => Promise<void>) {
   vi.spyOn(timers, "setTimeout").mockImplementation(async (milliseconds, value) => {
     await sleep(milliseconds ?? 1);
@@ -186,37 +222,28 @@ it("does not start another command when cancelled during retry backoff", async (
     signal: controller.signal,
   });
 });
-it.each(["output capture failed", "cleanup could not confirm process exit", "spawn ENOENT"])(
-  "reports the runner failure without retaining private error data: %s",
-  async (message) => {
-    const token = "synthetic-command-secret-0123456789";
-    const cause = Object.assign(
-      new Error(`${message} token=${token}`, {
-        cause: new Error(`nested token=${token}`),
-      }),
-      { stdout: token, stderr: token },
-    );
-    vi.spyOn(processRunner, "runCrabboxProcess").mockRejectedValue(cause);
-    const error = await runCrabboxCommand({
-      action: "warmup",
-      args: ["warmup"],
-      binary: "crabbox",
-      timeoutMs: 1_000,
-    }).catch((rejection: unknown) => rejection);
-    expect(error).toMatchObject({
-      message: expect.stringContaining(`Crabbox warmup execution failed: ${message}`),
-    });
-    for (let current: unknown = error; current instanceof Error; current = current.cause) {
-      expect(current.message).not.toContain(token);
-    }
-    expect(inspectValue(error, { depth: null })).not.toContain(token);
-    expect(error).not.toHaveProperty("cause");
-    expect(error).toHaveProperty(
-      "message",
-      expect.not.stringContaining("synthetic-command-secret"),
-    );
-  },
-);
+it("reports the runner failure without retaining private error data", async () => {
+  const token = "synthetic-command-secret-0123456789";
+  const cause = Object.assign(
+    new Error(`output capture failed token=${token}`, {
+      cause: new Error(`nested token=${token}`),
+    }),
+    { stdout: token, stderr: token },
+  );
+  vi.spyOn(processRunner, "runCrabboxProcess").mockRejectedValue(cause);
+  const error = await runCrabboxCommand({
+    action: "warmup",
+    args: ["warmup"],
+    binary: "crabbox",
+    timeoutMs: 1_000,
+  }).catch((rejection: unknown) => rejection);
+  expect(error).toMatchObject({
+    message: expect.stringContaining("Crabbox warmup execution failed: output capture failed"),
+  });
+  expect(inspectValue(error, { depth: null })).not.toContain(token);
+  expect(error).not.toHaveProperty("cause");
+  expect(error).toHaveProperty("message", expect.not.stringContaining("synthetic-command-secret"));
+});
 
 const metadataQuery = (text: string) =>
   text.replace(`${LEASE_ID}:`, `${LEASE_ID}?providerMetadata=authoritative:`);

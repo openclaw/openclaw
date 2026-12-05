@@ -1,4 +1,4 @@
-// Session lists project snooze metadata for roots without changing server-side membership.
+// Session lists project snooze metadata without changing server-side membership.
 import "./session-utils-provider.test-support.js";
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
@@ -18,6 +18,24 @@ describe("session list snooze projection", () => {
   beforeEach(resetSessionProviderArtifacts);
   afterEach(clearRuntimeConfigSnapshot);
   afterAll(closeSessionSqliteDatabasesForTest);
+
+  test("lists snooze timestamps for a non-pinnable child", async () => {
+    const cfg = createModelDefaultsConfig({ primary: "openai/gpt-5.4" });
+    setRuntimeConfigSnapshot(cfg);
+    const key = "agent:main:dashboard:child";
+    const stamps = { snoozedUntil: 1_800_000_000_000, snoozedAt: 40 };
+    const store = {
+      [key]: {
+        sessionId: "child",
+        updatedAt: 10,
+        spawnedBy: "agent:main:dashboard:parent",
+        pinnedAt: 20,
+        ...stamps,
+      },
+    };
+    const result = await listSessionFixture({ cfg, storePath: "", store, opts: {} });
+    expect(result.sessions).toMatchObject([{ key, pinned: false, ...stamps }]);
+  });
 
   test.each([
     ["agent:main:dashboard:pinned", { parentSessionKey: "agent:main:main" }],

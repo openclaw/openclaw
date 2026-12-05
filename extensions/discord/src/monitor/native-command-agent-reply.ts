@@ -35,7 +35,6 @@ export async function dispatchDiscordNativeAgentReply(params: {
   effectiveRoute: Pick<ResolvedAgentRoute, "accountId" | "agentId" | "sessionKey">;
   channelConfig: DiscordChannelConfigResolved | null;
   mediaLocalRoots: ReturnType<typeof getAgentScopedMediaLocalRoots>;
-  preferFollowUp: boolean;
   responseEphemeral?: boolean;
   suppressReplies?: boolean;
   dispatchReplyFromConfig?: DiscordDispatchReplyFromConfig;
@@ -76,7 +75,6 @@ export async function dispatchDiscordNativeAgentReply(params: {
           },
           mediaLocalRoots: params.mediaLocalRoots,
           ...resolveDiscordInteractionReplyOptions(params),
-          preferFollowUp: params.preferFollowUp || didReply,
           responseEphemeral: params.responseEphemeral,
         });
         didReply ||= payloadDelivered;
@@ -150,7 +148,7 @@ export async function dispatchDiscordNativeAgentReply(params: {
     !(turnResult.dispatched && hasVisibleInboundReplyDispatch(turnResult.dispatchResult))
   ) {
     await safeDiscordInteractionCall("interaction empty fallback", () =>
-      params.interaction[params.preferFollowUp ? "followUp" : "reply"]({
+      params.interaction.followUp({
         content: DISCORD_EMPTY_VISIBLE_REPLY_WARNING,
         ephemeral: true,
       }),

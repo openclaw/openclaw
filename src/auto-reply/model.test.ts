@@ -4,6 +4,7 @@ import { extractModelDirective } from "./model.js";
 describe("extractModelDirective", () => {
   it.each([
     ["-s opus", undefined, undefined, "opus"],
+    ['"openrouter/free"', "openrouter/free", undefined, ""],
     ["--runtime codex", undefined, "codex", ""],
     ["runtime=codex", undefined, "codex", ""],
     ["harness=codex", undefined, "codex", ""],
@@ -17,6 +18,26 @@ describe("extractModelDirective", () => {
   ] as const)("parses model options: %s", (args, rawModel, rawRuntime, cleaned) => {
     const parsed = extractModelDirective(`/model ${args}`);
     expect(parsed).toMatchObject({ hasDirective: true, rawModel, rawRuntime, cleaned });
+  });
+
+  it.each([
+    "vllm/qwen -g",
+    "vllm/qwen --agent",
+    "vllm/qwen --runtime codex",
+    "vllm/qwen@work",
+    'vllm/qwen "quoted"\\name\n-g',
+  ])("preserves JSON-quoted model data: %j", (rawModel) => {
+    expect(
+      extractModelDirective(`/model ${JSON.stringify(rawModel)} --runtime auto`),
+    ).toMatchObject({
+      hasDirective: true,
+      rawModel,
+      rawProfile: undefined,
+      rawRuntime: "auto",
+      scope: undefined,
+      scopeConflict: false,
+      cleaned: "",
+    });
   });
 
   it("allows profile overrides after OpenRouter preset paths", () => {

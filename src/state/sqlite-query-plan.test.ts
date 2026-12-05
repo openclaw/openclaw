@@ -1,5 +1,6 @@
 // SQLite query-plan tests pin hot OpenClaw state indexes used by perf proof.
-import type { StatementSync } from "node:sqlite";
+import type { SQLInputValue, StatementSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -25,14 +26,35 @@ import {
 
 const planTempDirs = useAutoCleanupTempDirTracker(afterAll);
 
-function createTempStateDir(): string {
-  return planTempDirs.make("openclaw-sqlite-plan-");
+function databaseOptions() {
+  return { env: { OPENCLAW_STATE_DIR: planTempDirs.make("openclaw-sqlite-plan-") } };
+}
+const stateDatabase = () => openOpenClawStateDatabase(databaseOptions());
+const agentDatabase = () =>
+  openOpenClawAgentDatabase({ ...databaseOptions(), agentId: "worker-1" });
+
+function observeQueries(pattern: RegExp, observe: (sql: string, params: SQLInputValue[]) => void) {
+  const prototype = requireNodeSqlite().StatementSync.prototype;
+  const observers = (["get", "all", "iterate"] as const).map((method) => {
+    const original = prototype[method];
+    return vi.spyOn(prototype, method).mockImplementation(
+      new Proxy(original, {
+        apply(target, receiver: StatementSync, params) {
+          if (pattern.test(receiver.sourceSQL)) {
+            observe(receiver.sourceSQL, params);
+          }
+          return Reflect.apply(target, receiver, params);
+        },
+      }),
+    );
+  });
+  return { [Symbol.dispose]: () => observers.forEach((observer) => observer.mockRestore()) };
 }
 
 function explainQueryPlan(
   db: EngineConnection,
   sql: string,
-  params: readonly (number | string | null)[] = [],
+  params: readonly SQLInputValue[] = [],
 ): string {
   const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{
     detail?: unknown;
@@ -66,35 +88,19 @@ afterEach(() => {
 
 describe("sqlite hot query plans", () => {
   it("bounds absent legacy watch detection and migration by the cursor index", () => {
-    const { db } = openOpenClawStateDatabase({
-      env: { OPENCLAW_STATE_DIR: createTempStateDir() },
-    });
+    const { db } = stateDatabase();
     const plans: string[] = [];
-    const prototype = requireNodeSqlite().StatementSync.prototype;
-    const observers = (["get", "all", "iterate"] as const).map((method) => {
-      const original = prototype[method];
-      return vi.spyOn(prototype, method).mockImplementation(
-        new Proxy(original, {
-          apply(target, receiver: StatementSync, params) {
-            if (/^select .* from "session_watch_cursors" /i.test(receiver.sourceSQL)) {
-              plans.push(explainQueryPlan(db, receiver.sourceSQL, params));
-            }
-            return Reflect.apply(target, receiver, params);
-          },
-        }),
-      );
-    });
-    try {
+    {
+      using _ = observeQueries(/^select .* from "session_watch_cursors" /i, (sql, params) => {
+        plans.push(explainQueryPlan(db, sql, params));
+      });
       expect(needsSessionWatchCursorProvenanceMigration(requireNativeSqliteDatabase(db), 4)).toBe(
         false,
       );
       expect(migrateSessionWatchCursorProvenance(requireNativeSqliteDatabase(db))).toEqual({
-        addedColumn: false,
         migratedAmbientWatches: 0,
         removedLegacySentinels: 0,
       });
-    } finally {
-      observers.forEach((observer) => observer.mockRestore());
     }
     expect(plans).toHaveLength(2);
     for (const plan of plans) {
@@ -108,10 +114,7 @@ describe("sqlite hot query plans", () => {
   it.each(["missing", "production", "stale"])(
     "checks orphan-query plans and preserves live rows with %s statistics",
     (statistics) => {
-      const { db } = openOpenClawAgentDatabase({
-        agentId: "worker-1",
-        env: { OPENCLAW_STATE_DIR: createTempStateDir() },
-      });
+      const { db } = agentDatabase();
       // Multiple events per owner exercise the cost that a one-row fixture hides.
       db.exec(`PRAGMA foreign_keys = OFF;
         WITH RECURSIVE events(n) AS (VALUES(0) UNION ALL SELECT n + 1 FROM events WHERE n < 191)
@@ -197,9 +200,7 @@ describe("sqlite hot query plans", () => {
   );
 
   it("searches failed delivery ranges with and without planner statistics", () => {
-    const database = openOpenClawStateDatabase({
-      env: { OPENCLAW_STATE_DIR: createTempStateDir() },
-    });
+    const database = stateDatabase();
     const { db } = database;
     const sqlite = requireNativeSqliteDatabase(db);
     const unboundedColumns = deriveDeliveryQueueRetentionColumns("", "{}");
@@ -227,27 +228,32 @@ describe("sqlite hot query plans", () => {
         FROM history;`)
       .run(unboundedColumns);
 
+    db.exec(`UPDATE delivery_queue_entries SET recovery_state = CASE id
+      WHEN 'a' THEN 'completed_permanent' WHEN 'b' THEN 'completed_bounded'
+      WHEN 'late' THEN 'settlement_pending' END WHERE queue_name = 'a'`);
     for (const analyzed of [false, true]) {
       if (analyzed) {
         db.exec("ANALYZE");
       }
-      let countSql = "";
-      const reads = trackSqliteStatementExecutions(sqlite, ["countFailed"], (sql) => {
-        countSql = sql;
-        return "countFailed";
-      });
-      try {
+      const reads: Array<{ sql: string; params: SQLInputValue[] }> = [];
+      {
+        using _ = observeQueries(/./, (sql, params) => reads.push({ sql, params }));
         expect(countFailedDeliveryQueueEntriesInDatabase(database)).toEqual([
-          { queueName: "a", count: 4, oldestFailedAt: 10 },
+          {
+            queueName: "a",
+            count: 4,
+            oldestFailedAt: 10,
+            retainedCount: 2,
+            oldestUnresolvedAt: 30,
+          },
           { queueName: "z", count: 1 },
         ]);
-        expect(reads.counts.countFailed).toBe(1);
-      } finally {
-        reads.restore();
       }
-      const countPlan = explainQueryPlan(db, countSql, ["failed"]);
+      expect(reads).toHaveLength(1);
+      const read = expectDefined(reads[0], "failed delivery count statement");
+      const countPlan = explainQueryPlan(db, read.sql, read.params);
       expect(countPlan).toContain(
-        "SEARCH delivery_queue_entries USING COVERING INDEX idx_delivery_queue_failed (status=?)",
+        "SEARCH delivery_queue_entries USING INDEX idx_delivery_queue_failed (status=?)",
       );
       expect(countPlan).not.toContain("SCAN");
       expect(countPlan).not.toContain("USE TEMP B-TREE");
@@ -269,9 +275,7 @@ describe("sqlite hot query plans", () => {
   });
 
   it("uses shared state indexes for list and queue queries", () => {
-    const { db } = openOpenClawStateDatabase({
-      env: { OPENCLAW_STATE_DIR: createTempStateDir() },
-    });
+    const { db } = stateDatabase();
     const check = planAssertions(db);
     check(
       `SELECT job_id, name, updated_at FROM cron_jobs WHERE store_key = ?
@@ -311,53 +315,30 @@ describe("sqlite hot query plans", () => {
 
   it("keeps the reply-target delivery lookup on the partial reply index", () => {
     // A fresh store has no planner statistics, so the plan depends only on whether the partial index is usable.
-    const database = openOpenClawAgentDatabase({
-      agentId: "worker-1",
-      env: { OPENCLAW_STATE_DIR: createTempStateDir() },
-    });
-    const captured: Array<{ params: unknown[]; sql: string }> = [];
-    const prototype = requireNodeSqlite().StatementSync.prototype;
-    const observers = (["get", "all", "iterate"] as const).map((method) => {
-      const original = prototype[method];
-      return vi.spyOn(prototype, method).mockImplementation(
-        new Proxy(original, {
-          apply(target, receiver: StatementSync, params) {
-            if (/from "conversation_deliveries" /i.test(receiver.sourceSQL)) {
-              captured.push({ params, sql: receiver.sourceSQL });
-            }
-            return Reflect.apply(target, receiver, params);
-          },
-        }),
-      );
-    });
-    try {
+    const database = agentDatabase();
+    const captured: Array<{ params: SQLInputValue[]; sql: string }> = [];
+    {
+      using _ = observeQueries(/from "conversation_deliveries" /i, (sql, params) => {
+        captured.push({ sql, params });
+      });
       expect(
         readConversationDeliveryInDatabase(database, {
           conversationRef: "conversation-1",
           replyToId: "message-1",
         }),
       ).toBeUndefined();
-    } finally {
-      observers.forEach((observer) => observer.mockRestore());
     }
     const [lookup] = captured;
     if (!lookup) {
       throw new Error("reply-target lookup statement was not captured");
     }
-    const plan = explainQueryPlan(
-      database.db,
-      lookup.sql,
-      lookup.params as (number | string | null)[],
-    );
+    const plan = explainQueryPlan(database.db, lookup.sql, lookup.params);
     expect(plan).toContain("idx_agent_conversation_deliveries_reply");
     expect(plan).not.toContain("SCAN delivery");
   });
 
   it("uses per-agent cache indexes for session metadata and expiry scans", () => {
-    const { db } = openOpenClawAgentDatabase({
-      agentId: "worker-1",
-      env: { OPENCLAW_STATE_DIR: createTempStateDir() },
-    });
+    const { db } = agentDatabase();
     const check = planAssertions(db);
     const noSort = ["USE TEMP B-TREE FOR ORDER BY"];
     check(

@@ -190,7 +190,7 @@ async function resolveActiveRecall(
   }
 
   // Circuit breaker: skip recall when the same agent/model has timed out
-  // too many times in a row (#74054).
+  // too many times in a row.
   const cbKey = buildCircuitBreakerKey(
     params.agentId,
     resolvedModelRef?.provider,
@@ -209,7 +209,7 @@ async function resolveActiveRecall(
   const recordRecallTimeout = () => {
     if (!circuitBreakerTimeoutRecorded) {
       circuitBreakerTimeoutRecorded = true;
-      recordCircuitBreakerTimeout(cbKey, params.config.circuitBreakerCooldownMs);
+      recordCircuitBreakerTimeout(cbKey);
     }
     scheduleTimeoutCleanup();
   };

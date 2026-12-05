@@ -19,7 +19,7 @@ import type {
 import { measureGatewayCloseStep } from "../restart-trace.js";
 import { RETRYABLE_NODE_WORKER_TRANSPORT_CODES } from "./node-launch-adapter.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
-import type { NodeWorkerWorkspaceBinding } from "./node-worker-workspace-actions.js";
+import type { NodeWorkerWorkspaceBinding } from "./node-worker-tunnel.types.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
 import {
   joinWorkerTunnelStops,
@@ -113,9 +113,13 @@ export async function drainNodeWorkerWorkspace(
     signal,
   );
   if (!result.ok) {
-    throw new WorkerTunnelOwnerDisconnectedError(
-      `Node workspace operations have not drained (${result.error?.code ?? "UNAVAILABLE"}); reconnect the session runner before retrying`,
-    );
+    const code = result.error?.code ?? "UNAVAILABLE";
+    if (RETRYABLE_NODE_WORKER_TRANSPORT_CODES.has(code)) {
+      throw new WorkerTunnelOwnerDisconnectedError(
+        `Node workspace operations have not drained (${code}); reconnect the session runner before retrying`,
+      );
+    }
+    throw new Error(`Node workspace drain failed (${code})`);
   }
   if (!params.isAuthorized()) {
     throw new Error("Node workspace drain authority closed");

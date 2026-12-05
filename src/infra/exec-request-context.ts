@@ -1,15 +1,56 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { isAgentRunDirectAbortReason } from "../agents/run-termination.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import {
+  isAgentRunDirectAbortReason,
+  isAgentRunRestartAbortReason,
+} from "../agents/run-termination.js";
+import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
+import type { GatewayAccessGrantRef } from "../plugins/gateway-access-policy.types.js";
+import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createAbortError } from "./abort-signal.js";
+
+/** Frozen admission facts for the membership writer; never worker-side authority. */
+export type SessionWriteStartFacts = Readonly<{
+  scopes: readonly string[];
+  sessions?: Pick<
+    import("../config/types.gateway.js").GatewayOperatorRoleDefinition["sessions"],
+    "others" | "maxInvitedAccess"
+  >;
+  principalKind?: "owner" | "member" | "node";
+  admittedSend: boolean;
+}>;
+export type StartedWorkRequester = Readonly<{
+  profileId: string;
+  gatewayAccessGrant?: GatewayAccessGrantRef | null;
+  sessionWrite?: SessionWriteStartFacts;
+}>;
+export type OperatorStartedWorkSelector =
+  | { profileId: string; gatewayAccessGrant?: never }
+  | { profileId?: never; gatewayAccessGrant: GatewayAccessGrantRef };
+
+/** Compare only source facts retained when work was admitted. */
+export function matchesOperatorStartedWork(
+  selected: OperatorStartedWorkSelector,
+  requester?: Partial<StartedWorkRequester>,
+): boolean {
+  return selected.gatewayAccessGrant
+    ? requester?.gatewayAccessGrant?.pluginId === selected.gatewayAccessGrant.pluginId &&
+        requester.gatewayAccessGrant.grantId === selected.gatewayAccessGrant.grantId
+    : requester?.profileId === selected.profileId;
+}
 
 export type ExecRequestIdentity = {
   runId?: string;
   sessionKey?: string;
   sessionId?: string;
   agentId?: string;
+  storePath?: string;
   ownerConnId?: string;
   ownerDeviceId?: string;
+  /** Original host-issued person follows request custody after its foreground source retires. */
+  initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
+  /** Minimal source fact carried by a current Gateway-owned remote worker assignment. */
+  workerRequester?: StartedWorkRequester;
   controlUiVisible?: boolean;
   turnKind?: "main" | "btw";
 };
@@ -20,21 +61,79 @@ export type ExecRequestOwner = {
   readonly turnRunIds: Set<string>;
   readonly controller: AbortController;
   readonly signal: AbortSignal;
-  readonly pendingProcesses: Set<Promise<void>>;
+  /** Physical settlement for Stop, with an optional earlier restart handoff. */
+  readonly pendingProcesses: Map<Promise<void>, Promise<void>>;
   cleanupUncertain: boolean;
 };
 
 type ExecRequestTurn = {
   identity: ExecRequestIdentity;
   owners: readonly ExecRequestOwner[];
+  /** The owners came from another request's events, such as a background exec completion. */
+  continues: boolean;
 };
 
 const state = resolveGlobalSingleton(Symbol.for("openclaw.execRequestContext"), () => ({
-  context: new AsyncLocalStorage<ExecRequestTurn>(),
+  context: new AsyncContext<ExecRequestTurn>(Symbol.for("openclaw.execRequestContext.turn")),
   turns: new Set<ExecRequestTurn>(),
 }));
 const EVENT_OWNERS = Symbol.for("openclaw.execRequestEventOwners");
 type OwnedEvent = { [EVENT_OWNERS]?: readonly ExecRequestOwner[] };
+
+/** Public projection of an exec request's starting turn. */
+export type ExecRequestOwnerRef = Readonly<{
+  runId: string;
+  sessionKey?: string;
+  sessionId?: string;
+  ownerDeviceId?: string;
+}>;
+
+/**
+ * Starting turns of the commands the current run continues, such as a background exec
+ * completion. A run that owns only its own request continues nothing.
+ */
+export function readInheritedExecRequestOwners(): readonly ExecRequestOwnerRef[] | undefined {
+  const turn = state.context.getStore();
+  if (!turn?.continues) {
+    return undefined;
+  }
+  const refs = turn.owners.flatMap(({ identity }) =>
+    identity.runId
+      ? [
+          Object.freeze({
+            runId: identity.runId,
+            ...(identity.sessionKey ? { sessionKey: identity.sessionKey } : {}),
+            ...(identity.sessionId ? { sessionId: identity.sessionId } : {}),
+            ...(identity.ownerDeviceId ? { ownerDeviceId: identity.ownerDeviceId } : {}),
+          }),
+        ]
+      : [],
+  );
+  return refs.length ? Object.freeze(refs) : undefined;
+}
+
+/** Compare a process origin inside its custody owner, including the original transcript. */
+export function matchesExecRequestTurn(
+  left: Pick<ExecRequestIdentity, "runId" | "sessionId">,
+  right: Pick<ExecRequestIdentity, "runId" | "sessionId">,
+): boolean {
+  return left.runId === right.runId && left.sessionId === right.sessionId;
+}
+
+/** Restore only the minting request's process ownership across later host callbacks. */
+export function bindExecRequestTurn(
+  identity: ExecRequestIdentity,
+): (<T>(run: () => Promise<T>) => Promise<T>) | undefined {
+  const turn = state.context.getStore();
+  if (!turn || !matchesExecRequestTurn(turn.identity, identity)) {
+    return undefined;
+  }
+  return (run) =>
+    withExecRequestTurn(
+      { identity: turn.identity, owners: turn.owners, continues: turn.continues },
+      run,
+    );
+}
 
 /** Opaque request ancestry retained by work admitted through a host capability. */
 export type ExecRequestCustody = Readonly<OwnedEvent>;
@@ -46,17 +145,45 @@ function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner
     turnRunIds: new Set(identity.runId ? [identity.runId] : []),
     controller,
     signal: controller.signal,
-    pendingProcesses: new Set(),
+    pendingProcesses: new Map(),
     cleanupUncertain: false,
   };
 }
 
-export function cancelExecRequestOwners(owners: readonly ExecRequestOwner[]): void {
-  for (const owner of owners) {
-    if (!owner.controller.signal.aborted) {
-      const reason = createAbortError("The request that owns this command was stopped");
-      owner.controller.abort(reason);
+/** Explicit services retain their requester with a lifetime independent of ordinary Stop. */
+export function forkExecRequestOwners(
+  owners: readonly ExecRequestOwner[] | undefined,
+): readonly ExecRequestOwner[] | undefined {
+  return owners?.map((owner) => {
+    const fork = createExecRequestOwner(owner.identity);
+    if (owner.signal.aborted) {
+      fork.controller.abort(owner.signal.reason);
     }
+    return fork;
+  });
+}
+
+/** Capture at tool construction; explicit services fork the original access-loss lifetime. */
+export function captureExecRequestProcessOwnership(source?: ExecRequestIdentity) {
+  const requestOwners =
+    (source && readExecRequestOwners(source)) ??
+    captureExecRequestOwners({
+      runId: source?.runId,
+      sessionId: source?.sessionId,
+    });
+  return (independentService: boolean) => ({
+    requestOwners: independentService ? undefined : requestOwners,
+    independentService,
+    accessLossOwners: independentService ? forkExecRequestOwners(requestOwners) : undefined,
+  });
+}
+
+export function cancelExecRequestOwners(
+  owners: readonly ExecRequestOwner[],
+  reason: unknown = createAbortError("The request that owns this command was stopped"),
+): void {
+  for (const owner of owners) {
+    owner.controller.abort(reason);
   }
 }
 
@@ -65,6 +192,8 @@ export function execRequestMatches(owner: ExecRequestOwner, target: ExecRequestI
     (target.runId === undefined || owner.turnRunIds.has(target.runId)) &&
     (target.sessionKey === undefined || owner.identity.sessionKey === target.sessionKey) &&
     (target.sessionId === undefined || owner.identity.sessionId === target.sessionId) &&
+    (target.storePath === undefined ||
+      sameSessionTranscriptStorePath(owner.identity.storePath, target.storePath)) &&
     (target.agentId === undefined || owner.identity.agentId === target.agentId)
   );
 }
@@ -74,11 +203,7 @@ export function captureExecRequestOwners(
   identity: ExecRequestIdentity,
 ): readonly ExecRequestOwner[] | undefined {
   const turn = state.context.getStore();
-  return turn &&
-    turn.identity.runId === identity.runId &&
-    turn.identity.sessionId === identity.sessionId
-    ? turn.owners
-    : undefined;
+  return turn && matchesExecRequestTurn(turn.identity, identity) ? turn.owners : undefined;
 }
 
 export function captureExecRequestCustody(
@@ -120,6 +245,8 @@ export function activeExecRequestOwners(
           (target.runId === undefined || identity.runId === target.runId) &&
           (target.sessionKey === undefined || identity.sessionKey === target.sessionKey) &&
           (target.sessionId === undefined || identity.sessionId === target.sessionId) &&
+          (target.storePath === undefined ||
+            sameSessionTranscriptStorePath(identity.storePath, target.storePath)) &&
           (target.agentId === undefined || identity.agentId === target.agentId);
         const hasBoundActor = Boolean(
           identity.ownerConnId?.trim() || identity.ownerDeviceId?.trim(),
@@ -171,12 +298,13 @@ export function adoptExecRequestSession(params: {
 export function retainExecRequestProcess(
   owners: readonly ExecRequestOwner[] | undefined,
   settlement: Promise<void>,
+  restartSettlement = settlement,
 ): void {
   if (!owners?.length) {
     return;
   }
   for (const owner of owners) {
-    owner.pendingProcesses.add(settlement);
+    owner.pendingProcesses.set(settlement, restartSettlement);
   }
   const release = () => {
     for (const owner of owners) {
@@ -191,16 +319,15 @@ export async function withExecRequestTurn<T>(
   params: {
     identity: ExecRequestIdentity;
     owners?: readonly ExecRequestOwner[];
+    /** The owners came from another request's events; hooks then report them as ancestry. */
+    continues?: boolean;
     abortSignal?: AbortSignal;
   },
   run: () => Promise<T>,
 ): Promise<T> {
   const outer = state.context.getStore();
   const sameTurn =
-    outer?.identity.runId === params.identity.runId &&
-    outer?.identity.sessionId === params.identity.sessionId
-      ? outer
-      : undefined;
+    outer && matchesExecRequestTurn(outer.identity, params.identity) ? outer : undefined;
   const identity = sameTurn?.identity ?? params.identity;
   const inherited = params.owners ?? sameTurn?.owners;
   const owners = inherited?.length ? inherited : [createExecRequestOwner(identity)];
@@ -210,11 +337,18 @@ export async function withExecRequestTurn<T>(
       owner.turnRunIds.add(params.identity.runId);
     }
   }
-  const turn = { identity, owners };
+  const turn = {
+    identity,
+    owners,
+    continues: params.continues ?? sameTurn?.continues ?? false,
+  };
   const stop = () => {
-    // Only the current run's explicit cancellation owner carries this marker.
+    // Restart interrupts ordinary commands with their run, overlapping their cleanup grace.
     // Handler retirement and inherited event cancellation preserve other owners.
-    if (isAgentRunDirectAbortReason(params.abortSignal?.reason)) {
+    const reason: unknown = params.abortSignal?.reason;
+    if (isAgentRunRestartAbortReason(reason)) {
+      cancelExecRequestOwners(owners, reason);
+    } else if (isAgentRunDirectAbortReason(reason)) {
       cancelExecRequestOwners(owners);
     }
   };
@@ -229,7 +363,15 @@ export async function withExecRequestTurn<T>(
     // Accepted cancellation joins physical cleanup before the request can settle.
     try {
       await Promise.all(
-        owners.flatMap((owner) => (owner.signal.aborted ? Array.from(owner.pendingProcesses) : [])),
+        owners.flatMap((owner) =>
+          !owner.signal.aborted
+            ? []
+            : Array.from(
+                isAgentRunRestartAbortReason(owner.signal.reason)
+                  ? owner.pendingProcesses.values()
+                  : owner.pendingProcesses.keys(),
+              ),
+        ),
       );
     } finally {
       state.turns.delete(turn);

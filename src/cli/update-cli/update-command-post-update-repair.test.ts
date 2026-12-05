@@ -1,9 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { asResolvedSourceConfig, asRuntimeConfig } from "../../config/materialize.js";
+import * as launcherFiles from "../../daemon/schtasks-inspection-deadline.js";
+import {
+  buildHiddenLauncherScript,
+  buildTaskScript,
+  readScheduledTaskCommand,
+  resolveStartupEntryPath,
+} from "../../daemon/schtasks-layout.js";
+import * as scheduler from "../../daemon/schtasks-state-probe.js";
 import type { GatewayServiceState } from "../../daemon/service-types.js";
 import { resolveGatewayService } from "../../daemon/service.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
@@ -11,7 +18,9 @@ import { createRetainedPackageSwap } from "../../infra/package-update-swap.test-
 import * as tempRoot from "../../infra/tmp-openclaw-dir.js";
 import * as stateSchemas from "../../infra/update-candidate-state.js";
 import { readUpdateStateSchemaVersions } from "../../infra/update-candidate-state.js";
+import { materializeUpdateCandidateStateWorker } from "../../infra/update-candidate-state.test-support.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
+import { findUpdateGatewayStop } from "../../infra/update-run-gateway-stop.js";
 import {
   createUpdateRun,
   getUpdateRun,
@@ -19,9 +28,8 @@ import {
   recordUpdateRunStep,
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
-import { renderUpdateRunReport } from "../../infra/update-run-report.js";
 import { defaultRuntime } from "../../runtime.js";
-import { classifyUpdateOutcome } from "../../shared/update-outcome.js";
+import { classifyUpdateOutcome } from "../../shared/update-outcome-classification.js";
 import { writeOpenClawPackageFixture } from "./update-cli-package.test-support.js";
 import { registerUnverifiedDefinitionRecoveryTests } from "./update-command-definition-recovery.test-support.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
@@ -216,6 +224,78 @@ describe("post-activation failure settlement without inference", () => {
     vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
   });
 
+  it.each(["terminal", "handoff"])("finishes a stopped login-item update: %s", async (owner) => {
+    const params = fixture();
+    const run = params.opts.run!;
+    const root = dirs.make("startup-package-");
+    const entry = await writeOpenClawPackageFixture(root, "2026.9.3", { entrySource: "" });
+    const node = path.join(root, "node.exe");
+    // Two spellings of the same installed runtime, as with a Windows short path.
+    params.packageUpdateNodeRunner = path.join(root, "selected-node.exe");
+    await fs.writeFile(node, "fixture runtime");
+    await fs.link(node, params.packageUpdateNodeRunner);
+    params.result.root = params.root = root;
+    params.controlPlaneUpdateSentinelMeta = {
+      runId: run.runId,
+      ...(owner === "handoff" ? { handoffId: "managed-handoff", root } : {}),
+    };
+    const env = { ...run.env, APPDATA: String.raw`C:\Users\test\AppData\Roaming` };
+    const script = String.raw`C:\Users\test\.openclaw\gateway.cmd`;
+    const programArguments = [
+      node,
+      "--max-old-space-size=3966",
+      entry,
+      "gateway",
+      "--port",
+      "18789",
+    ];
+    const files = new Map([
+      [resolveStartupEntryPath(env, "vbs"), buildHiddenLauncherScript({ scriptPath: script })],
+      [script, buildTaskScript({ programArguments })],
+    ]);
+    vi.spyOn(scheduler, "probeScheduledTaskState").mockReturnValue({ status: "missing" });
+    vi.spyOn(launcherFiles, "readTaskFile").mockImplementation(async (file) => {
+      const contents = files.get(file);
+      if (contents === undefined) {
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      }
+      return contents;
+    });
+    const command = await readScheduledTaskCommand(env, {
+      requireEffective: true,
+      requireLoaded: true,
+    });
+    const state: GatewayServiceState = {
+      env,
+      installed: true,
+      loadState: { status: "loaded" },
+      running: false,
+      runtime: { status: "stopped", systemd: { managerUid: 501 } },
+      command,
+    };
+    params.preManagedServiceStop!.serviceEnv = env;
+    params.preManagedServiceStop!.serviceUpdateVerdict =
+      await revalidateManagedGatewayServiceAfterUpdate({ state, root });
+    mocks.readService.mockResolvedValue(state);
+    mocks.revalidate.mockImplementation(revalidateManagedGatewayServiceAfterUpdate);
+    recordUpdateRunStep(run.runId, { step: "service-stop", status: "completed" }, run);
+    const finished = finishUpdate(params, { candidateRuntime: true, adoptedFinalization: true });
+    if (owner === "handoff") {
+      await expect(finished).rejects.toBeInstanceOf(UpdateCommandFailure);
+      expect(mocks.restart).toHaveBeenCalledOnce();
+      expect(getUpdateRun(run.runId, run)?.status).not.toBe("succeeded");
+      return;
+    }
+    await finished;
+    const row = getUpdateRun(run.runId, run)!;
+    expect(row).toMatchObject({ status: "succeeded", phase: "finished" });
+    expect(row.origin.nextAction).toBe("To start the Gateway, run `openclaw gateway start`.");
+    expect(row.verification.serviceRunning).toBe(false);
+    expect(row.confirmedAtMs).toBeNull();
+    expect(findUpdateGatewayStop([row])).toBeUndefined();
+    expect(mocks.restart).not.toHaveBeenCalled();
+  });
+
   it.each(["ok", "readiness-pending", "still-starting"] as const)(
     "records the bounded readiness outcome and retains only unverified backups (%s)",
     async (outcome) => {
@@ -306,9 +386,6 @@ describe("post-activation failure settlement without inference", () => {
           expect.objectContaining({ step: "warning:gateway verification", detail: observation }),
         );
         expect(recorded?.origin.nextAction).not.toContain("Keep the gateway stopped");
-        if (outcome === "still-starting" && recorded) {
-          expect(renderUpdateRunReport(recorded).markdown).toContain("Gateway still starting");
-        }
       }
     },
   );
@@ -363,12 +440,7 @@ describe("post-activation failure settlement without inference", () => {
           await fs.mkdir(path.join(root, "dist"), { recursive: true });
           await fs.writeFile(path.join(root, "dist", "entry.js"), "// fixture entrypoint\n");
         }
-        const worker = "dist/infra/update-candidate-state.worker.js";
-        await fs.mkdir(path.dirname(path.join(candidateRoot, worker)), { recursive: true });
-        await fs.writeFile(
-          path.join(candidateRoot, worker),
-          `import ${JSON.stringify(pathToFileURL(path.resolve(worker)).href)};\n`,
-        );
+        await materializeUpdateCandidateStateWorker(candidateRoot);
         params.result.root = candidateRoot;
         params.root = previousRoot;
         const originalService: GatewayServiceState = {
@@ -680,6 +752,7 @@ describe("post-activation failure settlement without inference", () => {
       const migration = receipt.startsWith("migration-");
       const localVersionOnly = receipt.startsWith("migration-local-");
       const currentCore = receipt.startsWith("current-core-") || receipt.startsWith("operator-");
+      const untouched = receipt.startsWith("operator-");
       const recovered =
         receipt === "settled" ||
         receipt === "migration-required" ||
@@ -927,25 +1000,23 @@ describe("post-activation failure settlement without inference", () => {
               : path.join("control", "services.sqlite"),
           );
         }
-        expect(
-          failure.result.recovery,
-          JSON.stringify({
-            errors: vi.mocked(defaultRuntime.error).mock.calls,
-            result: failure.result,
-          }),
-        ).toMatchObject(
-          recovered
-            ? {
-                serviceRestartSafe: true,
-                service: "healthy",
-                version: mocks.version,
-              }
-            : {
-                serviceRestartSafe: false,
-                ...(receipt === "current-core-data-at-risk"
-                  ? { dataAtRisk: "unreadable-state" }
-                  : {}),
-              },
+        expect(failure.result.recovery, JSON.stringify(failure.result)).toEqual(
+          untouched
+            ? undefined
+            : expect.objectContaining(
+                recovered
+                  ? {
+                      serviceRestartSafe: true,
+                      service: "healthy",
+                      version: mocks.version,
+                    }
+                  : {
+                      serviceRestartSafe: false,
+                      ...(receipt === "current-core-data-at-risk" && {
+                        dataAtRisk: "unreadable-state",
+                      }),
+                    },
+              ),
         );
       });
       expect(mocks.restartCommand).toHaveBeenCalledTimes(recovered ? 1 : 0);
@@ -963,11 +1034,8 @@ describe("post-activation failure settlement without inference", () => {
         );
       }
       const report = getUpdateRun(run.runId, { env: run.env });
-      expect(report?.verification).toMatchObject({
-        serviceRunning: recovered,
-        readyz: recovered,
-      });
-      const rendered = renderUpdateRunReport(report!).lines.join("\n");
+      expect(report?.verification.serviceRunning).toBe(untouched ? undefined : recovered);
+      expect(report?.verification.readyz).toBe(untouched ? undefined : recovered);
       if (migration) {
         expect(report?.status).toBe("failed");
         if (receipt === "migration-verified") {
@@ -987,11 +1055,11 @@ describe("post-activation failure settlement without inference", () => {
         expect(refusal).toMatchObject({ status: "failed", exitCode: 1 });
       }
       if (migration && !recovered) {
-        expect(rendered).toContain("openclaw --profile work doctor --fix");
-        expect(rendered).toContain("openclaw --profile work gateway start");
+        expect(report?.origin.nextAction).toContain("openclaw --profile work doctor --fix");
+        expect(report?.origin.nextAction).toContain("openclaw --profile work gateway start");
       }
       if (recovered) {
-        expect(rendered).toContain("openclaw --profile work update repair");
+        expect(report?.origin.nextAction).toContain("openclaw --profile work update repair");
         expect(report?.origin.nextAction).toContain("installed Gateway is healthy");
         expect(report?.origin.nextAction).toContain("running on the retained state");
         expect(report?.origin.nextAction).toContain("openclaw --profile work gateway stop");
@@ -1000,7 +1068,7 @@ describe("post-activation failure settlement without inference", () => {
       if (receipt === "unsettled") {
         expect(mocks.rollback).not.toHaveBeenCalled();
         expect(report?.origin.nextAction).toContain("41001, 41002");
-        expect(report?.origin.nextAction).toContain("Keep the Gateway stopped");
+        expect(report?.origin.nextAction).toContain("Once the recorded processes have stopped");
         expect(
           report?.steps.findLast((step) => step.step === "doctor process settlement"),
         ).toMatchObject({

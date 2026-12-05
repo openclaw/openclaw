@@ -5,6 +5,7 @@ import {
   coerceErrorMessage as normalizeErrorMessage,
   toStringifiedError,
 } from "@openclaw/normalization-core/error-coercion";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   resolveIntegerOption,
   resolvePositiveTimerTimeoutMs,
@@ -18,6 +19,7 @@ import {
 import { readConnectPairingRequiredMessage } from "../../packages/gateway-protocol/src/connect-error-details.js";
 import type { LogsTailResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { clearActiveProgressLine } from "../../packages/terminal-core/src/progress-line.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { createSafeStreamWriter } from "../../packages/terminal-core/src/stream-writer.js";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
 import { readGatewayDispatchConfig } from "../config/gateway-dispatch-config.js";
@@ -38,10 +40,12 @@ import { formatTimestamp } from "../logging/timestamps.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatCliCommand } from "./command-format.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { resolveGatewayLocalPortOverride } from "./gateway-port-option.js";
-import { addGatewayClientOptions, callGatewayFromCli } from "./gateway-rpc.js";
+import { addGatewayClientOptions } from "./gateway-rpc.js";
 import type { GatewayRpcOpts } from "./gateway-rpc.types.js";
 import { formatDocsHelp } from "./help-format.js";
+import { requestLogsTail, type LogsFollowConnection } from "./logs-cli.gateway.js";
 import { parseLogsPositiveInt } from "./logs-cli.options.js";
 
 type LogsTailPayload = Partial<Omit<LogsTailResult, "cursor">> & {
@@ -90,50 +94,30 @@ const LOCAL_FALLBACK_NOTICE = "Local Gateway RPC unavailable; reading configured
 const JOURNAL_FALLBACK_NOTICE =
   "Local Gateway RPC unavailable; reading active systemd gateway journal instead.";
 const JOURNAL_CURSOR_PREFIX = "-- cursor: ";
-const JOURNAL_MAX_LIMIT = 5000;
-const JOURNAL_MAX_BYTES = 1_000_000;
-
-function buildLogSourceIdentity(payload: LogsTailPayload): string | undefined {
-  const sourceKind = payload.sourceKind ?? (payload.file ? "file" : undefined);
-  if (!sourceKind && !payload.file && !payload.source) {
-    return undefined;
-  }
-  return JSON.stringify({
-    file: payload.file,
-    source: payload.source,
-    sourceKind,
-    servicePid: payload.service?.pid,
-    serviceUnit: payload.service?.unit,
-    localFallback: payload.localFallback === true ? true : undefined,
-  });
-}
-
-function buildLogMetaRecord(payload: LogsTailPayload): Record<string, unknown> {
-  return {
-    type: "meta",
-    file: payload.file,
-    source: payload.source,
-    sourceKind: payload.sourceKind ?? (payload.file ? "file" : undefined),
-    service: payload.service,
-    cursor: payload.cursor,
-    size: payload.size,
-    localFallback: payload.localFallback === true ? true : undefined,
-  };
-}
+const LOGS_MAX_LIMIT = 5000;
+const LOGS_MAX_BYTES = 1_000_000;
 
 async function fetchGatewayLogs(
   opts: LogsRequestOptions,
   gatewayCursor: number | undefined,
   showProgress: boolean,
-  params: { limit: number; maxBytes: number; signal?: AbortSignal },
+  params: { limit: number; maxBytes: number; signal?: AbortSignal; follow?: LogsFollowConnection },
 ): Promise<LogsTailPayload> {
   params.signal?.throwIfAborted();
-  const gatewayExtra = buildLogsTailGatewayExtra(opts, showProgress);
-  const payload = await callGatewayFromCli(
-    "logs.tail",
+  const gatewayExtra =
+    opts.url?.trim() || !isImplicitLoopbackGatewayConnection(opts.connection)
+      ? { progress: showProgress }
+      : {
+          progress: showProgress,
+          clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
+          mode: GATEWAY_CLIENT_MODES.BACKEND,
+          deviceIdentity: null,
+        };
+  const payload = await requestLogsTail(
     opts,
     { cursor: gatewayCursor, limit: params.limit, maxBytes: params.maxBytes },
     params.signal ? { ...gatewayExtra, signal: params.signal } : gatewayExtra,
+    params.follow,
   );
   params.signal?.throwIfAborted();
   if (!payload || typeof payload !== "object") {
@@ -152,19 +136,6 @@ function shouldUseLocalLogsFallback(opts: LogsRequestOptions, error: unknown): b
   }
   const connection = isGatewayTransportError(error) ? error.connectionDetails : opts.connection;
   return isImplicitLoopbackGatewayConnection(connection);
-}
-
-function buildLogsTailGatewayExtra(opts: LogsRequestOptions, showProgress: boolean) {
-  const base = { progress: showProgress };
-  if (opts.url?.trim() || !isImplicitLoopbackGatewayConnection(opts.connection)) {
-    return base;
-  }
-  return {
-    ...base,
-    clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
-    mode: GATEWAY_CLIENT_MODES.BACKEND,
-    deviceIdentity: null,
-  };
 }
 
 function isImplicitLoopbackGatewayConnection(connection: GatewayConnectionDetails): boolean {
@@ -212,8 +183,8 @@ async function readSystemdJournalFallback(params: {
   if (service.status !== "running" || typeof service.pid !== "number") {
     return null;
   }
-  const limit = resolveIntegerOption(params.limit, 1, { min: 1, max: JOURNAL_MAX_LIMIT });
-  const maxBytes = resolveIntegerOption(params.maxBytes, 1, { min: 1, max: JOURNAL_MAX_BYTES });
+  const limit = resolveIntegerOption(params.limit, 1, { min: 1, max: LOGS_MAX_LIMIT });
+  const maxBytes = resolveIntegerOption(params.maxBytes, 1, { min: 1, max: LOGS_MAX_BYTES });
   const unitOverride = process.env.OPENCLAW_SYSTEMD_UNIT?.trim();
   const unitName = unitOverride
     ? unitOverride.endsWith(".service")
@@ -252,8 +223,19 @@ async function readSystemdJournalFallback(params: {
       ? ""
       : result.stdout.slice(firstNewline + 1)
     : result.stdout;
-  const parsed = parseJournalctlOutput(output);
-  const lines = parsed.lines.length > limit ? parsed.lines.slice(-limit) : parsed.lines;
+  const journalLines: string[] = [];
+  let journalCursor: string | undefined;
+  for (const rawLine of output.split(/\r?\n/u)) {
+    if (!rawLine) {
+      continue;
+    }
+    if (rawLine.startsWith(JOURNAL_CURSOR_PREFIX)) {
+      journalCursor = rawLine.slice(JOURNAL_CURSOR_PREFIX.length).trim() || journalCursor;
+      continue;
+    }
+    journalLines.push(rawLine);
+  }
+  const lines = journalLines.length > limit ? journalLines.slice(-limit) : journalLines;
   const redaction = resolveRedactOptions();
   return {
     source,
@@ -262,9 +244,9 @@ async function readSystemdJournalFallback(params: {
       pid: service.pid,
       unit: unitName,
     },
-    cursor: parsed.cursor ?? params.cursor,
+    cursor: journalCursor ?? params.cursor,
     lines: redactSensitiveLines(lines, redaction),
-    truncated: result.truncated || parsed.lines.length > limit,
+    truncated: result.truncated || journalLines.length > limit,
     localFallback: true,
   };
 }
@@ -273,22 +255,6 @@ function formatLogResetNotice(skippedBytes: number | undefined): string {
   return skippedBytes !== undefined && skippedBytes > 0
     ? `Log cursor re-anchored (skipped ${skippedBytes} bytes).`
     : "Log cursor reset (file rotated).";
-}
-
-function parseJournalctlOutput(output: string): { lines: string[]; cursor?: string } {
-  const lines: string[] = [];
-  let cursor: string | undefined;
-  for (const rawLine of output.split(/\r?\n/u)) {
-    if (!rawLine) {
-      continue;
-    }
-    if (rawLine.startsWith(JOURNAL_CURSOR_PREFIX)) {
-      cursor = rawLine.slice(JOURNAL_CURSOR_PREFIX.length).trim() || cursor;
-      continue;
-    }
-    lines.push(rawLine);
-  }
-  return { lines, cursor };
 }
 
 const MAX_FOLLOW_RETRIES = 8;
@@ -314,34 +280,12 @@ function isTransientFollowError(error: unknown): boolean {
   return isPlainGatewayRequestUnavailableError(message);
 }
 
-function createLogWriters(onOutputClosed?: () => void) {
-  const writer = createSafeStreamWriter((err, stream) => {
-    onOutputClosed?.();
-    const code = err.code ?? "EPIPE";
-    const target = stream === process.stdout ? "stdout" : "stderr";
-    const message = `openclaw logs: output ${target} closed (${code}). Stopping tail.`;
-    try {
-      clearActiveProgressLine();
-      process.stderr.write(`${message}\n`);
-    } catch {
-      // ignore secondary failures while reporting the broken pipe
-    }
-  });
-
-  return {
-    logLine: (text: string) => writer.writeLine(process.stdout, text),
-    errorLine: (text: string) => writer.writeLine(process.stderr, text),
-    emitJsonLine: (payload: Record<string, unknown>, toStdErr = false) =>
-      writer.write(toStdErr ? process.stderr : process.stdout, `${JSON.stringify(payload)}\n`),
-  };
-}
-
 export function registerLogsCli(program: Command) {
   const logs = program
     .command("logs")
     .description("Tail gateway file logs via RPC")
-    .option("--limit <n>", "Max lines to return", "200")
-    .option("--max-bytes <n>", "Max bytes to read", "250000")
+    .option("--limit <n>", `Max lines to return (up to ${LOGS_MAX_LIMIT})`, "200")
+    .option("--max-bytes <n>", `Max bytes to read (up to ${LOGS_MAX_BYTES})`, "250000")
     .option("--follow", "Follow log output", false)
     .option("--interval <ms>", "Polling interval in ms", "1000")
     .option("--json", "Emit JSON log lines", false)
@@ -377,6 +321,7 @@ export function registerLogsCli(program: Command) {
       ...(configUnavailable ? { config } : {}),
       localConfigUnavailable: configUnavailable && isImplicitLoopbackGatewayConnection(connection),
     };
+    const follow: LogsFollowConnection | undefined = opts.follow ? {} : undefined;
     let gatewayRecovery: GatewayRecoveryState = { kind: "idle" };
     const abortGatewayRecoveryProbe = () => {
       if (gatewayRecovery.kind === "probing") {
@@ -386,15 +331,40 @@ export function registerLogsCli(program: Command) {
       }
       return undefined;
     };
-    const { logLine, errorLine, emitJsonLine } = createLogWriters(() => {
+    const writer = createSafeStreamWriter((err, stream) => {
       void abortGatewayRecoveryProbe();
+      const code = err.code ?? "EPIPE";
+      const target = stream === process.stdout ? "stdout" : "stderr";
+      const message = `openclaw logs: output ${target} closed (${code}). Stopping tail.`;
+      try {
+        clearActiveProgressLine();
+        process.stderr.write(`${message}\n`);
+      } catch {
+        // ignore secondary failures while reporting the broken pipe
+      }
     });
+    const logLine = (text: string) => writer.writeLine(process.stdout, text);
+    const errorLine = (text: string) => writer.writeLine(process.stderr, text);
+    const emitJsonLine = (payload: Record<string, unknown>, toStdErr = false) =>
+      writer.write(toStdErr ? process.stderr : process.stdout, `${JSON.stringify(payload)}\n`);
     const interval = resolvePositiveTimerTimeoutMs(
       parseLogsPositiveInt(opts.interval, 1000, "--interval"),
       1000,
     );
-    const limit = parseLogsPositiveInt(opts.limit, 200, "--limit");
-    const maxBytes = parseLogsPositiveInt(opts.maxBytes, 250_000, "--max-bytes");
+    const limit = Math.min(parseLogsPositiveInt(opts.limit, 200, "--limit"), LOGS_MAX_LIMIT);
+    const maxBytes = Math.min(
+      parseLogsPositiveInt(opts.maxBytes, 250_000, "--max-bytes"),
+      LOGS_MAX_BYTES,
+    );
+    const adjustableLimits = [
+      limit < LOGS_MAX_LIMIT && "--limit",
+      maxBytes < LOGS_MAX_BYTES && "--max-bytes",
+    ]
+      .filter(Boolean)
+      .join(" or ");
+    const truncationNotice = adjustableLimits
+      ? `Log tail truncated (increase ${adjustableLimits}).`
+      : "Log tail truncated at the maximum line and byte limits.";
     let gatewayCursor: number | undefined;
     let gatewayFile: string | undefined;
     let journalCursor: string | undefined;
@@ -407,14 +377,19 @@ export function registerLogsCli(program: Command) {
       jsonMode ? emitJsonLine({ type: "notice", message }) : errorLine(message);
     const pretty = !jsonMode && process.stdout.isTTY && !opts.plain;
     const rich = isRich() && opts.color !== false && !opts.plain;
+    if (opts.localTime && opts.utc) {
+      throwExpectedCliError("Pass only one of --local-time or --utc.");
+    }
     const localTime = !opts.utc;
     const formatLogLine = (raw: string): string => {
+      // Log text comes from the Gateway (or its logs) and can carry peer-controlled bytes. Render
+      // controls inertly before the CLI adds its own styling.
       const parsed = parseLogLine(raw);
       if (!parsed) {
-        return raw;
+        return sanitizeTerminalText(raw);
       }
-      const label = parsed.subsystem ?? parsed.module ?? parsed.plugin ?? "";
-      let time = parsed.time ?? "";
+      const label = sanitizeTerminalText(parsed.subsystem ?? parsed.module ?? parsed.plugin ?? "");
+      let time = sanitizeTerminalText(parsed.time ?? "");
       if (time) {
         const date = new Date(time);
         if (!Number.isNaN(date.getTime())) {
@@ -425,8 +400,21 @@ export function registerLogsCli(program: Command) {
               : date.toISOString();
         }
       }
-      const level = parsed.level ?? "";
-      const message = parsed.message || parsed.raw;
+      const level = sanitizeTerminalText(parsed.level ?? "");
+      let message = parsed.message;
+      if (message === "") {
+        // When every positional log argument is empty (for example a blank console line), show an empty
+        // message. Records without positional arguments (for example single-object logger records) keep
+        // the raw line.
+        const positional = Object.entries(safeParseJsonRecord(raw) ?? {}).filter(([key]) =>
+          /^\d+$/.test(key),
+        );
+        const blank =
+          positional.length > 0 && positional.every(([, value]) => value === "" || value === null);
+        message = blank ? "" : raw;
+      }
+      // Decide the raw fallback on the original text, then render the selected text inertly.
+      message = sanitizeTerminalText(message);
       if (!pretty) {
         return [time, level, label, message].filter(Boolean).join(" ").trim();
       }
@@ -468,6 +456,7 @@ export function registerLogsCli(program: Command) {
         limit,
         maxBytes,
         signal: signal ? AbortSignal.any([signal, abortController.signal]) : abortController.signal,
+        follow,
       }).then(
         (payload): GatewayRecoveryResult => ({ ok: true, payload, startedAt }),
         (error: unknown): GatewayRecoveryResult => ({ ok: false, error }),
@@ -541,6 +530,7 @@ export function registerLogsCli(program: Command) {
                 limit,
                 maxBytes,
                 signal,
+                follow,
               });
             } catch (error) {
               signal?.throwIfAborted();
@@ -589,6 +579,7 @@ export function registerLogsCli(program: Command) {
                   limit,
                   maxBytes,
                   signal,
+                  follow,
                 });
           }
         } catch (err) {
@@ -638,13 +629,35 @@ export function registerLogsCli(program: Command) {
           return;
         }
         followRetryAttempt = 0;
-        const sourceIdentity = buildLogSourceIdentity(payload);
+        const sourceKind = payload.sourceKind ?? (payload.file ? "file" : undefined);
+        let sourceIdentity: string | undefined;
+        if (sourceKind || payload.file || payload.source) {
+          sourceIdentity = JSON.stringify({
+            file: payload.file,
+            source: payload.source,
+            sourceKind,
+            servicePid: payload.service?.pid,
+            serviceUnit: payload.service?.unit,
+            localFallback: payload.localFallback === true ? true : undefined,
+          });
+        }
         const sourceChanged = sourceIdentity !== undefined && sourceIdentity !== lastSourceIdentity;
         const shouldEmitSourceMetadata = first || sourceChanged;
         const lines = Array.isArray(payload.lines) ? payload.lines : [];
         if (jsonMode) {
           if (shouldEmitSourceMetadata) {
-            if (!emitJsonLine(buildLogMetaRecord(payload))) {
+            if (
+              !emitJsonLine({
+                type: "meta",
+                file: payload.file,
+                source: payload.source,
+                sourceKind: payload.sourceKind ?? (payload.file ? "file" : undefined),
+                service: payload.service,
+                cursor: payload.cursor,
+                size: payload.size,
+                localFallback: payload.localFallback === true ? true : undefined,
+              })
+            ) {
               return;
             }
           }
@@ -665,21 +678,24 @@ export function registerLogsCli(program: Command) {
           if (shouldEmitSourceMetadata) {
             if (payload.sourceKind === "journal" && payload.source) {
               const prefix = pretty ? colorize(rich, theme.muted, "Log source:") : "Log source:";
-              if (!logLine(`${prefix} ${payload.source}`)) {
+              if (!logLine(`${prefix} ${sanitizeTerminalText(payload.source)}`)) {
                 return;
               }
               if (
                 payload.service?.pid !== undefined &&
-                !logLine(`Service PID: ${payload.service.pid}`)
+                !logLine(`Service PID: ${sanitizeTerminalText(String(payload.service.pid))}`)
               ) {
                 return;
               }
-              if (payload.service?.unit && !logLine(`Service Unit: ${payload.service.unit}`)) {
+              if (
+                payload.service?.unit &&
+                !logLine(`Service Unit: ${sanitizeTerminalText(payload.service.unit)}`)
+              ) {
                 return;
               }
             } else if (payload.file) {
               const prefix = pretty ? colorize(rich, theme.muted, "Log file:") : "Log file:";
-              if (!logLine(`${prefix} ${payload.file}`)) {
+              if (!logLine(`${prefix} ${sanitizeTerminalText(payload.file)}`)) {
                 return;
               }
             }
@@ -690,10 +706,7 @@ export function registerLogsCli(program: Command) {
             }
           }
         }
-        if (
-          payload.truncated &&
-          !emitNotice("Log tail truncated (increase --limit or --max-bytes).")
-        ) {
+        if (payload.truncated && !emitNotice(truncationNotice)) {
           return;
         }
         if (payload.reset && !emitNotice(formatLogResetNotice(payload.skippedBytes))) {
@@ -741,6 +754,8 @@ export function registerLogsCli(program: Command) {
       // The command signal owner records SIGINT/SIGTERM/output status after teardown.
     } finally {
       await abortGatewayRecoveryProbe();
+      follow?.close?.();
+      await follow?.closed;
     }
   });
 }

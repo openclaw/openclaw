@@ -6,6 +6,9 @@
   },
   "enabledByDefault": true,
   "providers": ["vercel-ai-gateway"],
+  "providerNames": {
+    "vercel-ai-gateway": "Vercel AI Gateway"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "vercel-ai-gateway",
@@ -13,6 +16,16 @@
     }
   ],
   "modelCatalog": {
+    "modelsDev": {
+      "vercel-ai-gateway": "vercel"
+    },
+    "providers": {
+      "vercel-ai-gateway": {
+        "baseUrl": "https://ai-gateway.vercel.sh",
+        "api": "anthropic-messages",
+        "models": []
+      }
+    },
     "discovery": {
       "vercel-ai-gateway": "refreshable"
     }

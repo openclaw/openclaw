@@ -14,10 +14,7 @@ import {
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import type { ExecApprovalActionDescriptor } from "openclaw/plugin-sdk/approval-reply-runtime";
 import { formatChannelApprovalResolvedLabel } from "openclaw/plugin-sdk/approval-runtime";
-import type {
-  DiscordExecApprovalConfig,
-  OpenClawConfig,
-} from "openclaw/plugin-sdk/config-contracts";
+import type { DiscordExecApprovalConfig } from "openclaw/plugin-sdk/config-contracts";
 import { logDebug, logError } from "openclaw/plugin-sdk/logging-core";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { findGraphemeChunkEnd } from "openclaw/plugin-sdk/text-grapheme";
@@ -42,6 +39,7 @@ import {
   createDiscordMessageNonce,
   stripUndefinedFields,
 } from "./send.shared.js";
+import { parseDiscordTarget } from "./target-parsing.js";
 
 export { buildExecApprovalCustomId };
 
@@ -188,43 +186,6 @@ function createApprovalContainer(view: ApprovalViewModel): APIContainerComponent
   return { type: ComponentType.Container, components, accent_color: colorToNumber(accentColor) };
 }
 
-async function finalizeMessage(params: {
-  cfg: OpenClawConfig;
-  accountId: string;
-  token: string;
-  cleanupAfterResolve?: boolean;
-  channelId: string;
-  messageId: string;
-  container: APIContainerComponent;
-}): Promise<void> {
-  const operations = params.cleanupAfterResolve ? ["delete", "update"] : ["update"];
-  for (const operation of operations) {
-    try {
-      const { rest, request: discordRequest } = createDiscordClient({
-        cfg: params.cfg,
-        token: params.token,
-        accountId: params.accountId,
-      });
-      let request: () => Promise<unknown>;
-      if (operation === "delete") {
-        request = () => deleteChannelMessage(rest, params.channelId, params.messageId);
-      } else {
-        const payload = buildExecApprovalPayload(params.container);
-        request = () =>
-          editChannelMessage(rest, params.channelId, params.messageId, {
-            body: stripUndefinedFields(serializePayload(payload)),
-          });
-      }
-      await discordApprovalMessageUpdates.enqueue(params.messageId, () =>
-        discordRequest(request, `${operation}-approval`),
-      );
-      return;
-    } catch (err) {
-      logError(`discord approvals: failed to ${operation} message: ${String(err)}`);
-    }
-  }
-}
-
 function buildTerminalApprovalResult(
   params: ChannelApprovalCapabilityHandlerContext & {
     view: ResolvedApprovalView | ExpiredApprovalView;
@@ -304,7 +265,11 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
         token: resolved.context.token,
         accountId: resolved.accountId,
       });
-      const userId = plannedTarget.target.to;
+      const userId = parseDiscordTarget(plannedTarget.target.to, { defaultKind: "user" })?.id;
+      if (!userId) {
+        logError(`discord approvals: invalid DM target ${plannedTarget.target.to}`);
+        return null;
+      }
       const dmChannel = await discordRequest(() => createUserDmChannel(rest, userId), "dm-channel");
       if (!dmChannel?.id) {
         logError(`discord approvals: failed to create DM for user ${userId}`);
@@ -368,16 +333,37 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
         return;
       }
       const container = payload as APIContainerComponent;
-      await finalizeMessage({
-        cfg,
-        accountId: resolved.accountId,
-        token: resolved.context.token,
-        cleanupAfterResolve:
-          phase === "resolved" ? resolved.context.config.cleanupAfterResolve : false,
-        channelId: entry.discordChannelId,
-        messageId: entry.discordMessageId,
-        container,
-      });
+      const { token } = resolved.context;
+      const { discordChannelId, discordMessageId } = entry;
+      const operations =
+        phase === "resolved" && resolved.context.config.cleanupAfterResolve
+          ? ["delete", "update"]
+          : ["update"];
+      for (const operation of operations) {
+        try {
+          const { rest, request: discordRequest } = createDiscordClient({
+            cfg,
+            token,
+            accountId: resolved.accountId,
+          });
+          let request: () => Promise<unknown>;
+          if (operation === "delete") {
+            request = () => deleteChannelMessage(rest, discordChannelId, discordMessageId);
+          } else {
+            const messagePayload = buildExecApprovalPayload(container);
+            request = () =>
+              editChannelMessage(rest, discordChannelId, discordMessageId, {
+                body: stripUndefinedFields(serializePayload(messagePayload)),
+              });
+          }
+          await discordApprovalMessageUpdates.enqueue(discordMessageId, () =>
+            discordRequest(request, `${operation}-approval`),
+          );
+          return;
+        } catch (err) {
+          logError(`discord approvals: failed to ${operation} message: ${String(err)}`);
+        }
+      }
     },
   },
   observe: {
@@ -393,16 +379,14 @@ export const discordApprovalNativeRuntime = createChannelApprovalNativeRuntimeAd
         );
         return;
       }
-      logDebug(`discord approvals: sent approval ${request.id} to user ${plannedTarget.target.to}`);
+      logDebug(`discord approvals: sent approval ${request.id} to ${plannedTarget.target.to}`);
     },
     onDeliveryError: ({ error, plannedTarget }) => {
       if (plannedTarget.surface === "origin") {
         logError(`discord approvals: failed to send to channel: ${String(error)}`);
         return;
       }
-      logError(
-        `discord approvals: failed to notify user ${plannedTarget.target.to}: ${String(error)}`,
-      );
+      logError(`discord approvals: failed to notify ${plannedTarget.target.to}: ${String(error)}`);
     },
   },
 });

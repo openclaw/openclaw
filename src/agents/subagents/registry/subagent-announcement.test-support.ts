@@ -1,16 +1,23 @@
 import { assert, onTestFinished, vi } from "vitest";
 import { getRuntimeConfig } from "../../../config/config.js";
+import { callGateway } from "../../../gateway/call.js";
 import { WRITE_SCOPE } from "../../../gateway/method-scopes.js";
 import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import * as hookRuntime from "../../../plugins/hook-runner-global.js";
 import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtures.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
+import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import type { runOpenClawStateWorkerOperation as runWorker } from "../../../state/openclaw-state-worker-store.js";
 import type { DomainScope } from "../../../state/openclaw-state-worker-store.types.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
-import type { useSubagentControlFixture } from "./subagent-control.test-support.js";
+import {
+  runSubagentStateWorkerOperation,
+  type useSubagentControlFixture,
+} from "./subagent-control.test-support.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import type { RegisterSubagentRunParams as Registration } from "./subagent-registry-run-launch-record.js";
@@ -19,7 +26,7 @@ import { registerSubagentRun } from "./subagent-registry.js";
 import { writeChildSession } from "./subagent-registry.persistence.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
-export const registrationDefaults = {
+const registrationDefaults = {
   childAgentId: "main",
   requesterSessionKey: "agent:main:main",
   requesterAgentId: "main",
@@ -108,6 +115,20 @@ export function announcementFixture(
         getRuntimeConfig,
       );
       context.localEmbedded = true;
+      // Local contexts own an in-process lifecycle runtime; this one reaches the mocked client.
+      const forward = <T>(request: Parameters<typeof callGateway>[0]) => callGateway<T>(request);
+      context.lifecycleRuntime = {
+        dispatchSessionMethod: (method, params, opts) =>
+          forward({
+            method,
+            params,
+            timeoutMs: opts?.timeoutMs,
+            assertDispatchCurrent: opts?.assertCurrent,
+          }),
+        waitForAgent: (params, timeoutMs) => forward({ method: "agent.wait", params, timeoutMs }),
+        dispatchAgent: () => Promise.reject(new Error("fixture dispatches no agent turns")),
+        sendNotice: () => Promise.reject(new Error("fixture sends no notices")),
+      };
       gatewayContextResolver = () => context;
     } else {
       fixture.wake.mockResolvedValue(false);
@@ -140,6 +161,33 @@ export const storedAnnouncement = (
   runId: string,
   database?: Parameters<typeof loadSubagentRegistryFromSqlite>[0],
 ) => loadSubagentRegistryFromSqlite(database).get(runId);
+
+/** Hold one native command either before execution or after commit, before its ACK. */
+export function holdAnnouncementCommand(
+  select: (command: Parameters<DomainScope["execute"]>[0]) => boolean,
+  afterCommit = false,
+) {
+  const ready = createDeferredCore();
+  const release = createDeferredCore();
+  let held = false;
+  const worker = sqliteWorkerOwnerProbe.command(
+    stateWorker,
+    async (command, options, scope) => {
+      const executed = afterCommit ? scope.execute(command, options) : undefined;
+      if (executed) {
+        await executed;
+      }
+      if (!held && select(command)) {
+        held = true;
+        ready.resolve();
+        await release.promise;
+      }
+      return executed ?? scope.execute(command, options);
+    },
+    { original: runSubagentStateWorkerOperation },
+  );
+  return { ready, release, worker };
+}
 
 export function withUnreadableReceipt<T>(
   run: typeof runWorker,

@@ -16,13 +16,13 @@ import { withEnv } from "../test-utils/env.js";
 import { readConfiguredLogTail } from "./log-tail.js";
 import { createSuiteLogPathTracker } from "./log-test-helpers.js";
 import {
+  flushLogger,
   getChildLogger,
   getLogger,
   resetLogger,
   setLoggerOverride,
   toPinoLikeLogger,
 } from "./logger.js";
-import { testApi as loggerTest } from "./logger.test-support.js";
 import { createDiagnosticLogRecordCapture } from "./test-helpers/diagnostic-log-capture.js";
 
 const secret = "sk-testsecret1234567890abcd";
@@ -32,7 +32,7 @@ const logPathTracker = createSuiteLogPathTracker("openclaw-log-redaction-");
 let logPath: string;
 
 async function readLogFile(): Promise<string> {
-  await loggerTest.flushFileLogQueueForTests();
+  await flushLogger();
   return fs.readFileSync(logPath, "utf8");
 }
 
@@ -222,4 +222,13 @@ it("promotes agent, session, and channel context to top-level JSONL fields", asy
     channel: "discord",
     message: "session routed",
   });
+});
+
+it("keeps falsy scalar context ahead of later aliases and logger bindings", async () => {
+  const logger = getChildLogger({ agentId: "binding-agent", messageProvider: "binding-channel" });
+  logger.info(
+    { agent_id: 0, agentId: "later-agent", channel: false, messageProvider: "later-channel" },
+    "context priority",
+  );
+  expect((await readRecords())[0]).toMatchObject({ agent_id: "0", channel: "false" });
 });

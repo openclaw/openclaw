@@ -1,7 +1,12 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
-import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
+import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import {
-  acquireSessionActorStorage,
+  withAssistantTurnTaint,
+  withToolResultContentSource,
+} from "../../../packages/agent-core/src/turn-taint.js";
+import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
+import { acquireSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
+import {
   captureSessionActorStorageOwner,
   runWithSessionActorStorage,
 } from "../../config/sessions/session-actor-storage-binding.js";
@@ -10,6 +15,7 @@ import type { ToolResultMessage } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
+import { boundToolResult } from "./tool-result-bound.js";
 
 const log = createSubsystemLogger("agents/embedded-cli-dispatch");
 
@@ -20,7 +26,7 @@ type CliDispatchTranscriptToolEvent = {
   args?: Record<string, unknown>;
   result?: unknown;
   isError?: boolean;
-  resultContentSource?: "network";
+  resultContentSource?: ObservedToolResultContentSource;
 };
 
 // The CLI writes no OpenClaw transcript. Mirror tools immediately for live readers,
@@ -43,9 +49,11 @@ export function createCliDispatchTranscriptRecorder(params: {
 }) {
   let tail: Promise<void> = Promise.resolve();
   let lastAssistantText = "";
+  let lastAssistantTainted = false;
   let lastWrittenAssistantText = "";
   let finalized = false;
   let turnTainted = false;
+  let hostResultTainted = false;
   let toolRecordSequence = 0;
 
   const scope = {
@@ -69,11 +77,12 @@ export function createCliDispatchTranscriptRecorder(params: {
   // Attach a handler now; the FIFO reports acquisition failure with append failures.
   void selected.catch(() => {});
 
-  const enqueue = (build: () => AgentMessage) => {
+  const enqueue = (build: () => AgentMessage | Promise<AgentMessage>) => {
     tail = tail.then(async () => {
+      const message = await build();
       const append = () =>
         appendTranscriptMessage(scope, {
-          message: build(),
+          message,
           config: params.config,
           cwd: params.cwd,
         });
@@ -106,7 +115,7 @@ export function createCliDispatchTranscriptRecorder(params: {
   const buildZeroUsageAssistantMessage = (
     content: AssistantBuildParams["content"],
     stopReason: AssistantBuildParams["stopReason"],
-    tainted = turnTainted,
+    tainted: boolean,
   ) => {
     const message = buildAssistantMessage({
       model,
@@ -114,12 +123,16 @@ export function createCliDispatchTranscriptRecorder(params: {
       stopReason,
       usage: buildUsageWithNoCost({}),
     });
-    return tainted ? ({ ...message, __openclaw: { turnTainted: true } } as AgentMessage) : message;
+    return withAssistantTurnTaint(message, tainted);
   };
-  const appendAssistantSnapshot = (text: string, stopReason: "aborted" | "stop") => {
+  const appendAssistantSnapshot = (
+    text: string,
+    stopReason: "aborted" | "stop",
+    tainted: boolean,
+  ) => {
     if (text && text !== lastWrittenAssistantText) {
       lastWrittenAssistantText = text;
-      enqueue(() => buildZeroUsageAssistantMessage([{ type: "text", text }], stopReason));
+      enqueue(() => buildZeroUsageAssistantMessage([{ type: "text", text }], stopReason, tainted));
     }
   };
 
@@ -133,6 +146,10 @@ export function createCliDispatchTranscriptRecorder(params: {
   }));
 
   return {
+    noteToolResultTaint: () => {
+      // The host can finish before the CLI emits the assistant that requested the tool.
+      hostResultTainted = true;
+    },
     noteToolEvent: (event: CliDispatchTranscriptToolEvent) => {
       if (finalized) {
         return;
@@ -158,23 +175,33 @@ export function createCliDispatchTranscriptRecorder(params: {
         );
         return;
       }
-      turnTainted ||= event.resultContentSource === "network";
-      enqueue(() => ({
-        role: "toolResult",
-        toolCallId,
-        toolName: event.toolName,
-        content: normalizeToolResultContent(event.result),
-        details: asOptionalObjectRecord(asOptionalObjectRecord(event.result)?.details),
-        isError: event.isError === true,
-        timestamp: Date.now(),
-        ...(event.resultContentSource
-          ? { __openclaw: { resultContentSource: event.resultContentSource } }
-          : {}),
-      }));
+      turnTainted ||= hostResultTainted || event.resultContentSource !== undefined;
+      // Later turns replay this row: bound it like a live result, with the full text in a file.
+      enqueue(async () =>
+        withToolResultContentSource(
+          await boundToolResult(
+            {
+              role: "toolResult",
+              toolCallId,
+              toolName: event.toolName,
+              content: normalizeToolResultContent(event.result),
+              details: asOptionalObjectRecord(asOptionalObjectRecord(event.result)?.details),
+              isError: event.isError === true,
+              timestamp: Date.now(),
+            } satisfies ToolResultMessage,
+            undefined,
+            params.agentId
+              ? { owner: { agentId: params.agentId, sessionId: params.sessionId } }
+              : undefined,
+          ),
+          event.resultContentSource,
+        ),
+      );
     },
     noteAssistantText: (text: string) => {
       if (!finalized && text.trim()) {
         lastAssistantText = text;
+        lastAssistantTainted = turnTainted;
       }
     },
     // Flush before the CLI child settles so timeout salvage can read partial text.
@@ -182,12 +209,17 @@ export function createCliDispatchTranscriptRecorder(params: {
       if (finalized) {
         return;
       }
-      appendAssistantSnapshot(lastAssistantText.trim(), "aborted");
+      appendAssistantSnapshot(lastAssistantText.trim(), "aborted", lastAssistantTainted);
     },
     finalize: async (finalText?: string) => {
       if (!finalized) {
         finalized = true;
-        appendAssistantSnapshot(finalText?.trim() || lastAssistantText.trim(), "stop");
+        const text = finalText?.trim();
+        appendAssistantSnapshot(
+          text || lastAssistantText.trim(),
+          "stop",
+          text ? turnTainted || hostResultTainted : lastAssistantTainted,
+        );
       }
       await tail;
       await selected.then(

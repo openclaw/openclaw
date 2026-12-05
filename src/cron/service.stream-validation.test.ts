@@ -32,7 +32,6 @@ async function createCron(triggersEnabled: boolean, deps: Partial<CronServiceDep
     cronConfig: { triggers: { enabled: triggersEnabled } },
     log: logger,
     enqueueSystemEvent: vi.fn(),
-    requestHeartbeat: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     ...deps,
   });
@@ -276,7 +275,6 @@ function runBatch(
   onTriggerDisposition?: (disposition: "fired" | "dropped" | "error" | "busy") => void,
 ) {
   return cron.run(job.id, "force", {
-    evaluateTrigger: true,
     streamBatch: batch,
     payload: job.payload,
     onTriggerDisposition,
@@ -312,7 +310,8 @@ describe("cron stream trigger composition", () => {
       message: "gate message",
       state: { seen: true },
     }));
-    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+    // A once trigger disarms only after the run completes, including its default announce delivery.
+    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const, delivered: true }));
     await withStream(
       { trigger: { script: "json({ fire: true })" } },
       { evaluateCronTrigger, runIsolatedAgentJob },
@@ -335,6 +334,8 @@ describe("cron stream trigger composition", () => {
   it("passes a batch to a script payload without a gate and persists its state", async () => {
     const runScriptJob = vi.fn(async () => ({
       status: "ok" as const,
+      delivered: false,
+      deliverySuppressionReason: "empty" as const,
       stateChanged: true,
       state: { revision: 2 },
     }));
@@ -389,7 +390,7 @@ describe("cron stream trigger composition", () => {
         expect(alert?.channel).toBe("telegram");
         expect(alert?.to).toBe("19098680");
         expect(alert?.payload).toEqual({
-          text: 'Automation "failing stream payload" failed 1 times\nCheck automation history for details.',
+          text: `Automation "failing stream payload" failed\nCheck automation history for details.\nOpenClaw couldn't confirm whether a message was delivered.`,
         });
         expect(
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id)?.state
@@ -418,10 +419,11 @@ describe("cron stream trigger composition", () => {
   });
 });
 
-it("skips invalid main jobs with agentTurn payloads loaded from disk", async () => {
+it("skips invalid main jobs with command payloads loaded from disk", async () => {
   const { storePath } = await makeStorePath();
   const enqueueSystemEvent = vi.fn();
-  const requestHeartbeat = vi.fn();
+  const runCommandJob = vi.fn<NonNullable<CronServiceDeps["runCommandJob"]>>();
+  const runSessionEvent = vi.fn<NonNullable<CronServiceDeps["runSessionEvent"]>>();
   await writeCronStoreSnapshot({
     storePath,
     jobs: [
@@ -434,7 +436,7 @@ it("skips invalid main jobs with agentTurn payloads loaded from disk", async () 
         schedule: { kind: "at", at: "2025-12-13T00:00:01.000Z" },
         sessionTarget: "main",
         wakeMode: "now",
-        payload: { kind: "agentTurn", message: "bad" },
+        payload: { kind: "command", argv: ["echo", "invalid main payload"] },
         state: {},
       },
     ],
@@ -443,13 +445,15 @@ it("skips invalid main jobs with agentTurn payloads loaded from disk", async () 
     storePath,
     cronConfig: undefined,
     enqueueSystemEvent,
-    requestHeartbeat,
+    runCommandJob,
+    runSessionEvent,
   });
   try {
     vi.setSystemTime(new Date("2025-12-13T00:00:01.000Z"));
     await cron.run("job-1", "due");
     expect(enqueueSystemEvent).not.toHaveBeenCalled();
-    expect(requestHeartbeat).not.toHaveBeenCalled();
+    expect(runCommandJob).not.toHaveBeenCalled();
+    expect(runSessionEvent).not.toHaveBeenCalled();
     const [job] = await cron.list({ includeDisabled: true });
     expect(job?.state.lastStatus).toBe("skipped");
     expect(job?.state.lastError).toMatch(/sessionTarget "main" requires payload\.kind/i);

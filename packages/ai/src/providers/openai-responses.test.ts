@@ -1,7 +1,7 @@
 import type { ClientOptions } from "openai";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
-import { configureAiTransportHost } from "../host.js";
+import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import type { Context, Model } from "../types.js";
 
 const openAiMockState = vi.hoisted(() => ({
@@ -26,9 +26,9 @@ vi.mock("openai", () => ({
   },
 }));
 
-import { createOpenAIResponsesClient } from "../transports/openai-responses-client.js";
 import type { OpenAIResponsesOptions as Options } from "../transports/openai-responses-contracts.js";
 import { buildOpenAIResponsesParams } from "../transports/openai-responses-params-internal.js";
+import { createOpenAIResponsesClient } from "./openai-provider-client.js";
 import { makeOpenAIProviderModel } from "./openai-provider.test-support.js";
 import { streamOpenAIResponses, streamSimpleOpenAIResponses } from "./openai-responses.js";
 
@@ -105,6 +105,36 @@ describe("OpenAI Responses provider", () => {
       defaultHeaders: { "x-opencode-session": "conversation-123" },
     });
   });
+
+  it.each<[string, Options, boolean | undefined, Record<string, string>]>([
+    ["no session", {}, undefined, {}],
+    [
+      "default",
+      { sessionId: "turn" },
+      undefined,
+      { session_id: "turn", "x-client-request-id": "turn" },
+    ],
+    ["disabled header", { sessionId: "turn" }, false, { "x-client-request-id": "turn" }],
+    ["disabled cache", { sessionId: "turn", cacheRetention: "none" }, undefined, {}],
+    [
+      "explicit header",
+      { sessionId: "turn", headers: { session_id: "explicit" } },
+      true,
+      { session_id: "explicit", "x-client-request-id": "turn" },
+    ],
+  ])(
+    "resolves payload compatibility once and preserves %s headers",
+    async (_, options, sendSessionIdHeader, expectedHeaders) => {
+      const resolveCapabilities = vi.fn(getAiTransportHost().resolveProviderRequestCapabilities);
+      configureAiTransportHost({ resolveProviderRequestCapabilities: resolveCapabilities });
+      await runRequest({ apiKey: "test", ...options }, model({ compat: { sendSessionIdHeader } }));
+      expect(openAiMockState.params).toHaveLength(1);
+      expect(openAiMockState.configs[0]?.defaultHeaders).toEqual(expectedHeaders);
+      expect(
+        resolveCapabilities.mock.calls.filter(([input]) => input.api === "openai-completions"),
+      ).toHaveLength(1);
+    },
+  );
 
   it("sends priority service tier from simple completions", async () => {
     const options = { apiKey: "test", serviceTier: "priority" } as const;
@@ -209,6 +239,35 @@ describe("OpenAI Responses provider", () => {
     },
   );
 
+  it.each<[Options, Partial<ResponsesModel>, "30m" | "12h" | undefined]>([
+    [{ cacheRetention: "long" }, { id: "gpt-5.6-sol" }, "12h"],
+    [{ promptCacheTtl: "30m" }, {}, "30m"],
+    [{ cacheRetention: "none" }, {}, undefined],
+    [{}, { id: "gpt-5.5" }, undefined],
+    [{}, { compat: { supportsLongCacheRetention: false } }, undefined],
+    [{}, { baseUrl: "https://proxy.example/v1" }, undefined],
+  ])(
+    "honors the explicit Responses cache lifetime only on eligible routes: %j",
+    async (options, modelOverrides, ttl) => {
+      const requests = await bothRequests(
+        { sessionId: "cache-session", promptCacheTtl: "12h", ...options },
+        { id: "gpt-6.1-sol", ...modelOverrides },
+      );
+      for (const params of requests) {
+        expect(params.prompt_cache_options).toEqual(ttl ? { ttl } : undefined);
+        expect(params.prompt_cache_retention).toBeUndefined();
+      }
+    },
+  );
+
+  it("preserves the cache lifetime through simple Responses completions", async () => {
+    await streamSimpleOpenAIResponses(model({ id: "gpt-6.1-sol" }), context, {
+      apiKey: "test",
+      promptCacheTtl: "12h",
+    }).result();
+    expect(openAiMockState.params[0]).toMatchObject({ prompt_cache_options: { ttl: "12h" } });
+  });
+
   it("omits cache fields for custom endpoints without cache-key opt-in", async () => {
     const requests = await bothRequests(
       { cacheRetention: "long" },
@@ -224,6 +283,8 @@ describe("OpenAI Responses provider", () => {
   it.each([
     { id: "gpt-6.1-sol", reasoningEffort: undefined, expectedEffort: undefined },
     { id: "gpt-6.1-sol", reasoningEffort: "minimal", expectedEffort: "low" },
+    { id: "gpt-6.1-terra", reasoningEffort: "medium", expectedEffort: "medium" },
+    { id: "gpt-6.1-terra", reasoningEffort: "none", expectedEffort: "none" },
     { id: "gpt-6-luna", reasoningEffort: "max", expectedEffort: "max" },
   ] as const)(
     "honors $id reasoning and sampling without catalog metadata for $reasoningEffort",

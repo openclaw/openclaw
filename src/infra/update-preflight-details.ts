@@ -25,10 +25,19 @@ export const UPDATE_CANDIDATE_STARTUP_FAILURES = [
   ],
 ] as const;
 
-// Public descriptions are fixed text: registry responses and local paths stay local.
+// Public descriptions contain only platform facts: registry responses and local paths stay local.
 export const UPDATE_PREFLIGHT_DETAILS = {
-  "gateway-stop-unverified":
-    "Gateway service inspection is unavailable; package replacement cannot proceed safely. Stop the Gateway through its service manager, its original terminal, or openclaw gateway stop, then rerun openclaw update. No package replacement was attempted.",
+  get "gateway-stop-unverified"() {
+    const manager =
+      process.platform === "linux"
+        ? "its systemd user/system unit"
+        : process.platform === "darwin"
+          ? "launchd"
+          : process.platform === "win32"
+            ? "Task Scheduler"
+            : "its service manager";
+    return `Gateway service inspection is unavailable; package replacement cannot proceed safely. Stop the Gateway through ${manager}, its original terminal, or openclaw gateway stop, then rerun openclaw update. Run openclaw gateway status --deep --json to inspect the service failure. No package replacement was attempted.`;
+  },
   "windows-task-elevation-required":
     "Windows Task Scheduler requires elevated access for this Gateway task. Rerun openclaw update from an elevated terminal (Run as administrator).",
   "windows-task-inspection-timeout":
@@ -48,7 +57,7 @@ export const UPDATE_PREFLIGHT_DETAILS = {
   "handoff-timeout":
     "The update helper did not acknowledge the handoff before its deadline. Run openclaw update status and openclaw gateway status --deep before retrying.",
   "handoff-helper-exited":
-    "The update helper exited before acknowledging the handoff. Run openclaw doctor, then retry openclaw update from an external terminal to inspect its startup failure.",
+    "The update helper exited before acknowledging the handoff. Check the helper startup diagnostics in this update report, correct the reported problem, then retry the update. The Gateway kept serving.",
   "handoff-preparation-failed":
     "The update handoff could not be prepared. Run openclaw triage or retry openclaw update from an external terminal to diagnose the recorded failure.",
   "npm-EACCES":
@@ -98,13 +107,36 @@ export const UPDATE_PREFLIGHT_DETAILS = {
     "The Gateway process changed during maintenance drain. Run openclaw gateway status --deep to inspect its current service, then retry openclaw update.",
   "task-ownership-unverified":
     "Scheduled Task ownership could not be verified. Inspect the task's autostart state through its service owner, then retry openclaw update.",
+  // Fixed public sentences for causes whose own messages carry paths, owners or plugin IDs.
+  "backup-sqlite-probe-timeout":
+    "Checking backup files for SQLite headers timed out (ETIMEDOUT) before the update. Preserve a verified backup and follow the manual package-manager update: https://docs.openclaw.ai/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun",
+  "backup-sqlite-probe-failed":
+    "Backup files could not be checked for SQLite headers before the update. Check read access to the state directory and close programs using it, then retry.",
+  "plugin-migration-obligations-changed":
+    "Plugin migration obligations changed while Doctor was repairing; retained inputs stay protected. Run openclaw doctor --fix after the other repair finishes.",
+  "update-executor-owned":
+    "Another update executor owns this installation. Run openclaw update status; if no update is running, run openclaw update repair.",
 } as const;
-
-export const UPDATE_HANDOFF_BEFORE_TRANSFER_DETAIL =
-  "Gateway kept serving; handoff failed before ownership transfer";
 
 export function updatePreflightDetailMessage(code: string): string | undefined {
   return Object.entries(UPDATE_PREFLIGHT_DETAILS).find(([key]) => key === code)?.[1];
+}
+
+export function updateRepairRefusalNextAction(
+  code: string | null | undefined,
+  formatCommand: (command: string) => string = (command) => command,
+): string | undefined {
+  switch (code) {
+    case "inside-gateway-process-tree":
+    case "inside-gateway-service":
+    case "service-membership-unverified":
+    case "service-ancestry-unverified":
+      return `Run \`${formatCommand("openclaw update repair")}\` from a terminal outside the Gateway process tree. Do not run this repair through the Gateway's exec tool.`;
+    case "inside-triage-process-tree":
+      return `Run \`${formatCommand("openclaw update repair")}\` from a terminal outside automatic triage and the Gateway process tree. Do not stop the Gateway from its fixing subtree.`;
+    default:
+      return undefined;
+  }
 }
 
 export function createUpdatePreflightFailure(

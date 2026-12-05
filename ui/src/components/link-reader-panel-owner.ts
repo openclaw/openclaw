@@ -3,7 +3,7 @@ import type {
   ControlUiLinkReaderDocument,
   ControlUiLinkReaderDetailParams,
 } from "../../../src/shared/control-ui-link-reader.js";
-import { GatewayRequestError } from "../api/gateway.ts";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { t } from "../i18n/index.ts";
 import { registerLinkReaderEnglish } from "../i18n/locales/en-link-reader.ts";
 import { createDockLayout } from "./dock-layout.ts";
@@ -23,11 +23,11 @@ import {
   type ReaderTab,
   type ReaderSection,
   createReaderReadyView,
+  readerTabMetadata,
 } from "./link-reader-panel-view.ts";
 import {
   LINK_READER_METADATA_UPDATED_EVENT,
   linkReaderResponseMatchesTarget,
-  type LinkReaderMetadataUpdate,
 } from "./link-reader-response.ts";
 import {
   resolveLinkReaderTarget,
@@ -38,7 +38,6 @@ import { PANEL_HOSTED_TABS_CHANGE_EVENT } from "./panel-hosted-tabs.ts";
 
 registerLinkReaderEnglish();
 
-const HISTORY_LIMIT = 30;
 export const LINK_READER_TAB_LIMIT = 10;
 
 /** Browser-style, memory-only tabs and connection-scoped document authority. */
@@ -83,6 +82,14 @@ export function createLinkReaderPanel(
   }
   function currentTarget(): LinkReaderTarget | null {
     return tabTarget(activeTab());
+  }
+
+  function publishMetadata(tabs = state.tabs): void {
+    if (lifecycle.active() && host.isConnected && props.available) {
+      for (const detail of readerTabMetadata(props, tabs)) {
+        window.dispatchEvent(new CustomEvent(LINK_READER_METADATA_UPDATED_EVENT, { detail }));
+      }
+    }
   }
 
   function panelPresented(): boolean {
@@ -151,17 +158,12 @@ export function createLinkReaderPanel(
         if (!current) {
           return props.readers.length > 0 ? [tab] : [];
         }
-        if (!resolveLinkReaderTarget(current.href, props.readers)) {
+        tab.target = resolveLinkReaderTarget(current.href, props.readers);
+        if (tab.target?.reader !== current.reader) {
           setTabView(tab, { status: "idle" });
-          return [];
         }
-        tab.history = tab.history.flatMap((entry) => {
-          const resolved = resolveLinkReaderTarget(entry.href, props.readers);
-          return resolved ? [resolved] : [];
-        });
-        tab.index = tab.history.findIndex((entry) => entry.href === current.href);
-        if (tabTarget(tab)?.reader !== current.reader) {
-          setTabView(tab, { status: "idle" });
+        if (!tab.target) {
+          return [];
         }
         tab.reloadPending = true;
         return [tab];
@@ -321,8 +323,7 @@ export function createLinkReaderPanel(
     abortRequest();
     const tab: ReaderTab = {
       id: "link-reader-tab-" + ++nextTabId,
-      history: target ? [target] : [],
-      index: target ? 0 : -1,
+      target: target ?? null,
       view: { status: "idle" },
       reloadPending: false,
     };
@@ -374,8 +375,7 @@ export function createLinkReaderPanel(
     const previous = tabTarget(tab);
     if (previous?.href !== target.href) {
       abortRequest();
-      tab.history = [...tab.history.slice(0, tab.index + 1), target].slice(-HISTORY_LIMIT);
-      tab.index = tab.history.length - 1;
+      tab.target = target;
       if (!previous || targetKey(previous) !== targetKey(target)) {
         setTabView(tab, { status: "idle" });
       }
@@ -422,17 +422,14 @@ export function createLinkReaderPanel(
       return;
     }
     if (target) {
-      const existing =
-        detail?.newTab !== false
-          ? state.tabs.find((tab) => {
-              const current = tabTarget(tab);
-              return current && targetKey(current) === targetKey(target);
-            })
-          : undefined;
+      const existing = state.tabs.find((tab) => {
+        const current = tabTarget(tab);
+        return current && targetKey(current) === targetKey(target);
+      });
       if (existing) {
         selectHostedTab(existing.id);
         navigate(target);
-      } else if (detail?.newTab === false || (activeTab() && !currentTarget())) {
+      } else if (activeTab() && !currentTarget()) {
         navigate(target);
       } else {
         createTab(target);
@@ -466,19 +463,6 @@ export function createLinkReaderPanel(
     refreshRequested = true;
     publish();
   }
-  function goHistory(offset: number): void {
-    const tab = activeTab();
-    if (!tab || tab.index + offset < 0 || tab.index + offset >= tab.history.length) {
-      return;
-    }
-    abortRequest();
-    tab.index += offset;
-    setTabView(tab, { status: "idle" });
-    state.urlDraft = currentTarget()?.href ?? "";
-    state.invalidUrl = false;
-    scrollContent = true;
-    publish();
-  }
   function commitUrl(event: Event): void {
     event.preventDefault();
     if (!props.available) {
@@ -510,11 +494,7 @@ export function createLinkReaderPanel(
   async function loadDetail(section?: ReaderSection, refresh = refreshRequested): Promise<void> {
     const target = currentTarget();
     const tab = activeTab();
-    const client = props.client;
-    const agentId = props.agentId;
-    const sessionKey = props.sessionKey;
-    const generation = client?.connectionGeneration;
-    const requestRecoveryScope = client?.recoveryScope;
+    const { client, agentId, sessionKey } = props;
     if (
       !lifecycle.active() ||
       !target ||
@@ -525,6 +505,8 @@ export function createLinkReaderPanel(
     ) {
       return;
     }
+    const generation = client.connectionGeneration;
+    const requestRecoveryScope = client.recoveryScope;
     const previous = tab.view.status === "ready" ? tab.view : undefined;
     if (section && (!previous || previous.refreshing || previous.sections[section] !== "idle")) {
       return;
@@ -620,7 +602,11 @@ export function createLinkReaderPanel(
           publish();
           return;
         }
-        const next = createReaderReadyView(detail, previous);
+        const next = createReaderReadyView(
+          detail,
+          { client, agentId, sessionKey, generation, recoveryScope: requestRecoveryScope },
+          previous,
+        );
         const imageMethod = target.reader.linkReader.imageMethod;
         next.images = imageMethod
           ? new LinkReaderImages(
@@ -645,13 +631,7 @@ export function createLinkReaderPanel(
           void loadDetail("files");
         }
         publish();
-        if (!detail.stale) {
-          window.dispatchEvent(
-            new CustomEvent<LinkReaderMetadataUpdate>(LINK_READER_METADATA_UPDATED_EVENT, {
-              detail: { client, agentId, sessionKey, target, preview: detail },
-            }),
-          );
-        }
+        publishMetadata([tab]);
       }
     } catch (error) {
       if (isCurrent()) {
@@ -679,6 +659,7 @@ export function createLinkReaderPanel(
   return {
     state,
     props,
+    publishMetadata,
     dockLayout,
     activeTab,
     target: currentTarget,
@@ -699,7 +680,6 @@ export function createLinkReaderPanel(
     handleToggleRequest,
     closePanel,
     refresh: refreshDocument,
-    goHistory,
     commitUrl,
     requestSection,
     editUrl(value: string) {

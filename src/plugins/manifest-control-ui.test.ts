@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, expect, it } from "vitest";
+import { writeFixtureJson as writeJson } from "./loader-fixture-builders.test-support.js";
 import {
   cleanupPluginLoaderFixturesForTest,
   loadOpenClawPlugins,
@@ -14,11 +15,8 @@ import { loadPluginManifest } from "./manifest.js";
 afterEach(resetPluginLoaderTestStateForTest);
 afterAll(cleanupPluginLoaderFixturesForTest);
 const entry = "dist/control-ui/index.js";
-const memoryViews = (...panels: string[]) => panels.map((panel) => ({ section: "memory", panel }));
-
-function writeJson(dir: string, file: string, value: unknown) {
-  fs.writeFileSync(path.join(dir, file), JSON.stringify(value));
-}
+const memoryViews = (...panels: string[]) =>
+  panels.map((panel) => ({ section: "memory", panel, settings: {} }));
 
 function fixture(controlUi: unknown, uiCapabilities?: unknown, channels?: string[]) {
   const plugin = writePlugin({ id: "native-ui", registration: "" });
@@ -45,7 +43,7 @@ function expectCapabilities(result: ReturnType<typeof loadPluginManifest>, expec
 }
 
 it("admits channel detail presentations only for the manifest's declared channels", () => {
-  const view = { section: "channels", panel: "detail", channelId: "custom" };
+  const view = { section: "channels", panel: "detail", channelId: "custom", settings: {} };
   const controlUi = { entry, activation: "settings-only", settingsViews: [view] };
   expect(readManifest(controlUi, undefined, ["custom"])).toMatchObject({
     ok: true,
@@ -56,14 +54,72 @@ it("admits channel detail presentations only for the manifest's declared channel
   expect(readManifest(duplicate, undefined, ["custom"])).toMatchObject({ ok: false });
 });
 
+it("holds each Settings view's setting IDs to namespaces the plugin owns", () => {
+  const settingsOf = (settings: unknown, extra: Record<string, unknown> = {}) => ({
+    entry,
+    activation: "settings-only",
+    settingsViews: [
+      {
+        section: "channels",
+        panel: "detail",
+        channelId: "custom",
+        ...(settings === undefined ? {} : { settings }),
+      },
+      { section: "memory", panel: "overview", settings: {}, ...extra },
+    ],
+  });
+  const owned = {
+    "channels.custom.dmPolicy": { label: "Direct messages" },
+    "plugins.entries.native-ui.config.feed": { label: "Feed" },
+    "plugin.native-ui.account.*": { label: "Account" },
+  };
+  expect(readManifest(settingsOf(owned), undefined, ["custom"])).toMatchObject({
+    ok: true,
+    manifest: { controlUi: settingsOf(owned) },
+  });
+  // A view published before setting IDs keeps loading and declares none.
+  expect(readManifest(settingsOf(undefined), undefined, ["custom"])).toMatchObject({
+    ok: true,
+    manifest: { controlUi: { settingsViews: [{ channelId: "custom", settings: {} }, {}] } },
+  });
+  const rejected: Array<[unknown, Record<string, unknown>, string]> = [
+    [[], {}, "must map each setting ID"],
+    [{ "gateway.port": { label: "Port" } }, {}, 'setting ID "gateway.port" must continue one of'],
+    [{ "channels.other.token": { label: "Token" } }, {}, '"channels.other.token"'],
+    [{ "plugins.entries.other.config.x": { label: "X" } }, {}, '"plugins.entries.other.config.x"'],
+    [{ "plugin.native-ui": { label: "Bare" } }, {}, '"plugin.native-ui"'],
+    [{ "plugin.native-ui.*": { label: "Everything" } }, {}, '"plugin.native-ui.*"'],
+    [{ "plugin.native-ui.a b": { label: "Space" } }, {}, '"plugin.native-ui.a b"'],
+    [{ "plugin.native-ui.feed": { label: "Fëed" } }, {}, "plain ASCII"],
+    [{ "plugin.native-ui.feed": { label: "" } }, {}, "plain ASCII"],
+    [{ "plugin.native-ui.feed": { label: "Feed", within: "x" } }, {}, "plain ASCII"],
+    [{ "plugin.native-ui.feed": "Feed" }, {}, "plain ASCII"],
+    [
+      { "plugin.native-ui.feed": { label: "Feed" } },
+      { settings: { "plugin.native-ui.feed": { label: "Feed" } } },
+      "declared by more than one view",
+    ],
+  ];
+  for (const [settings, extra, error] of rejected) {
+    expect(readManifest(settingsOf(settings, extra), undefined, ["custom"])).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(error),
+    });
+  }
+});
+
 it("carries normalized built entrypoints through discovery into runtime ownership", () => {
   useNoBundledPlugins();
   const style = "dist/control-ui/theme.css";
-  const plugin = fixture({ entry: `./${entry}`, styles: [`./${style}`, style] }, [
-    "widget",
-    "page",
-    "widget",
-  ]);
+  const plugin = fixture(
+    {
+      entry: `./${entry}`,
+      styles: [`./${style}`, style],
+      panelIcon: "./assets/panel.svg",
+      navigationIcon: "./assets/nav.svg",
+    },
+    ["widget", "page", "widget"],
+  );
   const registry = loadOpenClawPlugins({
     cache: false,
     workspaceDir: plugin.dir,
@@ -73,7 +129,12 @@ it("carries normalized built entrypoints through discovery into runtime ownershi
   expect(registry.plugins.find((record) => record.id === plugin.id)).toMatchObject({
     status: "loaded",
     uiCapabilities: ["page", "widget"],
-    controlUi: { entry, styles: [style] },
+    controlUi: {
+      entry,
+      styles: [style],
+      panelIcon: "assets/panel.svg",
+      navigationIcon: "assets/nav.svg",
+    },
   });
 });
 
@@ -137,6 +198,17 @@ it.each([
   { styles: ["dist/server.css"] },
   { styles: ["dist/control-ui/.secret.css"] },
   { styles: ["dist/control-ui/code.js"] },
+  { panelIcon: "../outside.svg" },
+  { panelIcon: "/absolute.svg" },
+  { panelIcon: "assets/../outside.svg" },
+  { panelIcon: "https://example.com/icon.svg" },
+  { panelIcon: "assets/icon.png" },
+  { panelIcon: "assets\\icon.svg" },
+  { navigationIcon: "../outside.svg" },
+  { navigationIcon: "/absolute.svg" },
+  { navigationIcon: "https://example.com/icon.svg" },
+  { navigationIcon: "assets/icon.png" },
+  { navigationIcon: "" },
   { root: "/private" },
 ])("rejects unsafe or source declarations %j", (overrides) => {
   expect(readManifest({ entry, ...overrides })).toMatchObject({

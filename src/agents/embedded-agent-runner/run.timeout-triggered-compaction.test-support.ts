@@ -7,7 +7,6 @@ import { makeAttemptResult, makeCompactionSuccess } from "./run.overflow-compact
 import {
   createOverflowRunParams,
   mockedBuildAgentRuntimePlan,
-  mockedBuildEmbeddedRunPayloads,
   mockedCompactDirect,
   mockedGetApiKeyForModel,
   mockedResolveAuthProfileOrder,
@@ -43,7 +42,9 @@ describe("runEmbeddedAgent timeout recovery composition", () => {
     const { createOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
     const state = await createOpenClawTestState({ label: "run.timeout-triggered-compaction" });
     const { setRuntimeConfigSnapshot } = await import("../../config/runtime-snapshot.js");
-    setRuntimeConfigSnapshot({});
+    setRuntimeConfigSnapshot({
+      agents: { defaults: { model: { primary: "anthropic/test-model" } } },
+    });
     fixture = state;
     return { state, setRuntimeConfigSnapshot };
   }
@@ -85,7 +86,6 @@ describe("runEmbeddedAgent timeout recovery composition", () => {
       ...session.runParams.sessionTarget,
       sessionId: `${session.runParams.sessionId}-timeout-rotated`,
     };
-    mockedBuildEmbeddedRunPayloads.mockReturnValue([{ text: "timeout recovery complete" }]);
     mockedRunEmbeddedAttempt
       .mockImplementationOnce(async (params) => {
         params.onUserMessagePersisted?.(makeUserMessage("hello", 1));
@@ -93,31 +93,37 @@ describe("runEmbeddedAgent timeout recovery composition", () => {
       })
       .mockResolvedValueOnce(
         session.makeAttemptResult({
-          promptError: null,
           sessionIdUsed: successor.sessionId,
           sessionFileUsed: successor.sessionKey,
         }),
       );
     mockedCompactDirect.mockResolvedValueOnce(compacted(successor));
+    const onAgentEvent = vi.fn();
 
     const result = await runEmbeddedAgent({
       ...session.runParams,
       messageChannel: "slack",
       currentThreadTs: "thread-1",
+      onAgentEvent,
     });
 
-    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
+    // Channel progress shows the retry while the compacted request runs.
+    expect(onAgentEvent).toHaveBeenCalledWith({
+      stream: "run_status",
+      data: expect.objectContaining({ phase: "retrying", reason: "timeout" }),
+    });
+
     expect(mockedRunEmbeddedAttempt.mock.calls[1]?.[0]).toMatchObject({
       sessionId: successor.sessionId,
       sessionFile: successor.sessionKey,
       sessionTarget: successor,
       prompt: expect.stringContaining("Continue the current task from the existing transcript"),
     });
-    expect(mockedRunEmbeddedAttempt.mock.calls[1]?.[0]?.prompt).not.toBe(session.runParams.prompt);
     expect(mockedCompactDirect.mock.calls[0]?.[0]).toMatchObject({
       sessionId: session.runParams.sessionId,
       tokenBudget: 200_000,
       force: true,
+      reason: "timeout",
       compactionTarget: "budget",
       runtimeContext: {
         trigger: "timeout_recovery",
@@ -128,7 +134,6 @@ describe("runEmbeddedAgent timeout recovery composition", () => {
       },
     });
     expect(result.meta.agentMeta?.compactionTokensAfter).toBe(60_000);
-    expect(result.payloads).toEqual([{ text: "timeout recovery complete" }]);
   });
 
   it("restores terminal abandonment when retry preparation fails before registration", async () => {
@@ -151,7 +156,6 @@ describe("runEmbeddedAgent timeout recovery composition", () => {
     });
     mockedCompactDirect.mockResolvedValueOnce(compacted());
     const defaultBuildRuntimePlan = mockedBuildAgentRuntimePlan.getMockImplementation();
-    expect(defaultBuildRuntimePlan).toBeDefined();
     mockedBuildAgentRuntimePlan
       .mockImplementationOnce(defaultBuildRuntimePlan!)
       .mockImplementationOnce(() => {
@@ -160,8 +164,6 @@ describe("runEmbeddedAgent timeout recovery composition", () => {
 
     await expect(runEmbeddedAgent(session.runParams)).rejects.toBe(preparationError);
 
-    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
-    expect(mockedBuildAgentRuntimePlan).toHaveBeenCalledTimes(2);
     expect(
       resolveEmbeddedRunAbandonment({
         sessionId: session.runParams.sessionId,

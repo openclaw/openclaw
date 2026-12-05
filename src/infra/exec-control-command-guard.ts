@@ -8,14 +8,16 @@ import {
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import { splitShellArgs } from "../utils/shell-argv.js";
-import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { buildCommandPayloadArgvCandidates } from "./command-analysis/risks.js";
 import {
   CommandExplanationWorkLimitError,
   explainShellCommand,
 } from "./command-explainer/extract.js";
 import type { CommandExplanation } from "./command-explainer/types.js";
-import { isPathInside } from "./path-guards.js";
+import {
+  assertFsSafeFilesystemSuccess,
+  runFsSafeFilesystemTask,
+} from "./fs-safe-filesystem-worker.js";
 
 type UnsafeExecControlShellCommandKind =
   | "approve"
@@ -200,28 +202,21 @@ function expandSqliteDatabaseToken(token: string, stateDir: string): string | nu
   const fileUriBody = expanded.toLowerCase().startsWith("file:")
     ? expanded.slice("file:".length)
     : null;
-  if (fileUriBody !== null && SQLITE_URI_RECOGNIZED_VARIABLE_BODY.test(fileUriBody)) {
-    // A recognized variable-bearing file: URI (e.g. "file:$OPENCLAW_STATE_DIR/…")
-    // is not an absolute file URL: fileURLToPath would prefix the literal
-    // variable with "/" and hide it from expansion. Strip the scheme and any
-    // query/fragment, percent-decode, then run the variable expansions below.
-    const filename = fileUriBody.replace(SQLITE_URI_EMPTY_AUTHORITY, "").split(/[?#]/u, 1)[0] ?? "";
-    if (!filename) {
-      return null;
+  if (fileUriBody !== null) {
+    let filename: string | undefined;
+    if (SQLITE_URI_RECOGNIZED_VARIABLE_BODY.test(fileUriBody)) {
+      // Strip recognized variable-bearing URI decoration before the expansions below;
+      // fileURLToPath would otherwise prefix the literal variable with "/".
+      filename = fileUriBody.replace(SQLITE_URI_EMPTY_AUTHORITY, "").split(/[?#]/u, 1)[0] ?? "";
+    } else {
+      // Other file: URIs retain fileURLToPath host, percent, and resolution semantics.
+      try {
+        expanded = fileURLToPath(expanded);
+      } catch {
+        filename = fileUriBody.split(/[?#]/u, 1)[0] ?? "";
+      }
     }
-    try {
-      expanded = decodeURIComponent(filename);
-    } catch {
-      expanded = filename;
-    }
-  } else if (fileUriBody !== null) {
-    // Absolute, relative, opaque, and tilde file: URIs keep fileURLToPath
-    // semantics (host/percent handling, root-relative resolution) so their
-    // allow/refuse behavior is unchanged by this guard.
-    try {
-      expanded = fileURLToPath(expanded);
-    } catch {
-      const filename = fileUriBody.split(/[?#]/u, 1)[0] ?? "";
+    if (filename !== undefined) {
       if (!filename) {
         return null;
       }
@@ -248,30 +243,32 @@ function expandSqliteDatabaseToken(token: string, stateDir: string): string | nu
   return expanded;
 }
 
-function targetsLiveStateSqliteDatabase(
-  argv: string[],
+async function targetsLiveStateSqliteDatabase(
+  argvCandidates: string[][],
   context: ExecControlShellCommandContext,
-): boolean {
+): Promise<boolean> {
   const stateDir = context.stateDir?.trim();
   if (!stateDir) {
     return false;
   }
   // External SQLite clients bypass OpenClaw's runtime/version guard and can join the live WAL.
-  // Resolve existing ancestors so an alias outside the state root cannot hide that ownership.
-  const canonicalStateDir = resolvePathViaExistingAncestorSync(stateDir);
-  return parseSqliteDatabaseTokens(argv).some((databaseToken) => {
+  const targets = argvCandidates.flatMap(parseSqliteDatabaseTokens).flatMap((databaseToken) => {
     const expandedTarget = expandSqliteDatabaseToken(databaseToken, stateDir);
     if (!expandedTarget) {
-      return false;
+      return [];
     }
-    const targetPath = path.isAbsolute(expandedTarget)
-      ? expandedTarget
-      : path.resolve(context.workdir ?? process.cwd(), expandedTarget);
-    const canonicalTarget = resolvePathViaExistingAncestorSync(targetPath);
-    return (
-      canonicalTarget === canonicalStateDir || isPathInside(canonicalStateDir, canonicalTarget)
-    );
+    return [
+      path.isAbsolute(expandedTarget)
+        ? expandedTarget
+        : path.resolve(context.workdir ?? process.cwd(), expandedTarget),
+    ];
   });
+  if (targets.length === 0) {
+    return false;
+  }
+  const reply = await runFsSafeFilesystemTask({ type: "exec-state-paths", stateDir, targets });
+  assertFsSafeFilesystemSuccess(reply);
+  return reply.inside;
 }
 
 export async function detectUnsafeExecControlShellCommand(
@@ -307,12 +304,9 @@ export async function detectUnsafeExecControlShellCommand(
       return "channel-login";
     }
   }
-  for (const candidateArgv of argvCandidates) {
-    if (targetsLiveStateSqliteDatabase(candidateArgv, context)) {
-      return "live-state-sqlite";
-    }
-  }
-  return null;
+  return (await targetsLiveStateSqliteDatabase(argvCandidates, context))
+    ? "live-state-sqlite"
+    : null;
 }
 
 function rejectIncompleteCommandAnalysis(

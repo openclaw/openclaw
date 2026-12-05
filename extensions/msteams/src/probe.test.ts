@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MSTeamsConfig } from "../runtime-api.js";
 
 const hostMockState = vi.hoisted(() => ({
+  stall: null as "bot" | "graph" | null,
   tokenError: null as Error | null,
+  token: "token",
   delegatedTokenAccountId: undefined as string | null | undefined,
   delegatedTokens: undefined as ReturnType<typeof delegatedTokens> | undefined,
 }));
@@ -10,11 +12,15 @@ const hostMockState = vi.hoisted(() => ({
 vi.mock("@microsoft/teams.apps", () => ({
   App: class {
     tokenProvider = {
-      getAppToken: async () => {
+      getAppToken: async (scope: string) => {
         if (hostMockState.tokenError) {
           throw hostMockState.tokenError;
         }
-        return { toString: () => "token" };
+        const kind = scope === "https://graph.microsoft.com/.default" ? "graph" : "bot";
+        if (hostMockState.stall === kind) {
+          return await new Promise<never>(() => {});
+        }
+        return { toString: () => hostMockState.token };
       },
     };
   },
@@ -38,6 +44,7 @@ vi.mock("./delegated-state.js", async (importOriginal) => ({
 }));
 
 import { probeMSTeams } from "./probe.js";
+import { MSTEAMS_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
 
 const config = (overrides: Partial<MSTeamsConfig> = {}): MSTeamsConfig => ({
   enabled: true,
@@ -56,7 +63,9 @@ const delegatedTokens = () => ({
 
 describe("msteams probe", () => {
   beforeEach(() => {
+    hostMockState.stall = null;
     hostMockState.tokenError = null;
+    hostMockState.token = "token";
     hostMockState.delegatedTokenAccountId = undefined;
     hostMockState.delegatedTokens = undefined;
     vi.stubEnv("MSTEAMS_APP_ID", "");
@@ -66,6 +75,9 @@ describe("msteams probe", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    if (vi.isFakeTimers()) {
+      vi.useRealTimers();
+    }
   });
 
   it("returns an error when credentials are missing", async () => {
@@ -92,6 +104,18 @@ describe("msteams probe", () => {
       ok: true,
       appId: "app",
       graph: { ok: true, roles: undefined, scopes: undefined },
+    });
+  });
+
+  it("reports Graph permissions from an unpadded base64url token payload", async () => {
+    const payload = Buffer.from(
+      JSON.stringify({ roles: ["Chat.Read.All"], scp: "Chat.Read User.Read", name: "\uffff" }),
+    ).toString("base64url");
+    hostMockState.token = `header.${payload}.signature`;
+
+    await expect(probeMSTeams(config())).resolves.toMatchObject({
+      ok: true,
+      graph: { ok: true, roles: ["Chat.Read.All"], scopes: ["Chat.Read", "User.Read"] },
     });
   });
 
@@ -127,5 +151,43 @@ describe("msteams probe", () => {
     } finally {
       nowSpy?.mockRestore();
     }
+  });
+
+  const deadlineConfig = config({
+    appId: "app-id",
+    appPassword: "test-app-password",
+    tenantId: "tenant-id",
+  });
+
+  it.each([
+    {
+      stalled: "bot" as const,
+      expected: {
+        ok: false,
+        appId: "app-id",
+        error: `MS Teams Bot Framework token check timed out after ${MSTEAMS_REQUEST_TIMEOUT_MS}ms`,
+      },
+    },
+    {
+      stalled: "graph" as const,
+      expected: {
+        ok: true,
+        appId: "app-id",
+        graph: {
+          ok: false,
+          error: `MS Teams Graph token check timed out after ${MSTEAMS_REQUEST_TIMEOUT_MS}ms`,
+        },
+      },
+    },
+  ])("bounds stalled $stalled token acquisition", async ({ stalled, expected }) => {
+    hostMockState.stall = stalled;
+    hostMockState.token = "test-token";
+    vi.useFakeTimers();
+
+    const result = expect(probeMSTeams(deadlineConfig)).resolves.toEqual(expected);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(MSTEAMS_REQUEST_TIMEOUT_MS);
+
+    await result;
   });
 });

@@ -2,8 +2,8 @@ import type {
   deliverAgentHarnessCompletion,
   captureAgentHarnessCompletionCustody,
   createAgentHarnessCompletionEventSink,
-  AgentHarnessCompletionScope,
 } from "openclaw/plugin-sdk/agent-harness-completion";
+import { createAgentHarnessCompletionScopeForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { onTestFinished, vi } from "vitest";
 import { createFakeCodexAppServerClient } from "./codex-app-server.test-fixtures.js";
 import { CodexNativeSubagentCompletionDelivery } from "./native-subagent-completion-delivery.js";
@@ -199,6 +199,21 @@ export function createClient() {
     },
     completeNative: sender(nativeCompletionNotification),
     sendInputOutput: sender(successfulSendInputOutput),
+    closeAgent: sender(closeAgentNotification),
+    spawn(
+      childThreadId = "child-thread",
+      turnId = "parent-turn",
+      version: DirectSpawnVersion = "v2",
+      parentThreadId = "parent-thread",
+    ) {
+      return fixture.notify(
+        itemNotification(
+          directSpawnItem(version, parentThreadId, childThreadId),
+          turnId,
+          parentThreadId,
+        ),
+      );
+    },
     close: () => fixture.close(),
   };
 }
@@ -229,8 +244,23 @@ export function createMonitorFixture(
   return { client, runtime, monitor, captureSource };
 }
 
+export function parentRegistration(
+  overrides: Partial<Parameters<CodexNativeSubagentMonitorInstance["registerParent"]>[0]> = {},
+) {
+  return {
+    parentThreadId: "parent-thread",
+    requesterSessionKey: "agent:main:discord:channel:C123",
+    completionScope: createCompletionScope(),
+    agentId: "main",
+    ...overrides,
+  };
+}
+
 export function createCompletionScope(requesterSessionKey = "agent:main:discord:channel:C123") {
-  return { requesterSessionKey, requesterAgentId: "main" } satisfies AgentHarnessCompletionScope;
+  return createAgentHarnessCompletionScopeForTest({
+    requesterSessionKey,
+    requesterAgentId: "main",
+  });
 }
 
 export function nativeHistoryOwner(parentThreadId = "parent-thread") {

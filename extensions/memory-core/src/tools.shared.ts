@@ -78,7 +78,11 @@ export function buildMemorySearchUnavailableResult(
 ) {
   const reason = (error ?? "memory search unavailable").trim() || "memory search unavailable";
   const normalizedReason = normalizeLowercaseStringOrEmpty(reason);
-  const isQuotaError = /insufficient_quota|quota|429/.test(normalizedReason);
+  // A bare 429 is a rate limit, not evidence that the user needs to buy quota.
+  const isQuotaError =
+    /\b(?:insufficient[_ ]quota|quota[_ ](?:exceeded|exhausted)|exceeded your current quota)\b/.test(
+      normalizedReason,
+    );
   const isMissingNodeSqlite = /missing node:sqlite|no such built-?in module: node:sqlite/.test(
     normalizedReason,
   );
@@ -86,8 +90,8 @@ export function buildMemorySearchUnavailableResult(
   // error can read exactly like this tool's timeout.
   const isSearchDeadline = overrides?.deadline === true;
   const deadlineAction = overrides?.agentId
-    ? `Retry memory_search after a short wait: a memory-corpus timeout pauses retries for up to a minute. If memory-corpus timeouts persist, run: openclaw memory status --deep --agent ${overrides.agentId}, and rebuild with openclaw memory index --force --agent ${overrides.agentId} only if it reports the index dirty or incomplete`
-    : "Retry memory_search after a short wait. If memory-corpus timeouts persist, inspect this agent's memory index before rebuilding it.";
+    ? `Retry memory_search. If memory-corpus timeouts persist, run: openclaw memory status --deep --agent ${overrides.agentId}, and rebuild with openclaw memory index --force --agent ${overrides.agentId} only if it reports the index dirty or incomplete`
+    : "Retry memory_search. If memory-corpus timeouts persist, inspect this agent's memory index before rebuilding it.";
   const [defaultWarning, defaultAction]: [string, string] =
     overrides?.code === SESSION_CANONICAL_KEY_MIGRATION_REQUIRED
       ? [SESSION_CANONICAL_KEY_MIGRATION_WARNING, SESSION_CANONICAL_KEY_MIGRATION_ACTION]

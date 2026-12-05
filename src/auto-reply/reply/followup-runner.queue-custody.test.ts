@@ -55,7 +55,6 @@ vi.mock("./followup-delivery.js", async (importOriginal) => ({
 vi.mock("./agent-runner-utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agent-runner-utils.js")>()),
   resolveQueuedReplyExecutionConfig: state.config,
-  resolveQueuedReplyRuntimeConfig: (config: unknown) => config,
 }));
 installQueueRuntimeErrorSilencer();
 afterEach(() => vi.clearAllMocks());
@@ -110,7 +109,6 @@ it("acquires fresh required placement for a queued successor after its predecess
     executeLocalTurn: async (_claim, run) => await run(),
     executeTurn: async (_claim, _turn, run) => await run(),
   });
-  const typing = createTypingController({});
   state.admit.mockImplementation(async () => {
     successor = createReplyOperation({
       ...identity,
@@ -157,13 +155,10 @@ it("acquires fresh required placement for a queued successor after its predecess
         enqueueFollowupRun(identity.sessionKey, queued, { mode: "followup", debounceMs: 0 });
         scheduleFollowupDrain(
           identity.sessionKey,
-          createFollowupRunner({ typing, typingMode: "never", defaultModel: "gpt-test" }),
+          createFollowupRunner({ typingMode: "never", defaultModel: "gpt-test" }),
         );
         // Settlement wakes the successor from the predecessor's retained async context.
-        retirement = (async () => {
-          await releasePredecessor.promise;
-          predecessor.complete();
-        })();
+        retirement = releasePredecessor.promise.then(() => predecessor.complete());
       }),
     );
     expect(events).toEqual(["admit:1", "release:1"]);
@@ -184,11 +179,10 @@ it("acquires fresh required placement for a queued successor after its predecess
     await retirement;
     predecessor.complete();
     successor?.complete();
-    clearFollowupQueue(identity.sessionKey);
+    clearFollowupQueue(identity.sessionKey, "reset");
     await queued.controllerInput?.settlement.promise;
     uninstall();
     clearRuntimeConfigSnapshot();
-    typing.cleanup();
   }
 });
 
@@ -210,15 +204,12 @@ it.each([
   let effects = 0;
   const executedPrompts: string[] = [];
   const failure = new Error("closed preparation or committed effect failure");
-  const typing = createTypingController({});
   for (const prompt of phase === "adopted preparation" ? ["first", "second"] : ["first"]) {
     const source = createQueueTestRun({ prompt });
     source.run.sessionKey = key;
     source.turnAdoptionLifecycle = { onAdopted: vi.fn(), onSettled: vi.fn() };
-    if (phase === "adopted preparation" && prompt === "first") {
-      source.abortSignal = olderCancel.signal;
-    } else if (phase === "adopted preparation") {
-      source.abortSignal = new AbortController().signal;
+    if (phase === "adopted preparation") {
+      source.abortSignal = prompt === "first" ? olderCancel.signal : new AbortController().signal;
     }
     sources.push(source);
     enqueueFollowupRun(key, source, { mode: "collect", debounceMs: 0 }, "none", undefined, false);
@@ -266,7 +257,7 @@ it.each([
       progress: { drain: async () => {} },
     };
   });
-  const runner = createFollowupRunner({ typing, typingMode: "never", defaultModel: "gpt-test" });
+  const runner = createFollowupRunner({ typingMode: "never", defaultModel: "gpt-test" });
   try {
     scheduleFollowupDrain(key, async (queued) => {
       try {
@@ -304,9 +295,8 @@ it.each([
     for (const operation of operations) {
       operation.complete();
     }
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     await Promise.allSettled(sources.map((source) => source.controllerInput!.settlement.promise));
-    typing.cleanup();
   }
 });
 

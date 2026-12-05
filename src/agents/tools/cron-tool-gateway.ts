@@ -1,10 +1,16 @@
+import { attachPluginCommandCreation } from "../../cron/plugin-command-creation.js";
 import type { CronStreamExecPolicy } from "../../cron/stream-exec-authority.js";
-import { attachCronStreamExecPolicy } from "../../gateway/cron-creator-authority-grant.js";
+import { GatewayClientRequestError } from "../../gateway/client.js";
+import {
+  attachCronStreamExecPolicy,
+  revokeCronCreatorAuthorityGrant,
+} from "../../gateway/cron-creator-authority-grant.js";
 import type {
   bindCronManagementGrant,
   bindCronRequesterGrant,
 } from "../cron-creator-authority-context.js";
 import { assertCronStreamExecPolicyWithoutApproval } from "./cron-tool-write.js";
+import { hasInProcessGatewayToolCaller } from "./gateway-caller-availability.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -18,14 +24,18 @@ export function createCronToolGatewayCaller({
   operationSignal,
   readStreamExecPolicy,
   onEffectsStart,
+  assertCurrent,
 }: {
   managementAuthority: ReturnType<typeof bindCronManagementGrant>;
   requesterAuthority: ReturnType<typeof bindCronRequesterGrant>;
   operationSignal?: AbortSignal;
   readStreamExecPolicy: () => CronStreamExecPolicy | undefined;
   onEffectsStart?: () => void;
+  assertCurrent?: () => void;
 }): typeof callGatewayTool {
   return async <T>(...request: Parameters<typeof callGatewayTool>) => {
+    operationSignal?.throwIfAborted();
+    assertCurrent?.();
     if (request[0] === "cron.add" || request[0] === "cron.update") {
       onEffectsStart?.();
     }
@@ -34,7 +44,10 @@ export function createCronToolGatewayCaller({
     const requesterGrant =
       !grant &&
       !identity?.cronCreatorAuthorityGrant &&
-      (request[0] === "cron.add" || request[0] === "cron.update")
+      (request[0] === "cron.add" ||
+        request[0] === "cron.update" ||
+        request[0] === "cron.get" ||
+        request[0] === "cron.list")
         ? (requesterAuthority ?? identity?.mintCronRequesterGrant)?.(operationSignal)
         : undefined;
     if ((grant || requesterGrant) && !identity) {
@@ -51,15 +64,46 @@ export function createCronToolGatewayCaller({
         await assertCronStreamExecPolicyWithoutApproval(streamExecPolicy);
       }
     }
-    return (grant || requesterGrant) && identity
-      ? await withGatewayToolCallerIdentity(
-          {
-            ...identity,
-            ...(grant ? { cronManagementGrant: grant } : {}),
-            ...(requesterGrant ? { cronCreatorAuthorityGrant: requesterGrant } : {}),
-          },
-          () => callGatewayTool<T>(...request),
-        )
-      : await callGatewayTool<T>(...request);
+    operationSignal?.throwIfAborted();
+    assertCurrent?.();
+    request[2] = attachPluginCommandCreation(
+      request[0],
+      request[2],
+      hasInProcessGatewayToolCaller(),
+    );
+    try {
+      const result =
+        (grant || requesterGrant) && identity
+          ? await withGatewayToolCallerIdentity(
+              {
+                ...identity,
+                ...(grant ? { cronManagementGrant: grant } : {}),
+                ...(requesterGrant ? { cronCreatorAuthorityGrant: requesterGrant } : {}),
+              },
+              () => callGatewayTool<T>(...request),
+            )
+          : await callGatewayTool<T>(...request);
+      operationSignal?.throwIfAborted();
+      assertCurrent?.();
+      return result;
+    } finally {
+      if (requesterGrant) {
+        revokeCronCreatorAuthorityGrant(requesterGrant.token);
+      }
+    }
   };
+}
+
+/** True when an older Gateway rejects a newer optional request param as unknown. */
+export function isOlderGatewayRejectingParam(
+  error: unknown,
+  method: string,
+  param: string,
+): boolean {
+  return (
+    error instanceof GatewayClientRequestError &&
+    error.gatewayCode === "INVALID_REQUEST" &&
+    error.message.includes(`invalid ${method} params`) &&
+    error.message.includes(`unexpected property '${param}'`)
+  );
 }

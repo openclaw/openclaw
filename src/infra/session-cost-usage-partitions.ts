@@ -1,6 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sha256Hex } from "./crypto-digest.js";
 import {
+  encodeUsageCostQuarters,
+  type UsageCostQuarterRow,
+} from "./session-cost-usage-quarters.js";
+import {
   encodeUsageCostRollup,
   type UsageCostRollupEntry,
   type UsageCostRollupEnvelope,
@@ -10,6 +14,11 @@ import {
   mergeSessionUsageRollupBucket,
   type SessionUsageRollupData,
 } from "./session-cost-usage-rollup.js";
+import {
+  sessionUsageRowsFromMonth,
+  sessionUsageRowsFromUntimestamped,
+  type SessionUsageRows,
+} from "./session-cost-usage-rows.js";
 import { resolveZstdCodec } from "./zstd-codec.js";
 
 export const LEGACY_USAGE_COST_PARTITION_SCOPE = "session-cost-usage-projection-v1";
@@ -21,6 +30,10 @@ export type UsageCostPartition = {
   date: string;
   valueJson: string;
   blob: Uint8Array;
+  /** Report summary committed with this partition; absent on partitions read back. */
+  quarters?: UsageCostQuarterRow;
+  /** Report table rows committed with this partition; absent on partitions read back. */
+  rows?: SessionUsageRows;
 };
 
 export function usageCostPartitionKey(sessionFile: string, date: string): string {
@@ -114,7 +127,8 @@ export function decodeUsageCostPartition(
 export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
   valueJson: string;
   blob: Uint8Array<ArrayBuffer>;
-  partitions: Array<UsageCostPartition & { blob: Uint8Array<ArrayBuffer> }>;
+  partitions: Array<UsageCostPartition & { blob: Uint8Array<ArrayBuffer>; rows: SessionUsageRows }>;
+  untimestampedRows: SessionUsageRows;
 } {
   const months = new Map<string, SessionUsageRollupData>();
   const buckets = Object.values(entry.rollup.buckets).toSorted(
@@ -156,6 +170,12 @@ export function partitionUsageCostRollup(entry: UsageCostRollupEntry): {
   return {
     valueJson: JSON.stringify(envelope),
     blob: encoded.blob,
-    partitions: [...months].map(([date, rollup]) => encodeUsageCostPartition(date, rollup)),
+    partitions: [...months].map(([date, rollup]) =>
+      Object.assign(encodeUsageCostPartition(date, rollup), {
+        quarters: encodeUsageCostQuarters(date, rollup),
+        rows: sessionUsageRowsFromMonth(rollup),
+      }),
+    ),
+    untimestampedRows: sessionUsageRowsFromUntimestamped(entry.rollup.untimestamped),
   };
 }

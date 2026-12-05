@@ -1,3 +1,6 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
+import { ErrorCodes } from "../../../packages/gateway-protocol/src/gateway-error-codes.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
@@ -30,12 +33,13 @@ import {
 } from "./deliver.js";
 import type { ConversationDeliveryTarget } from "./delivery-completion.js";
 import {
+  GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS,
+  isUnsettledGatewayRequestTimeout,
   loadMessageGatewayRuntime,
   resolveGatewayIdempotencyKey,
   resolveOutboundMessageGatewayOptions,
   type OutboundMessageGatewayOptionsInput,
 } from "./message-gateway-options.js";
-import type { OutboundMirror } from "./mirror.js";
 import {
   createOutboundPayloadPlan,
   projectOutboundPayloadPlanForDelivery,
@@ -56,6 +60,7 @@ type MessageSendParams = Pick<
   | "to"
   | "runId"
   | "executionIdentityToken"
+  | "gatewayClientScopes"
   | "gifPlayback"
   | "forceDocument"
   | "accountId"
@@ -67,6 +72,11 @@ type MessageSendParams = Pick<
   | "deps"
   | "preparedMessageId"
   | "deliveryIntentId"
+  | "transcriptRoute"
+  | "transcriptExpectedGeneration"
+  | "transcriptProvenance"
+  | "onTranscriptDiagnostic"
+  | "assertTranscriptCurrent"
   | "deliveryCompletion"
   | "reusePendingDeliveryIntent"
   | "deliveryRetryOwner"
@@ -94,6 +104,8 @@ type MessageSendParams = Pick<
     content: string;
     /** Originating session key used for requester-scoped outbound media policy. */
     requesterSessionKey?: string;
+    /** Actual producing turn; requester identity may instead scope media access only. */
+    session?: OutboundSessionContext;
     channel?: string;
     mediaUrl?: string;
     mediaUrls?: string[];
@@ -117,7 +129,6 @@ type MessageSendParams = Pick<
     conversationDeliveryTarget?: ConversationDeliveryTarget;
     /** @internal Runs after queue persistence and before platform I/O. */
     onDeliveryIntent?: (intent: DurableMessageSendIntent) => void;
-    mirror?: OutboundMirror;
     parseMode?: "HTML";
   };
 
@@ -206,20 +217,34 @@ async function callMessageGateway<T>(params: {
     : await params.gateway?.resolveAgentRuntimeIdentityToken?.();
   await params.onPlatformSendDispatch?.();
   assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);
-  if (params.gateway?.request) {
-    return await params.gateway.request<T>({
+  const request = async (timeoutMs: number) => {
+    if (params.gateway?.request) {
+      return await params.gateway.request<T>({
+        method: params.method,
+        params: params.params,
+        timeoutMs,
+      });
+    }
+    const { callGatewayLeastPrivilege } = await loadMessageGatewayRuntime();
+    return await callGatewayLeastPrivilege<T>({
+      ...gateway,
       method: params.method,
       params: params.params,
-      timeoutMs: gateway.timeoutMs,
+      timeoutMs,
+      agentRuntimeIdentityToken,
     });
+  };
+  try {
+    return await request(gateway.timeoutMs);
+  } catch (error) {
+    if (params.method !== "send" || !(await isUnsettledGatewayRequestTimeout(error))) {
+      throw error;
+    }
+    // A slow upload can outlive the caller's timer without cancelling the send.
+    // Reattach once with the unchanged idempotency key so the Gateway joins it.
+    assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);
+    return await request(Math.max(gateway.timeoutMs, GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS));
   }
-  const { callGatewayLeastPrivilege } = await loadMessageGatewayRuntime();
-  return await callGatewayLeastPrivilege<T>({
-    ...gateway,
-    method: params.method,
-    params: params.params,
-    agentRuntimeIdentityToken,
-  });
 }
 
 async function resolveMessageConfig(cfg?: OpenClawConfig): Promise<OpenClawConfig> {
@@ -276,10 +301,9 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
             audioAsVoice: params.asVoice === true,
           },
         ];
-  const outboundPlan = createOutboundPayloadPlan(outboundPayloads);
+  const outboundPlan = createOutboundPayloadPlan(outboundPayloads, { cfg });
   const normalizedPayloads = projectOutboundPayloadPlanForDelivery(outboundPlan);
   const mirrorProjection = projectOutboundPayloadPlanForMirror(outboundPlan);
-  const mirrorText = mirrorProjection.text;
   const mirrorMediaUrls = mirrorProjection.mediaUrls;
   const primaryMediaUrl = mirrorMediaUrls[0] ?? mediaUrl ?? null;
   const baseResult: MessageSendResult = {
@@ -297,17 +321,19 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
   if (deliveryMode !== "gateway" || params.gatewayOwnedDelivery === true) {
     const resolvedTarget = await resolveDirectMessageTarget(params, cfg, channel, plugin);
 
-    const outboundSession = buildOutboundSessionContext({
-      cfg,
-      agentId: params.agentId,
-      sessionKey: params.requesterSessionKey ?? params.mirror?.sessionKey,
-      conversationType: params.conversationType,
-      requesterAccountId: params.requesterAccountId ?? params.accountId,
-      requesterSenderId: params.requesterSenderId,
-      requesterSenderName: params.requesterSenderName,
-      requesterSenderUsername: params.requesterSenderUsername,
-      requesterSenderE164: params.requesterSenderE164,
-    });
+    const outboundSession =
+      params.session ??
+      buildOutboundSessionContext({
+        cfg,
+        agentId: params.agentId,
+        sessionKey: params.requesterSessionKey,
+        conversationType: params.conversationType,
+        requesterAccountId: params.requesterAccountId ?? params.accountId,
+        requesterSenderId: params.requesterSenderId,
+        requesterSenderName: params.requesterSenderName,
+        requesterSenderUsername: params.requesterSenderUsername,
+        requesterSenderE164: params.requesterSenderE164,
+      });
     // Public queuePolicy:"required" is the exact-delivery contract preflighted below.
     // Lower-level queue-required callers must leave this internal opt-in unset.
     const requireUnknownSendReconciliation =
@@ -344,6 +370,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         session: outboundSession,
         runId: params.runId,
         executionIdentityToken: params.executionIdentityToken,
+        gatewayClientScopes: params.gatewayClientScopes,
         accountId: params.accountId,
         conversationReadOrigin: params.conversationReadOrigin,
         payloads: normalizedPayloads,
@@ -361,8 +388,13 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         mediaAccess: params.mediaAccess,
         formatting: params.parseMode ? { parseMode: params.parseMode } : undefined,
         preparedMessageId: params.preparedMessageId,
-        deliveryIntentId: params.deliveryIntentId,
+        deliveryIntentId: params.deliveryIntentId ?? params.idempotencyKey,
         deliveryCompletion: params.deliveryCompletion,
+        transcriptRoute: params.transcriptRoute,
+        transcriptExpectedGeneration: params.transcriptExpectedGeneration,
+        transcriptProvenance: params.transcriptProvenance,
+        onTranscriptDiagnostic: params.onTranscriptDiagnostic,
+        assertTranscriptCurrent: params.assertTranscriptCurrent,
         reusePendingDeliveryIntent: params.reusePendingDeliveryIntent,
         deliveryRetryOwner: params.deliveryRetryOwner,
         completionRetention: params.completionRetention,
@@ -376,14 +408,6 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
         assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
         skipQueue: params.skipQueue,
         ...(params.onDeliveredPayload ? { onDeliveredPayload: params.onDeliveredPayload } : {}),
-        mirror: params.mirror
-          ? {
-              ...params.mirror,
-              text: mirrorText || params.content,
-              mediaUrls: mirrorMediaUrls.length ? mirrorMediaUrls : undefined,
-              idempotencyKey: params.mirror.idempotencyKey ?? params.idempotencyKey,
-            }
-          : undefined,
       },
       params.conversationDeliveryTarget,
     );
@@ -432,7 +456,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
     };
   }
 
-  const result = await callMessageGateway<{ messageId: string }>({
+  return await callMessageGateway<{ messageId: string }>({
     gateway: params.gateway,
     method: "send",
     onPlatformSendDispatch: params.onPlatformSendDispatch,
@@ -455,12 +479,30 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
       forceDocument: params.forceDocument,
       silent: params.silent,
       parseMode: params.parseMode,
-      sessionKey: params.mirror?.sessionKey,
+      sessionKey: params.requesterSessionKey,
       idempotencyKey: await resolveGatewayIdempotencyKey(params.idempotencyKey),
     },
-  });
-
-  return { ...baseResult, result };
+  }).then(
+    (result): MessageSendResult => ({ ...baseResult, result }),
+    (error: unknown): MessageSendResult => {
+      // The send RPC reports a hook cancel as an error so older clients never read it as sent.
+      const details =
+        isGatewayProtocolResponseError(error) && error.gatewayCode === ErrorCodes.INVALID_REQUEST
+          ? asNullableRecord(error.details)
+          : null;
+      if (
+        details?.deliveryStatus !== "suppressed" ||
+        details.suppressionReason !== "cancelled_by_message_sending_hook"
+      ) {
+        throw error;
+      }
+      return {
+        ...baseResult,
+        deliveryStatus: "suppressed",
+        suppressionReason: "cancelled_by_message_sending_hook",
+      };
+    },
+  );
 }
 
 export async function sendPoll(params: MessagePollParams): Promise<MessagePollResult> {

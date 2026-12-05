@@ -216,100 +216,69 @@ function mergeRefreshedChildSessionRows(
   };
 }
 
+export type SidebarChildSessionScope = {
+  pendingParents: Set<string>;
+  cancelQueued?: () => void;
+};
+
 export function scheduleSidebarChildSessions(
   owner: {
     readonly context: ApplicationContext | undefined;
-    readonly childSessionScope: object;
+    readonly childSessionScope: SidebarChildSessionScope;
     readonly isSessionDataHostConnected: boolean;
+    readonly sessionLineageVisible: boolean;
     retireStaleChildSessions(revalidating: ReadonlySet<string>): void;
     needsChildSessionLoad(parentKey: string): boolean;
     loadChildSessions(parentKey: string): Promise<void>;
-    requestSessionDataUpdate(): void;
   },
   readParents: () => Set<string>,
 ): void {
-  const revalidating = readParents();
-  owner.retireStaleChildSessions(revalidating);
+  const parents = readParents();
+  owner.retireStaleChildSessions(parents);
+  const scope = owner.childSessionScope;
+  scope.pendingParents.clear();
+  for (const parentKey of parents) {
+    if (owner.needsChildSessionLoad(parentKey)) {
+      scope.pendingParents.add(parentKey);
+    }
+  }
+  if (!scope.pendingParents.size) {
+    scope.cancelQueued?.();
+    return;
+  }
   const context = owner.context;
   const client = context?.gateway.snapshot.client;
-  const scope = owner.childSessionScope;
-  if (context && client && [...revalidating].some((key) => owner.needsChildSessionLoad(key))) {
-    const isCurrent = () =>
-      owner.context === context &&
-      owner.childSessionScope === scope &&
-      context.gateway.snapshot.client === client &&
-      owner.isSessionDataHostConnected;
-    let admittedParents: Set<string> | undefined;
-    void context.connectionBootstrap
-      .run(
-        scope,
-        async () => {
-          if (isCurrent()) {
-            // Expansion can change while queued; only the current presentation owns these reads.
-            admittedParents = readParents();
-            await Promise.all([...admittedParents].map((key) => owner.loadChildSessions(key)));
-          }
-        },
-        { background: true },
-      )
-      .then(() => {
-        // Completion-driven renders can run before the scheduler releases the batch key.
-        const completed = admittedParents;
-        if (completed && isCurrent() && [...readParents()].some((key) => !completed.has(key))) {
-          owner.requestSessionDataUpdate();
-        }
-      });
+  if (!context || !client || scope.cancelQueued) {
+    return;
   }
-}
-
-/** Publish an observed child window through the sidebar's existing lineage admission. */
-async function hydrateSidebarChildSessions(params: {
-  owner: {
-    childSessionRowsByParent: Readonly<Record<string, readonly GatewaySessionRow[]>>;
-    loadedChildSessionKeys: ReadonlySet<string>;
-    childSessionErrorsByParent: ReadonlyMap<string, string>;
+  const isCurrent = () =>
+    owner.context === context &&
+    owner.childSessionScope === scope &&
+    context.gateway.snapshot.client === client &&
+    owner.isSessionDataHostConnected &&
+    owner.sessionLineageVisible;
+  const loadNext = async () => {
+    const [parentKey] = scope.pendingParents;
+    if (parentKey === undefined || !isCurrent()) {
+      return;
+    }
+    scope.pendingParents.delete(parentKey);
+    if (owner.needsChildSessionLoad(parentKey)) {
+      await owner.loadChildSessions(parentKey);
+    }
   };
-  parentKey: string;
-  sessions: SessionCapability;
-  initialResult: SessionsListResult;
-  childRead: SidebarChildSessionRead;
-  ownsQuery: () => boolean;
-  selectedKey: () => string | null;
-}): Promise<void> {
-  const { owner, parentKey, sessions, initialResult, childRead } = params;
-  const isCurrent = () => params.ownsQuery() && childRead.isCurrent();
-  try {
-    const rows = await fetchChildSessionRows({ sessions, parentKey, isCurrent, initialResult });
-    if (!rows || !isCurrent()) {
+  const enqueueNext = () => {
+    if (!scope.pendingParents.size || !isCurrent()) {
       return;
     }
-    const accepted = rows.flatMap((row) => {
-      const outcome = childRead.reconcile(row);
-      return outcome.status === "selected" ? (outcome.row ? [outcome.row] : []) : [row];
+    // One child window leaves room for other reads. Each successor rejoins the queue.
+    scope.cancelQueued = () => context.connectionBootstrap.cancelQueued(scope);
+    void context.connectionBootstrap.run(scope, loadNext, { background: true }).then(() => {
+      scope.cancelQueued = undefined;
+      enqueueNext();
     });
-    if (!isCurrent()) {
-      return;
-    }
-    // Removed children leave the window; only the routed lineage survives omission.
-    owner.childSessionRowsByParent = mergeRefreshedChildSessionRows(
-      params.selectedKey(),
-      owner.childSessionRowsByParent,
-      parentKey,
-      sessions.projectRows(accepted),
-    );
-    owner.loadedChildSessionKeys = new Set([...owner.loadedChildSessionKeys, parentKey]);
-    const errors = new Map(owner.childSessionErrorsByParent);
-    errors.delete(parentKey);
-    owner.childSessionErrorsByParent = errors;
-  } catch (error) {
-    if (!isCurrent()) {
-      return;
-    }
-    owner.childSessionErrorsByParent = new Map(owner.childSessionErrorsByParent).set(
-      parentKey,
-      formatUiError(error),
-    );
-  }
+  };
+  enqueueNext();
 }
 
 /** Admit the observed child window before publishing its sidebar presentation. */
@@ -352,10 +321,10 @@ export function applySidebarChildSessionSnapshot(
     params.finishLoad();
     return;
   }
-  const result = snapshot.result;
+  const initialResult = snapshot.result;
   const refreshed = query.loading || !query.result;
   query.loading = false;
-  if (!result) {
+  if (!initialResult) {
     return;
   }
   if (!refreshed) {
@@ -374,19 +343,47 @@ export function applySidebarChildSessionSnapshot(
     }
     return;
   }
-  query.result = result;
+  query.result = initialResult;
   if (query.hydration) {
     return;
   }
-  query.hydration = hydrateSidebarChildSessions({
-    owner,
-    parentKey,
-    sessions,
-    initialResult: result,
-    childRead: query.childRead ?? params.captureChildRead(),
-    ownsQuery: params.isCurrent,
-    selectedKey: params.selectedKey,
-  }).finally(() => {
+  const childRead = query.childRead ?? params.captureChildRead();
+  const { isCurrent: ownsQuery, selectedKey } = params;
+  query.hydration = (async () => {
+    const isCurrent = () => ownsQuery() && childRead.isCurrent();
+    try {
+      const rows = await fetchChildSessionRows({ sessions, parentKey, isCurrent, initialResult });
+      if (!rows || !isCurrent()) {
+        return;
+      }
+      const accepted = rows.flatMap((row) => {
+        const outcome = childRead.reconcile(row);
+        return outcome.status === "selected" ? (outcome.row ? [outcome.row] : []) : [row];
+      });
+      if (!isCurrent()) {
+        return;
+      }
+      // Removed children leave the window; only the routed lineage survives omission.
+      owner.childSessionRowsByParent = mergeRefreshedChildSessionRows(
+        selectedKey(),
+        owner.childSessionRowsByParent,
+        parentKey,
+        sessions.projectRows(accepted),
+      );
+      owner.loadedChildSessionKeys = new Set([...owner.loadedChildSessionKeys, parentKey]);
+      const errors = new Map(owner.childSessionErrorsByParent);
+      errors.delete(parentKey);
+      owner.childSessionErrorsByParent = errors;
+    } catch (error) {
+      if (!isCurrent()) {
+        return;
+      }
+      owner.childSessionErrorsByParent = new Map(owner.childSessionErrorsByParent).set(
+        parentKey,
+        formatUiError(error),
+      );
+    }
+  })().finally(() => {
     if (params.isCurrent()) {
       query.hydration = undefined;
       params.finishLoad();

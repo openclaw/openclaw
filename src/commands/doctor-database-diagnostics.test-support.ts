@@ -50,12 +50,9 @@ function fixtureStores(root: string) {
 export function diagnosticConfig(connection?: string): OpenClawConfig {
   return {
     plugins: {
-      entries: {
-        matrix: { enabled: false },
-        workboard: { enabled: false },
-        logbook: { enabled: false },
-        "team-reports": { enabled: false },
-      },
+      entries: Object.fromEntries<{ enabled: boolean }>(
+        ["matrix", "workboard", "logbook", "team-reports"].map((id) => [id, { enabled: false }]),
+      ),
     },
     ...(connection ? { database: { engine: "postgres", postgres: { connection } } } : {}),
   };
@@ -85,7 +82,9 @@ function initializeSqlite(file: string, descriptor: PortDescriptor) {
       `schema-${descriptor.version}`,
     );
   } else if (descriptor.id === "team-reports") {
-    db.exec("INSERT INTO team_reports_schema_migrations VALUES ('schema-1', 1)");
+    db.exec(
+      `INSERT INTO team_reports_schema_migrations VALUES ('schema-${descriptor.version}', 1)`,
+    );
   }
 }
 
@@ -131,13 +130,6 @@ async function admittedStatusOutput(
   }
   const stores = describeAdmittedDatabaseStores(config);
   const report = await resolveStatusDatabaseEngines(config, stores);
-  assert.equal(report.source, "admitted");
-  for (const store of stores) {
-    assert.equal(store.schema.pending, null);
-    if (store.observed === "postgres") {
-      assert.equal(store.connectivity, "unknown");
-    }
-  }
   return { source: report.source, text: buildStatusDatabaseStoreRows(report), json: stores };
 }
 
@@ -185,21 +177,19 @@ function snapshotStoreSchema(store: DatabaseStoreDiagnostic) {
   if (current === undefined) {
     return store;
   }
-  const { version, expectedVersion } = store.schema;
-  if (version !== null) {
-    assert.equal(version, current, `${store.family} schema at ${store.path}`);
-  }
-  if (expectedVersion !== null) {
-    assert.equal(expectedVersion, current, `${store.family} expected schema at ${store.path}`);
-  }
   // Keep unknowns and migration state exact; only validated current versions vary on upgrades.
-  const marker = `<current-${store.family}-schema>`;
+  const normalize = (version: number | null) => {
+    if (version !== null) {
+      assert.equal(version, current, `${store.family} schema at ${store.path}`);
+    }
+    return version === null ? null : `<current-${store.family}-schema>`;
+  };
   return {
     ...store,
     schema: {
       ...store.schema,
-      version: version === null ? null : marker,
-      expectedVersion: expectedVersion === null ? null : marker,
+      version: normalize(store.schema.version),
+      expectedVersion: normalize(store.schema.expectedVersion),
     },
   };
 }
@@ -216,11 +206,9 @@ function snapshotSchemaText(text: string): string {
   return text;
 }
 
-type DiagnosticSnapshot = {
-  text: string | string[];
-  json: DatabaseStoreDiagnostic | DatabaseStoreDiagnostic[];
-  status: Awaited<ReturnType<typeof admittedStatusOutput>>;
-};
+function mapOneOrMany<T, U>(value: T | T[], map: (item: T) => U): U | U[] {
+  return Array.isArray(value) ? value.map(map) : map(value);
+}
 
 export async function inspectDiagnosticStores(root: string, config = diagnosticConfig()) {
   return (
@@ -232,52 +220,107 @@ export async function inspectDiagnosticStores(root: string, config = diagnosticC
   ).stores!;
 }
 
+type StatusExpectation = readonly [
+  defaultEngine: "sqlite" | "postgres",
+  postgresFamily?: "state" | "agent",
+];
+
+function expectedAdmittedStatus([defaultEngine, postgresFamily]: StatusExpectation) {
+  const families = [
+    ["state", false],
+    ["agent", false],
+    ["workboard", false],
+    ["logbook", false],
+    ["team-reports", false],
+    ["quarantine", true],
+    ["managed-update", true],
+    ["package-activation", true],
+    ["credentials", true],
+  ] as const;
+  const issue = "Status reports admitted facts; unobserved facts remain unknown.";
+  const nextStep =
+    "Run openclaw doctor on the Gateway host for physical connectivity, schema migrations, and ownership diagnostics.";
+  const facts = {
+    admittedExtensions: null,
+    backup: null,
+    connectivity: "unknown",
+    custody: "unverifiable",
+    database: null,
+    degraded: null,
+    extensions: null,
+    issues: [issue],
+    lease: "unverifiable",
+    legacyMigrations: { pending: [], state: "unknown" },
+    mismatch: null,
+    namespace: null,
+    nextSteps: [nextStep],
+    observed: "unknown",
+    path: null,
+    schema: { expectedVersion: null, pending: null, version: null, versioning: "unknown" },
+    storeId: null,
+  };
+  const detail =
+    "observed=unknown (mismatch unknown); schema=unknown, expected=unknown, pending=unknown; " +
+    "connectivity=unknown; namespace=unknown; storeId=unknown; database=unknown; " +
+    "extensions=unknown; admittedExtensions=unknown; degraded=unknown; " +
+    "custody=unverifiable, lease=unverifiable; backup=unknown; legacy=unknown; " +
+    `${issue}; Next: ${nextStep}`;
+  const json = families.map(([family, fixedLocal]) => {
+    const override = family === postgresFamily ? "postgres" : null;
+    const effective = fixedLocal ? "sqlite" : (override ?? defaultEngine);
+    const row = {
+      family,
+      configured: { default: defaultEngine, effective, fixedLocal, override },
+    };
+    return Object.assign(row, facts);
+  });
+  const text = json.map(({ family, configured: { effective, fixedLocal, override } }) => ({
+    Item: `Database ${family}`,
+    Value:
+      `${family}; default=${defaultEngine}, override=${fixedLocal ? "fixed local (local by design)" : (override ?? "inherit")}, ` +
+      `effective=${effective}; ${detail}`,
+  }));
+  return { source: "admitted", json, text };
+}
+
 export async function diagnosticOutput(
   root: string,
   config: OpenClawConfig,
   descriptors: Map<string, PortDescriptor>,
   stores: DatabaseStoreDiagnostic | DatabaseStoreDiagnostic[],
+  expectedStatus: StatusExpectation,
   connection?: string,
   normalizedConnection = connection,
 ) {
-  const text = Array.isArray(stores)
-    ? stores.map(formatDatabaseStoreDiagnostic)
-    : formatDatabaseStoreDiagnostic(stores);
   const status = await admittedStatusOutput(root, config, descriptors, connection);
-  return normalizeDiagnosticOutput({ text, json: stores, status }, root, normalizedConnection);
-}
-
-function normalizeDiagnosticOutput(value: DiagnosticSnapshot, root: string, connection?: string) {
+  for (const row of status.text) {
+    row.Value = snapshotSchemaText(row.Value);
+  }
   const packageJournal = resolvePackageActivationJournalPath(
     resolvePackageActivationAnchor(process.cwd()),
   );
   const snapshot = {
-    ...value,
-    json: Array.isArray(value.json)
-      ? value.json.map(snapshotStoreSchema)
-      : snapshotStoreSchema(value.json),
-    text: Array.isArray(value.text)
-      ? value.text.map(snapshotSchemaText)
-      : snapshotSchemaText(value.text),
+    json: mapOneOrMany(stores, snapshotStoreSchema),
+    text: mapOneOrMany(stores, (store) => snapshotSchemaText(formatDatabaseStoreDiagnostic(store))),
     status: {
-      ...value.status,
-      json: value.status.json.map(snapshotStoreSchema),
-      text: value.status.text.map((row) => ({ ...row, Value: snapshotSchemaText(row.Value) })),
+      ...status,
+      json: status.json.map(snapshotStoreSchema),
     },
   };
   let text = JSON.stringify(snapshot, null, 2)
     .replaceAll(packageJournal, "<package-activation-journal>")
     .replaceAll(root, "<state>")
-    .replaceAll(process.cwd(), "<install>");
-  text = text.replaceAll(os.tmpdir(), "<temporary>").replaceAll(/openclaw-\d+/g, "openclaw-<uid>");
-  text = text.replaceAll(/doctor_proof_[a-f0-9]+/g, "<namespace>");
-  text = text.replaceAll(
-    /[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/g,
-    "<store-id>",
-  );
-  if (connection) {
-    assert(!text.includes(connection), "diagnostics must not expose the connection string");
-    const parsed = new URL(connection);
+    .replaceAll(process.cwd(), "<install>")
+    .replaceAll(os.tmpdir(), "<temporary>")
+    .replaceAll(/openclaw-\d+/g, "openclaw-<uid>")
+    .replaceAll(/doctor_proof_[a-f0-9]+/g, "<namespace>")
+    .replaceAll(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/g, "<store-id>");
+  if (normalizedConnection) {
+    assert(
+      !text.includes(normalizedConnection),
+      "diagnostics must not expose the connection string",
+    );
+    const parsed = new URL(normalizedConnection);
     const database = decodeURIComponent(parsed.pathname.slice(1));
     text = text
       .replaceAll(`"database": "${database}"`, '"database": "<database>"')
@@ -286,5 +329,8 @@ function normalizeDiagnosticOutput(value: DiagnosticSnapshot, root: string, conn
       assert(!text.includes(parsed.password), "diagnostics must not expose credentials");
     }
   }
-  return JSON.parse(text) as unknown;
+  // Verify the complete Status output after checking redaction across the original report.
+  const { status: observedStatus, ...physical } = JSON.parse(text) as Record<string, unknown>;
+  assert.deepStrictEqual(observedStatus, expectedAdmittedStatus(expectedStatus));
+  return physical;
 }

@@ -8,6 +8,7 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withAgentDatabaseMaintenanceLease } from "./openclaw-agent-db-maintenance-lease.js";
+import { persistAgentSchemaMetadata } from "./openclaw-agent-db-metadata-write.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   ensureOpenClawAgentDatabaseSchema,
@@ -20,6 +21,7 @@ import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import {
   addPreCutoverClientCredentialTablesForTest,
+  restorePreTemplateStateIdentifiersForTest,
   withStateMigrationBackupForTest,
 } from "./openclaw-state-schema.test-support.js";
 
@@ -33,8 +35,6 @@ describe("creator namespace upgrades", () => {
         ["run", "profile"],
         ["channel", "channel"],
         ["cron", "unknown"],
-        ["spawn", "unknown"],
-        ["talk", "unknown"],
         [undefined, "unknown"],
       ] as const;
       for (const [via] of cases) {
@@ -73,12 +73,13 @@ describe("creator namespace upgrades", () => {
           `UPDATE session_nodes SET entry_json = json_set(entry_json, '$.createdBy', json('{"id":"old-id","label":"Legacy label"}')) WHERE session_key = 'agent:main:legacy'`,
         );
         db.exec(`UPDATE session_nodes SET entry_json = json_remove(entry_json, '$.createdActor.source');
-        PRAGMA user_version = 18; UPDATE schema_meta SET schema_version = 18;`);
+        PRAGMA user_version = 18;`);
+        persistAgentSchemaMetadata(db, "main", 18);
         await backup(db, backupPath);
         expect(migrate).toThrow(/maintenance/);
         const execute = db.exec.bind(db);
         const fault = vi.spyOn(db, "exec").mockImplementation((sql) => {
-          if (sql === `PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};`) {
+          if (sql === `PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`) {
             throw new Error("injected commit failure");
           }
           return execute(sql);
@@ -157,6 +158,7 @@ describe("creator namespace upgrades", () => {
         ],
       });
       const initial = openOpenClawStateDatabase({ env: state.env });
+      restorePreTemplateStateIdentifiersForTest(initial.db);
       addPreCutoverClientCredentialTablesForTest(initial.db);
       initial.db
         .exec(`UPDATE cron_jobs SET job_json = json_remove(job_json, '$.createdActor.source');

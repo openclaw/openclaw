@@ -1,4 +1,4 @@
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type {
   QueuedFollowupReplyBatch,
   QueuedFollowupReplyDelivery,
@@ -24,7 +24,7 @@ export function createChatSendLateFollowupDisposition(params: {
   logGateway: GatewayRequestContext["logGateway"];
   onTerminalDrop?: (
     completion: Exclude<QueuedFollowupReplyBatch["completion"], { kind: "progress" }>,
-  ) => void;
+  ) => void | Promise<void>;
   deliver: (params: {
     runId: string;
     clientRunId: string;
@@ -41,11 +41,11 @@ export function createChatSendLateFollowupDisposition(params: {
 } {
   let terminal: TerminalDisposition = "pending";
   const progressPayloads: ReplyPayload[] = [];
-  const recordDrop = (batch: QueuedFollowupReplyBatch, reason: DropReason, settle = true) => {
+  const recordDrop = async (batch: QueuedFollowupReplyBatch, reason: DropReason, settle = true) => {
     if (settle && batch.completion.kind !== "progress") {
       terminal = "settled";
       if (reason === "non-webchat-origin" || reason === "origin-mismatch") {
-        params.onTerminalDrop?.(batch.completion);
+        await params.onTerminalDrop?.(batch.completion);
       }
     }
     params.logGateway.info("webchat late reply disposition", {
@@ -80,7 +80,12 @@ export function createChatSendLateFollowupDisposition(params: {
           return recordDrop(batch, "origin-mismatch");
         }
         if (batch.completion.kind === "progress") {
-          progressPayloads.push(...batch.payloads);
+          // Queue acceptance is transient transport status, never part of the later answer.
+          progressPayloads.push(
+            ...batch.payloads.filter(
+              (payload) => getReplyPayloadMetadata(payload)?.queueAdmissionNotice !== "queued",
+            ),
+          );
           await params.deliver({
             ...batch,
             clientRunId: params.retainSourceIdentity === false ? batch.runId : params.runId,
@@ -101,7 +106,7 @@ export function createChatSendLateFollowupDisposition(params: {
           }
           terminal = "settled";
         } catch (error) {
-          recordDrop(batch, "delivery-failed");
+          await recordDrop(batch, "delivery-failed");
           throw error;
         } finally {
           progressPayloads.length = 0;

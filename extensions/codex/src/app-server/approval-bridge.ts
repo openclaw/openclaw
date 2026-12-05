@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   type AgentApprovalEventData,
   type BeforeToolCallFailureDisposition,
+  embeddedAgentLog,
   type ExecApprovalDecision,
   formatApprovalDisplayPath,
   hasNativeHookRelayInvocation,
@@ -199,7 +200,18 @@ export async function handleCodexAppServerApprovalRequest(params: {
         cwd,
       });
       if (!prepared.ok) {
-        return await resolvePolicyApproval("denied", prepared.message);
+        params.signal?.throwIfAborted();
+        // Codex's decline carries no reason and reads as a user rejection, so
+        // record why no approval was offered where operators and clients see it.
+        embeddedAgentLog.warn("codex app-server command approval could not bind the command", {
+          itemId: context.itemId,
+          reason: prepared.message,
+        });
+        recordNativeToolFailureDisposition(params, context, "failed");
+        return finishApproval("denied", {
+          status: "unavailable",
+          message: `Approval could not bind this command, so no approval was requested (${prepared.message}). Retry with a simpler command (for example, without shell operators) or ask an operator.`,
+        });
       }
       mutableFileApprovalRequiresOneShot = prepared.requiresOneShot;
       revalidateMutableFileApproval = prepared.revalidate;
@@ -551,8 +563,9 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
     const turnId = readString(params.requestParams, "turnId");
     const payload: JsonObject = {
       hook_event_name: "PreToolUse",
+      session_id: readString(params.requestParams, "threadId") ?? "",
       openclaw_approval_mode: "report",
-      tool_name: "exec_command",
+      tool_name: "Bash",
       ...(params.context.approvalId ? { tool_use_id: params.context.approvalId } : {}),
       ...(cwd ? { cwd } : {}),
       ...(turnId ? { turn_id: turnId } : {}),
@@ -1059,5 +1072,3 @@ function joinDescriptionLinesWithinLimit(lines: string[], maxLength: number): st
   }
   return description;
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

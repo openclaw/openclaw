@@ -27,15 +27,12 @@ import type { WhatsAppInboundAdmission } from "../../inbound/admission.js";
 import { resolveWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
 import { formatError } from "../../session.js";
-import {
-  resolveWhatsAppDirectSystemPrompt,
-  resolveWhatsAppGroupSystemPrompt,
-} from "../../system-prompt.js";
 import { deliverWebReply } from "../deliver-reply.js";
 import { whatsappInboundLog } from "../loggers.js";
 import { maybeSendAckReaction } from "./ack-reaction.js";
 import { hasWhatsAppAudioBody, transcribeWhatsAppAudioMessage } from "./audio-preflight.js";
 import {
+  clearGroupHistoryThrough,
   resolveVisibleWhatsAppGroupHistory,
   resolveVisibleWhatsAppReplyContext,
   type GroupHistoryEntry,
@@ -48,8 +45,7 @@ import {
   updateWhatsAppMainLastRoute,
 } from "./inbound-dispatch.js";
 import { trackBackgroundTask, updateLastRouteInBackground } from "./last-route.js";
-import { buildInboundLine } from "./message-line.js";
-import { resolveWhatsAppResponsePrefix } from "./response-prefix.js";
+import { formatInboundEnvelope as formatWhatsAppInboundEnvelope } from "./message-line.runtime.js";
 import {
   buildHistoryContextFromEntries,
   createChannelMessageReplyPipeline,
@@ -58,6 +54,7 @@ import {
   normalizeE164,
   resolveChannelContextVisibilityMode,
   resolveInboundSessionEnvelopeContextAsync,
+  resolveIdentityNamePrefix,
   resolvePinnedMainDmOwnerFromAllowlist,
   isControlCommandMessage,
   shouldComputeCommandAuthorized,
@@ -92,59 +89,6 @@ function mapWhatsAppIngressToTurnAdmission(ingress: WhatsAppInboundAdmission["in
   return { kind: "drop" as const, reason, recordHistory: false };
 }
 
-function shouldEmitWhatsAppMessageReceivedHooks(params: {
-  cfg: ReturnType<LoadConfigFn>;
-  accountId?: string;
-}): boolean {
-  const channelConfig = params.cfg.channels?.whatsapp;
-  const accountConfig = params.accountId ? channelConfig?.accounts?.[params.accountId] : undefined;
-
-  return (
-    accountConfig?.pluginHooks?.messageReceived ??
-    channelConfig?.pluginHooks?.messageReceived ??
-    false
-  );
-}
-
-function emitWhatsAppMessageReceivedHooksIfEnabled(params: {
-  cfg: ReturnType<LoadConfigFn>;
-  ctx: Awaited<ReturnType<typeof prepareWhatsAppInboundContext>>["ctxPayload"];
-  accountId?: string;
-  sessionKey: string;
-}): void {
-  if (!shouldEmitWhatsAppMessageReceivedHooks(params)) {
-    return;
-  }
-  const canonical = deriveInboundMessageHookContext(params.ctx);
-  const hookRunner = getGlobalHookRunner();
-  if (hookRunner?.hasHooks("message_received")) {
-    fireAndForgetBoundedHook(
-      () =>
-        hookRunner.runMessageReceived(
-          toPluginMessageReceivedEvent(canonical),
-          toPluginMessageContext(canonical),
-        ),
-      "whatsapp: message_received plugin hook failed",
-      undefined,
-      WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS,
-    );
-  }
-  fireAndForgetBoundedHook(
-    () =>
-      triggerInternalHook(
-        createInternalHookEvent(
-          "message",
-          "received",
-          params.sessionKey,
-          toInternalMessageReceivedContext(canonical),
-        ),
-      ),
-    "whatsapp: message_received internal hook failed",
-    undefined,
-    WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS,
-  );
-}
-
 export async function processMessage(params: {
   cfg: ReturnType<LoadConfigFn>;
   msg: AdmittedWebInboundMessage;
@@ -160,7 +104,7 @@ export async function processMessage(params: {
   backgroundTasks: Set<Promise<unknown>>;
   groupHistory?: GroupHistoryEntry[];
   groupHistoryLimit?: number;
-  suppressGroupHistoryClear?: boolean;
+  onGroupHistoryConsumed?: (lastRead: GroupHistoryEntry) => void;
   ackAlreadySent?: boolean;
   ackReaction?: AckReactionHandle | null;
   statusReactionController?: StatusReactionController | null;
@@ -170,7 +114,7 @@ export async function processMessage(params: {
    * - null    → preflight was attempted but failed / returned nothing; skip internal STT
    * - undefined (omitted) → caller did not attempt preflight; run internal STT as normal */
   preflightAudioTranscript?: string | null;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
   dispatchReplyFromConfig?: NonNullable<ChannelInboundTurnPlan["dispatchReplyFromConfig"]>;
 }) {
   const admission = params.msg.admission;
@@ -237,16 +181,35 @@ export async function processMessage(params: {
     groupAllowFrom: inboundPolicy.groupAllowFrom,
   });
 
-  let combinedBody = buildInboundLine({
-    msg: msgForAgent,
+  let replyContext: string | null = null;
+  if (visibleReplyTo?.body) {
+    const replySender =
+      visibleReplyTo.sender?.label ?? visibleReplyTo.sender?.e164 ?? "unknown sender";
+    const idPart = visibleReplyTo.id ? ` id:${visibleReplyTo.id}` : "";
+    replyContext = `[Replying to ${replySender}${idPart}]\n${visibleReplyTo.body}\n[/Replying]`;
+  }
+  const envelopeSender = getSenderIdentity(msgForAgent);
+  let combinedBody = formatWhatsAppInboundEnvelope({
+    channel: "WhatsApp",
+    from: conversationKind === "group" ? conversationId : conversationId.replace(/^whatsapp:/, ""),
+    timestamp: msgForAgent.event.timestamp,
+    body: `${msgForAgent.payload.body}${replyContext ? `\n\n${replyContext}` : ""}`,
+    chatType: conversationKind,
+    sender: {
+      name: envelopeSender.name ?? undefined,
+      e164: envelopeSender.e164 ?? undefined,
+      id: getPrimaryIdentityId(envelopeSender) ?? undefined,
+    },
     previousTimestamp,
     envelope: envelopeOptions,
-    visibleReplyTo,
+    fromMe: msgForAgent.platform.fromMe,
   });
+  const pendingHistory = params.groupHistory ?? params.groupHistories.get(params.groupHistoryKey);
+  const lastRead = pendingHistory?.at(-1);
   const visibleGroupHistory =
     conversationKind === "group"
       ? resolveVisibleWhatsAppGroupHistory({
-          history: params.groupHistory ?? params.groupHistories.get(params.groupHistoryKey) ?? [],
+          history: pendingHistory ?? [],
           mode: contextVisibilityMode,
           groupPolicy: inboundPolicy.groupPolicy,
           groupAllowFrom: inboundPolicy.groupAllowFrom,
@@ -340,29 +303,31 @@ export async function processMessage(params: {
     channel: "whatsapp",
     accountId: params.route.accountId,
   });
-  const responsePrefix = resolveWhatsAppResponsePrefix({
-    cfg: params.cfg,
-    agentId: params.route.agentId,
-    isSelfChat: conversationKind !== "group" && inboundPolicy.isSelfChat,
-    pipelineResponsePrefix: replyPipeline.responsePrefix,
-  });
+  const configuredResponsePrefix = params.cfg.messages?.responsePrefix;
+  const responsePrefix =
+    replyPipeline.responsePrefix ??
+    (configuredResponsePrefix === "auto"
+      ? resolveIdentityNamePrefix(params.cfg, params.route.agentId)
+      : configuredResponsePrefix) ??
+    (conversationKind !== "group" && inboundPolicy.isSelfChat
+      ? resolveIdentityNamePrefix(params.cfg, params.route.agentId)
+      : undefined);
   const replyThreading = resolveBatchedReplyThreadingPolicy(
     account.replyToMode ?? "off",
     params.msg.event.isBatched === true,
   );
 
-  const conversationSystemPrompt =
-    conversationKind === "group"
-      ? resolveWhatsAppGroupSystemPrompt({
-          accountConfig: account,
-          groupId: conversationId,
-        })
-      : resolveWhatsAppDirectSystemPrompt({
-          accountConfig: account,
-          peerId: dmRouteTarget ?? conversationId,
-        });
+  const conversationPrompts = conversationKind === "group" ? account.groups : account.direct;
+  const promptTargetId =
+    conversationKind === "group" ? conversationId : (dmRouteTarget ?? conversationId);
+  const selectedPrompt = promptTargetId
+    ? (conversationPrompts?.[promptTargetId]?.systemPrompt ??
+      conversationPrompts?.["*"]?.systemPrompt)
+    : undefined;
+  const conversationSystemPrompt = selectedPrompt?.trim() || undefined;
 
   const prepared = await prepareWhatsAppInboundContext({
+    authDir: account.authDir,
     bodyForAgent: msgForAgent.payload.body,
     combinedBody,
     command: {
@@ -393,19 +358,50 @@ export async function processMessage(params: {
   const turnAdmission = mapWhatsAppIngressToTurnAdmission(
     inbound.channelIngress?.ingress ?? admission.ingress,
   );
-  const shouldClearGroupHistory =
-    conversationKind === "group" && params.suppressGroupHistoryClear !== true;
   const transport = buildWhatsAppInboundTransportContext(params.msg);
   const ingressLifecycle = resolveWhatsAppIngressLifecycle(params.msg);
   const turnAdoptionLifecycle = ingressLifecycle
     ? bindIngressLifecycleToReplyOptions(ingressLifecycle).turnAdoptionLifecycle
     : undefined;
-  emitWhatsAppMessageReceivedHooksIfEnabled({
-    cfg: params.cfg,
-    ctx: ctxPayload,
-    accountId: params.route.accountId,
-    sessionKey: params.route.sessionKey,
-  });
+  const hookConfig = params.cfg;
+  const hookAccountId = params.route.accountId;
+  const hookSessionKey = params.route.sessionKey;
+  const channelConfig = hookConfig.channels?.whatsapp;
+  const accountConfig = hookAccountId ? channelConfig?.accounts?.[hookAccountId] : undefined;
+  if (
+    accountConfig?.pluginHooks?.messageReceived ??
+    channelConfig?.pluginHooks?.messageReceived ??
+    false
+  ) {
+    const canonical = deriveInboundMessageHookContext(ctxPayload);
+    const hookRunner = getGlobalHookRunner();
+    if (hookRunner?.hasHooks("message_received")) {
+      fireAndForgetBoundedHook(
+        () =>
+          hookRunner.runMessageReceived(
+            toPluginMessageReceivedEvent(canonical),
+            toPluginMessageContext(canonical),
+          ),
+        "whatsapp: message_received plugin hook failed",
+        undefined,
+        WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS,
+      );
+    }
+    fireAndForgetBoundedHook(
+      () =>
+        triggerInternalHook(
+          createInternalHookEvent(
+            "message",
+            "received",
+            hookSessionKey,
+            toInternalMessageReceivedContext(canonical),
+          ),
+        ),
+      "whatsapp: message_received internal hook failed",
+      undefined,
+      WHATSAPP_MESSAGE_RECEIVED_HOOK_LIMITS,
+    );
+  }
 
   const pinnedMainDmRecipient = resolvePinnedMainDmOwnerFromAllowlist({
     dmScope: params.cfg.session?.dmScope,
@@ -435,8 +431,19 @@ export async function processMessage(params: {
       onFinalize: (result) => {
         // The shared history option also clears during failure cleanup. WhatsApp keeps pending
         // context when dispatch fails so a later message can retry it.
-        if (result.dispatched && turnAdmission.kind === "dispatch" && shouldClearGroupHistory) {
-          params.groupHistories.set(params.groupHistoryKey, []);
+        if (
+          conversationKind === "group" &&
+          lastRead &&
+          result.dispatched &&
+          turnAdmission.kind === "dispatch" &&
+          !result.dispatchResult.commandReply &&
+          !result.dispatchResult.queueCapRejected
+        ) {
+          if (params.onGroupHistoryConsumed) {
+            params.onGroupHistoryConsumed(lastRead);
+          } else {
+            clearGroupHistoryThrough(params.groupHistories, params.groupHistoryKey, lastRead);
+          }
         }
       },
       resolveTurn: () => {

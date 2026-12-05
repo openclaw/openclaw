@@ -24,6 +24,20 @@ export type GroupHistoryEntry = {
   media?: HistoryMediaEntry[];
 };
 
+export function clearGroupHistoryThrough(
+  histories: Map<string, GroupHistoryEntry[]>,
+  key: string,
+  lastRead: GroupHistoryEntry | undefined,
+) {
+  const current = histories.get(key);
+  if (current && lastRead) {
+    const index = current.indexOf(lastRead);
+    if (index !== -1) {
+      histories.set(key, current.slice(index + 1));
+    }
+  }
+}
+
 type ContextVisibilityMode = "all" | "allowlist" | "allowlist_quote";
 
 type ContextVisibilityOptions = {

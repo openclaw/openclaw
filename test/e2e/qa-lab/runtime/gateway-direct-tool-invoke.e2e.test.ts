@@ -1,6 +1,10 @@
 import { afterEach, expect, it } from "vitest";
-import { createConfigIO, resetConfigRuntimeState } from "../../../../src/config/config.js";
-import { READ_SCOPE, WRITE_SCOPE } from "../../../../src/gateway/operator-scopes.js";
+import {
+  createConfigIO,
+  resetConfigRuntimeState,
+  type GatewayAuthConfig,
+} from "../../../../src/config/config.js";
+import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE } from "../../../../src/gateway/operator-scopes.js";
 import {
   connectGatewayClient,
   disconnectGatewayClient,
@@ -58,15 +62,13 @@ function installHook(handler: (event: unknown) => unknown) {
   initializeGlobalHookRunner(createMockPluginRegistry([{ hookName: "before_tool_call", handler }]));
 }
 
-function expectAgentsListResult(value: unknown): void {
-  expect(value).toMatchObject({
-    details: {
-      requester: "main",
-      allowAny: false,
-      agents: [expect.objectContaining({ id: "main", configured: true })],
-    },
-  });
-}
+const agentsListResult = {
+  details: {
+    requester: "main",
+    allowAny: false,
+    agents: [expect.objectContaining({ id: "main", configured: true })],
+  },
+};
 
 afterEach(() => {
   resetGlobalHookRunner();
@@ -172,15 +174,14 @@ it(
         { ...httpArgs, tool: "nodes", action: "status" },
         "operator.approvals",
       );
-      expect(ownerRestored.status).toBe(200);
-      expect(ownerRestored.body.ok).toBe(true);
+      expect(ownerRestored).toMatchObject({ status: 200, body: { ok: true } });
       expect(ownerRestored.body.result).toBeDefined();
 
       for (let index = 0; index < 2; index += 1) {
-        const httpResult = await invoke({ ...httpArgs, idempotencyKey: "qa-http-stable" });
-        expect(httpResult.status).toBe(200);
-        expect(httpResult.body.ok).toBe(true);
-        expectAgentsListResult(httpResult.body.result);
+        expect(await invoke({ ...httpArgs, idempotencyKey: "qa-http-stable" })).toMatchObject({
+          status: 200,
+          body: { ok: true, result: agentsListResult },
+        });
       }
 
       writeClient = await connect(WRITE_SCOPE, "direct-tool-invoke-writer");
@@ -198,13 +199,12 @@ it(
       });
 
       for (let index = 0; index < 2; index += 1) {
-        const rpcResult = await rpc({ idempotencyKey: "qa-rpc-stable" });
-        expect(rpcResult).toMatchObject({
+        expect(await rpc({ idempotencyKey: "qa-rpc-stable" })).toMatchObject({
           ok: true,
           toolName: "agents_list",
           source: "core",
+          output: agentsListResult,
         });
-        expectAgentsListResult(rpcResult.output);
       }
 
       // Repeated calls still traverse the hook; this asserts stable IDs, not deduplication.
@@ -247,14 +247,15 @@ it(
         },
       });
 
-      const blockedHttp = await invoke({ ...httpArgs, idempotencyKey: "qa-http-blocked" });
-      expect(blockedHttp.status).toBe(403);
-      expect(blockedHttp.body).toEqual({
-        ok: false,
-        error: {
-          type: "tool_call_blocked",
-          message: "Blocked by QA policy",
-          requiresApproval: false,
+      expect(await invoke({ ...httpArgs, idempotencyKey: "qa-http-blocked" })).toEqual({
+        status: 403,
+        body: {
+          ok: false,
+          error: {
+            type: "tool_call_blocked",
+            message: "Blocked by QA policy",
+            requiresApproval: false,
+          },
         },
       });
       expect(approvalToolCallIds).toEqual([
@@ -268,6 +269,122 @@ it(
         }
       }
       await gateway?.close({ reason: "Gateway direct tool invoke QA proof complete" });
+    }
+  },
+);
+
+it(
+  "keeps a tool's own Gateway calls within the invoking caller's scopes",
+  { timeout: 60_000 },
+  async () => {
+    const port = await getGatewayTestPort();
+    writeJsonFile(createConfigIO().configPath, {
+      gateway: { mode: "local", port, auth: { mode: "token", token: GATEWAY_TOKEN } },
+    });
+    resetConfigRuntimeState();
+    testState.agentsConfig = { entries: { main: { tools: { allow: ["secrets"] } } } };
+    const listSecrets = { name: "secrets", args: { action: "list" }, sessionKey: "main" };
+    const disconnects: Array<() => Promise<void>> = [];
+    const connect = async (scope: string) => {
+      const client = await connectGatewayClient({
+        url: `ws://127.0.0.1:${port}`,
+        token: GATEWAY_TOKEN,
+        scopes: [scope],
+        clientDisplayName: `tool-scope-${scope}`,
+        deviceFamily: `tool-scope-${scope}`,
+        requestTimeoutMs: 10_000,
+        timeoutMs: 10_000,
+      });
+      disconnects.push(() => disconnectGatewayClient(client));
+      return client;
+    };
+    const gateway = await startTestGatewayServer(port, {
+      host: "127.0.0.1",
+      auth: { mode: "token", token: GATEWAY_TOKEN },
+      controlUiEnabled: false,
+    });
+    try {
+      // secrets.store.list needs operator.admin, directly and from inside the secrets tool.
+      const writer = await connect(WRITE_SCOPE);
+      await expect(writer.request("secrets.store.list", {})).rejects.toMatchObject({
+        message: "missing scope: operator.admin",
+      });
+      expect(await writer.request("tools.invoke", listSecrets)).toMatchObject({
+        ok: false,
+        toolName: "secrets",
+        error: { message: expect.stringContaining("missing scope: operator.admin") },
+      });
+
+      const admin = await connect(ADMIN_SCOPE);
+      expect(await admin.request("tools.invoke", listSecrets)).toMatchObject({
+        ok: true,
+        toolName: "secrets",
+      });
+      expect(
+        await postInvoke({
+          port,
+          token: GATEWAY_TOKEN,
+          body: { tool: "secrets", args: { action: "list" }, sessionKey: "main" },
+        }),
+      ).toMatchObject({ status: 200, body: { ok: true } });
+    } finally {
+      for (const disconnect of disconnects) {
+        await disconnect();
+      }
+      await gateway.close({ reason: "Gateway tool scope QA proof complete" });
+    }
+  },
+);
+
+it(
+  "keeps a tool's own Gateway calls within a role-scoped HTTP caller's scopes",
+  { timeout: 60_000 },
+  async () => {
+    const port = await getGatewayTestPort();
+    const auth: GatewayAuthConfig = {
+      mode: "trusted-proxy",
+      trustedProxy: {
+        userHeader: "x-forwarded-user",
+        requiredHeaders: ["x-forwarded-proto"],
+        allowLoopback: true,
+      },
+    };
+    writeJsonFile(createConfigIO().configPath, {
+      gateway: {
+        mode: "local",
+        port,
+        auth,
+        trustedProxies: ["127.0.0.1"],
+        roles: {
+          default: "writer",
+          definitions: {
+            writer: { agents: "*", scopes: [WRITE_SCOPE], sessions: { others: "write" } },
+          },
+        },
+      },
+    });
+    resetConfigRuntimeState();
+    testState.gatewayAuth = auth;
+    testState.agentsConfig = { entries: { main: { tools: { allow: ["secrets"] } } } };
+    const gateway = await startTestGatewayServer(port, { host: "127.0.0.1", auth });
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/tools/invoke`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-for": "198.51.100.42",
+          "x-forwarded-proto": "https",
+          "x-forwarded-user": "writer@example.test",
+        },
+        body: JSON.stringify({ tool: "secrets", args: { action: "list" } }),
+      });
+      const body = (await response.json()) as JsonRecord;
+      expect(body, JSON.stringify(body)).toMatchObject({
+        ok: false,
+        error: { message: expect.stringContaining("missing scope: operator.admin") },
+      });
+    } finally {
+      await gateway.close({ reason: "Gateway role-scoped tool QA proof complete" });
     }
   },
 );

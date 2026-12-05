@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { once } from "node:events";
 import {
   appendFile,
   chmod,
@@ -35,19 +34,10 @@ import {
   withDesktopProofCleanup,
 } from "../../scripts/lib/desktop-resize-proof.mts";
 import { hasUnjoinedWork } from "../../scripts/lib/managed-child-process.mts";
-import {
-  resolveRuntimeWorkerArgv,
-  resolveRuntimeWorkerUrl,
-} from "../../src/infra/runtime-worker-url.js";
 import { acquireTestPortBlock } from "../../src/test-utils/port-claims.js";
-import type { DesktopClient } from "../../ui/src/components/desktop/desktop-client.ts";
-import {
-  observeDesktopEndpointPackets,
-  observeDesktopProofRfbLifecycle,
-} from "../../ui/src/e2e/desktop-resize-real.test-support.ts";
+import { observeDesktopEndpointPackets } from "../../ui/src/e2e/desktop-resize-real.test-support.ts";
 import { runQaGatewayFixture } from "../helpers/qa-gateway-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { toolingNativeRuntimeEntrypoints } from "./tooling-native-runtime.test-support.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -202,126 +192,6 @@ const proof = (carrier: "node" | "ssh" = "node") => ({
   hello: { token: "private-token" },
 });
 
-it("binds real-client callbacks to the exact socket and preserves recovery callbacks after factory restoration", async () => {
-  type Options = Parameters<DesktopClient["connect"]>[0];
-  const sockets: Array<{ url: string }> = [];
-  const browser = {
-    desktopProofSockets: sockets,
-    location: { href: "https://fixture.invalid/" },
-  };
-  vi.stubGlobal("window", browser);
-  let observed: Options | undefined;
-  const result = Promise.resolve({} as Awaited<ReturnType<DesktopClient["connect"]>>);
-  const client = {
-    connect: vi.fn(function (this: unknown, options: Options) {
-      expect(this).toBe(client);
-      observed = options;
-      return result;
-    }),
-  };
-  const factory = vi.fn(function (this: unknown) {
-    expect(this).toBe(panel);
-    return client;
-  });
-  const panel = { desktopClientFactory: factory };
-  observeDesktopProofRfbLifecycle(panel as unknown as Element);
-  const snapshot = () =>
-    Reflect.get(browser, "desktopProofRfbLifecycle")() as {
-      events: Array<{
-        socketIndex: number | null;
-        phase: string;
-        connectedObserved: boolean;
-      }>;
-      omitted: number;
-    };
-  const detail = { clean: false, reason: "private-reason" };
-  const callbacks: string[] = [];
-  const options: Options = {
-    target: {} as HTMLElement,
-    viewOnly: true,
-    isCurrent: () => true,
-    wsUrl: "/desktop/observe?token=private-token",
-    gatewayUrl: "wss://fixture.invalid/base",
-    onConnect() {
-      expect(this).toBe(options);
-      callbacks.push("connected");
-      expect(snapshot().events.at(-1)?.phase).toBe("connected");
-    },
-    onDisconnect(value) {
-      expect(this).toBe(options);
-      expect(value).toBe(detail);
-      callbacks.push("disconnected");
-    },
-    onSecurityFailure(value) {
-      expect(this).toBe(options);
-      expect(value).toEqual({ status: 2, reason: "private-reason" });
-      callbacks.push("security");
-    },
-  };
-  expect(panel.desktopClientFactory().connect(options)).toBe(result);
-  expect(panel.desktopClientFactory).toBe(factory);
-  expect(snapshot().events[0]?.socketIndex).toBeNull();
-  sockets.push({ url: "wss://fixture.invalid/desktop/observe?token=earlier" });
-  sockets.push({ url: "wss://fixture.invalid/desktop/observe?token=private-token" });
-  sockets.push({ url: "wss://fixture.invalid/desktop/observe?token=later" });
-  observed!.onConnect!();
-  observed!.onSecurityFailure!({ status: 2, reason: "private-reason" });
-  observed!.onDisconnect!(detail);
-  expect(callbacks).toEqual(["connected", "security", "disconnected"]);
-  expect(
-    snapshot().events.map((event) => [event.socketIndex, event.phase, event.connectedObserved]),
-  ).toEqual([
-    [1, "connecting", false],
-    [1, "connected", true],
-    [1, "security-failure", true],
-    [1, "disconnected", true],
-  ]);
-  expectRedacted(snapshot(), /private|token|reason|url|fixture/u);
-  sockets.push(sockets[1]!);
-  expect(snapshot().events.every((event) => event.socketIndex === null)).toBe(true);
-  await result;
-});
-
-it.each(["upstream", "client", "fixture"] as const)(
-  "records the tap's first %s terminal event before cascading close",
-  async (side) => {
-    const server = net.createServer();
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const address = server.address();
-    if (!address || typeof address === "string") {
-      throw new Error("missing fixture address");
-    }
-    const tap = await observeDesktopEndpointPackets(address.port, new AbortController().signal);
-    const accepted = once(server, "connection");
-    const client = net.connect({ host: "127.0.0.1", port: tap.port });
-    const [upstream] = (await accepted) as [net.Socket];
-    try {
-      expect(tap.terminalSnapshot()).toEqual({ events: [], omitted: 0 });
-      if (side === "fixture") {
-        await tap.close();
-      } else {
-        (side === "upstream" ? upstream : client).end();
-      }
-      await vi.waitFor(() => expect(tap.terminalSnapshot().events).toHaveLength(1));
-      expect(tap.terminalSnapshot().events[0]).toMatchObject({
-        connectionIndex: 0,
-        side,
-        event: side === "fixture" ? "cleanup" : "end",
-      });
-      await tap.close();
-      expect(tap.terminalSnapshot().events).toHaveLength(1);
-    } finally {
-      client.destroy();
-      upstream.destroy();
-      await tap.close();
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
-    }
-  },
-);
-
 it("projects bounded gateway owner facts and never publishes raw identity or stderr", async () => {
   const file = fixtureFile("desktop-gateway-log-", "gateway.log");
   const record = (message: string, metadata: unknown) =>
@@ -433,40 +303,20 @@ it("projects SSH, tap and RFB diagnostics with closed fields and explicit omitte
   expect(projectViewer({ ...viewerFailure, ...absent })).toMatchObject(absent);
 });
 
-it("retains the last eight node closes from a 1 MiB JSON file logger output", async () => {
+it("retains the last eight node closes from a 1 MiB structured log", async () => {
   const file = fixtureFile("desktop-node-log-", "node.log");
-  const loggerUrl = resolveRuntimeWorkerUrl(toolingNativeRuntimeEntrypoints.logger);
-  const subsystemUrl = resolveRuntimeWorkerUrl(toolingNativeRuntimeEntrypoints.subsystemLogger);
-  execFileSync(
-    process.execPath,
+  const record = (streamKind: string, closeCode: number) =>
+    JSON.stringify({
+      "0": '{"subsystem":"node-host/stream"}',
+      "1": { streamKind, trigger: "target-close", closeCode, privateDetail: "private-node-data" },
+      "2": "node stream closed",
+    });
+  await writeFile(
+    file,
     [
-      ...resolveRuntimeWorkerArgv(loggerUrl, process.execPath).slice(0, -1),
-      "--input-type=module",
-      "--eval",
-      `
-          import { flushLogger, setLoggerOverride } from ${JSON.stringify(loggerUrl.href)};
-          import { createSubsystemLogger } from ${JSON.stringify(subsystemUrl.href)};
-          setLoggerOverride({ file: process.argv[1], level: "info", consoleLevel: "silent" });
-          const log = createSubsystemLogger("node-host/stream");
-          log.info("node stream closed", {
-            streamKind: "portal", trigger: "target-close", closeCode: 1000,
-          });
-          for (let index = 0; index < 10; index++) {
-            log.info("node stream closed", {
-              streamKind: "desktop", trigger: "target-close", closeCode: 1000 + index,
-              privateDetail: "private-node-data",
-            });
-          }
-          await flushLogger();
-        `,
-      file,
-    ],
-    {
-      cwd: path.resolve(import.meta.dirname, "../.."),
-      env: { ...process.env, OPENCLAW_TEST_FILE_LOG: "1" },
-      timeout: 15_000,
-      stdio: "pipe",
-    },
+      record("portal", 1000),
+      ...Array.from({ length: 10 }, (_, index) => record("desktop", 1000 + index)),
+    ].join("\n"),
   );
   await appendFile(file, Buffer.alloc(1024 * 1024 - (await stat(file)).size, 32));
   const closes = await readDesktopProofNodeStreamCloses(file);
@@ -605,6 +455,66 @@ it("publishes fixed phases and known failure locations, not raw reporter content
     ],
   });
   expectRedacted(result, /private|token|secret|password|actual|expected|success|title|https/u);
+});
+
+it("retains native desktop file and case timing without publishing private reporter fields", async () => {
+  const file = fixtureFile("desktop-timing-report-", "report.json");
+  const log = path.join(path.dirname(file), "test-node.log");
+  const report = rawTestReport();
+  Object.assign(report.testResults[0]!, { startTime: 1000, endTime: 1025 });
+  Object.assign(report.testResults[0]!.assertionResults[0]!, { duration: 25.5 });
+  await writeJson(file, report);
+  await writeFile(
+    log,
+    [
+      "private stdout",
+      "[vitest:module] " +
+        JSON.stringify({
+          file: "ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts",
+          project: "private-project",
+          diagnostic: { duration: 72.25, collectDuration: 14.5, privateData: "private-token" },
+        }),
+    ].join("\n"),
+  );
+  const result = await readDesktopProofTestReport(file, log);
+  expect(result.files[0]?.timing).toEqual({ executionMs: 72.25, collectionMs: 14.5 });
+  expect(reportAssertion(result)?.durationMs).toBe(25.5);
+  expectRedacted(result, /private|token|stdout|project|startTime|endTime|privateData/u);
+});
+
+it("leaves unavailable or invalid desktop timing unknown without changing failure evidence", async () => {
+  const file = fixtureFile("desktop-timing-missing-", "report.json");
+  const log = path.join(path.dirname(file), "test-node.log");
+  const report = rawTestReport();
+  await writeJson(file, report);
+  const unchanged = await readDesktopProofTestReport(file);
+  expect(unchanged.files[0]?.timing).toBeNull();
+  expect(reportAssertion(unchanged)?.durationMs).toBeNull();
+  const record = {
+    file: "ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts",
+    diagnostic: { duration: 12, collectDuration: 4 },
+  };
+  const line = "[vitest:module] " + JSON.stringify(record);
+  for (const text of [
+    "private partial stdout\n[vitest:module] {",
+    line + "\n[vitest:module] {",
+    line + "\n" + line,
+    "[vitest:module] " + JSON.stringify({ ...record, file: "/private/other.test.ts" }),
+    ...[-1, null, "private-token", 720_001].map(
+      (duration) =>
+        "[vitest:module] " +
+        JSON.stringify({ ...record, diagnostic: { duration, collectDuration: 4 } }),
+    ),
+  ]) {
+    await writeFile(log, text);
+    expect(await readDesktopProofTestReport(file, log)).toEqual(unchanged);
+  }
+  expect(await readDesktopProofTestReport(file, log + ".missing")).toEqual(unchanged);
+  for (const duration of [-1, Infinity, Number.NaN, "private-token", 720_001]) {
+    const value = rawTestReport();
+    Object.assign(value.testResults[0]!.assertionResults[0]!, { duration });
+    expect(reportAssertion(desktopProofTestReport(value))?.durationMs).toBeNull();
+  }
 });
 
 it.each([

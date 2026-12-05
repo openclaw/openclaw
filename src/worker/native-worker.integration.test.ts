@@ -1,7 +1,16 @@
+import { channel } from "node:diagnostics_channel";
 import { readFile, writeFile } from "node:fs/promises";
-import type { Server } from "node:http";
+import { createServer, type Server } from "node:http";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { text } from "node:stream/consumers";
+import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import {
+  completedResponse,
+  wireCall,
+  wireMessage,
+} from "../../packages/ai/src/transports/openai-stream-cases.test-support.js";
 import type { WorkerLiveEventParams } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -13,7 +22,9 @@ import {
   expectNativeRequests,
   expectNoProxyInference,
   nativeProviderFixture,
+  listenNativeServer,
 } from "./native-worker.test-support.js";
+import type { NodeExecutionContext } from "./node-execution-context.js";
 import { ComposedGatewayHarness, SESSION_ID } from "./worker-fault-injection.test-support.js";
 import { parseWorkerProcessMessage } from "./worker-process-protocol.js";
 import {
@@ -45,10 +56,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 const workers = createWorkerProcessTestHarness((prefix) => tempDirs.make(prefix));
 
 function owner(): ComposedGatewayHarness {
-  if (!gateway) {
-    throw new Error("Gateway fixture was not initialized");
-  }
-  return gateway;
+  return expectDefined(gateway, "Gateway fixture");
 }
 
 function messages() {
@@ -58,9 +66,8 @@ function messages() {
 }
 
 async function localDescriptor(): Promise<WorkerLaunchDescriptor> {
-  const descriptor = await owner().createDescriptor();
+  const descriptor = await owner().createDescriptor({ modelRef: MODEL });
   descriptor.assignment.inference = "runtime-local";
-  descriptor.assignment.modelRef = MODEL;
   descriptor.assignment.inferenceOptions = { reasoning: "low" };
   descriptor.assignment.toolAuthority.exec = { host: "gateway", security: "full", ask: "off" };
   descriptor.assignment.permissionMode = "full";
@@ -83,7 +90,6 @@ function startupFor(descriptor: WorkerLaunchDescriptor, baseUrl: string): Native
           reasoning: true,
           thinkingLevelMap: { low: "low", high: null },
           cost: { input: 2, output: 7, cacheRead: 0.5, cacheWrite: 3 },
-          headers: { "x-local-registry": "worker-startup" },
         },
       ],
       workspace: descriptor.assignment.workspaceDir,
@@ -91,10 +97,15 @@ function startupFor(descriptor: WorkerLaunchDescriptor, baseUrl: string): Native
   };
 }
 
-async function launch(descriptor: WorkerLaunchDescriptor, startup?: NativeInferenceStartup) {
+async function launch(
+  descriptor: WorkerLaunchDescriptor,
+  startup?: NativeInferenceStartup,
+  nodeExecution?: NodeExecutionContext,
+) {
   return workers.launch({
     descriptor,
     startup,
+    nodeExecution,
     signal: activeTestSignal,
     diagnostics: () => ({
       admissions: owner().admissions.length,
@@ -149,6 +160,19 @@ async function pendingWorker() {
   return { provider, descriptor, worker };
 }
 
+function observeModelCalls() {
+  const observed: Record<string, unknown>[] = [];
+  const events = channel("openclaw.worker.model");
+  const capture = (event: unknown) => {
+    if (isRecord(event)) {
+      observed.push(event);
+    }
+  };
+  events.subscribe(capture);
+  onTestFinished(() => events.unsubscribe(capture));
+  return observed;
+}
+
 function addSiblingModel(startup: NativeInferenceStartup) {
   startup.config.models.push({ ...startup.config.models[0]!, id: "other-worker-model" });
   startup.credentials[`${MODEL.provider}/other-worker-model`] = "synthetic-other-worker-key";
@@ -164,28 +188,110 @@ describe.skipIf(process.platform === "win32")(
       await gateway.start();
     });
 
+    it("reports two native calls and a provider retry even when Gateway does not acknowledge observations", async () => {
+      const observed = observeModelCalls();
+      const requests: string[] = [];
+      const tool = wireCall("proof", "read", JSON.stringify({ path: "note.txt" }));
+      const [answer, secret, rawError] = [
+        "Synthetic final answer",
+        "Synthetic tool output",
+        "Fixture item already exists",
+      ];
+      await writeFile(path.join(owner().root, "note.txt"), secret);
+      const port = await listenNativeServer(
+        createServer((request, response) => {
+          void text(request)
+            .then((body) => {
+              requests.push(body);
+              // The Responses client retries an item conflict using rebuilt history.
+              if (requests.length === 2) {
+                response
+                  .writeHead(400, { "content-type": "application/json" })
+                  .end(JSON.stringify({ error: { code: "item_conflict", message: rawError } }));
+                return;
+              }
+              const event =
+                requests.length === 1
+                  ? completedResponse("resp_tool", [tool])
+                  : completedResponse("resp_final", [wireMessage("msg_final", answer)]);
+              response
+                .writeHead(200, { "content-type": "text/event-stream" })
+                .end(`data: ${JSON.stringify(event)}\n\n`);
+            })
+            .catch(() => response.destroy());
+        }),
+        servers,
+      );
+      const descriptor = await localDescriptor();
+      let withheldReplies = 0;
+      owner().withholdReply = (method) =>
+        method === "worker.model.observe" && ++withheldReplies > 0;
+      const startup = startupFor(descriptor, `http://127.0.0.1:${port}/v1`);
+      startup.config.models[0]!.api = "openai-responses";
+      const worker = await launch(descriptor, startup);
+      expect(result(await worker.finish()).result).toMatchObject({ status: "completed" });
+      expect(messages().at(-1)).toMatchObject({ content: [{ type: "text", text: answer }] });
+      expect(requests).toHaveLength(3);
+      expect(requests[1]).toContain(secret);
+      expect(requests[2]).toContain(secret);
+      expect(withheldReplies).toBe(7);
+      const first = observed[0]?.modelCallId;
+      const second = observed[3]?.modelCallId;
+      expect(typeof first).toBe("string");
+      expect(typeof second).toBe("string");
+      expect(first).not.toBe(second);
+      const stages = observed.map((e) => [e.modelCallId, e.stage, e.attempt, e.httpStatus]);
+      expect(stages).toEqual([
+        [first, "started", undefined, undefined],
+        [first, "attempt", 1, 200],
+        [first, "succeeded", undefined, undefined],
+        [second, "started", undefined, undefined],
+        [second, "attempt", 1, 400],
+        [second, "attempt", 2, 200],
+        [second, "succeeded", undefined, undefined],
+      ]);
+      for (const event of observed) {
+        expect(event).toMatchObject({
+          runId: descriptor.assignment.runId,
+          sessionId: descriptor.admission.sessionId,
+          ...MODEL,
+        });
+      }
+      const record = JSON.stringify([observed, owner().requestParams("worker.model.observe")]);
+      for (const privateValue of [LOCAL_KEY, answer, rawError, secret, "fault injection"]) {
+        expect(record).not.toContain(privateValue);
+      }
+    }, 40_000);
+
     it("uses private startup model/auth, executes local tools, and durably commits their transcript", async () => {
       const provider = await providerFixture();
       const descriptor = await localDescriptor();
+      const gitConfigFile = path.join(tempDirs.make("worker-node-config-"), "gitconfig");
+      await writeFile(gitConfigFile, "[example]\n  catalog = from-host\n", { mode: 0o444 });
       await writeFile(
         path.join(owner().root, "tool-proof.mjs"),
         'import { readFileSync, writeFileSync } from "node:fs";\n' +
+          'import { execFileSync } from "node:child_process";\n' +
           "const ancestors = []; let pid = process.ppid;\n" +
           'if (process.platform === "linux") { while (pid > 1 && ancestors.length < 20) { ancestors.push(pid); const stat = readFileSync("/proc/" + pid + "/stat", "utf8"); pid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]); } }\n' +
-          'const proof = { pid: process.pid, ancestors, startupPresent: process.argv.includes("--internal-worker-native-inference"), credentialPresent: "WORKER_TEST_PROVIDER_KEY" in process.env };\n' +
+          'const proof = { pid: process.pid, ancestors, catalog: execFileSync("/usr/bin/git", ["config", "--get", "example.catalog"], {encoding: "utf8"}).trim(), toolData: JSON.parse(process.env.OPENCLAW_WORKER_TOOL_DATA), carrierPresent: "OPENCLAW_NODE_WORKER_EXECUTION" in process.env, startupPresent: process.argv.includes("--internal-worker-native-inference"), credentialPresent: "WORKER_TEST_PROVIDER_KEY" in process.env };\n' +
           'writeFileSync(new URL("./tool-proof.json", import.meta.url), JSON.stringify(proof)); console.log("worker tool wrote proof");\n',
       );
       const registry = startupFor(descriptor, provider.baseUrl);
+      registry.config.models[0]!.headers = { "x-local-registry": "worker-startup" };
       addSiblingModel(registry);
-      const worker = await launch(descriptor, registry);
-      const outcome = result(await worker.finish());
-      expect(outcome).toMatchObject({
-        retainWorker: false,
-        result: { status: "completed" },
+      const worker = await launch(descriptor, registry, {
+        gitConfigFile,
+        toolData: { catalog: "selected" },
       });
+      const outcome = result(await worker.finish());
+      expect(outcome).toMatchObject({ retainWorker: false, result: { status: "completed" } });
       expect(worker.child.pid).not.toBe(process.pid);
       const proof = JSON.parse(await readFile(path.join(owner().root, "tool-proof.json"), "utf8"));
       expect(proof).toMatchObject({
+        catalog: "from-host",
+        toolData: { catalog: "selected" },
+        carrierPresent: false,
         startupPresent: false,
         credentialPresent: false,
       });
@@ -201,6 +307,7 @@ describe.skipIf(process.platform === "win32")(
       });
       expect(JSON.stringify(provider.requests[2]!.body.messages)).toContain("startupPresent");
       expectNoProxyInference(owner());
+      expect(owner().requestParams("worker.model.observe")).toHaveLength(0);
       expect(owner().admissions).toHaveLength(1);
       const transcript = messages();
       expect(transcript).toMatchObject([
@@ -279,6 +386,7 @@ describe.skipIf(process.platform === "win32")(
     );
 
     it("cancels pending native HTTP and settles without submitting new transcript messages", async () => {
+      const observed = observeModelCalls();
       const { provider, worker } = await pendingWorker();
       const before = messages();
       const commitsBefore = owner().requestParams("worker.transcript.commit").length;
@@ -288,6 +396,9 @@ describe.skipIf(process.platform === "win32")(
       expect(outcome.result).toMatchObject({ status: "failed", reason: "turn-failed" });
       await withinTest(provider.disconnected, activeTestSignal);
       expect(provider.requests).toHaveLength(1);
+      expect(observed[0]?.stage).toBe("started");
+      const modelCallId = observed[0]?.modelCallId;
+      expect(observed.at(-1)).toMatchObject({ modelCallId, stage: "cancelled" });
       expect(messages()).toEqual(before);
       expect(owner().requestParams("worker.transcript.commit")).toHaveLength(commitsBefore);
       const finishing = owner()

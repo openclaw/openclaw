@@ -12,7 +12,10 @@ import { dispatchAgentRunFromGateway } from "../../src/gateway/agent-turn/agent-
 import { createTrackedDispatch } from "../../src/gateway/agent-turn/agent-run-dispatch.test-support.js";
 import { registerChatAbortController } from "../../src/gateway/chat-abort.js";
 import { handleChatAbortRequest } from "../../src/gateway/server-methods/chat-abort-handler.js";
-import { ABORTED_PARTIAL_PERSISTENCE_WARNING } from "../../src/gateway/server-methods/chat-aborted-partial.js";
+import {
+  ABORTED_PARTIAL_PERSISTENCE_WARNING,
+  armAbortedPartialFallback,
+} from "../../src/gateway/server-methods/chat-aborted-partial.js";
 import {
   createAbortTestRunState,
   createChatAbortContext,
@@ -85,30 +88,26 @@ describe("chat.abort native transcript settlement", () => {
   it.each(
     [
       ...(["chat", "agent"] as const).flatMap((owner) =>
-        [true, false].map((hasNativeText) => ({
-          owner,
-          hasNativeText,
-          nativeFirst: false,
-          superseded: false,
-          warningDeliveryFails: false,
-        })),
+        [true, false].map((hasNativeText) => ({ owner, hasNativeText })),
       ),
       {
         owner: "agent" as const,
         hasNativeText: true,
         nativeFirst: true,
-        superseded: false,
-        warningDeliveryFails: false,
       },
       ...[false, true].map((warningDeliveryFails) => ({
         owner: "agent" as const,
         hasNativeText: false,
-        nativeFirst: false,
         superseded: true,
         warningDeliveryFails,
       })),
     ].flatMap((test) =>
-      (["run", "session"] as const).map((stopScope) => Object.assign({ stopScope }, test)),
+      (["run", "session"] as const).map((stopScope) =>
+        Object.assign(
+          { nativeFirst: false, superseded: false, warningDeliveryFails: false, stopScope },
+          test,
+        ),
+      ),
     ),
   )(
     "settles Stop history ($owner, scope=$stopScope, native text=$hasNativeText, native first=$nativeFirst, superseded=$superseded, warning delivery fails=$warningDeliveryFails)",
@@ -154,12 +153,6 @@ describe("chat.abort native transcript settlement", () => {
           timeoutMs: 30_000,
           kind: owner === "agent" ? "agent" : "chat-send",
           operationalRunInstance,
-          resolveTerminalProducer: (active) => {
-            const operation = active.input.claim?.operation;
-            return operation
-              ? resolveActiveReplyRunOwnerForSignal(operation.abortSignal)
-              : undefined;
-          },
         });
         const input = expectDefined(registration.entry, "registered source").input;
         registration.initializeTiming();
@@ -187,6 +180,8 @@ describe("chat.abort native transcript settlement", () => {
             claimAgentRunDelegatedAuthority(operationalRunInstance),
           );
           expect(registration.markExecutionStarted()).toBe(true);
+          // The dispatch arms the stopped-reply fallback when its producer starts.
+          options.onExecutionStarted?.();
           executionStarted.resolve();
           await nativeCompletion;
           if (superseded) {
@@ -247,6 +242,16 @@ describe("chat.abort native transcript settlement", () => {
         operation?.setPhase("running");
         if (operation) {
           markReplyOperationExecutionStarted(operation);
+          // chat.send arms the same fallback when its agent run starts.
+          armAbortedPartialFallback({
+            context: { ...context, trackExecution: dispatchContext.trackExecution } as never,
+            runId,
+            entry: expectDefined(registration.entry, "registered source"),
+            producer: expectDefined(
+              resolveActiveReplyRunOwnerForSignal(input.abortSignal)?.producer,
+              "reply producer",
+            ),
+          });
         }
         try {
           if (!operation) {
@@ -297,22 +302,28 @@ describe("chat.abort native transcript settlement", () => {
               expect.anything(),
             );
             expect(loadSessionEntry(target)?.activeWriterRunId).toBe("run-successor");
-            if (warningDeliveryFails) {
-              expect(context.logGateway.warn).toHaveBeenCalledWith(
-                expect.stringContaining("persistence warning delivery failed"),
-              );
-            } else {
-              expect(context.logGateway.warn).not.toHaveBeenCalledWith(
-                expect.stringContaining("persistence warning delivery failed"),
-              );
-            }
+            const warning = expect(context.logGateway.warn);
+            (warningDeliveryFails ? warning : warning.not).toHaveBeenCalledWith(
+              expect.stringContaining("persistence warning delivery failed"),
+            );
             return;
           }
           expect(messages).toHaveLength(1);
           if (hasNativeText) {
-            expect(mirrored.assistantTranscriptOwned).toBe(true);
             const nativeKey = `codex-app-server:${native.threadId}:${turnId}:assistant`;
-            expect(mirrored.assistantTranscriptIdempotencyKey).toBe(nativeKey);
+            expect(mirrored).toMatchObject({
+              assistantTranscriptOwned: true,
+              assistantTranscriptIdempotencyKey: nativeKey,
+              terminalAnchor: {
+                agentId: target.agentId,
+                sessionId: target.sessionId,
+                sessionKey: target.sessionKey,
+                storePath: target.storePath,
+                entryId: messages[0]?.id,
+                rawSeq: expect.any(Number),
+                idempotencyKey: nativeKey,
+              },
+            });
             expect(messages[0]).toMatchObject({
               id: mirrored.terminalAnchor?.entryId,
               message: {
@@ -329,20 +340,11 @@ describe("chat.abort native transcript settlement", () => {
               },
             });
             expect(messages[0]?.message).not.toHaveProperty("openclawAbort");
-            expect(mirrored.terminalAnchor).toMatchObject({
-              agentId: target.agentId,
-              sessionId: target.sessionId,
-              sessionKey: target.sessionKey,
-              storePath: target.storePath,
-              entryId: messages[0]?.id,
-              rawSeq: expect.any(Number),
-              idempotencyKey: nativeKey,
-            });
           } else {
             expect(mirrored.assistantTranscriptOwned).toBe(false);
             expect(messages[0]).toMatchObject({
               message: {
-                content: [{ type: "text", text }],
+                openclawDisplayContent: [{ type: "text", text }],
                 idempotencyKey: `${runId}:assistant`,
                 openclawAbort: { aborted: true, origin: "rpc", runId },
                 __openclaw: { runId },

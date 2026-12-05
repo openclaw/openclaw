@@ -335,61 +335,56 @@ describe("messageCommand", () => {
     expect(readOnlyMessageActionCall().agentId).toBe("ops");
   });
 
-  it.each([false])(
-    "guides an ownerless explicit fleet to a system owner (dryRun=%s)",
-    async (dryRun) => {
-      const ownerlessConfig = {
-        agents: {
-          ownership: "explicit" as const,
-          entries: { ops: {}, research: {} },
-        },
-      };
-      mockResolvedCommandConfig({
-        rawConfig: {},
-        resolvedConfig: ownerlessConfig,
-        diagnostics: [],
-      });
+  it("guides an ownerless explicit fleet to a system owner", async () => {
+    const ownerlessConfig = {
+      agents: {
+        ownership: "explicit" as const,
+        entries: { ops: {}, research: {} },
+      },
+    };
+    mockResolvedCommandConfig({
+      rawConfig: {},
+      resolvedConfig: ownerlessConfig,
+      diagnostics: [],
+    });
 
-      const failedRun = runMessageCommand({ dryRun });
-      await expect(failedRun).rejects.toMatchObject({
-        code: "AGENT_SELECTION_REQUIRED",
-        hint: expect.stringContaining("agents.defaults.systemAgent.agentId"),
-      });
-      await expect(failedRun).rejects.not.toThrow("--agent");
-      expect(runMessageActionMock).not.toHaveBeenCalled();
+    const failedRun = runMessageCommand({ dryRun: false });
+    await expect(failedRun).rejects.toMatchObject({
+      code: "AGENT_SELECTION_REQUIRED",
+      hint: expect.stringContaining("agents.defaults.systemAgent.agentId"),
+    });
+    await expect(failedRun).rejects.not.toThrow("--agent");
+    expect(runMessageActionMock).not.toHaveBeenCalled();
 
-      const effectiveConfig = {
-        agents: {
-          ...ownerlessConfig.agents,
-          defaults: { systemAgent: { agentId: "ops" } },
-        },
-      };
-      mockResolvedCommandConfig({
-        rawConfig: {},
-        resolvedConfig: effectiveConfig,
-        diagnostics: [],
-      });
+    const effectiveConfig = {
+      agents: {
+        ...ownerlessConfig.agents,
+        defaults: { systemAgent: { agentId: "ops" } },
+      },
+    };
+    mockResolvedCommandConfig({
+      rawConfig: {},
+      resolvedConfig: effectiveConfig,
+      diagnostics: [],
+    });
 
-      await runMessageCommand({ dryRun });
+    await runMessageCommand({ dryRun: false });
 
-      expect(readOnlyMessageActionCall().cfg).toBe(effectiveConfig);
-      expect(readOnlyMessageActionCall().agentId).toBe("ops");
-    },
-  );
+    expect(readOnlyMessageActionCall().cfg).toBe(effectiveConfig);
+    expect(readOnlyMessageActionCall().agentId).toBe("ops");
+  });
 
-  it("normalizes poll actions and sender ownership before dispatch", async () => {
+  it("normalizes poll actions before dispatch", async () => {
     await runMessageCommand({
       action: "poll",
       channel: "telegram",
       target: "123456789",
       pollQuestion: "Ship it?",
       pollOption: ["Yes", "No"],
-      senderIsOwner: false,
     });
 
     const actionCall = readOnlyMessageActionCall();
     expect(actionCall.action).toBe("poll");
-    expect(actionCall.senderIsOwner).toBe(false);
     expect(actionCall.params.channel).toBe("telegram");
     expect(actionCall.params.target).toBe("123456789");
     expect(actionCall.params.pollQuestion).toBe("Ship it?");

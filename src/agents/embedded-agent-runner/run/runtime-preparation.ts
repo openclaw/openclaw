@@ -1,7 +1,11 @@
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { resolveProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
+import { resolveProviderModelProfilePolicy } from "../../../plugins/provider-model-profiles.js";
+import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolvePreparedModelThinkingCompat } from "../../model-catalog-lookup.js";
+import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
+import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { resolveProviderEndpoint } from "../../provider-attribution.js";
 import { getModelProviderRequestRouteFacts } from "../../provider-request-config.js";
@@ -11,8 +15,9 @@ import {
 } from "../../runtime-plan/credential-scoped-model.js";
 import {
   canRunPreparedAgentRuntimeAuthAttempt,
-  type PreparedAgentRuntimeAuthAttempt,
+  createAuthProfileCooldownError,
 } from "../../runtime-plan/prepare-auth.js";
+import type { PreparedAgentRuntimeAuthAttempt } from "../../runtime-plan/types.js";
 import { resolveCandidateThinkingLevel } from "../../thinking-runtime.js";
 import { log } from "../logger.js";
 import {
@@ -30,6 +35,7 @@ import { resolveInitialThinkLevel } from "./runtime-resolution.js";
 
 export async function prepareEmbeddedRunTransport(input: {
   assertCurrent: () => void;
+  getAuthDeadline?: () => CommandQueueTaskDeadline | undefined;
   runParams: RunEmbeddedAgentInternalParams;
   sessionAdmission?: Parameters<typeof resolveEmbeddedRunModelSetup>[0]["sessionAdmission"];
   provider: string;
@@ -52,6 +58,7 @@ export async function prepareEmbeddedRunTransport(input: {
     modelId: string;
     api: string;
     harnessId: string;
+    preparedModelProfile: PreparedCandidateModelProfile;
   };
 }) {
   const params = input.runParams;
@@ -200,8 +207,58 @@ export async function prepareEmbeddedRunTransport(input: {
   let { activePreparedAuthPlan } = preparedAuthPlan;
   preparedThinkingCapabilityReady = true;
   applyResolvedRuntimeModel(models.runtime);
-  const genericCompactionRecoveryAllowed = !pluginHarnessOwnsTransport;
+  const prepareProviderRuntimeHandle = () => {
+    const routeFacts = getModelProviderRequestRouteFacts(models.effective);
+    const fallbackEndpointClass = routeFacts
+      ? undefined
+      : resolveProviderEndpoint(models.effective.baseUrl, pluginMetadataSnapshot?.owners)
+          .endpointClass;
+    const providerOwner =
+      routeFacts?.providerOwner ??
+      (fallbackEndpointClass &&
+      !["default", "invalid", "local", "custom"].includes(fallbackEndpointClass)
+        ? fallbackEndpointClass
+        : undefined);
+    return {
+      ...resolveProviderRuntimePluginHandle({
+        provider,
+        providerOwner,
+        modelId,
+        config: params.config,
+        workspaceDir: input.workspaceDir,
+        env: process.env,
+        ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
+      }),
+      modelId,
+      prepared: true as const,
+    };
+  };
+  let profileRuntimeHandle = prepareProviderRuntimeHandle();
+  const prepareModelProfile = (previous?: PreparedCandidateModelProfile) =>
+    input.refreshTransport?.preparedModelProfile ??
+    prepareCandidateModelProfile({
+      provider,
+      modelId,
+      wireModelId: models.effective.id,
+      modelParams: models.effective.params,
+      runtime: agentHarness.id,
+      policy: resolveProviderModelProfilePolicy({
+        provider,
+        runtimeHandle: profileRuntimeHandle,
+      }),
+      previous,
+    });
+  let preparedModelProfile = prepareModelProfile(params.preparedModelProfile);
+  const genericCompactionRecoveryAllowed =
+    !pluginHarnessOwnsTransport && !params.disableCompactionRecovery;
   const profileCandidates = preparedAuthAttempts.map((attempt) => attempt.profileId);
+  const profileCooldownError = () =>
+    createAuthProfileCooldownError({
+      store: attemptAuthProfileStore,
+      provider,
+      modelId,
+      profileIds: profileCandidates.filter((id): id is string => Boolean(id)),
+    });
   const forwardedPluginHarnessProfileId = pluginHarnessOwnsTransport
     ? activePreparedAuthPlan.forwardedAuthProfileId
     : undefined;
@@ -212,6 +269,8 @@ export async function prepareEmbeddedRunTransport(input: {
     provider,
     modelId,
     model: models.effective,
+    agentRuntime: agentHarness.id,
+    preparedModelProfile,
   });
   const initialThinkLevel = modelSelectionChangedByHook
     ? (resolveCandidateThinkingLevel({
@@ -270,9 +329,7 @@ export async function prepareEmbeddedRunTransport(input: {
         priorProfileAttempted: preparedProfileAttempted,
       })
     ) {
-      throw new Error(
-        `Prepared direct auth fallback cannot bypass unavailable profiles for ${provider}/${modelId}.`,
-      );
+      throw profileCooldownError();
     }
     const modelDecision = resolveCredentialScopedAuthAttemptModelDecision({
       attempt,
@@ -300,6 +357,8 @@ export async function prepareEmbeddedRunTransport(input: {
       commit() {
         applyResolvedRuntimeModel(nextRuntimeModel, nextResolvedModel);
         activePreparedAuthPlan = attempt.plan;
+        profileRuntimeHandle = prepareProviderRuntimeHandle();
+        preparedModelProfile = prepareModelProfile(preparedModelProfile);
       },
     };
   };
@@ -332,7 +391,6 @@ export async function prepareEmbeddedRunTransport(input: {
     authStorage,
     profileCandidates,
     lockedProfileId,
-    authProfileBinding: params.authProfileBinding,
     initialThinkLevel,
     attemptedThinking,
     fallbackConfigured: input.fallbackConfigured,
@@ -343,181 +401,166 @@ export async function prepareEmbeddedRunTransport(input: {
     provider,
     modelId,
     state: authState,
+    assertCurrent: input.assertCurrent,
+    signal: params.abortSignal,
+    timeoutMs: params.timeoutMs,
+    getDeadline: input.getAuthDeadline,
     ...(prepareModelForAuthProfile ? { prepareModelForAuthProfile } : {}),
     log,
   });
-  const admitAuthProfile = createEmbeddedAuthProfileAdmission({
-    authStore: attemptAuthProfileStore,
-    profileCandidates,
-    lockedProfileId,
-    modelId,
-    provider,
-    log,
-    allowTransientCooldownProbe: params.allowTransientCooldownProbe === true,
-  });
-  const advancePluginHarnessAuthAttempt = async (): Promise<boolean> => {
-    if (!pluginHarnessOwnsTransport) {
-      return false;
-    }
-    let nextIndex = authState.profileIndex + 1;
-    while (nextIndex < preparedAuthAttempts.length) {
-      const candidateIndex = nextIndex++;
-      const candidateAttempt = preparedAuthAttempts[candidateIndex];
-      // Harness-owned auth shares the controller's run-local exhaustion invariant.
-      authState.profileIndex = candidateIndex;
-      if (!candidateAttempt) {
-        continue;
-      }
-      const candidate = candidateAttempt.profileId;
-      if (!admitAuthProfile(candidate)) {
-        continue;
-      }
-      if (
-        !canRunPreparedAgentRuntimeAuthAttempt({
-          attempt: candidateAttempt,
-          priorProfileAttempted: preparedProfileAttempted,
-        })
-      ) {
-        authState.profileIndex = preparedAuthAttempts.length;
+  try {
+    const admitAuthProfile = createEmbeddedAuthProfileAdmission({
+      authStore: attemptAuthProfileStore,
+      profileCandidates,
+      lockedProfileId,
+      modelId,
+      provider,
+      log,
+      allowTransientCooldownProbe: params.allowTransientCooldownProbe === true,
+    });
+    const advancePluginHarnessAuthAttempt = async (): Promise<boolean> => {
+      if (!pluginHarnessOwnsTransport) {
         return false;
       }
-      if (candidateAttempt.plan.modelRoute?.authRequirement === "api-key") {
-        try {
-          await authController.applyAuthProfileCandidate(candidate, candidateIndex);
-        } catch {
+      let nextIndex = authState.profileIndex + 1;
+      while (nextIndex < preparedAuthAttempts.length) {
+        const candidateIndex = nextIndex++;
+        const candidateAttempt = preparedAuthAttempts[candidateIndex];
+        // Harness-owned auth shares the controller's run-local exhaustion invariant.
+        authState.profileIndex = candidateIndex;
+        if (!candidateAttempt) {
           continue;
+        }
+        const candidate = candidateAttempt.profileId;
+        if (!admitAuthProfile(candidate)) {
+          continue;
+        }
+        if (
+          !canRunPreparedAgentRuntimeAuthAttempt({
+            attempt: candidateAttempt,
+            priorProfileAttempted: preparedProfileAttempted,
+          })
+        ) {
+          authState.profileIndex = preparedAuthAttempts.length;
+          return false;
+        }
+        if (candidateAttempt.plan.modelRoute?.authRequirement === "api-key") {
+          try {
+            await authController.applyAuthProfileCandidate(candidate, candidateIndex);
+          } catch {
+            continue;
+          }
+        } else {
+          if (!candidate || candidateAttempt.plan.forwardedAuthProfileId !== candidate) {
+            continue;
+          }
+          const prepared = await prepareAuthAttempt(candidateAttempt);
+          authController.stopRuntimeAuthRefreshTimer();
+          authState.apiKeyInfo = null;
+          authState.runtimeAuthState = null;
+          prepared.commit();
+          authState.lastProfileId = candidate;
+        }
+        authState.thinkLevel = initialThinkLevel;
+        attemptedThinking.clear();
+        return true;
+      }
+      authState.profileIndex = preparedAuthAttempts.length;
+      return false;
+    };
+    const advanceAttemptAuthProfile = pluginHarnessOwnsAuthBootstrap
+      ? advancePluginHarnessAuthAttempt
+      : authController.advanceAuthProfile;
+
+    if (!pluginHarnessOwnsTransport || pluginHarnessNeedsOpenClawAuthBootstrap) {
+      await authController.initializeAuthProfile();
+    } else if (forwardedPluginHarnessProfileId) {
+      const initialAttempt = preparedAuthAttempts[authState.profileIndex];
+      if (
+        !admitAuthProfile(initialAttempt?.kind === "profile" ? initialAttempt.profileId : undefined)
+      ) {
+        if (!(await advancePluginHarnessAuthAttempt())) {
+          throw profileCooldownError();
         }
       } else {
-        if (!candidate || candidateAttempt.plan.forwardedAuthProfileId !== candidate) {
-          continue;
-        }
-        const prepared = await prepareAuthAttempt(candidateAttempt);
-        authController.stopRuntimeAuthRefreshTimer();
-        authState.apiKeyInfo = null;
-        authState.runtimeAuthState = null;
-        prepared.commit();
-        authState.lastProfileId = candidate;
+        preparedProfileAttempted = initialAttempt?.kind === "profile";
+        authState.lastProfileId = forwardedPluginHarnessProfileId;
       }
-      authState.thinkLevel = initialThinkLevel;
-      attemptedThinking.clear();
-      return true;
     }
-    authState.profileIndex = preparedAuthAttempts.length;
-    return false;
-  };
-  const advanceAttemptAuthProfile = pluginHarnessOwnsAuthBootstrap
-    ? advancePluginHarnessAuthAttempt
-    : authController.advanceAuthProfile;
-
-  if (!pluginHarnessOwnsTransport || pluginHarnessNeedsOpenClawAuthBootstrap) {
-    await authController.initializeAuthProfile();
-  } else if (forwardedPluginHarnessProfileId) {
-    const initialAttempt = preparedAuthAttempts[authState.profileIndex];
-    if (
-      !admitAuthProfile(initialAttempt?.kind === "profile" ? initialAttempt.profileId : undefined)
-    ) {
-      if (!(await advancePluginHarnessAuthAttempt())) {
-        throw new Error(
-          `Prepared auth profiles are temporarily unavailable for ${provider}/${modelId}.`,
-        );
-      }
-    } else {
-      preparedProfileAttempted = initialAttempt?.kind === "profile";
-      authState.lastProfileId = forwardedPluginHarnessProfileId;
-    }
-  }
-  input.markStartupStage("auth");
-  input.notifyExecutionPhase("auth", { provider, model: modelId });
-  const routeFacts = getModelProviderRequestRouteFacts(models.effective);
-  const fallbackEndpointClass = routeFacts
-    ? undefined
-    : resolveProviderEndpoint(models.effective.baseUrl, pluginMetadataSnapshot?.owners)
-        .endpointClass;
-  const providerOwner =
-    routeFacts?.providerOwner ??
-    (fallbackEndpointClass &&
-    !["default", "invalid", "local", "custom"].includes(fallbackEndpointClass)
-      ? fallbackEndpointClass
-      : undefined);
-  const providerRuntimeHandle = {
-    ...resolveProviderRuntimePluginHandle({
+    input.markStartupStage("auth");
+    input.notifyExecutionPhase("auth", { provider, model: modelId });
+    // Keep the existing hook-owner lifetime; later retries refresh only profile facts.
+    const providerRuntimeHandle = profileRuntimeHandle;
+    return {
       provider,
-      providerOwner,
       modelId,
-      config: params.config,
-      workspaceDir: input.workspaceDir,
-      env: process.env,
-      ...(pluginMetadataSnapshot ? { pluginMetadataSnapshot } : {}),
-    }),
-    modelId,
-    prepared: true as const,
-  };
-
-  return {
-    provider,
-    modelId,
-    requestedModelId,
-    expectedHarnessArtifact,
-    nativeModelOwned,
-    nativeSessionRuntime,
-    model,
-    authStorage,
-    modelRegistry,
-    attemptAuthProfileStore,
-    lockedProfileId,
-    preferredProfileId,
-    profileCandidates,
-    profileFailureStore: attemptAuthProfileStore,
-    genericCompactionRecoveryAllowed,
-    pluginHarnessOwnsAuthBootstrap,
-    attemptedThinking,
-    advanceAttemptAuthProfile,
-    maybeRefreshRuntimeAuthForAuthError: authController.maybeRefreshRuntimeAuthForAuthError,
-    stopRuntimeAuthRefreshTimer: authController.stopRuntimeAuthRefreshTimer,
-    getApiKeyInfo: () => authState.apiKeyInfo,
-    setThinkLevel: (next: ThinkLevel) => {
-      authState.thinkLevel = next;
-    },
-    resolveRunAttemptAuthProfileStore: (): AuthProfileStore => {
-      if (!pluginHarnessOwnsTransport) {
-        return attemptAuthProfileStore;
-      }
-      const activeProfileIds = activePreparedAuthPlan.modelRoute
-        ? [
-            activePreparedAuthPlan.forwardedAuthProfileId,
-            ...(activePreparedAuthPlan.forwardedAuthProfileCandidateIds ?? []),
-          ]
-        : [authState.lastProfileId];
-      return createScopedAuthProfileStore(
-        attemptAuthProfileStore,
-        activeProfileIds.filter((profileId): profileId is string => Boolean(profileId)),
-      );
-    },
-    snapshot: () => ({
-      agentHarness,
-      pluginHarnessOwnsTransport,
-      effectiveModel: models.effective,
-      modelContextWindow: models.runtime.contextWindow,
-      contextTokenBudget: resolvedRuntimeModel.contextTokenBudget,
-      authoredContextTokenCap: resolvedRuntimeModel.authoredContextTokenCap,
-      contextWindowInfo: resolvedRuntimeModel.contextWindowInfo,
-      outerContextTokenMeta: {
-        contextTokens: resolvedRuntimeModel.contextTokenBudget,
-        contextTokensSource: resolvedRuntimeModel.contextTokensSource,
+      requestedModelId,
+      expectedHarnessArtifact,
+      nativeModelOwned,
+      nativeSessionRuntime,
+      model,
+      authStorage,
+      modelRegistry,
+      attemptAuthProfileStore,
+      lockedProfileId,
+      preferredProfileId,
+      profileCandidates,
+      profileFailureStore: attemptAuthProfileStore,
+      genericCompactionRecoveryAllowed,
+      pluginHarnessOwnsAuthBootstrap,
+      attemptedThinking,
+      advanceAttemptAuthProfile,
+      maybeRefreshRuntimeAuthForAuthError: authController.maybeRefreshRuntimeAuthForAuthError,
+      stopRuntimeAuthRefreshTimer: authController.close,
+      getApiKeyInfo: () => authState.apiKeyInfo,
+      setThinkLevel: (next: ThinkLevel) => {
+        authState.thinkLevel = next;
       },
-      activePreparedAuthPlan: authState.apiKeyInfo
-        ? {
-            ...activePreparedAuthPlan,
-            selectedAuthMode: authState.apiKeyInfo.mode,
-            selectedAuthFlow: authState.apiKeyInfo.authFlow,
-          }
-        : activePreparedAuthPlan,
-      thinkLevel: authState.thinkLevel,
-      apiKeyInfo: authState.apiKeyInfo,
-      lastProfileId: authState.lastProfileId,
-      runtimeAuthState: authState.runtimeAuthState,
-      pluginMetadataSnapshot,
-      providerRuntimeHandle,
-    }),
-  };
+      resolveRunAttemptAuthProfileStore: (): AuthProfileStore => {
+        if (!pluginHarnessOwnsTransport) {
+          return attemptAuthProfileStore;
+        }
+        const activeProfileIds = activePreparedAuthPlan.modelRoute
+          ? [
+              activePreparedAuthPlan.forwardedAuthProfileId,
+              ...(activePreparedAuthPlan.forwardedAuthProfileCandidateIds ?? []),
+            ]
+          : [authState.lastProfileId];
+        return createScopedAuthProfileStore(
+          attemptAuthProfileStore,
+          activeProfileIds.filter((profileId): profileId is string => Boolean(profileId)),
+        );
+      },
+      snapshot: () => ({
+        agentHarness,
+        pluginHarnessOwnsTransport,
+        effectiveModel: models.effective,
+        modelContextWindow: models.runtime.contextWindow,
+        contextTokenBudget: resolvedRuntimeModel.contextTokenBudget,
+        authoredContextTokenCap: resolvedRuntimeModel.authoredContextTokenCap,
+        contextWindowInfo: resolvedRuntimeModel.contextWindowInfo,
+        outerContextTokenMeta: {
+          contextTokens: resolvedRuntimeModel.contextTokenBudget,
+          contextTokensSource: resolvedRuntimeModel.contextTokensSource,
+        },
+        activePreparedAuthPlan: authState.apiKeyInfo
+          ? {
+              ...activePreparedAuthPlan,
+              selectedAuthMode: authState.apiKeyInfo.mode,
+              selectedAuthFlow: authState.apiKeyInfo.authFlow,
+            }
+          : activePreparedAuthPlan,
+        thinkLevel: authState.thinkLevel,
+        apiKeyInfo: authState.apiKeyInfo,
+        lastProfileId: authState.lastProfileId,
+        runtimeAuthState: authState.runtimeAuthState,
+        pluginMetadataSnapshot,
+        providerRuntimeHandle,
+        preparedModelProfile,
+      }),
+    };
+  } catch (error) {
+    authController.close();
+    throw error;
+  }
 }

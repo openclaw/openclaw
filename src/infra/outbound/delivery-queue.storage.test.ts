@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { assert, describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -24,6 +25,7 @@ import {
   failDelivery,
   failDeliveryAfterPlatformSend,
   failDeliveryBeforePlatformSend,
+  failChatDeliveries,
   loadPendingDelivery,
   loadUnfinishedDeliveries,
   markDeliveryPlatformOutcomeUnknown,
@@ -49,6 +51,8 @@ describe("delivery-queue storage", () => {
     enqueueDelivery(textDelivery(params), tmpDir());
   const openDb = () =>
     openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: tmpDir() } });
+  const enqueueStable = (id: string, params: Parameters<typeof textDelivery>[0]) =>
+    enqueueDeliveryOnce(textDelivery(params), id, tmpDir());
   async function rejectLostClaims(id: string, operations: (() => Promise<unknown>)[]) {
     for (const operation of operations) {
       await expect(operation()).rejects.toThrow(`Delivery platform claim was lost: ${id}`);
@@ -117,14 +121,10 @@ describe("delivery-queue storage", () => {
     const stateDir = tmpDir();
     const id = "cron-direct-delivery:v1:fenced-stale-terminal-media";
     const artifact = await createMedia("000000000090", "newer owner still needs these bytes");
-    await enqueueDeliveryOnce(
-      textDelivery({
-        payloads: [{ text: "x".repeat(64 * 1024), mediaUrl: artifact, audioAsVoice: true }],
-        completionRetention,
-      }),
-      id,
-      stateDir,
-    );
+    await enqueueStable(id, {
+      payloads: [{ text: "x".repeat(64 * 1024), mediaUrl: artifact, audioAsVoice: true }],
+      completionRetention,
+    });
     const unclaimedSnapshot = await loadPendingDelivery(id, stateDir);
     assert(unclaimedSnapshot, "test invariant: the unclaimed bounded row must be readable");
     const firstAttemptId = await claimDeliveryPlatformSendAttempt(id, stateDir);
@@ -255,6 +255,30 @@ describe("delivery-queue storage", () => {
     expect(readQueuedEntry(tmpDir(), id).preparedBatch).toEqual(preparedBatch);
   });
 
+  it("dead-letters only a deleted chat's unsent replies", async () => {
+    const stateDir = tmpDir();
+    const generation = (sessionKey: string) =>
+      chatRef({ agentId: "main", storePath: "/store", sessionKey });
+    const enqueueFor = (sessionKey: string) =>
+      enqueueTextDelivery({
+        payloads: [{ text: sessionKey }],
+        sessionGeneration: generation(sessionKey),
+      });
+    const deleted = await enqueueFor("agent:main:deleted");
+    const sending = await enqueueFor("agent:main:deleted");
+    const kept = await enqueueFor("agent:main:kept");
+    const claimId = await claimDeliveryPlatformSendAttempt(sending, stateDir);
+    assert(claimId, "test invariant: the send must own its row");
+    await markDeliveryPlatformSendAttemptStarted(sending, stateDir, undefined, claimId);
+
+    await failChatDeliveries({ agentId: "main", sessionKey: "agent:main:deleted" }, stateDir);
+
+    expect((await loadUnfinishedDeliveries(stateDir)).map((entry) => entry.id).toSorted()).toEqual(
+      [sending, kept].toSorted(),
+    );
+    expect(await loadPendingDelivery(deleted, stateDir)).toBeNull();
+  });
+
   it("atomically reserves delivery attempts up to the producer budget", async () => {
     const id = await enqueueTextDelivery({
       payloads: [{ text: "attempt-budget" }],
@@ -275,30 +299,68 @@ describe("delivery-queue storage", () => {
     expect(readQueuedEntry(tmpDir(), id).attemptCount).toBe(2);
   });
 
-  it("claimless ack rejects a live-claimed row instead of deleting it", async () => {
-    const stateDir = tmpDir();
-    const id = await enqueueTextDelivery({
-      to: "+1",
-      payloads: [{ text: "claimless-ack-guard" }],
-    });
-    const attemptId = await claimDeliveryPlatformSendAttempt(id, stateDir);
-    assert(attemptId, "test invariant: the unclaimed row must accept a platform claim");
-    await expect(ackDelivery(id, stateDir)).rejects.toThrow(
-      `Delivery platform claim was lost: ${id}`,
-    );
-    const pending = await loadPendingDelivery(id, stateDir);
-    expect(pending).toMatchObject({ id, producerClaimId: attemptId });
-    expect(readStatus(id)).toBe("pending");
-  });
+  it.each(
+    ["producer_claimed", "send_attempt_started"].flatMap((stage) =>
+      [undefined, "permanent" as const].map((retention) => ({ stage, retention })),
+    ),
+  )(
+    "preserves claimed custody for $stage with $retention retention",
+    async ({ stage, retention }) => {
+      const stateDir = tmpDir();
+      const content = "the current delivery owner still needs these bytes";
+      const artifact = await createMedia("000000000092", content);
+      const id = await enqueueTextDelivery({
+        payloads: [{ text: "claimless-ack-guard", mediaUrl: artifact }],
+        completionRetention: retention,
+      });
+      const attemptId = await claimDeliveryPlatformSendAttempt(id, stateDir);
+      assert(attemptId, "test invariant: the unclaimed row must accept a platform claim");
+      if (stage === "send_attempt_started") {
+        await markDeliveryPlatformSendAttemptStarted(id, stateDir, undefined, attemptId);
+      }
+      const pending = await loadPendingDelivery(id, stateDir);
+      assert(pending, "test invariant: the claimed delivery must be pending");
+      expect(pending.recoveryState).toBe(stage);
+      const stored = readQueuedEntry(stateDir, id);
+      for (const options of [
+        undefined,
+        {},
+        { expectedPlatformSendAttemptId: null },
+        { expectedPlatformSendAttemptId: "foreign-claim" },
+      ]) {
+        const failure = await ackDelivery(id, stateDir, options).catch((error: unknown) => error);
+
+        expect(readStatus(id)).toBe("pending");
+        expect(readQueuedEntry(stateDir, id)).toEqual(stored);
+        expect(await loadPendingDelivery(id, stateDir)).toEqual(pending);
+        expect(await fs.readFile(artifact, "utf8")).toBe(content);
+        expect(failure).toBeInstanceOf(Error);
+        expect(failure).toHaveProperty("message", `Delivery platform claim was lost: ${id}`);
+      }
+
+      await ackDelivery(id, stateDir, { expectedPlatformSendAttemptId: attemptId });
+      expect(await loadPendingDelivery(id, stateDir)).toBeNull();
+      await expect(fs.stat(artifact)).rejects.toMatchObject({ code: "ENOENT" });
+      if (retention) {
+        expect(readStatus(id)).toBe("completed");
+        expect(readQueuedEntry(stateDir, id)).toMatchObject({
+          completionRetention: retention,
+          recoveryState: "completed_permanent",
+        });
+        expect(readQueuedEntry(stateDir, id)).not.toHaveProperty("preparedBatch");
+      } else {
+        expect(readStatus(id)).toBeUndefined();
+      }
+    },
+  );
 
   it("claimless ack reads the current retention policy only once", async () => {
     const stateDir = tmpDir();
     const id = "cron-direct-delivery:v1:claimless-current-retention";
-    await enqueueDeliveryOnce(
-      textDelivery({ payloads: [{ text: "retained receipt" }], completionRetention: "permanent" }),
-      id,
-      stateDir,
-    );
+    await enqueueStable(id, {
+      payloads: [{ text: "retained receipt" }],
+      completionRetention: "permanent",
+    });
     const database = openDb();
     updateDeliveryQueueEntryInDatabase(database, OUTBOUND_DELIVERY_QUEUE_NAME, id, (entry) => ({
       ...entry,
@@ -332,17 +394,13 @@ describe("delivery-queue storage", () => {
   it("preserves and renews the exact explicit owner after an ambiguous platform outcome", async () => {
     const stateDir = tmpDir();
     const id = "cron-direct-delivery:v1:unknown-owner-lease";
-    await enqueueDeliveryOnce(
-      {
-        channel: "forum",
-        to: "123",
-        payloads: [{ text: "test" }],
-        completionRetention,
-        requiresProducerClaim: true,
-      },
-      id,
-      stateDir,
-    );
+    await enqueueStable(id, {
+      channel: "forum",
+      to: "123",
+      payloads: [{ text: "test" }],
+      completionRetention,
+      requiresProducerClaim: true,
+    });
     const claimId = await claimDeliveryPlatformSendAttempt(id, stateDir);
     assert(claimId, "test invariant: explicit producer must own the stable row");
     await markDeliveryPlatformSendAttemptStarted(id, stateDir, undefined, claimId);
@@ -403,14 +461,10 @@ describe("delivery-queue storage", () => {
       vi.setSystemTime(1_000);
       const artifact = await createMedia("000000000091", "private rejected media");
       const id = "stable-rejected-after-crash-claim";
-      await enqueueDeliveryOnce(
-        textDelivery({
-          payloads: [{ mediaUrl: artifact, audioAsVoice: true }],
-          requiresProducerClaim: true,
-        }),
-        id,
-        tmpDir(),
-      );
+      await enqueueStable(id, {
+        payloads: [{ mediaUrl: artifact, audioAsVoice: true }],
+        requiresProducerClaim: true,
+      });
       const claimId = await claimDeliveryPlatformSendAttempt(id, tmpDir());
       assert(claimId, "test invariant: stable rejection must own a producer claim");
       vi.setSystemTime(60_000);
@@ -453,25 +507,21 @@ describe("delivery-queue storage", () => {
   });
   it("retains a minimal stable fence that later producers cannot replace", async () => {
     const id = "stable-failed-delivery";
-    await enqueueDeliveryOnce(
-      {
-        channel: "workspace",
-        to: "#general",
-        payloads: [{ text: "private stable payload" }],
-      },
-      id,
-      tmpDir(),
-    );
+    await enqueueStable(id, {
+      channel: "workspace",
+      to: "#general",
+      payloads: [{ text: "private stable payload" }],
+    });
     await moveToFailed(id, tmpDir());
     await ackDelivery(id, tmpDir());
     expect(readStatus(id)).toBe("failed");
     expect(readQueuedEntry(tmpDir(), id)).toEqual(failedFence(id, expect.any(Number)));
     await expect(
-      enqueueDeliveryOnce(
-        { channel: "workspace", to: "#general", payloads: [{ text: "replacement" }] },
-        id,
-        tmpDir(),
-      ),
+      enqueueStable(id, {
+        channel: "workspace",
+        to: "#general",
+        payloads: [{ text: "replacement" }],
+      }),
     ).resolves.toEqual({ id, created: false });
   });
 });

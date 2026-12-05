@@ -20,14 +20,25 @@ export type CodeModeFailureContext = {
   codeModeRunId?: string;
   workerId?: string;
   failurePhase: string;
+  stoppedByOwner?: boolean;
   failureCode?: string;
   bridgeDispatchStarted?: boolean;
   bridgeRequestId?: string;
   bridgeMethod?: string;
+  callableName?: string;
+  validationReason?: string;
+  schemaField?: string;
 };
 
 /** Record failure categories and correlation without message or tool content. */
-export function logCodeModeFailure(error: unknown, context: CodeModeFailureContext): void {
+export function logCodeModeFailure(
+  error: unknown,
+  { stoppedByOwner, ...context }: CodeModeFailureContext,
+): void {
+  if (stoppedByOwner) {
+    failureLog.debug("Code Mode interrupted by Stop", context);
+    return;
+  }
   const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
   const level =
     context.failurePhase === "guest" ||
@@ -38,7 +49,12 @@ export function logCodeModeFailure(error: unknown, context: CodeModeFailureConte
     context.failureCode === "store_type"
       ? "warn"
       : "error";
-  failureLog[level]("Code Mode execution failed", {
+  // The guest can catch a bridge rejection and still finish the cell successfully.
+  const message =
+    context.failurePhase === "bridge"
+      ? "Code Mode bridge request failed"
+      : "Code Mode execution failed";
+  failureLog[level](message, {
     ...context,
     errorCode:
       extractErrorCode(cause) === "ERR_WORKER_OUT_OF_MEMORY"
@@ -49,11 +65,6 @@ export function logCodeModeFailure(error: unknown, context: CodeModeFailureConte
   });
 }
 
-type CodeModeDiagnosticFields = Record<
-  string,
-  boolean | number | string | readonly string[] | undefined
->;
-
 export function isCodeModeDiagnosticEnabled(): boolean {
   return isTruthyEnvValue(process.env.OPENCLAW_DEBUG_CODE_MODE);
 }
@@ -61,7 +72,7 @@ export function isCodeModeDiagnosticEnabled(): boolean {
 export function logCodeModeDiagnostic(
   log: Pick<SubsystemLogger, "info">,
   boundary: string,
-  fields: CodeModeDiagnosticFields,
+  fields: Record<string, boolean | number | string | readonly string[] | undefined>,
 ): void {
   if (!isCodeModeDiagnosticEnabled()) {
     return;

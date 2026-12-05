@@ -3,15 +3,22 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { WORKER_LIVE_EVENT_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/index.js";
+import { WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_GATEWAY_TOOL_METHODS } from "../../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import {
   WORKER_INFERENCE_PROTOCOL_FEATURE,
   WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
 } from "../../../../packages/gateway-protocol/src/schema/worker-inference.js";
+import {
+  WORKER_TURN_ADMISSION_METHOD,
+  WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
+} from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import { validateWorkerAdmissionResponseFrame } from "../../../../packages/gateway-protocol/src/worker-response-validators.js";
 import { createNoisyPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { prepareSystemAgentRunAdmission } from "../../../agents/admitted-run-context.js";
 import { prepareCoreToolPolicy } from "../../../agents/prepared-tool-surface.js";
 import type { SessionPlacementTurnParams } from "../../../agents/session-placement-admission.js";
+import { collectToolAuditEvents } from "../../../agents/tool-attempt-events.test-support.js";
 import { createToolSurfacePresentationForTest } from "../../../agents/tool-surface-plan.test-support.js";
 import {
   beginGatewayRestartSignalAdmission,
@@ -48,6 +55,102 @@ import { buildWorkerHello } from "./worker-connection-frames.js";
 
 describe("dedicated worker websocket protocol", () => {
   setupWorkerProtocolTestState();
+
+  const observationIdentity = {
+    ...ATTACHED_IDENTITY,
+    protocolFeatures: [...HANDSHAKE.protocolFeatures, "worker-model-observation-v1"],
+  };
+
+  it("reserves the full ordinary frame budget during observation bursts and rejects extra fields", async () => {
+    const harness = attachHarness({ identity: observationIdentity });
+    const report = vi.fn(async () => ({ ok: true, result: { recorded: true } }));
+    Object.assign(harness.service, { observeModel: report });
+    await admit(harness);
+    expect(harness.responses[0]).not.toHaveProperty("payload.reportModelCalls");
+    const observation = {
+      runEpoch: 1,
+      occurredAtMs: 1,
+      modelCallId: "00112233-4455-4677-8899-aabbccddeeff",
+      stage: "attempt",
+      attempt: 1,
+      httpStatus: 503,
+    };
+    for (let i = 0; i < 20; i++) {
+      harness.sendRequest("worker.model.observe", observation, `obs-${i}`);
+    }
+    for (let i = 0; i < 16; i++) {
+      harness.sendRequest("worker.heartbeat", { sentAtMs: 1, status: "busy" }, `hb-${i}`);
+    }
+    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(25));
+    expect(harness.close).not.toHaveBeenCalled();
+    expect(harness.logGateway.warn).toHaveBeenCalledExactlyOnceWith(
+      "worker model observation queue full",
+    );
+    for (const invalid of [
+      { sessionId: "other-turn" },
+      { body: "private" },
+      { transportError: true },
+      { attempt: 0 },
+      { httpStatus: 700 },
+      { stage: "succeeded" },
+    ]) {
+      harness.sendRequest("worker.model.observe", { ...observation, ...invalid });
+    }
+    await waitForWorkerProtocol(() => expect(harness.responses).toHaveLength(31));
+    expect(report).toHaveBeenCalledTimes(8);
+    expect(harness.responses.slice(-6)).toEqual(
+      Array(6).fill(expect.objectContaining({ ok: false })),
+    );
+    expect(JSON.stringify(harness.responses)).not.toContain("private");
+  });
+
+  it("rejects non-request observation spoofs and parses JSON null once", async () => {
+    const harness = attachHarness({ identity: observationIdentity });
+    await admit(harness);
+    harness.sendFrame({ type: "event", method: "worker.model.observe" });
+    await waitForWorkerProtocol(() =>
+      expect(harness.close).toHaveBeenCalledWith(1008, "invalid-frame"),
+    );
+    const nullHarness = attachHarness({ identity: observationIdentity });
+    await admit(nullHarness);
+    using nullParseSpy = vi.spyOn(JSON, "parse");
+    nullHarness.sendFrame(null);
+    await waitForWorkerProtocol(() =>
+      expect(nullHarness.close).toHaveBeenCalledWith(1008, "invalid-frame"),
+    );
+    expect(nullParseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { attached: true, supportsAttempts: true, subscribed: true, observe: true },
+    { attached: true, supportsAttempts: true, subscribed: false, observe: false },
+    { attached: true, supportsAttempts: false, subscribed: true, observe: false },
+    { attached: false, supportsAttempts: true, subscribed: true, observe: false },
+  ])(
+    "negotiates tool attempts in worker hello %j",
+    async ({ attached, supportsAttempts, subscribed, observe }) => {
+      using audit = subscribed ? collectToolAuditEvents() : undefined;
+      const identity = attached ? ATTACHED_IDENTITY : IDENTITY;
+      const harness = attachHarness({
+        identity: {
+          ...identity,
+          protocolFeatures: supportsAttempts
+            ? [...identity.protocolFeatures, WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE]
+            : identity.protocolFeatures,
+        },
+      });
+      await admit(harness);
+      const response = harness.responses[0];
+      expect(validateWorkerAdmissionResponseFrame(response)).toBe(true);
+      expect(response).toMatchObject({ ok: true, payload: { type: "worker-hello-ok" } });
+      if (observe) {
+        expect(response).toHaveProperty("payload.observeToolAttempts", true);
+      } else {
+        expect(response).not.toHaveProperty("payload.observeToolAttempts");
+      }
+      expect(audit?.events ?? []).toHaveLength(0);
+    },
+  );
 
   it.each([
     WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES,
@@ -301,6 +404,49 @@ describe("dedicated worker websocket protocol", () => {
     expect(unsupported.service.startInference).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "requires negotiated admission for prompt-sized frames (%s)",
+    async (supported) => {
+      vi.useFakeTimers();
+      const identity = {
+        ...ATTACHED_IDENTITY,
+        protocolFeatures: [
+          ...HANDSHAKE.protocolFeatures.filter(
+            (feature) => feature !== WORKER_INFERENCE_PROTOCOL_FEATURE,
+          ),
+          ...(supported ? [WORKER_TURN_ADMISSION_PROTOCOL_FEATURE] : []),
+        ],
+      };
+      const harness = attachHarness({ identity });
+      const admitTurn = vi.fn(async () => ({
+        ok: true as const,
+        result: { outcome: "allow" as const, baseLeafId: "entry-1" },
+      }));
+      Object.assign(harness.service, { admitTurn });
+      harness.sendConnect();
+      await vi.advanceTimersByTimeAsync(0);
+      const request = {
+        runEpoch: 1,
+        systemPrompt: supported ? "x".repeat(65_536) : "system",
+        prompt: "hello",
+        messages: [{ role: "user", content: "hello", timestamp: 1 }],
+      };
+      harness.sendRequest(WORKER_TURN_ADMISSION_METHOD, request);
+      await vi.advanceTimersByTimeAsync(0);
+      if (supported) {
+        expect(harness.responses[1]).toMatchObject({
+          ok: true,
+          payload: { outcome: "allow", baseLeafId: "entry-1" },
+        });
+        expect(admitTurn).toHaveBeenCalledWith(identity, request);
+        expect(harness.close).not.toHaveBeenCalled();
+      } else {
+        expect(harness.close).toHaveBeenCalledWith(1008, "method-not-allowed");
+        expect(admitTurn).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("acknowledges inference before forwarding synchronous stream frames", async () => {
     const harness = attachHarness({
       identity: ATTACHED_IDENTITY,
@@ -326,7 +472,7 @@ describe("dedicated worker websocket protocol", () => {
     expect(harness.service.cancelInference).toHaveBeenCalledWith(ATTACHED_IDENTITY, INFERENCE_IDS);
   });
 
-  it("admits large image transcript frames without enlarging control or text budgets", async () => {
+  it("admits large mixed transcripts while retaining the transport and control ceilings", async () => {
     const image = {
       type: "image",
       data: createNoisyPngBuffer(256, 256).toString("base64"),
@@ -342,7 +488,7 @@ describe("dedicated worker websocket protocol", () => {
           toolCallId: "read-image",
           timestamp: 1,
           isError: false,
-          content: [image],
+          content: [image, { type: "text", text: "x".repeat(80_000) }],
         },
       ],
     };
@@ -360,7 +506,10 @@ describe("dedicated worker websocket protocol", () => {
           messages: [
             {
               ...transcript.messages[0],
-              content: [image, { type: "text", text: "x".repeat(64 * 1024) }],
+              content: [
+                image,
+                { type: "text", text: "x".repeat(WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) },
+              ],
             },
           ],
         },
@@ -499,112 +648,149 @@ describe("dedicated worker websocket protocol", () => {
   });
 
   it.each([
-    { scenario: "an already-admitted unaudited worker", fence: "none", accepted: true },
-    { scenario: "a worker whose exact admitted run closed", fence: "run", accepted: false },
-    { scenario: "a worker whose exact placement closed", fence: "placement", accepted: false },
-    { scenario: "a worker during a restart signal", fence: "restart", accepted: false },
-  ] as const)("handles $scenario while suspension drains", async ({ fence, accepted }) => {
-    const templateClaim = ATTACHED_IDENTITY.turnClaim;
-    if (!templateClaim) {
-      throw new Error("expected attached worker turn claim");
-    }
-    const preparedRunAdmission = prepareSystemAgentRunAdmission(
-      {},
-      templateClaim.runId,
-      "main",
-      "test.worker-suspension",
-    );
-    const stateDir = await fs.mkdtemp(
-      path.join(await fs.realpath(os.tmpdir()), "openclaw-worker-suspension-"),
-    );
-    const database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: stateDir } });
-    const placements = createWorkerSessionPlacementStore({ database });
-    const session = {
-      sessionId: templateClaim.sessionId,
-      agentId: "main",
-      sessionKey: "agent:main:worker-suspension",
-    };
-    const active = await advancePlacementFixtureToActive(placements, database, session);
-    const claim = await placements.claimTurn({
-      ...session,
-      claimId: templateClaim.claimId,
-      runId: templateClaim.runId,
-      owner: placementTurnOwner(active),
-    });
-    const identity = {
-      ...ATTACHED_IDENTITY,
-      environmentId: active.environmentId,
-      ownerEpoch: active.activeOwnerEpoch,
-      turnClaim: claim,
-    };
-    const rootAdmission = tryBeginGatewayRootWorkAdmission();
-    if (!rootAdmission) {
-      throw new Error("expected parent worker turn root admission");
-    }
-    let suspension: ReturnType<typeof tryBeginGatewaySuspendAdmission> = null;
-    let restartSignal: ReturnType<typeof beginGatewayRestartSignalAdmission> = null;
-    try {
-      const { runtimeIdentity } = await rootAdmission.run(() =>
-        prepareWorkerAgentRuntimeIdentity({
-          agentId: session.agentId,
-          placements,
-          runtimeInstanceId: identity.environmentId,
-          sessionKey: session.sessionKey,
-          sessionTarget: {
-            ...session,
-            storePath: path.join(stateDir, "agents", "main", "sessions", "sessions.json"),
-          },
-          promptCacheContext: { boundaryCount: 0 },
-          assertSourceCurrent: () => {},
-          turn: {
-            preparedRunAdmission,
-            runId: claim.runId,
-          } as SessionPlacementTurnParams,
-          turnClaim: claim,
-        }),
+    {
+      scenario: "an already-admitted unaudited worker",
+      phase: "draining",
+      fence: "none",
+      accepted: true,
+    },
+    {
+      scenario: "an already-admitted unaudited worker",
+      phase: "prepared",
+      fence: "none",
+      accepted: true,
+    },
+    {
+      scenario: "a worker whose exact admitted run closed",
+      phase: "draining",
+      fence: "run",
+      accepted: false,
+    },
+    {
+      scenario: "a worker whose exact placement closed",
+      phase: "draining",
+      fence: "placement",
+      accepted: false,
+    },
+    {
+      scenario: "a worker during a restart signal",
+      phase: "draining",
+      fence: "restart",
+      accepted: false,
+    },
+  ] as const)(
+    "handles $scenario while suspension is $phase",
+    async ({ phase, fence, accepted }) => {
+      const templateClaim = ATTACHED_IDENTITY.turnClaim;
+      if (!templateClaim) {
+        throw new Error("expected attached worker turn claim");
+      }
+      const preparedRunAdmission = prepareSystemAgentRunAdmission(
+        {},
+        templateClaim.runId,
+        "main",
+        "test.worker-suspension",
       );
-      expect(runtimeIdentity.executionIdentityToken).toBeUndefined();
-      const harness = attachHarness({ identity });
-      await admit(harness);
-      suspension = tryBeginGatewaySuspendAdmission(() => {});
-      expect(suspension?.drain()).toBe(true);
-      if (fence === "run") {
-        preparedRunAdmission.close();
-      } else if (fence === "placement") {
-        await placements.releaseTurn(claim);
-      } else if (fence === "restart") {
-        restartSignal = beginGatewayRestartSignalAdmission();
-        expect(restartSignal).not.toBeNull();
-      }
-
-      harness.sendRequest("worker.transcript.commit", {
-        ...TRANSCRIPT_COMMIT,
-        runEpoch: identity.ownerEpoch,
+      const stateDir = await fs.mkdtemp(
+        path.join(await fs.realpath(os.tmpdir()), "openclaw-worker-suspension-"),
+      );
+      const database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: stateDir } });
+      const placements = createWorkerSessionPlacementStore({ database });
+      const session = {
+        sessionId: templateClaim.sessionId,
+        agentId: "main",
+        sessionKey: "agent:main:worker-suspension",
+      };
+      const active = await advancePlacementFixtureToActive(placements, database, session);
+      const claim = await placements.claimTurn({
+        ...session,
+        claimId: templateClaim.claimId,
+        runId: templateClaim.runId,
+        owner: placementTurnOwner(active),
       });
+      const identity = {
+        ...ATTACHED_IDENTITY,
+        environmentId: active.environmentId,
+        ownerEpoch: active.activeOwnerEpoch,
+        turnClaim: claim,
+      };
+      const rootAdmission = tryBeginGatewayRootWorkAdmission();
+      if (!rootAdmission) {
+        throw new Error("expected parent worker turn root admission");
+      }
+      let suspension: ReturnType<typeof tryBeginGatewaySuspendAdmission> = null;
+      let restartSignal: ReturnType<typeof beginGatewayRestartSignalAdmission> = null;
+      try {
+        const { runtimeIdentity } = await rootAdmission.run(() =>
+          prepareWorkerAgentRuntimeIdentity({
+            agentId: session.agentId,
+            placements,
+            runtimeInstanceId: identity.environmentId,
+            sessionKey: session.sessionKey,
+            sessionTarget: {
+              ...session,
+              storePath: path.join(stateDir, "agents", "main", "sessions", "sessions.json"),
+            },
+            promptCacheContext: { boundaryCount: 0 },
+            assertSourceCurrent: () => {},
+            turn: {
+              preparedRunAdmission,
+              runId: claim.runId,
+            } as SessionPlacementTurnParams,
+            turnClaim: claim,
+          }),
+        );
+        expect(runtimeIdentity.executionIdentityToken).toBeUndefined();
+        const harness = attachHarness({ identity });
+        await admit(harness);
+        suspension = tryBeginGatewaySuspendAdmission(() => {});
+        expect(phase === "prepared" ? suspension?.commit() : suspension?.drain()).toBe(true);
+        if (fence === "run") {
+          preparedRunAdmission.close();
+        } else if (fence === "placement") {
+          await placements.releaseTurn(claim);
+        } else if (fence === "restart") {
+          restartSignal = beginGatewayRestartSignalAdmission();
+          expect(restartSignal).not.toBeNull();
+        }
 
-      if (accepted) {
-        await waitForWorkerProtocol(() =>
-          expect(harness.service.commitTranscript).toHaveBeenCalledOnce(),
-        );
-        expect(harness.close).not.toHaveBeenCalled();
-        expect(harness.responses[1]).toMatchObject({ ok: true });
-      } else {
-        await waitForWorkerProtocol(() =>
-          expect(harness.close).toHaveBeenCalledWith(1013, "gateway-unavailable"),
-        );
-        expect(harness.service.commitTranscript).not.toHaveBeenCalled();
+        harness.sendRequest("worker.transcript.commit", {
+          ...TRANSCRIPT_COMMIT,
+          runEpoch: identity.ownerEpoch,
+        });
+
+        if (accepted) {
+          await waitForWorkerProtocol(() =>
+            expect(harness.service.commitTranscript).toHaveBeenCalledOnce(),
+          );
+          expect(harness.close).not.toHaveBeenCalled();
+          expect(harness.responses[1]).toMatchObject({ ok: true });
+          if (phase === "prepared") {
+            const newcomer = attachHarness();
+            newcomer.sendConnect();
+            await waitForWorkerProtocol(() =>
+              expect(newcomer.close).toHaveBeenCalledWith(1013, "gateway-unavailable"),
+            );
+            expect(newcomer.service.admitWorker).not.toHaveBeenCalled();
+          }
+        } else {
+          await waitForWorkerProtocol(() =>
+            expect(harness.close).toHaveBeenCalledWith(1013, "gateway-unavailable"),
+          );
+          expect(harness.service.commitTranscript).not.toHaveBeenCalled();
+        }
+      } finally {
+        restartSignal?.rollback();
+        suspension?.release();
+        if (placements.validateTurnClaim(claim)) {
+          await placements.releaseTurn(claim);
+        }
+        preparedRunAdmission.close();
+        rootAdmission.release();
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+        await fs.rm(stateDir, { recursive: true, force: true });
       }
-    } finally {
-      restartSignal?.rollback();
-      suspension?.release();
-      if (placements.validateTurnClaim(claim)) {
-        await placements.releaseTurn(claim);
-      }
-      preparedRunAdmission.close();
-      rootAdmission.release();
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-      await fs.rm(stateDir, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 });

@@ -11,24 +11,31 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
 import { readAcpSessionEntry } from "../acp/runtime/session-meta.js";
+import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
+import * as archiveWorker from "../config/sessions/session-accessor.sqlite-archive.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
-import { acquireSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import { acquireSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import {
+  getDiagnosticSessionActivitySnapshot,
+  markDiagnosticRunProgress,
+} from "../logging/diagnostic-run-activity.js";
 import { readAttachedSessionEndTranscriptSourceForTest } from "../plugins/session-end-transcript.test-support.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
-  isSessionMutationActive,
+  readSessionControllerAdmissionError,
   runSessionMutation,
 } from "../sessions/session-controller.lifecycle.js";
 import {
@@ -150,6 +157,50 @@ function lifecycleHold<T>(result: T) {
   };
 }
 
+test("sessions.delete recovers a pending default-store archive with a custom configured store", async ({
+  signal,
+}) => {
+  const { dir } = await createSessionStoreDir();
+  const configured = path.join(dir, "agents", "{agentId}", "sessions", "sessions.json");
+  testState.sessionStorePath = configured;
+  await writeSessionStore({
+    storePath: configured.replace("{agentId}", "main"),
+    entries: { "agent:main:other": sessionStoreEntry("other") },
+  });
+  const key = "agent:main:retry";
+  const sessionId = "retry-export";
+  const storePath = resolveDefaultSessionStorePath("main");
+  await replaceSessionEntry({ storePath, sessionKey: key }, sessionStoreEntry(sessionId));
+  const event = { type: "session", id: sessionId, content: "retain these bytes" };
+  await replaceTranscriptEvents({ storePath, sessionKey: key, sessionId }, [event]);
+
+  const { ws } = await openClient();
+  try {
+    const materialize = archiveWorker.materializeSessionStateDeletePlans;
+    let archivePath = "";
+    using collision = vi.spyOn(archiveWorker, "materializeSessionStateDeletePlans");
+    collision.mockImplementationOnce(async (...args) => {
+      const plans = await materialize(...args);
+      archivePath = path.join(path.dirname(storePath), plans[0]!.archive!.archiveName);
+      await fs.writeFile(archivePath, "occupied", { flag: "wx" });
+      return plans;
+    });
+    const first = await rpcReq(
+      ws,
+      "sessions.delete",
+      { key, expectedSessionId: sessionId },
+      signal,
+    );
+    expect(first.error?.message).toContain("transcript archive file export(s) remain pending");
+    await fs.unlink(archivePath);
+    const retry = await rpcReq(ws, "sessions.delete", { key, expectedSessionId: null }, signal);
+    expect(retry).toMatchObject({ ok: true, payload: { deleted: false, archived: [archivePath] } });
+    expect(readSessionArchiveText(archivePath)).toBe(`${JSON.stringify(event)}\n`);
+  } finally {
+    ws.close();
+  }
+});
+
 test("sessions.delete protects the sole explicit agent's global session before cleanup", async () => {
   testState.agentsConfig = { ownership: "explicit", entries: { ops: {} } };
   testState.sessionConfig = { scope: "global" };
@@ -196,10 +247,23 @@ test("sessions.delete rejects main and aborts active runs", async () => {
     },
   );
   await started.promise;
+  const retiredRefs = { sessionId: "sess-active", sessionKey: key };
+  const sibling = { sessionId: "diagnostic-sibling", reason: "sibling-progress" };
+  markDiagnosticRunProgress({ ...retiredRefs, reason: "retired-progress" });
+  markDiagnosticRunProgress({
+    sessionId: "sess-active",
+    sessionKey: "retired-alias",
+    reason: "alias",
+  });
+  markDiagnosticRunProgress(sibling);
   const mainDelete = await deleteSession({ key: "main" });
   expect(mainDelete.ok).toBe(false);
   await expectSessionDeleteSucceeds({ key: "discord:group:dev" });
   await activeRun;
+  for (const ref of [retiredRefs, { sessionKey: "retired-alias" }]) {
+    expect(getDiagnosticSessionActivitySnapshot(ref)).toEqual({});
+  }
+  expect(getDiagnosticSessionActivitySnapshot(sibling).lastProgressReason).toBe(sibling.reason);
   expect(interrupted).toBe(true);
   expect(embeddedRunMock.abortCalls).not.toContain("sess-active");
   expect(disposeRuntime).toHaveBeenCalledWith("sess-active");
@@ -639,7 +703,7 @@ test("sessions.delete closes child ACP runtimes spawned from the deleted parent"
   }
   await expectSessionDeleteSucceeds({ key: "acp-parent" });
 
-  // Both runtimes must close, otherwise the child's ACP process is orphaned (#68916).
+  // Both runtimes must close, otherwise the child's ACP process is orphaned.
   const closedKeys = (
     acpManagerMocks.closeSession.mock.calls as unknown as Array<[{ sessionKey?: string }]>
   ).map((call) => call[0]?.sessionKey);
@@ -706,7 +770,10 @@ test("sessions.delete returns unavailable when active run does not stop", async 
       ),
       signal,
     );
-    expect(isSessionMutationActive(storePath, target.aliases)).toBe(true);
+    // The short mutation releases before draining; its admission closure stays held.
+    expect(readSessionControllerAdmissionError({ target })).toMatchObject({
+      code: "OPENCLAW_DIRECT_ABORT",
+    });
     await withinTest(deadlineArmed.promise, signal);
     await vi.advanceTimersByTimeAsync(15_000);
     restoreDeadlineObserver();

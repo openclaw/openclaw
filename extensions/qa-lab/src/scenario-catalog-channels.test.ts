@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { parseQaTarget } from "openclaw/plugin-sdk/qa-channel-protocol";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { extractToolPayload } from "openclaw/plugin-sdk/tool-payload";
@@ -117,11 +118,42 @@ describe("qa scenario catalog channel contracts", () => {
     });
     const flow = JSON.stringify(requireFlowScenario(scenario).execution.flow);
     expect(flow).toContain("transport.buildAgentDelivery");
-    expect(flow).toContain("peer: { kind: 'group', id: delivery.replyTo }");
+    expect(flow).toContain("peer: { kind: 'direct', id: delivery.replyTo }");
   });
 
   it("rejects unlinked spawn evidence despite matching parent synthesis", async () => {
     await expect(runUnlinkedFanoutScenario()).rejects.toThrow("test condition was not met");
+  });
+
+  it("checks delayed native formatting across different bot and observer message IDs", async () => {
+    let sent = false;
+    let reads = 0;
+    const result = runLoadedScenarioFlow("telegram-semantic-formatting-boundaries", {
+      api: {
+        env: {
+          providerMode: "live-frontier",
+          cfg: {},
+          gateway: {
+            call: (_method: string, { to }: { to: string }) => {
+              sent = to === "group";
+              return { messageId: 42 };
+            },
+          },
+        },
+        transport: {
+          id: "telegram",
+          reset() {},
+          buildAgentDelivery: ({ target }: { target: string }) => ({
+            to: parseQaTarget(target).chatType,
+          }),
+        },
+        readTelegramMessages: () =>
+          sent && ++reads >= 3
+            ? [{ botApiMessageId: 9001, contentType: "messagePhoto", text: "", entities: [] }]
+            : [],
+      },
+    });
+    await expect(result).rejects.toThrow('"observed":[{"contentType":"messagePhoto"');
   });
 
   it("counts only visible Telegram finals after deleting its preview", async () => {

@@ -28,12 +28,19 @@ sidebarTitle: "Voice and speech"
 
     Available models: `gpt-4o-mini-tts`, `gpt-4o-mini-tts-2025-12-15`, `tts-1`,
     `tts-1-hd`. Available voices: `alloy`, `ash`, `ballad`, `cedar`, `coral`,
-    `echo`, `fable`, `juniper`, `marin`, `onyx`, `nova`, `sage`, `shimmer`,
-    `verse`.
+    `echo`, `fable`, `marin`, `onyx`, `nova`, `sage`, `shimmer`, `verse`.
+
+    If Talk is set to `tts-1` or `tts-1-hd`, choosing Ballad, Cedar, Marin, or
+    Verse uses `gpt-4o-mini-tts` for that voice. Choosing Alloy or another
+    supported voice uses your original model again. This does not change your
+    saved model, custom speech endpoints, or realtime calls. See
+    [OpenAI's voice options](https://developers.openai.com/api/docs/guides/text-to-speech/#voice-options)
+    (checked December 3, 2026).
 
     `extraBody` is merged into `/audio/speech` request JSON after OpenClaw's
     generated fields, so use it for OpenAI-compatible endpoints that require
-    additional keys such as `lang`. Prototype keys are ignored.
+    additional keys such as `lang`. Phone calls always request `response_format: "pcm"`.
+    Prototype keys are ignored.
 
     ```json5
     {
@@ -72,7 +79,8 @@ sidebarTitle: "Voice and speech"
     See [Audio and voice notes](/nodes/audio#openai-transcription-alongside-chatgpt%2Fcodex-oauth)
     for selecting a separate audio API-key profile when desired.
 
-    - Default model: `gpt-4o-transcribe`
+    - Default model: `gpt-transcribe`. Earlier models such as `gpt-4o-transcribe`
+      still work when configured explicitly.
     - Endpoint: OpenAI REST `/v1/audio/transcriptions`
     - Input path: multipart audio file upload
     - Used wherever inbound audio transcription reads `tools.media.audio`,
@@ -88,7 +96,7 @@ sidebarTitle: "Voice and speech"
             {
               type: "provider",
               provider: "openai",
-              model: "gpt-4o-transcribe",
+              model: "gpt-transcribe",
               capabilities: ["audio"],
             },
           ],
@@ -101,7 +109,9 @@ sidebarTitle: "Voice and speech"
     ```
 
     Language and prompt hints are forwarded to OpenAI when supplied by the
-    shared audio media config or per-call transcription request.
+    shared audio media config or per-call transcription request. For
+    `gpt-transcribe`, the language hint is sent as the `languages` list the model
+    expects; other models receive the single `language` field.
 
   </Accordion>
 
@@ -332,6 +342,10 @@ sidebarTitle: "Voice and speech"
     `openai` API-key profile, then `OPENAI_API_KEY`. Create the OAuth profile
     with `openclaw models auth login --provider openai`.
 
+    Select `gpt-live-1.1-codex` to request GPT-Live 1.1. It uses the same
+    Codex WebRTC route and voices, but requires ChatGPT sign-in. It does not
+    fall back to a Platform API key.
+
     Discord uses this same Gateway-owned WebRTC bridge when
     `channels.discord.voice.realtime.model` is `gpt-live-1-codex`. Set
     `channels.discord.voice.realtime.speakerVoice` to `cove` for the Codex
@@ -348,8 +362,11 @@ sidebarTitle: "Voice and speech"
     greetings and `voicecall.speak` requests use native session context.
 
     Both GPT-Live routes produce continuous audio and own interruption.
-    Gateway WebSocket and WebRTC use the same sample clock to send microphone
-    input at its recorded rate and supply silence between captures.
+    Gateway WebSocket PCM and WebRTC use the same sample clock to send microphone
+    input at its recorded rate and supply silence between captures. Public
+    GPT-Live phone input uses the carrier's existing cadence instead: retained
+    mono G.711 capture at 8 kHz drains when the session is ready, and subsequent
+    frames are forwarded without a second clock or injected silence.
     Discord does not add speaker-start cancellation or wait for a response-done
     event to play short replies. Explicit Discord `requireWakeName: true` or
     `consultPolicy: "always"` is rejected because GPT-Live cannot enforce those
@@ -490,15 +507,48 @@ sidebarTitle: "Voice and speech"
     OPENCLAW_LIVE_TEST=1 OPENCLAW_LIVE_GPT_LIVE=1 node --import tsx scripts/test-live.mts -- extensions/openai/realtime-quicksilver-gateway-bridge.live.test.ts
     ```
 
-    <Note>
-    GA backend OpenAI realtime bridges use the Realtime WebSocket session
-    shape, which does not accept `session.temperature`; the public GPT-Live API
-    uses its own Live session shape, while the Codex and unlisted/private routes
-    retain their separate transport contracts. Azure OpenAI
-    deployments remain available via `azureEndpoint` and `azureDeployment` and
-    keep the deployment-compatible session shape (including `temperature`).
+    #### Azure OpenAI Realtime deployments
+
+    Configure Azure on the Voice Call realtime provider. The Realtime
+    conversation deployment and input-transcription deployment may be different:
+
+    ```json5
+    {
+      plugins: {
+        entries: {
+          "voice-call": {
+            config: {
+              realtime: {
+                providers: {
+                  openai: {
+                    azureEndpoint: "https://<resource>.openai.azure.com/openai",
+                    azureDeployment: "<realtime-deployment>",
+                    apiKey: "<azure-resource-key>",
+                    inputTranscriptionModel: "<transcription-deployment>",
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    }
+    ```
+
+    Azure Realtime uses the GA WebSocket route
+    `/openai/v1/realtime?model=<realtime-deployment>` and sends the GA
+    `session.update` payload. Authentication uses the Azure `api-key` header.
+    Microsoft deprecated the Preview Realtime API on April 30, 2026 and directs
+    applications to migrate to GA. If `azureApiVersion` is explicitly set, the
+    bridge preserves the preview WebSocket route and matching session payload;
+    remove that setting to use the GA route and session payload instead. The GA
+    session configuration does not send `temperature`; the preview session
+    continues to use `temperature` when configured.
+
+    `inputTranscriptionModel` selects the Azure deployment used only for input
+    transcription. If omitted, Azure defaults to `whisper-1`; the value must
+    identify a transcription deployment available on the Azure resource.
     Supports bidirectional tool calling and G.711 u-law audio.
-    </Note>
 
     <Note>
     Realtime voice is selected when the session is created. GA Realtime allows

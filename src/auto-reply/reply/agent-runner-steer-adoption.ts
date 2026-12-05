@@ -10,6 +10,7 @@ import type {
   ReplyMessageInjectionOutcome,
   ReplyMessageInjectionRejectionReason,
 } from "../../sessions/session-controller.contracts.js";
+import { captureReplyExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
   beginReplyMessageInjectionTarget,
   captureReplyMessageInjectionTarget,
@@ -18,10 +19,15 @@ import {
 } from "../../sessions/session-controller.js";
 import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import {
+  hasReplySteeringRequesterMismatch,
+  prepareReplyMessageJoin,
+} from "../../sessions/session-controller.message-join.js";
+import {
   getSessionControllerEntryForOperation,
   isCurrentSessionControllerOperation,
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
+import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -29,10 +35,8 @@ import {
   scheduleFollowupDrainAfterReplyOperationClear,
   type RunReplyAgentParams,
 } from "./agent-runner-core.js";
-import {
-  hasReplySteeringRequesterMismatch,
-  resolveReplySteeringAuthority,
-} from "./agent-runner-fallback-authority.js";
+import { resolveModelFallbackOptions } from "./agent-runner-run-params.js";
+import type { MessageInjectionRuntimeReason } from "./message-injection-authority.js";
 import {
   admitFollowupRunLifecycle,
   reserveSteerCandidate,
@@ -53,16 +57,19 @@ type ActiveReplySteerFallbackReason =
   | "requester-mismatch"
   | "admission-changed"
   | "reply-owner-ended"
-  | "model-fallback-changed";
+  | "model-fallback-changed"
+  | "execution-settings-changed"
+  | "independent-request";
 
 type ActiveReplySteerParams = {
+  steeringIntent?: RunReplyAgentParams["steeringIntent"];
   followupRun: RunReplyAgentParams["followupRun"];
   opts: RunReplyAgentParams["opts"];
   providedReplyOperation: ReplyOperation | undefined;
   queueKey: string;
   replyOperationRunState: ReplyOperationRunState | undefined;
   resolvedQueue: RunReplyAgentParams["resolvedQueue"];
-  restartRecoverySourceTurnId: string | undefined;
+  sourceTurnId: string | undefined;
   runFollowup: (run: FollowupRun) => Promise<void>;
   sessionCtx: RunReplyAgentParams["sessionCtx"];
   sessionKey: string | undefined;
@@ -75,7 +82,7 @@ type ActiveReplySteerParams = {
 function resolveAcceptedSteerRunId(params: ActiveReplySteerParams): string {
   const { followupRun, sessionCtx } = params;
   return expectDefined(
-    params.restartRecoverySourceTurnId ??
+    params.sourceTurnId ??
       buildChannelSourceTurnId({
         provider:
           followupRun.originatingChannel ?? followupRun.run.messageProvider ?? sessionCtx.Provider,
@@ -112,7 +119,7 @@ export async function runActiveReplySteer(
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user");
   // Steer against the operation that owns THIS session's run slot. A native
-  // command continuation whose slot adoption was skipped (#104844) still
+  // command continuation whose slot adoption was skipped still
   // carries a source-keyed reservation; steering by its stale sessionId
   // would miss the live target run.
   const activeReplyOperation = params.providedReplyOperation;
@@ -133,11 +140,9 @@ export async function runActiveReplySteer(
   const assertReadCurrent = () => {
     resolveFollowupAbortSignal(followupRun)?.throwIfAborted();
     params.opts?.abortSignal?.throwIfAborted();
-    followupRun.operatorAuthority?.assertCurrent();
   };
   let delivery: ReturnType<typeof prepareSteeringDelivery> | undefined;
   let releaseToolAuthority: (() => void) | undefined;
-  let steerSessionId = activeReplyOperation?.sessionId ?? followupRun.run.sessionId;
   const parked = reserveSteerCandidate(queueKey, followupRun, resolvedQueue, runFollowup);
   if (!parked) {
     return "handled";
@@ -157,6 +162,8 @@ export async function runActiveReplySteer(
   const fallback = async (
     reason: ActiveReplySteerFallbackReason,
     activeRunId?: string,
+    error?: string,
+    runtimeReason?: MessageInjectionRuntimeReason,
   ): Promise<"handled"> => {
     assertReadCurrent();
     parked.fallback();
@@ -168,21 +175,25 @@ export async function runActiveReplySteer(
       replyOperationRunState.admission = {
         status: "accepted",
         mode: "followup",
-        ...(reason === "requester-mismatch"
-          ? { reason }
-          : isInboundUserMessage
-            ? { reason: "steering-unavailable" as const }
-            : {}),
+        ...(reason === "collaborative_steering_disabled"
+          ? { reason: "collaborative-steering-disabled" as const }
+          : reason === "requester-mismatch"
+            ? { reason }
+            : isInboundUserMessage
+              ? { reason: "steering-unavailable" as const }
+              : {}),
       };
     }
     diagnosticLogger.warn("steering rejected; applying follow-up policy", {
       reason,
+      ...(runtimeReason ? { runtimeReason } : {}),
+      ...(error ? { error: error.slice(0, 512) } : {}),
       disposition: queueCapRejected ? "skipped-queue-cap" : "followup-policy",
       channel:
         followupRun.originatingChannel ??
         followupRun.run.messageProvider ??
         params.sessionCtx.Provider,
-      sessionId: steerSessionId,
+      sessionKey: sessionKey ?? followupRun.run.sessionKey,
       runId: params.opts?.runId,
       activeRunId,
     });
@@ -203,6 +214,9 @@ export async function runActiveReplySteer(
     if (admission === "fallback") {
       return await fallback("admission-changed");
     }
+    if (params.steeringIntent?.kind === "new-execution") {
+      return await fallback("execution-settings-changed");
+    }
     if (
       !activeReplyOperation ||
       !isCurrentOwner() ||
@@ -214,7 +228,7 @@ export async function runActiveReplySteer(
     ) {
       return await fallback("reply-owner-ended");
     }
-    steerSessionId = activeReplyOperation.sessionId;
+    const steerSessionId = activeReplyOperation.sessionId;
     if (!backendAtArrival) {
       // The exact operation survived startup; capture its first available backend
       // before policy preparation can yield or replace that attachment.
@@ -224,49 +238,102 @@ export async function runActiveReplySteer(
       return await fallback("injection_unavailable");
     }
     assertReadCurrent();
+    // A different participant's ordinary guild message owns a separate task.
+    // Native acceptance consumes steering, so it cannot later be replayed if
+    // the model answers only the newest request. Keep custody in the FIFO queue.
     if (
       isInboundUserMessage &&
-      followupRun.run.config.messages?.queue?.allowCollaborativeSteering !== true &&
+      (followupRun.originatingChannel ?? followupRun.run.messageProvider) === "discord" &&
+      params.sessionCtx.ChatType === "channel" &&
+      resolveCommandTurnContext(params.sessionCtx).kind === "normal" &&
+      followupRun.run.config.messages?.queue?.allowCollaborativeSteering !== false &&
       hasReplySteeringRequesterMismatch(followupRun, activeReplyOperation)
     ) {
-      if (!canInjectReplyMessageTarget(injectionTarget)) {
-        return await fallback("injection_unavailable", injectionTarget.runId);
-      }
-      await refuseCollaborativeSteering(followupRun, replyOperationRunState, () => {
-        custodyFinished = true;
-        parked.consume("consumed");
-      });
-      return "handled";
+      return await fallback("independent-request", injectionTarget.runId);
     }
     delivery = prepareSteeringDelivery({
       agentId: followupRun.run.agentId,
       sessionKey,
       storePath: params.storePath,
-      sessionId: steerSessionId,
-      sourceTurnId: injectionTarget.sourceTurnId,
       entry: params.sessionEntry,
       assertCurrent: assertReadCurrent,
     });
     const steeringDelivery = delivery;
+    const inboundCaller = isInboundUserMessage
+      ? resolveInboundReplyToolAuthorityOverlay({
+          ctx: params.sessionCtx,
+          sessionEntry: {
+            ...params.sessionEntry,
+            permissionMode: followupRun.run.permissionMode,
+            toolOverrides: followupRun.run.toolOverrides,
+          },
+          senderIsOwner: followupRun.run.senderIsOwner === true,
+          operatorAuthority: followupRun.operatorAuthority,
+          toolsAllow: followupRun.toolsAllow,
+          disableTools: followupRun.disableTools === true,
+        })
+      : undefined;
     const collaborativeCaller =
       followupRun.run.config.messages?.queue?.allowCollaborativeSteering === true &&
-      isInboundUserMessage &&
       !isExplicitCommandTurn(resolveCommandTurnContext(params.sessionCtx))
-        ? resolveInboundReplyToolAuthorityOverlay({
-            ctx: params.sessionCtx,
-            sessionEntry: params.sessionEntry,
-            senderIsOwner: followupRun.run.senderIsOwner === true,
-            operatorAuthority: followupRun.operatorAuthority,
-            toolsAllow: followupRun.toolsAllow,
-            disableTools: followupRun.disableTools === true,
-          })
+        ? inboundCaller
         : undefined;
-    const steeringAuthority = await resolveReplySteeringAuthority(
+    const {
+      traceAuthorized: _trace,
+      allowCollaborativeSteering: _collaboration,
+      ...caller
+    } = inboundCaller ?? {};
+    const steeringAuthority = await prepareReplyMessageJoin({
       followupRun,
-      activeReplyOperation,
-      assertReadCurrent,
+      operation: activeReplyOperation,
+      target: injectionTarget,
+      assertCurrent: assertReadCurrent,
       collaborativeCaller,
-    );
+      delivery: steeringDelivery,
+      continuation:
+        inboundCaller && params.steeringIntent?.kind === "continue-existing"
+          ? {
+              kind: "continuation",
+              caller: {
+                ...caller,
+                senderIsOwner: inboundCaller.senderIsOwner,
+                disableTools: inboundCaller.disableTools,
+              },
+              config: followupRun.run.config,
+              executionSelection: captureReplyExecutionSelection({
+                run: followupRun.run,
+                sessionEntry: params.sessionEntry,
+              }),
+              selectedRoute: { provider: followupRun.run.provider, model: followupRun.run.model },
+              fallbackAvailability: resolveModelFallbackOptions(followupRun.run)
+                .modelFallbackAvailability,
+            }
+          : undefined,
+    });
+    if (steeringAuthority.kind === "deferred") {
+      if (
+        steeringAuthority.reason === "requester-mismatch" &&
+        isInboundUserMessage &&
+        followupRun.run.config.messages?.queue?.allowCollaborativeSteering !== true
+      ) {
+        if (!canInjectReplyMessageTarget(injectionTarget)) {
+          return await fallback("injection_unavailable", injectionTarget.runId);
+        }
+        if (followupRun.run.config.messages?.queue?.collaborativeSteeringFallback !== "reject") {
+          return await fallback("collaborative_steering_disabled", injectionTarget.runId);
+        }
+        await refuseCollaborativeSteering(followupRun, replyOperationRunState, () => {
+          custodyFinished = true;
+          parked.consume("consumed");
+        });
+        return "handled";
+      }
+      return await fallback(
+        steeringAuthority.reason,
+        injectionTarget.runId,
+        steeringAuthority.errorMessage,
+      );
+    }
     releaseToolAuthority = steeringAuthority.toolAuthority.release;
     assertReadCurrent();
     if (
@@ -275,12 +342,6 @@ export async function runActiveReplySteer(
       activeReplyOperation.abortSignal.aborted
     ) {
       return await fallback("reply-owner-ended", injectionTarget.runId);
-    }
-    if (steeringAuthority.shouldQueueAuthorityMismatch) {
-      return await fallback(
-        steeringAuthority.requesterMismatch ? "requester-mismatch" : "tool_authority_mismatch",
-        injectionTarget.runId,
-      );
     }
     const automaticFallbackRoute = steeringAuthority.automaticFallbackRoute;
     const isCurrentFallback = () =>
@@ -299,25 +360,20 @@ export async function runActiveReplySteer(
         throw new Error("Automatic model fallback changed during steering admission");
       }
     };
-    const assertPolicy = (fingerprint: string) => {
-      assertSourceCurrent();
-      if (fingerprint !== steeringAuthority.toolAuthorityFingerprint) {
-        throw new Error("Steering tool authority changed");
-      }
-    };
     const text = followupRun.prompt;
-    const assertLegacyPolicyCurrent = () => assertPolicy(steeringAuthority.toolAuthority.read());
+    const queueIdentity = resolveAcceptedSteerRunId(params);
+    const steerNow = { target: injectionTarget, queueIdentity };
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
       currentInboundContext: followupRun.currentInboundContext,
       inboundAudio: followupRun.currentInboundAudio === true,
-      assertCurrent: assertSourceCurrent,
+      assertCurrent: assertReadCurrent,
       toolAuthorityPreparation: bindPreparedToolAuthority(
         bindWorkerToolPreparation({
           authorityKind: "source-bound" as const,
           assertCurrent: assertSourceCurrent,
-          compatAssertCurrent: assertLegacyPolicyCurrent,
+          compatAssertCurrent: assertSourceCurrent,
           prepareCurrent: async () => {
-            assertPolicy(steeringAuthority.toolAuthority.read());
+            await steeringAuthority.prepareCurrent();
             await steeringDelivery.prepareCurrent();
             assertSourceCurrent();
           },
@@ -325,6 +381,7 @@ export async function runActiveReplySteer(
       ),
       steeringMode: "all",
       isInboundUserMessage,
+      allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,
       toolAuthorityFingerprint: steeringAuthority.toolAuthorityFingerprint,
       ...(steeringAuthority.collaborativeCaller
@@ -332,6 +389,9 @@ export async function runActiveReplySteer(
             toolAuthorityOverlay: steeringAuthority.collaborativeCaller,
             allowCollaborativeSteering: true,
           }
+        : {}),
+      ...(followupRun.run.approvalReviewerDeviceId
+        ? { inputRequesterDeviceId: followupRun.run.approvalReviewerDeviceId }
         : {}),
       personalToolParticipant: {
         operatorAuthority: followupRun.operatorAuthority,
@@ -347,14 +407,17 @@ export async function runActiveReplySteer(
       ...(followupRun.imageOrder?.length ? { imageOrder: followupRun.imageOrder } : {}),
       ...(followupRun.media?.length ? { media: followupRun.media } : {}),
       waitForTranscriptCommit: true,
-      queueIdentity: resolveAcceptedSteerRunId(params),
+      queueIdentity,
       abortSignal: resolveFollowupAbortSignal(followupRun),
-      onQueueAccepted: parked.accepted,
+      onQueueAccepted: (accepted) => parked.accepted(accepted, steerNow),
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),
       ...(followupRun.run.sourceReplyDeliveryMode
         ? { sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode }
         : {}),
-      taskSuggestionDeliveryMode: followupRun.run.taskSuggestionDeliveryMode,
+      // Omission inherits the captured execution; followup custody keeps the incoming setting.
+      ...(steeringAuthority.continuationKind
+        ? {}
+        : { taskSuggestionDeliveryMode: followupRun.run.taskSuggestionDeliveryMode }),
       ...(followupRun.userTurnTranscriptRecorder
         ? { userTurnTranscriptRecorder: followupRun.userTurnTranscriptRecorder }
         : {}),
@@ -377,24 +440,24 @@ export async function runActiveReplySteer(
       shouldAbortOnAdoptionError: isIngressAdoptionLostError,
     });
     if (finalization.status === "rejected") {
-      if (followupRun.controllerInput?.injection?.accepted !== true) {
-        return await fallback(finalization.outcome.reason, injectionAttempt.targetRunId);
-      }
-      // A negative final receipt cannot undo earlier native acceptance.
-      parked.consume("consumed");
-      custodyFinished = true;
-      if (replyOperationRunState) {
-        replyOperationRunState.admission = { status: "accepted", mode: "steer" };
-      }
-      return "handled";
+      return await fallback(
+        finalization.outcome.reason,
+        injectionAttempt.targetRunId,
+        finalization.outcome.errorMessage,
+        finalization.outcome.runtimeReason,
+      );
     }
     // Accepted or indeterminate input cannot be abandoned for replay, even
     // when the source's later adoption callback rejects.
     parked.consume("consumed");
     custodyFinished = true;
     if (finalization.status === "indeterminate") {
+      // The runtime's error describes its receipt transport; the sender needs only the outcome.
+      diagnosticLogger.warn("steering receipt unconfirmed; input kept without replay", {
+        error: finalization.outcome.errorMessage.slice(0, 512),
+      });
       return markReplyPayloadForSourceSuppressionDelivery({
-        text: finalization.outcome.errorMessage,
+        text: AGENT_INPUT_UNCONFIRMED_MESSAGE,
         isError: true,
       });
     }
@@ -431,15 +494,10 @@ export async function runActiveReplySteer(
             replayForbidden = true;
           }
         }
-        if (replayForbidden || followupRun.controllerInput?.injection?.accepted === true) {
+        if (replayForbidden) {
           parked.consume("consumed");
         } else {
-          try {
-            assertReadCurrent();
-            parked.fallback();
-          } catch {
-            parked.consume();
-          }
+          parked.fallback();
         }
       }
     } finally {

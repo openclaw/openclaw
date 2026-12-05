@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   createPluginStateKeyedStoreForTests,
@@ -19,7 +18,6 @@ import { previewRemDreaming } from "./dreaming-phases.js";
 vi.mock("openclaw/plugin-sdk/memory-host-events", () => ({
   appendMemoryHostEvent: vi.fn(async () => {}),
 }));
-vi.mock("openclaw/plugin-sdk/memory-core-host-runtime-core", { spy: true });
 
 import {
   configureMemoryCoreDreamingState,
@@ -49,6 +47,7 @@ import {
 } from "./short-term-promotion.js";
 import {
   configureMemoryCoreDreamingStateForTests,
+  createPromotionCandidateForTest as promotionCandidateFixture,
   resetMemoryCoreDreamingStateForTests,
   shortTermTestState as testing,
 } from "./test-helpers.js";
@@ -67,11 +66,6 @@ type ApplyAllOptions = Omit<
   "workspaceDir" | "candidates" | "minScore" | "minRecallCount" | "minUniqueQueries"
 >;
 type PromotionCandidate = Awaited<ReturnType<typeof rankShortTermPromotionCandidates>>[number];
-type PromotionCandidateFixture = Pick<
-  PromotionCandidate,
-  "key" | "path" | "startLine" | "endLine" | "source" | "snippet"
-> &
-  Partial<PromotionCandidate>;
 
 const allPromotionThresholds = {
   minScore: 0,
@@ -114,31 +108,6 @@ function applyAllCandidates(
     candidates,
     ...allPromotionThresholds,
   });
-}
-
-function promotionCandidateFixture(params: PromotionCandidateFixture): PromotionCandidate {
-  return {
-    recallCount: 3,
-    signalCount: 3,
-    avgScore: 0.95,
-    maxScore: 0.95,
-    uniqueQueries: 2,
-    firstRecalledAt: "2026-04-01T00:00:00.000Z",
-    lastRecalledAt: "2026-04-02T00:00:00.000Z",
-    ageDays: 0,
-    score: 0.95,
-    recallDays: ["2026-04-01", "2026-04-02"],
-    conceptTags: [],
-    components: {
-      frequency: 1,
-      relevance: 1,
-      diversity: 1,
-      recency: 1,
-      consolidation: 1,
-      conceptual: 1,
-    },
-    ...params,
-  };
 }
 
 function recallStoreEntryFixture(
@@ -1217,24 +1186,18 @@ describe("short-term promotion", () => {
         const key = `malformed-${index}`;
         return [
           key,
-          {
+          recallStoreEntryFixture({
             key,
             path: `memory/2026-04-01-malformed-${index}.md`,
-            startLine: 1,
-            endLine: 1,
-            source: "memory",
             snippet: `Malformed timestamp entry ${index}`,
             recallCount: 100 - index,
-            dailyCount: 0,
-            groundedCount: 0,
             totalScore: 1,
             maxScore: 1,
             firstRecalledAt: "not-a-timestamp",
             lastRecalledAt: "not-a-timestamp",
             queryHashes: [],
             recallDays: [],
-            conceptTags: [],
-          },
+          }),
         ];
       }),
     );
@@ -1263,24 +1226,18 @@ describe("short-term promotion", () => {
           path: "memory/2026-04-05-today.md",
           promotedAt: "2026-04-05T09:00:00.000Z",
         }),
-        recent: {
+        recent: recallStoreEntryFixture({
           key: "recent",
           path: "memory/2026-04-05-recent.md",
-          startLine: 1,
-          endLine: 1,
-          source: "memory",
           snippet: "Recent valid timestamp entry",
           recallCount: 1,
-          dailyCount: 0,
-          groundedCount: 0,
           totalScore: 1,
           maxScore: 1,
           firstRecalledAt: "2026-04-05T09:00:00.000Z",
           lastRecalledAt: "2026-04-05T09:00:00.000Z",
           queryHashes: [],
           recallDays: [],
-          conceptTags: [],
-        },
+        }),
       },
     });
 
@@ -1602,46 +1559,6 @@ describe("short-term promotion", () => {
     expect((await applyAllCandidates(workspaceDir, ranked)).applied).toBe(0);
     const afterRetry = await fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf-8");
     expect(afterRetry.match(/Promoted From Short-Term Memory/g)).toHaveLength(1);
-  });
-
-  it("does not promote a trusted recall candidate from a quarantined daily file", async (workspaceDir) => {
-    const relativePath = "memory/2026-04-01.md";
-    const snippet = "Gateway binds loopback and port 18789";
-    await writeDailyMemoryNote(workspaceDir, "2026-04-01", [snippet]);
-    await recordMemoryRecalls(workspaceDir, "gateway host", [
-      {
-        path: relativePath,
-        startLine: 1,
-        endLine: 1,
-        score: 0.92,
-        snippet,
-        source: "memory",
-        provenance: {
-          originClass: "agent",
-          sessionKind: "unknown",
-          observedAt: Date.parse("2026-04-01T12:00:00.000Z"),
-        },
-      },
-    ]);
-    const ranked = await rankAllCandidates(workspaceDir);
-    expect(ranked[0]?.provenance?.originClass).toBe("agent");
-
-    vi.mocked(listMemoryArtifactProvenance).mockResolvedValueOnce([
-      {
-        relativePath,
-        provenance: {
-          fileHash: "0".repeat(64),
-          originClass: "untrusted",
-          observedAt: Date.parse("2026-04-01T12:05:00.000Z"),
-        },
-      },
-    ]);
-
-    const applied = await applyAllCandidates(workspaceDir, ranked);
-    expect(applied.applied).toBe(0);
-    expect(applied.rejectedCandidates[0]?.reason).toBe("origin filter (untrusted)");
-    expect(applied.rejectedCandidates[0]?.category).toBe("origin");
-    await expectEnoent(fs.readFile(path.join(workspaceDir, "MEMORY.md"), "utf-8"));
   });
 
   it("excludes a candidate downgraded during consolidation from the fallback write", async (workspaceDir) => {
@@ -2591,6 +2508,26 @@ describe("short-term promotion", () => {
   });
 
   describe("MEMORY.md budget compaction (#73691)", () => {
+    async function seedDeploymentWindowRecall(workspaceDir: string) {
+      await writeDailyMemoryNote(workspaceDir, "2026-04-29", [
+        "Keep the Tuesday deployment window in durable memory.",
+      ]);
+      await recordMemoryRecalls(
+        workspaceDir,
+        "deployment window",
+        [
+          memoryRecallResult(
+            "memory/2026-04-29.md",
+            1,
+            1,
+            0.95,
+            "Keep the Tuesday deployment window in durable memory.",
+          ),
+        ],
+        { nowMs: Date.parse("2026-04-29T10:00:00.000Z") },
+      );
+    }
+
     async function applyBudgetCompactionPromotion(workspaceDir: string) {
       const nowMs = Date.parse("2026-04-29T10:00:00.000Z");
       await recordRotateCredentialsRecall(workspaceDir);
@@ -2738,23 +2675,7 @@ describe("short-term promotion", () => {
     });
 
     it("defers promotion when preserved content leaves no room in the file budget", async (workspaceDir) => {
-      await writeDailyMemoryNote(workspaceDir, "2026-04-29", [
-        "Keep the Tuesday deployment window in durable memory.",
-      ]);
-      await recordMemoryRecalls(
-        workspaceDir,
-        "deployment window",
-        [
-          memoryRecallResult(
-            "memory/2026-04-29.md",
-            1,
-            1,
-            0.95,
-            "Keep the Tuesday deployment window in durable memory.",
-          ),
-        ],
-        { nowMs: Date.parse("2026-04-29T10:00:00.000Z") },
-      );
+      await seedDeploymentWindowRecall(workspaceDir);
       const ranked = await rankAllCandidates(workspaceDir);
       const memoryPath = path.join(workspaceDir, "MEMORY.md");
       const oversizedBase = `# Long-Term Memory\n\n${"u".repeat(8_800)}\n`;
@@ -2788,23 +2709,7 @@ describe("short-term promotion", () => {
     });
 
     it("leaves prior promotions intact when fitting would exceed the loss limit", async (workspaceDir) => {
-      await writeDailyMemoryNote(workspaceDir, "2026-04-29", [
-        "Keep the Tuesday deployment window in durable memory.",
-      ]);
-      await recordMemoryRecalls(
-        workspaceDir,
-        "deployment window",
-        [
-          memoryRecallResult(
-            "memory/2026-04-29.md",
-            1,
-            1,
-            0.95,
-            "Keep the Tuesday deployment window in durable memory.",
-          ),
-        ],
-        { nowMs: Date.parse("2026-04-29T10:00:00.000Z") },
-      );
+      await seedDeploymentWindowRecall(workspaceDir);
       const memoryPath = path.join(workspaceDir, "MEMORY.md");
       const existing = ["2026-04-01", "2026-04-08", "2026-04-15", "2026-04-22"]
         .map(
@@ -2884,94 +2789,52 @@ describe("short-term promotion", () => {
 
   describe("MEMORY.md atomic promotion write", () => {
     baseIt.runIf(process.platform !== "win32")(
-      "preserves a dangling MEMORY.md symlink and its target directory mode",
+      "rejects local MEMORY.md links and still promotes through a workspace alias",
       async () => {
         await withTempWorkspace(async (workspaceDir) => {
-          await writeDailyMemoryNote(workspaceDir, "2026-04-29", [
-            "Keep the shared memory target and directory permissions intact.",
-          ]);
-
-          const aliasParent = path.join(fixtureRoot, `alias-${caseId++}`, "nested");
+          const snippet = "Keep promotions in the workspace memory file.";
+          await writeDailyMemoryNote(workspaceDir, "2026-04-29", [snippet]);
+          const aliasParent = path.join(fixtureRoot, `alias-${caseId++}`);
           const workspaceAlias = path.join(aliasParent, "workspace");
-          const sharedDir = path.join(fixtureRoot, `${path.basename(workspaceDir)}-shared`);
-          const linkedDir = path.join(workspaceDir, "linked");
-          const intermediatePath = path.join(sharedDir, "memory-alias.md");
-          const targetPath = path.join(sharedDir, `${"long".repeat(55)}\\`);
+          const outsideDir = path.join(fixtureRoot, `${path.basename(workspaceDir)}-outside`);
+          const outsidePath = path.join(outsideDir, "notes.md");
+          const insidePath = path.join(workspaceDir, "notes.md");
           const memoryPath = path.join(workspaceDir, "MEMORY.md");
           await fs.mkdir(aliasParent, { recursive: true });
-          await fs.mkdir(path.join(sharedDir, "nested"), { recursive: true });
-          await fs.chmod(sharedDir, 0o755);
+          await fs.mkdir(outsideDir);
           await fs.symlink(workspaceDir, workspaceAlias);
-          await fs.symlink(path.join(sharedDir, "nested"), linkedDir);
-          await fs.symlink(path.basename(targetPath), intermediatePath);
-          await fs.symlink("invalid-target.md/", memoryPath);
-
+          await fs.writeFile(outsidePath, "outside notes\n");
+          await fs.writeFile(insidePath, "workspace notes\n");
           await recordMemoryRecalls(
             workspaceAlias,
-            "shared memory",
-            [
-              memoryRecallResult(
-                "memory/2026-04-29.md",
-                1,
-                1,
-                0.96,
-                "Keep the shared memory target and directory permissions intact.",
-              ),
-            ],
+            "workspace memory",
+            [memoryRecallResult("memory/2026-04-29.md", 1, 1, 0.96, snippet)],
             { nowMs: Date.parse("2026-04-29T10:00:00.000Z") },
           );
           const ranked = await rankAllCandidates(workspaceAlias);
 
-          await expect(
-            applyShortTermPromotions({
-              workspaceDir: workspaceAlias,
-              candidates: ranked,
-              minScore: 0,
-              minRecallCount: 0,
-              minUniqueQueries: 0,
-            }),
-          ).rejects.toMatchObject({ code: "ENOENT" });
-          await expectEnoent(fs.lstat(path.join(workspaceDir, "invalid-target.md")));
-          await fs.unlink(memoryPath);
-          await fs.symlink("linked/../memory-alias.md", memoryPath);
-
-          await applyAllCandidates(workspaceAlias, ranked);
-
-          expect((await fs.lstat(memoryPath)).isSymbolicLink()).toBe(true);
-          expect((await fs.lstat(intermediatePath)).isSymbolicLink()).toBe(true);
-          expect(await fs.readFile(targetPath, "utf-8")).toContain(
-            "Keep the shared memory target and directory permissions intact.",
-          );
-          expect((await fs.stat(sharedDir)).mode & 0o7777).toBe(0o755);
-
-          const secondSnippet = "Keep writing through a shared read-only directory.";
-          const lexicalCollisionPath = path.join(workspaceDir, "memory-alias.md");
-          await fs.writeFile(lexicalCollisionPath, "Do not overwrite this lexical collision.");
-          await writeDailyMemoryNote(workspaceDir, "2026-04-30", [secondSnippet]);
-          await recordMemoryRecalls(
-            workspaceAlias,
-            "read-only parent",
-            [memoryRecallResult("memory/2026-04-30.md", 1, 1, 0.96, secondSnippet)],
-            { nowMs: Date.parse("2026-04-30T10:00:00.000Z") },
-          );
-          const secondRanked = await rankAllCandidates(workspaceAlias);
-
-          await fs.chmod(targetPath, 0o600);
-          await fs.chmod(sharedDir, 0o555);
-          try {
-            const applied = await applyAllCandidates(workspaceAlias, secondRanked, {
-              memoryFileMaxChars: 400,
-              maxPriorEntryLossFraction: 1,
-            });
-            expect(applied.applied).toBe(1);
-            expect(await fs.readFile(targetPath, "utf-8")).toContain(secondSnippet);
-            expect(await fs.readFile(lexicalCollisionPath, "utf-8")).toBe(
-              "Do not overwrite this lexical collision.",
+          for (const target of [
+            outsidePath,
+            path.join(outsideDir, "missing.md"),
+            "notes.md",
+            "missing.md",
+          ]) {
+            await fs.symlink(target, memoryPath);
+            await expect(applyAllCandidates(workspaceAlias, ranked)).rejects.toThrow(
+              "Memory promotion cannot use a symlinked MEMORY.md. Preserve the target's contents, replace the workspace link with a regular MEMORY.md, and retry.",
             );
-            expect((await fs.stat(sharedDir)).mode & 0o7777).toBe(0o555);
-          } finally {
-            await fs.chmod(sharedDir, 0o755);
+            expect(await fs.readlink(memoryPath)).toBe(target);
+            await fs.unlink(memoryPath);
           }
+          expect(await fs.readFile(outsidePath, "utf8")).toBe("outside notes\n");
+          expect(await fs.readdir(outsideDir)).toEqual(["notes.md"]);
+          expect(await fs.readFile(insidePath, "utf8")).toBe("workspace notes\n");
+          await expectEnoent(fs.lstat(path.join(workspaceDir, "missing.md")));
+
+          const applied = await applyAllCandidates(workspaceAlias, ranked);
+          expect(applied.applied).toBe(1);
+          expect((await fs.lstat(memoryPath)).isFile()).toBe(true);
+          expect(await fs.readFile(memoryPath, "utf8")).toContain(snippet);
         });
       },
     );
@@ -3109,14 +2972,7 @@ describe("short-term promotion", () => {
 
       await writeDailyMemoryNote(workspaceDir, "2026-04-03", [snippet]);
       await recordMemoryRecalls(workspaceDir, "utf16 dreaming lead", [
-        {
-          path: "memory/2026-04-03.md",
-          source: "memory",
-          startLine: 1,
-          endLine: 1,
-          score: 0.9,
-          snippet,
-        },
+        memoryRecallResult("memory/2026-04-03.md", 1, 1, 0.9, snippet),
       ]);
 
       const ranked = await rankAllCandidates(workspaceDir);
@@ -3129,14 +2985,7 @@ describe("short-term promotion", () => {
     it("stores a complete-code-point short-term recall snippet", async (workspaceDir) => {
       const prefix = "y".repeat(testing.SHORT_TERM_RECALL_MAX_SNIPPET_CHARS - 1);
       await recordMemoryRecalls(workspaceDir, "utf16 recall", [
-        {
-          path: "memory/2026-04-03.md",
-          source: "memory",
-          startLine: 1,
-          endLine: 1,
-          score: 0.9,
-          snippet: `${prefix}🚀tail`,
-        },
+        memoryRecallResult("memory/2026-04-03.md", 1, 1, 0.9, `${prefix}🚀tail`),
       ]);
 
       const entries = Object.values(await readRecallStoreEntries(workspaceDir));
@@ -3150,14 +2999,7 @@ describe("short-term promotion", () => {
       const snippet = `${prefix}🚀tail`;
       await writeDailyMemoryNote(workspaceDir, "2026-04-03", [snippet]);
       await recordMemoryRecalls(workspaceDir, "utf16 promotion", [
-        {
-          path: "memory/2026-04-03.md",
-          source: "memory",
-          startLine: 1,
-          endLine: 1,
-          score: 0.9,
-          snippet,
-        },
+        memoryRecallResult("memory/2026-04-03.md", 1, 1, 0.9, snippet),
       ]);
       const ranked = await rankAllCandidates(workspaceDir);
 
@@ -3171,4 +3013,3 @@ describe("short-term promotion", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

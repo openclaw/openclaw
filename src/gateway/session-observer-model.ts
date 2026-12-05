@@ -6,6 +6,7 @@ import {
   type SessionObserverHealth,
   type SessionObserverPlanProgress,
 } from "../../packages/gateway-protocol/src/schema/sessions.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.js";
 import {
   terminalHealthFor,
@@ -24,7 +25,7 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentEventPayload } from "../infra/agent-events.js";
-import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { pruneMapToMaxSize, touchBoundedSet } from "../infra/map-size.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { safeParseJsonWithSchema } from "../utils/zod-parse.js";
@@ -34,6 +35,7 @@ import type {
 } from "./server-chat-state.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
+import type { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 const HEADLINE_MAX_CHARS = 120;
 const ASSESSMENT_MAX_CHARS = 320;
@@ -73,6 +75,8 @@ export function isSameSessionObserverLifecycle(
 
 export type SessionObserverState = SessionActivityNoteState & {
   reader?: SessionObserverRead;
+  /** Session selection at admission; streaming events never reload it to route model work. */
+  sessionPrimary?: ReturnType<typeof resolveSessionUtilityPrimary>;
   sessionKey: string;
   sessionId?: string;
   lifecycleRevision?: string;
@@ -91,6 +95,8 @@ export type SessionObserverState = SessionActivityNoteState & {
   lastPublishedPreambleHeadline?: string;
   previousDigest?: SessionObserverDigest;
   preparedPromise?: Promise<PreparedModel>;
+  /** The session owner's authority, decided once when this run's observation starts. */
+  ownerAuthority?: Promise<AdmittedRunOperatorAuthority | undefined>;
   activeController?: AbortController;
   timer?: ReturnType<typeof setTimeout>;
   inFlight: boolean;
@@ -106,7 +112,6 @@ export type DormantSessionObserverRun = Pick<
   | "lifecycleRevision"
   | "runId"
   | "agentId"
-  | "utilityModelRef"
   | "startedAt"
   | "lastPersistedAt"
   | "revision"
@@ -173,15 +178,7 @@ export function rememberSessionObserverDormantRun(
 }
 
 export function rememberSessionObserverDisabledRun(runs: Set<string>, runId: string): void {
-  runs.delete(runId);
-  runs.add(runId);
-  while (runs.size > MAX_DISABLED_RUNS) {
-    const oldest = runs.values().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    runs.delete(oldest);
-  }
+  touchBoundedSet(runs, runId, MAX_DISABLED_RUNS);
 }
 
 export function markSessionObserverRunSuperseded(
@@ -204,7 +201,6 @@ export function createDormantSessionObserverRun(
     lifecycleRevision: state.lifecycleRevision,
     runId: state.runId,
     agentId: state.agentId,
-    ...(state.utilityModelRef ? { utilityModelRef: state.utilityModelRef } : {}),
     startedAt: state.startedAt,
     lastPersistedAt: state.lastPersistedAt,
     revision: state.revision,
@@ -278,7 +274,8 @@ const ModelDigestSchema = z.strictObject({
 
 export function sanitizeSessionObserverModelText(value: string, maxChars: number): string {
   const normalized = value.replace(/\s+/gu, " ").trim();
-  return truncateUtf16Safe(normalized, maxChars);
+  // Persisted digest fields must not retain the full model reply backing string.
+  return Buffer.from(truncateUtf16Safe(normalized, maxChars), "utf16le").toString("utf16le");
 }
 
 export function defaultReadSession(

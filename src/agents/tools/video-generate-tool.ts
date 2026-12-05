@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type, type TSchema } from "typebox";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseVideoGenerationModelRef } from "../../media-generation/model-ref.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
@@ -21,8 +21,10 @@ import type {
   VideoGenerationResolution,
   VideoGenerationSourceAsset,
 } from "../../video-generation/types.js";
-import type { AuthProfileStore } from "../auth-profiles/types.js";
-import type { AgentGeneratedAttachment } from "../generated-attachments.js";
+import {
+  sanitizeGeneratedMediaDisplayText,
+  type AgentGeneratedAttachment,
+} from "../generated-attachments.js";
 import { buildMediaGenerationRequestKey } from "../media-generation-task-status-shared.js";
 import { getCustomProviderApiKey } from "../model-auth.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
@@ -42,10 +44,13 @@ import {
 import {
   buildMediaGenerateToolExecutionResult,
   buildMediaGenerationDurationDetails,
-  buildMediaGenerationGeometryDetails,
+  buildVideoGenerationGeometryDetails,
   buildSavedMediaAttachment,
 } from "./media-generate-result-shared.js";
-import { createMediaGenerateExecute } from "./media-generate-tool-actions-shared.js";
+import {
+  createMediaGenerateExecute,
+  MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE,
+} from "./media-generate-tool-actions-shared.js";
 import { acquireMediaGenerationToolProviders } from "./media-generation-tool-providers.js";
 import {
   buildMediaReferenceDetails,
@@ -134,7 +139,7 @@ function videoReferenceProperties(
   };
 }
 
-const VideoGenerateToolProperties = {
+const VideoGenerateToolSchema = Type.Object({
   action: Type.Optional(Type.String({ description: MEDIA_GENERATE_DESCRIPTIONS.action })),
   prompt: Type.Optional(Type.String({ description: "Video prompt." })),
   ...videoReferenceProperties(
@@ -201,101 +206,12 @@ const VideoGenerateToolProperties = {
       minimum: 1,
     }),
   ),
-} satisfies Record<string, TSchema>;
-
-function shouldExposeVideoReferenceAudioParams(params: {
-  cfg: OpenClawConfig;
-  agentDir?: string;
-  authStore?: AuthProfileStore;
-  authProfileStoreSource?: boolean;
-  workspaceDir?: string;
-}): boolean {
-  const snapshot = loadCapabilityMetadataSnapshot({
-    config: params.cfg,
-    workspaceDir: params.workspaceDir,
-  });
-  const knownProviderIds = new Set<string>();
-  const audioCandidateProviderIds = new Set<string>();
-  const modelConfig = coerceToolModelConfig(params.cfg.agents?.defaults?.mediaModels?.video);
-  const explicitProviderIds = new Set<string>();
-  for (const modelRef of [modelConfig.primary, ...(modelConfig.fallbacks ?? [])]) {
-    const parsed = parseVideoGenerationModelRef(modelRef);
-    if (parsed?.provider) {
-      explicitProviderIds.add(
-        resolveProviderIdForAuth(parsed.provider, {
-          config: params.cfg,
-          ...(params.workspaceDir !== undefined ? { workspaceDir: params.workspaceDir } : {}),
-        }),
-      );
-    }
-  }
-  let normalizedConfig: ReturnType<typeof normalizePluginsConfig> | undefined;
-  let isInstalledPluginEnabled:
-    | ReturnType<typeof createInstalledPluginEnabledPredicate>
-    | undefined;
-
-  for (const plugin of snapshot.plugins) {
-    if (
-      !plugin.contracts?.videoGenerationProviders?.length ||
-      !isManifestPluginAvailableForControlPlane({
-        snapshot,
-        plugin,
-        config: params.cfg,
-        normalizedConfig: params.cfg.plugins
-          ? (normalizedConfig ??= normalizePluginsConfig(params.cfg.plugins))
-          : undefined,
-        isInstalledPluginEnabled: (isInstalledPluginEnabled ??=
-          createInstalledPluginEnabledPredicate(snapshot.index.plugins, params.cfg)),
-      })
-    ) {
-      continue;
-    }
-    for (const providerId of plugin.contracts.videoGenerationProviders) {
-      knownProviderIds.add(providerId);
-      const metadata = plugin.videoGenerationProviderMetadata?.[providerId];
-      const providerCanUseReferenceAudio = metadata?.referenceAudioInputs === true;
-      for (const alias of metadata?.aliases ?? []) {
-        knownProviderIds.add(alias);
-        if (providerCanUseReferenceAudio) {
-          audioCandidateProviderIds.add(alias);
-        }
-      }
-      if (providerCanUseReferenceAudio) {
-        audioCandidateProviderIds.add(providerId);
-      }
-    }
-  }
-
-  for (const providerId of explicitProviderIds) {
-    if (!knownProviderIds.has(providerId) || audioCandidateProviderIds.has(providerId)) {
-      return true;
-    }
-  }
-
-  for (const providerId of audioCandidateProviderIds) {
-    if (
-      getCustomProviderApiKey(params.cfg, providerId) !== undefined ||
-      hasSnapshotCapabilityProviderAvailability({
-        snapshot,
-        key: "videoGenerationProviders",
-        providerId,
-        config: params.cfg,
-        authStore: params.authStore,
-      }) ||
-      hasAuthForProvider({
-        provider: providerId,
-        cfg: params.cfg,
-        workspaceDir: params.workspaceDir,
-        agentDir: params.agentDir,
-        authStore: params.authStore,
-        authProfileStoreSource: params.authProfileStoreSource,
-      })
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
+});
+const VideoGenerateWithoutAudioToolSchema = Type.Omit(VideoGenerateToolSchema, [
+  "audioRef",
+  "audioRefs",
+  "audioRoles",
+]);
 
 export function createVideoGenerateTool(
   options?: MediaGenerateToolOptions,
@@ -311,19 +227,93 @@ export function createVideoGenerateTool(
     return null;
   }
   const { cfg, preparedProviders, sandboxConfig, taskOptions } = context;
-  const includeAudioReferences = shouldExposeVideoReferenceAudioParams({
-    cfg,
-    agentDir: options?.agentDir,
-    authStore: options?.authProfileStore,
-    authProfileStoreSource: options?.authProfileStoreSource,
-    workspaceDir: options?.workspaceDir,
-  });
-  const properties: Record<string, TSchema> = { ...VideoGenerateToolProperties };
-  if (!includeAudioReferences) {
-    delete properties.audioRef;
-    delete properties.audioRefs;
-    delete properties.audioRoles;
-  }
+  const includeAudioReferences = (() => {
+    const authStore = options?.authProfileStore;
+    const workspaceDir = options?.workspaceDir;
+    const snapshot = loadCapabilityMetadataSnapshot({
+      config: cfg,
+      workspaceDir,
+    });
+    const knownProviderIds = new Set<string>();
+    const audioCandidateProviderIds = new Set<string>();
+    const modelConfig = coerceToolModelConfig(cfg.agents?.defaults?.mediaModels?.video);
+    const explicitProviderIds = new Set<string>();
+    for (const modelRef of [modelConfig.primary, ...(modelConfig.fallbacks ?? [])]) {
+      const parsed = parseVideoGenerationModelRef(modelRef);
+      if (parsed?.provider) {
+        explicitProviderIds.add(
+          resolveProviderIdForAuth(parsed.provider, {
+            config: cfg,
+            ...(workspaceDir !== undefined ? { workspaceDir } : {}),
+          }),
+        );
+      }
+    }
+    let normalizedConfig: ReturnType<typeof normalizePluginsConfig> | undefined;
+    let isInstalledPluginEnabled:
+      | ReturnType<typeof createInstalledPluginEnabledPredicate>
+      | undefined;
+
+    for (const plugin of snapshot.plugins) {
+      if (
+        !plugin.contracts?.videoGenerationProviders?.length ||
+        !isManifestPluginAvailableForControlPlane({
+          snapshot,
+          plugin,
+          config: cfg,
+          normalizedConfig: cfg.plugins
+            ? (normalizedConfig ??= normalizePluginsConfig(cfg.plugins))
+            : undefined,
+          isInstalledPluginEnabled: (isInstalledPluginEnabled ??=
+            createInstalledPluginEnabledPredicate(snapshot.index.plugins, cfg)),
+        })
+      ) {
+        continue;
+      }
+      for (const providerId of plugin.contracts.videoGenerationProviders) {
+        knownProviderIds.add(providerId);
+        const metadata = plugin.videoGenerationProviderMetadata?.[providerId];
+        const providerCanUseReferenceAudio = metadata?.referenceAudioInputs === true;
+        for (const alias of metadata?.aliases ?? []) {
+          knownProviderIds.add(alias);
+          if (providerCanUseReferenceAudio) {
+            audioCandidateProviderIds.add(alias);
+          }
+        }
+        if (providerCanUseReferenceAudio) {
+          audioCandidateProviderIds.add(providerId);
+        }
+      }
+    }
+
+    for (const providerId of explicitProviderIds) {
+      if (!knownProviderIds.has(providerId) || audioCandidateProviderIds.has(providerId)) {
+        return true;
+      }
+    }
+
+    for (const providerId of audioCandidateProviderIds) {
+      if (
+        getCustomProviderApiKey(cfg, providerId) !== undefined ||
+        hasSnapshotCapabilityProviderAvailability({
+          snapshot,
+          key: "videoGenerationProviders",
+          providerId,
+          config: cfg,
+          authStore,
+        }) ||
+        hasAuthForProvider({
+          provider: providerId,
+          cfg,
+          workspaceDir,
+          authStore,
+        })
+      ) {
+        return true;
+      }
+    }
+    return false;
+  })();
 
   return {
     label: "Video Generation",
@@ -332,14 +322,20 @@ export function createVideoGenerateTool(
     description:
       "Create video, incl. image-to-video: image refs take first_frame/last_frame/reference_image roles; video refs condition style" +
       (includeAudioReferences ? "; audio refs condition sound" : "") +
-      ". resolution up to 4K; audio/watermark toggles. action=list discovers providers/models. Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task. Duration may round to provider value.",
-    parameters: Type.Object(properties),
+      ". resolution up to 4K; audio/watermark toggles. " +
+      MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE +
+      " Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task. Duration may round to provider value.",
+    parameters: includeAudioReferences
+      ? VideoGenerateToolSchema
+      : VideoGenerateWithoutAudioToolSchema,
     execute: createMediaGenerateExecute({
       options,
       list: (auth) => createVideoGenerateListActionResult(cfg, auth),
       status: createVideoGenerateStatusActionResult,
       generate: (args, signal) => {
         const model = readToolStringParam(args, "model");
+        // Generation may finish in a background task; carry the turn's admitted authority to it.
+        const operatorAuthority = readOperatorToolRunAuthority();
         return prepareMediaGenerationTask({
           generationLabel: "video",
           cfg,
@@ -347,7 +343,6 @@ export function createVideoGenerateTool(
           model,
           options,
           signal,
-          findDuplicate: createVideoGenerateDuplicateGuardResult,
           acquire: async (config) =>
             options?.preparedModelRuntime?.acquireMediaCapabilityProviders
               ? acquireMediaGenerationToolProviders("videoGenerationProviders", {
@@ -511,11 +506,13 @@ export function createVideoGenerateTool(
                       providerOptions,
                       timeoutMs,
                     },
-                    createCapabilityProviderRuntimeDeps(providers),
+                    createCapabilityProviderRuntimeDeps(providers, operatorAuthority),
                   );
                   videoGenerationTaskLifecycle.recordTaskProgress({
                     handle: taskHandle,
                     progressSummary: "Saving generated video",
+                    provider: result.provider,
+                    model: result.model,
                   });
                   const remoteAttachment = (url: string, video: GeneratedVideoAsset) =>
                     ({
@@ -586,8 +583,7 @@ export function createVideoGenerateTool(
                             typeof entry === "number" && Number.isFinite(entry),
                         )
                       : undefined);
-                  const geometryDetails = buildMediaGenerationGeometryDetails(
-                    "video",
+                  const geometryDetails = buildVideoGenerationGeometryDetails(
                     result,
                     { size, aspectRatio, resolution },
                     ignoredOverrideKeys,
@@ -619,6 +615,13 @@ export function createVideoGenerateTool(
                       "path" in video ? (savedVideoMetadata[savedMetadataIndex++] ?? {}) : {},
                     ),
                   );
+                  const ratio = result.normalization?.aspectRatio;
+                  const ratioMessage =
+                    ratio?.requested && ratio.applied && ratio.requested !== ratio.applied
+                      ? sanitizeGeneratedMediaDisplayText(
+                          `Used ${ratio.applied} instead of the requested ${ratio.requested}.`,
+                        )
+                      : null;
                   const executionResult = await buildMediaGenerateToolExecutionResult({
                     kind: "video",
                     result,
@@ -626,7 +629,7 @@ export function createVideoGenerateTool(
                     mediaUrls: allMediaUrls,
                     sandbox: context.acquireOutputSandbox,
                     maxBytes: mediaMaxBytes,
-                    messages: [duration.message],
+                    messages: [duration.message, ratioMessage],
                     taskHandle,
                     details: {
                       ...buildMediaReferenceDetails(loadedReferenceImages, "image"),

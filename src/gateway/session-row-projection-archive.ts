@@ -1,4 +1,4 @@
-import { isDeepStrictEqual } from "node:util";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import * as records from "./session-row-projection-record.js";
@@ -13,7 +13,12 @@ export function isColdArchivedSessionRow(row: records.Row) {
 /** Archived metadata outlives its bounded, reader-populated materialization cache. */
 export function createSessionRowProjectionArchive(params: {
   rows: ReadonlyMap<string, records.Row>;
+  indexes: {
+    byParent: ReadonlyMap<string, Set<string>>;
+    byKey: ReadonlyMap<string, Set<string>>;
+  };
   dirty: Set<string>;
+  publishFacts: (row: records.Row) => void;
   invalidateTranscript: (id: string) => void;
   put: (row: records.Row) => void;
   release: (id: string) => void;
@@ -22,12 +27,20 @@ export function createSessionRowProjectionArchive(params: {
   context: () => Parameters<typeof records.readSessionRowLineage>[3];
   referenced: NonNullable<Parameters<typeof records.readSessionRowLineage>[4]>;
 }) {
-  const materialized = new Set<string>();
-  const readPins = new Set<ReadonlySet<string>>();
+  const materialized = new Map<string, number>();
+  const readPins = new Map<symbol, ReadonlySet<string>>();
+  const pinCounts = new Map<string, number>();
+  let evictable = new Set<string>();
+  let orderChanged = false;
+  let recency = 0;
   let limit = DEFAULT_ARCHIVED_MATERIALIZED_ROWS;
+  function forget(id: string) {
+    materialized.delete(id);
+    evictable.delete(id);
+  }
   function demote(row: records.Row): records.Row {
     const id = records.identity(row);
-    materialized.delete(id);
+    forget(id);
     params.release(id);
     const cold = records.dematerialize(row);
     params.put(cold);
@@ -38,22 +51,86 @@ export function createSessionRowProjectionArchive(params: {
     return cold;
   }
   function trim() {
-    for (const id of materialized) {
+    if (materialized.size <= limit || evictable.size === 0) {
+      return;
+    }
+    if (orderChanged) {
+      // Rows released by readers keep the recency of their last display touch.
+      evictable = new Set(
+        [...evictable].toSorted((a, b) => materialized.get(a)! - materialized.get(b)!),
+      );
+      orderChanged = false;
+    }
+    for (const id of evictable) {
+      demote(params.rows.get(id)!);
       if (materialized.size <= limit) {
         break;
       }
-      if (![...readPins].some((pins) => pins.has(id))) {
-        demote(params.rows.get(id)!);
-      }
     }
   }
-  function markRelated(
-    row: records.Row,
-    indexes: Parameters<typeof records.markRelated>[1],
-    includeChildren = true,
-  ) {
-    const related = new Set<string>();
-    records.markRelated(row, indexes, related, includeChildren, params.config());
+  function setPins(reader: symbol, next?: ReadonlySet<string>) {
+    const previous = readPins.get(reader);
+    for (const id of previous ?? []) {
+      if (next?.has(id)) {
+        continue;
+      }
+      const count = pinCounts.get(id)! - 1;
+      if (count > 0) {
+        pinCounts.set(id, count);
+      } else {
+        pinCounts.delete(id);
+        const order = materialized.get(id);
+        if (order !== undefined) {
+          evictable.add(id);
+          orderChanged ||= order !== recency;
+        }
+      }
+    }
+    if (!next) {
+      readPins.delete(reader);
+      return;
+    }
+    for (const id of next) {
+      if (!previous?.has(id)) {
+        const count = pinCounts.get(id) ?? 0;
+        pinCounts.set(id, count + 1);
+        if (count === 0) {
+          evictable.delete(id);
+        }
+      }
+    }
+    readPins.set(reader, next);
+  }
+  function markRelated(row: records.Row, relations: records.RelatedRows = "all") {
+    const { byKey, byParent } = params.indexes;
+    if (relations !== "children") {
+      for (const parent of row.parents) {
+        for (const id of byKey.get(parent) ?? []) {
+          const current = params.rows.get(id);
+          if (!records.ready(current)) {
+            continue;
+          }
+          if (current.materialized.rowPatched) {
+            // Full refresh restores the builder's wire field order after incremental patches.
+            params.dirty.add(id);
+          } else if (current.subagentRevision !== undefined) {
+            current.subagentRevision = undefined;
+            params.publishFacts(current);
+          }
+        }
+      }
+    }
+    if (relations === "parents") {
+      return;
+    }
+    const related = new Set(records.dependents(row, byParent));
+    if (parseAgentSessionKey(row.key)) {
+      // A new literal parent must wake children still indexed under its absent-row alias.
+      const alias = records.parentReference(params.config(), row.key, row.agentId);
+      for (const id of byParent.get(alias) ?? []) {
+        related.add(id);
+      }
+    }
     for (const id of related) {
       const current = params.rows.get(id);
       if (current && isColdArchivedSessionRow(current)) {
@@ -67,10 +144,7 @@ export function createSessionRowProjectionArchive(params: {
           params.context(),
           params.referenced,
         );
-        if (
-          isDeepStrictEqual(current.parents, lineage.parents) &&
-          isDeepStrictEqual(current.entry, lineage.entry)
-        ) {
+        if (current.parents === lineage.parents && current.entry === lineage.entry) {
           continue;
         }
         // Cold children retain metadata/indices; both parents must drop stale child links.
@@ -82,8 +156,8 @@ export function createSessionRowProjectionArchive(params: {
           databaseFactsRevision: current.databaseFactsRevision + 1,
         };
         params.put(next);
-        markRelated(current, indexes, false);
-        markRelated(next, indexes, false);
+        markRelated(current, "parents");
+        markRelated(next, "parents");
       } else if (current) {
         params.dirty.add(id);
       }
@@ -161,25 +235,31 @@ export function createSessionRowProjectionArchive(params: {
     },
     // Disjoint prepared pages retain their own rows across worker and placement yields.
     retainRows(this: void) {
-      let pins: ReadonlySet<string> = new Set();
-      readPins.add(pins);
+      const reader = Symbol("archive read");
       return {
         update(ids: readonly string[]) {
-          readPins.delete(pins);
-          pins = new Set(ids);
-          readPins.add(pins);
+          const pins = new Set(ids);
+          setPins(reader, pins);
+          limit = Math.max(limit, pins.size);
           trim();
         },
         release() {
-          readPins.delete(pins);
+          setPins(reader);
+          limit = DEFAULT_ARCHIVED_MATERIALIZED_ROWS;
+          for (const pins of readPins.values()) {
+            limit = Math.max(limit, pins.size);
+          }
           trim();
         },
       };
     },
-    forget: (id: string) => materialized.delete(id),
+    forget,
     clear() {
       materialized.clear();
       readPins.clear();
+      pinCounts.clear();
+      evictable.clear();
+      orderChanged = false;
     },
     describe(row: records.Row | undefined) {
       if (row?.entry?.archivedAt === undefined) {
@@ -187,8 +267,11 @@ export function createSessionRowProjectionArchive(params: {
       }
       if (records.ready(row)) {
         const id = records.identity(row);
-        materialized.delete(id);
-        materialized.add(id);
+        materialized.set(id, ++recency);
+        if (!pinCounts.has(id)) {
+          evictable.delete(id);
+          evictable.add(id);
+        }
         trim();
       }
       return row;

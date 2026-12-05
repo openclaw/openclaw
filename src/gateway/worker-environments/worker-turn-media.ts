@@ -21,7 +21,11 @@ import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js"
 import { logWarn } from "../../logger.js";
 import { readLocalMediaFile } from "../../media/local-media-access.js";
 import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
-import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
+import {
+  applyRunHydrationSuppression,
+  readPersistedMediaFacts,
+  type MediaFact,
+} from "../../media/media-facts.js";
 import { resolveMediaReferenceLocalPath } from "../../media/media-reference.js";
 import {
   ensureStagedInputDirectory,
@@ -32,6 +36,7 @@ import { MEDIA_MAX_BYTES } from "../../media/store.js";
 import { projectWorkerTextOrImageContent } from "../../worker/assistant-message-projection.js";
 import { DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED } from "../../worker/node-workspace-protocol.js";
 import { isWorkerTranscriptMessageFrameSafe } from "../../worker/transcript-message.js";
+import { chatVideoUploadLimit } from "../chat-attachment-policy.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 const MAX_WORKER_ATTACHMENT_BYTES = 256 * 1024 * 1024;
@@ -85,7 +90,9 @@ export async function prepareWorkerTurnMedia(params: {
     (await turn.userTurnTranscriptRecorder?.resolveMessage());
   assertCurrent();
   const recordedMedia = recorded ? readPersistedMediaFacts(recorded) : undefined;
-  const media = recordedMedia?.length ? recordedMedia : (turn.media ?? []);
+  const media = recordedMedia?.length
+    ? applyRunHydrationSuppression(recordedMedia, turn.media)
+    : (turn.media ?? []);
   const localWorkspace = params.workspace.kind === "local" ? params.workspace.path : undefined;
   const deviceFolder = params.workspace.kind === "device-folder";
   const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({
@@ -204,7 +211,13 @@ export async function prepareWorkerTurnMedia(params: {
             );
             assertCurrent();
             data = await readLocalMediaFile(source, localRoots, {
-              maxBytes: Math.max(MAX_IMAGE_BYTES, MEDIA_MAX_BYTES),
+              maxBytes: Math.max(
+                MAX_IMAGE_BYTES,
+                MEDIA_MAX_BYTES,
+                fact.contentType?.startsWith("video/")
+                  ? chatVideoUploadLimit(turn.config ?? {})
+                  : 0,
+              ),
             });
           } catch (error) {
             assertCurrent();

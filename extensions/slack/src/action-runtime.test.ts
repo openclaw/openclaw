@@ -2,19 +2,20 @@ import { WebClient } from "@slack/web-api";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SlackActionContext } from "./action-runtime.js";
 import { handleSlackAction, slackActionRuntime } from "./action-runtime.js";
 import { sendSlackMessage as sendSlackMessageThroughPublicOwner } from "./actions.js";
 import { parseSlackBlocksInput } from "./blocks-input.js";
+import { setSlackChannelPolicyBindings } from "./channel-policy-state.js";
 import { registerSlackInstallationState } from "./installation-identity-state.js";
-import type { SlackSendResult } from "./send.js";
+import type { SlackSendResult } from "./send-results.js";
 import { buildSlackThreadingToolContext } from "./threading-tool-context.js";
 
 const originalSlackActionRuntime = { ...slackActionRuntime };
 const deleteSlackMessage = vi.fn(async (..._args: unknown[]) => ({}));
 const downloadSlackFile = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);
-const editSlackMessage = vi.fn(async (..._args: unknown[]) => ({}));
+const applySlackMessageEdit = vi.fn(async (..._args: unknown[]) => "updated");
 const getSlackMemberInfo = vi.fn(async (..._args: unknown[]) => ({}));
 const listSlackEmojis = vi.fn(async (..._args: unknown[]) => ({}));
 const listSlackPins = vi.fn(async (..._args: unknown[]) => ({}));
@@ -93,27 +94,37 @@ const trustedContext = {
   currentChannelId: "team:T123:channel:C123",
   requesterAccountId: "default",
 };
+const installations: Array<ReturnType<typeof registerSlackInstallationState>> = [];
+function installEnterprise() {
+  installations.push(registerSlackInstallationState("default", "enterprise"));
+}
+afterEach(() => {
+  for (const installation of installations.splice(0)) {
+    installation.release();
+  }
+  setSlackChannelPolicyBindings("default", new Map());
+});
+const scopedOptions = () => ({ cfg, teamId: "T123" });
 
-it("reads normalized pins from the trusted current workspace", async () => {
-  listSlackPins.mockResolvedValueOnce([{ message: { ts: "1712345678.123456", text: "pin" } }]);
-  const result = await act({ action: "listPins", channelId: "C123" }, trustedContext);
-  expect(listSlackPins).toHaveBeenCalledWith("C123", { cfg, teamId: "T123" });
+it.each([undefined, 1])("reads normalized pins with limit %s", async (limit) => {
+  const pin = { message: { ts: "1712345678.123456", text: "pin" } };
+  listSlackPins.mockResolvedValueOnce(Array.from({ length: 101 }, () => pin));
+  const result = await act({ action: "listPins", channelId: "C123", limit }, trustedContext);
+  expect(listSlackPins).toHaveBeenCalledWith("C123", scopedOptions());
   expect(result.details).toMatchObject({
     ok: true,
-    pins: [{ message: { ts: "1712345678.123456", text: "pin", timestampMs: 1712345678123 } }],
+    pins: Array.from({ length: limit ?? 101 }, () => ({
+      message: { ...pin.message, timestampMs: 1712345678123 },
+    })),
   });
 });
 
 it("rejects a bare detached target for an authenticated Enterprise install", async () => {
-  const installationState = registerSlackInstallationState("default", "enterprise");
-  try {
-    await expect(act({ action: "react", ...message, emoji: "thumbsup" })).rejects.toThrow(
-      "unsupported_enterprise_slack_delivery",
-    );
-    expect(reactSlackMessage).not.toHaveBeenCalled();
-  } finally {
-    installationState.release();
-  }
+  installEnterprise();
+  await expect(act({ action: "react", ...message, emoji: "thumbsup" })).rejects.toThrow(
+    "unsupported_enterprise_slack_delivery",
+  );
+  expect(reactSlackMessage).not.toHaveBeenCalled();
 });
 
 it("reads the current requester from the trusted current workspace", async () => {
@@ -121,12 +132,9 @@ it("reads the current requester from the trusted current workspace", async () =>
   getSlackMemberInfo.mockResolvedValueOnce(info);
   const result = await act(
     { action: "memberInfo", userId: "U123" },
-    {
-      ...trustedContext,
-      requesterSenderId: "U123",
-    },
+    { ...trustedContext, requesterSenderId: "U123" },
   );
-  expect(getSlackMemberInfo).toHaveBeenCalledWith("U123", { cfg, teamId: "T123" });
+  expect(getSlackMemberInfo).toHaveBeenCalledWith("U123", scopedOptions());
   expect(result.details).toEqual({ ok: true, info });
 });
 
@@ -140,33 +148,30 @@ it.each([
     },
   },
 ])("rejects Enterprise metadata reads with $name", async ({ context }) => {
-  const installationState = registerSlackInstallationState("default", "enterprise");
-  try {
-    for (const action of ["memberInfo", "emojiList"]) {
-      await expect(
-        act(
-          { action, userId: "U123" },
-          {
-            ...context,
-            currentChannelProvider: "slack",
-            requesterAccountId: "default",
-            requesterSenderId: "U123",
-          },
-        ),
-      ).rejects.toThrow("unsupported_enterprise_slack_delivery");
-    }
-    expect(getSlackMemberInfo).not.toHaveBeenCalled();
-    expect(listSlackEmojis).not.toHaveBeenCalled();
-  } finally {
-    installationState.release();
+  installEnterprise();
+  for (const action of ["memberInfo", "emojiList"]) {
+    await expect(
+      act({ action, userId: "U123" }, { ...trustedContext, ...context, requesterSenderId: "U123" }),
+    ).rejects.toThrow("unsupported_enterprise_slack_delivery");
   }
+  expect(getSlackMemberInfo).not.toHaveBeenCalled();
+  expect(listSlackEmojis).not.toHaveBeenCalled();
 });
 
 it("scopes every message and pin write to the trusted current workspace", async () => {
   await sendText("created", {}, trustedContext);
   await act({ action: "editMessage", ...message, content: "updated" }, trustedContext);
   for (const action of ["deleteMessage", "pinMessage", "unpinMessage"]) {
-    await act({ action, ...message }, trustedContext);
+    const result = await act({ action, ...message }, trustedContext);
+    if (action === "deleteMessage") {
+      expect(result.details).toEqual({ ok: true });
+      expect(result.content).toEqual([{ type: "text", text: '{"ok":true}' }]);
+      expect(Reflect.get(result, Symbol.for("openclaw.messageAction.appliedMutation"))).toEqual({
+        ...message,
+        accountId: "default",
+        teamId: "T123",
+      });
+    }
   }
   expectSend(
     0,
@@ -174,13 +179,12 @@ it("scopes every message and pin write to the trusted current workspace", async 
     { mediaUrl: undefined, threadTs: undefined, blocks: undefined },
     "team:T123:channel:C123",
   );
-  expect(editSlackMessage).toHaveBeenCalledWith("C123", "123.456", "updated", {
-    cfg,
-    teamId: "T123",
+  expect(applySlackMessageEdit).toHaveBeenCalledWith("C123", "123.456", "updated", {
+    ...scopedOptions(),
     blocks: undefined,
   });
   for (const operation of [deleteSlackMessage, pinSlackMessage, unpinSlackMessage]) {
-    expect(operation).toHaveBeenCalledWith("C123", "123.456", { cfg, teamId: "T123" });
+    expect(operation).toHaveBeenCalledWith("C123", "123.456", scopedOptions());
   }
 });
 
@@ -206,13 +210,13 @@ it("scopes history, file, reaction, and emoji reads to the trusted workspace", a
   await act({ action: "downloadFile", channelId: "C123", fileId: "F123" }, trustedContext);
   await act({ action: "emojiList" }, trustedContext);
   expect(readSlackMessages).toHaveBeenCalledWith("C123", {
-    cfg,
-    teamId: "T123",
+    ...scopedOptions(),
     limit: 20,
     before: undefined,
     after: undefined,
     threadId: "1712345678.123456",
     messageId: "1712345678.654321",
+    includeUserProfiles: true,
   });
   expect(history.details).toMatchObject({
     ok: true,
@@ -221,16 +225,15 @@ it("scopes history, file, reaction, and emoji reads to the trusted workspace", a
     hasMore: false,
     messages: [{ ts: "1712345678.123456", timestampMs: 1712345678123 }],
   });
-  expect(listSlackReactions).toHaveBeenCalledWith("C123", "123.456", { cfg, teamId: "T123" });
+  expect(listSlackReactions).toHaveBeenCalledWith("C123", "123.456", scopedOptions());
   expect(downloadSlackFile).toHaveBeenCalledWith(
     "F123",
     expect.objectContaining({
-      cfg,
-      teamId: "T123",
+      ...scopedOptions(),
       channelId: "C123",
     }),
   );
-  expect(listSlackEmojis).toHaveBeenCalledWith({ cfg, teamId: "T123" });
+  expect(listSlackEmojis).toHaveBeenCalledWith(scopedOptions());
 });
 
 function createReplyToFirstContext(
@@ -324,11 +327,10 @@ beforeEach(() => {
   cfg = slackConfig();
   vi.clearAllMocks();
   resolveSlackConversationName.mockReset().mockResolvedValue(undefined);
-  resolveSlackConversationInfo.mockClear();
   Object.assign(slackActionRuntime, originalSlackActionRuntime, {
     deleteSlackMessage,
     downloadSlackFile,
-    editSlackMessage,
+    applySlackMessageEdit,
     getSlackMemberInfo,
     listSlackEmojis,
     listSlackPins,
@@ -346,21 +348,13 @@ beforeEach(() => {
 });
 
 it("qualifies a bare reaction target from the trusted current conversation", async () => {
-  const installationState = registerSlackInstallationState("default", "enterprise");
-  try {
-    const result = await act(
-      { action: "react", channelId: "channel:c08gqh53ejm", messageId: "123.456", emoji: "✅" },
-      { ...trustedContext, currentChannelId: "team:T123:channel:C08GQH53EJM" },
-    );
-
-    expect(result.details).toEqual({ ok: true, added: "✅" });
-    expect(reactSlackMessage).toHaveBeenCalledWith("C08GQH53EJM", "123.456", "✅", {
-      cfg,
-      teamId: "T123",
-    });
-  } finally {
-    installationState.release();
-  }
+  installEnterprise();
+  const result = await act(
+    { action: "react", channelId: "channel:c08gqh53ejm", messageId: "123.456", emoji: "✅" },
+    { ...trustedContext, currentChannelId: "team:T123:channel:C08GQH53EJM" },
+  );
+  expect(result.details).toEqual({ ok: true, added: "✅" });
+  expect(reactSlackMessage).toHaveBeenCalledWith("C08GQH53EJM", "123.456", "✅", scopedOptions());
 });
 
 it.each([
@@ -368,13 +362,7 @@ it.each([
   ["account", { requesterAccountId: "other" }],
   ["workspace", { currentMessagingTarget: "team:T456:channel:C123" }],
 ] as const)("does not infer a workspace from conflicting %s context", async (_, patch) => {
-  await act(
-    { action: "react", ...message, emoji: "✅" },
-    {
-      ...trustedContext,
-      ...patch,
-    },
-  );
+  await act({ action: "react", ...message, emoji: "✅" }, { ...trustedContext, ...patch });
   expect(reactSlackMessage).toHaveBeenCalledWith("C123", "123.456", "✅", { cfg });
 });
 
@@ -389,10 +377,7 @@ it.each([
 ])("removes $name", async ({ channelId, emoji, remove }) => {
   await act({ action: "react", channelId, messageId: "123.456", emoji, remove });
   if (remove) {
-    expect(removeSlackReaction).toHaveBeenCalledWith("C123", "123.456", "✅", {
-      cfg,
-      teamId: "T123",
-    });
+    expect(removeSlackReaction).toHaveBeenCalledWith("C123", "123.456", "✅", scopedOptions());
   } else {
     expect(removeOwnSlackReactions).toHaveBeenCalledWith("C1", "123.456", { cfg });
   }
@@ -422,9 +407,7 @@ it("authorizes a context-only download and reports unavailable attachments", asy
   cfg = slackConfig({ groupPolicy: "allowlist", channels: { C_ALLOWED: { enabled: true } } });
   const result = await act(
     { action: "downloadFile", fileId: "F123" },
-    {
-      currentChannelId: "C_ALLOWED",
-    },
+    { currentChannelId: "C_ALLOWED" },
   );
   expect(downloadSlackFile).toHaveBeenCalledWith(
     "F123",
@@ -677,7 +660,7 @@ it("delivers a prepared presentation plan in order on one resolved thread", asyn
 it("edits blocks without requiring text", async () => {
   const blocks = [{ type: "section", text: { type: "mrkdwn", text: "updated" } }];
   await act({ action: "editMessage", ...message, blocks });
-  expect(editSlackMessage).toHaveBeenCalledWith("C123", "123.456", "", { cfg, blocks });
+  expect(applySlackMessageEdit).toHaveBeenCalledWith("C123", "123.456", "", { cfg, blocks });
 });
 
 it("keeps the batched reply thread available after a failed upload", async () => {
@@ -862,6 +845,55 @@ it.each([
     expect(resolveSlackConversationName).not.toHaveBeenCalled();
   }
   expect(readSlackMessages).not.toHaveBeenCalled();
+});
+
+it.each([
+  {
+    name: "a name key under a wildcard",
+    overrides: {
+      groupPolicy: "allowlist",
+      channels: { "*": {}, "#hr-private": { enabled: false } },
+    },
+  },
+  {
+    name: "a name key under open policy",
+    overrides: { groupPolicy: "open", channels: { "#hr-private": { enabled: false } } },
+  },
+  {
+    name: "a lowercase ID key listed after an allowing name key",
+    overrides: {
+      groupPolicy: "allowlist",
+      channels: { "#hr-private": { enabled: true }, c0hrpriv001: { enabled: false } },
+    },
+  },
+])("refuses reads of a channel disabled by $name", async ({ overrides }) => {
+  cfg = slackConfig(overrides);
+  const bindings = Object.keys(overrides.channels)
+    .filter((key) => key !== "*")
+    .map((key): [string, string] => [key, "C0HRPRIV001"]);
+  setSlackChannelPolicyBindings("default", new Map(bindings));
+  for (const channelId of ["C0HRPRIV001", "c0hrpriv001"]) {
+    await expect(act({ action: "readMessages", channelId }, trustedContext)).rejects.toThrow(
+      "Slack read target channel is not allowed.",
+    );
+  }
+  expect(readSlackMessages).not.toHaveBeenCalled();
+});
+
+it("admits a channel through a resolved name key only while that key is configured", async () => {
+  readSlackMessages.mockResolvedValueOnce({ messages: [], hasMore: false });
+  setSlackChannelPolicyBindings("default", new Map([["#eng", "C0ENG000001"]]));
+  const read = { action: "readMessages", channelId: "C0ENG000001" };
+
+  cfg = slackConfig({ groupPolicy: "allowlist", channels: { "#eng": { enabled: true } } });
+  await act(read, trustedContext);
+  expect(readSlackMessages.mock.calls[0]?.[0]).toBe("C0ENG000001");
+
+  cfg = slackConfig({ groupPolicy: "allowlist", channels: { C123: { enabled: true } } });
+  await expect(act(read, trustedContext)).rejects.toThrow(
+    "Slack read target channel is not allowed.",
+  );
+  expect(readSlackMessages).toHaveBeenCalledOnce();
 });
 
 it("fails closed for read-like Slack actions when provider config is missing", async () => {

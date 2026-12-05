@@ -77,6 +77,8 @@ sidebarTitle: "Troubleshooting"
   </Accordion>
 
   <Accordion title="Connection refused">
+    If `openclaw agent --local` says Ollama isn't responding, check that Ollama is listening on the configured local port.
+
     ```bash
     # Check if Ollama is running
     ps aux | grep ollama
@@ -124,26 +126,30 @@ sidebarTitle: "Troubleshooting"
     If a small local model still fails on tool schemas, set
     `compat.supportsTools: false` on that model entry and retest.
 
-    When a reply consists of a structured tool-call attempt naming an available
-    tool, including wrapped XML, ReAct `Action`/`Action Input`, and legacy
-    `[TOOL_CALL]` blocks, OpenClaw asks the model once to call the tool natively
-    when recovery is safe. Earlier side effects can prevent that retry. A repeated text call
-    fails visibly instead of reporting success. Text calls are never executed
-    by this guard; examples in substantive answers remain text.
+    On embedded runs, supported standalone text can call an available tool with
+    the usual permissions and approvals. If a tool request did not run, OpenClaw
+    can ask once for a native call when replay is safe. “No tool ran for that
+    call” refers only to that attempt. Examples in ordinary answers remain text.
     The original reply and corrective continuation remain in session history.
+
+    If tool calls still arrive as text, try [llmman](/providers/llmman#advanced-configuration)
+    with its explicit native Ollama configuration and a model that supports tool calling.
 
   </Accordion>
 
-  <Accordion title="Repeated tool errors stop the turn">
+  <Accordion title="Repeated tool calls stop the turn">
     With `tools.toolSearch` unset, embedded runs using native local Ollama expose
     policy-approved `web_search`, `web_fetch`, `memory_search`, and `memory_get`
     directly. Other optional tools remain deferred. Explicit Tool Search settings
     keep their configured behavior. Direct exposure does not enable a denied
     tool, enable memory, or configure a web-search provider.
 
-    OpenClaw stops after three consecutive identical failures for the same tool
-    and arguments, including repeated unknown tool IDs. This protection is always
-    active; enabling `tools.loopDetection` is not required.
+    When the model repeats the same tool call with the same arguments, OpenClaw
+    adds a redirect note to the third result and ends the turn at the twentieth
+    call (`tool_repeat_limit`). Results do not matter: repeated failures and
+    repeated successes count the same way. Calls to an unavailable tool count by
+    name. The guard is on by default; `tools.loopDetection.enabled: false`
+    turns it off.
 
     Ollama 0.40's generic parser can mistake a chat-template marker for an
     advertised tool name. Tool Search uses the collision-free `dispatch_action`
@@ -157,31 +163,35 @@ sidebarTitle: "Troubleshooting"
     OpenAI-compatible chat-completions route. Other providers are unchanged.
     Custom Ollama templates with different markers may need separate diagnosis.
 
-    Check the arguments in the recorded error. If the model repeatedly invents
-    tool names or cannot use the exposed schemas, switch to a model with native
-    tool calling and start a new turn. Changed errors and successful retries
-    reset the count. See [Tool-loop detection](/tools/loop-detection).
+    Check the named tool's inputs or service. If a failed action may have partly
+    applied, inspect its state before choosing another action. If the model
+    repeatedly invents tool names or cannot use exposed schemas, consider a model
+    with native tool calling. Changed errors and successes reset the streak but
+    do not release an already blocked action. A committed new user message
+    starts a fresh recovery allowance. See [Tool-loop detection](/tools/loop-detection).
 
   </Accordion>
 
   <Accordion title="Repetitive output stopped">
-    OpenClaw stopped a long repetition-dominated response from a model with a
-    known total size in the 32B class or smaller. It replaced the affected unfinished
-    block in session history with `[Repetitive output stopped]`. Earlier blocks
+    OpenClaw stopped a long repetition-dominated response. It replaced the affected
+    unfinished block in session history with `[Repetitive output stopped]`. Earlier blocks
     and completed tool work remain; side effects are not retried automatically.
 
-    Try a stronger model, request less output, or split the task into smaller
-    turns. Native Ollama requests also send the resolved model output cap as
+    OpenClaw's built-in agent loop checks long text and reasoning blocks it
+    receives for repetition. A larger model may repeat less, but the check
+    applies regardless of model size. You can also request less output or split
+    the task into smaller turns.
+    Native Ollama requests also send the resolved model output cap as
     `num_predict`; lower the model's `maxTokens` if generation runs too long.
-    Discovered local models default to 8,192 output tokens. Ollama Cloud models
-    use their documented output limits, or their context window when a separate
-    output limit is unavailable. Authored `maxTokens` and `params.num_predict`
-    override those defaults. Set `params: { num_predict: -1 }` on a model entry
-    to restore Ollama's unlimited generation default; an explicit request output
-    cap still wins.
+    Discovered local models default to 16,384 output tokens, half of the
+    32,768-token local context cap (less for smaller windows). Curated Ollama
+    Cloud models use their documented output limits; uncurated cloud models
+    default to 32,768 output tokens (less for smaller windows). Authored
+    `maxTokens` and `params.num_predict` override those defaults. Set
+    `params: { num_predict: -1 }` on a model entry to restore Ollama's unlimited
+    generation default; an explicit request output cap still wins.
     The detector starts around 16,000 characters and can stop legitimate output
-    with sufficiently dominant repetition. It applies to the 32B class (less than
-    34 billion total parameters) and stays off when total model size is unknown.
+    with sufficiently dominant repetition. There is no separate setting.
     See [Output budgets and repetition stops](/gateway/local-models#output-budgets-and-repetition-stops).
 
   </Accordion>
@@ -204,15 +214,14 @@ sidebarTitle: "Troubleshooting"
   </Accordion>
 
   <Accordion title="Cold local model times out">
-    Large local models can need a long first load. Scope the timeout to the
-    Ollama provider and optionally keep the model loaded between turns:
+    Cold Ollama starts default to 300 seconds. Allow ten minutes, or keep the model loaded:
 
     ```json5
     {
       models: {
         providers: {
           ollama: {
-            timeoutSeconds: 300,
+            timeoutSeconds: 600,
             models: [
               {
                 id: "gemma4:26b",
@@ -226,8 +235,7 @@ sidebarTitle: "Troubleshooting"
     }
     ```
 
-    If the host itself is slow to accept connections, `timeoutSeconds` also
-    extends the guarded connect timeout for this provider.
+    This sets connect, first-event and chunk-gap budgets, not total duration. Local endpoints otherwise have no chunk-gap limit.
 
   </Accordion>
 

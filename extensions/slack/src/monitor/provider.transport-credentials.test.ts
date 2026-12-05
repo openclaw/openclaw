@@ -13,11 +13,13 @@ import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-tes
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import {
   createSlackHttpTestDispatcher,
   installSlackHttpTestRegistry,
 } from "../http/route.test-helpers.js";
 import { setSlackRuntime } from "../runtime.js";
+import { createSlackTestChannelRuntime } from "./channel-runtime.test-support.js";
 import { monitorSlackProvider } from "./provider.js";
 
 const inactiveSecret = { source: "env", provider: "default", id: "SLACK_UNUSED_SECRET" } as const;
@@ -28,6 +30,7 @@ async function withMonitor(config: OpenClawConfig, use: () => Promise<void>, acc
   const controller = new AbortController();
   const run = monitorSlackProvider({
     scheduler: createTestPluginServiceScheduler(),
+    channelRuntime: createSlackTestChannelRuntime(),
     config,
     accountId,
     abortSignal: controller.signal,
@@ -84,11 +87,9 @@ async function startSlackLoopback() {
     connections.push({ url: request.url, authorization: request.headers.authorization });
     socket.send(JSON.stringify({ type: "hello" }));
   });
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  const port = await listenOnLoopback(server);
   return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    url: `http://127.0.0.1:${port}`,
     requests,
     connections,
     registry,
@@ -155,6 +156,12 @@ describe("Slack transport credential activation", () => {
                 authorization: "Bearer loopback-relay-token",
               });
             } else {
+              expect(loopback.registry.httpRoutes[0]).toMatchObject({
+                path: "/slack/events",
+                auth: "plugin",
+                pluginId: "slack",
+                source: "slack-webhook",
+              });
               const body = JSON.stringify({ type: "url_verification", challenge: "connected" });
               const timestamp = String(Math.floor(Date.now() / 1_000));
               const sign = (secret: string) =>

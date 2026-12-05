@@ -36,6 +36,9 @@ names and flags wrap without being truncated, and Unicode keys stay aligned.
 Long keys show their beginning and end; use `openclaw sessions --json` for complete
 session keys.
 
+Relative ages round each displayed unit directly from elapsed milliseconds:
+89.5 seconds displays as `1m ago`, and 2.49 days displays as `2d ago`.
+
 Token counts below 1,000 appear as whole numbers; larger counts use compact `k`
 or `m` labels. JSON output retains exact numeric counts.
 
@@ -64,6 +67,8 @@ SQLite target, verifies the target exists and is usable, and reports the physica
 path it actually read. Combine it with `--agent <id>` when you must select the
 configured agent that owns the store.
 
+Human-readable store headers escape terminal controls in paths. JSON output keeps the original path.
+
 `--agent` and `--store` require non-blank values. Selection errors exit non-zero
 and use the standard [CLI JSON failure envelope](/cli#json-failures) when `--json`
 is set.
@@ -90,7 +95,10 @@ configured agent roots or a templated `session.store` root. Legacy selector
 paths must resolve inside the agent root; symlinks and out-of-root paths are
 skipped.
 
-`openclaw sessions --all-agents --json`:
+`openclaw sessions --all-agents --json` (selected session fields):
+
+`modelProvider` identifies the provider, and `model` contains that provider's model ID.
+Model IDs can contain slashes.
 
 ```json
 {
@@ -106,8 +114,18 @@ skipped.
   "hasMore": false,
   "activeMinutes": null,
   "sessions": [
-    { "agentId": "main", "key": "agent:main:main", "model": "openai/gpt-5.6-sol" },
-    { "agentId": "work", "key": "agent:work:main", "model": "anthropic/claude-sonnet-4-6" }
+    {
+      "agentId": "main",
+      "key": "agent:main:main",
+      "modelProvider": "openai",
+      "model": "gpt-5.6-sol"
+    },
+    {
+      "agentId": "work",
+      "key": "agent:work:main",
+      "modelProvider": "anthropic",
+      "model": "claude-sonnet-4-6"
+    }
   ]
 }
 ```
@@ -223,8 +241,17 @@ Delete uses the same `sessions.delete` lifecycle operation as the Control UI,
 with transcript cleanup enabled. The Gateway removes the live session row,
 transcript generations, session-owned runtime state, bindings, boards, and
 other lifecycle artifacts. For ordinary sessions it retains the transcript as
-a verified `.jsonl.deleted.<timestamp>` archive; incognito transcripts are
-removed without an archive. Retained deleted-session archives can remain
+a verified `.jsonl.deleted.<timestamp>` archive, including when the transcript
+is in cold storage. If a cold archive is missing or corrupt, deletion stops and
+the session remains available for retry. Deletion leaves immutable files in
+`cold/` intact for backups already in progress. After the deletion archive
+expires, `openclaw reset --scope config+creds+sessions` can still list and
+remove the original store's retained cold files. Files still referenced by a
+sibling store remain available there. A restored database cannot
+use copied reset records to remove the source store's files. If reset cannot
+read a neighboring database to check ownership, it keeps the cold files and
+reports which database needs attention before retrying.
+Incognito transcripts are removed without an archive. Retained deleted-session archives can remain
 eligible for memory search. To remove indexed memories, run
 `openclaw memory forget --agent <agent-id> --session <id-or-key>` on the Gateway
 host or container using that Gateway's state and configuration. Select the agent
@@ -235,6 +262,13 @@ for preview and deletion details.
 
 If a managed worktree cannot be removed safely, the command reports the preserved
 branch and path for manual cleanup.
+
+If deletion commits but its transcript archive cannot be exported, resolve the
+reported problem and run the same delete command again. A retry for a missing
+session recovers only that key's pending deletion archives. It reports
+`archive_recovered`, not a second deletion, and cannot delete a session created
+after the lookup. Recovery requires a Gateway that supports the absent-session
+guard; an older Gateway rejects the request without deleting anything.
 
 Both lifecycle commands:
 
@@ -331,6 +365,7 @@ openclaw sessions export-trajectory --session-key "agent:main:telegram:direct:12
 This is the command path used by the `/export-trajectory` slash command after
 the owner approves the exec request. The output directory is always resolved
 inside `.openclaw/trajectory-exports/` under the selected workspace.
+Nonblank `--output` names preserve leading and trailing whitespace.
 The file list in text and JSON output reports only artifacts written to the bundle.
 
 For stored keys without an agent prefix, such as `global`, export uses the
@@ -387,7 +422,7 @@ openclaw sessions cleanup --json
   for active work to finish, or explicitly delete sessions you no longer want
   to retain.
 
-Optional cold transcript extraction has its own background worker and
+Cold transcript extraction is enabled by default after 30 inactive days, with its own background worker and
 **Run now** action in
 [Settings → Agent Defaults → Session](/gateway/config-agents/sessions#cold-storage).
 It uses `session.maintenance.coldStorage.afterDays` and preserves inactive

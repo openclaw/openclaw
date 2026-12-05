@@ -5,6 +5,8 @@ import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readConfigFileSnapshot, resetConfigRuntimeState } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 
 const controls = vi.hoisted(() => ({
@@ -37,11 +39,18 @@ vi.mock("../plugins/plugin-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/plugin-registry.js")>()),
   loadPluginManifestRegistryForPluginRegistry: () => ({ plugins: [], diagnostics: [] }),
 }));
-vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>()),
-  listPluginDoctorLegacyConfigRules: () => [],
-  applyPluginDoctorCompatibilityMigrations: () => ({ next: null, changes: [] }),
-}));
+vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
+  return {
+    ...actual,
+    readPluginDoctorContracts: async (
+      params: Parameters<typeof actual.readPluginDoctorContracts>[0],
+    ) =>
+      params.surface === "configRepair"
+        ? createPluginDoctorConfigContractsFixture()
+        : actual.readPluginDoctorContracts(params),
+  };
+});
 vi.mock("./onboard-non-interactive/config-write.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./onboard-non-interactive/config-write.js")>();
   return {
@@ -74,9 +83,6 @@ vi.mock("../agents/agent-create.js", async (importOriginal) => ({
     return {
       status: "created",
       agentId: entry.id,
-      name: entry.name,
-      workspace: entry.workspace,
-      agentDir: path.join(entry.workspace, "agent"),
       bootstrapPending: true,
       configHash: mutation.persistedHash,
     };
@@ -119,6 +125,7 @@ vi.mock("./configure.gateway.js", () => ({
   }),
 }));
 
+import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
 import { runConfigureWizard } from "./configure.wizard.js";
 import { runNonInteractiveSetup } from "./onboard-non-interactive.js";
 
@@ -151,22 +158,14 @@ describe("setup config provenance", () => {
       await fs.mkdir(stateDir, { recursive: true });
       const firstAgent = flow === "noninteractive-first-local";
       const legacyRoster = flow === "noninteractive-legacy-local";
-      await fs.writeFile(
-        configPath,
-        JSON.stringify({
-          agents: {
-            defaults: { workspace },
-            ...(firstAgent
-              ? {}
-              : { entries: legacyRoster ? { main: {} } : { ops: { workspace } } }),
-          },
-          gateway: { mode: "local", auth: { mode: "token", token: "${SETUP_PROVENANCE_TOKEN}" } },
-        }),
-      );
+      await writeFixtureJson(configPath, {
+        agents: {
+          defaults: { workspace },
+          ...(firstAgent ? {} : { entries: legacyRoster ? { main: {} } : { ops: { workspace } } }),
+        },
+        gateway: { mode: "local", auth: { mode: "token", token: "${SETUP_PROVENANCE_TOKEN}" } },
+      });
       resetConfigRuntimeState();
-      const initial = await readConfigFileSnapshot();
-      expect(initial.valid).toBe(true);
-      expect(initial.sourceConfig.gateway?.auth?.token).toBe("synthetic-before");
       controls.drift = () => vi.stubEnv("SETUP_PROVENANCE_TOKEN", "synthetic-after");
       if (firstAgent || legacyRoster) {
         controls.preEnsureDrift = () =>

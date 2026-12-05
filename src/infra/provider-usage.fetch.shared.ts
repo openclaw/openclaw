@@ -1,7 +1,7 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolveProviderDisplayName } from "../agents/provider-display-name.js";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { cancelUnreadResponseBody } from "./http-body.js";
-import { providerUsageLabel } from "./provider-usage.shared.js";
 import type { ProviderUsageSnapshot, UsageProviderId } from "./provider-usage.types.js";
 
 /** Fetches JSON-compatible provider usage endpoints with an abort timeout. */
@@ -24,23 +24,6 @@ export {
   parseDateStringTimestampMs as parseUsageResetAt,
 } from "@openclaw/normalization-core/number-coercion";
 
-type BuildUsageHttpErrorSnapshotOptions = {
-  provider: UsageProviderId;
-  status: number;
-  message?: string;
-  tokenExpiredStatuses?: readonly number[];
-};
-
-type FetchUsageJsonOptions = {
-  provider: UsageProviderId;
-  url: string;
-  init: RequestInit;
-  timeoutMs: number;
-  fetchFn: typeof fetch;
-  tokenExpiredStatuses?: readonly number[];
-  malformedResponseError?: string;
-};
-
 /** Builds a provider usage snapshot for non-HTTP fetch or parse failures. */
 export function buildUsageErrorSnapshot(
   provider: UsageProviderId,
@@ -48,15 +31,18 @@ export function buildUsageErrorSnapshot(
 ): ProviderUsageSnapshot {
   return {
     provider,
-    displayName: providerUsageLabel(provider) ?? provider,
+    displayName: resolveProviderDisplayName(provider),
     windows: [],
     error,
   };
 }
 
-export function buildUsageHttpErrorSnapshot(
-  options: BuildUsageHttpErrorSnapshotOptions,
-): ProviderUsageSnapshot {
+export function buildUsageHttpErrorSnapshot(options: {
+  provider: UsageProviderId;
+  status: number;
+  message?: string;
+  tokenExpiredStatuses?: readonly number[];
+}): ProviderUsageSnapshot {
   const tokenExpiredStatuses = options.tokenExpiredStatuses ?? [];
   if (tokenExpiredStatuses.includes(options.status)) {
     return buildUsageErrorSnapshot(options.provider, "Token expired");
@@ -81,9 +67,15 @@ export async function readUsageJson(
   }
 }
 
-export async function fetchUsageJson(
-  options: FetchUsageJsonOptions,
-): ReturnType<typeof readUsageJson> {
+export async function fetchUsageJson(options: {
+  provider: UsageProviderId;
+  url: string;
+  init: RequestInit;
+  timeoutMs: number;
+  fetchFn: typeof fetch;
+  tokenExpiredStatuses?: readonly number[];
+  malformedResponseError?: string;
+}): ReturnType<typeof readUsageJson> {
   const response = await fetchJson(options.url, options.init, options.timeoutMs, options.fetchFn);
   if (!response.ok) {
     await cancelUnreadResponseBody(response);

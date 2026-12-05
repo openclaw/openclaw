@@ -17,9 +17,12 @@ import type {
   PluginApprovalRequest,
   SystemAgentApprovalRequest,
 } from "openclaw/plugin-sdk/approval-runtime";
+import {
+  buildOutboundSessionContext,
+  sendDurableMessageBatch,
+} from "openclaw/plugin-sdk/channel-outbound";
 import { resolveGatewayPublicOrigin } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildTelegramApprovalCallbackData } from "./approval-callback-data.js";
@@ -27,6 +30,7 @@ import {
   buildTelegramNativeExpiredApprovalText,
   buildTelegramNativeResolvedApprovalText,
 } from "./approval-terminal.js";
+import { buildTelegramRoutingTarget } from "./bot/helpers.js";
 import { normalizeTelegramButtonStyle, resolveTelegramInlineButtons } from "./button-types.js";
 import { normalizeControlUiBasePath } from "./control-ui-base-path.js";
 import {
@@ -34,6 +38,7 @@ import {
   shouldHandleTelegramExecApprovalRequest,
 } from "./exec-approvals.js";
 import { escapeTelegramHtml } from "./format.js";
+import { parseTelegramThreadId } from "./outbound-params.js";
 import {
   editMessageReplyMarkupTelegram,
   editMessageTelegram,
@@ -41,6 +46,7 @@ import {
   sendTypingTelegram,
 } from "./send.js";
 import { normalizeTelegramChatId, parseTelegramTarget } from "./targets.js";
+import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 
 const log = createSubsystemLogger("telegram/approvals");
 // Retain one origin notice across all terminal entries for an approval.
@@ -48,6 +54,11 @@ const log = createSubsystemLogger("telegram/approvals");
 const terminalizedSystemAgentApprovals = new Set<string>();
 
 type ApprovalRequest = ExecApprovalRequest | PluginApprovalRequest | SystemAgentApprovalRequest;
+type TelegramApprovalTarget = {
+  chatId: string;
+  messageThreadId?: number;
+  directMessagesTopicId?: number;
+};
 type TelegramPendingDelivery = {
   text: string;
   buttons: ReturnType<typeof resolveTelegramInlineButtons>;
@@ -55,6 +66,17 @@ type TelegramPendingDelivery = {
 type TelegramApprovalHandlerContext = {
   token: string;
 };
+
+function approvalTargetKey(target: TelegramApprovalTarget): string {
+  return buildTelegramRoutingTarget(
+    target.chatId,
+    resolveTelegramSendThreadSpec({
+      messageThreadId: target.messageThreadId,
+      targetDirectMessagesTopicId: target.directMessagesTopicId,
+      chatType: parseTelegramTarget(target.chatId).chatType,
+    }),
+  );
+}
 
 function resolveHandlerContext(params: ChannelApprovalCapabilityHandlerContext) {
   const context = params.context as TelegramApprovalHandlerContext | undefined;
@@ -109,9 +131,7 @@ function buildPendingPayload(params: {
     const buttons = decisionButtons.length > 0 ? [decisionButtons] : [];
     return {
       text: lines.join("\n"),
-      buttons: reviewUrl
-        ? [[{ text: "Review in Control UI", url: reviewUrl }], ...buttons]
-        : buttons,
+      buttons: reviewUrl ? [[{ text: "Review in OpenClaw", url: reviewUrl }], ...buttons] : buttons,
     };
   }
   const execView = params.view.approvalKind === "exec" ? params.view : undefined;
@@ -145,8 +165,8 @@ function buildPendingPayload(params: {
 
 export const telegramApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdapterAsync<
   TelegramPendingDelivery,
-  { chatId: string; messageThreadId?: number; directMessagesTopicId?: number },
-  { chatId: string; messageId: string },
+  TelegramApprovalTarget,
+  TelegramApprovalTarget & { messageId: string },
   never,
   { text: string }
 >({
@@ -198,31 +218,68 @@ export const telegramApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
         },
       };
     },
-    deliverPending: async ({ cfg, accountId, context, preparedTarget, pendingPayload }) => {
+    deliverPending: async ({
+      cfg,
+      accountId,
+      context,
+      preparedTarget,
+      pendingPayload,
+      request,
+    }) => {
       const resolved = resolveHandlerContext({ cfg, accountId, context });
       if (!resolved) {
         return null;
       }
-      const options = {
+      await sendTypingTelegram(preparedTarget.chatId, {
         ...resolved.options(),
         ...(preparedTarget.messageThreadId != null
           ? { messageThreadId: preparedTarget.messageThreadId }
           : {}),
-      };
-      await sendTypingTelegram(preparedTarget.chatId, options).catch(() => {});
-      const result = await sendMessageTelegram(preparedTarget.chatId, pendingPayload.text, {
-        ...options,
-        buttons: pendingPayload.buttons,
-        ...(preparedTarget.directMessagesTopicId != null
-          ? { directMessagesTopicId: preparedTarget.directMessagesTopicId }
-          : {}),
+      }).catch(() => {});
+      // Core delivery records the prompt in the receiving chat's history; a prompt in the
+      // requesting chat stays with that chat's own turn.
+      const sent = await sendDurableMessageBatch({
+        cfg,
+        channel: "telegram",
+        to: approvalTargetKey(preparedTarget),
+        accountId: resolved.accountId,
+        payloads: [
+          {
+            text: pendingPayload.text,
+            channelData: { telegram: { buttons: pendingPayload.buttons } },
+          },
+        ],
+        // A replayed prompt after a restart would carry dead approval buttons.
+        skipQueue: true,
+        session: buildOutboundSessionContext({
+          cfg,
+          sessionKey: request.request.sessionKey,
+          agentId: request.request.agentId,
+        }),
       });
+      if (sent.status === "failed" || sent.status === "partial_failed") {
+        throw sent.error;
+      }
+      const result = sent.results.at(-1);
+      if (!result?.messageId) {
+        return null;
+      }
       return {
-        chatId: result.chatId,
+        ...preparedTarget,
+        chatId: result.target?.kind === "chat" ? result.target.id : preparedTarget.chatId,
         messageId: result.messageId,
       };
     },
-    updateEntry: async ({ cfg, accountId, context, entry, payload, request, approvalKind }) => {
+    updateEntry: async ({
+      cfg,
+      accountId,
+      context,
+      entry,
+      payload,
+      request,
+      approvalKind,
+      remainingEntries,
+    }) => {
       const resolved = resolveHandlerContext({ cfg, accountId, context });
       if (!resolved) {
         return;
@@ -247,24 +304,35 @@ export const telegramApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
           ? normalizeTelegramChatId(parsedOrigin.chatId)
           : undefined;
         const originThreadId =
-          parseStrictPositiveInteger(request.request.turnSourceThreadId) ??
+          parseTelegramThreadId(request.request.turnSourceThreadId) ??
           parsedOrigin?.messageThreadId;
         const sourceAccountId = request.request.turnSourceAccountId?.trim();
         const isSourceAccount = !sourceAccountId || sourceAccountId === resolved.accountId;
         if (originChatId && isSourceAccount) {
-          if (
-            (entry.chatId !== originChatId || editError !== undefined) &&
-            !terminalizedSystemAgentApprovals.has(request.id)
-          ) {
-            const originTo =
-              parsedOrigin?.directMessagesTopicId != null ? originTarget! : originChatId;
-            await sendMessageTelegram(originTo, escapeTelegramHtml(payload.text), {
-              ...resolved.options(),
-              textMode: "html",
-              ...(originThreadId != null ? { messageThreadId: originThreadId } : {}),
-            });
+          const origin = {
+            chatId: originChatId,
+            messageThreadId: originThreadId,
+            directMessagesTopicId: parsedOrigin?.directMessagesTopicId,
+          };
+          // Wait for a later origin card before deciding whether a fallback is needed.
+          const originKey = approvalTargetKey(origin);
+          const needsFallback = approvalTargetKey(entry) !== originKey || editError !== undefined;
+          const awaitingOrigin =
+            needsFallback &&
+            remainingEntries?.some((pending) => approvalTargetKey(pending) === originKey);
+          if (!awaitingOrigin) {
+            if (needsFallback && !terminalizedSystemAgentApprovals.has(request.id)) {
+              await sendMessageTelegram(originChatId, escapeTelegramHtml(payload.text), {
+                ...resolved.options(),
+                textMode: "html",
+                ...(originThreadId != null ? { messageThreadId: originThreadId } : {}),
+                ...(origin.directMessagesTopicId != null
+                  ? { directMessagesTopicId: origin.directMessagesTopicId }
+                  : {}),
+              });
+            }
+            terminalizedSystemAgentApprovals.add(request.id);
           }
-          terminalizedSystemAgentApprovals.add(request.id);
         }
       }
       if (editError !== undefined) {

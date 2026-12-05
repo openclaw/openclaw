@@ -1,159 +1,758 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { loadPluginRegistryHandle } from "../plugins/loader.js";
+import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { resolveDirectBundledProviderPolicySurface } from "../plugins/provider-policy-surface.js";
-import { resolveThinkingDefault } from "./model-thinking-default.js";
+import { disposePluginRegistryInstances } from "../plugins/runtime.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { resolveInitialThinkLevel } from "./embedded-agent-runner/run/runtime-resolution.js";
+import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import { prepareCandidateModelProfile } from "./model-profile-selection.js";
+import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
+import { resolveThinkingDefault, resolveThinkingSelection } from "./model-thinking-default.js";
 
 const metadataSnapshot = createPluginMetadataSnapshotFixture({ plugins: [] });
+type Agents = NonNullable<OpenClawConfig["agents"]>;
+const config = (
+  defaults: Agents["defaults"],
+  alpha?: NonNullable<Agents["entries"]>[string],
+): OpenClawConfig => ({ agents: { defaults, ...(alpha ? { entries: { alpha } } : {}) } });
+const modelThinking = (key: string, thinking?: string | boolean) => ({
+  [key]: { params: { thinking } },
+});
+const resolveFor =
+  (
+    provider: string,
+    model: string,
+    options: Partial<Parameters<typeof resolveThinkingDefault>[0]> = {},
+  ) =>
+  (cfg: OpenClawConfig) =>
+    resolveThinkingDefault({ ...options, cfg, provider, model });
 
 vi.mock("../plugins/current-plugin-metadata-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/current-plugin-metadata-snapshot.js")>()),
   getCurrentPluginMetadataSnapshot: () => metadataSnapshot,
 }));
 
+function policyResolver(provider: string, model: string, agentId?: string, agentRuntime?: string) {
+  const resolveThinkingProfile = resolveDirectBundledProviderPolicySurface(
+    provider === "kimi" ? "kimi-coding" : provider,
+  )?.resolveThinkingProfile;
+  if (!resolveThinkingProfile) {
+    throw new Error(`Missing thinking policy for ${provider}`);
+  }
+  return resolveFor(provider, model, {
+    agentId,
+    agentRuntime,
+    catalog: [{ provider, id: model, reasoning: true }],
+    providerPolicySource: { providers: [{ provider: { id: provider, resolveThinkingProfile } }] },
+  });
+}
+
 describe("resolveThinkingDefault", () => {
   it.each([
-    { thinking: false, agentDefault: undefined, expected: "off" },
-    { thinking: "high", agentDefault: "minimal", expected: "minimal" },
-  ] as const)(
-    "resolves agent thinking defaults (model=$thinking, agent=$agentDefault)",
-    ({ thinking, agentDefault, expected }) => {
-      const cfg: OpenClawConfig = {
-        agents: {
-          defaults: {
-            thinkingDefault: "low",
-            models: { "fixture/reasoning-model": { params: { thinking: "high" } } },
-          },
-          entries: {
-            alpha: {
-              thinkingDefault: agentDefault,
-              models: { "fixture/reasoning-model": { params: { thinking } } },
-            },
-          },
-        },
-      };
-      expect(
-        resolveThinkingDefault({
-          cfg,
-          agentId: "alpha",
-          provider: "fixture",
-          model: "reasoning-model",
-        }),
-      ).toBe(expected);
-    },
-  );
-
-  it("accepts legacy duplicated OpenRouter keys for per-model thinking", () => {
-    expect(
-      resolveThinkingDefault({
-        cfg: {
-          agents: {
-            defaults: {
-              models: {
-                "openrouter/openrouter/hunter-alpha": { params: { thinking: "high" } },
-              },
-            },
-          },
-        },
-        provider: "openrouter",
-        model: "openrouter/hunter-alpha",
-      }),
-    ).toBe("high");
+    [false, undefined, "off"],
+    ["high", "minimal", "minimal"],
+  ] as const)("agent precedence (%s, %s)", (thinking, agentDefault, expected) => {
+    const key = "fixture/reasoning-model";
+    const cfg = config(
+      { thinkingDefault: "low", models: modelThinking(key, "high") },
+      { thinkingDefault: agentDefault, models: modelThinking(key, thinking) },
+    );
+    expect(resolveFor("fixture", "reasoning-model", { agentId: "alpha" })(cfg)).toBe(expected);
   });
 
-  it.each([{ provider: "anthropic", model: "claude-opus-5", reasoning: true, expected: "high" }])(
-    "honors configured $provider/$model policy with reasoning=$reasoning",
-    ({ provider, model, reasoning, expected }) => {
-      const resolveThinkingProfile = resolveDirectBundledProviderPolicySurface(
-        provider === "anthropic-vertex" ? provider : "anthropic",
-      )?.resolveThinkingProfile;
-      if (!resolveThinkingProfile) {
-        throw new Error(`Missing thinking policy for ${provider}`);
-      }
-      expect(
-        resolveThinkingDefault({
-          cfg: { agents: { defaults: { model: { primary: `${provider}/${model}` } } } },
-          provider,
-          model,
-          agentRuntime: provider === "claude-cli" ? "claude-cli" : "openclaw",
-          catalog: [{ provider, id: model, name: model, reasoning }],
-          providerPolicySource: {
-            providers: [{ provider: { id: provider, resolveThinkingProfile } }],
-          },
-        }),
-      ).toBe(expected);
-    },
-  );
+  it("accepts legacy duplicated OpenRouter keys for per-model thinking", () => {
+    const model = "openrouter/hunter-alpha";
+    const cfg = config({ models: modelThinking(`openrouter/${model}`, "high") });
+    expect(resolveFor("openrouter", model)(cfg)).toBe("high");
+  });
+
+  it("honors configured anthropic/claude-opus-5 policy with reasoning=true", () => {
+    const provider = "anthropic",
+      model = "claude-opus-5";
+    const resolve = policyResolver(provider, model, undefined, "openclaw");
+    expect(resolve(config({ model: { primary: `${provider}/${model}` } }))).toBe("high");
+  });
 
   it.each([
-    { model: "Kimi-K3", thinking: undefined, agentDefault: undefined, expected: "off" },
-    { model: "Kimi-K3", thinking: "max", agentDefault: undefined, expected: "max" },
-    { model: "Kimi-K3", thinking: "low", agentDefault: "medium", expected: "medium" },
-    { model: "k3", thinking: undefined, agentDefault: undefined, expected: "high" },
-    { model: "k3-256k", thinking: undefined, agentDefault: undefined, expected: "high" },
+    ["Kimi-K3", undefined, undefined, "off"],
+    ["Kimi-K3", "max", undefined, "max"],
+    ["Kimi-K3", "low", "medium", "medium"],
+    ["k3", undefined, undefined, "high"],
+    ["k3-256k", undefined, undefined, "high"],
   ] as const)(
-    "preserves fresh and serialized Kimi defaults (model=$model, thinking=$thinking, agent=$agentDefault)",
-    ({ model, thinking, agentDefault, expected }) => {
-      const resolveThinkingProfile =
-        resolveDirectBundledProviderPolicySurface("kimi-coding")?.resolveThinkingProfile;
-      if (!resolveThinkingProfile) {
-        throw new Error("Missing thinking policy for kimi");
-      }
-      const config: OpenClawConfig = {
-        agents: {
-          defaults: {
-            model: { primary: `kimi/${model}` },
-            models: { [`kimi/${model}`]: { params: { thinking } } },
-          },
-          entries: { alpha: { thinkingDefault: agentDefault } },
+    "preserves fresh and serialized Kimi defaults (%s, thinking=%s, agent=%s)",
+    (model, thinking, agentDefault, expected) => {
+      const resolve = policyResolver("kimi", model, "alpha");
+      const fresh = config(
+        {
+          model: { primary: `kimi/${model}` },
+          models: modelThinking(`kimi/${model}`, thinking),
         },
-      };
-      for (const [state, cfg] of [
-        ["fresh", config],
-        // oxlint-disable-next-line unicorn/prefer-structured-clone -- Persisted JSON omits undefined preferences.
-        ["serialized existing", JSON.parse(JSON.stringify(config))],
-      ] as const) {
-        expect(
-          resolveThinkingDefault({
-            cfg,
-            agentId: "alpha",
-            provider: "kimi",
-            model,
-            catalog: [{ provider: "kimi", id: model, name: model, reasoning: true }],
-            providerPolicySource: {
-              providers: [{ provider: { id: "kimi", resolveThinkingProfile } }],
-            },
-          }),
-          state,
-        ).toBe(expected);
-      }
+        { thinkingDefault: agentDefault },
+      );
+      expect(resolve(fresh), "fresh").toBe(expected);
+      // oxlint-disable-next-line unicorn/prefer-structured-clone -- Persisted JSON omits undefined preferences.
+      expect(resolve(JSON.parse(JSON.stringify(fresh))), "serialized existing").toBe(expected);
     },
   );
 
   it("honors configured provider models that disable reasoning", () => {
-    const cfg: OpenClawConfig = {
-      models: {
-        providers: {
-          google: {
-            api: "google-generative-ai",
-            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-            models: [
-              {
-                id: "gemma-4-26b-a4b-it",
-                name: "Gemma 4 26B",
-                reasoning: false,
-                input: ["text"],
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                contextWindow: 32_000,
-                maxTokens: 8_192,
-              },
-            ],
-          },
+    const cfg = configFor("google", "https://generativelanguage.googleapis.com/v1beta", {
+      api: "google-generative-ai",
+      models: [modelDefinition("gemma-4-26b-a4b-it", { reasoning: false })],
+    });
+    expect(resolveFor("google", "gemma-4-26b-a4b-it")(cfg)).toBe("off");
+  });
+});
+
+describe("Gemini 3.5 Flash profile default", () => {
+  const modelId = "gemini-3.5-flash";
+  const studio = "https://generativelanguage.googleapis.com/v1beta";
+  const routes = [
+    { name: "official Interactions", api: "google-interactions", baseUrl: studio },
+    { name: "authored GenerateContent", api: "google-generative-ai", baseUrl: studio },
+    {
+      name: "authored proxy",
+      api: "google-generative-ai",
+      baseUrl: "https://proxy.example.test/v1beta",
+    },
+    {
+      name: "authored Vertex transport on logical Google",
+      api: "google-vertex",
+      baseUrl: "https://us-central1-aiplatform.googleapis.com",
+    },
+  ] as const;
+  const cases: Array<{
+    name: string;
+    row: Partial<ModelCatalogEntry>;
+    cfg?: OpenClawConfig;
+    level?: ThinkLevel;
+    reply: ThinkLevel;
+    standalone: ThinkLevel;
+    accepted?: true;
+  }> = [
+    ...routes.map(({ name, api, baseUrl }) => ({
+      name,
+      row: { api, baseUrl },
+      reply: "medium" as const,
+      standalone: "medium" as const,
+      accepted: true as const,
+    })),
+    {
+      name: "reasoning disabled in catalog",
+      row: { reasoning: false },
+      reply: "off",
+      standalone: "off",
+    },
+    {
+      name: "reasoning unreported in catalog",
+      row: { reasoning: undefined },
+      reply: "off",
+      standalone: "off",
+    },
+    {
+      name: "Medium unavailable on the wire row",
+      row: { thinkingLevelMap: { medium: null } },
+      reply: "adaptive",
+      standalone: "medium",
+    },
+    {
+      name: "authored catalog ladder and default",
+      row: { compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low", "high"] } },
+      reply: "low",
+      standalone: "medium",
+    },
+    {
+      name: "explicit Off",
+      row: {},
+      level: "off",
+      reply: "off",
+      standalone: "off",
+    },
+    {
+      name: "operator thinking=false",
+      row: {},
+      cfg: config({ models: modelThinking("google/gemini-3.5-flash", false) }),
+      reply: "off",
+      standalone: "off",
+    },
+  ];
+
+  it.each(cases)(
+    "preserves reply and standalone thinking for $name",
+    ({ row, cfg = {}, level, reply, standalone, accepted }) => {
+      const model: ModelCatalogEntry = {
+        provider: "google",
+        id: modelId,
+        name: "Gemini 3.5 Flash",
+        api: "google-interactions",
+        baseUrl: studio,
+        reasoning: true,
+        ...row,
+      };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider: model.provider,
+        modelId,
+        wireModelId: model.id,
+        runtime: "openclaw",
+      });
+      expect(preparedModelProfile.modelProfile.resolved).toMatchObject({
+        profileId: "openclaw/google-gemini-3-5-flash",
+        selection: { source: "model" },
+        context: {
+          providerId: "google",
+          canonicalModelId: modelId,
+          wireModelId: model.id,
+          runtime: "embedded",
         },
+      });
+
+      const input = {
+        cfg,
+        provider: model.provider,
+        model: modelId,
+        catalog: [model],
+        agentRuntime: "openclaw",
+        level,
+      };
+      const expected = { requestedLevel: reply, level: reply, supported: true };
+      expect(resolveThinkingSelection(input)).toEqual(expected);
+      expect(resolveThinkingSelection({ ...input, preparedModelProfile })).toEqual({
+        ...expected,
+        ...(accepted ? { requestedProfileDefault: true } : {}),
+      });
+
+      const attempt = {
+        config: cfg,
+        provider: model.provider,
+        modelId,
+        model,
+        agentRuntime: "openclaw",
+        requested: level,
+      };
+      expect(resolveInitialThinkLevel(attempt)).toBe(standalone);
+      expect(resolveInitialThinkLevel({ ...attempt, preparedModelProfile })).toBe(standalone);
+    },
+  );
+
+  it.each([
+    ["google", "gemini-3.5-flash-lite", "openclaw"],
+    ["google", "gemini-3.5-flash-preview-06-17", "openclaw"],
+    ["google", "gemini-flash-latest", "openclaw"],
+    ["google-vertex", modelId, "openclaw"],
+    ["google-gemini-cli", modelId, "cli"],
+    ["google", modelId, "codex"],
+  ] as const)("keeps %s/%s on %s outside the profile", (provider, id, runtime) => {
+    const profile = prepareCandidateModelProfile({
+      provider,
+      modelId: id,
+      wireModelId: id,
+      runtime,
+    });
+    expect(profile.modelProfile.resolved.profileId).toBe("openclaw/base");
+    expect(profile.modelProfile.resolved.context.wireModelId).toBe(id);
+  });
+});
+
+describe("GLM 5.3 profile default", () => {
+  const modelId = "glm-5.3";
+  const resolveThinkingProfile =
+    resolveDirectBundledProviderPolicySurface("zai")?.resolveThinkingProfile;
+  if (!resolveThinkingProfile) {
+    throw new Error("Missing Z.AI thinking policy");
+  }
+  const providerPolicySource = {
+    providers: [{ provider: { id: "zai", resolveThinkingProfile } }],
+  };
+  const cases: Array<{
+    name: string;
+    row?: Partial<ModelCatalogEntry>;
+    cfg?: OpenClawConfig;
+    level?: ThinkLevel;
+    wireModelId?: string;
+    expected: { requestedLevel: ThinkLevel; level: ThinkLevel; supported: boolean };
+    withoutProfile?: { requestedLevel: ThinkLevel; level: ThinkLevel; supported: boolean };
+    accepted?: true;
+  }> = [
+    {
+      name: "implicit max",
+      expected: { requestedLevel: "max", level: "max", supported: true },
+      accepted: true,
+    },
+    {
+      name: "explicit low",
+      level: "low",
+      expected: { requestedLevel: "low", level: "low", supported: true },
+    },
+    {
+      name: "explicit off still lowers to low",
+      level: "off",
+      expected: { requestedLevel: "off", level: "low", supported: false },
+    },
+    {
+      name: "configured thinking false",
+      cfg: config({ models: modelThinking("zai/glm-5.3", false) }),
+      expected: { requestedLevel: "off", level: "low", supported: false },
+    },
+    {
+      name: "reasoning disabled",
+      row: { reasoning: false },
+      expected: { requestedLevel: "off", level: "off", supported: true },
+    },
+    {
+      name: "reasoning unreported",
+      row: { reasoning: undefined },
+      expected: { requestedLevel: "max", level: "max", supported: true },
+      accepted: true,
+    },
+    {
+      name: "max unavailable",
+      row: { thinkingLevelMap: { max: null } },
+      expected: { requestedLevel: "max", level: "high", supported: false },
+      withoutProfile: { requestedLevel: "low", level: "low", supported: true },
+      accepted: true,
+    },
+    {
+      name: "catalog-owned ladder and default",
+      row: { compat: { defaultThinkingLevel: "low", thinkingLevels: ["low", "high", "max"] } },
+      expected: { requestedLevel: "low", level: "low", supported: true },
+    },
+    {
+      name: "different wire identity",
+      wireModelId: "glm-5.3-other",
+      expected: { requestedLevel: "max", level: "max", supported: true },
+    },
+    {
+      name: "different backing identity",
+      row: { params: { canonicalModelId: "other-model" } },
+      expected: { requestedLevel: "max", level: "max", supported: true },
+    },
+  ];
+
+  it.each(cases)(
+    "resolves $name",
+    ({ row, cfg = {}, level, wireModelId, expected, withoutProfile, accepted }) => {
+      const model: ModelCatalogEntry = {
+        provider: "zai",
+        id: modelId,
+        name: "GLM-5.3",
+        api: "openai-completions",
+        baseUrl: "https://api.z.ai/api/paas/v4",
+        reasoning: true,
+        ...row,
+      };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider: "zai",
+        modelId,
+        wireModelId: wireModelId ?? model.id,
+        runtime: "openclaw",
+      });
+      const input = {
+        cfg,
+        provider: "zai",
+        model: modelId,
+        catalog: [model],
+        agentRuntime: "openclaw",
+        providerPolicySource,
+        level,
+      };
+      expect(resolveThinkingSelection(input)).toEqual(withoutProfile ?? expected);
+      expect(resolveThinkingSelection({ ...input, preparedModelProfile })).toEqual({
+        ...expected,
+        ...(accepted ? { requestedProfileDefault: true } : {}),
+      });
+    },
+  );
+});
+
+it("keeps the Meta owner's Muse Spark default and existing precedence", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      plugins: {
+        enabled: true,
+        allow: ["meta"],
+        entries: { meta: { enabled: true } },
+        slots: { memory: "none" },
       },
     };
-    expect(resolveThinkingDefault({ cfg, provider: "google", model: "gemma-4-26b-a4b-it" })).toBe(
-      "off",
-    );
+    const loaderOptions = { config: cfg, env: state.env, workspaceDir: state.workspaceDir };
+    const metadata = loadPluginMetadataSnapshot({
+      ...loaderOptions,
+      pluginIds: ["meta"],
+      allowCurrent: false,
+      preferPersisted: false,
+    });
+    const registry = loadPluginRegistryHandle({
+      ...loaderOptions,
+      manifestRegistry: metadata.manifestRegistry,
+      onlyPluginIds: ["meta"],
+      cache: false,
+      throwOnLoadError: true,
+    });
+    try {
+      expect(
+        registry.providers.find(
+          ({ pluginId, provider }) => pluginId === "meta" && provider.id === "meta",
+        )?.provider.resolveThinkingProfile,
+      ).toBeTypeOf("function");
+      const provider = "meta";
+      const model = "muse-spark-1.3";
+      const agentRuntime = "muse";
+      const nativeRow: ModelCatalogEntry = {
+        provider,
+        id: model,
+        name: "Muse Spark 1.3",
+        nativeRuntime: "muse",
+      };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider,
+        modelId: model,
+        wireModelId: nativeRow.id,
+        runtime: agentRuntime,
+      });
+      expect(preparedModelProfile.modelProfile.resolved).toMatchObject({
+        profileId: "openclaw/meta-muse-spark-1-3",
+        selection: { source: "model" },
+        common: { behavior: { chat: { defaults: { reasoning: { level: "high" } } } } },
+      });
+      const cases: Array<{
+        name: string;
+        row?: Partial<ModelCatalogEntry>;
+        cfg?: OpenClawConfig;
+        level?: ThinkLevel;
+        requested: ThinkLevel;
+        effective: ThinkLevel;
+        accepted?: true;
+      }> = [
+        { name: "sparse native inventory", requested: "high", effective: "high", accepted: true },
+        {
+          name: "reasoning disabled",
+          row: { reasoning: false },
+          requested: "off",
+          effective: "off",
+        },
+        {
+          name: "High unavailable",
+          row: { reasoning: true, thinkingLevelMap: { high: null } },
+          requested: "medium",
+          effective: "medium",
+        },
+        {
+          name: "High missing from the declared efforts",
+          row: { compat: { supportedReasoningEfforts: ["medium"] } },
+          requested: "high",
+          effective: "high",
+        },
+        {
+          name: "row-owned default",
+          row: { compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low", "high"] } },
+          requested: "low",
+          effective: "low",
+        },
+        { name: "explicit Off", level: "off", requested: "off", effective: "off" },
+        { name: "explicit Adaptive", level: "adaptive", requested: "adaptive", effective: "high" },
+        {
+          name: "operator thinking=false",
+          cfg: config({ models: modelThinking(`${provider}/${model}`, false) }),
+          requested: "off",
+          effective: "off",
+        },
+      ];
+      for (const testCase of cases) {
+        const input = {
+          cfg: testCase.cfg ?? cfg,
+          provider,
+          model,
+          agentRuntime,
+          catalog: [{ ...nativeRow, ...testCase.row }],
+          level: testCase.level,
+          providerPolicySource: registry,
+        };
+        const expected = {
+          requestedLevel: testCase.requested,
+          level: testCase.effective,
+          supported: testCase.level !== "adaptive",
+        };
+        expect(resolveThinkingSelection(input), testCase.name).toEqual(expected);
+        expect(resolveThinkingSelection({ ...input, preparedModelProfile }), testCase.name).toEqual(
+          {
+            ...expected,
+            ...(testCase.accepted ? { requestedProfileDefault: true } : {}),
+          },
+        );
+      }
+      for (const route of [
+        { provider, modelId: "muse-spark-1.3-contributor", runtime: agentRuntime },
+        { provider, modelId: "muse-spark-1.2", runtime: agentRuntime },
+        { provider, modelId: model, runtime: "openclaw" },
+        { provider: "other", modelId: model, runtime: agentRuntime },
+      ]) {
+        const profile = prepareCandidateModelProfile({ ...route, wireModelId: route.modelId });
+        expect(profile.modelProfile.resolved.profileId, JSON.stringify(route)).toBe(
+          "openclaw/base",
+        );
+      }
+    } finally {
+      await disposePluginRegistryInstances(registry);
+    }
+  });
+});
+
+describe("GLM 5.2 profile default", () => {
+  const modelId = "glm-5.2";
+  const resolveThinkingProfile =
+    resolveDirectBundledProviderPolicySurface("zai")?.resolveThinkingProfile;
+  if (!resolveThinkingProfile) {
+    throw new Error("Missing Z.AI thinking policy");
+  }
+  const providerPolicySource = {
+    providers: [{ provider: { id: "zai", resolveThinkingProfile } }],
+  };
+  const cases: Array<{
+    name: string;
+    row?: Partial<ModelCatalogEntry>;
+    cfg?: OpenClawConfig;
+    explicit?: ThinkLevel;
+    profileLevel?: "low";
+    wireModelId?: string;
+    runtime?: string;
+    requested: ThinkLevel;
+    effective: ThinkLevel;
+    accepted?: true;
+  }> = [
+    { name: "authored off", requested: "off", effective: "off", accepted: true },
+    {
+      name: "alternate low profile",
+      profileLevel: "low",
+      requested: "low",
+      effective: "low",
+      accepted: true,
+    },
+    { name: "explicit high", explicit: "high", requested: "high", effective: "high" },
+    {
+      name: "configured thinking false",
+      cfg: config({ models: modelThinking("zai/glm-5.2", false) }),
+      requested: "off",
+      effective: "off",
+    },
+    { name: "reasoning disabled", row: { reasoning: false }, requested: "off", effective: "off" },
+    {
+      name: "off unavailable",
+      row: { thinkingLevelMap: { off: null } },
+      requested: "off",
+      effective: "low",
+      accepted: true,
+    },
+    {
+      name: "catalog-owned default",
+      row: {
+        compat: { defaultThinkingLevel: "high", thinkingLevels: ["off", "low", "high", "max"] },
+      },
+      requested: "high",
+      effective: "high",
+    },
+    {
+      name: "selected alternate wire ID",
+      row: { id: "proxy/glm-selected" },
+      wireModelId: "proxy/glm-selected",
+      requested: "off",
+      effective: "off",
+      accepted: true,
+    },
+    {
+      name: "stale captured wire ID",
+      wireModelId: "proxy/stale-glm",
+      requested: "off",
+      effective: "off",
+    },
+    {
+      name: "stale captured backing ID",
+      row: { params: { canonicalModelId: "other-model" } },
+      requested: "off",
+      effective: "off",
+    },
+    { name: "native runtime", runtime: "codex", requested: "off", effective: "off" },
+  ];
+
+  it.each(cases)(
+    "resolves $name through the selected owner",
+    ({
+      row,
+      cfg = {},
+      explicit,
+      profileLevel,
+      wireModelId,
+      runtime = "openclaw",
+      requested,
+      effective,
+      accepted,
+    }) => {
+      const model: ModelCatalogEntry = {
+        provider: "zai",
+        id: modelId,
+        name: "GLM-5.2",
+        api: "openai-completions",
+        baseUrl: "https://api.z.ai/api/paas/v4",
+        reasoning: true,
+        ...row,
+      };
+      const preparedModelProfile = profileLevel
+        ? prepareThinkingProfileFixture({
+            provider: "zai",
+            modelId,
+            wireModelId: wireModelId ?? model.id,
+            level: profileLevel,
+          })
+        : prepareCandidateModelProfile({
+            provider: "zai",
+            modelId,
+            wireModelId: wireModelId ?? model.id,
+            runtime,
+          });
+      expect(
+        resolveThinkingSelection({
+          cfg,
+          provider: "zai",
+          model: modelId,
+          catalogResolver: () => model,
+          agentRuntime: runtime,
+          providerPolicySource,
+          preparedModelProfile,
+          level: explicit,
+        }),
+      ).toEqual({
+        requestedLevel: requested,
+        level: effective,
+        supported: requested === effective,
+        ...(accepted ? { requestedProfileDefault: true } : {}),
+      });
+    },
+  );
+});
+
+it("uses the registered Qwen owner for the selected Flash profile default", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: true, allow: ["qwen"], entries: { qwen: { enabled: true } } },
+    };
+    const loaderOptions = { config: cfg, env: state.env, workspaceDir: state.workspaceDir };
+    const metadata = loadPluginMetadataSnapshot({
+      ...loaderOptions,
+      pluginIds: ["qwen"],
+      allowCurrent: false,
+      preferPersisted: false,
+    });
+    const registry = loadPluginRegistryHandle({
+      ...loaderOptions,
+      manifestRegistry: metadata.manifestRegistry,
+      onlyPluginIds: ["qwen"],
+      cache: false,
+      throwOnLoadError: true,
+    });
+    try {
+      expect(
+        registry.providers.find(({ provider }) => provider.id === "qwen")?.provider
+          .resolveThinkingProfile,
+      ).toBeTypeOf("function");
+      const modelId = "qwen3.8-flash";
+      const cases: Array<{
+        name: string;
+        provider?: string;
+        runtime?: string;
+        row?: Partial<ModelCatalogEntry>;
+        explicit?: ThinkLevel;
+        configured?: false;
+        alternate?: "low";
+        requested: ThinkLevel;
+        effective: ThinkLevel;
+        accepted?: true;
+      }> = [
+        { name: "authored xhigh", requested: "xhigh", effective: "xhigh", accepted: true },
+        {
+          name: "alternate low",
+          alternate: "low",
+          requested: "low",
+          effective: "low",
+          accepted: true,
+        },
+        { name: "explicit off", explicit: "off", requested: "off", effective: "off" },
+        { name: "configured false", configured: false, requested: "off", effective: "off" },
+        {
+          name: "catalog reasoning false",
+          row: { reasoning: false },
+          requested: "off",
+          effective: "off",
+        },
+        {
+          name: "xhigh unavailable",
+          row: { thinkingLevelMap: { xhigh: null } },
+          requested: "xhigh",
+          effective: "medium",
+          accepted: true,
+        },
+        {
+          name: "catalog-owned default",
+          row: {
+            compat: {
+              defaultThinkingLevel: "medium",
+              thinkingLevels: ["off", "low", "medium", "xhigh"],
+            },
+          },
+          requested: "medium",
+          effective: "medium",
+        },
+        { name: "native runtime", runtime: "codex", requested: "xhigh", effective: "xhigh" },
+        { name: "Token Plan", provider: "qwen-token-plan", requested: "xhigh", effective: "xhigh" },
+      ];
+      for (const testCase of cases) {
+        const provider = testCase.provider ?? "qwen";
+        const runtime = testCase.runtime ?? "openclaw";
+        const row: ModelCatalogEntry = {
+          provider,
+          id: modelId,
+          name: modelId,
+          reasoning: true,
+          api: "openai-completions",
+          thinkingLevelMap: { minimal: "low", high: "xhigh", max: "xhigh" },
+          ...testCase.row,
+        };
+        const preparedModelProfile = testCase.alternate
+          ? prepareThinkingProfileFixture({
+              provider,
+              modelId,
+              wireModelId: row.id,
+              level: testCase.alternate,
+            })
+          : prepareCandidateModelProfile({ provider, modelId, wireModelId: row.id, runtime });
+        expect(
+          resolveThinkingSelection({
+            cfg:
+              testCase.configured === false
+                ? config({ models: modelThinking(`${provider}/${modelId}`, false) })
+                : cfg,
+            provider,
+            model: modelId,
+            catalog: [row],
+            agentRuntime: runtime,
+            providerPolicySource: registry,
+            preparedModelProfile,
+            level: testCase.explicit,
+          }),
+          testCase.name,
+        ).toEqual({
+          requestedLevel: testCase.requested,
+          level: testCase.effective,
+          supported: testCase.requested === testCase.effective,
+          ...(testCase.accepted ? { requestedProfileDefault: true } : {}),
+        });
+      }
+    } finally {
+      await disposePluginRegistryInstances(registry);
+    }
   });
 });

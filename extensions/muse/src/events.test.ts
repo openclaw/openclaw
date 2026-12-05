@@ -1,19 +1,24 @@
-import { Session, type FoldedItem, type Turn, type TurnOutcome } from "@muse-code/sdk";
+import { Session, type FoldedItem, type TurnOutcome } from "@muse-code/sdk";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AuthStorage, ModelRegistry } from "openclaw/plugin-sdk/agent-sessions";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { consumeTurn } from "./events.js";
+
+function item(
+  kind: "agentMessage" | "toolCall" | "reminderChild",
+  extra: Partial<FoldedItem> = {},
+): FoldedItem {
+  return { itemId: kind, turnId: "turn", kind, status: "inProgress", revision: 1, ...extra };
+}
 
 function makeParams(order: string[]): AgentHarnessAttemptParamsV2 {
   const authStorage = AuthStorage.inMemory();
   return {
     runId: "run-finalization",
     sessionId: "session-finalization",
-    sessionKey: "agent:main:finalization",
     workspaceDir: "/tmp/muse-events-test",
-    agentDir: "/tmp/muse-events-test",
     provider: "meta",
     modelId: "muse-spark-1.3",
     model: {
@@ -35,11 +40,8 @@ function makeParams(order: string[]): AgentHarnessAttemptParamsV2 {
     timeoutMs: 10_000,
     prompt: "hello",
     authProfileStore: { version: 1, profiles: {} },
-    onAgentEvent: (event) => {
-      if (event.stream === "lifecycle") {
-        order.push(String(event.data.phase));
-      }
-    },
+    onAgentEvent: ({ stream, data }) =>
+      void (stream === "lifecycle" && order.push(String(data.phase))),
     hostCapabilities: {
       kind: "agent-harness-host-capability",
       version: 1,
@@ -52,91 +54,60 @@ function makeParams(order: string[]): AgentHarnessAttemptParamsV2 {
   };
 }
 
-describe("Muse post-answer finalization", () => {
-  it.each([false, true])(
-    "keeps foreground tools active (tool=%s) while separating reminder work",
-    async (withTool) => {
-      const reachedReminder = createDeferred<void>();
-      const release = createDeferred<void>();
-      const completed = createDeferred<TurnOutcome>();
-      const order: string[] = [];
-      const params = makeParams(order);
-      const answer: FoldedItem = {
-        itemId: "answer",
-        turnId: "turn",
-        kind: "agentMessage",
-        status: "completed",
-        revision: 1,
-        text: "Done.",
-      };
-      const reminder: FoldedItem = {
-        itemId: "reminder",
-        turnId: "turn",
-        kind: "reminderChild",
-        status: "inProgress",
-        revision: 1,
-      };
-      const turn: Turn = {
-        turnId: "turn",
-        observedStart: true,
-        completed: completed.promise,
-        async *deltas() {},
-        async *items() {
-          yield answer;
-          if (withTool) {
-            yield {
-              itemId: "tool",
-              turnId: "turn",
-              kind: "toolCall",
-              status: "inProgress",
-              revision: 1,
-              tool: "read_file",
-            };
-          }
-          yield reminder;
-          reachedReminder.resolve();
-          await release.promise;
-          completed.resolve({
-            kind: "completed",
-            observedStart: true,
-            params: {
-              sessionId: "native",
-              turnId: "turn",
-              terminal: "completed",
-              sourceRange: {
-                first: { id: "event-1", sequence: 1 },
-                last: { id: "event-1", sequence: 1 },
-                stream: { id: "native", kind: "session" },
-              },
-              viewCursor: "1",
-            },
-          });
-          order.push("turn/completed");
-        },
-      };
-      const session = new Session({ sessionId: "native", durability: { kind: "durable" } });
-      const operation = consumeTurn(
-        turn,
-        params,
-        async () => {
-          order.push("persisted");
-        },
-        session.fold.items,
-      );
-      try {
-        await awaitGateBeforeSettlement(
-          reachedReminder.promise,
-          operation,
-          "turn settled before reminder work",
-        );
-        expect(order).toEqual(withTool ? ["persisted"] : ["persisted", "finishing"]);
-      } finally {
-        release.resolve();
-        await operation;
+it.each([false, true])("finalizes only background reminder work (tool=%s)", async (withTool) => {
+  const reachedReminder = createDeferred<void>();
+  const release = createDeferred<void>();
+  const completed = createDeferred<TurnOutcome>();
+  const order: string[] = [];
+  const params = makeParams(order);
+  const turn: Parameters<typeof consumeTurn>[0] = {
+    completed: completed.promise,
+    async *deltas() {},
+    async *items() {
+      yield item("agentMessage", { status: "completed", text: "Done." });
+      if (withTool) {
+        yield item("toolCall", { tool: "read_file" });
       }
-      expect(order.at(-1)).toBe("turn/completed");
+      yield item("reminderChild");
+      reachedReminder.resolve();
+      await release.promise;
+      completed.resolve({
+        kind: "completed",
+        observedStart: true,
+        params: {
+          sessionId: "native",
+          turnId: "turn",
+          terminal: "completed",
+          sourceRange: {
+            first: { id: "event-1", sequence: 1 },
+            last: { id: "event-1", sequence: 1 },
+            stream: { id: "native", kind: "session" },
+          },
+          viewCursor: "1",
+        },
+      });
+      order.push("turn/completed");
     },
+  };
+  const session = new Session({ sessionId: "native", durability: { kind: "durable" } });
+  const operation = consumeTurn(
+    turn,
+    params,
+    async () => void order.push("persisted"),
+    session.fold.items,
   );
+  try {
+    await awaitGateBeforeSettlement(
+      reachedReminder.promise,
+      operation,
+      "turn settled before reminder work",
+    );
+    expect(order).toEqual(withTool ? ["persisted"] : ["persisted", "finishing"]);
+  } finally {
+    release.resolve();
+    await operation;
+  }
+  expect(order.at(-1)).toBe("turn/completed");
 });
 
 it.each([false, true])(

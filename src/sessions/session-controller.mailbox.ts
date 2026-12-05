@@ -5,6 +5,7 @@ import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
 } from "../config/sessions/paths.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
@@ -19,7 +20,6 @@ import {
   type SessionControllerSourceAdapter,
 } from "./session-controller.contracts.js";
 import { logSessionControllerSourceClaim } from "./session-controller.diagnostics.js";
-import { bindSessionControllerMailboxRestartDrain } from "./session-controller.mailbox-cleanup.js";
 import { pumpSessionControllerMailbox } from "./session-controller.mailbox-dispatch.js";
 import {
   bindSessionControllerSource,
@@ -76,7 +76,8 @@ export function getSessionControllerMailbox(
     owner,
     nextSequence: 0,
     entries: [],
-    wake: () => pumpSessionControllerMailbox(mailbox),
+    // A retiring turn can wake the mailbox; its writer belongs to neither the queue nor its successor.
+    wake: () => runWithoutOwnedSessionTranscriptWrites(() => pumpSessionControllerMailbox(mailbox)),
     abortController: new AbortController(),
     get items() {
       return mailbox.entries.flatMap((input) =>
@@ -100,10 +101,7 @@ export function getSessionControllerMailbox(
     cap: 20,
     dropPolicy: "summarize",
     droppedCount: 0,
-    summaryLines: [],
     summarySources: [],
-    activeSummarySources: new Set(),
-    summaryElisions: [],
     recentSources: new Map(),
   };
   owner.mailbox = mailbox;
@@ -182,6 +180,9 @@ export function claimSessionControllerInput(
   }
   signal?.addEventListener("abort", abort, { once: true });
   input.phase = "waiting";
+  if (input.custody.rpcAccepted) {
+    notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+  }
   logSessionControllerSourceClaim(input, "waiting");
   input.mailbox.wake();
   return pending.promise;
@@ -201,6 +202,9 @@ export function submitSessionControllerTask(
   params: {
     signal?: AbortSignal;
     target?: SessionTarget;
+    projectSessionActive?: false;
+    /** The connection that asked for this work; Stop authorizes other devices against it. */
+    requester?: SessionControllerSourceAdapter["requester"];
     onCancelled?: (reason?: unknown) => void;
     onSettled?: () => Promise<void>;
     start(claim: SessionControllerMailboxClaim): void;
@@ -211,6 +215,8 @@ export function submitSessionControllerTask(
     target: params.target,
     adapter: {
       signal: params.signal,
+      requester: params.requester,
+      projectSessionActive: params.projectSessionActive,
       cancel: params.onCancelled,
       onSettled: params.onSettled,
     },
@@ -235,8 +241,6 @@ type SessionControllerSourceReservation = {
   policy: QueueSettings;
   adapter?: SessionControllerSourceAdapter;
   target?: SessionTarget;
-  /** Runs when the mailbox claims a newly created input; it owns and must release that claim. */
-  start?: (claim: SessionControllerMailboxClaim) => void;
 };
 
 /** Reserves identity/custody before attachment or prompt preparation, without owning a turn. */
@@ -248,7 +252,7 @@ export function reserveSessionControllerSource(
 }
 
 /** Reserves an input or joins the live one with the same reservationId; only the creator may retire it. */
-export function reserveOrJoinSessionControllerSource(
+function reserveOrJoinSessionControllerSource(
   key: string,
   params: SessionControllerSourceReservation,
 ): { input: SessionControllerInput; created: boolean } {
@@ -286,7 +290,6 @@ export function reserveOrJoinSessionControllerSource(
       retireSessionControllerInput(existing);
     }
   }
-  bindSessionControllerMailboxRestartDrain();
   const mailbox = getSessionControllerMailbox(key, target);
   const cancellation = new AbortController();
   const injectionOrder = createDeferredCore<boolean>();
@@ -327,7 +330,7 @@ export function reserveOrJoinSessionControllerSource(
   };
   bindGatewayContextResolver(input, getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext);
   mailbox.entries.push(input);
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(mailbox.owner.aliases);
   if (params.policy.mode === "interrupt") {
     mailbox.priority = input;
   }
@@ -346,10 +349,6 @@ export function reserveOrJoinSessionControllerSource(
     abort();
   } else {
     signal.addEventListener("abort", abort, { once: true });
-  }
-  if (params.start) {
-    // Retirement before the claim settles custody; the rejected claim request has no other observer.
-    void claimSessionControllerTask(input, params.start).catch(() => {});
   }
   return { input, created: true };
 }
@@ -379,7 +378,7 @@ export function adoptSessionControllerSource(
     input.abortSignal.throwIfAborted();
   };
   assertAdoptable();
-  params.adapter.authority?.assertCurrent();
+  params.adapter.authority?.assertCurrent?.();
   assertAdoptable();
   input.target = params.target;
   input.protocolRunId = params.protocolRunId;
@@ -476,7 +475,7 @@ export function retargetSessionControllerSource(
     input.abortSignal.throwIfAborted();
   };
   assertUnbound();
-  input.sourceAdapter?.authority?.assertCurrent();
+  input.sourceAdapter?.authority?.assertCurrent?.();
   assertUnbound();
   const previous = input.mailbox;
   if (

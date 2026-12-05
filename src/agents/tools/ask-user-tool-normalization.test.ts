@@ -1,19 +1,29 @@
 import { Value } from "typebox/value";
 import { expect, it } from "vitest";
 import { AskUserToolSchema, normalizeAskUserParams } from "./ask-user-tool-normalization.js";
+import { createDeploymentQuestion } from "./ask-user-tool.test-support.js";
 
-const question = {
-  id: "deploy_target",
-  header: "Deployment target",
-  question: "Where should this deploy?",
-  options: [
-    { label: "Staging (Recommended)", description: "Safer default" },
-    { label: "Production" },
-  ],
-};
+const question = createDeploymentQuestion("Deployment target");
 const validArgs = { questions: [question] };
 const withQuestion = (overrides: Partial<typeof question>) => ({
   questions: [{ ...question, ...overrides }],
+});
+
+it("accepts question and manual-step text longer than 140 characters without truncation", () => {
+  const text = `Which of these documented deployment approaches should we use? ${"Additional decision context. ".repeat(8)}[Details](https://example.test/docs)`;
+  expect(normalizeAskUserParams(withQuestion({ question: text })).questions[0]?.question).toBe(
+    text,
+  );
+  const action = {
+    reason: "The external browser still requires a manual sign-in. ".repeat(4).trim(),
+    instructions: "Complete the supported sign-in step in the existing browser. ".repeat(8).trim(),
+    url: "https://example.test/sign-in",
+  };
+  const result = normalizeAskUserParams({ requiredAction: action });
+  expect(result.requiredAction).toBe(true);
+  expect(result.questions[0]?.question).toBe(
+    `${action.reason}\n\n${action.instructions}\n\n${action.url}`,
+  );
 });
 
 it("normalizes headers, forces free text, and clamps timeout", () => {
@@ -43,6 +53,7 @@ it("repeats the structured-choice contract in the model-visible schema", () => {
   expect(schema).toContain("Put all selectable choices in options");
   expect(schema).toContain("Every selectable choice");
   expect(schema).toContain("True only when the user may choose several options at once");
+  expect(schema).toContain("Never Goal Resume, an idle-session control");
 });
 
 it.each([
@@ -72,4 +83,51 @@ it.each([
   ],
 ])("rejects %s", (_name, args, error) => {
   expect(() => normalizeAskUserParams(args)).toThrow(error);
+});
+
+it("represents a required manual step through the existing attributed question contract", () => {
+  const result = normalizeAskUserParams({
+    requiredAction: {
+      reason: "The desktop is waiting for a manual device step.",
+      instructions: "Complete the visible step, then return for a fresh check.",
+      url: "https://example.test/manual-step",
+    },
+  });
+  expect(result).toMatchObject({
+    requiredAction: true,
+    questions: [
+      {
+        questionId: "required_action",
+        header: "Manual step",
+        url: "https://example.test/manual-step",
+        isOther: false,
+        options: [{ label: "Ready to recheck" }, { label: "Stop this task" }],
+      },
+    ],
+  });
+  expect(result.questions[0]?.question).toContain("manual device step");
+});
+
+it.each([
+  {
+    requiredAction: {
+      reason: "Blocked",
+      instructions: "Do the manual step",
+      url: "javascript:alert(1)",
+    },
+  },
+  {
+    requiredAction: {
+      reason: "Blocked",
+      instructions: "Do the manual step",
+      url: "https://user:***@example.test/",
+    },
+  },
+  {
+    questions: [question],
+    requiredAction: { reason: "Blocked", instructions: "Do the manual step" },
+  },
+  { requiredAction: { reason: " ", instructions: "Do the manual step" } },
+])("does not offer an invalid or ambiguous recovery action: %j", (args) => {
+  expect(() => normalizeAskUserParams(args)).toThrow();
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { retainGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
 import {
   createAbortError,
@@ -20,7 +20,7 @@ import {
   waitForCronJobRun,
   type RequestedCronRun,
 } from "./run-queue.js";
-import type { CronRunMode, CronRunResult, CronServiceState, CronWakeMode } from "./state.js";
+import type { CronRunMode, CronRunResult, CronServiceState } from "./state.js";
 import { captureCronServiceMutationSource } from "./store.js";
 import { wake } from "./wake.js";
 
@@ -109,13 +109,14 @@ export async function enqueueRun(
   opts?: Pick<ManualRunOptions, "commitGuard" | "event" | "onEventTransferred" | "runId">,
 ) {
   const runId = opts?.runId ?? `cron-request.${randomUUID()}`;
-  const releaseCaller = retainGatewayDeviceRevocation(opts?.commitGuard);
+  const releaseCaller = opts?.event ? retainGatewayDeviceRevocation(opts.commitGuard) : undefined;
   const trackAdmission = captureCronRunAdmissionTracker();
   return runWithoutOwnedSessionTranscriptWrites(() =>
     runWithGatewayIndependentRootWorkContinuation(async () => {
       let eventTransferred = false;
       const result = await requestManualCronRun(state, id, mode, {
         ...opts,
+        manualRun: !opts?.event,
         onEventTransferred: (receipt) => {
           eventTransferred = true;
           opts?.onEventTransferred?.(receipt);
@@ -198,15 +199,6 @@ export async function waitForManualRun(
 }
 
 /** Enqueues manual wake text through the cron wake API. */
-export function wakeNow(
-  state: CronServiceState,
-  opts: {
-    mode: CronWakeMode;
-    text: string;
-    sessionKey?: string;
-    agentId?: string;
-    commitGuard?: () => void;
-  },
-) {
+export function wakeNow(state: CronServiceState, opts: Parameters<typeof wake>[1]) {
   return wake(state, opts);
 }

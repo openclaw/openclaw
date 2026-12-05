@@ -34,7 +34,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { resolveBundledPluginSources } from "../plugins/bundled-sources.js";
 import { enablePluginWithCapabilityConsent } from "../plugins/enable.js";
 import { getPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
-import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
+import { withPluginLifecycleLeaseAsync } from "../plugins/plugin-lifecycle-lease.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { t } from "../wizard/i18n/index.js";
@@ -62,6 +62,7 @@ import {
   resolveChannelSetupSelectionOptions,
   resolveChannelSetupWorkspaceDir,
   resolveQuickstartDefault,
+  shouldPromptChannelAccountId,
 } from "./channel-setup.status.js";
 
 export function createChannelSetupHooks(params: {
@@ -219,8 +220,8 @@ export async function setupChannels(
     return plugin;
   };
   const setupCache = getPluginCache();
-  const enableChannelPluginForSetup = async (channel: ChannelChoice) =>
-    await withPluginLifecycleLease({}, async () => {
+  const enableChannelPluginForSetup = async (channel: ChannelChoice): Promise<boolean> => {
+    const outcome = await withPluginLifecycleLeaseAsync({}, async () => {
       const result = await enablePluginWithCapabilityConsent(next, channel, {
         workspaceDir: resolveWorkspaceDir(),
         onCapabilityConsent: createPluginCapabilityConsentPrompter(
@@ -235,6 +236,18 @@ export async function setupChannels(
       }
       return result;
     });
+    if (!outcome.enabled) {
+      await prompter.note(
+        t("wizard.channels.pluginEnableFailed", {
+          channel,
+          reason: outcome.reason ?? "plugin disabled",
+          command: formatCliCommand("openclaw plugins list"),
+        }),
+        t("wizard.channels.setupTitle"),
+      );
+    }
+    return outcome.enabled;
+  };
   const getVisibleSetupFlowAdapter = (channel: ChannelChoice) =>
     resolveChannelSetupWizardAdapterForPlugin(getVisibleChannelPlugin(channel));
   const preloadConfiguredExternalPlugins = async () => {
@@ -305,7 +318,6 @@ export async function setupChannels(
     options?.initialSelection?.[0] ??
     (deferStatusUntilSelection ? undefined : resolveQuickstartDefault(statusByChannel));
 
-  const shouldPromptAccountIds = options?.promptAccountIds === true;
   const accountIdsByChannel = new Map<ChannelChoice, string>();
   const recordAccount = (channel: ChannelChoice, accountId: string) => {
     options?.onAccountId?.(channel, accountId);
@@ -399,16 +411,7 @@ export async function setupChannels(
       );
       return false;
     }
-    const result = await enableChannelPluginForSetup(channel);
-    if (!result.enabled) {
-      await prompter.note(
-        t("wizard.channels.pluginEnableFailed", {
-          channel,
-          reason: result.reason ?? "plugin disabled",
-          command: formatCliCommand("openclaw plugins list"),
-        }),
-        t("wizard.channels.setupTitle"),
-      );
+    if (!(await enableChannelPluginForSetup(channel))) {
       return false;
     }
     const plugin = getVisibleChannelPlugin(channel);
@@ -505,7 +508,7 @@ export async function setupChannels(
     prompter: setupPrompter,
     options: setupOptions,
     accountOverrides,
-    shouldPromptAccountIds,
+    shouldPromptAccountIds: shouldPromptChannelAccountId(next, channel, statusByChannel, options),
     forceAllowFrom: forceAllowFromChannels.has(channel),
   });
 
@@ -627,7 +630,7 @@ export async function setupChannels(
     channel: ChannelChoice,
     install: Parameters<typeof runPluginInstallWithNavigation>[0]["install"],
   ) =>
-    await withPluginLifecycleLease({}, async () => {
+    await withPluginLifecycleLeaseAsync({}, async () => {
       const outcome = await runPluginInstallWithNavigation({ install, prompter, options });
       if (outcome.status !== "back" && outcome.value.installed) {
         next = outcome.value.cfg;
@@ -716,19 +719,8 @@ export async function setupChannels(
             },
           },
         } as OpenClawConfig;
-      } else {
-        const result = await enableChannelPluginForSetup(channel);
-        if (!result.enabled) {
-          await prompter.note(
-            t("wizard.channels.pluginEnableFailed", {
-              channel,
-              reason: result.reason ?? "plugin disabled",
-              command: formatCliCommand("openclaw plugins list"),
-            }),
-            t("wizard.channels.setupTitle"),
-          );
-          return "done";
-        }
+      } else if (!(await enableChannelPluginForSetup(channel))) {
+        return "done";
       }
       resumingDisabledChannel = true;
       deferredDisabledHint = resolveConfigDisabledHint(channel);
@@ -903,7 +895,7 @@ export async function setupChannels(
   if (hasConfiguredCommandOwners(next)) {
     return next;
   }
-  const ownerChannels: Array<{ id: ChannelChoice; label: string }> = [];
+  const ownerChannels: Array<{ id: ChannelChoice; label: string; accountId: string }> = [];
   await withCommandPluginMetadata(
     { config: next, workspaceDir: resolveWorkspaceDir() },
     async () => {
@@ -918,7 +910,11 @@ export async function setupChannels(
           // A later setup action can remove or disable an earlier selection.
           const status = await refreshStatus(id);
           if (status?.configured) {
-            ownerChannels.push({ id, label: getVisibleChannelPlugin(id)?.meta.label ?? id });
+            ownerChannels.push({
+              id,
+              label: getVisibleChannelPlugin(id)?.meta.label ?? id,
+              accountId: accountIdsByChannel.get(id) ?? DEFAULT_ACCOUNT_ID,
+            });
           }
         } catch (error) {
           await prompter.note(
@@ -929,6 +925,10 @@ export async function setupChannels(
       }
     },
   );
-  return await maybeConfigureCommandOwner({ cfg: next, channels: ownerChannels, prompter });
+  return await maybeConfigureCommandOwner({
+    cfg: next,
+    channels: ownerChannels,
+    prompter,
+    operatorProfile: options?.operatorProfile,
+  });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

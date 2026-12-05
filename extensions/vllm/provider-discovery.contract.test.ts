@@ -9,6 +9,23 @@ describeVllmProviderDiscoveryContract({
 });
 
 describe("vLLM provider registration", () => {
+  it("keeps refresh advice without mistaking setup metadata for a discovery key", async () => {
+    const provider = await registerSingleProviderPlugin(vllmPlugin);
+    const context = { provider: "vllm", modelId: "typo", env: { VLLM_API_KEY: " " } };
+    for (const config of [
+      {},
+      { auth: { profiles: { "vllm:default": { provider: "vllm", mode: "api_key" as const } } } },
+      { models: { providers: { vllm: { baseUrl: "http://localhost:8000/v1", models: [] } } } },
+    ]) {
+      const hint = provider.buildUnknownModelHint?.({ ...context, config });
+      expect(hint).toContain("models list --refresh --provider vllm");
+      expect(hint).toContain("If no key is configured");
+    }
+    expect(
+      provider.buildUnknownModelHint?.({ ...context, env: { VLLM_API_KEY: "vllm-local" } }),
+    ).toBeUndefined();
+  });
+
   it.each([
     ["xhigh", "HIGH"],
     ["max", "MAX"],

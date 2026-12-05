@@ -5,6 +5,8 @@ import {
   loadCanonicalSessionRepairEntries,
 } from "../config/sessions/session-accessor.js";
 import { readStoredCanonicalSessionMainKey } from "../config/sessions/session-canonical-key.js";
+import { find as findPlacement } from "../gateway/worker-environments/placement-row-codec.js";
+import { resolvePlacementIdentity } from "../gateway/worker-environments/worker-turn-admission.js";
 import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import {
   readSessionProgressCard,
@@ -12,6 +14,7 @@ import {
 } from "../session-cards/progress-card-store.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { repairCanonicalSessionKeys } from "./doctor-session-canonical-keys.test-support.js";
@@ -22,10 +25,19 @@ afterEach(() => {
   closeOpenClawAgentDatabasesForTest();
 });
 
+function withFixture(
+  run: (fixture: ReturnType<typeof createCanonicalRepairFixture>) => Promise<void>,
+  mainKey?: string,
+  agentIds?: string[],
+) {
+  return withStateDirEnv("openclaw-doctor-canonical-", ({ stateDir }) =>
+    run(createCanonicalRepairFixture(stateDir, mainKey, agentIds)),
+  );
+}
+
 describe("doctor canonical session-key repair", () => {
   it("keeps an unchanged main-key contract read-only and persists a changed key", async () => {
-    await withStateDirEnv("openclaw-doctor-main-key-noop-", async ({ stateDir }) => {
-      const { cfg, env, scope, database, expectRepair } = createCanonicalRepairFixture(stateDir);
+    await withFixture(async ({ cfg, env, scope, database, expectRepair }) => {
       const { storePath } = scope();
       replaceSessionEntrySync(
         { agentId: "main", env, storePath, sessionKey: "agent:main:conversation" },
@@ -50,62 +62,100 @@ describe("doctor canonical session-key repair", () => {
     });
   });
 
-  it("restores a delivery-proven lowercased Matrix room alias", async () => {
-    const fixture = {
-      canonicalKey: "agent:main:matrix:channel:!MixedCase:example.org",
-      channel: "matrix",
-      chatType: "channel" as const,
-      label: "Matrix room",
-      to: "!MixedCase:example.org",
-    };
+  it.each([
+    ["agent:main:matrix:channel:!MixedCase:example.org", undefined],
+    ["agent:main:main:thread:$MixedEvent", "$MixedEvent"],
+    ["agent:main:work:thread:$MixedEvent", "$MixedEvent"],
+  ] as const)(
+    "restores the delivery-proven folded Matrix key %s",
+    async (canonicalKey, threadId) => {
+      await withFixture(async ({ insert, load, transcript, expectRepair }) => {
+        const legacyKey = canonicalKey.toLowerCase();
+        insert(
+          legacyKey,
+          {
+            chatType: threadId ? "direct" : "channel",
+            delivery: normalizeSessionDeliveryState({
+              context: { channel: "matrix", to: "!MixedCase:example.org", threadId },
+            }),
+            sessionId: "matrix-legacy-session",
+            updatedAt: 10,
+          },
+          "Matrix room history",
+        );
+        const childKey = "agent:main:matrix-child";
+        insert(childKey, {
+          parentSessionKey: legacyKey,
+          sessionId: "matrix-child-session",
+          updatedAt: 5,
+        });
 
-    await withStateDirEnv("openclaw-doctor-canonical-delivery-alias-", async ({ stateDir }) => {
-      const {
-        insert,
-        load: loadEntry,
-        transcript,
-        expectRepair,
-      } = createCanonicalRepairFixture(stateDir);
-
-      const legacyKey = fixture.canonicalKey.toLowerCase();
-      insert(
-        legacyKey,
-        {
-          chatType: fixture.chatType,
-          delivery: normalizeSessionDeliveryState({
-            context: { channel: fixture.channel, to: fixture.to },
-          }),
-          sessionId: `${fixture.channel}-legacy-session`,
-          updatedAt: 10,
-        },
-        `${fixture.label} history`,
-      );
-      const childKey = `agent:main:${fixture.channel}-child`;
-      insert(childKey, {
-        parentSessionKey: legacyKey,
-        sessionId: `${fixture.channel}-child-session`,
-        updatedAt: 5,
+        await expectRepair({ foundGroups: 2, repairBatches: 1, removedRows: 1, repairedGroups: 2 });
+        expect(load(canonicalKey)?.entry.sessionId).toBe("matrix-legacy-session");
+        expect(load(legacyKey)).toBeUndefined();
+        expect(load(childKey)?.entry.parentSessionKey).toBe(canonicalKey);
+        await transcript(canonicalKey, "matrix-legacy-session", "Matrix room history");
+        await expectRepair({ foundGroups: 0, repairedGroups: 0 });
       });
+    },
+  );
 
-      await expectRepair({ foundGroups: 2, repairBatches: 1, removedRows: 1, repairedGroups: 2 });
-      expect(loadEntry(fixture.canonicalKey)?.entry.sessionId).toBe(
-        `${fixture.channel}-legacy-session`,
+  it("admits the exact upgraded Matrix thread without taking over another placement", async () => {
+    await withFixture(async ({ env, insert, load, repair }) => {
+      const db = openOpenClawStateDatabase({ env }).db;
+      const seed = db.prepare(
+        "INSERT INTO worker_session_placements (agent_id, session_id, session_key, state, created_at_ms, updated_at_ms, state_changed_at_ms) VALUES ('main', ?, ?, ?, 1, 1, 1)",
       );
-      expect(loadEntry(legacyKey)).toBeUndefined();
-      expect(loadEntry(childKey)?.entry.parentSessionKey).toBe(fixture.canonicalKey);
-      await transcript(
-        fixture.canonicalKey,
-        `${fixture.channel}-legacy-session`,
-        `${fixture.label} history`,
-      );
-      await expectRepair({ foundGroups: 0, repairedGroups: 0 });
+      const key = (root: string) => `agent:main:main:thread:${root}`;
+      for (const [sessionId, root, placementRoot, state] of [
+        ["repaired", "$MixedEvent", "$mixedevent", "local"],
+        ["already-canonical", "$AnotherRoot", "$anotherroot", "local"],
+        ["sibling", "$MiXEDEvent", "$MiXEDEvent", "local"],
+        ["other-case", "$AnotherEvent", "$aNOTHERevent", "local"],
+        ["remote", "$RemoteEvent", "$remoteevent", "requested"],
+        ["claimed", "$ClaimedEvent", "$claimedevent", "local"],
+      ] as const) {
+        insert(sessionId === "repaired" ? key(root.toLowerCase()) : key(root), {
+          sessionId,
+          updatedAt: 1,
+          delivery: normalizeSessionDeliveryState({
+            context: { channel: "matrix", to: "!room:example.org", threadId: root },
+          }),
+        });
+        seed.run(sessionId, key(placementRoot), state);
+      }
+      db.prepare(
+        "UPDATE worker_session_placements SET turn_claim_owner='local', turn_claim_id='claim', turn_claim_run_id='run', turn_claim_generation=0 WHERE session_id='claimed'",
+      ).run();
+      const preview = await repair(false);
+      expect(findPlacement(db, "repaired")?.sessionKey).toBe(key("$mixedevent"));
+      await repair();
+      const claim = {
+        sessionId: "repaired",
+        sessionKey: key("$MixedEvent"),
+        agentId: "main",
+        runId: "followup",
+      };
+      expect(load(claim.sessionKey)?.entry.sessionId).toBe(claim.sessionId);
+      const placements = openOpenClawStateDatabase({ env }).db;
+      const placement = findPlacement(placements, claim.sessionId);
+      expect(placement).toBeDefined();
+      expect(resolvePlacementIdentity(claim, placement).sessionKey).toBe(claim.sessionKey);
+      expect(() =>
+        resolvePlacementIdentity({ ...claim, sessionKey: key("$MiXEDEvent") }, placement),
+      ).toThrow("does not match its placement");
+      expect(findPlacement(placements, "already-canonical")?.sessionKey).toBe(key("$AnotherRoot"));
+      expect(findPlacement(placements, "sibling")?.sessionKey).toBe(key("$MiXEDEvent"));
+      expect(findPlacement(placements, "other-case")?.sessionKey).toBe(key("$aNOTHERevent"));
+      expect(findPlacement(placements, "remote")?.sessionKey).toBe(key("$remoteevent"));
+      expect(findPlacement(placements, "claimed")?.sessionKey).toBe(key("$claimedevent"));
+      expect(preview.localPlacementKeys).toBe(2);
+      expect((await repair()).localPlacementKeys).toBe(0);
     });
   });
 
   it("bounds same-database repair batches while collapsing whole-store projections", async () => {
-    await withStateDirEnv("openclaw-doctor-canonical-batches-", async ({ stateDir }) => {
-      const { insert, expectRepair } = createCanonicalRepairFixture(stateDir);
-
+    await withFixture(async ({ insert, expectRepair }) => {
       for (let index = 0; index < 65; index += 1) {
         const target = `!BatchRoom${index}:example.org`;
         const canonicalKey = `agent:main:matrix:channel:${target}`;
@@ -130,34 +180,22 @@ describe("doctor canonical session-key repair", () => {
   });
 
   it("moves an empty stored key to the owning agent main key", async () => {
-    await withStateDirEnv("openclaw-doctor-canonical-empty-key-", async ({ stateDir }) => {
-      const {
-        database,
-        insert,
-        load: loadEntry,
-        transcript,
-        expectRepair,
-      } = createCanonicalRepairFixture(stateDir);
-
+    await withFixture(async ({ database, insert, load, transcript, expectRepair }) => {
       insert("", { sessionId: "empty-key-session", updatedAt: 10 }, "empty key history");
-      const db = database();
-      db.db
-        .prepare(
-          "INSERT INTO conversations (conversation_id, channel, account_id, kind, peer_id, delivery_target, metadata_json, created_at, updated_at) VALUES ('empty-key-conversation', 'webchat', 'default', 'direct', 'empty', 'empty', '{}', 10, 10)",
-        )
-        .run();
-      db.db
-        .prepare(
-          "INSERT INTO conversation_deliveries (operation_id, operation_kind, conversation_id, source_session_key, message_hash, status, created_at, updated_at) VALUES ('empty-key-operation', 'turn', 'empty-key-conversation', '', 'hash', 'sent', 10, 10)",
-        )
-        .run();
+      const db = database().db;
+      db.prepare(
+        "INSERT INTO conversations (conversation_id, channel, account_id, kind, peer_id, delivery_target, metadata_json, created_at, updated_at) VALUES ('empty-key-conversation', 'webchat', 'default', 'direct', 'empty', 'empty', '{}', 10, 10)",
+      ).run();
+      db.prepare(
+        "INSERT INTO conversation_deliveries (operation_id, operation_kind, conversation_id, source_session_key, message_hash, status, created_at, updated_at) VALUES ('empty-key-operation', 'turn', 'empty-key-conversation', '', 'hash', 'sent', 10, 10)",
+      ).run();
 
       await expectRepair({ foundGroups: 1, removedRows: 1, repairedGroups: 1 });
-      expect(loadEntry("agent:main:main")?.entry.sessionId).toBe("empty-key-session");
-      expect(loadEntry("")).toBeUndefined();
+      expect(load("agent:main:main")?.entry.sessionId).toBe("empty-key-session");
+      expect(load("")).toBeUndefined();
       await transcript("agent:main:main", "empty-key-session", "empty key history");
       expect(
-        db.db
+        db
           .prepare(
             "SELECT source_session_key FROM conversation_deliveries WHERE operation_id = 'empty-key-operation'",
           )
@@ -167,50 +205,42 @@ describe("doctor canonical session-key repair", () => {
   });
 
   it("keeps sentinel rows scoped to their owning agent stores", async () => {
-    await withStateDirEnv("openclaw-doctor-canonical-sentinels-", async ({ stateDir }) => {
-      const { scope, insert, load, expectRepair } = createCanonicalRepairFixture(
-        stateDir,
-        undefined,
-        ["main", "ops"],
-      );
-      const { env, storePath: mainStore } = scope();
+    await withFixture(
+      async ({ scope, insert, load, expectRepair }) => {
+        const { env, storePath: mainStore } = scope();
 
-      replaceSessionEntrySync(
-        { agentId: "main", env, sessionKey: "global", storePath: mainStore },
-        { sessionId: "main-global", updatedAt: 10 },
-      );
-      insert(
-        "global",
-        {
-          parentSessionKey: "parent",
+        replaceSessionEntrySync(
+          { agentId: "main", env, sessionKey: "global", storePath: mainStore },
+          { sessionId: "main-global", updatedAt: 10 },
+        );
+        insert(
+          "global",
+          {
+            parentSessionKey: "parent",
+            sessionId: "ops-global",
+            spawnedBy: "controller",
+            updatedAt: 20,
+          },
+          undefined,
+          "ops",
+        );
+
+        await expectRepair({ foundGroups: 1, repairedGroups: 1 });
+        expect(load("global")?.entry.sessionId).toBe("main-global");
+        const opsGlobal = load("global", "ops")?.entry;
+        expect(opsGlobal).toMatchObject({
+          parentSessionKey: "agent:ops:parent",
           sessionId: "ops-global",
-          spawnedBy: "controller",
-          updatedAt: 20,
-        },
-        undefined,
-        "ops",
-      );
-
-      await expectRepair({ foundGroups: 1, repairedGroups: 1 });
-      expect(load("global")?.entry.sessionId).toBe("main-global");
-      const opsGlobal = load("global", "ops")?.entry;
-      expect(opsGlobal).toMatchObject({
-        parentSessionKey: "agent:ops:parent",
-        sessionId: "ops-global",
-        spawnedBy: "agent:ops:controller",
-      });
-    });
+          spawnedBy: "agent:ops:controller",
+        });
+      },
+      undefined,
+      ["main", "ops"],
+    );
   });
 
   it("normalizes persisted lineage keys before runtime SQL filtering", async () => {
-    await withStateDirEnv("openclaw-doctor-canonical-lineage-", async ({ stateDir }) => {
-      const {
-        database,
-        insert,
-        load: loadEntry,
-        expectRepair,
-      } = createCanonicalRepairFixture(stateDir);
-
+    await withFixture(async ({ database, insert, load, expectRepair }) => {
       insert("agent:main:child", {
         forkSource: {
           entryId: "fork-entry",
@@ -224,7 +254,7 @@ describe("doctor canonical session-key repair", () => {
       });
 
       await expectRepair({ foundGroups: 1, repairedGroups: 1 });
-      expect(loadEntry("agent:main:child")?.entry).toMatchObject({
+      expect(load("agent:main:child")?.entry).toMatchObject({
         forkSource: {
           entryId: "fork-entry",
           sessionId: "fork-session",
@@ -232,24 +262,25 @@ describe("doctor canonical session-key repair", () => {
         },
         parentSessionKey: "agent:main:parent",
       });
-      expect(loadEntry("agent:main:child")?.entry.spawnedBy).toBeUndefined();
+      expect(load("agent:main:child")?.entry.spawnedBy).toBeUndefined();
       await expectRepair({ foundGroups: 0, repairedGroups: 0 });
-      const db = database();
-      db.db
-        .prepare("UPDATE session_nodes SET parent_session_key = ? WHERE session_key = ?")
-        .run("Agent:Main:Parent ", "agent:main:child");
+      const db = database().db;
+      db.prepare("UPDATE session_nodes SET parent_session_key = ? WHERE session_key = ?").run(
+        "Agent:Main:Parent ",
+        "agent:main:child",
+      );
       await expectRepair({ foundGroups: 1, repairedGroups: 1 });
       expect(
-        db.db
+        db
           .prepare("SELECT parent_session_key FROM session_nodes WHERE session_key = ?")
           .get("agent:main:child"),
       ).toEqual({ parent_session_key: "agent:main:parent" });
       const canonicalJson = (
-        db.db
+        db
           .prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?")
           .get("agent:main:child") as { entry_json: string }
       ).entry_json;
-      db.db.prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?").run(
+      db.prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?").run(
         JSON.stringify({
           ...(JSON.parse(canonicalJson) as object),
           icon: "archive",
@@ -258,100 +289,95 @@ describe("doctor canonical session-key repair", () => {
         "agent:main:child",
       );
       await expectRepair({ foundGroups: 1, repairedGroups: 1 });
-      expect(loadEntry("agent:main:child")?.entry).not.toHaveProperty("icon");
+      expect(load("agent:main:child")?.entry).not.toHaveProperty("icon");
     });
   });
 
   it("moves a lone canonical row out of the wrong agent database", async () => {
-    await withStateDirEnv("openclaw-doctor-canonical-wrong-store-", async ({ stateDir }) => {
-      const { insert, load, transcript, database, expectRepair } = createCanonicalRepairFixture(
-        stateDir,
-        "work",
-        ["main", "ops"],
-      );
+    await withFixture(
+      async ({ insert, load, transcript, database, expectRepair }) => {
+        insert(
+          "agent:main:misplaced",
+          {
+            parentSessionKey: "main",
+            sessionId: "misplaced",
+            spawnedBy: "controller",
+            updatedAt: 10,
+          },
+          "misplaced history",
+          "ops",
+        );
+        const sourceDatabase = database("ops");
+        const destinationDatabase = database();
+        writeSessionProgressCard(sourceDatabase.db, "agent:main:misplaced", {
+          markdown: "Preserve this cross-store task",
+          steps: [{ step: "Finish the migration", status: "in_progress" }],
+        });
+        destinationDatabase.db.exec("DROP TABLE session_progress_cards");
+        expect(
+          destinationDatabase.db
+            .prepare("SELECT name FROM sqlite_schema WHERE name = 'session_progress_cards'")
+            .get(),
+        ).toBeUndefined();
 
-      insert(
-        "agent:main:misplaced",
-        {
-          parentSessionKey: "main",
+        await expectRepair({ foundGroups: 1, removedRows: 1, repairedGroups: 1 });
+        expect(load("agent:main:misplaced")?.entry).toMatchObject({
+          parentSessionKey: "agent:main:work",
           sessionId: "misplaced",
-          spawnedBy: "controller",
-          updatedAt: 10,
-        },
-        "misplaced history",
-        "ops",
-      );
-      const sourceDatabase = database("ops");
-      const destinationDatabase = database();
-      writeSessionProgressCard(sourceDatabase.db, "agent:main:misplaced", {
-        markdown: "Preserve this cross-store task",
-        steps: [{ step: "Finish the migration", status: "in_progress" }],
-      });
-      destinationDatabase.db.exec("DROP TABLE session_progress_cards");
-      expect(
-        destinationDatabase.db
-          .prepare("SELECT name FROM sqlite_schema WHERE name = 'session_progress_cards'")
-          .get(),
-      ).toBeUndefined();
-
-      await expectRepair({ foundGroups: 1, removedRows: 1, repairedGroups: 1 });
-      expect(load("agent:main:misplaced")?.entry).toMatchObject({
-        parentSessionKey: "agent:main:work",
-        sessionId: "misplaced",
-        spawnedBy: "agent:main:controller",
-      });
-      expect(readSessionProgressCard(destinationDatabase.db, "agent:main:misplaced")).toMatchObject(
-        {
+          spawnedBy: "agent:main:controller",
+        });
+        expect(
+          readSessionProgressCard(destinationDatabase.db, "agent:main:misplaced"),
+        ).toMatchObject({
           markdown: "Preserve this cross-store task",
           revision: 1,
           sessionKey: "agent:main:misplaced",
           steps: [{ step: "Finish the migration", status: "in_progress" }],
-        },
-      );
-      expect(load("agent:main:misplaced", "ops")).toBeUndefined();
-      await transcript("agent:main:misplaced", "misplaced", "misplaced history");
-    });
+        });
+        expect(load("agent:main:misplaced", "ops")).toBeUndefined();
+        await transcript("agent:main:misplaced", "misplaced", "misplaced history");
+      },
+      "work",
+      ["main", "ops"],
+    );
   });
 
   it("keeps canonical destination history when cross-store timestamps tie", async () => {
-    await withStateDirEnv("openclaw-doctor-canonical-tied-stores-", async ({ stateDir }) => {
-      const { insert, load, transcript, database, expectRepair } = createCanonicalRepairFixture(
-        stateDir,
-        "shared",
-        ["main", "ops"],
-      );
+    await withFixture(
+      async ({ insert, load, transcript, database, expectRepair }) => {
+        insert("agent:main:shared", { sessionId: "canonical", updatedAt: 10 }, "canonical history");
+        insert(
+          "agent:main:shared ",
+          { sessionId: "wrong-store", updatedAt: 10 },
+          "wrong-store history",
+          "ops",
+        );
+        const destinationDatabase = database();
+        const progressCardTable = () =>
+          destinationDatabase.db
+            .prepare("SELECT name FROM sqlite_schema WHERE name = 'session_progress_cards'")
+            .get();
+        destinationDatabase.db.exec("DROP TABLE session_progress_cards");
+        expect(progressCardTable()).toBeUndefined();
 
-      insert("agent:main:shared", { sessionId: "canonical", updatedAt: 10 }, "canonical history");
-      insert(
-        "agent:main:shared ",
-        { sessionId: "wrong-store", updatedAt: 10 },
-        "wrong-store history",
-        "ops",
-      );
-      const destinationDatabase = database();
-      const progressCardTable = () =>
-        destinationDatabase.db
-          .prepare("SELECT name FROM sqlite_schema WHERE name = 'session_progress_cards'")
-          .get();
-      destinationDatabase.db.exec("DROP TABLE session_progress_cards");
-      expect(progressCardTable()).toBeUndefined();
-
-      await expectRepair({ foundGroups: 1, removedRows: 1, repairedGroups: 1 });
-      expect(progressCardTable()).toBeUndefined();
-      expect(load("agent:main:shared")?.entry).toMatchObject({
-        sessionId: "canonical",
-        updatedAt: 10,
-      });
-      await transcript("agent:main:shared", "canonical", "canonical history");
-    });
+        await expectRepair({ foundGroups: 1, removedRows: 1, repairedGroups: 1 });
+        expect(progressCardTable()).toBeUndefined();
+        expect(load("agent:main:shared")?.entry).toMatchObject({
+          sessionId: "canonical",
+          updatedAt: 10,
+        });
+        await transcript("agent:main:shared", "canonical", "canonical history");
+      },
+      "shared",
+      ["main", "ops"],
+    );
   });
 });
 
 it.each([false, true])(
   "hydrates only selected repair rows, preserving raw guards for malformed=%s",
   async (malformed) => {
-    await withStateDirEnv("openclaw-doctor-canonical-hydration-", async ({ stateDir }) => {
-      const { scope, insert, database } = createCanonicalRepairFixture(stateDir);
+    await withFixture(async ({ scope, insert, database }) => {
       const sessionKey = "agent:main:selected";
       replaceSessionEntrySync(
         { ...scope(), sessionKey },

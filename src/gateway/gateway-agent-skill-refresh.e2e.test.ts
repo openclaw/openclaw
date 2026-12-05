@@ -3,20 +3,19 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expect, it, vi } from "vitest";
+import { createFixtureRequest } from "../../test/helpers/gateway-built-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
 import "../commands/agent.js";
+import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
 import { agentCliCommand } from "../commands/agent-via-gateway.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
-import { resetConfigOverrides } from "../config/runtime-overrides.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
-import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resetAgentEventsForTest } from "../infra/agent-events.js";
 import { getTrackedWorkerPoolSnapshot } from "../infra/worker-cpu.js";
+import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import {
   closeSkillsWatchers,
   refreshSkillsDiscovery,
@@ -27,6 +26,8 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createRuntimeEnv } from "../test-utils/plugin-runtime-env.js";
+import { resetGatewayTestState } from "./gateway.test-support.js";
+import { formatGatewayPendingCloseSteps } from "./restart-trace.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { createTrackedProvider } from "./test-helpers.tracked-provider.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
@@ -34,14 +35,6 @@ import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.
 import "./server-start.js";
 
 const execFileAsync = promisify(execFile);
-
-function resetGatewayState(): void {
-  resetConfigOverrides();
-  clearRuntimeConfigSnapshot();
-  clearConfigCache();
-  clearSessionStoreCacheForTest();
-  resetAgentEventsForTest({ preserveListeners: true });
-}
 
 it(
   "refreshes canonical skills explicitly for managed worktrees and closes its discovery worker",
@@ -55,7 +48,8 @@ it(
     let unregisterLifecycle: (() => void) | undefined;
     const requests: string[] = [];
     const providerServer = createTrackedProvider((raw, response) => {
-      requests.push(raw);
+      const { input } = JSON.parse(raw) as { input: unknown[] };
+      requests.push(input.map(extractFirstTextBlock).join("\n"));
       writeOpenAiResponsesText(response, {
         text: "ok",
         messageId: randomUUID(),
@@ -68,7 +62,25 @@ it(
       (gatewayClose ??= Promise.resolve().then(async () => {
         // A rejected acquisition may retain a server whose rollback did not finish.
         const started = gateway ?? (await gatewayStartup);
-        await started?.server.close({ reason: "skill refresh test cleanup" });
+        try {
+          await started?.server.close({ reason: "skill refresh test cleanup" });
+        } catch (error) {
+          console.error(
+            "Skill refresh Gateway cleanup failed",
+            JSON.stringify({
+              pending: formatGatewayPendingCloseSteps(),
+              discoveryWorkers: discoveryWorkers(),
+              errors: collectNestedErrorCandidates(error)
+                .slice(0, 8)
+                .map((nested) =>
+                  nested instanceof Error
+                    ? { name: nested.name, message: nested.message.slice(0, 500) }
+                    : { name: typeof nested },
+                ),
+            }),
+          );
+          throw error;
+        }
       }));
     return runQaGatewayTestFixture(
       context,
@@ -95,16 +107,13 @@ it(
         const canonicalSkillFile = path.join(workspace, "skills", "canonical-proof", "SKILL.md");
         const bundledPluginsDir = state.path("empty-bundled-plugins");
         state.envVars.OPENCLAW_BUNDLED_PLUGINS_DIR = bundledPluginsDir;
-        await Promise.all([
-          fs.mkdir(path.dirname(seedSkillFile), { recursive: true }),
-          fs.mkdir(bundledPluginsDir, { recursive: true }),
-        ]);
+        await fs.mkdir(bundledPluginsDir, { recursive: true });
         signal.throwIfAborted();
         await writeSkill(seedSkillFile, "seed-proof", "seed-skill-description");
         signal.throwIfAborted();
         await initializeGitWorkspace(workspace, signal);
         state.applyEnv();
-        resetGatewayState();
+        resetGatewayTestState();
         const lifecycleEvents: string[] = [];
         unregisterLifecycle = registerSkillsChangeListener((event) => {
           lifecycleEvents.push(event.reason);
@@ -146,8 +155,9 @@ it(
         });
         gateway = await gatewayStartup;
         signal.throwIfAborted();
+        const request = createFixtureRequest(gateway.client, signal);
 
-        const created = await gateway.client.request<{ key: string; worktree: { path: string } }>(
+        const created = await request<{ key: string; worktree: { path: string } }>(
           "sessions.create",
           {
             agentId: "main",
@@ -155,9 +165,7 @@ it(
             worktreeBaseRef: "HEAD",
             label: "Skill refresh",
           },
-          { signal },
         );
-        signal.throwIfAborted();
         const sessionKey = created.key;
         const worktreeSeedSkillFile = path.join(
           created.worktree.path,
@@ -167,23 +175,20 @@ it(
         );
         await writeSkill(worktreeSeedSkillFile, "seed-proof", "worktree-only-description");
         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
-        const activeClient = gateway.client;
         const turn = async (message: string) => {
-          signal.throwIfAborted();
           const runId = randomUUID();
-          const accepted = await activeClient.request<{ runId?: string; status?: string }>(
-            "agent",
-            { sessionKey, message, deliver: false, idempotencyKey: runId },
-            { signal },
-          );
-          signal.throwIfAborted();
+          const accepted = await request<{ runId?: string; status?: string }>("agent", {
+            sessionKey,
+            message,
+            deliver: false,
+            idempotencyKey: runId,
+          });
           expect(accepted.status).toBe("accepted");
-          const completed = await activeClient.request<{ status?: string }>(
+          const completed = await request<{ status?: string }>(
             "agent.wait",
             { runId: accepted.runId ?? runId, timeoutMs: 30_000 },
-            { timeoutMs: 35_000, signal },
+            { timeoutMs: 35_000 },
           );
-          signal.throwIfAborted();
           expect(completed.status).toBe("ok");
           return loadSessionEntry({ agentId: "main", sessionKey, storePath })?.skillsSnapshot;
         };
@@ -205,10 +210,10 @@ it(
           return current;
         };
         const first = await turn("first");
-        for (const prompt of [first?.prompt, requests.at(-1)]) {
-          expect(prompt).toContain("seed-skill-description");
-          expect(prompt).not.toContain("worktree-only-description");
-        }
+        expect(first?.prompt).toContain("seed-skill-description");
+        expect(first?.prompt).not.toContain("worktree-only-description");
+        expect(requests.at(-1)).toContain('\n- "seed-proof"\n');
+        expect(requests.at(-1)).not.toContain("seed-skill-description");
         expect(discoveryWorkers()).toEqual([expect.objectContaining({ workerCount: 1 })]);
         const firstEventCount = countSkillsChanged(gatewayEvents);
         const second = await refreshTurn(
@@ -217,7 +222,7 @@ it(
           "second",
           first?.version,
         );
-        expect(requests.at(-1)).toContain("updated-seed-description");
+        expect(requests.at(-1)).not.toContain("updated-seed-description");
         expect(countSkillsChanged(gatewayEvents)).toBeGreaterThan(firstEventCount);
         const secondLifecycleCount = lifecycleEvents.length;
         const secondEventCount = countSkillsChanged(gatewayEvents);
@@ -233,7 +238,7 @@ it(
           second?.version,
         );
 
-        await fs.mkdir(path.dirname(canonicalSkillFile), { recursive: true });
+        expect(requests.at(-1)).not.toContain("canonical-proof");
         signal.throwIfAborted();
         await refreshTurn(
           canonicalSkillFile,
@@ -241,7 +246,8 @@ it(
           "fifth",
           fourth?.version,
         );
-        expect(requests.at(-1)).toContain("canonical-root-description");
+        expect(requests.at(-1)).toContain('\n- "canonical-proof"\n');
+        expect(requests.at(-1)).not.toContain("canonical-root-description");
 
         await closeClient();
         signal.throwIfAborted();
@@ -249,7 +255,11 @@ it(
         await closeGateway();
         signal.throwIfAborted();
         expect(discoveryWorkers()).toEqual([]);
-        await writeSkill(canonicalSkillFile, "canonical-proof", "after-gateway-close");
+        await writeSkill(
+          path.join(workspace, "skills", "after-close-proof", "SKILL.md"),
+          "after-close-proof",
+          "after-gateway-close",
+        );
         signal.throwIfAborted();
         expect(lifecycleEvents).toHaveLength(lifecycleCountBeforeClose);
 
@@ -272,7 +282,8 @@ it(
           meta: { aborted: false },
         });
         expect(requests).toHaveLength(requestCountBeforeLocal + 1);
-        expect(requests.at(-1)).toContain("after-gateway-close");
+        expect(requests.at(-1)).toContain('\n- "after-close-proof"\n');
+        expect(requests.at(-1)).not.toContain("after-gateway-close");
         expect(lifecycleEvents).toHaveLength(lifecycleCountBeforeClose);
       },
       async () => {
@@ -289,7 +300,7 @@ it(
         );
         await state?.cleanup();
         vi.restoreAllMocks();
-        resetGatewayState();
+        resetGatewayTestState();
       },
     );
   },
@@ -320,6 +331,7 @@ async function initializeGitWorkspace(workspace: string, signal: AbortSignal): P
 }
 
 async function writeSkill(file: string, name: string, description: string): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(
     file,
     `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`,

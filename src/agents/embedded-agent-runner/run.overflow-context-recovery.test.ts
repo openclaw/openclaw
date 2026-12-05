@@ -1,9 +1,9 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
-import { buildContextEngineRuntimeSettings } from "../../context-engine/runtime-settings.js";
 import type { AssistantMessage } from "../../llm/types.js";
+import { applyAgentCompactionSettingsFromConfig } from "../agent-settings.js";
+import { clearBoundaryMaintenance, decideContextPressure } from "../context-pressure.js";
 import { buildAssistantFailoverSignal } from "../embedded-agent-helpers/assistant-message-failures.js";
 import { classifyFailoverSignal } from "../failover/classify.js";
 import { agentSessionAutomaticCompaction } from "../sessions/agent-session-compaction.js";
@@ -16,20 +16,23 @@ import {
   testModel,
 } from "../sessions/agent-session-loop-correctness.test-support.js";
 import { createCompactionRequestBudget } from "../sessions/compaction/request-budget.js";
+import { createFreshLlmBoundaryTokenEstimator } from "../sessions/context-token-pressure.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
+import { createRecoveryDefaults } from "./run.recovery.test-support.js";
 import { prepareEmbeddedAttemptPromptPreflight } from "./run/attempt-prompt-preflight.js";
 import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 import { createEmbeddedRunContextRecoveryState } from "./run/context-recovery-state.js";
 import { recoverEmbeddedRunOverflow } from "./run/overflow-context-recovery.js";
+import { CONTEXT_MAINTENANCE_SIGNAL_TEXT } from "./run/preemptive-compaction.js";
+import { resolveEmbeddedRuntimeModelPolicy } from "./run/setup.js";
 import type { EmbeddedRunAttemptResult } from "./run/types.js";
 import {
   clearEmbeddedSessionPromptStates,
   retainEmbeddedSessionPromptState,
 } from "./session-prompt-state.js";
-import { createUsageAccumulator } from "./usage-accumulator.js";
 
 const mocks = vi.hoisted(() => ({
   compact: vi.fn(),
@@ -140,18 +143,7 @@ function makeInput(overrides: RecoveryInputOverrides = {}): RecoveryInput {
   });
 
   const input: RecoveryInput = {
-    runParams: {
-      runId: "run-1",
-      sessionId: "session-1",
-      sessionKey: "agent:main:session-1",
-      config: {},
-      workspaceDir: "/tmp/workspace",
-      prompt: "continue",
-      timeoutMs: 1_000,
-      onAutoCompactionSucceeded: vi.fn(),
-    },
-    state: createEmbeddedRunContextRecoveryState(),
-    assertRecoveryActive: vi.fn(),
+    ...createRecoveryDefaults(mocks.compact, () => input),
     // This leaf doubles orchestration; real admission and writer fencing have composed coverage.
     prepareRecoveryOwner: () => {
       const assertActive = composeSessionSourceAssertion([
@@ -188,16 +180,7 @@ function makeInput(overrides: RecoveryInputOverrides = {}): RecoveryInput {
       withSessionManagerRewriteLock: async <T>(operation: () => Promise<T> | T) =>
         await operation(),
     }),
-    contextEngine: {
-      info: { id: "legacy", name: "Legacy" },
-      ingest: vi.fn(),
-      assemble: vi.fn(),
-      compact: mocks.compact,
-    },
-    contextTokenBudget: 200_000,
-    genericCompactionRecoveryAllowed: true,
     aborted: false,
-    signalOwnedInterruption: false,
     promptError,
     assistantOverflowCandidate: assistantOverflowCandidate
       ? {
@@ -211,37 +194,10 @@ function makeInput(overrides: RecoveryInputOverrides = {}): RecoveryInput {
         }
       : undefined,
     attemptCompactionCount: 0,
-    runtimeAuthPlan: {
-      providerForAuth: "openai",
-      authProfileProviderForAuth: "openai",
-    },
-    resolvedSessionKey: "agent:main:session-1",
-    sessionAgentId: "main",
-    agentDir: "/tmp/agent",
-    workspaceDir: "/tmp/workspace",
-    modelSelection: { provider: "openai", model: "gpt-5.6-luna", authProfileIdSource: "auto" },
     harnessRuntime: "embedded",
-    thinkLevel: "off",
-    resolveContextEnginePluginId: () => undefined,
-    buildRuntimeSettings: ({ tokenBudget, degradedReason }) =>
-      buildContextEngineRuntimeSettings({
-        contextEngineHost: OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST,
-        provider: input.modelSelection.provider,
-        requestedModel: input.modelSelection.model,
-        resolvedModel: input.modelSelection.model,
-        promptTokenBudget: tokenBudget,
-        degradedReason,
-      }),
-    onCompactionHookMessages: vi.fn(async () => {}),
-    runOwnsCompactionBeforeHook: vi.fn(async () => {}),
-    runOwnsCompactionAfterHook: vi.fn(async () => {}),
-    adoptCompactionTranscript: vi.fn(async () => undefined),
-    getActiveSession: () => ({ id: "session-1", file: "/tmp/session-1.jsonl" }),
     prepareCurrentTranscriptRetry: vi.fn(),
-    prepareCompactedTranscriptRetry: vi.fn(async () => {}),
     markOwnedTranscriptRetry: vi.fn(),
-    armPostCompactionGuard: vi.fn(),
-    usageAccumulator: createUsageAccumulator(),
+    retryTransientCompactionFailure: vi.fn(async () => false),
     ...restOverrides,
     attempt,
   };
@@ -269,6 +225,193 @@ describe("recoverEmbeddedRunOverflow", () => {
     });
     mocks.warn.mockReset();
   });
+
+  it("keeps no-limit overflow copy unchanged when only catalog capacity is known", async () => {
+    const requestModel = {
+      ...testModel,
+      id: "catalog-only-capacity",
+      provider: "catalog-only-provider",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:21166/v1",
+      servingContextLimit: {
+        id: "catalog-only-capacity",
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:21166/v1",
+        tokens: 16_384,
+        observedAt: Date.now(),
+      },
+    };
+    const input = makeInput({ requestModel, contextTokenBudget: 16_384 });
+    input.state.overflowCompactionAttempts = 3;
+    expect(await recoverEmbeddedRunOverflow(input)).toMatchObject({
+      action: "surface",
+      userText:
+        "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.",
+    });
+  });
+
+  it("recovers a nine-message chat using the server limit and keeps it for later same-route turns", async () => {
+    const model = {
+      ...testModel,
+      provider: "overflow-proof",
+      id: "small-server",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:21164/v1",
+      contextWindow: 128_000,
+    };
+    const systemPrompt = "Required instructions. ".repeat(850);
+    const manager = SessionManager.inMemory();
+    for (let i = 0; i < 4; i++) {
+      await manager.appendMessageAsync({
+        role: "user",
+        content: "Remember copper. " + "u".repeat(1200),
+        timestamp: i,
+      });
+      await manager.appendMessageAsync(createAssistant(model, "a".repeat(1024)));
+    }
+    const pendingPrompt = "What is the code word? " + "p".repeat(1200);
+    const pendingKey = "small-server-pending";
+    const pendingUser = {
+      role: "user" as const,
+      content: pendingPrompt,
+      timestamp: 9,
+      idempotencyKey: pendingKey,
+    };
+    await manager.appendMessageAsync(pendingUser);
+    const input = makeInput({
+      contextTokenBudget: 128_000,
+      requestModel: model,
+      modelSelection: { provider: model.provider, model: model.id, authProfileIdSource: "auto" },
+      promptError: null,
+      assistantOverflowCandidate: makeAssistantMessage({
+        stopReason: "error",
+        errorMessage:
+          "request (9842 tokens) exceeds the available context size (9259 tokens), try increasing it",
+      }),
+      attempt: { messagesSnapshot: manager.buildSessionContext().messages },
+    });
+    input.state.compactionRequestBudget = createCompactionRequestBudget({
+      contextWindow: 128_000,
+      reserveTokens: 20_000,
+      systemPrompt,
+      pendingPrompt,
+      pendingUserIdempotencyKey: pendingKey,
+    });
+    let resumed: Awaited<ReturnType<typeof createTestSession>>["session"] | undefined;
+    streamMocks.streamSimple.mockImplementation((activeModel) =>
+      createAssistantResultStream(createAssistant(activeModel, "The code word is copper.")),
+    );
+    mocks.compact.mockImplementation(async ({ tokenBudget, runtimeContext }) => {
+      const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
+      applyAgentCompactionSettingsFromConfig({ settingsManager, contextTokenBudget: tokenBudget });
+      const { session } = await createTestSession({
+        model: { ...model, contextWindow: tokenBudget },
+        sessionManager: manager,
+        systemPrompt,
+        settingsManager,
+      });
+      resumed = session;
+      const outcome = await session[agentSessionAutomaticCompaction](
+        undefined,
+        "unresolved",
+        undefined,
+        readCompactionAccountingRecorder(runtimeContext),
+      );
+      if (outcome.status !== "completed") {
+        return { ok: false, compacted: false, reason: outcome.reason };
+      }
+      return {
+        ok: true,
+        compacted: true,
+        result: { ...outcome.result, tokensAfter: outcome.tokensAfter },
+      };
+    });
+    expect(await recoverEmbeddedRunOverflow(input)).toEqual({ action: "retry" });
+    expect(mocks.compact).toHaveBeenCalledOnce();
+    expect(mocks.compact).toHaveBeenCalledWith(
+      expect.objectContaining({ tokenBudget: 9259, currentTokenCount: 9842 }),
+    );
+    expect(manager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+    await resumed!.prompt(pendingPrompt, { persistedUserIdempotencyKey: pendingKey });
+    expect(resumed!.getLastAssistantText()).toContain("copper");
+    const laterPolicy = (runtimeModel = model) =>
+      resolveEmbeddedRuntimeModelPolicy({
+        cfg: {},
+        provider: runtimeModel.provider,
+        modelId: runtimeModel.id,
+        nativeModelOwned: false,
+        runtimeModel,
+      });
+    expect(laterPolicy().contextTokenBudget).toBe(9259);
+    expect(laterPolicy({ ...model, baseUrl: model.baseUrl + "/other" }).contextTokenBudget).toBe(
+      128_000,
+    );
+    expect(laterPolicy({ ...model, provider: "unrelated" }).contextTokenBudget).toBe(128_000);
+    expect(laterPolicy({ ...model, api: "openai-responses" }).contextTokenBudget).toBe(128_000);
+    expect(laterPolicy({ ...model, contextWindow: 8000 }).contextTokenBudget).toBe(8000);
+    expect(model.contextWindow).toBe(128_000);
+    // A retry can fail in preflight without repeating the server's original wording.
+    mocks.compact.mockResolvedValueOnce({
+      ok: false,
+      compacted: false,
+      reason: "Nothing to compact (session too small)",
+    });
+    const laterFailure = await recoverEmbeddedRunOverflow(
+      makeInput({ requestModel: model, contextTokenBudget: 128_000 }),
+    );
+    expect(laterFailure).toMatchObject({
+      action: "surface",
+      userText: expect.stringContaining("9,259"),
+    });
+  });
+
+  it.each([
+    "Nothing to compact (session too small)",
+    "No complete recent message fits beside the foreground prompt, tools, and summary. Reduce the request or select a larger context window.",
+  ])("names the server limit and settings when recovery cannot fit: %s", async (reason) => {
+    mocks.compact.mockResolvedValueOnce({ ok: false, compacted: false, reason });
+    const input = makeInput({
+      contextTokenBudget: 128_000,
+      promptError: new Error(
+        "request (9842 tokens) exceeds the available context size (9259 tokens), try increasing it",
+      ),
+    });
+    const result = await recoverEmbeddedRunOverflow(input);
+    expect(result).toMatchObject({ action: "surface", userText: expect.stringContaining("9,259") });
+    expect(result).toMatchObject({
+      action: "surface",
+      userText: expect.stringContaining("models.providers.openai.models[].contextWindow"),
+    });
+    expect(result).toMatchObject({ userText: expect.stringContaining("contextTokens") });
+  });
+
+  it.each([
+    [128_000, 9259],
+    [8000, 8000],
+  ])(
+    "bounds tool-result truncation at the smaller of the budget %s and the server limit",
+    async (budget, expected) => {
+      const input = makeInput({
+        contextTokenBudget: budget,
+        promptError: new Error(
+          "request (9842 tokens) exceeds the available context size (9259 tokens), try increasing it",
+        ),
+      });
+      input.state.overflowCompactionAttempts = 3;
+      mocks.sessionLikelyHasOversizedToolResults.mockReturnValue(true);
+      mocks.truncateOversizedToolResults.mockResolvedValueOnce({
+        truncated: true,
+        truncatedCount: 1,
+      });
+      expect(await recoverEmbeddedRunOverflow(input)).toEqual({ action: "retry" });
+      expect(mocks.sessionLikelyHasOversizedToolResults).toHaveBeenCalledWith(
+        expect.objectContaining({ contextWindowTokens: expected }),
+      );
+      expect(mocks.truncateOversizedToolResults).toHaveBeenCalledWith(
+        expect.objectContaining({ contextWindowTokens: expected }),
+      );
+    },
+  );
 
   it.each([
     "400 Your input exceeds the context window of this model",
@@ -398,7 +541,9 @@ describe("recoverEmbeddedRunOverflow", () => {
         promptError,
         attempt: {
           terminal: { kind: "failed", source, error: promptError },
-          ...(source === "precheck" ? { preflightRecovery: { route: "compact_only" } } : {}),
+          ...(source === "precheck"
+            ? { preflightRecovery: { pressure: "overflow", route: "compact_only" } }
+            : {}),
         },
       });
 
@@ -420,6 +565,79 @@ describe("recoverEmbeddedRunOverflow", () => {
     },
   );
 
+  // Fault injection: soft-pressure maintenance must continue the turn whatever compaction does.
+  it.each([
+    {
+      name: "summary provider unavailable",
+      result: { ok: false, compacted: false, reason: "The summary provider is unavailable" },
+    },
+    { name: "guard blocked", result: { ok: false, compacted: false, reason: "guard_blocked" } },
+    {
+      name: "compaction timeout",
+      result: { ok: false, compacted: false, reason: "Compaction timed out after 180000ms" },
+    },
+    {
+      name: "removed nothing",
+      result: {
+        ok: true,
+        compacted: true,
+        result: { summary: "s", tokensBefore: 210_000, tokensAfter: 210_000 },
+      },
+    },
+  ] as const)("continues the turn when boundary maintenance fails: $name", async ({ result }) => {
+    mocks.compact.mockResolvedValueOnce(result as CompactionResult);
+    const runId = `maintenance-${Math.random()}`;
+    const promptError = new Error(CONTEXT_MAINTENANCE_SIGNAL_TEXT);
+    const input = makeInput({
+      promptError,
+      attempt: {
+        terminal: { kind: "failed", source: "precheck", error: promptError },
+        preflightRecovery: {
+          route: "compact_only",
+          pressure: "maintenance",
+          source: "mid-turn",
+          estimatedPromptTokens: 210_000,
+          promptBudgetBeforeReserve: 204_000,
+          overflowTokens: 6_000,
+        },
+      },
+    });
+    input.runParams = { ...input.runParams, runId };
+    try {
+      expect(await recoverEmbeddedRunOverflow(input)).toEqual({ action: "retry" });
+      expect(mocks.compact).toHaveBeenCalledOnce();
+      expect(input.prepareCurrentTranscriptRetry).toHaveBeenCalled();
+      // Maintenance that cannot reduce context is not retried at every later request.
+      expect(
+        decideContextPressure({
+          estimatedPromptTokens: 210_000,
+          windowTokens: 272_000,
+          maintenanceDue: true,
+          boundarySafe: true,
+          runId,
+        }),
+      ).toBeUndefined();
+    } finally {
+      clearBoundaryMaintenance(runId);
+    }
+  });
+
+  it("keeps the overflow failure when the request cannot fit and compaction fails", async () => {
+    mocks.compact.mockResolvedValueOnce({ ok: false, compacted: false, reason: "guard_blocked" });
+    const promptError = overflowError();
+    const input = makeInput({
+      promptError,
+      attempt: {
+        terminal: { kind: "failed", source: "precheck", error: promptError },
+        preflightRecovery: { route: "compact_only", pressure: "overflow", source: "mid-turn" },
+      },
+    });
+    expect(await recoverEmbeddedRunOverflow(input)).toMatchObject({
+      action: "surface",
+      kind: "compaction_failure",
+    });
+  });
+
   it("keeps provider overflow guidance when compaction only skipped", async () => {
     mocks.compact.mockResolvedValueOnce({
       ok: true,
@@ -436,46 +654,118 @@ describe("recoverEmbeddedRunOverflow", () => {
     });
   });
 
-  it.each([true])(
-    "truncates the active projection after mixed preflight compaction (successor=%s)",
-    async (adoptsSuccessor) => {
-      let sessionId = "session-1";
-      using predecessor = retainEmbeddedSessionPromptState(sessionId);
-      using successor = retainEmbeddedSessionPromptState("rotated-session");
-      predecessor.state.toolResults.frozen.add("predecessor-only");
-      const successorProjection = successor.state.toolResults;
-      successorProjection.frozen.add("successor-only");
-      mocks.truncateOversizedToolResults.mockReturnValueOnce({
-        truncated: true,
-        truncatedCount: 2,
-      });
-      const input = makeInput({
-        getActiveSession: () => ({ id: sessionId, file: `/tmp/${sessionId}.jsonl` }),
-        adoptCompactionTranscript: vi.fn(async () => {
-          if (adoptsSuccessor) {
-            sessionId = "rotated-session";
-            return "session-1";
-          }
-          return undefined;
-        }),
-        attempt: {
-          terminal: { kind: "failed", source: "precheck", error: overflowError() },
-          sessionIdUsed: "session-1",
-          messagesSnapshot: [],
-          preflightRecovery: { route: "compact_then_truncate" },
-        },
-      });
+  it("waits out a provider outage during compaction and compacts again", async () => {
+    const rawError =
+      '502: {"error_name":"origin_bad_gateway","retry_after":60,"retryable":true,"status":502}';
+    mocks.compact
+      .mockResolvedValueOnce({
+        ok: false,
+        compacted: false,
+        reason: `Compaction safeguard: summarization failed: All models failed (1): ${rawError}`,
+        failure: { reason: "overloaded", status: 502, code: "502", rawError },
+      })
+      .mockResolvedValueOnce(successfulCompaction());
+    const state = createEmbeddedRunContextRecoveryState();
+    const retryTransientCompactionFailure = vi.fn(async () => true);
+    const precheckAttempt = {
+      terminal: { kind: "failed", source: "precheck", error: overflowError() },
+      sessionIdUsed: "session-1",
+      messagesSnapshot: [],
+      preflightRecovery: { pressure: "overflow", route: "compact_only", source: "mid-turn" },
+    } satisfies Partial<EmbeddedRunAttemptResult>;
+    const input = makeInput({ state, retryTransientCompactionFailure, attempt: precheckAttempt });
 
-      expect(await recoverEmbeddedRunOverflow(input)).toEqual({ action: "retry" });
-      expect(mocks.truncateOversizedToolResults).toHaveBeenCalledWith(
-        expect.objectContaining({
-          projectionState: successorProjection,
-          protectTrailingToolResults: true,
-        }),
-      );
-      expect(input.prepareCompactedTranscriptRetry).toHaveBeenCalledOnce();
+    expect(await recoverEmbeddedRunOverflow(input)).toEqual({ action: "retry" });
+    expect(retryTransientCompactionFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "overloaded", code: "502", message: rawError }),
+    );
+    expect(input.prepareCurrentTranscriptRetry).toHaveBeenCalledOnce();
+    expect(state.overflowCompactionAttempts).toBe(0);
+
+    // The retried attempt hits the same budget check and compacts.
+    const retried = makeInput({ state, retryTransientCompactionFailure, attempt: precheckAttempt });
+    expect(await recoverEmbeddedRunOverflow(retried)).toEqual({ action: "retry" });
+    expect(mocks.compact).toHaveBeenCalledTimes(2);
+    expect(retryTransientCompactionFailure).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {
+      name: "the retry policy declines",
+      failure: { reason: "rate_limit", status: 429 },
+      reason: "Summarization failed: 429 rate limited",
+      consulted: true,
+      copy: "Auto-compaction could not reach the model provider before the next model request",
     },
-  );
+    {
+      name: "the failure is not transient",
+      failure: { reason: "auth", status: 401 },
+      reason: "Summarization failed: 401 invalid key",
+      consulted: false,
+      copy: "Auto-compaction failed before the next model request",
+    },
+    {
+      name: "the compaction watchdog timed out",
+      failure: { reason: "timeout" },
+      reason: "Compaction timed out",
+      consulted: false,
+      copy: "Auto-compaction timed out before the next model request",
+    },
+  ])("surfaces the compaction failure when $name", async ({ failure, reason, consulted, copy }) => {
+    mocks.compact.mockResolvedValueOnce({ ok: false, compacted: false, reason, failure });
+    const retryTransientCompactionFailure = vi.fn(async () => false);
+    const input = makeInput({
+      retryTransientCompactionFailure,
+      attempt: {
+        terminal: { kind: "failed", source: "precheck", error: overflowError() },
+        sessionIdUsed: "session-1",
+        messagesSnapshot: [],
+      },
+    });
+
+    expect(await recoverEmbeddedRunOverflow(input)).toMatchObject({
+      action: "surface",
+      kind: "compaction_failure",
+      userText: `${copy}. Try again or run /compact.`,
+    });
+    expect(retryTransientCompactionFailure).toHaveBeenCalledTimes(consulted ? 1 : 0);
+    expect(input.state.overflowCompactionAttempts).toBe(1);
+  });
+
+  it("truncates the active successor projection after mixed preflight compaction", async () => {
+    let sessionId = "session-1";
+    using predecessor = retainEmbeddedSessionPromptState(sessionId);
+    using successor = retainEmbeddedSessionPromptState("rotated-session");
+    predecessor.state.toolResults.frozen.add("predecessor-only");
+    const successorProjection = successor.state.toolResults;
+    successorProjection.frozen.add("successor-only");
+    mocks.truncateOversizedToolResults.mockReturnValueOnce({
+      truncated: true,
+      truncatedCount: 2,
+    });
+    const input = makeInput({
+      getActiveSession: () => ({ id: sessionId, file: `/tmp/${sessionId}.jsonl` }),
+      adoptCompactionTranscript: vi.fn(async () => {
+        sessionId = "rotated-session";
+        return "session-1";
+      }),
+      attempt: {
+        terminal: { kind: "failed", source: "precheck", error: overflowError() },
+        sessionIdUsed: "session-1",
+        messagesSnapshot: [],
+        preflightRecovery: { pressure: "overflow", route: "compact_then_truncate" },
+      },
+    });
+
+    expect(await recoverEmbeddedRunOverflow(input)).toEqual({ action: "retry" });
+    expect(mocks.truncateOversizedToolResults).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectionState: successorProjection,
+        preserveSentToolResults: true,
+      }),
+    );
+    expect(input.prepareCompactedTranscriptRetry).toHaveBeenCalledOnce();
+  });
 
   it.each([
     { successful: false, tokensAfter: 80_000 },
@@ -541,7 +831,12 @@ describe("recoverEmbeddedRunOverflow", () => {
 
     // Returning { action: "none" } would hand the refusal back to the same-model rate-limit
     // retry that reported it, so the run must end here rather than merely skip compaction.
-    expect(result).toMatchObject({ action: "surface", kind: "context_overflow" });
+    expect(result).toMatchObject({
+      action: "surface",
+      kind: "context_overflow",
+      userText:
+        "This request needs 8,098 tokens. Your limit is 8,000. Try another model or provider.",
+    });
     expect(mocks.compact).not.toHaveBeenCalled();
     expect(mocks.truncateOversizedToolResults).not.toHaveBeenCalled();
     expect(mocks.warn).toHaveBeenCalledWith(
@@ -572,6 +867,28 @@ describe("recoverEmbeddedRunOverflow", () => {
     });
     expect(mocks.compact).not.toHaveBeenCalled();
     expect(mocks.truncateOversizedToolResults).not.toHaveBeenCalled();
+  });
+
+  it("reports a compaction that cannot keep any recent message as an unshrinkable request", async () => {
+    const reason =
+      "No complete recent message fits beside the foreground prompt, tools, and summary. Reduce the request or select a larger context window.";
+    mocks.compact.mockResolvedValueOnce({ ok: false, compacted: false, reason });
+    const input = makeInput({
+      attempt: {
+        terminal: { kind: "failed", source: "precheck", error: overflowError() },
+        sessionIdUsed: "session-1",
+        messagesSnapshot: [],
+      },
+    });
+    const result = await recoverEmbeddedRunOverflow(input);
+    expect(result).toMatchObject({
+      action: "surface",
+      kind: "compaction_failure",
+      userText: reason,
+    });
+    expect(mocks.warn).toHaveBeenCalledWith(
+      expect.stringContaining("suggestedAction=reduce_context"),
+    );
   });
 
   it("rejects oversized pending input once and answers after its persisted history is compacted", async () => {
@@ -659,7 +976,11 @@ describe("recoverEmbeddedRunOverflow", () => {
       if (!session.isCompacting) {
         expect(JSON.stringify(context.messages)).not.toContain(oversized);
         expect(JSON.stringify(context.messages)).toContain("copper");
-        expect(Math.ceil(JSON.stringify(context).length / 4)).toBeLessThan(contextWindow - 10_000);
+        // Prepared system-prompt copies are a derived cache, not additional provider input.
+        const estimateTokens = createFreshLlmBoundaryTokenEstimator(context);
+        expect(estimateTokens({ messages: context.messages, prompt: "" })).toBeLessThan(
+          contextWindow - 10_000,
+        );
       }
       return createAssistantResultStream(createAssistant(model, [{ type: "text", text }]));
     });
@@ -727,6 +1048,7 @@ describe("recoverEmbeddedRunOverflow", () => {
         attempt: {
           terminal: { kind: "failed", source: "precheck", error: promptError },
           preflightRecovery: {
+            pressure: "overflow",
             route: "compact_then_truncate",
             source,
             estimatedPromptTokens: 268_138,
@@ -769,6 +1091,7 @@ describe("recoverEmbeddedRunOverflow", () => {
         promptError: new Error("Context window exceeded: requested 12,000 tokens"),
         attempt: {
           preflightRecovery: {
+            pressure: "overflow",
             route: "compact_then_truncate",
             source: "mid-turn",
             estimatedPromptTokens: 268_138,
@@ -832,7 +1155,7 @@ describe("recoverEmbeddedRunOverflow", () => {
     const result = await recoverEmbeddedRunOverflow(
       makeInput({
         state,
-        attempt: { preflightRecovery: { route: "compact_only" } },
+        attempt: { preflightRecovery: { pressure: "overflow", route: "compact_only" } },
       }),
     );
 
@@ -843,6 +1166,63 @@ describe("recoverEmbeddedRunOverflow", () => {
       sessionTarget: undefined,
       sessionPersistence: undefined,
       assertActive: expect.any(Function),
+    });
+  });
+
+  describe("earlier-history rejection", () => {
+    const rejection = (rejectedEarlierItem?: string): AssistantMessage => ({
+      ...makeAssistantMessage({
+        stopReason: "error",
+        errorMessage:
+          "400 messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true",
+      }),
+      ...(rejectedEarlierItem ? { rejectedEarlierItem } : {}),
+    });
+
+    it("compacts once, tells the person, and retries; a second rejection stays terminal", async () => {
+      const input = makeInput({
+        promptError: null,
+        assistantOverflowCandidate: rejection("messages.1"),
+      });
+      const first = await recoverEmbeddedRunOverflow(input);
+      const second = await recoverEmbeddedRunOverflow(input);
+
+      expect([first, second]).toEqual([{ action: "retry" }, { action: "none" }]);
+      expect(mocks.compact).toHaveBeenCalledOnce();
+      // The same preparation `/compact` uses: no pending-request hold, so its minimum tail applies.
+      expect(
+        readCompactionAccountingRecorder(mocks.compact.mock.calls[0]?.[0]?.runtimeContext),
+      ).toMatchObject({ manualPreparation: true, pendingRequestState: undefined });
+      expect(input.onCompactionHookMessages).toHaveBeenCalledExactlyOnceWith({
+        phase: "after",
+        messages: [expect.stringContaining("including the recent turns")],
+      });
+      expect(input.prepareCompactedTranscriptRetry).toHaveBeenCalledOnce();
+      expect(mocks.warn).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^\[rejected-history-recovery\] .* earlier item messages\.1;.*error=400 messages\.1/u,
+        ),
+      );
+    });
+
+    it("does not compact a rejection the transport did not attribute to earlier history", async () => {
+      const input = makeInput({ promptError: null, assistantOverflowCandidate: rejection() });
+      expect(await recoverEmbeddedRunOverflow(input)).toEqual({ action: "none" });
+      expect(mocks.compact).not.toHaveBeenCalled();
+    });
+
+    it("stays terminal when compaction cannot remove anything", async () => {
+      mocks.compact.mockResolvedValueOnce({
+        ok: true,
+        compacted: false,
+        reason: "Nothing to compact (session too small)",
+      });
+      const input = makeInput({
+        promptError: null,
+        assistantOverflowCandidate: rejection("messages.1"),
+      });
+      expect(await recoverEmbeddedRunOverflow(input)).toEqual({ action: "none" });
+      expect(input.onCompactionHookMessages).not.toHaveBeenCalled();
     });
   });
 });

@@ -22,7 +22,10 @@ import {
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { chatOutboxDeliveryKey, type ChatComposerScope } from "../../lib/chat/outbox-store.ts";
-import { removePairingQrContent, retainPairingQrEntries } from "../../lib/chat/pairing-qr.ts";
+import {
+  removePrivateChatDisplay,
+  retainPrivateChatEntries,
+} from "../../lib/chat/private-command-display.ts";
 import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
@@ -83,10 +86,9 @@ function isInitialSubmissionReceipt(
     submission?.kind === "initial" &&
     identity?.role === "user" &&
     !identity.isImported &&
-    ((submission.consumedByEventId && identity.id === submission.consumedByEventId) ||
-      ((identity.id !== null || identity.sequence !== null) &&
-        (identity.idempotencyKey === submission.pendingRunId ||
-          identity.idempotencyKey === `${submission.pendingRunId}:user`)))
+    (identity.id !== null || identity.sequence !== null) &&
+    (identity.idempotencyKey === submission.pendingRunId ||
+      identity.idempotencyKey === `${submission.pendingRunId}:user`)
   );
 }
 
@@ -291,13 +293,13 @@ export function setChatRunOwner(
 export function publishChatSessionProjection(
   owner: ChatSessionProjectionOwner,
   incomingProjection: SessionProjectionState,
-  retainPairingQr = true,
+  retainPrivateDisplay = true,
 ): void {
   let projection = incomingProjection;
   const current = chatSessionProjections.get(owner);
   const previous = current?.projection;
   if (
-    retainPairingQr &&
+    retainPrivateDisplay &&
     previous &&
     previous.messages !== projection.messages &&
     !chatProjectionScopeChanged(previous.scope, projection.scope, [
@@ -307,8 +309,8 @@ export function publishChatSessionProjection(
       "lifecycleRevision",
     ])
   ) {
-    // A leaf advance can still contain the same reply; never retain media across sessions.
-    const entries = retainPairingQrEntries(previous.entries, projection.entries);
+    // A leaf advance can still contain the same reply; never retain private display across sessions.
+    const entries = retainPrivateChatEntries(previous.entries, projection.entries);
     if (entries !== projection.entries) {
       projection = { ...projection, entries, messages: entries.map((entry) => entry.message) };
     }
@@ -357,17 +359,17 @@ export function publishChatSessionProjection(
   }
 }
 
-/** A retired connection cannot lend pairing credentials to its replacement's history. */
-export function retireChatPairingQr(owner: ChatSessionProjectionOwner): void {
+/** A retired connection cannot lend private command text or pairing credentials to its replacement's history. */
+export function retireChatPrivateDisplay(owner: ChatSessionProjectionOwner): void {
   const projection = getChatSessionProjection(owner);
   const retireEntry = (entry: SessionProjectionEntry): SessionProjectionEntry => {
-    const message = removePairingQrContent(entry.message);
+    const message = removePrivateChatDisplay(entry.message);
     return message === entry.message ? entry : { ...entry, message };
   };
   const entries = projection.entries.map(retireEntry);
   const runs = Object.fromEntries(
     Object.entries(projection.runs).map(([runId, run]) => {
-      const message = removePairingQrContent(run.message);
+      const message = removePrivateChatDisplay(run.message);
       const terminal = run.inferredSnapshotTerminal;
       const entry = terminal ? retireEntry(terminal.entry) : undefined;
       return [
@@ -495,9 +497,13 @@ export function selectChatInputDisplay(
           !sendKeys.has(`${item.sendRunId}:user`)),
     ),
     pendingInputs: unseenInputs.filter(
-      (input) => !input.queued && asNullableRecord(input.message)?.display !== false,
+      (input) =>
+        (!input.queued || input.steerNow) && asNullableRecord(input.message)?.display !== false,
     ),
-    queuedInputs: unseenInputs.filter((input) => input.queued),
+    queuedInputs: unseenInputs.filter(
+      (input) =>
+        input.queued && !input.steerNow && asNullableRecord(input.message)?.display !== false,
+    ),
   };
 }
 

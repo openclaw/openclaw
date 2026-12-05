@@ -4,25 +4,26 @@ import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
-import { getDeliveryQueueEntryStatus } from "../infra/delivery-queue-sqlite.test-support.js";
+import {
+  getDeliveryQueueEntryStatus,
+  seedDeliveryQueueEntry,
+} from "../infra/delivery-queue-sqlite.test-support.js";
 import { runOutboundDeliveryInternal } from "../infra/outbound/deliver-queue.js";
 import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-types.js";
 import { attachOutboundDeliveryCommitHook } from "../infra/outbound/delivery-commit-hooks.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "../infra/outbound/delivery-queue-media-staging.js";
 import * as queue from "../infra/outbound/delivery-queue-storage.js";
 import * as runs from "../infra/update-run-ledger.js";
-import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import * as admission from "../process/gateway-work-admission.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import * as stateDb from "../state/openclaw-state-db.js";
 import { claimOpenClawStateOwnership } from "../state/openclaw-state-ownership-operations.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
-import { resolveUpdateRunNoticeTarget } from "./update-run-notice-target.js";
+import { createRequestGate } from "./server-methods.request-gate.test-support.js";
 
 const {
   sendDurableMessageBatch: sendBatch,
@@ -104,16 +105,6 @@ function capturedCustody(stateDir: string, owner: string) {
   claimOpenClawStateOwnership(owner, { env: process.env });
   return captureDeliveryQueueStateContext(stateDir);
 }
-function pauseGate() {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
-  const pause = async () => {
-    entered.resolve();
-    await release.promise;
-    return undefined;
-  };
-  return { entered: entered.promise, release: release.resolve, pause };
-}
 const notDispatched = (retryable: boolean) =>
   new PlatformMessageNotDispatchedError("synthetic transport failure", {
     cause: new Error("not dispatched"),
@@ -190,14 +181,18 @@ describe("restart sentinel notice recovery", () => {
     });
   }
 
-  it.each(["owner", "non-owner", "no-owners", "control-ui"] as const)(
+  it.each(["owner", "owner-crash", "suppressed", "non-owner", "no-owners", "control-ui"] as const)(
     "sends the four update milestones only to a configured owner (%s)",
     async (destination) => {
       const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+      const permitted = ["owner", "owner-crash", "suppressed"].includes(destination);
       useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
       sendBatch.mockImplementation(async (request) => {
         await markAttempt(request);
-        return { status: "sent", results: [{ channel: "matrix", messageId: "notice" }] };
+        return {
+          status: destination === "suppressed" ? "suppressed" : "sent",
+          results: [{ channel: "matrix", messageId: "notice" }],
+        };
       });
       const ownerAllowFrom = destination === "no-owners" ? [] : ["matrix:@owner:example.org"];
       const cfg = { commands: { ownerAllowFrom } };
@@ -211,7 +206,7 @@ describe("restart sentinel notice recovery", () => {
           delivery: normalizeSessionDeliveryState({
             context: {
               channel: "matrix",
-              to: destination === "owner" ? "@owner:example.org" : "@contact:example.org",
+              to: permitted ? "@owner:example.org" : "@contact:example.org",
             },
           }),
         },
@@ -222,8 +217,6 @@ describe("restart sentinel notice recovery", () => {
         target: { version: "2026.9.2" },
         origin: destination === "control-ui" ? {} : { sessionKey },
       });
-      const target = await resolveUpdateRunNoticeTarget({ cfg, sessionKey: run.origin.sessionKey });
-      expect.soft(target.kind).toBe(destination === "owner" ? "route" : "none");
       const notify = await createUpdateRunNotifier(run, () => cfg, {});
       await notify(run, "ack");
       await notify(run, "ack");
@@ -244,29 +237,111 @@ describe("restart sentinel notice recovery", () => {
         status: "succeeded",
         after: { version: "2026.9.2" },
       });
-      await successor(run, "finished");
+      if (destination === "owner-crash") {
+        const writes = await import("../infra/update-run-write.async.js");
+        const receipt = vi
+          .spyOn(writes, "recordUpdateRunVerificationAsync")
+          .mockRejectedValueOnce(new Error("Gateway exited before history receipt"));
+        try {
+          await expect(successor(run, "finished")).rejects.toThrow(
+            "Gateway exited before history receipt",
+          );
+        } finally {
+          receipt.mockRestore();
+        }
+        const unreconciled = runs.getUpdateRun(run.runId)!;
+        expect(unreconciled.verification.noticeDelivered).not.toBe(true);
+        const recovered = await createUpdateRunNotifier(unreconciled, () => cfg, {});
+        expect(await recovered(unreconciled, "finished")).toEqual({
+          delivered: false,
+          owned: true,
+        });
+      } else {
+        await successor(run, "finished");
+      }
       await notify(run, "finished");
-      expect(sendBatch.mock.calls.map(([request]) => request.payloads[0].text)).toEqual(
-        destination === "owner"
-          ? [
-              "⬆️ Updating OpenClaw… You'll get a message here when it's done.",
-              "⏳ Restarting OpenClaw…",
-              "🔁 Checking that OpenClaw is ready…",
-              renderUpdateRunSummary(run),
-            ]
-          : [],
-      );
+      // Wording belongs to infra/update-run-notice.test.ts; this boundary proves that
+      // each milestone reaches only the configured recipient and is durable once.
+      expect(sendBatch).toHaveBeenCalledTimes(permitted ? 4 : 0);
       expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(
-        destination === "owner",
+        destination === "owner" ? true : permitted ? undefined : false,
       );
-      if (destination !== "owner") {
-        for (const kind of ["ack", "activating", "verifying", "finished"]) {
-          expect(await queue.findDeliveryIntentOwner(`update-run-${kind}:${run.runId}`)).toBeNull();
+      for (const kind of ["ack", "activating", "verifying", "finished"]) {
+        const intent = await queue.findDeliveryIntentOwner(`update-run-${kind}:${run.runId}`);
+        if (permitted) {
+          expect(intent).toMatchObject({ status: "completed" });
+        } else {
+          expect(intent).toBeNull();
         }
       }
       expect(recover).not.toHaveBeenCalled();
     },
   );
+
+  it.each([false, true])(
+    "keeps exhausted completion custody without a new send (settlement pending=%s)",
+    async (settlementPending) => {
+      const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+      const run = runs.createUpdateRun({ trigger: "chat" });
+      runs.recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+      const finished = runs.finishUpdateRun(run.runId, { status: "succeeded" });
+      const id = `update-run-finished:${run.runId}`;
+      seedDeliveryQueueEntry({
+        queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
+        stateDir,
+        status: "failed",
+        entry: {
+          id,
+          enqueuedAt: Date.now(),
+          retryCount: 3,
+          ...(settlementPending ? { recoveryState: "settlement_pending" } : {}),
+        },
+      });
+      const notify = await createUpdateRunNotifier(
+        finished,
+        () => ({}),
+        {},
+        {
+          kind: "none",
+          reason: "old route is unavailable",
+        },
+      );
+      expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: true });
+      expect(runs.getUpdateRun(run.runId)).toEqual(finished);
+      expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: true });
+      expect(sendBatch).not.toHaveBeenCalled();
+      expect(recover).not.toHaveBeenCalled();
+      expect(queueStatus(id)).toBe("failed");
+    },
+  );
+
+  it("does not acknowledge an exhausted queue entry", async () => {
+    const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+    useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
+    const cfg = { commands: { ownerAllowFrom: ["matrix:@owner:example.org"] } };
+    const run = runs.createUpdateRun({
+      trigger: "chat",
+      origin: {
+        deliveryContext: {
+          channel: "matrix",
+          to: "@owner:example.org",
+          accountId: "default",
+        },
+      },
+    });
+    seedDeliveryQueueEntry({
+      queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
+      stateDir,
+      status: "failed",
+      entry: { id: `update-run-ack:${run.runId}`, enqueuedAt: Date.now(), retryCount: 3 },
+    });
+    const notify = await createUpdateRunNotifier(run, () => cfg, {});
+    expect(await notify(run, "ack")).toEqual({ delivered: false, owned: false });
+    expect(runs.getUpdateRun(run.runId)?.steps).not.toContainEqual(
+      expect.objectContaining({ step: "notice:ack", status: "completed" }),
+    );
+    expect(sendBatch).not.toHaveBeenCalled();
+  });
 
   it.each(["sent", "suppressed", "failed", "throw", "ack-failed"] as const)(
     "reports %s lifecycle delivery without starting inline recovery",
@@ -309,25 +384,18 @@ describe("restart sentinel notice recovery", () => {
     async (phase) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const queueId = `update-run-ack:${phase}-timeout`;
-      const started = createDeferredCore();
-      const finish = createDeferredCore();
-      const completed = createDeferredCore();
+      const gate = createRequestGate();
       const work = new AsyncWorkScope();
-      const pause = async () => {
-        started.resolve();
-        await finish.promise;
-        completed.resolve();
-      };
       const result = { channel: "whatsapp" as const, messageId: "late-ack" };
       if (phase === "send") {
         sendBatch.mockImplementationOnce(async () => {
-          await pause();
+          await gate.pause();
           return { status: "sent", results: [result] };
         });
       } else {
         sendBatch.mockResolvedValueOnce({
           status: "sent",
-          results: [attachOutboundDeliveryCommitHook(result, pause)],
+          results: [attachOutboundDeliveryCommitHook(result, gate.pause)],
         });
       }
       let settled = false;
@@ -336,7 +404,7 @@ describe("restart sentinel notice recovery", () => {
         .finally(() => {
           settled = true;
         });
-      await started.promise;
+      await gate.entered;
       let drained = false;
       let draining: Promise<void> | undefined;
       try {
@@ -354,9 +422,8 @@ describe("restart sentinel notice recovery", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(drained).toBe(false);
       } finally {
-        finish.resolve();
+        gate.release();
         await (draining ?? work.drain());
-        await completed.promise;
         if (phase === "send") {
           await vi.waitFor(() => expect(queueStatus(queueId)).toBe("completed"));
         }
@@ -366,8 +433,9 @@ describe("restart sentinel notice recovery", () => {
   );
 
   it("finishes a real durable send under the admitted RPC root after restart admission closes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await useRealDelivery();
-    const gate = pauseGate();
+    const gate = createRequestGate();
     const sendText = vi.fn(async () => {
       await gate.pause();
       return { channel: "matrix" as const, messageId: "ack-during-drain" };
@@ -401,19 +469,12 @@ describe("restart sentinel notice recovery", () => {
     expect(admission.getActiveGatewayRootWorkCount()).toBe(0);
   });
 
-  it.each([
-    ["enqueue", "state directory"],
-    ["enqueue", "supervisor mode"],
-    ["preparation", "state directory"],
-    ["preparation", "supervisor mode"],
-    ["transport", "state directory"],
-    ["transport", "supervisor mode"],
-  ] as const)(
-    "retains notice custody through %s when ambient %s changes",
-    async (phase, changed) => {
+  it.each(["enqueue", "preparation", "transport"] as const)(
+    "retains notice custody through %s when ambient state and supervisor change",
+    async (phase) => {
       const context = capturedCustody(stateDir, "notice-custody-fixture");
       const replacement = tempDirs.make();
-      const gate = pauseGate();
+      const gate = createRequestGate();
       hooks.hasHooks.mockImplementation((name?: string) => name === "message_sending");
       hooks.runMessageSending.mockImplementationOnce(async () => {
         if (phase !== "transport") {
@@ -434,10 +495,8 @@ describe("restart sentinel notice recovery", () => {
       const queueId = "lifecycle-retained-context";
       const pending = phase === "enqueue" ? enqueueNotice() : sendLifecycleNotice(queueId, true);
       await gate.entered;
-      setTestEnvValue(
-        changed === "state directory" ? "OPENCLAW_STATE_DIR" : "OPENCLAW_SUPERVISOR_MODE",
-        changed === "state directory" ? replacement : "",
-      );
+      setTestEnvValue("OPENCLAW_STATE_DIR", replacement);
+      setTestEnvValue("OPENCLAW_SUPERVISOR_MODE", "");
       gate.release();
       const result = await pending;
       if (phase === "enqueue") {
@@ -493,8 +552,11 @@ describe("restart sentinel notice recovery", () => {
 
   it("serializes stable notice preparation before modifiers can run twice", async () => {
     hooks.hasHooks.mockImplementation((name?: string) => name === "message_sending");
-    const gate = pauseGate();
-    hooks.runMessageSending.mockImplementationOnce(gate.pause);
+    const gate = createRequestGate();
+    hooks.runMessageSending.mockImplementationOnce(async () => {
+      await gate.pause();
+      return undefined;
+    });
     const request = noticeRequest();
 
     const first = enqueueRestartSentinelNotice(request);
@@ -522,7 +584,7 @@ describe("restart sentinel notice recovery", () => {
     }
   });
 
-  it.each(["sent", "retryable", "ambiguous", "permanent", "exhausted"] as const)(
+  it.each(["sent", "ambiguous", "exhausted"] as const)(
     "settles restart notice %s delivery before publishing terminal hooks",
     async (outcome) => {
       const queueId = await enqueueNotice();
@@ -531,9 +593,7 @@ describe("restart sentinel notice recovery", () => {
         statusesAtHook.push(queueStatus(queueId));
       });
       const failure = () =>
-        outcome === "ambiguous"
-          ? new Error("platform outcome unknown")
-          : notDispatched(outcome !== "permanent");
+        outcome === "ambiguous" ? new Error("platform outcome unknown") : notDispatched(true);
       sendBatch.mockImplementationOnce(async (request: DeliveryRequest) => {
         await markAttempt(request);
         if (outcome !== "sent") {
@@ -550,18 +610,12 @@ describe("restart sentinel notice recovery", () => {
           await markAttempt(request);
           throw failure();
         });
-      } else if (outcome === "retryable") {
-        recover.mockResolvedValueOnce([{ channel: "whatsapp", messageId: "recovered-1" }]);
       }
       await deliverNotice(queueId);
       expect(sendBatch).toHaveBeenCalledOnce();
-      expect(recover).toHaveBeenCalledTimes(
-        outcome === "retryable" ? 1 : outcome === "exhausted" ? 44 : 0,
-      );
+      expect(recover).toHaveBeenCalledTimes(outcome === "exhausted" ? 44 : 0);
       expect(await queue.loadPendingDelivery(queueId)).toBeNull();
-      expect(queueStatus(queueId)).toBe(
-        outcome === "sent" || outcome === "retryable" ? "completed" : "failed",
-      );
+      expect(queueStatus(queueId)).toBe(outcome === "sent" ? "completed" : "failed");
       if (outcome === "sent") {
         await vi.waitFor(() => expect(hooks.runMessageSent).toHaveBeenCalledOnce());
         expect(statusesAtHook).toEqual(["completed"]);

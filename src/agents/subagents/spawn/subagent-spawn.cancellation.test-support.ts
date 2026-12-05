@@ -5,9 +5,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../../../test/helpers/promise.js";
-import type { OpenClawConfig } from "../../../config/config.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
-import type { createGatewayInstanceRuntime } from "../../../gateway/server-instance-runtime.js";
 import type { GatewayRequestContext } from "../../../gateway/server-methods/types.js";
 import { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
@@ -38,30 +36,14 @@ import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publi
 import { observeRootWork } from "../registry/subagent-registry.browser-cleanup.test-support.js";
 import { registerSubagentRun } from "../registry/subagent-registry.test-helpers.js";
 import { resolveSubagentSessionStatus } from "../registry/subagent-session-metrics.js";
+import { collectFailure } from "./subagent-spawn.fixtures.test-support.js";
+import type { RequestCustodySpawnCaseOptions } from "./subagent-spawn.production-boundary.test-support.js";
 
-type GatewayRuntime = ReturnType<typeof createGatewayInstanceRuntime>;
 const killNative = nativeControl.killSubagentRunAdmin;
 
-export function registerNativeCancellationCases<
-  Bound extends {
-    cfg: OpenClawConfig;
-    context: unknown;
-    storePath: string;
-    resolveGatewayContext: () => GatewayRequestContext;
-  },
->(options: {
-  createBoundParent: () => Promise<Bound>;
-  createBoundGateway: (bound: Bound) => Promise<{ runtime: GatewayRuntime }>;
-  closeBoundGateway: (
-    bound: Bound,
-    runtime: GatewayRuntime,
-    childRunId?: string,
-  ) => Promise<unknown[]>;
-  throwBoundFailures: (failures: unknown[]) => void;
-  parentSessionKey: string;
-  parentRunId: string;
-  assertNoModelExecution: () => void;
-}) {
+export function registerNativeCancellationCases(
+  options: Omit<RequestCustodySpawnCaseOptions, "runEmbeddedAgent">,
+) {
   const { parentSessionKey, parentRunId } = options;
   it.for([
     "before interruption",
@@ -133,10 +115,10 @@ export function registerNativeCancellationCases<
         client: createSyntheticPluginRuntimeClient({ operatorRoleActor: { kind: "system" } }),
       });
       const waitForAgent = vi
-        .spyOn(runtime.recovery, "waitForAgent")
+        .spyOn(runtime.lifecycle, "waitForAgent")
         .mockImplementation(
           <T>(
-            params: Parameters<typeof runtime.recovery.waitForAgent>[0],
+            params: Parameters<typeof runtime.lifecycle.waitForAgent>[0],
             timeoutMs?: number,
           ): Promise<T> => {
             const completion = waitFacade
@@ -195,12 +177,14 @@ export function registerNativeCancellationCases<
         });
         return { handled: true };
       });
-      const requesterContext = expectDefined(
+      // Another session takes control of the ancestor: a plugin run is controlled by its requester.
+      const takeover = "agent:main:main";
+      const takeoverContext = expectDefined(
         createPluginSubagentRequesterContext({
-          sessionKey: requester,
-          origin: { channel: "telegram", to: "telegram:native-cancellation" },
+          sessionKey: takeover,
+          origin: { channel: "telegram", to: "telegram:native-cancellation-takeover" },
         }),
-        "native cancellation requester",
+        "native cancellation takeover requester",
       );
       const hookRunner = createHookRunner(plugins.registry, { catchErrors: false });
       vi.useFakeTimers({ toFake: ["setTimeout"] });
@@ -235,7 +219,7 @@ export function registerNativeCancellationCases<
           startSessionControllerInterruption({
             scope: bound.storePath,
             identities: [targetKey, getRpcSourceIdentity(target).sessionId],
-            reason: createAgentRunDirectAbortError(),
+            reason: createAgentRunDirectAbortError("rpc"),
           });
         }
         const nativeKillSpy = vi
@@ -285,18 +269,17 @@ export function registerNativeCancellationCases<
           await wait(
             hookRunner.runBeforeDispatch(
               { content: "Change ancestor control" },
-              { sessionKey: requester },
-              requesterContext,
+              { sessionKey: takeover },
+              takeoverContext,
             ),
           );
           const replacement = expectDefined(subagentRuns.get(nextRunId), "new ancestor");
           expect(replacement.generation).toBeGreaterThan(ancestor.generation!);
           expect(replacement).toMatchObject({
-            controllerSessionKey: "agent:main:main",
-            requesterSessionKey: requester,
+            controllerSessionKey: takeover,
+            requesterSessionKey: takeover,
           });
         }
-        const accepted = transition === "after interruption";
         const interrupted = transition !== "before interruption";
         if (interrupted) {
           await vi.advanceTimersByTimeAsync(9);
@@ -344,13 +327,17 @@ export function registerNativeCancellationCases<
           });
           options.assertNoModelExecution();
         } else {
-          // Revocation refuses the caller result even when the native owner already
-          // accepted the stop; the registry assertions below prove that settlement.
-          await wait(expect(pending).rejects.toThrow("Subagent cancellation owner changed"));
+          if (interrupted) {
+            // The kill scope admitted this Stop before control changed; it finishes and reports.
+            expect((await wait(pending)).details).toMatchObject({ found: true, killed: true });
+          } else {
+            // Control changed before the kill scope admitted the Stop, so nothing stops.
+            await wait(expect(pending).rejects.toThrow("Subagent cancellation owner changed"));
+          }
           expect(target.input.abortSignal.aborted).toBe(interrupted);
           expect(onAbort).toHaveBeenCalledTimes(Number(interrupted));
           expect(resolveSubagentSessionStatus(subagentRuns.get(targetRunId))).toBe(
-            accepted ? "killed" : "running",
+            interrupted ? "killed" : "running",
           );
           expect(subagentRuns.get(targetRunId)?.killIntent).toBeUndefined();
           options.assertNoModelExecution();
@@ -375,11 +362,7 @@ export function registerNativeCancellationCases<
         }
         await pendingSettled;
         failures.push(...(await options.closeBoundGateway(bound, runtime, targetRunId)));
-        try {
-          await settleRootWork(true);
-        } catch (error) {
-          failures.push(error);
-        }
+        await collectFailure(failures, () => settleRootWork(true));
         options.throwBoundFailures(failures);
       }
     },

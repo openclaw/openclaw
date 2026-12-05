@@ -1,21 +1,46 @@
-import { writeFile } from "node:fs/promises";
-import path from "node:path";
+import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
-import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import {
-  controlUiBundledSettingsStorageKey,
-  installMockGateway,
-} from "../test-helpers/control-ui-e2e.ts";
-import { workboardUi } from "../test-helpers/control-ui-workboard-fixture.ts";
+import { makeBoard, makeCard } from "../pages/workboard/workboard.e2e.test-support.ts";
 import { configResponse } from "./appearance-prefs.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { installWorkboardPage } from "./workboard-page.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Workboard plugin locale catalog",
   startServerBeforeBrowser: true,
 });
+const named = (host: Page | Locator, role: Parameters<Page["getByRole"]>[0], name: string) =>
+  host.getByRole(role, { name, exact: true });
 
 suite.define(() => {
+  it("distinguishes queued, running and completed cards on a Polish board", async () => {
+    await suite.withPage(
+      { locale: "pl-PL", viewport: { width: 1280, height: 800 } },
+      async ({ page }) => {
+        const board = makeBoard("default", { name: "Zespół" });
+        const cards = [
+          makeCard({ id: "a", status: "ready", title: "Sprawdzić notatki" }),
+          makeCard({ id: "b", status: "running", title: "Przetłumaczyć opis" }),
+          makeCard({ id: "c", status: "done", title: "Opublikować plan" }, Date.now()),
+        ];
+        await installWorkboardPage(page, suite.server.baseUrl, board.id, {
+          "config.get": configResponse({ locale: "pl" }, "workboard-pl"),
+          "workboard.boards.list": { boards: [board] },
+          "workboard.cards.list": {
+            boards: [board],
+            cards,
+            statuses: cards.map((card) => card.status),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "workboard/default");
+        const headings = page.locator(".workboard-column__heading h2");
+        await expect
+          .poll(() => headings.allTextContents())
+          .toEqual(["Do podjęcia", "W toku", "Ukończone"]);
+      },
+    );
+  });
+
   it.each(["en", "fr"])(
     "loads plugin copy in %s and preserves drafts across a live locale switch",
     async (locale) => {
@@ -41,26 +66,14 @@ suite.define(() => {
             archived: 0,
             byStatus: {},
           };
-          const gateway = await installMockGateway(page, {
-            ...workboardUi,
-            methodResponses: {
-              "workboard.boards.list": { boards: [board] },
-              "workboard.cards.list": { boards: [board], cards: [] },
-              "workboard.sessionsBoard.read": { board, columns, sessions: [], people: [] },
-            },
+          const gateway = await installWorkboardPage(page, suite.server.baseUrl, "sessions", {
+            "workboard.boards.list": { boards: [board] },
+            "workboard.cards.list": { boards: [board], cards: [] },
+            "workboard.sessionsBoard.read": { board, columns, sessions: [], people: [] },
           });
-          await page.addInitScript(
-            ({ key, locale: initialLocale }) => {
-              localStorage.setItem("openclaw.i18n.locale", initialLocale);
-              localStorage.setItem(
-                key,
-                JSON.stringify({
-                  railShortcuts: ["route:agents-home", "plugin:workboard/board-sessions"],
-                }),
-              );
-            },
-            { key: controlUiBundledSettingsStorageKey(suite.server.baseUrl), locale },
-          );
+          await page.addInitScript((initialLocale) => {
+            localStorage.setItem("openclaw.i18n.locale", initialLocale);
+          }, locale);
           await page.goto(`${suite.server.baseUrl}new`);
           await page
             .locator('[data-sidebar-entry="plugin:workboard/board-sessions"]')
@@ -68,47 +81,31 @@ suite.define(() => {
             .click();
           await gateway.waitForRequest("workboard.sessionsBoard.read");
           await page.locator(".workboard-page-title").hover();
-          await page
-            .getByRole("button", {
-              name: locale === "fr" ? "Modifier le tableau" : "Edit board",
-              exact: true,
-            })
-            .click();
+          await named(
+            page,
+            "button",
+            locale === "fr" ? "Modifier le tableau" : "Edit board",
+          ).click();
           const form = page.locator(".workboard-board-draft");
-          const column = form.locator('[data-column-id="working"]');
-          await column.waitFor();
-          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-            const frame = await takeControlUiScreenshotFrame(page, form, [column], {
-              animations: "disabled",
-            });
-            await writeFile(
-              path.join(suite.artifactDir, `workboard-column-color-${locale}.png`),
-              frame.png,
-            );
-          }
-          expect(
-            await column
-              .getByRole("combobox", { name: locale === "fr" ? "Couleur" : "Color", exact: true })
-              .count(),
-          ).toBe(1);
-          expect(await form.textContent()).not.toContain("workboard.boardColor");
-          await form
-            .getByRole("button", { name: locale === "fr" ? "Annuler" : "Cancel", exact: true })
-            .waitFor();
+          const row = form.locator('[data-column-id="working"]');
+          const name = form.locator(".workboard-board-draft__name input");
+          await named(form, "button", locale === "fr" ? "Annuler" : "Cancel").waitFor();
           if (locale === "fr") {
-            const name = form.locator(".workboard-board-draft__name input");
             await name.fill("Unsaved locale draft");
-            // Exercise the real host locale owner while the compiled plugin remains mounted.
+          }
+          await row.click();
+          await named(form, "combobox", locale === "fr" ? "Couleur" : "Color").waitFor();
+          expect(await form.textContent()).not.toContain("workboard.boardColor");
+          if (locale === "fr") {
             await gateway.setMethodResponse(
               "config.get",
               configResponse({ locale: "en" }, "workboard-locale-en"),
             );
             await gateway.emitGatewayEvent("config.changed", { hash: "workboard-locale-en" });
-            await form.getByRole("button", { name: "Cancel", exact: true }).waitFor();
+            await named(form, "combobox", "Color").waitFor();
+            await named(form, "button", "Back").click();
+            await named(form, "button", "Cancel").waitFor();
             expect(await name.inputValue()).toBe("Unsaved locale draft");
-            expect(await column.getByRole("combobox", { name: "Color", exact: true }).count()).toBe(
-              1,
-            );
           }
         },
       );

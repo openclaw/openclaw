@@ -1,17 +1,15 @@
-import { createEffect, onCleanup, onSettled } from "solid-js";
+import { createEffect, createSignal, latest, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   SystemAgentSetupActivateParams,
-  SystemAgentSetupActivateResult,
   SystemAgentSetupDetectResult,
 } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { subscribeModelCatalogChanges } from "../../lib/model-catalog-store.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
-import { readSessionDefaults } from "../../lib/sessions/session-key.ts";
-import { createModelProviderLogin } from "../model-providers/login-controller.ts";
 import {
   captureModelSetupConnection,
   modelSetupAgentSelection,
@@ -20,39 +18,44 @@ import {
   FirstRunSetup,
   type ModelSetupRouteData,
 } from "./first-run-setup.ts";
+import { completeModelSetupWizard } from "./model-setup-completion.ts";
 import { createModelSetupIconLoader } from "./model-setup-icon-loader.tsx";
+import { createModelSetupSaving } from "./model-setup-saving.ts";
 import { formatModelSetupError } from "./model-setup-task-result.ts";
-import { createNativeModelSetup } from "./native-model-setup.tsx";
-import {
-  candidateActivation,
-  findPreparedModelCandidate,
-  type ModelSetupPrepareOption,
-  preparedModelActivation,
-} from "./prepare-options.ts";
+import { candidateActivation, type ModelSetupPrepareOption } from "./prepare-options.ts";
 import { manualProviderActivation } from "./provider-picker.tsx";
+import type { ModelSetupDetection } from "./rpc.ts";
 import { createModelSetupDetectRequest, createModelSetupVerifyRequest } from "./rpc.ts";
 import {
   activationTargetId,
   createModelSetupState,
-  preparedModelPageState,
   updateModelSetupWizardDraft,
-  mapActivationResult,
   type ModelSetupActivationState,
 } from "./state.ts";
 import { ModelSetupWizardRunner, type ModelSetupWizardCompletion } from "./wizard-runner.ts";
 
 export type ModelSetupPageProps = {
   routeData?: ModelSetupRouteData;
-  embedded?: boolean;
+  /** First-run setup opens local discovery on request; discovery alone is always open. */
+  discoveryOpen?: boolean;
   agentLabel?: string;
   credentialChoices?: readonly string[];
   onClose?: () => void;
+  /**
+   * First-run state the Models page consumes: an unresolved activation fences catalog sign-in,
+   * and the first finished discovery decides where detected models render.
+   */
+  onFirstRunState?: (state: { unresolved: boolean; detected: boolean }) => void;
+  /** The catalog painted before discovery finished; late results render below it. */
+  resultsBelow?: boolean;
 };
 
 export function createModelSetup(
   props: ModelSetupPageProps & { host: HTMLElement },
   context: ApplicationContext,
 ) {
+  // Leaving setup retires its owner even while a saving action holds the displayed frame.
+  const routeData = () => latest(() => props.routeData);
   const projection = observeState(createModelSetupState());
   const state = projection.state;
   let connected = false;
@@ -62,10 +65,7 @@ export function createModelSetup(
       projection.invalidate();
     }
   };
-  const stopAfterRender = projection.subscribe(() => onSettled(afterRender));
   const actionsDisabled = (): boolean =>
-    login.busy ||
-    nativeModels.saving ||
     state.activationState.phase === "testing" ||
     state.verifyState.phase === "checking" ||
     wizardMutationActive ||
@@ -73,28 +73,31 @@ export function createModelSetup(
       state.wizardState.phase !== "error" &&
       state.wizardState.phase !== "cancelled");
 
-  function agentSelection() {
-    return modelSetupAgentSelection(context, props.routeData?.firstRun === true);
+  function agentSelection(currentRoute = routeData()) {
+    return modelSetupAgentSelection(context, currentRoute?.firstRun === true);
   }
 
   let observedConnection: ReturnType<typeof captureModelSetupConnection> | null = null;
   let pendingPrepareOption: ModelSetupPrepareOption | null = null;
-  let manualProviderRevealPending = false;
   let wizardMutationGeneration = 0;
   let wizardMutationActive = false;
   let wizardReturnFocus: HTMLElement | null = null;
-  let manualInput: HTMLInputElement | undefined;
   let feedback: HTMLElement | undefined;
-  let wizardDialog: import("../../components/modal-dialog.ts").OpenClawModalDialog | undefined;
+  let wizardDialog: import("../../components/modal-dialog.tsx").OpenClawModalDialog | undefined;
+  const readConnection = () => {
+    projection.revision();
+    return observedConnection;
+  };
+  const wizardSaving = createModelSetupSaving(readConnection);
   const firstRun = new FirstRunSetup({
     context: () => context,
-    routeData: () => props.routeData,
+    routeData,
     pageState: () => state.pageState,
     activationState: () => state.activationState,
     actionsDisabled: () => actionsDisabled() || state.detectionRequest !== null,
-    canUseSetup: (client) => canUseSetup(client),
-    canVerify: (client) => canVerify(client),
-    verify: (modelTarget) => verifyConnection(modelTarget),
+    canUseSetup,
+    canVerify,
+    verify: verifyConnection,
     setVerifyState: (next) => (state.verifyState = next),
     setActivationState: (next) => (state.activationState = next),
     setRefreshWarning: (warning) => (state.setupRefreshWarning = warning),
@@ -102,46 +105,24 @@ export function createModelSetup(
       wizard.restore(recovery, observer);
       void runWizardMutation(() => wizard.resume());
     },
-    closeWizard: () => closeWizard(),
-    notify: () => notify(),
-  });
-  const nativeModels = createNativeModelSetup({
-    getContext: () => context,
-    getConnection: () => observedConnection,
-    canUseSetup: (client) => canUseSetup(client),
-    blocked: () => {
-      projection.read();
-      return activationBlocked();
-    },
-    onSelected: () => (props.embedded ? props.onClose?.() : context.navigate("chat")),
+    closeWizard,
+    notify,
   });
   const iconLoader = createModelSetupIconLoader(
     () => context,
     () => state.pageState,
     (urls) => (state.iconUrls = urls),
   );
-  const login = createModelProviderLogin({
-    getScope: () => ({ context, agentId: agentSelection().state.selectedId }),
-    getManualProviders: () =>
-      state.pageState.phase === "ready" ? state.pageState.result.manualProviders : [],
-    onManualProvider: (authChoice) => {
-      manualProviderRevealPending = true;
-      selectManualProvider(authChoice);
-    },
-    canStart: () =>
-      canUseSetup(context.gateway.snapshot.client) && !firstRun.unresolved && !actionsDisabled(),
-    canContinue: () => canUseSetup(context.gateway.snapshot.client) && !firstRun.unresolved,
-    refresh: () => detect(),
-  });
   const wizard = new ModelSetupWizardRunner({
-    getClient: () => context?.gateway.snapshot.client ?? null,
-    getAgentId: () => agentSelection().state.selectedId ?? null,
+    getClient: () => context.gateway.snapshot.client,
+    getAgentId: () => agentSelection().state.selectedId,
     onChange: (next) => {
+      // Show the next server step while the admitted write still reconciles config.
+      wizardSaving.retire();
       if (next.phase !== "starting" && next.phase !== "done") {
         state.activationState = { phase: "idle" };
       }
-      state.wizardState =
-        next.phase === "step" && wizardMutationActive ? { ...next, busy: true } : next;
+      state.wizardState = next;
       state.wizardDraft = updateModelSetupWizardDraft(state.wizardDraft, next);
       if (next.phase === "idle") {
         state.cancellationNotice = null;
@@ -163,29 +144,37 @@ export function createModelSetup(
     gatewayNotRespondingMessage: () => t("modelSetup.wizard.gatewayNotResponding"),
   });
 
+  const ownsDetection = (outcome: {
+    token: object;
+    client: GatewayBrowserClient;
+    hello: unknown;
+    agentId: string | null;
+  }) =>
+    state.detectionRequest === outcome.token &&
+    context.gateway.snapshot.client === outcome.client &&
+    context.gateway.snapshot.hello === outcome.hello &&
+    agentSelection().state.selectedId === outcome.agentId;
   const runDetection = createModelSetupDetectRequest({
     getHello: () => context.gateway.snapshot.hello,
-    onComplete: (outcome) => {
-      if (
-        state.detectionRequest !== outcome.token ||
-        context.gateway.snapshot.client !== outcome.client ||
-        context.gateway.snapshot.hello !== outcome.hello ||
-        agentSelection().state.selectedId !== outcome.agentId
-      ) {
-        return;
+    onOptions: (outcome) => {
+      // Known choices become usable now; discovery still owns readiness and
+      // first-run recovery, so the ready connection waits for its result.
+      if (ownsDetection(outcome) && state.pageState.phase !== "ready" && !firstRun.awaitsRecovery) {
+        state.pageState = { phase: "ready", result: outcome.value };
+      }
+    },
+    onComplete: (outcome): boolean => {
+      if (!ownsDetection(outcome)) {
+        return false;
       }
       state.detectionRequest = null;
       if ("error" in outcome) {
-        const message = formatModelSetupError(outcome.error);
-        if (state.pageState.phase === "ready") {
-          state.detectionError = message;
-        } else {
+        if (state.pageState.phase !== "ready") {
           firstRun.setReadyConnection(null);
-          state.pageState = { phase: "detect-error", message };
+          state.pageState = { phase: "detect-error" };
         }
-        return;
+        return true;
       }
-      state.detectionError = null;
       firstRun.setReadyConnection({
         client: outcome.client,
         hello: outcome.hello,
@@ -198,22 +187,20 @@ export function createModelSetup(
       ) {
         state.manualProviderId = "";
       }
+      return true;
     },
   });
 
   const runVerification = createModelSetupVerifyRequest();
 
+  const [detectionIdentity, setDetectionRequest] = createSignal<ModelSetupDetection>();
+
   let feedbackState: ModelSetupActivationState | undefined;
+  let reported = { unresolved: false, detected: false };
 
   function afterRender() {
     if (!connected) {
       return;
-    }
-    if (manualProviderRevealPending) {
-      manualProviderRevealPending = false;
-      wizardDialog?.setReturnFocusTarget(manualInput ?? null);
-      manualInput?.scrollIntoView?.({ block: "nearest", behavior: "auto" });
-      manualInput?.focus({ preventScroll: true });
     }
     if (feedbackState !== state.activationState && state.activationState.phase !== "idle") {
       feedback?.scrollIntoView?.({ block: "nearest", behavior: "auto" });
@@ -224,32 +211,44 @@ export function createModelSetup(
     }
     iconLoader.reconcile();
     firstRun.start();
+    // The Models page fences catalog sign-in on unresolved recovery and places late results.
+    const next = {
+      unresolved: firstRun.unresolved,
+      detected:
+        reported.detected ||
+        (state.detectionRequest === null && state.pageState.phase !== "loading"),
+    };
+    if (next.unresolved !== reported.unresolved || next.detected !== reported.detected) {
+      reported = next;
+      props.onFirstRunState?.(next);
+    }
   }
 
-  function synchronizeGateway(snapshot: ApplicationContext["gateway"]["snapshot"]): void {
-    const routeData = props.routeData;
-    if (!connected || !routeData) {
+  function synchronizeGateway(currentRoute: ModelSetupPageProps["routeData"]): void {
+    if (!connected || !currentRoute) {
       return;
     }
+    const snapshot = context.gateway.snapshot;
     const previous = observedConnection;
     const observation = reconcileModelSetupConnection(
       previous,
-      captureModelSetupConnection(context, routeData.firstRun, previous?.recoveryScope),
+      captureModelSetupConnection(context, currentRoute.firstRun, previous?.recoveryScope),
     );
     if (observation.kind === "unchanged") {
       return;
     }
     const connection = observation.connection;
     observedConnection = connection;
-    nativeModels.reset();
     // A pending agent roster keeps its prior connection fields; read the live phase.
     const suspendedNotice =
       snapshot.phase !== "connected" && state.wizardMode === "auth"
         ? t("modelSetup.wizard.gatewayReconnecting")
         : undefined;
     if (observation.kind === "pending") {
+      retireWizardMutation();
       if (!wizard.hasAdmittedSession) {
         state.pageState = { phase: "loading" };
+        setDetectionRequest(undefined);
       }
       wizard.suspend(suspendedNotice);
       return;
@@ -263,7 +262,6 @@ export function createModelSetup(
       wizard.close({ retireOwner: true });
     }
     if (ownerChanged) {
-      state.nativeSessionCatalogsEnabled = false;
       state.manualProviderId = "";
       state.manualApiKey = "";
       state.manualError = null;
@@ -281,22 +279,12 @@ export function createModelSetup(
     // The router refreshes cached loader objects during the same visit. Only
     // a mode change or mounted/connection lifecycle can retire setup ownership.
     if (connection.firstRun !== previous?.firstRun) {
-      firstRun.routeChanged();
+      firstRun.routeChanged(currentRoute.firstRun);
     } else {
       firstRun.connectionChanged(connection);
     }
-    resetActivity();
-    state.pageState = { phase: "loading" };
-    if (canUseSetup(connection.client)) {
-      void detect();
-    }
-  }
-
-  function resetActivity(): void {
-    manualProviderRevealPending = false;
-    login.reset();
     state.detectionRequest = null;
-    state.detectionError = null;
+    setDetectionRequest(undefined);
     retireWizardMutation();
     void runDetection([null, null, null]);
     state.activationState = { phase: "idle" };
@@ -304,34 +292,50 @@ export function createModelSetup(
     iconLoader.reset();
     pendingPrepareOption = null;
     void wizard.cancel();
+    state.pageState = { phase: "loading" };
+    if (canUseSetup(connection.client, currentRoute)) {
+      void detect(currentRoute);
+    }
   }
 
-  function canUseSetup(client: GatewayBrowserClient | null): client is GatewayBrowserClient {
+  function canUseSetup(
+    client: GatewayBrowserClient | null,
+    currentRoute = routeData(),
+  ): client is GatewayBrowserClient {
     const snapshot = context.gateway.snapshot;
     return Boolean(
       client &&
-      (props.routeData?.firstRun === true || agentSelection().state.selectedId !== null) &&
+      (currentRoute?.firstRun === true || agentSelection(currentRoute).state.selectedId !== null) &&
       snapshot.phase === "connected" &&
       hasOperatorAdminAccess(snapshot.hello?.auth ?? null) &&
       isGatewayMethodAdvertised(snapshot, "openclaw.setup.detect") === true,
     );
   }
 
-  async function detect(): Promise<SystemAgentSetupDetectResult | null> {
+  async function detect(currentRoute = routeData()): Promise<SystemAgentSetupDetectResult | null> {
     const client = context.gateway.snapshot.client;
-    if (!canUseSetup(client) || state.detectionRequest) {
+    if (!canUseSetup(client, currentRoute)) {
       return null;
     }
     resetVerify();
-    state.detectionError = null;
     // Only a cold load replaces the content. Same-owner rescans keep forms and
     // focus mounted; a changed connection clears them in synchronizeGateway.
-    if (state.pageState.phase !== "ready") {
+    const cold = state.pageState.phase !== "ready";
+    if (cold) {
       state.pageState = { phase: "loading" };
     }
+    // Setup actions may run during discovery. A refresh they request replaces
+    // the older scan, whose result could predate their change.
     const token = {};
     state.detectionRequest = token;
-    const outcome = await runDetection([client, agentSelection().state.selectedId, token]);
+    const completion = runDetection([
+      client,
+      agentSelection(currentRoute).state.selectedId,
+      token,
+      cold,
+    ]);
+    setDetectionRequest({ completion });
+    const outcome = await completion;
     return outcome?.token === token && "value" in outcome ? outcome.value : null;
   }
 
@@ -357,7 +361,7 @@ export function createModelSetup(
   }
 
   function activationBlocked(): boolean {
-    return actionsDisabled() || state.detectionRequest !== null || firstRun.unresolved;
+    return actionsDisabled() || firstRun.unresolved;
   }
 
   async function activate(params: SystemAgentSetupActivateParams, targetId: string): Promise<void> {
@@ -369,16 +373,7 @@ export function createModelSetup(
     state.activationState = { phase: "testing", targetId };
     pendingPrepareOption = null;
     state.wizardMode = "activate";
-    await runWizardMutation(() =>
-      wizard.activate({ ...params, ...nativeSessionCatalogPreference() }, targetId),
-    );
-  }
-
-  function nativeSessionCatalogPreference(): { nativeSessionCatalogsEnabled?: boolean } {
-    return state.pageState.phase === "ready" &&
-      state.pageState.result.nativeSessionCatalogPreferenceRequired === true
-      ? { nativeSessionCatalogsEnabled: state.nativeSessionCatalogsEnabled }
-      : {};
+    await runWizardMutation(() => wizard.activate(params, targetId));
   }
 
   function connectManual(): void {
@@ -402,77 +397,8 @@ export function createModelSetup(
     state.manualError = null;
   }
 
-  async function handleWizardDone({
-    startMethod,
-    preparedModelRef,
-    activationTargetId: targetId,
-    modelActivation,
-    isCurrent,
-  }: ModelSetupWizardCompletion): Promise<void> {
-    const prepareOption =
-      startMethod === "openclaw.setup.prepare.start" ? pendingPrepareOption : null;
-    const catalogPreference = nativeSessionCatalogPreference();
-    pendingPrepareOption = null;
-    if (startMethod !== "openclaw.setup.prepare.start") {
-      if (isCurrent?.() === false) {
-        wizard.close();
-        return;
-      }
-      if (!modelActivation) {
-        wizard.fail(
-          t(
-            startMethod === "openclaw.setup.activate.start"
-              ? "modelSetup.errors.activationFailed"
-              : "modelSetup.wizard.notComplete",
-          ),
-        );
-        return;
-      }
-      wizard.close();
-      const result: SystemAgentSetupActivateResult = { ok: true, ...modelActivation };
-      const activationTarget = targetId ?? "provider-auth";
-      state.activationState = mapActivationResult({
-        result,
-        targetId: activationTarget,
-        fallbackError: t("modelSetup.errors.activationFailed"),
-        restartWarning: t("labsPage.restartRequired"),
-        refreshWarning: state.setupRefreshWarning,
-      });
-      if (state.activationState.phase === "success") {
-        state.manualApiKey = "";
-      }
-      firstRun.finishActivation(result, activationTarget, state.setupRefreshWarning);
-      return;
-    }
-    let activation: ReturnType<typeof candidateActivation> | undefined;
-    if (prepareOption && preparedModelRef) {
-      activation = preparedModelActivation(prepareOption, preparedModelRef);
-    } else {
-      const result = await detect();
-      if (!result) {
-        wizard.fail(t("modelSetup.errors.requestFailed"));
-        return;
-      }
-      if (prepareOption) {
-        state.pageState = preparedModelPageState(result, prepareOption.modelTarget);
-        const candidate = findPreparedModelCandidate(result, prepareOption.id);
-        if (!candidate) {
-          wizard.fail(t("modelSetup.prepare.providerNotReady", { provider: prepareOption.label }));
-          return;
-        }
-        activation = candidateActivation(candidate);
-      }
-    }
-    wizard.close();
-    if (activation) {
-      void activate(
-        { ...activation, ...catalogPreference },
-        activationTargetId(activation.kind, activation.modelRef),
-      );
-    }
-  }
-
   function retireWizardMutation(): void {
+    wizardSaving.retire();
     wizardMutationGeneration += 1;
     wizardMutationActive = false;
   }
@@ -489,7 +415,7 @@ export function createModelSetup(
   ): Promise<void> {
     const client = context.gateway.snapshot.client;
     if (
-      ((wizardMutationActive || state.detectionRequest !== null) && !settling) ||
+      (wizardMutationActive && !settling) ||
       !canUseSetup(client) ||
       (wizard.state.phase === "idle" && firstRun.unresolved)
     ) {
@@ -505,7 +431,7 @@ export function createModelSetup(
     wizardMutationActive = true;
     notify();
     try {
-      const mutation = await context.runtimeConfig.runExternalMutation(
+      const pending = context.runtimeConfig.runExternalMutation(
         async (mutationClient) => {
           if (mutationClient !== client) {
             throw new Error("Connection changed before model setup continued.");
@@ -520,6 +446,8 @@ export function createModelSetup(
           dispatchError: t("modelSetup.errors.requestFailed"),
         },
       );
+      await wizardSaving.present(pending, () => generation === wizardMutationGeneration);
+      const mutation = await pending;
       if (generation !== wizardMutationGeneration) {
         if (mutation.ok && !mutation.refresh.ok && connected) {
           state.setupRefreshWarning = mutation.refresh.error;
@@ -539,7 +467,14 @@ export function createModelSetup(
         // The coordinated wizard action has settled; follow-up activation owns
         // its own mutation lane and must not be blocked by the prior busy flag.
         wizardMutationActive = false;
-        await handleWizardDone(completion);
+        wizardSaving.retire();
+        const prepareOption = pendingPrepareOption;
+        pendingPrepareOption = null;
+        await completeModelSetupWizard(
+          { state, firstRun, wizard, detect, activate },
+          completion,
+          prepareOption,
+        );
       } else if (state.wizardState.phase === "step" && state.wizardState.busy) {
         state.wizardState = { ...state.wizardState, busy: false };
       }
@@ -559,7 +494,9 @@ export function createModelSetup(
     const generation = wizardMutationGeneration;
     state.cancellationNotice = null;
     try {
-      const outcome = await wizard.requestCancellation();
+      const pending = wizard.requestCancellation();
+      await wizardSaving.present(pending, () => generation === wizardMutationGeneration);
+      const outcome = await pending;
       if (generation !== wizardMutationGeneration) {
         return;
       }
@@ -594,18 +531,18 @@ export function createModelSetup(
       snapshot.phase === "connected" &&
       isGatewayMethodAdvertised(snapshot, "openclaw.setup.detect") !== true;
     return {
-      onManualInput: (element: HTMLInputElement) => {
-        manualInput = element;
-      },
       onFeedback: (element: HTMLDivElement) => {
         feedback = element;
       },
-      onWizardDialog: (element: import("../../components/modal-dialog.ts").OpenClawModalDialog) => {
+      onWizardDialog: (element: NonNullable<typeof wizardDialog>) => {
         wizardDialog = element;
       },
       detecting: state.detectionRequest !== null,
-      detectionError: state.detectionError,
-      embedded: props.embedded ?? false,
+      detectionIdentity,
+      // Outside first run, setup is the Models page's local discovery dialog.
+      embedded: routeData()?.firstRun !== true,
+      discoveryOpen: routeData()?.firstRun !== true || props.discoveryOpen === true,
+      resultsBelow: props.resultsBelow === true,
       agentLabel: props.agentLabel ?? "",
       credentialChoices: props.credentialChoices ?? [],
       onClose: props.onClose,
@@ -620,8 +557,10 @@ export function createModelSetup(
       ),
       activation: state.activationState,
       verify: state.verifyState,
-      connection: props.embedded ? undefined : login.pageActions,
-      wizard: state.wizardState,
+      wizard:
+        state.wizardState.phase === "step" && wizardMutationActive
+          ? { ...state.wizardState, busy: true }
+          : state.wizardState,
       wizardMode: state.wizardMode,
       wizardValue: state.wizardDraft.value,
       canAdmin,
@@ -629,7 +568,6 @@ export function createModelSetup(
       canPrepare:
         canUseSetup(snapshot.client) &&
         isGatewayMethodAdvertised(snapshot, "openclaw.setup.prepare.start") === true,
-      modelConfigured: readSessionDefaults(snapshot)?.modelConfigured === true,
       gatewayTooOld,
       refreshWarning: state.setupRefreshWarning,
       cancellationNotice: state.cancellationNotice,
@@ -642,12 +580,7 @@ export function createModelSetup(
       manualApiKey: state.manualApiKey,
       manualError: state.manualError,
       moreSignInOpen: state.moreSignInOpen,
-      nativeSessionCatalogsEnabled: state.nativeSessionCatalogsEnabled,
-      nativeModels,
-      onNativeSessionCatalogsChange: (enabled: boolean) => {
-        state.nativeSessionCatalogsEnabled = enabled;
-      },
-      firstRun: props.routeData?.firstRun === true,
+      firstRun: routeData()?.firstRun === true,
       iconUrls: state.iconUrls,
       onDetect: () => {
         if (!state.detectionRequest && firstRun.retryDetection()) {
@@ -661,16 +594,11 @@ export function createModelSetup(
           activationTargetId(candidate.kind, candidate.modelRef),
         ),
       onStartAuth: (option: NonNullable<SystemAgentSetupDetectResult["authOptions"]>[number]) => {
-        wizard.prepareSignIn(option.kind, option.label);
+        wizard.prepareSignIn(option.kind, option.label, option.brandId);
         pendingPrepareOption = null;
         state.wizardMode = "auth";
         void runWizardMutation(() =>
-          wizard.start(
-            option.id,
-            "openclaw.setup.auth.start",
-            nativeSessionCatalogPreference(),
-            option.modelTarget,
-          ),
+          wizard.start(option.id, "openclaw.setup.auth.start", {}, option.modelTarget),
         );
       },
       onStartPrepare: (option: ModelSetupPrepareOption) => {
@@ -678,25 +606,25 @@ export function createModelSetup(
         state.wizardMode = "prepare";
         void runWizardMutation(() => wizard.start(option.id, "openclaw.setup.prepare.start"));
       },
-      onManualProviderChange: (providerId: string) => selectManualProvider(providerId),
+      onManualProviderChange: selectManualProvider,
       onManualApiKeyChange: (apiKey: string) => {
         state.manualApiKey = apiKey;
         state.manualError = null;
       },
-      onManualConnect: () => connectManual(),
+      onManualConnect: connectManual,
       onMoreSignInToggle: (open: boolean) => {
         state.moreSignInOpen = open;
       },
-      onIconError: (iconUrl: string) => iconLoader.invalidate(iconUrl),
-      onOpenChat: () => (props.embedded ? props.onClose?.() : firstRun.continueSetup()),
+      onIconError: iconLoader.invalidate,
+      onOpenChat: () =>
+        routeData()?.firstRun === true ? firstRun.continueSetup() : props.onClose?.(),
       onOpenSetupAssistant: () => firstRun.continueSetup("utility"),
       onSuccessClose: () => {
-        if (props.embedded) {
-          props.onClose?.();
-          return;
+        if (routeData()?.firstRun === true) {
+          state.activationState = { phase: "idle" };
+          void detect();
         }
-        state.activationState = { phase: "idle" };
-        void detect();
+        props.onClose?.();
       },
       onWizardValueChange: (value: unknown) => {
         state.wizardDraft = { ...state.wizardDraft, value };
@@ -704,50 +632,61 @@ export function createModelSetup(
       onWizardAnswer: (value: unknown, includeValue?: boolean): void =>
         void runWizardMutation(() => wizard.answer(value, includeValue)),
       onWizardCancel: (): void => void cancelWizard(),
-      onWizardClose: () => closeWizard(),
+      onWizardClose: closeWizard,
     };
   };
+  const synchronizeCurrentGateway = () => {
+    synchronizeGateway(routeData());
+    notify();
+  };
   createEffect(
-    () => [props.routeData, agentSelection()],
-    ([, selection]) => {
+    () => {
+      const currentRoute = routeData();
+      return [
+        currentRoute ? { firstRun: currentRoute.firstRun } : undefined,
+        agentSelection(currentRoute),
+      ] as const;
+    },
+    ([currentRoute, selection]) => {
       // Selection receipts retire wizard ownership before another setup action can run.
-      const stop = selection.subscribe(() => {
-        synchronizeGateway(context.gateway.snapshot);
-        notify();
-      });
-      synchronizeGateway(context.gateway.snapshot);
+      const stop = selection.subscribe(synchronizeCurrentGateway);
+      synchronizeGateway(currentRoute);
       notify();
       return stop;
     },
   );
   onSettled(() => {
+    const stopAfterRender = projection.subscribe(() => onSettled(afterRender));
     connected = true;
     // Connection authority changes synchronously suspend or retire the admitted wizard.
-    const stopGateway = context.gateway.subscribe(() => {
-      synchronizeGateway(context.gateway.snapshot);
-      notify();
-    });
+    const stopGateway = context.gateway.subscribe(synchronizeCurrentGateway);
     // Receipt-clear events retire restored wizard work before another activation can start.
     const stopFirstRun = firstRun.subscribe(notify);
-    synchronizeGateway(context.gateway.snapshot);
-    notify();
+    // Models on the same page (catalog sign-in, keys) can configure a model; rescan so
+    // first run offers its verification and onboarding handoff without a reload. A newer
+    // scan replaces one that began before the change; setup actions rescan when they settle.
+    const stopCatalog = subscribeModelCatalogChanges(context.gateway, () => {
+      if (!actionsDisabled()) {
+        void detect();
+      }
+    });
+    synchronizeCurrentGateway();
     return () => {
+      disposed = true;
+      stopAfterRender();
+      connected = false;
       stopGateway();
       stopFirstRun();
+      stopCatalog();
+      firstRun.dispose();
+      retireWizardMutation();
+      iconLoader.reset();
+      void wizard.cancel();
     };
-  });
-  onCleanup(() => {
-    disposed = true;
-    stopAfterRender();
-    connected = false;
-    firstRun.dispose();
-    retireWizardMutation();
-    iconLoader.reset();
-    void wizard.cancel();
   });
   return {
     view,
-    login,
+    wizardSaving: wizardSaving.saving,
     revision: projection.revision,
   };
 }

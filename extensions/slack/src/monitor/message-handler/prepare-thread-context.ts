@@ -90,11 +90,14 @@ export async function resolveSlackThreadContextData(params: {
   const isCurrentBotAuthor = (author: { userId?: string; botId?: string }): boolean =>
     isSlackThreadAuthorCurrentBot({ identity: botIdentity, author });
   const resolveThreadUserMap = async (messages: SlackThreadStarter[]) => {
-    const uniqueUserIds = [
-      ...new Set(messages.map((item) => item.userId).filter((id): id is string => Boolean(id))),
-    ];
+    const uniqueUserIds = new Set<string>();
+    for (const message of messages) {
+      if (message.userId && !isCurrentBotAuthor(message)) {
+        uniqueUserIds.add(message.userId);
+      }
+    }
     const { results } = await runTasksWithConcurrency({
-      tasks: uniqueUserIds.map((id) => async () => {
+      tasks: Array.from(uniqueUserIds, (id) => async () => {
         const user = await params.ctx.resolveUserName(id, params.eventScope);
         return user ? ([id, user] as const) : null;
       }),
@@ -153,14 +156,16 @@ export async function resolveSlackThreadContextData(params: {
   const shouldLoadInitialThreadHistory =
     shouldSeedInitialThreadContext || params.forceInitialHistory === true;
 
+  const readThreadContextData = () => ({
+    threadStarterBody,
+    threadHistoryBody,
+    shouldSeedInitialThreadContext,
+    threadLabel,
+    threadStarterMedia,
+  });
+
   if (!params.isThreadReply || !params.threadTs) {
-    return {
-      threadStarterBody,
-      threadHistoryBody,
-      shouldSeedInitialThreadContext,
-      threadLabel,
-      threadStarterMedia,
-    };
+    return readThreadContextData();
   }
 
   const starter = params.threadStarter;
@@ -247,7 +252,9 @@ export async function resolveSlackThreadContextData(params: {
     params.historyLimit ?? Number.POSITIVE_INFINITY,
   );
 
-  if (threadInitialHistoryLimit > 0 && shouldLoadInitialThreadHistory) {
+  // A room reply keeps its bot-authored root even when either limit disables history reads.
+  const includeRoomBotRoot = params.historyLimit !== undefined && includeBotStarterAsRootContext;
+  if (shouldLoadInitialThreadHistory && (threadInitialHistoryLimit > 0 || includeRoomBotRoot)) {
     const currentBotRootTs = starter?.ts ?? params.threadTs;
     let historyOmitted = false;
     const threadHistory = await resolveSlackThreadHistory({
@@ -272,14 +279,8 @@ export async function resolveSlackThreadContextData(params: {
         );
       },
     });
-    if (historyOmitted) {
-      return {
-        threadStarterBody,
-        threadHistoryBody,
-        shouldSeedInitialThreadContext,
-        threadLabel,
-        threadStarterMedia,
-      };
+    if (historyOmitted && !includeRoomBotRoot) {
+      return readThreadContextData();
     }
 
     const enrichedStarter =
@@ -379,11 +380,5 @@ export async function resolveSlackThreadContextData(params: {
     }
   }
 
-  return {
-    threadStarterBody,
-    threadHistoryBody,
-    shouldSeedInitialThreadContext,
-    threadLabel,
-    threadStarterMedia,
-  };
+  return readThreadContextData();
 }

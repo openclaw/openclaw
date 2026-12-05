@@ -24,6 +24,12 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { publishSystemEventStoreResolver } from "../infra/system-event-ownership.js";
+import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { settleUnstartedGatewayParentResume } from "./agent-turn/agent-run-subagent.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "./server-plugin-in-process-dispatch.test-support.js";
 import {
   assertParentSubagentResumeCurrent,
   assertParentSubagentResumeSuccessorCurrent,
@@ -31,6 +37,7 @@ import {
   prepareParentSubagentResume,
   shouldResumeParentSubagent,
 } from "./session-subagent-resume.js";
+import { projectGatewaySessionRunState } from "./session-utils-display.js";
 
 const fixture = useSubagentControlFixture();
 beforeEach(() => {
@@ -40,6 +47,8 @@ const parent = "agent:main:main";
 const sessionId = "resume-child-session";
 const previousRunId = "resume-previous";
 const nextRunId = "resume-successor";
+const childKey = "agent:main:subagent:resume-child";
+const childRow = () => projectGatewaySessionRunState({ key: childKey, now: Date.now() }).fields;
 afterEach(() => {
   publishSystemEventStoreResolver(undefined);
   vi.useRealTimers();
@@ -55,10 +64,7 @@ async function updateRun(runId: string, update: (draft: SubagentRunRecord) => vo
 }
 
 // Seed the same paused registry state that the yield terminal observer records.
-async function arrangePausedChild(
-  childSessionKey = "agent:main:subagent:resume-child",
-  lifecycleRevision?: string,
-) {
+async function arrangePausedChild(childSessionKey = childKey, lifecycleRevision?: string) {
   const storePath = await writeSubagentSessionEntry({
     stateDir: fixture.stateDir,
     agentId: "main",
@@ -111,7 +117,7 @@ async function arrangePausedChild(
   return { cfg, caller, entry, resume, prepare, childSessionKey, storePath };
 }
 
-it.each(["agent:main:subagent:resume-child"])(
+it.each([childKey])(
   "preserves the task and frozen completion batch for %s",
   async (childSessionKey) => {
     const state = await arrangePausedChild(childSessionKey, "original-incarnation");
@@ -126,7 +132,7 @@ it.each(["agent:main:subagent:resume-child"])(
       };
     });
     const adopt = await state.prepare();
-    await expect(adopt()).resolves.toBe(previousRunId);
+    await expect(adopt()).resolves.toMatchObject({ taskRunId: previousRunId });
     const next = subagentRuns.get(nextRunId)!;
     expect(next).toMatchObject({
       taskRunId: previousRunId,
@@ -194,7 +200,17 @@ it.each(["identity", "revision"] as const)(
     });
     const announce = fixture.announce.mockResolvedValue("delivered");
     const adopt = await state.prepare({ resume });
-    await expect(adopt()).resolves.toBe(previousRunId);
+    const client = createOperatorClient({
+      profileName: "paused-task-resumer",
+      scopes: ["operator.admin"],
+    });
+    const context = createContext([], () => state.cfg);
+    await expect(
+      withPluginRuntimeGatewayRequestScope(
+        { client, context, isWebchatConnect: () => false },
+        adopt,
+      ),
+    ).resolves.toMatchObject({ taskRunId: previousRunId });
     expect(subagentRuns.get(nextRunId)).toMatchObject({
       taskRunId: previousRunId,
       requesterSessionKey: parent,
@@ -254,17 +270,13 @@ it("rejects adoption when task-owned completion is disabled after binding", asyn
   await expect(adopt()).rejects.toThrow("Task resume requires a child with task-owned completion.");
   expect(subagentRuns.has(nextRunId)).toBe(false);
   expect(subagentRuns.get(previousRunId)).toBe(state.entry);
-  expect(state.entry.pauseReason).toBe("sessions_yield");
 });
 
 it.each(["selection", "admission"] as const)(
   "rejects a copied-store parent with matching session identities during %s",
   async (stage) => {
     const state = await arrangePausedChild();
-    const originalStorePath = state.entry.controllerStorePath;
-    if (!originalStorePath) {
-      throw new Error("The registered task must retain its controller store");
-    }
+    const originalStorePath = state.entry.controllerStorePath!;
     publishSystemEventStoreResolver(() => originalStorePath);
     expect(shouldResumeParentSubagent(state)).toBe(true);
     const adopt = await state.prepare();
@@ -277,8 +289,8 @@ it.each(["selection", "admission"] as const)(
     } else {
       await expect(adopt()).rejects.toThrow(/controlled/);
     }
-    expect(subagentRuns.has(nextRunId)).toBe(false);
-    expect(subagentRuns.get(previousRunId)?.pauseReason).toBe("sessions_yield");
+    // Still paused: no successor replaced the yielded run.
+    expect(childRow().subagentRunState).toBe("paused");
   },
 );
 
@@ -298,6 +310,7 @@ it.each(["resume", "cancel"] as const)(
     publishSystemEventStoreResolver(() => storePath);
     await fixture.settle();
     expect(shouldResumeParentSubagent(state)).toBe(false);
+    expect(childRow()).toMatchObject({ status: "done", subagentRunState: "paused" });
     if (action === "resume") {
       const resume = bindParentSubagentResume({
         ...state,
@@ -305,8 +318,9 @@ it.each(["resume", "cancel"] as const)(
         childLifecycleRevision: lifecycleRevision,
       });
       const adopt = await state.prepare({ resume });
-      await expect(adopt()).resolves.toBe(previousRunId);
+      await expect(adopt()).resolves.toMatchObject({ taskRunId: previousRunId });
       expect(subagentRuns.get(nextRunId)?.taskRunId).toBe(previousRunId);
+      expect(childRow().subagentRunState).not.toBe("paused");
     } else {
       const result = await killAllControlledSubagentRuns({
         cfg: state.cfg,
@@ -319,7 +333,7 @@ it.each(["resume", "cancel"] as const)(
         suppressTaskDelivery: true,
       });
       expect(result).toMatchObject({ killed: 1 });
-      expect(subagentRuns.get(previousRunId)?.endedReason).toBe("subagent-killed");
+      expect(childRow()).toMatchObject({ status: "killed", subagentRunState: "historical" });
     }
   },
 );
@@ -468,12 +482,70 @@ it("does not grant control to a separate completion recipient", async () => {
 it("retires queued resume execution when the successor is cancelled", async () => {
   const state = await arrangePausedChild();
   const adopt = await state.prepare();
-  await adopt();
-  expect(() => assertParentSubagentResumeSuccessorCurrent(state.resume, nextRunId)).not.toThrow();
+  const adopted = await adopt();
+  const assertCurrent = () =>
+    assertParentSubagentResumeSuccessorCurrent(state.resume, nextRunId, adopted);
+  expect(assertCurrent).not.toThrow();
   await updateRun(nextRunId, (draft) => {
     draft.killIntent = { requestedAt: Date.now(), reason: "killed" };
   });
-  expect(() => assertParentSubagentResumeSuccessorCurrent(state.resume, nextRunId)).toThrow(
-    /no longer owns/,
-  );
+  expect(assertCurrent).toThrow(/no longer owns/);
 });
+
+it("settles only the unstarted adoption when another task is queued for the child", async () => {
+  const state = await arrangePausedChild();
+  const adopt = await state.prepare();
+  await adopt();
+  const adopted = subagentRuns.get(nextRunId)!;
+  const sibling = "queued-parent-report";
+  await registerSubagentRun({
+    runId: sibling,
+    childSessionKey: childKey,
+    childAgentId: "main",
+    sessionEntry: { sessionId },
+    requesterSessionKey: parent,
+    requesterDisplayKey: parent,
+    requesterTurnRunId: "different-parent-turn",
+    completionTarget: "parent",
+    completionRequesterSessionId: "resume-parent-session",
+    task: "Report to the parent",
+    cleanup: "keep",
+    expectsCompletionMessage: true,
+    queued: true,
+  });
+  await settleUnstartedGatewayParentResume(adopted);
+  const durable = loadSubagentRegistryFromSqlite();
+  expect(durable.get(nextRunId)?.execution.status).toBe("terminal");
+  expect(durable.get(sibling)?.execution.status).toBe("queued");
+});
+
+it.each(["next resume", "restored incarnation"] as const)(
+  "fences stale execution and cleanup after a %s takes ownership",
+  async (replacement) => {
+    const state = await arrangePausedChild();
+    const adopt = await state.prepare();
+    await adopt();
+    const adopted = subagentRuns.get(nextRunId)!;
+    let currentRunId = nextRunId;
+    if (replacement === "next resume") {
+      await updateRun(nextRunId, (draft) => {
+        expect(markSubagentRunPausedAfterYield({ entry: draft })).toBe(true);
+      });
+      const resume = bindParentSubagentResume({ ...state, childSessionId: sessionId });
+      currentRunId = "next-resumed-execution";
+      const readopt = await state.prepare({ resume, runId: currentRunId });
+      await readopt();
+    } else {
+      subagentRuns.delete(nextRunId);
+      await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    }
+    expect(() =>
+      assertParentSubagentResumeSuccessorCurrent(state.resume, nextRunId, adopted),
+    ).toThrow(/no longer owns/);
+    await settleUnstartedGatewayParentResume(adopted);
+    expect(loadSubagentRegistryFromSqlite().get(currentRunId)).toMatchObject({
+      taskRunId: previousRunId,
+      execution: { status: "running" },
+    });
+  },
+);

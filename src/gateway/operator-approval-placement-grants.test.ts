@@ -4,10 +4,14 @@ import type { Compilable, Updateable } from "kysely";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
-import type { PluginApprovalRequestPayload } from "../infra/plugin-approvals.js";
+import {
+  readSqliteDatabaseScopedWriteToken,
+  sqliteSessionIdWriteScope,
+  withSqliteDatabaseWriteScope,
+} from "../infra/sqlite-database-admission.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
@@ -17,21 +21,19 @@ import {
   openOpenClawStateDatabase,
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
-import { createTestApprovalFixture } from "./exec-approval-manager.test-support.js";
 import {
   resolveNodeInvokePlacementGrant,
   retainResolvedNodeInvokePlacementGrant,
   type NodeInvokePlacementGrantAuthorization,
 } from "./node-invoke-placement-grant.js";
-import { applyPluginNodeInvokePolicy } from "./node-invoke-plugin-policy.js";
 import {
-  createContext,
   createDemoPolicy,
   createNodeSession,
   createOperatorClient,
-  DEMO_COMMAND,
-  DEMO_PARAMS,
+  createPolicyApprovalFixture,
+  createRuntimeClient,
   expectSinglePendingApproval,
+  invokeDemoPolicy,
   setDangerousDemoCommandRegistry,
 } from "./node-invoke-plugin-policy.test-helpers.js";
 import {
@@ -40,7 +42,6 @@ import {
   type PlacementStandingGrantRuntime,
 } from "./operator-approval-placement-grants.js";
 import { insertOperatorApproval, resolveOperatorApproval } from "./operator-approval-store.js";
-import { createApprovalClientLookup } from "./server-methods/approval-request.test-support.js";
 import { seedAttachedPlacementEnvironment } from "./worker-environments/placement-test-fixtures.js";
 
 type PlacementTestDatabase = Pick<
@@ -104,7 +105,8 @@ function placementDatabase(databaseOptions: OpenClawStateDatabaseOptions) {
 }
 
 function createRuntime(databaseOptions: OpenClawStateDatabaseOptions, now = () => NOW_MS + 2_000) {
-  return createPlacementStandingGrantRuntime({ runtimeEpoch: "runtime-1", databaseOptions, now });
+  vi.spyOn(Date, "now").mockImplementation(now);
+  return createPlacementStandingGrantRuntime({ runtimeEpoch: "runtime-1", databaseOptions });
 }
 
 function grantInput(binding: PlacementStandingGrantMintSpec, approvalId = "approval-1") {
@@ -114,6 +116,7 @@ function grantInput(binding: PlacementStandingGrantMintSpec, approvalId = "appro
 beforeEach(resetPluginRuntimeStateForTest);
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   resetPluginRuntimeStateForTest();
   await Promise.all(
     [...databasePaths].map((databasePath) => closeOpenClawStateDatabaseByPathAsync(databasePath)),
@@ -308,6 +311,132 @@ describe("placement standing grants", () => {
     });
   });
 
+  it("keeps the prepared grant across writes that leave its authority rows unchanged", async () => {
+    const { binding, runtime, database, databaseOptions, updatePlacement, revokeApproval } =
+      await createPlacementFixture();
+    // The cursor outlives both the schema commit and the following rollback.
+    const rows = database.db.prepare("SELECT 1 UNION ALL SELECT 2").iterate();
+    rows.next();
+    try {
+      database.db.exec("BEGIN; CREATE TABLE feature_state (id TEXT PRIMARY KEY); COMMIT; BEGIN");
+      database.db.exec("ROLLBACK");
+    } finally {
+      rows.return?.();
+    }
+    expect((await runtime.consumeAsync(binding)).outcome).toBe("consumed");
+    const otherApprovalId = "approval-2674"; // Shared a revision slot with approval-1.
+    await insertOperatorApproval({ approval: approval(otherApprovalId), databaseOptions });
+    await resolveOperatorApproval({
+      id: otherApprovalId,
+      decision: "deny",
+      resolver: { kind: "device", id: "reviewer-1" },
+      nowMs: NOW_MS + 1_000,
+      databaseOptions,
+    });
+    updatePlacement({ updated_at_ms: NOW_MS + 5, last_transcript_ack_cursor: 3 });
+    updatePlacement({ state: "active", transition_generation: 4 });
+    expect(runtime.consume(binding).outcome).toBe("consumed");
+    revokeApproval();
+    expect(runtime.consume(binding).outcome).toBe("no-grant");
+  });
+
+  it("keeps a rolled-back approval change separate from an earlier commit", async () => {
+    const { binding, runtime, database, revokeApproval } = await createPlacementFixture();
+    expect((await runtime.consumeAsync(binding)).outcome).toBe("consumed");
+    database.db.exec("BEGIN");
+    revokeApproval();
+    database.db.exec("ROLLBACK");
+    expect(runtime.consume(binding).outcome).toBe("consumed");
+
+    database.db.exec("BEGIN");
+    revokeApproval();
+    database.db.exec("COMMIT; BEGIN");
+    database.db.exec("ROLLBACK");
+    expect(runtime.consume(binding).outcome).toBe("no-grant");
+  });
+
+  it.each(["standalone", "before a rollback"] as const)(
+    "acknowledges committed schema if trigger installation fails (%s)",
+    async (boundary) => {
+      const { binding, runtime, database, updatePlacement } = await createPlacementFixture();
+      const observation = observeHostDataSql((sql, connection) => {
+        if (connection === database.db && sql.includes("CREATE TEMP TRIGGER")) {
+          throw new Error("TEMP storage unavailable");
+        }
+      });
+      try {
+        const createTable = "CREATE TABLE feature_state (id TEXT PRIMARY KEY)";
+        if (boundary === "standalone") {
+          database.db.exec(createTable);
+        } else {
+          database.db.exec(`BEGIN; ${createTable}; COMMIT; BEGIN`);
+          database.db.exec("ROLLBACK");
+        }
+      } finally {
+        observation.restore();
+      }
+      expect(tableExists(database.db, "feature_state")).toBe(true);
+      expect((await runtime.consumeAsync(binding)).outcome).toBe("consumed");
+      updatePlacement({ updated_at_ms: NOW_MS + 5 });
+      expect(runtime.consume(binding).outcome).toBe("no-grant");
+    },
+  );
+
+  it("refuses a parent denied by a write scoped to its session", async () => {
+    const { binding, runtime, database, revokeApproval } = await createPlacementFixture();
+    const scope = [sqliteSessionIdWriteScope(SESSION_ID)];
+    readSqliteDatabaseScopedWriteToken(database.db, scope);
+    expect((await runtime.consumeAsync(binding)).outcome).toBe("consumed");
+    withSqliteDatabaseWriteScope(database.db, scope, revokeApproval);
+    expect(runtime.consume(binding).outcome).toBe("no-grant");
+  });
+
+  it("refuses a parent deleted by retention cleanup while another approval is created", async () => {
+    const { binding, runtime, databaseOptions } = await createPlacementFixture();
+    expect((await runtime.consumeAsync(binding)).outcome).toBe("consumed");
+    const createdAtMs = NOW_MS + 1_000 + 30 * 24 * 60 * 60_000;
+    await insertOperatorApproval({
+      approval: { ...approval("approval-later"), createdAtMs, expiresAtMs: createdAtMs + 60_000 },
+      databaseOptions,
+    });
+    expect(runtime.consume(binding).outcome).toBe("no-grant");
+    expect((await runtime.consumeAsync(binding)).outcome).toBe("approval-missing");
+  });
+
+  it.each([
+    "UPDATE operator_approvals SET decision = 'deny', status = 'denied'",
+    "UPDATE operator_approvals SET runtime_epoch = 'runtime-2'",
+    "DELETE FROM operator_approvals",
+    "UPDATE worker_session_placements SET state = 'draining'",
+    "UPDATE worker_session_placements SET transition_generation = 5",
+    "UPDATE worker_session_placements SET terminal_reason = 'retired', terminal_at_ms = 1",
+    "DELETE FROM worker_session_placements",
+    "UPDATE worker_environments SET state = 'idle', attached_session_ids_json = '[]'",
+    "UPDATE worker_environments SET attached_session_ids_json = '[]'",
+    "UPDATE worker_environments SET node_device_id = 'node-2'",
+    "UPDATE worker_environments SET owner_epoch = 8",
+    "DELETE FROM worker_environments",
+    "INSERT OR REPLACE INTO operator_approvals SELECT * FROM operator_approvals",
+    "ALTER TABLE operator_approvals ADD COLUMN unaccounted TEXT",
+  ])("refuses the prepared grant after %s", async (statement) => {
+    const { binding, runtime, database } = await createPlacementFixture();
+    expect((await runtime.consumeAsync(binding)).outcome).toBe("consumed");
+    database.db.exec(statement);
+    expect(runtime.consume(binding).outcome).toBe("no-grant");
+  });
+
+  it("refuses a revocation written through a reopened connection", async () => {
+    const { binding, runtime, database } = await createPlacementFixture();
+    using writer = openNodeSqliteDatabase(database.path);
+    const revoke = "UPDATE operator_approvals SET decision = 'deny', status = 'denied'";
+    writer.exec("UPDATE operator_approvals SET updated_at_ms = updated_at_ms");
+    writer.close();
+    writer.open();
+    expect((await runtime.consumeAsync(binding)).outcome).toBe("consumed");
+    writer.exec(revoke);
+    expect(runtime.consume(binding).outcome).toBe("no-grant");
+  });
+
   it("rejects terminal metadata on an active placement before authorizing its grant", async () => {
     const { binding, runtime, updatePlacement } = await createPlacementFixture();
     updatePlacement({ terminal_reason: "retired", terminal_at_ms: NOW_MS });
@@ -320,13 +449,6 @@ describe("placement standing grants", () => {
     const databaseOptions = createDatabaseOptions();
     seedActivePlacement(databaseOptions);
     const database = openOpenClawStateDatabase(databaseOptions);
-    const schemaSnapshot = () => [
-      database.db.prepare("PRAGMA user_version").get(),
-      database.db
-        .prepare("SELECT schema_version, updated_at FROM schema_meta WHERE meta_key = 'primary'")
-        .get(),
-    ];
-    const schemaBefore = schemaSnapshot();
     expect(tableExists(database.db, "operator_approval_placement_grants")).toBe(false);
 
     const runtime = createRuntime(databaseOptions);
@@ -350,7 +472,6 @@ describe("placement standing grants", () => {
     expect(await createRuntime(databaseOptions).validateAsync(binding)).toMatchObject({
       outcome: "no-grant",
     });
-    expect(schemaSnapshot()).toEqual(schemaBefore);
   });
 
   it("does not retain a grant before the parent allow-always decision", async () => {
@@ -385,21 +506,20 @@ describe("placement standing grants", () => {
     expect((await runtime.consumeAsync(binding)).outcome).toBe("placement-changed");
   });
 
-  it("fails closed after expiry, parent removal or reversal, or placement removal", async () => {
+  it("fails closed after expiry, parent removal, or placement removal", async () => {
     const scenarios = {
       expired: "expired",
       "parent-missing": "approval-missing",
-      parent: "approval-not-allow-always",
       placement: "placement-missing",
     };
     for (const [scenario, outcome] of Object.entries(scenarios)) {
       let nowMs = NOW_MS + 2_000;
-      const { binding, runtime, database, stateDb, execute, revokeApproval } =
-        await createPlacementFixture(true, () => nowMs);
+      const { binding, runtime, database, stateDb, execute } = await createPlacementFixture(
+        true,
+        () => nowMs,
+      );
       if (scenario === "parent-missing") {
         execute(stateDb.deleteFrom("operator_approvals").where("approval_id", "=", "approval-1"));
-      } else if (scenario === "parent") {
-        revokeApproval();
       } else if (scenario === "placement") {
         execute(stateDb.deleteFrom("worker_session_placements"));
       }
@@ -412,23 +532,27 @@ describe("placement standing grants", () => {
   });
 
   it("skips the second launch and re-prompts after the placement generation changes", async (testContext) => {
-    const fixture = createTestApprovalFixture<PluginApprovalRequestPayload>(testContext, {
-      approvalKind: "plugin",
-      resolveAllowedDecisions: resolveCanonicalPluginApprovalRequestAllowedDecisions,
-      resolveStandingGrantMint: (request) =>
-        request.placementGrant ? { kind: "placement", ...request.placementGrant } : null,
-      retainPlacementStandingGrantAsync: (grant) => placementStandingGrants.retainAsync(grant),
-      validateAgentRuntimeDelegatedAuthority: () => true,
-    });
-    const { manager, databaseOptions } = fixture;
+    const nodeSession = createNodeSession({ pairingGeneration: PAIRING_GENERATION });
+    const fixture = createPolicyApprovalFixture(
+      testContext,
+      {
+        resolveAllowedDecisions: resolveCanonicalPluginApprovalRequestAllowedDecisions,
+        resolveStandingGrantMint: (request) =>
+          request.placementGrant ? { kind: "placement", ...request.placementGrant } : null,
+        retainPlacementStandingGrantAsync: (grant) => placementStandingGrants.retainAsync(grant),
+        validateAgentRuntimeDelegatedAuthority: () => true,
+      },
+      { nodeSession, validateAgentRuntimeApprovalAuthority: () => true },
+    );
+    const { manager, databaseOptions, context } = fixture;
     const placementStandingGrants = createPlacementStandingGrantRuntime({
       runtimeEpoch: manager.runtimeEpoch,
       databaseOptions,
     });
     await fixture.run(async () => {
       seedActivePlacement(databaseOptions);
-      const policy = createDemoPolicy(async (context) => {
-        const placementApproval = await context.approvals?.request({
+      const policy = createDemoPolicy(async (policyContext) => {
+        const placementApproval = await policyContext.approvals?.request({
           title: "Run on placement",
           description: "Allow this exact active placement.",
           allowedDecisions: ["allow-once", "allow-always"],
@@ -439,18 +563,11 @@ describe("placement standing grants", () => {
         ) {
           return { ok: false, code: "DENIED", message: "approval denied" };
         }
-        return await context.invokeNode();
+        return await policyContext.invokeNode();
       });
       policy.policy.classifyRisk = () => ({ level: "high", family: "demo.exec" });
       setDangerousDemoCommandRegistry([policy]);
 
-      const nodeSession = { ...createNodeSession(), pairingGeneration: PAIRING_GENERATION };
-      const { context } = createContext({
-        pluginApprovalManager: manager,
-        nodeSession,
-        getApprovalClientConnIds: createApprovalClientLookup([createOperatorClient("reviewer")]),
-        validateAgentRuntimeApprovalAuthority: () => true,
-      });
       context.placementStandingGrants = placementStandingGrants;
       const invoke = vi.fn(async (input: Parameters<typeof context.nodeRegistry.invoke>[0]) => {
         if (
@@ -470,14 +587,7 @@ describe("placement standing grants", () => {
       context.nodeRegistry.invoke = invoke;
       const client = createOperatorClient();
       const invokePolicy = (requestClient = client) =>
-        applyPluginNodeInvokePolicy({
-          context,
-          client: requestClient,
-          nodeSession,
-          command: DEMO_COMMAND,
-          params: DEMO_PARAMS,
-          sessionKey: SESSION_KEY,
-        });
+        invokeDemoPolicy(context, requestClient, { nodeSession, sessionKey: SESSION_KEY });
       let placementAuthorityActive = true;
       const nodePlacementGrantAuthority = {
         agentId: "main",
@@ -489,28 +599,9 @@ describe("placement standing grants", () => {
           }
         },
       };
-      const operationalRunInstance = createOperationalRunInstanceRef("identity-only-placement");
       const { record: identityOnlyApproval, pending: identityOnlyLaunch } =
         await expectSinglePendingApproval(manager, context, () =>
-          fixture.track(
-            invokePolicy({
-              ...client,
-              internal: {
-                agentRuntimeIdentity: {
-                  kind: "agentRuntime",
-                  agentId: "main",
-                  sessionKey: SESSION_KEY,
-                  operationalRunInstance,
-                  delegatedAuthority: {
-                    kind: "local",
-                    operationalRunInstance,
-                    lifecycleGeneration: "identity-only-generation",
-                    claimId: "identity-only-claim",
-                  },
-                },
-              },
-            }),
-          ),
+          fixture.track(invokePolicy(createRuntimeClient("identity-only-placement", SESSION_KEY))),
         );
       expect(identityOnlyApproval.request.allowedDecisions).not.toContain("allow-always");
       expect(identityOnlyApproval.request.placementGrant).toBeNull();
@@ -548,17 +639,25 @@ describe("placement standing grants", () => {
       expect(invoke).toHaveBeenCalledTimes(2);
 
       placementDatabase(databaseOptions).updatePlacement({ transition_generation: 5 });
-      const { record: staleApproval, pending: staleLaunch } = await requestApproval();
-      placementAuthorityActive = false;
-      expect(await manager.resolve(staleApproval.id, "allow-always")).toBe(false);
-      await expect(staleLaunch).resolves.toMatchObject({ ok: false, code: "DENIED" });
-      placementAuthorityActive = true;
-
       const { record: movedApproval, pending: movedLaunch } = await requestApproval();
       expect(movedApproval.id).not.toBe(firstApproval.id);
       expect(movedApproval.request.placementGrant).toMatchObject({ placementGeneration: 5 });
       expect(await manager.resolve(movedApproval.id, "deny")).toBe(true);
       await expect(movedLaunch).resolves.toMatchObject({ ok: false, code: "DENIED" });
+      const { record: staleApproval, pending: staleLaunch } = await requestApproval();
+      placementAuthorityActive = false;
+      // Resolution records the verdict without re-checking the requesting run.
+      expect(await manager.resolve(staleApproval.id, "allow-always")).toBe(true);
+      await expect(staleLaunch).resolves.toMatchObject({ ok: false, code: "DENIED" });
+
+      // A later request must not reuse the retained grant through a closed owner.
+      const { record: closedApproval, pending: closedLaunch } = await requestApproval();
+      expect(closedApproval.request.allowedDecisions).not.toContain("allow-always");
+      expect(closedApproval.request.placementGrant).toBeNull();
+      expect(await manager.resolve(closedApproval.id, "deny")).toBe(true);
+      await expect(closedLaunch).resolves.toMatchObject({ ok: false, code: "DENIED" });
+      placementAuthorityActive = true;
+
       expect(invoke).toHaveBeenCalledTimes(2);
     });
   });

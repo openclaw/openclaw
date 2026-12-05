@@ -1,13 +1,14 @@
 {
   "name": "@openclaw/google-plugin",
-  "version": "2026.10.5",
+  "version": "2026.12.3",
   "private": true,
   "description": "OpenClaw Google plugin",
   "type": "module",
   "dependencies": {
-    "@google/genai": "2.28.0",
-    "dotenv": "18.0.7",
-    "google-auth-library": "11.3.0"
+    "@google/genai": "2.32.0",
+    "dotenv": "18.0.10",
+    "google-auth-library": "11.3.4",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"

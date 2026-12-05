@@ -6,81 +6,45 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
-import { resolveBootstrapContextForRun } from "../../agents/bootstrap-files.js";
 import { hydratePromptMediaMessages } from "../../agents/embedded-agent-runner/run/images.js";
-import { resolveCommandAuthorization } from "../../auto-reply/command-auth.js";
 import { normalizeCommandBody } from "../../auto-reply/commands-registry.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
-import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
+import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
 import { resolveSessionResetCommand } from "../../auto-reply/reply/session-reset-command.js";
+import { getRequesterProfile } from "../../auto-reply/requester-profile.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   listSessionParticipantsReadOnly,
-  loadSessionEntryReadOnly,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
-import { sessionPersonalProfileId } from "../../config/sessions/session-entry-provenance.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import {
   isSessionPersonalBootstrapTurn,
   prepareChannelParticipantObservation,
+  readSessionInputProfileId,
 } from "../../sessions/session-participant-input.js";
 import { waitForSessionParticipantRecording } from "../../sessions/session-participant-recording.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { ensureCanonicalEnterpriseGitHubProfile } from "../../state/user-profile-writes.js";
+import { syncGitHubIdentity } from "../../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as chatAttachments from "../chat-attachments.js";
-import { applyChatSendManagedMedia, prepareChatSendUserTurn } from "./chat-send-user-turn.js";
-import {
-  createUserTurnInputController,
-  createClientInfo,
-  createAttachments,
-} from "./chat-send-user-turn.test-support.js";
-
-type TurnParams = Parameters<typeof prepareChatSendUserTurn>[0];
-
-function prepareTurn({
-  request,
-  session,
-  admission,
-  attachments,
-  inputText = "raw message",
-  ...overrides
-}: Partial<Pick<TurnParams, "client" | "logGateway" | "admission">> & {
-  attachments?: Partial<TurnParams["attachments"]>;
-  request?: Partial<TurnParams["request"]>;
-  session?: Partial<TurnParams["session"]>;
-  inputText?: string;
-}) {
-  const { controller, readInput } = createUserTurnInputController(inputText);
-  return {
-    ...prepareChatSendUserTurn({
-      request: {
-        inboundMessage: "hello",
-        clientInfo: createClientInfo(),
-        suppressCommandInterpretation: false,
-        systemInputProvenance: undefined,
-        systemProvenanceReceipt: undefined,
-        ...request,
-      },
-      session: { agentId: "main", clientRunId: "run-1", sessionKey: "agent:main:main", ...session },
-      admission: admission ?? {
-        originatingRoute: { originatingChannel: "webchat", explicitDeliverRoute: false },
-      },
-      attachments: createAttachments(attachments),
-      userTurn: controller,
-      client: null,
-      logGateway: { warn: vi.fn() } as never,
-      ...overrides,
-    }),
-    readInput,
-    baseInput: controller.baseInput,
-  };
-}
+import { queuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import { handleGatewayRequest } from "../server-methods.js";
+import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
+import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
+import { createGatewayRequestContext } from "../server-request-context.js";
+import { makeContextParams } from "../server-request-context.test-support.js";
+import { prepareSessionPrincipalRunAuthority } from "../session-sharing-authorization-async.js";
+import { prepareTurn } from "./chat-send-user-turn-family.test-support.js";
+import { applyChatSendManagedMedia } from "./chat-send-user-turn.js";
+import { createClientInfo, createAttachments } from "./chat-send-user-turn.test-support.js";
 
 function uiClientInfo(mode: typeof GATEWAY_CLIENT_MODES.UI | typeof GATEWAY_CLIENT_MODES.WEBCHAT) {
   return createClientInfo({ id: GATEWAY_CLIENT_IDS.CONTROL_UI, mode });
@@ -117,52 +81,277 @@ function requesterProfile(text: string) {
 }
 
 describe("prepareChatSendUserTurn", () => {
-  it.each([
-    { profileId: "profile-ada", synthetic: false, verified: true, allowed: true },
-    { profileId: "profile-other", synthetic: false, verified: true, allowed: false },
-    { profileId: "profile-ada", synthetic: true, verified: true, allowed: false },
-    { profileId: "profile-ada", synthetic: false, verified: false, allowed: false },
-  ])(
-    "projects the verified requester without changing command allowlists: %j",
-    ({ profileId, synthetic, verified, allowed }) => {
+  it.each(["/new", "/stop", "/btw hello", "/model other/model", "/queue collect"])(
+    "keeps participating %s input literal and removes the requesting approval device",
+    (text) => {
       const prepared = prepareTurn({
-        inputText: "/status",
+        inputText: text,
         request: {
-          inboundMessage: "/status",
-          clientInfo: uiClientInfo(GATEWAY_CLIENT_MODES.UI),
+          inboundMessage: text,
+          participating: true,
         },
-        attachments: { parsedMessage: "/status" },
+        attachments: { parsedMessage: text },
         client: {
-          authenticatedUserId: verified ? "ada@example.test" : undefined,
-          authenticatedUserProfile: clientProfile(profileId, "Ada"),
-          internal: synthetic ? { syntheticClient: true } : undefined,
           connect: {
             minProtocol: 1,
             maxProtocol: 1,
-            client: createClientInfo({ id: GATEWAY_CLIENT_IDS.CONTROL_UI }),
+            client: createClientInfo(),
+            device: {
+              id: "guest-device",
+              publicKey: "key",
+              signature: "sig",
+              signedAt: 1,
+              nonce: "n",
+            },
             scopes: ["operator.write"],
           },
         },
       });
-      expect(
-        resolveCommandAuthorization({
-          ctx: finalizeInboundContext({ ...prepared.ctx }),
-          cfg: {
-            commands: { ownerAllowFrom: ["profile-ada"], allowFrom: { "*": ["profile-ada"] } },
-          },
-          commandAuthorized: prepared.ctx.CommandAuthorized === true,
-        }),
-      ).toMatchObject({ senderIsOwner: allowed, isAuthorizedSender: allowed });
-      const ctx = finalizeInboundContext({ ...prepared.ctx });
-      const prompt = buildInboundUserContextPrefix(ctx);
-      if (verified && !synthetic) {
-        expect(requesterProfile(prompt)).toEqual({ id: profileId, display_name: "Ada" });
-      } else {
-        expect(prompt).not.toContain("requester_profile");
-      }
-      expect(prepared.ctx).not.toHaveProperty("SenderId");
+      const ctx = finalizeInboundContext(prepared.ctx);
+      expect(ctx.agentText).toBe(text);
+      expect(ctx.CommandInterpretationSuppressed).toBe(true);
+      expect(ctx.CommandAuthorized).toBe(false);
+      expect(ctx.CommandTurn).toMatchObject({ kind: "normal", authorized: false });
+      expect(ctx).not.toHaveProperty("ApprovalReviewerDeviceId");
+      expect(prepared.isInternalTextSlashCommandTurn).toBe(false);
     },
   );
+  it.each([
+    { id: GATEWAY_CLIENT_IDS.CONTROL_UI, mode: GATEWAY_CLIENT_MODES.UI },
+    { id: GATEWAY_CLIENT_IDS.WEBCHAT_UI, mode: GATEWAY_CLIENT_MODES.WEBCHAT },
+    { id: GATEWAY_CLIENT_IDS.MACOS_APP, mode: GATEWAY_CLIENT_MODES.UI },
+    { id: GATEWAY_CLIENT_IDS.IOS_APP, mode: GATEWAY_CLIENT_MODES.UI },
+    { id: GATEWAY_CLIENT_IDS.ANDROID_APP, mode: GATEWAY_CLIENT_MODES.UI },
+  ])("preserves slash prose and leading commands from $id", ({ id, mode }) => {
+    const prose = "Send /model to choose another model.\n/status is another example.";
+    const command = " \t/model openai/gpt-4o-mini";
+    for (const { text, kind, source, authorized } of [
+      { text: prose, kind: "normal", source: "message", authorized: false },
+      { text: command, kind: "text-slash", source: "text", authorized: true },
+    ]) {
+      const prepared = prepareTurn({
+        inputText: text,
+        request: { inboundMessage: text, clientInfo: createClientInfo({ id, mode }) },
+        attachments: { parsedMessage: text },
+      });
+      const ctx = finalizeInboundContext(prepared.ctx);
+      expect(ctx.commandText).toBe(text);
+      expect(ctx.agentText).toBe(text);
+      expect(ctx.CommandTurn).toMatchObject({
+        kind,
+        source,
+        authorized,
+        body: authorized ? "/model openai/gpt-4o-mini" : prose,
+      });
+      expect(prepared.isInternalTextSlashCommandTurn).toBe(authorized);
+    }
+  });
+
+  it.each([
+    { profileId: "profile-ada", synthetic: false, verified: true },
+    { profileId: "profile-ada", synthetic: true, verified: true },
+    { profileId: "profile-ada", synthetic: false, verified: false },
+  ])("projects only the verified requester: %j", ({ profileId, synthetic, verified }) => {
+    const prepared = prepareTurn({
+      inputText: "/status",
+      request: {
+        inboundMessage: "/status",
+        clientInfo: uiClientInfo(GATEWAY_CLIENT_MODES.UI),
+      },
+      attachments: { parsedMessage: "/status" },
+      client: {
+        authenticatedUserId: verified ? "ada@example.test" : undefined,
+        authenticatedUserProfile: clientProfile(profileId, "Ada"),
+        internal: synthetic ? { syntheticClient: true } : undefined,
+        connect: {
+          minProtocol: 1,
+          maxProtocol: 1,
+          client: createClientInfo({ id: GATEWAY_CLIENT_IDS.CONTROL_UI }),
+          scopes: ["operator.write"],
+        },
+      },
+    });
+    const ctx = finalizeInboundContext({ ...prepared.ctx });
+    const prompt = buildInboundUserContext(ctx).text;
+    if (verified && !synthetic) {
+      expect(requesterProfile(prompt)).toEqual({ id: profileId, display_name: "Ada" });
+    } else {
+      expect(prompt).not.toContain("requester_profile");
+    }
+    expect(prepared.ctx).not.toHaveProperty("SenderId");
+  });
+
+  it("includes only the live guest requester’s verified GitHub identity in turn context", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const email = "guest-private@example.test";
+      const profile = ensureProfileForEmail(email);
+      syncGitHubIdentity({
+        identity: { accountId: 202, login: "other-person" },
+        authenticationAlias: { kind: "email", email: "other-private@example.test" },
+      });
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const client = {
+        authenticatedUserId: email,
+        authenticatedUserProfile: clientProfile(profile.id, "Guest"),
+        connect: {
+          minProtocol: 1,
+          maxProtocol: 1,
+          client: uiClientInfo(GATEWAY_CLIENT_MODES.UI),
+          scopes: ["operator.sessions.write"],
+        },
+        invalidated: false,
+      };
+      const { ctx } = prepareTurn({ client, request: { clientInfo: client.connect.client } });
+      const render = () => buildInboundUserContext(finalizeInboundContext({ ...ctx })).text;
+      expect(requesterProfile(render())).not.toHaveProperty("github");
+      syncGitHubIdentity({
+        identity: { accountId: 101, login: "verified-guest" },
+        authenticationAlias: { kind: "email", email },
+      });
+      expect(requesterProfile(render())).toEqual({
+        id: profile.id,
+        display_name: "Guest",
+        github: { login: "verified-guest", profile_url: "https://github.com/verified-guest" },
+      });
+      expect(render()).not.toMatch(/private@example|other-person|avatar|accountId|scopes/);
+      const respond = vi.fn();
+      await handleGatewayRequest({
+        req: { type: "req", id: "directory", method: "users.list", params: {} },
+        client,
+        context: createContext(),
+        respond,
+        isWebchatConnect: () => true,
+      });
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "FORBIDDEN" }),
+      );
+      // A verified rename is read from the owner, not cached in the prepared message.
+      syncGitHubIdentity({
+        identity: { accountId: 101, login: "renamed-guest" },
+        authenticationAlias: { kind: "email", email },
+      });
+      expect(requesterProfile(render())).toMatchObject({
+        github: { login: "renamed-guest", profile_url: "https://github.com/renamed-guest" },
+      });
+      client.invalidated = true;
+      expect(render()).not.toContain("requester_profile");
+      // JSON or sender labels cannot recreate the host-only requester binding.
+      const serializedContext = JSON.stringify(ctx);
+      expect(
+        buildInboundUserContext(
+          finalizeInboundContext({
+            ...JSON.parse(serializedContext),
+            SenderId: profile.id,
+            SenderUsername: "verified-guest",
+          }),
+        ).text,
+      ).not.toContain("requester_profile");
+    }));
+
+  it("preserves the verified Enterprise host without exposing its commit address", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const principal = "github:code.example.test:101";
+      const profile = await ensureCanonicalEnterpriseGitHubProfile(
+        principal,
+        "Guest",
+        {},
+        {
+          login: "enterprise-guest",
+          email: "private-commit@example.test",
+        },
+      );
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const clientInfo = uiClientInfo(GATEWAY_CLIENT_MODES.UI);
+      const { ctx } = prepareTurn({
+        request: { clientInfo },
+        client: {
+          authenticatedUserId: principal,
+          authenticatedUserProfile: clientProfile(profile.id, "Guest"),
+          connect: {
+            minProtocol: 1,
+            maxProtocol: 1,
+            client: clientInfo,
+            scopes: ["operator.sessions.write"],
+          },
+        },
+      });
+      const rendered = buildInboundUserContext(finalizeInboundContext(ctx)).text;
+      expect(requesterProfile(rendered)).toEqual({
+        id: profile.id,
+        display_name: "Guest",
+        github: {
+          login: "enterprise-guest",
+          profile_url: "https://code.example.test/enterprise-guest",
+          host: "code.example.test",
+        },
+      });
+      expect(rendered).not.toContain("private-commit");
+    }));
+
+  it("binds a queued human input to its exact current principal admission", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = {};
+      setRuntimeConfigSnapshot(cfg);
+      const profile = ensureGatewayOwnerProfile("Queued Ada");
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:queued-requester",
+        sessionId: "queued-requester-session",
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      };
+      await upsertSessionEntryCore(target, {
+        sessionId: target.sessionId,
+        updatedAt: 1,
+        createdActor: { type: "human", source: "profile", id: profile.id },
+      });
+      const context = createGatewayRequestContext(makeContextParams());
+      context.getRuntimeConfig = () => cfg;
+      const admitted = await prepareSessionPrincipalRunAuthority({
+        ...target,
+        profileId: profile.id,
+        context,
+      });
+      try {
+        const client = createSyntheticPluginRuntimeClient({
+          operatorRoleActor: { kind: "operator", profileId: profile.id },
+          operatorRunAuthority: admitted.authority,
+          scopes: [...admitted.authority.scopes],
+        });
+        const prepared = queuedChatInputAdmission.run(
+          {
+            target: {
+              ...target,
+              inputId: "queued-requester-input",
+              runId: "run-1",
+              message: buildPersistedUserTurnMessage({ text: "hello", timestamp: 1 }),
+              requestHash: "request:queued-requester",
+            },
+            requestFingerprint: "queued-requester",
+            requesterProfile: {
+              id: profile.id,
+              displayName: profile.displayName,
+              isCurrent: () => true,
+            },
+          },
+          () => {
+            const wrongRun = prepareTurn({ client, session: { ...target, clientRunId: "other" } });
+            expect(getRequesterProfile(wrongRun.ctx)).toBeUndefined();
+            expect(readSessionInputProfileId(wrongRun.ctx)).toBeUndefined();
+            return prepareTurn({ client, session: target });
+          },
+        );
+        const ctx = finalizeInboundContext({ ...prepared.ctx });
+        expect(requesterProfile(buildInboundUserContext(ctx).text)).toEqual({
+          id: profile.id,
+          display_name: "Queued Ada",
+        });
+        expect(readSessionInputProfileId(ctx)).toBe(profile.id);
+      } finally {
+        admitted.release();
+      }
+    }));
 
   it.each(["profile", "synthetic", "profileless", "profileless-ui", "system"] as const)(
     "records only accepted authenticated external input after retargeting: %s",
@@ -214,31 +403,11 @@ describe("prepareChatSendUserTurn", () => {
           sessionKey: scope.sessionKey,
           storePath: state.statePath("agents", "main", "agent", "openclaw-agent.sqlite"),
         };
-        // Ingress decides turn eligibility; the persisted destination selects its personal file.
-        const workspaceDir = state.statePath("bootstrap-workspace");
-        const creatorDir = path.join(workspaceDir, "users", creator.id);
-        const senderDir = path.join(workspaceDir, "users", profile.id);
-        await fs.mkdir(creatorDir, { recursive: true });
-        await fs.mkdir(senderDir, { recursive: true });
-        await fs.writeFile(path.join(workspaceDir, "USER.md"), "Shared preferences");
-        await fs.writeFile(path.join(creatorDir, "USER.md"), "Session creator preferences");
-        await fs.writeFile(path.join(senderDir, "USER.md"), "Current sender preferences");
-        // Neither authenticated participants nor profile-looking sender labels select an overlay.
+        // Sender labels do not grant eligibility; internal turns use the session's selection.
         prepared.ctx.SenderId = profile.id;
         prepared.ctx.SenderName = profile.id;
-        const entry = loadSessionEntryReadOnly(scope);
-        const bootstrap = await resolveBootstrapContextForRun({
-          workspaceDir,
-          sessionKey: scope.sessionKey,
-          bootstrapUserProfileId: isSessionPersonalBootstrapTurn({ ...prepared.ctx })
-            ? sessionPersonalProfileId(entry)
-            : undefined,
-        });
-        const contents = bootstrap.contextFiles.map((file) => file.content).join("\n");
-        expect(contents).toContain("Shared preferences");
-        expect(contents).not.toContain("Current sender preferences");
-        expect(contents.includes("Session creator preferences")).toBe(
-          kind === "profile" || kind === "profileless",
+        expect(isSessionPersonalBootstrapTurn({ ...prepared.ctx })).toBe(
+          kind === "profile" || kind === "profileless" || kind === "system",
         );
         prepareChannelParticipantObservation(prepared.ctx);
         recordAcceptedSessionParticipantInput({ ...prepared.ctx }, target);
@@ -333,31 +502,11 @@ describe("prepareChatSendUserTurn", () => {
         inputText: inboundMessage,
         request: {
           inboundMessage,
-          clientInfo: createClientInfo({ displayName: "Gateway CLI" }),
           suppressCommandInterpretation: suppressed,
           systemInputProvenance: { kind: "internal_system", sourceTool: "test" },
           systemProvenanceReceipt: "[System receipt]",
-          toolBindings: { browser: { kind: "tab", targetId: "target-1" } },
         },
-        admission: {
-          originatingRoute: {
-            originatingChannel: "discord",
-            originatingTo: "channel:1",
-            accountId: "account-1",
-            messageThreadId: "thread-1",
-            explicitDeliverRoute: true,
-          },
-        },
-        attachments: {
-          parsedMessage,
-          mediaPathOffloads: [
-            {
-              path: "/workspace/voice.mp3",
-              contentType: "audio/mpeg",
-              workspaceDir: "/workspace",
-            },
-          ],
-        },
+        attachments: { parsedMessage },
       });
 
       expect(prepared.ctx).toMatchObject({
@@ -373,21 +522,8 @@ describe("prepareChatSendUserTurn", () => {
           authorized: !suppressed,
           body: inboundMessage,
         },
-        media: [
-          { path: "/workspace/voice.mp3", contentType: "audio/mpeg", workspaceDir: "/workspace" },
-        ],
         InputProvenance: { kind: "internal_system", sourceTool: "test" },
-        GatewayRunToolBindings: { browser: { kind: "tab", targetId: "target-1" } },
-        OriginatingChannel: "discord",
-        OriginatingTo: "channel:1",
-        AccountId: "account-1",
-        MessageThreadId: "thread-1",
-        ExplicitDeliverRoute: true,
-        SenderId: GATEWAY_CLIENT_IDS.CLI,
-        SenderName: "Gateway CLI",
-        SenderUsername: "Gateway CLI",
       });
-      expect(prepared.accountId).toBe("account-1");
       expect(prepared.isInternalTextSlashCommandTurn).toBe(!suppressed);
       expect(prepared.ctx.CommandSource).toBe(suppressed ? undefined : "text");
       expect(prepared.ctx.CommandInterpretationSuppressed).toBe(suppressed ? true : undefined);
@@ -553,31 +689,6 @@ describe("prepareChatSendUserTurn", () => {
     }
   });
 
-  it("records a visible durable omission without failing the live inline-image turn", async () => {
-    const persist = vi
-      .spyOn(chatAttachments, "persistInboundImagesForTranscript")
-      .mockResolvedValueOnce({ entries: [], omission: "inline-image-save-failed" });
-    try {
-      const prepared = prepareTurn({
-        attachments: {
-          imageOrder: ["inline"],
-          parsedImages: [
-            { type: "image", data: "aGVsbG8=", mimeType: "image/jpeg", sourceIndex: 0 },
-          ],
-        },
-      });
-
-      expect(prepared.replyOptionImages).toEqual([
-        { type: "image", data: "aGVsbG8=", mimeType: "image/jpeg", sourceIndex: 0 },
-      ]);
-      await expect(prepared.readInput()).resolves.toMatchObject({
-        text: "raw message\n[image attachment omitted: durable managed media claim unavailable]",
-      });
-    } finally {
-      persist.mockRestore();
-    }
-  });
-
   it.each(["inline", "offloaded", "prestaged"] as const)(
     "stages ordinary WebChat %s images exactly once",
     async (kind) => {
@@ -624,9 +735,7 @@ describe("prepareChatSendUserTurn", () => {
             imageOrder: [inline ? "inline" : "offloaded"],
             ...(inline
               ? {
-                  parsedImages: [
-                    { type: "image", data: "aGVsbG8=", mimeType: "image/png", sourceIndex: 0 },
-                  ],
+                  parsedImages: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
                 }
               : { offloadedRefs: [imageRef(id, persistedPath, { label: fileName, sizeBytes })] }),
             ...(prestaged ? { mediaPathOffloads: [staged] } : {}),

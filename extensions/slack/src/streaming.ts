@@ -79,6 +79,19 @@ export class SlackStreamNotDeliveredError extends Error {
   }
 }
 
+/**
+ * Slack rejected an append or stop with `msg_too_long`: the message already
+ * holds as much as Slack allows. Nothing from the rejected call landed and the
+ * stream stays open; discard the text the SDK kept
+ * ({@link discardSlackStreamPendingText}) before stopping it.
+ */
+export class SlackStreamMessageTooLongError extends SlackStreamNotDeliveredError {
+  constructor(pendingText: string) {
+    super(pendingText, "msg_too_long");
+    this.name = "SlackStreamMessageTooLongError";
+  }
+}
+
 type SlackClientStreams = {
   sessions: Set<SlackStreamSession>;
   stopped: Map<string, true>;
@@ -211,13 +224,14 @@ export async function appendSlackStream(params: AppendSlackStreamParams): Promis
   }
 }
 
-type StopSlackStreamResult = {
-  messageId?: string;
-};
-
+/**
+ * Stops the stream with its closeout. `rejected` carries the code of a
+ * definitive Slack refusal of a stream whose earlier appends landed: the
+ * stream is treated as stopped, but the closeout is not on the message.
+ */
 export async function stopSlackStream(
   params: StopSlackStreamParams,
-): Promise<StopSlackStreamResult> {
+): Promise<{ messageId?: string; rejected?: string }> {
   const { session, chunks, metadata } = params;
 
   if (applySlackStreamStop(session) || session.stopped) {
@@ -254,7 +268,7 @@ export async function stopSlackStream(
       logVerbose(
         `slack-stream: finalize rejected by Slack (${code}); prior appends delivered, treating stream as stopped`,
       );
-      return {};
+      return { rejected: code };
     }
     return throwSlackStreamFailure(session, err);
   } finally {
@@ -266,7 +280,7 @@ export async function stopSlackStream(
 // can treat these finalize failures as stopped. Ambiguous errors must propagate.
 const BENIGN_SLACK_FINALIZE_ERROR_CODES = new Set<string>([
   // Slack Connect recipients: finalize fails because the external user id
-  // is not resolvable in the host workspace (#70295).
+  // is not resolvable in the host workspace.
   "user_not_found",
   // Slack Connect team mismatch in shared channels.
   "team_not_found",
@@ -283,6 +297,19 @@ const BENIGN_SLACK_FINALIZE_ERROR_CODES = new Set<string>([
 
 function throwSlackStreamFailure(session: SlackStreamSession, err: unknown): never {
   const code = extractSlackErrorCode(err) ?? "unknown";
+  if (code === "msg_too_long") {
+    // Slack sized the message, not the stream: an established stream stays
+    // open to be stopped. A rejected first start has no stream (no ts) for a
+    // Stop event to match, so it stays released.
+    if (session.delivered || session.streamer.ts) {
+      stateBySession.get(session)?.sessions.add(session);
+    }
+    throw new SlackStreamMessageTooLongError(session.pendingText);
+  }
+  if (code === "message_not_in_streaming_state") {
+    // Slack already ended this stream: nothing more can be appended or stopped.
+    session.stopped = true;
+  }
   if (
     session.pendingText &&
     (BENIGN_SLACK_FINALIZE_ERROR_CODES.has(code) || code === "missing_scope")
@@ -313,15 +340,23 @@ function extractSlackErrorCode(err: unknown): string | undefined {
   return match?.[1];
 }
 
+/**
+ * Drops text Slack rejected from the session and from the SDK's private
+ * buffer (@slack/web-api 7.16.0 retains it after a failed flush), so a later
+ * append or stop cannot resend it. Leaves the stream open.
+ */
+export function discardSlackStreamPendingText(session: SlackStreamSession): void {
+  session.pendingText = "";
+  (session.streamer as unknown as { buffer: string }).buffer = "";
+}
+
 export function markSlackStreamFallbackDelivered(session: SlackStreamSession): void {
   if (applySlackStreamStop(session)) {
     return;
   }
   const nativeStreamWasStarted = session.delivered || Boolean(session.streamer.ts);
-  session.pendingText = "";
-  // @slack/web-api 7.16.0 retains its private buffer after a failed flush.
   // Clear fallback-owned text before retrying stop(), or the SDK resends it.
-  (session.streamer as unknown as { buffer: string }).buffer = "";
+  discardSlackStreamPendingText(session);
   // A visible native stream still needs stop() to leave streaming state. If no
   // native call succeeded, there is no Slack stream to finalize.
   session.stopped = !nativeStreamWasStarted;

@@ -61,11 +61,13 @@ async function permissionSession(
     storePath,
     entry: { sessionId, updatedAt: Date.now(), ...entry },
   });
+  const patchSessionPermissions = vi.fn(async () => undefined);
   return {
     session,
     storePath,
+    patchSessionPermissions,
     set: (mode?: Parameters<typeof permissions>[0]["mode"]) =>
-      permissions({ session, mode, config: {}, assertCurrent() {} }),
+      permissions({ session, mode, config: {}, patchSessionPermissions, assertCurrent() {} }),
     read: () => getSessionEntry({ ...session, storePath, readConsistency: "latest" }),
   };
 }
@@ -116,30 +118,12 @@ function replyingHarness() {
 
 const sharedClientMocks = vi.hoisted(() => ({
   getSharedCodexAppServerClient: vi.fn(),
-  releaseLeasedSharedCodexAppServerClient: vi.fn(),
 }));
 
 vi.mock("./app-server/shared-client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./app-server/shared-client.js")>()),
   ...sharedClientMocks,
   getLeasedSharedCodexAppServerClient: sharedClientMocks.getSharedCodexAppServerClient,
-  releaseLeasedSharedCodexAppServerClient:
-    sharedClientMocks.releaseLeasedSharedCodexAppServerClient,
-  releaseCodexAppServerClientLease: vi.fn((lease: { client?: unknown }) => {
-    lease.client = undefined;
-  }),
-  withCodexAppServerClientRequestScope: async (params: {
-    lease: { client?: unknown };
-    options?: { timeoutMs?: number };
-    run: (
-      client: unknown,
-      requestOptions: () => { timeoutMs: number; assertCurrent: () => void },
-    ) => Promise<unknown>;
-  }) =>
-    await params.run(params.lease.client, () => ({
-      timeoutMs: params.options?.timeoutMs ?? 60_000,
-      assertCurrent: () => undefined,
-    })),
 }));
 
 describe("codex conversation controls", () => {
@@ -148,7 +132,6 @@ describe("codex conversation controls", () => {
     tempDir = sessionDirs.make();
     vi.stubEnv("OPENCLAW_STATE_DIR", tempDir);
     sharedClientMocks.getSharedCodexAppServerClient.mockReset();
-    sharedClientMocks.releaseLeasedSharedCodexAppServerClient.mockReset();
   });
 
   afterEach(() => {
@@ -161,13 +144,13 @@ describe("codex conversation controls", () => {
       { updatedAt: 1, incognito: true, permissionMode: "full" },
       "agent:main:dashboard:incognito-policy",
     );
-    const { session, storePath } = test;
+    const { session, storePath, patchSessionPermissions } = test;
     try {
       const sql = observeHostDataSql();
       try {
-        await expect(permissions({ session, storePath, assertCurrent() {} })).resolves.toBe(
-          "Codex permissions: full access.",
-        );
+        await expect(
+          permissions({ session, storePath, patchSessionPermissions, assertCurrent() {} }),
+        ).resolves.toBe("Codex permissions: full access.");
         expect(sql.queries).toEqual([]);
       } finally {
         sql.restore();
@@ -175,12 +158,12 @@ describe("codex conversation controls", () => {
     } finally {
       await deleteSessionEntry({ ...session, storePath });
     }
-    await expect(permissions({ session, storePath, assertCurrent() {} })).rejects.toThrow(
-      "Codex session changed while reading the permission mode",
-    );
+    await expect(
+      permissions({ session, storePath, patchSessionPermissions, assertCurrent() {} }),
+    ).rejects.toThrow("Codex session changed while reading the permission mode");
   });
 
-  it("persists fast mode on the binding and permissions on the session", async () => {
+  it("persists fast mode on the binding and sends permissions to the Gateway owner", async () => {
     const test = await permissionSession("session-1", {
       permissionMode: "full",
       sessionRoot: tempDir,
@@ -192,7 +175,9 @@ describe("codex conversation controls", () => {
     });
 
     await expect(setFast({ ...target, enabled: true })).resolves.toBe("Codex fast mode enabled.");
-    await expect(test.set("default")).resolves.toBe("Codex permissions set to guarded.");
+    await expect(test.set("default")).resolves.toBe(
+      "Codex permissions set to guarded. The change applies from the next turn.",
+    );
 
     expect(await readCodexAppServerBinding(target.sessionFile)).toMatchObject({
       threadId: "thread-1",
@@ -200,10 +185,17 @@ describe("codex conversation controls", () => {
       approvalPolicy: "never",
       sandbox: "danger-full-access",
     });
-    expect(test.read()).toMatchObject({ permissionMode: "guarded", sessionRoot: tempDir });
+    expect(test.patchSessionPermissions).toHaveBeenLastCalledWith({
+      permissionMode: "guarded",
+    });
+    expect(test.read()).toMatchObject({ permissionMode: "full", sessionRoot: tempDir });
 
-    await expect(test.set("yolo")).resolves.toBe("Codex permissions set to full access.");
-    expect(test.read()?.permissionMode).toBe("full");
+    await expect(test.set("yolo")).resolves.toBe(
+      "Codex permissions set to full access. The change applies from the next turn.",
+    );
+    expect(test.patchSessionPermissions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ permissionMode: "full" }),
+    );
   });
 
   it("rejects prepared binding mutations after the selected binding changes", async () => {
@@ -232,11 +224,17 @@ describe("codex conversation controls", () => {
     expect(parseCodexPermissionsModeArg("guardian")).toBe("default");
   });
 
-  it("persists a permission mode on a rootless session", async () => {
+  it("delegates permission changes on a rootless session", async () => {
     const test = await permissionSession("session-without-root");
 
-    await expect(test.set("default")).resolves.toBe("Codex permissions set to guarded.");
-    expect(test.read()).toMatchObject({ permissionMode: "guarded" });
+    await expect(test.set("default")).resolves.toBe(
+      "Codex permissions set to guarded. The change applies from the next turn.",
+    );
+    expect(test.patchSessionPermissions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        permissionMode: "guarded",
+      }),
+    );
   });
 
   it("routes stop and steer through the client that owns the active turn", async () => {

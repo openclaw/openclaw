@@ -23,6 +23,7 @@ const activeFoundation = {
   outputModalities: ["TEXT"],
   responseStreamingSupported: true,
   modelLifecycle: { status: "ACTIVE" },
+  inferenceTypesSupported: ["ON_DEMAND"] as string[] | undefined,
 };
 
 function foundation(
@@ -36,9 +37,8 @@ function mockDiscovery(
   modelSummaries: Record<string, unknown>[],
   inferenceProfileSummaries: Record<string, unknown>[] = [],
 ): void {
-  sendMock
-    .mockResolvedValueOnce({ modelSummaries })
-    .mockResolvedValueOnce({ inferenceProfileSummaries });
+  sendMock.mockResolvedValueOnce({ modelSummaries });
+  sendMock.mockResolvedValueOnce({ inferenceProfileSummaries });
 }
 
 function profile(
@@ -120,9 +120,10 @@ beforeEach(() => {
   destroyMock.mockClear();
 });
 
-it("filters to active streaming text models and maps modalities", async () => {
+it("filters to active streaming on-demand text models and maps modalities", async () => {
   const models = await discoverFixture([
     foundation(undefined, { inputModalities: ["TEXT", "IMAGE"] }),
+    foundation("provisioned-only", { inferenceTypesSupported: ["PROVISIONED"] }),
     foundation("anthropic.claude-3-haiku-20240307-v1:0", {
       responseStreamingSupported: false,
     }),
@@ -156,7 +157,7 @@ it.each([
   expect(models.map((model) => model.id)).toEqual(expected);
 });
 
-it("keeps the conservative fallback for unknown inference profiles", async () => {
+it.each([undefined, 64_000])("unknown profile fallback %s", async (defaultContextWindow) => {
   const models = await discoverFixture(
     [],
     [
@@ -164,17 +165,16 @@ it("keeps the conservative fallback for unknown inference profiles", async () =>
         region: "ap-northeast-1",
       }),
     ],
-    { region: "ap-northeast-1" },
+    { region: "ap-northeast-1", config: { defaultContextWindow } },
   );
   expect(models).toHaveLength(1);
   expectFields(models[0], {
     id: "jp.example.unknown-text-v1:0",
-    contextWindow: 32000,
+    contextWindow: defaultContextWindow ?? 32000,
     maxTokens: 4096,
     input: ["text"],
   });
 });
-
 it.each([
   ["opus", { xhigh: "xhigh", max: "max" }],
   ["sonnet", { off: "low", minimal: "low", xhigh: "xhigh", max: "max" }],
@@ -191,6 +191,27 @@ it.each([
     thinkingLevelMap,
     params: { canonicalModelId },
   });
+});
+
+it("prices the discovered Ergo routes separately and inherits their text and reasoning limits", async () => {
+  const id = "amazon.ergo-1.0";
+  const models = await discoverFixture(
+    [foundation(id, { modelName: "Ergo-1.0", inferenceTypesSupported: ["INFERENCE_PROFILE"] })],
+    [profile(`global.${id}`, [id]), profile(`us.${id}`, [id])],
+  );
+  expect(models.map((model) => model.id)).toEqual([`global.${id}`, `us.${id}`]);
+  for (const [route, cost] of [
+    ["global", { input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 }],
+    ["us", { input: 1.1, output: 3.3, cacheRead: 0.033, cacheWrite: 1.375 }],
+  ] as const) {
+    expectModel(models, `${route}.${id}`, {
+      input: ["text"],
+      reasoning: true,
+      contextWindow: 1_048_568,
+      maxTokens: 131_072,
+      cost,
+    });
+  }
 });
 
 it("skips Mythos Preview inference profiles because Mantle owns that route", async () => {
@@ -272,9 +293,9 @@ it("aborts stalled Bedrock model discovery requests", async () => {
   }
 });
 
-it("discovers inference profiles and inherits foundation model capabilities", async () => {
+it("inherits profile capabilities from hidden foundations", async () => {
   const models = await discoverFixture(
-    [sonnetSummary()],
+    [{ ...sonnetSummary(), inferenceTypesSupported: ["INFERENCE_PROFILE"] }],
     [
       sonnetProfile("us", [sonnetId, `arn:aws:bedrock:us-west-2::foundation-model/${sonnetId}`]),
       sonnetProfile("global"),
@@ -283,11 +304,11 @@ it("discovers inference profiles and inherits foundation model capabilities", as
       }),
     ],
   );
-  expect(models).toHaveLength(3);
+  expect(models).toHaveLength(2);
   expect(models[0]?.id).toBe(`global.${sonnetId}`);
-  expectModel(models, sonnetId, { input: ["text", "image"] });
   expectModel(models, `us.${sonnetId}`, {
     name: "US Anthropic Claude Sonnet 4.6",
+    reasoning: true,
     input: ["text", "image"],
     contextWindow: 1000000,
     maxTokens: 4096,
@@ -384,15 +405,16 @@ it.each([false, undefined])(
 );
 
 it("uses the plugin default when both region env overrides are blank", async () => {
-  mockDiscovery([activeFoundation]);
+  mockDiscovery([foundation("xai.grok-4.6")]);
   const provider = await resolveImplicit(
     { enabled: true, refreshInterval: 0 },
     { AWS_REGION: "", AWS_DEFAULT_REGION: "   " },
   );
   expect(provider?.baseUrl).toBe("https://bedrock-runtime.us-east-1.amazonaws.com");
+  expectModel(provider?.models ?? [], "xai.grok-4.6", { contextWindow: 500_000, maxTokens: 4096 });
 });
 
-// Ported from #65449 by @alickgithub2 — extended to also cover apac. prefix
+// The original regional-prefix test by @alickgithub2 now covers `apac.` too.
 it("resolves au. and apac. prefixes for regional inference profiles", async () => {
   const models = await discoverFixture(
     [sonnetSummary()],
@@ -407,7 +429,6 @@ it("resolves au. and apac. prefixes for regional inference profiles", async () =
   for (const prefix of ["au", "apac"]) {
     const id = `${prefix}.${sonnetId}`;
     expectModel(models, id, {
-      id,
       name: `${prefix.toUpperCase()} Anthropic Claude Sonnet 4.6`,
       input: ["text", "image"],
     });

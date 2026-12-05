@@ -38,15 +38,6 @@ import { closeAuthProfileReadPool } from "./auth-profiles/sqlite-read-pool.js";
 
 export { AgentSharedStoreOwnerError } from "./agent-delete-session-store-safety.js";
 
-export type AgentDeleteDatabasePlan = {
-  agentDirs: string[];
-  registrationPaths: string[];
-  // Stale registrations can name a survivor's database; path-only readers must exclude it.
-  readerPaths: string[];
-  fileGroups: string[][];
-  relocatedFileGroups: string[][];
-};
-
 function resolveAgentDeleteRuntimeDirs(
   agentId: string,
   agentDir: string,
@@ -98,7 +89,7 @@ export async function drainAgentDeleteDatabaseWork(
 }
 
 export async function retireAgentDeleteRuntime(
-  deletion: AgentDeletionOperation,
+  deletion: Pick<AgentDeletionOperation, "entry" | "assertCurrentAsync">,
   agentDirs: readonly string[],
 ): Promise<void> {
   const agentId = deletion.entry.agentId;
@@ -136,6 +127,17 @@ export async function readAgentDeleteDatabaseRegistry(options: OpenClawStateData
     throw new Error("OpenClaw agent database registry is unavailable during deletion.");
   }
   return read.result.entries;
+}
+
+/**
+ * A retired agent's registered databases: an agent absent from config can still be
+ * registered. Explicit deletion consumes this; config absence alone never
+ * removes a registration.
+ */
+export async function readRegisteredAgentDatabasePaths(agentId: string): Promise<string[]> {
+  return (await readAgentDeleteDatabaseRegistry())
+    .filter((entry) => normalizeAgentId(entry.agentId) === agentId)
+    .map((entry) => entry.path);
 }
 
 export function prepareJournaledAgentDirOwnership(
@@ -244,7 +246,7 @@ export async function prepareAgentDeleteDatabases(
   agentDir: string,
   options: OpenClawStateDatabaseOptions = {},
   deletion?: AgentDeletionOperation,
-): Promise<AgentDeleteDatabasePlan> {
+) {
   const registeredDatabases = await readAgentDeleteDatabaseRegistry(options);
   const survivingDatabaseFilePaths = resolveSurvivingDatabaseFilePaths(
     registeredDatabases,
@@ -308,6 +310,7 @@ export async function prepareAgentDeleteDatabases(
   return {
     agentDirs: resolveAgentDeleteRuntimeDirs(agentId, agentDir, registeredDatabases),
     registrationPaths: [...registeredDatabasePaths],
+    // Stale registrations can name a survivor's database; path-only readers must exclude it.
     readerPaths: databasePaths,
     fileGroups,
     relocatedFileGroups,

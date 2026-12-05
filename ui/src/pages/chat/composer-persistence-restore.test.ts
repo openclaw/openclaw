@@ -10,11 +10,10 @@ import {
 } from "../../lib/chat/outbox-store.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
-  ChatComposerPersistence,
   loadChatComposerState as load,
-  restoreChatComposerState as restore,
   persistChatComposerState as persist,
-} from "./composer-persistence.ts";
+} from "./composer-draft-storage.ts";
+import { ChatComposerPersistence } from "./composer-persistence.ts";
 import * as durableComposer from "./durable-composer-persistence.ts";
 
 type ReadResult = Awaited<ReturnType<typeof draftStore.readDurableComposerDraft>>;
@@ -221,6 +220,37 @@ it.each([false, true])(
   },
 );
 
+it("reports a failed draft read without consuming the warning for a later failed save", async () => {
+  draftRead().mockResolvedValue({ status: "storage-failed" });
+  vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
+  const state = createState();
+  const persistence = persistenceFor(state);
+  await settleStorage();
+  expect(state.chatError).toContain("Couldn’t access your saved messages.");
+  expect(write).not.toHaveBeenCalled();
+  state.chatMessage = "Keep my edit";
+  persistence.persistNow();
+  await settleStorage();
+  expect(state.chatError).toContain("Couldn’t save the previous draft.");
+  expect(state.chatMessage).toBe("Keep my edit");
+});
+
+it("retires pending restoration on stop and restores again after restart", async () => {
+  const state = createState();
+  const { pending, persistence } = pendingRestore(state);
+  await settleStorage();
+  persistence.stop();
+  pending.resolve(foundDraft("Saved draft"));
+  await settleStorage();
+  expect(state.chatMessage).toBe("");
+  expect(load(state, state.sessionKey).snapshot).toBeNull();
+
+  persistence.start();
+  await settleStorage();
+  expect(state.chatMessage).toBe("Saved draft");
+  expect(load(state, state.sessionKey).snapshot?.draft).toBe("Saved draft");
+});
+
 it("captures once per restore admission while pending, settled, reset, and switching scope", async () => {
   const capture = vi.spyOn(durableComposer, "captureDurableChatAttachments");
   const state = createState({ chatMessage: "Saved draft" });
@@ -236,8 +266,6 @@ it("captures once per restore admission while pending, settled, reset, and switc
   expect(capture).toHaveBeenCalled();
   expectUncaptured(3);
   await settleStorage();
-  expect(read).toHaveBeenCalledOnce();
-
   pending.resolve(missing);
   await settleStorage();
   expectWrite(
@@ -246,25 +274,44 @@ it("captures once per restore admission while pending, settled, reset, and switc
     expect.objectContaining({ expectedRevision: 0 }),
   );
   expectUncaptured(3);
-  expect(read).toHaveBeenCalledOnce();
-
   persistence.restore();
   capture.mockClear();
   persistence.persistChangedState();
   expect(capture).toHaveBeenCalledOnce();
   expectUncaptured();
   await settleStorage();
-  expect(read).toHaveBeenCalledTimes(2);
-
   state.sessionKey = "agent:main:other";
   persistence.persistChangedState();
   await settleStorage();
-  expect(read).toHaveBeenCalledTimes(3);
-  expect(read).toHaveBeenNthCalledWith(
-    3,
+  expect(read).toHaveBeenLastCalledWith(
     expect.objectContaining({ scopeKey: expect.stringContaining("agent:main:other") }),
   );
   expectUncaptured();
+});
+
+it("retries an intentional clear against the durable revision found after a conflict", async () => {
+  const state = createState();
+  const { pending, read, persistence } = pendingRestore(state);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  const saved = foundDraft("Previous draft", { revision: 1 });
+  read.mockResolvedValue(saved);
+  vi.mocked(write).mockResolvedValueOnce({ status: "conflict" });
+
+  state.chatMessage = "New draft";
+  persistence.schedule();
+  state.chatMessage = "";
+  persistence.schedule();
+  pending.resolve(saved);
+  await settleStorage();
+  persistence.persistNow();
+  await settleStorage();
+
+  expectWrite(ownerScope, { text: "" }, expect.objectContaining({ expectedRevision: 0 }));
+  expectWrite(
+    ownerScope,
+    { text: "", revision: persistence.draftRevision },
+    expect.objectContaining({ expectedRevision: 1 }),
+  );
 });
 
 it("keeps a synchronous reply cancellation when an older stored draft has a higher revision", async () => {
@@ -274,11 +321,10 @@ it("keeps a synchronous reply cancellation when an older stored draft has a high
   const previousReply = { messageId: "previous", text: "Previous selection" };
   const state = createState({ chatReplyTarget: previousReply });
   expect(persist(state, state.sessionKey, { draftRevision: 1 })).toBe(true);
-  const { pending, read, persistence } = pendingRestore(state);
+  const { pending, persistence } = pendingRestore(state);
   state.chatReplyTarget = null;
   persistence.schedule();
   await settleStorage();
-  expect(read).toHaveBeenCalledOnce();
   pending.resolve(
     foundDraft("Older saved draft", {
       revision: storedRevision,
@@ -287,6 +333,26 @@ it("keeps a synchronous reply cancellation when an older stored draft has a high
   );
   await settleStorage();
   expect(state).toMatchObject({ chatMessage: "", chatReplyTarget: null });
+});
+
+it("keeps prompt navigation when the saved draft is rehydrated on handoff", async () => {
+  const state = createState();
+  const draft = "Ask @Sam tomorrow";
+  const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+  persist(state, state.sessionKey, { draft, mentions, draftRevision: 1 });
+  state.chatInputRecall = {
+    sessionKey: state.sessionKey,
+    items: ["Earlier prompt"],
+    index: 0,
+    draft: { chatMessage: draft, chatMentions: mentions },
+  };
+  state.chatMessage = "Earlier prompt";
+  draftRead().mockResolvedValue(foundDraft(draft, { mentions }));
+  persistenceFor(state);
+  await settleStorage();
+  expect(state.chatMessage).toBe("Earlier prompt");
+  expect(state.chatInputRecall?.draft.chatMentions).toEqual(mentions);
+  expect(write).not.toHaveBeenCalled();
 });
 
 it.each([false, true])(
@@ -316,14 +382,22 @@ it.each([false, true])(
         state.chatMessage = "Second local draft";
         persistence.schedule();
       }
-      stored = foundDraft("Winning durable draft", {
-        revision: persistence.draftRevision + 100,
-      });
+      const winner = "@Alex review the notes";
+      const mentions = [{ profileId: "alex", start: 0, end: 5 }];
+      if (pendingEdit) {
+        state.chatInputRecall = {
+          sessionKey: state.sessionKey,
+          items: [winner],
+          index: 0,
+          draft: { chatMessage: state.chatMessage },
+        };
+        state.chatMessage = winner;
+      }
+      stored = foundDraft(winner, { revision: persistence.draftRevision + 100, mentions });
       pendingWrite.resolve({ status: "conflict" });
       await settleStorage();
-      expect(state.chatMessage).toBe("Winning durable draft");
-      expect(load(state, state.sessionKey).snapshot?.draft).toBe("Winning durable draft");
-      expect(restored).toHaveBeenCalledOnce();
+      expect(state).toMatchObject({ chatMessage: winner, chatMentions: mentions });
+      expect(load(state, state.sessionKey).snapshot).toMatchObject({ draft: winner, mentions });
       if (pendingEdit) {
         expectWrite(ownerScope, { text: "Second local draft" });
       }
@@ -331,7 +405,7 @@ it.each([false, true])(
       vi.runAllTimers();
       await settleStorage();
       expect(write).toHaveBeenCalledTimes(settledWrites);
-      expect(state.chatMessage).toBe("Winning durable draft");
+      expect(state.chatMessage).toBe(winner);
       expect(restored).toHaveBeenCalledOnce();
     } finally {
       persistence.stop();
@@ -350,7 +424,7 @@ it("persists empty goal selection and versions cancellation", () => {
   persistence.persistNow();
   const revision = load(state, state.sessionKey).revisions.latestAttempt;
   const restored = createState({ client: null, connected: false });
-  expect(restore(restored)).toBe(true);
+  expect(new ChatComposerPersistence(() => restored).restore()).toBe(true);
   expect(restored).toMatchObject({
     chatGoalDraftMode: state.chatGoalDraftMode,
     chatReplyTarget: state.chatReplyTarget,

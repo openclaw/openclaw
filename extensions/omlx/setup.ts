@@ -8,29 +8,33 @@ import {
   type SecretInputMode,
 } from "openclaw/plugin-sdk/provider-auth";
 import {
+  buildOpenAICompatibleLiveModels,
+  LiveModelCatalogHttpError,
+  runLiveProviderCatalog,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
   selectPreferredLocalModelId,
   type ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   configureOpenAICompatibleSelfHostedProviderNonInteractive,
+  discoverOpenAICompatibleLocalModels,
   type ProviderAuthContext,
   type ProviderAuthMethodNonInteractiveContext,
   type ProviderAuthResult,
+  type ProviderCatalogContext,
 } from "openclaw/plugin-sdk/provider-setup";
+import { resolveOmlxHeaders, resolveOmlxSecret, withoutOmlxAuthentication } from "./connection.js";
 import {
   OMLX_API_KEY_ENV_VAR,
   OMLX_DEFAULT_BASE_URL,
   OMLX_LOCAL_API_KEY,
   OMLX_PROVIDER_ID,
 } from "./defaults.js";
-import { listOmlxModels } from "./models.js";
-
-export { discoverOmlxProvider } from "./models.js";
-
-type Listing = NonNullable<Awaited<ReturnType<typeof listOmlxModels>>>;
+type Listing = Extract<Awaited<ReturnType<typeof listOmlxModels>>, { kind: "success" }>;
 
 function automaticModels(listing: Listing) {
-  return listing.provider.models.filter((model) =>
+  return listing.chatModels.filter((model) =>
     listing.rows.some(
       (row) =>
         row.model.id === model.id &&
@@ -67,6 +71,7 @@ function setupResult(
         providers: {
           [OMLX_PROVIDER_ID]: {
             ...provider,
+            models: listing.setupModels,
             // Auth patches deep-merge; explicit undefined removes prior endpoint credentials.
             auth: provider.auth,
             authHeader: provider.authHeader,
@@ -88,12 +93,14 @@ function setupResult(
 }
 
 export async function detectOmlxAvailability(ctx: ProviderAppGuidedSetupContext) {
-  return (await listOmlxModels(ctx)) !== null;
+  return (await listOmlxModels(ctx)).kind === "success";
 }
 
 export async function detectOmlx(ctx: ProviderAppGuidedSetupContext) {
   const listing = await listOmlxModels(ctx);
-  const modelId = listing && selectPreferredLocalModelId(automaticModels(listing).map((m) => m.id));
+  const modelId =
+    listing.kind === "success" &&
+    selectPreferredLocalModelId(automaticModels(listing).map((m) => m.id));
   return modelId ? { modelRef: `${OMLX_PROVIDER_ID}/${modelId}`, detail: modelId } : null;
 }
 
@@ -101,23 +108,61 @@ export async function prepareOmlx(
   ctx: ProviderAppGuidedSetupContext & { modelRef: string },
 ): Promise<ProviderAuthResult | null> {
   const listing = await listOmlxModels(ctx);
-  const model =
-    listing && automaticModels(listing).find((m) => `${OMLX_PROVIDER_ID}/${m.id}` === ctx.modelRef);
-  return listing && model ? setupResult(listing, model.id, ctx.config) : null;
+  if (listing.kind !== "success") {
+    return null;
+  }
+  const model = automaticModels(listing).find(
+    (m) => `${OMLX_PROVIDER_ID}/${m.id}` === ctx.modelRef,
+  );
+  return model ? setupResult(listing, model.id, ctx.config) : null;
 }
 
-const unavailableMessage =
-  "No oMLX chat models were found. Start oMLX, add a chat model, and check the base URL and API key before running setup again.";
+async function listOmlxSetupModels(
+  params: Parameters<typeof listOmlxModels>[0],
+  modelId?: string,
+): Promise<Listing | string> {
+  const listing = await listOmlxModels(params);
+  switch (listing.kind) {
+    case "unreachable":
+      return "OpenClaw could not reach oMLX. Start oMLX and check the base URL.";
+    case "http-error":
+      return listing.status === 401 || listing.status === 403
+        ? `Access to the oMLX model list was denied (HTTP ${listing.status}). Check or supply the oMLX API key.`
+        : `oMLX returned HTTP ${listing.status}. Check that the base URL ends in /v1 and check server health.`;
+    case "invalid-response":
+      return "oMLX returned an invalid model list. Check that the base URL ends in /v1 and GET /v1/models returns a model list.";
+    case "setup-error":
+      return "OpenClaw could not read the oMLX model list. Check the provider configuration and credentials.";
+    case "success":
+      break;
+  }
+  const noChatModels = "oMLX responded but listed no chat models. Load a chat model in oMLX.";
+  if (
+    modelId &&
+    !listing.chatModels.some((model) => model.id === modelId) &&
+    (listing.chatModels.length || listing.provider.models.some((model) => model.id === modelId))
+  ) {
+    const mismatch =
+      "The requested --custom-model-id does not match an available chat model. Select a chat model ID from GET /v1/models.";
+    return listing.chatModels.length ? mismatch : `${noChatModels} ${mismatch}`;
+  }
+  return listing.chatModels.length ? listing : noChatModels;
+}
 
 export async function configureOmlxInteractive(
   ctx: ProviderAuthContext,
 ): Promise<ProviderAuthResult> {
   const baseUrl = await ctx.prompter.text({
     message: "oMLX base URL",
-    initialValue: ctx.config.models?.providers?.omlx?.baseUrl ?? OMLX_DEFAULT_BASE_URL,
+    // Prefill only a saved URL: a prefilled default makes typed input append to it.
+    initialValue: ctx.config.models?.providers?.omlx?.baseUrl,
+    placeholder: OMLX_DEFAULT_BASE_URL,
     validate: (value) => {
+      if (!value.trim()) {
+        return undefined;
+      }
       try {
-        const url = new URL(value ?? "");
+        const url = new URL(value);
         return ["http:", "https:"].includes(url.protocol) ? undefined : "Use an HTTP or HTTPS URL";
       } catch {
         return "Enter the oMLX OpenAI-compatible base URL, including /v1";
@@ -143,20 +188,20 @@ export async function configureOmlxInteractive(
       credentialMode = mode;
     },
   });
-  const listing = await listOmlxModels({
+  const listing = await listOmlxSetupModels({
     ...ctx,
     env: ctx.env ?? process.env,
-    baseUrl,
+    baseUrl: baseUrl.trim() || undefined,
     apiKey,
     replaceAuth: true,
   });
-  if (!listing?.provider.models.length) {
-    throw new Error(unavailableMessage);
+  if (typeof listing === "string") {
+    throw new Error(listing);
   }
   const modelId = await ctx.prompter.select({
     message: "oMLX chat model",
-    initialValue: selectPreferredLocalModelId(listing.provider.models.map((m) => m.id)),
-    options: listing.provider.models.map((model) => ({ value: model.id, label: model.name })),
+    initialValue: selectPreferredLocalModelId(listing.chatModels.map((m) => m.id)),
+    options: listing.chatModels.map((model) => ({ value: model.id, label: model.name })),
   });
   ctx.signal?.throwIfAborted();
   const credential = apiKey
@@ -219,16 +264,19 @@ async function prepareNonInteractive(ctx: NonInteractiveContext) {
           allowProfile: sameEndpoint,
           required: false,
         });
-  const listing = await listOmlxModels({
-    config: ctx.config,
-    env: process.env,
-    agentDir: ctx.agentDir,
-    baseUrl,
-    apiKey: resolved?.key ?? (replaceAuth ? "" : undefined),
-    replaceAuth,
-  });
-  if (!listing?.provider.models.some((model) => model.id === modelId)) {
-    ctx.runtime.error(`${unavailableMessage} Requested model: ${modelId}.`);
+  const listing = await listOmlxSetupModels(
+    {
+      config: ctx.config,
+      env: process.env,
+      agentDir: ctx.agentDir,
+      baseUrl,
+      apiKey: resolved?.key ?? (replaceAuth ? "" : undefined),
+      replaceAuth,
+    },
+    modelId,
+  );
+  if (typeof listing === "string") {
+    ctx.runtime.error(listing);
     return null;
   }
   return { listing, modelId, resolved };
@@ -271,6 +319,7 @@ export async function configureOmlxNonInteractive(
   }
   config.models.providers.omlx = {
     ...listing.provider,
+    models: listing.setupModels,
     auth: credential?.keyRef ? "api-key" : listing.provider.auth,
     apiKey:
       credential?.keyRef ??
@@ -283,4 +332,175 @@ export async function configureOmlxNonInteractive(
         : listing.provider.apiKey),
   };
   return config;
+}
+
+async function listOmlxModels(params: {
+  config: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+  baseUrl?: string;
+  apiKey?: string;
+  replaceAuth?: boolean;
+  agentDir?: string;
+  signal?: AbortSignal;
+  captureServingLimits?: boolean;
+}) {
+  params.signal?.throwIfAborted();
+  const configured = params.config.models?.providers?.[OMLX_PROVIDER_ID];
+  const baseUrl = (params.baseUrl ?? configured?.baseUrl ?? OMLX_DEFAULT_BASE_URL)
+    .trim()
+    .replace(/\/+$/, "");
+  // Saved endpoint credentials must never follow a URL entered during setup.
+  let existing =
+    (configured?.baseUrl ?? OMLX_DEFAULT_BASE_URL).trim().replace(/\/+$/, "") === baseUrl
+      ? configured
+      : undefined;
+  if (params.replaceAuth && existing) {
+    existing = withoutOmlxAuthentication(existing);
+  }
+  const request =
+    existing?.request ??
+    (configured?.request?.allowPrivateNetwork !== undefined
+      ? { allowPrivateNetwork: configured.request.allowPrivateNetwork }
+      : undefined);
+  try {
+    const { headers, hasHeaderAuth } = await resolveOmlxHeaders(params, existing);
+    const configuredKey =
+      params.apiKey === undefined && !hasHeaderAuth
+        ? await resolveOmlxSecret(params, existing?.apiKey, "models.providers.omlx.apiKey")
+        : undefined;
+    const profileKey =
+      configuredKey &&
+      configuredKey !== OMLX_LOCAL_API_KEY &&
+      typeof existing?.apiKey === "string" &&
+      (configuredKey !== OMLX_API_KEY_ENV_VAR || !params.env[OMLX_API_KEY_ENV_VAR])
+        ? (
+            await (
+              await import("openclaw/plugin-sdk/provider-auth-runtime")
+            ).resolveApiKeyForProvider({
+              provider: OMLX_PROVIDER_ID,
+              // Catalog probes must keep the configured key ahead of ambient credentials.
+              cfg: {
+                ...params.config,
+                models: {
+                  ...params.config.models,
+                  providers: {
+                    ...params.config.models?.providers,
+                    [OMLX_PROVIDER_ID]: {
+                      ...existing,
+                      baseUrl,
+                      auth: "api-key",
+                      models: existing?.models ?? [],
+                    },
+                  },
+                },
+              },
+              agentDir: params.agentDir,
+              allowAuthProfileFallback: configuredKey === OMLX_API_KEY_ENV_VAR,
+            })
+          ).apiKey
+        : undefined;
+    const apiKey =
+      params.apiKey ??
+      profileKey ??
+      (configuredKey === OMLX_API_KEY_ENV_VAR ? params.env[OMLX_API_KEY_ENV_VAR] : configuredKey) ??
+      params.env[OMLX_API_KEY_ENV_VAR];
+    const result = await discoverOpenAICompatibleLocalModels({
+      baseUrl,
+      apiKey: hasHeaderAuth || apiKey === OMLX_LOCAL_API_KEY ? undefined : apiKey,
+      headers,
+      allowPrivateNetwork: request?.allowPrivateNetwork,
+      label: "oMLX",
+      discoverRuntimeContext: false,
+      rawResult: true,
+      captureServingLimits: params.captureServingLimits,
+      signal: params.signal,
+    });
+    params.signal?.throwIfAborted();
+    if (result.kind !== "success") {
+      return result;
+    }
+    const provider: ModelProviderConfig = {
+      ...existing,
+      baseUrl,
+      api: "openai-completions",
+      apiKey: existing?.apiKey ?? (apiKey ? OMLX_API_KEY_ENV_VAR : OMLX_LOCAL_API_KEY),
+      ...(request ? { request } : {}),
+      models: existing?.models ?? [],
+    };
+    // Current oMLX lists model_type (llm/vlm/embedding/audio); the shared owner
+    // retains non-chat rows for pinned sessions, while setup offers likely chat only.
+    provider.models = buildOpenAICompatibleLiveModels(
+      result.rows.map(({ model }) => model),
+      provider,
+    );
+    const chatModels = provider.models.filter(
+      (model) => model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely",
+    );
+    const authored = existing?.models ?? [];
+    return {
+      kind: "success" as const,
+      provider,
+      rows: result.rows,
+      chatModels,
+      // Replace mode opts out of discovery. Ordinary setup owns only the connection.
+      setupModels:
+        params.config.models?.mode === "replace"
+          ? [
+              ...authored,
+              ...chatModels.filter((model) => !authored.some(({ id }) => id === model.id)),
+            ]
+          : authored,
+    };
+  } catch {
+    params.signal?.throwIfAborted();
+    return { kind: "setup-error" as const };
+  }
+}
+
+export async function discoverOmlxProvider(ctx: ProviderCatalogContext) {
+  if (ctx.providerIds && !ctx.providerIds.includes(OMLX_PROVIDER_ID)) {
+    return null;
+  }
+  if (!ctx.providerIds && !ctx.config.models?.providers?.omlx && !ctx.env[OMLX_API_KEY_ENV_VAR]) {
+    return null;
+  }
+  const configuredKey = ctx.config.models?.providers?.omlx?.apiKey;
+  const auth =
+    configuredKey === undefined ? ctx.resolveProviderApiKey(OMLX_PROVIDER_ID) : undefined;
+  const result = await runLiveProviderCatalog({
+    providerId: OMLX_PROVIDER_ID,
+    run: async () => {
+      const listing = await listOmlxModels({
+        ...ctx,
+        apiKey: auth?.discoveryApiKey,
+        captureServingLimits: true,
+      });
+      if (listing.kind === "http-error") {
+        throw new LiveModelCatalogHttpError(OMLX_PROVIDER_ID, listing.status);
+      }
+      if (listing.kind !== "success") {
+        throw new Error("oMLX model discovery unavailable");
+      }
+      return {
+        provider: {
+          ...listing.provider,
+          apiKey: configuredKey ?? auth?.apiKey ?? listing.provider.apiKey,
+        },
+        outcomes: [
+          {
+            provider: OMLX_PROVIDER_ID,
+            status: "ready" as const,
+            modelIdCatalog: {
+              baseUrl: listing.provider.baseUrl,
+              modelIds: listing.rows.flatMap(({ model }) =>
+                typeof model.id === "string" ? [model.id] : [],
+              ),
+            },
+          },
+        ],
+      };
+    },
+  });
+  ctx.signal?.throwIfAborted();
+  return result;
 }

@@ -7,15 +7,21 @@ import {
   matchesAgentLifecycleBinding,
   matchesAgentLifecycleBindingAsync,
 } from "../../agents/agent-lifecycle-registry.js";
+import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import {
   GitHubIdentityError,
   prepareGitHubReadIdentity,
 } from "../../agents/github-tool-identity.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { sleepWithAbort } from "../../infra/backoff.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { retryAsync } from "../../infra/retry.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseConfiguredProjectGitUrl } from "../../projects/project-git-url.runtime.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../../secrets/runtime-state.js";
 import { requestCurrentGitHubOAuthRefresh } from "../github-oauth-lifecycle.js";
 import { gitHubPublicApi } from "../github-public-api.js";
+import { assertRepositoryDispatchAdmission } from "../repository-dispatch.js";
 import {
   resolveEnvironmentRecipe,
   type EnvironmentRecipe,
@@ -28,6 +34,8 @@ const GitObject = /^[a-f0-9]{40}$/u;
 // Commit lookup requests one changed file; trees are nonrecursive and inspect
 // only the root and recipe directories. Oversized/truncated metadata is not absence.
 const METADATA_MAX_BYTES = 1024 * 1024;
+const METADATA_READ_RETRY = { attempts: 3, minDelayMs: 500, maxDelayMs: 2_000, jitter: 0.2 };
+const log = createSubsystemLogger("worker-environments");
 // Bind object resolution to the immutable repository, never its reusable name.
 const PINNED_REPOSITORY_QUERY = `query PinnedRepository($repositoryId: ID!, $commit: GitObjectID!) {
   node(id: $repositoryId) {
@@ -48,6 +56,8 @@ type AdmissionRequest = {
   getConfig: () => OpenClawConfig;
   assertCurrent: () => void;
   signal?: AbortSignal;
+  readNativeCredential?: GitHubCredentialReader;
+  retainCredentialCleanup?: (revoke: () => Promise<void>) => void;
   knownRecipe?: (
     project: RepositoryWorkerProjectSnapshot,
   ) => { setupRecipe?: string; recipe?: EnvironmentRecipe } | undefined;
@@ -64,6 +74,15 @@ function objectSha(value: unknown): string {
     throw new Error("GitHub returned invalid repository object metadata; retry preparation.");
   }
   return value.sha;
+}
+
+// Quota errors keep their own cooldown; a retry there would only replay the cached failure.
+function isTransientGitHubReadError(error: unknown): boolean {
+  return (
+    error instanceof gitHubPublicApi.ControlUiGitHubError &&
+    error.retryable &&
+    error.statusCode !== 429
+  );
 }
 
 function sourceChanged(): never {
@@ -98,7 +117,9 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
   }
   const getConfig = params.getConfig;
   const assertAgent = () => {
-    if (!matchesAgentLifecycleBinding(getConfig(), agent)) {
+    const currentConfig = getConfig();
+    assertRepositoryDispatchAdmission(params.readNativeCredential, currentConfig);
+    if (!matchesAgentLifecycleBinding(currentConfig, agent)) {
       sourceChanged();
     }
   };
@@ -115,6 +136,7 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     assertCaller();
     assertAgent();
   };
+  const repositoryPath = new URL(url).pathname.replace(/\.git$/u, "");
   const prepareIdentity = async (assertPreparationCurrent: () => void) => {
     await assertAgentPrepared();
     assertPreparationCurrent();
@@ -124,7 +146,13 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
       sourceConfig: getActiveSecretsRuntimeConfigSnapshot()?.sourceConfig ?? config,
       agentId: agent.agentId,
       getCurrentConfig: getConfig,
-      assertActive: assertAgent,
+      assertActive:
+        params.readNativeCredential || params.retainCredentialCleanup
+          ? assertAdmission
+          : assertAgent,
+      readNativeCredential: params.readNativeCredential,
+      allowAppInstallation: params.retainCredentialCleanup !== undefined,
+      requestedRepository: repositoryPath.slice(1),
       refresh: () => requestCurrentGitHubOAuthRefresh(agent.agentId),
       allowAnonymous: true,
     }).catch(async (error: unknown) => {
@@ -132,6 +160,10 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
       // Native credential subprocess diagnostics must never enter provider errors.
       throw error instanceof GitHubIdentityError ? error : new GitHubIdentityError("unverified");
     });
+    if (identity.revoke) {
+      params.retainCredentialCleanup?.(identity.revoke);
+    }
+    assertPreparationCurrent();
     assertAgent();
     return identity;
   };
@@ -147,45 +179,59 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     assertAgent();
     identity.assertSelected();
   };
-  const repositoryPath = new URL(url).pathname.replace(/\.git$/u, "");
   const endpoint = `${gitHubPublicApi.GITHUB_API_BASE_URL}/repos${repositoryPath}`;
-  const read = async (
+  // A GitHub blip must not discard a provisioned machine, but these reads prove current
+  // access: each attempt rechecks its owner, and exhausted attempts still fail closed.
+  const read = (
     suffix: string,
     readIdentity: typeof identity,
     assertOwner: () => void,
     signal?: AbortSignal,
     graphql?: { query: string; variables: Record<string, string> },
-  ): Promise<unknown> => {
-    assertOwner();
-    const response = await gitHubPublicApi.fetchGitHubApi(
-      graphql ? gitHubPublicApi.GITHUB_GRAPHQL_URL : endpoint + suffix,
-      fetch,
-      readIdentity.token,
-      async () => sourceChanged(),
-      readIdentity,
-      undefined,
-      signal,
-      graphql,
+  ): Promise<unknown> =>
+    retryAsync(
+      async () => {
+        assertOwner();
+        const response = await gitHubPublicApi.fetchGitHubApi(
+          graphql ? gitHubPublicApi.GITHUB_GRAPHQL_URL : endpoint + suffix,
+          fetch,
+          readIdentity.token,
+          async () => sourceChanged(),
+          readIdentity,
+          undefined,
+          signal,
+          graphql,
+        );
+        let value: unknown;
+        try {
+          assertOwner();
+          value =
+            graphql && readIdentity.token
+              ? await gitHubPublicApi.readGitHubGraphQLResponse(
+                  response,
+                  fetch,
+                  readIdentity.token,
+                  METADATA_MAX_BYTES,
+                )
+              : await gitHubPublicApi.readGitHubJsonResponse(response, METADATA_MAX_BYTES);
+        } finally {
+          await gitHubPublicApi.discardResponse(response);
+        }
+        await readIdentity.revalidate();
+        assertOwner();
+        return value;
+      },
+      {
+        ...METADATA_READ_RETRY,
+        shouldRetry: (error) => !signal?.aborted && isTransientGitHubReadError(error),
+        onRetry: ({ attempt, maxAttempts, delayMs, err }) => {
+          log.warn(
+            `GitHub repository read failed (${formatErrorMessage(err)}); retry ${attempt}/${maxAttempts - 1} in ${delayMs}ms`,
+          );
+        },
+        sleep: (delayMs) => sleepWithAbort(delayMs, signal),
+      },
     );
-    let value: unknown;
-    try {
-      assertOwner();
-      value =
-        graphql && readIdentity.token
-          ? await gitHubPublicApi.readGitHubGraphQLResponse(
-              response,
-              fetch,
-              readIdentity.token,
-              METADATA_MAX_BYTES,
-            )
-          : await gitHubPublicApi.readGitHubJsonResponse(response, METADATA_MAX_BYTES);
-    } finally {
-      await gitHubPublicApi.discardResponse(response);
-    }
-    await readIdentity.revalidate();
-    assertOwner();
-    return value;
-  };
   const repositoryMetadata = (value: unknown, readIdentity: typeof identity) => {
     if (
       !isRecord(value) ||
@@ -472,7 +518,11 @@ export async function prepareRepositoryWorkerProjectSource(params: AdmissionRequ
     revalidate,
     ...(requiresGitPack
       ? {
-          prepareGitPack: async (input: { temporaryRoot: string; signal: AbortSignal }) => {
+          prepareGitPack: async (input: {
+            temporaryRoot: string;
+            signal: AbortSignal;
+            retainedCommit?: string;
+          }) => {
             assertAdmission();
             await revalidate(input.signal);
             const readIdentity = identity;

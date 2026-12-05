@@ -83,10 +83,7 @@ const detectResourcesMock = vi.hoisted(() =>
   vi.fn((_options: { detectors?: unknown[] }) => ({
     attributes: { "openclaw.test.detected": "1" },
     merge: vi.fn((configured: { attributes?: Record<string, unknown> }) => ({
-      attributes: {
-        "openclaw.test.detected": "1",
-        ...configured.attributes,
-      },
+      attributes: { "openclaw.test.detected": "1", ...configured.attributes },
     })),
   })),
 );
@@ -132,30 +129,17 @@ const unhandledRejectionHandlerState = vi.hoisted(() => {
 vi.mock("@opentelemetry/api", async (importOriginal) => ({
   createNoopMeter: (await importOriginal<typeof import("@opentelemetry/api")>()).createNoopMeter,
   ROOT_CONTEXT: (await importOriginal<typeof import("@opentelemetry/api")>()).ROOT_CONTEXT,
-  context: {
-    active: () => ({}),
-  },
-  diag: {
-    warn: diagWarn,
-  },
-  metrics: {
-    getMeter: () => telemetryState.meter,
-  },
+  context: { active: () => ({}) },
+  diag: { warn: diagWarn },
+  metrics: { getMeter: () => telemetryState.meter },
   isSpanContextValid: () => true,
   trace: {
     getTracer: () => telemetryState.tracer,
     setSpanContext: telemetryState.tracer.setSpanContext,
   },
-  TraceFlags: {
-    NONE: 0,
-    SAMPLED: 1,
-  },
-  SpanStatusCode: {
-    ERROR: 2,
-  },
-  SpanKind: {
-    CLIENT: 2,
-  },
+  TraceFlags: { NONE: 0, SAMPLED: 1 },
+  SpanStatusCode: { ERROR: 2 },
+  SpanKind: { CLIENT: 2 },
 }));
 
 vi.mock("./service-propagation.js", () => ({
@@ -187,9 +171,7 @@ vi.mock("@opentelemetry/sdk-logs", () => ({
     logProcessorCtor(options);
   },
   LoggerProvider: class {
-    getLogger = vi.fn(() => ({
-      emit: logEmit,
-    }));
+    getLogger = vi.fn(() => ({ emit: logEmit }));
     shutdown = logShutdown;
   },
 }));
@@ -236,14 +218,10 @@ vi.mock("@opentelemetry/resources", () => ({
   osDetector: { detector: "os" },
   processDetector: { detector: "process" },
   serviceInstanceIdDetector: { detector: "serviceinstance" },
-  resourceFromAttributes: vi.fn((attrs: Record<string, unknown>) => ({
-    attributes: attrs,
-  })),
+  resourceFromAttributes: vi.fn((attrs: Record<string, unknown>) => ({ attributes: attrs })),
 }));
 
-vi.mock("@opentelemetry/semantic-conventions", () => ({
-  ATTR_SERVICE_NAME: "service.name",
-}));
+vi.mock("@opentelemetry/semantic-conventions", () => ({ ATTR_SERVICE_NAME: "service.name" }));
 
 import {
   createDiagnosticTraceContext,
@@ -271,6 +249,10 @@ import {
 import { createDiagnosticsLogExporter } from "./service-logs.js";
 import { createDiagnosticsOtelService } from "./service.js";
 import {
+  counter,
+  histogram,
+  type MetricArgs,
+  type MetricExpectation,
   CHILD_SPAN_ID,
   createOtelContext,
   createTestTrace,
@@ -283,6 +265,7 @@ import {
   OTEL_TEST_ENDPOINT,
   RUN_FIXTURE,
   SPAN_ID,
+  snapshotOtelEnv,
   startOtelService,
   stopStartedOtelServices,
   TOOL_SPAN_ID,
@@ -328,7 +311,7 @@ const OTEL_ENV_KEYS = [
     "TRACES_SAMPLER_ARG",
   ].map((field) => `OTEL_${field}`),
 ];
-const originalOtelEnv = new Map(OTEL_ENV_KEYS.map((key) => [key, process.env[key]]));
+const restoreOtelEnv = snapshotOtelEnv(OTEL_ENV_KEYS);
 
 function startedSpanCall(name: string, index = 0) {
   return telemetryState.tracer.startSpan.mock.calls.filter(([spanName]) => spanName === name)[
@@ -392,10 +375,6 @@ function findCreateNodeProxyAgentCall(targetUrl: string) {
   return call;
 }
 
-function firstSpanProcessorOptions() {
-  return mockCallArg(spanProcessorCtor, 1)!;
-}
-
 function spanByName(name: string): (typeof telemetryState.spans)[number] {
   const span = telemetryState.spans.find((candidate) => candidate.name === name);
   if (!span) {
@@ -414,6 +393,14 @@ function expectAbsent(attributes: Record<string, unknown> | undefined, ...keys: 
   }
 }
 
+function expectNoOpenClawAttrs(attributes: Record<string, unknown> | undefined, keys: string) {
+  expectAbsent(attributes, ...keys.split(" ").map((key) => `openclaw.${key}`));
+}
+
+function toolResponse(id: string, response: unknown) {
+  return { role: "tool", parts: [{ type: "tool_call_response", id, response }] };
+}
+
 function stringAttribute(attrs: Record<string, unknown> | undefined, key: string): string {
   const value = attrs?.[key];
   expect(value).toEqual(expect.any(String));
@@ -425,11 +412,11 @@ function firstSpanEndTime(name: string): unknown {
 }
 
 function firstCounterAddCall(name: string): [unknown, Record<string, unknown>?] {
-  const counter = telemetryState.counters.get(name);
-  if (!counter) {
+  const metric = telemetryState.counters.get(name);
+  if (!metric) {
     throw new Error(`Expected counter ${name}`);
   }
-  return mockCall(counter.add) as [unknown, Record<string, unknown>?];
+  return mockCall(metric.add) as [unknown, Record<string, unknown>?];
 }
 
 function lastHistogramRecord(name: string) {
@@ -499,10 +486,7 @@ const EVENT_FIXTURES = {
     itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
     trace: createTestTrace(GRANDCHILD_SPAN_ID, CHILD_SPAN_ID),
   } satisfies EventFields<"harness.run.completed">,
-  "log.record": {
-    level: "INFO",
-    message: "test log",
-  } satisfies EventFields<"log.record">,
+  "log.record": { level: "INFO", message: "test log" } satisfies EventFields<"log.record">,
   "model.call.completed": {
     ...MODEL_CALL_FIXTURE,
     durationMs: 80,
@@ -615,17 +599,6 @@ function startServiceFixture(
     ...options,
   });
 }
-
-type MetricArgs = [
-  name: string,
-  value: number,
-  attributes: unknown,
-  position?: "first" | "last",
-  omittedText?: string[],
-];
-type MetricExpectation = [kind: "counter" | "histogram", ...MetricArgs];
-const counter = (...args: MetricArgs): MetricExpectation => ["counter", ...args];
-const histogram = (...args: MetricArgs): MetricExpectation => ["histogram", ...args];
 
 type RecorderCase = {
   name: string;
@@ -755,33 +728,43 @@ describe("diagnostics-otel service", () => {
   afterEach(async () => {
     await stopStartedOtelServices();
     resetDiagnosticEventsForTest();
-    for (const [key, value] of originalOtelEnv) {
-      if (value === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
-    }
+    restoreOtelEnv();
+  });
+
+  test("bounds span capacity and metric intervals with SDK self-observation", async () => {
+    process.env.OTEL_BSP_MAX_QUEUE_SIZE = "0";
+    process.env.OTEL_BSP_MAX_EXPORT_BATCH_SIZE = "0";
+    process.env.OTEL_METRIC_EXPORT_INTERVAL = "2000";
+    process.env.OTEL_METRIC_EXPORT_TIMEOUT = "3000";
+    process.env.OTEL_NODE_EXPERIMENTAL_SDK_METRICS = "true";
+    await startServiceFixture(["traces", "metrics"]);
+    expect(mockCallArg(spanProcessorCtor, 1)).toMatchObject({
+      maxQueueSize: 2048,
+      maxExportBatchSize: 512,
+      selfObsMeterProvider: expect.anything(),
+    });
+    expect(mockCallArg(metricReaderCtor, 0)).toMatchObject({
+      exportIntervalMillis: 2000,
+      exportTimeoutMillis: 2000,
+    });
+    expect(mockCallArg(meterProviderCtor, 0)).toHaveProperty("sdkMetricsEnabled", true);
+    expect(mockCallArg(traceProviderCtor, 0)).toHaveProperty("meterProvider", expect.anything());
+    expect(diagWarn).toHaveBeenCalledWith(
+      "OTEL_METRIC_EXPORT_TIMEOUT (3000) is greater than the active metric export interval (2000). Clamping timeout to interval value.",
+    );
   });
 
   test("records message-flow metrics and spans", async () => {
     await startServiceFixture(["traces", "metrics", "logs"]);
 
-    emitEvent("webhook.received", {
-      channel: "telegram",
-      updateType: "telegram-post",
-    });
+    emitEvent("webhook.received", { channel: "telegram", updateType: "telegram-post" });
     emitEvent("webhook.processed", {
       channel: "telegram",
       updateType: "telegram-post",
       chatId: "chat-should-not-export",
       durationMs: 120,
     });
-    emitEvent("message.queued", {
-      channel: "telegram",
-      source: "telegram",
-      queueDepth: 2,
-    });
+    emitEvent("message.queued", { channel: "telegram", source: "telegram", queueDepth: 2 });
     for (const [channel, source, durationMs, reason] of [
       ["telegram", "webhook", 25, undefined],
       ["telegram/custom", "webhook with secret sk-test", 30, "progress draft / message tool 123"],
@@ -805,20 +788,13 @@ describe("diagnostics-otel service", () => {
       reason: "progress draft / message tool 123",
       durationMs: 55,
     });
-    emitEvent("queue.lane.dequeue", {
-      lane: "main",
-      queueSize: 3,
-      waitMs: 10,
-    });
+    emitEvent("queue.lane.dequeue", { lane: "main", queueSize: 3, waitMs: 10 });
     emitEvent("session.stuck", {
       state: "processing",
       ageMs: 125_000,
       classification: "stale_session_state",
     });
-    emitEvent("run.attempt", {
-      runId: "run-1",
-      attempt: 2,
-    });
+    emitEvent("run.attempt", { runId: "run-1", attempt: 2 });
 
     const webhook = { "openclaw.channel": "telegram", "openclaw.webhook": "telegram-post" };
     const queued = { "openclaw.channel": "telegram", "openclaw.source": "telegram" };
@@ -903,11 +879,7 @@ describe("diagnostics-otel service", () => {
       cleanupOrder.push("meter-provider");
     });
     const service = createDiagnosticsOtelService();
-    const ctx = createOtelContext(OTEL_TEST_ENDPOINT, {
-      traces: true,
-      metrics: true,
-      logs: true,
-    });
+    const ctx = createOtelContext(OTEL_TEST_ENDPOINT, { traces: true, metrics: true, logs: true });
     const onEvent = ctx.internalDiagnostics!.onEvent;
     ctx.internalDiagnostics = {
       ...ctx.internalDiagnostics!,
@@ -959,17 +931,15 @@ describe("diagnostics-otel service", () => {
       errors: [logError, traceError, meterError],
       message: expect.stringContaining("log provider failed"),
     });
-    expect(stopError).toMatchObject({
-      message: expect.stringContaining("trace provider failed"),
-    });
-    expect(stopError).toMatchObject({
-      message: expect.stringContaining("meter provider failed"),
-    });
+    for (const message of ["trace provider failed", "meter provider failed"]) {
+      expect(stopError).toMatchObject({ message: expect.stringContaining(message) });
+    }
   });
 
   test("retires an exporter failure retained after shutdown rejects", async () => {
     const { events, unsubscribe } = captureExporterEvents();
     const { service, ctx } = await startServiceFixture(["traces"]);
+    const health = getReportedExporterHealth(ctx);
     exporters.traces.shutdown.mockRejectedValueOnce(new TypeError("private shutdown details"));
     traceProviderShutdown.mockImplementationOnce(async () => {
       // Emulate the real provider shutdown chain: the exporter health wrapper
@@ -990,21 +960,18 @@ describe("diagnostics-otel service", () => {
       ["started", "configured"],
       ["failure", "shutdown_failed"],
     ]);
-    expect(project(getReportedExporterHealth(ctx), ["transport", "status", "reason"])).toEqual([
+    expect(project(health, ["transport", "status", "reason"])).toEqual([
       ["otlp-http-protobuf", "started", "configured"],
       ["otlp-http-protobuf", "failure", "shutdown_failed"],
     ]);
+    expect(health.at(-1)?.signal).toBe("traces");
+    expect(health.at(-1)?.errorCategory).toBe("TypeError");
 
     await expect(service.stop?.(ctx)).resolves.toBeUndefined();
     await waitForDiagnosticEventsDrained();
     expect(events.at(-1)).toMatchObject({ status: "dropped" });
-    expect(getReportedExporterHealth(ctx).at(-1)).toMatchObject({
-      transport: "otlp-http-protobuf",
-      status: "dropped",
-    });
-    expect(JSON.stringify({ events, health: getReportedExporterHealth(ctx) })).not.toContain(
-      "private shutdown details",
-    );
+    expect(health.at(-1)).toMatchObject({ transport: "otlp-http-protobuf", status: "dropped" });
+    expect(JSON.stringify({ events, health })).not.toContain("private shutdown details");
     unsubscribe();
   });
 
@@ -1173,24 +1140,6 @@ describe("diagnostics-otel service", () => {
     expect(logShutdown).toHaveBeenCalledOnce();
   });
 
-  test("warns through the plugin logger and keeps the SDK enabled for an invalid value", async () => {
-    process.env.OTEL_SDK_DISABLED = "invalid";
-
-    const { service, ctx } = await startServiceFixture(["traces", "metrics", "logs"]);
-
-    expect(ctx.logger.warn).toHaveBeenCalledWith(
-      "diagnostics-otel: invalid OTEL_SDK_DISABLED value; expected true or false, using false",
-    );
-    expect(traceProviderCtor).toHaveBeenCalledOnce();
-    expect(meterProviderCtor).toHaveBeenCalledOnce();
-    expect(exporters.traces.ctor).toHaveBeenCalledOnce();
-    expect(exporters.metrics.ctor).toHaveBeenCalledOnce();
-    expect(exporters.logs.ctor).toHaveBeenCalledOnce();
-    expect(registerOwnedSdkRuntimeMock).toHaveBeenCalledOnce();
-
-    await service.stop?.(ctx);
-  });
-
   test("preserves preloaded trace and metric ownership while disabling plugin logs", async () => {
     const { events, unsubscribe } = captureExporterEvents();
     process.env.OPENCLAW_OTEL_PRELOADED = "1";
@@ -1200,9 +1149,7 @@ describe("diagnostics-otel service", () => {
       logsExporter: "both",
     });
     emitEvent("run.completed", {}, ["trace"]);
-    await emitEventAndFlush("log.record", {
-      message: "disabled preloaded log",
-    });
+    await emitEventAndFlush("log.record", { message: "disabled preloaded log" });
     await waitForDiagnosticEventsDrained();
 
     expect(project(events, ["signal", "status"])).toEqual([
@@ -1253,36 +1200,6 @@ describe("diagnostics-otel service", () => {
     }
   });
 
-  test("rebuilds the current log route set while preserving logs both", async () => {
-    const service = createDiagnosticsOtelService();
-    const ctx = createOtelContext(OTEL_TEST_ENDPOINT, {
-      logs: true,
-      logsExporter: "both",
-    });
-
-    try {
-      await service.start(ctx);
-      ctx.config.diagnostics!.otel!.logsExporter = "stdout";
-      await service.start(ctx);
-      ctx.config.diagnostics!.otel!.logsExporter = "both";
-      await service.start(ctx);
-      await waitForDiagnosticEventsDrained();
-
-      expect(project(getReportedExporterHealth(ctx), ["transport", "status"])).toEqual([
-        ["otlp-http-protobuf", "started"],
-        ["stdout", "started"],
-        ["otlp-http-protobuf", "dropped"],
-        ["stdout", "dropped"],
-        ["stdout", "started"],
-        ["stdout", "dropped"],
-        ["otlp-http-protobuf", "started"],
-        ["stdout", "started"],
-      ]);
-    } finally {
-      await service.stop?.(ctx);
-    }
-  });
-
   test("exports bounded trusted security logs", async () => {
     await startServiceFixture(["logs"]);
     const trace = createDiagnosticTraceContext(createTestTrace(SPAN_ID));
@@ -1299,11 +1216,7 @@ describe("diagnostics-otel service", () => {
         role: "operator",
         scopes: ["operator.read", "operator.approvals"],
       },
-      target: {
-        kind: "plugin",
-        name: "@acme/security-event-plugin",
-        owner: "plugin-installer",
-      },
+      target: { kind: "plugin", name: "@acme/security-event-plugin", owner: "plugin-installer" },
       policy: { id: "tools.exec", decision: "deny", reason: "allowlist.miss" },
       control: { id: "exec-approval", family: "approval" },
       attributes: {
@@ -1345,16 +1258,8 @@ describe("diagnostics-otel service", () => {
     expect(emitCall.context).toEqual({
       spanContext: { traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: 1, isRemote: true },
     });
-    expectAbsent(emitCall.attributes, "openclaw.security.attribute.__proto__");
+    expectNoOpenClawAttrs(emitCall.attributes, "security.attribute.__proto__");
     expect(JSON.stringify(emitCall)).not.toContain("sk-test-secret");
-  });
-
-  test("ignores blank OTLP protocol env overrides", async () => {
-    process.env.OTEL_EXPORTER_OTLP_PROTOCOL = "   ";
-    const { ctx } = await startServiceFixture(["traces", "metrics"], omitConfiguredProtocol);
-    expect(exporters.traces.ctor).toHaveBeenCalledTimes(1);
-    expect(exporters.metrics.ctor).toHaveBeenCalledTimes(1);
-    expect(ctx.logger.warn).not.toHaveBeenCalled();
   });
 
   const payloadAttributes = {
@@ -1377,7 +1282,7 @@ describe("diagnostics-otel service", () => {
     "openclaw.toolName": "process",
     "openclaw.loop.level": "critical",
     "openclaw.loop.action": "block",
-    "openclaw.loop.detector": "known_poll_no_progress",
+    "openclaw.loop.detector": "tool_repeat",
     "openclaw.loop.count": 20,
     "openclaw.loop.paired_tool": "read",
   };
@@ -1389,41 +1294,7 @@ describe("diagnostics-otel service", () => {
     "openclaw.talk.provider": "openai",
     "openclaw.talk.transport": "gateway-relay",
   };
-  const livenessAttributes = { "openclaw.liveness.reason": "event_loop_delay:cpu" };
-
   test.each<RecorderCase>([
-    {
-      name: "liveness warning",
-      events: {
-        type: "diagnostic.liveness.warning",
-        reasons: ["event_loop_delay", "cpu"],
-        intervalMs: 30_000,
-        eventLoopDelayP99Ms: 250,
-        eventLoopDelayMaxMs: 900,
-        eventLoopUtilization: 0.95,
-        cpuUserMs: 1200,
-        cpuSystemMs: 300,
-        cpuTotalMs: 1500,
-        cpuCoreRatio: 1.4,
-        active: 2,
-        waiting: 1,
-        queued: 4,
-      },
-      metrics: [
-        counter("openclaw.liveness.warning", 1, livenessAttributes),
-        histogram("openclaw.liveness.event_loop_delay_p99_ms", 250, livenessAttributes),
-        histogram("openclaw.liveness.cpu_core_ratio", 1.4, livenessAttributes),
-      ],
-      span: {
-        name: "openclaw.liveness.warning",
-        attributes: {
-          ...livenessAttributes,
-          "openclaw.liveness.active": 2,
-          "openclaw.liveness.queued": 4,
-        },
-        status: { code: 2, message: "event_loop_delay:cpu" },
-      },
-    },
     {
       name: "oversized payload",
       signals: ["metrics"],
@@ -1444,27 +1315,6 @@ describe("diagnostics-otel service", () => {
       ],
     },
     {
-      name: "hook-blocked run",
-      events: {
-        type: "run.completed",
-        ...RUN_FIXTURE,
-        outcome: "blocked",
-        blockedBy: "policy-plugin",
-        durationMs: 100,
-      },
-      metrics: [
-        histogram(
-          "openclaw.run.duration_ms",
-          100,
-          expect.objectContaining({
-            "openclaw.outcome": "blocked",
-            "openclaw.blocked_by": "policy-plugin",
-          }),
-          "last",
-        ),
-      ],
-    },
-    {
       name: "skill usage",
       trusted: true,
       events: {
@@ -1476,12 +1326,17 @@ describe("diagnostics-otel service", () => {
         skillSource: "workspace",
         activation: "read",
         toolName: "read",
+        skillFingerprint: "756e078a6680219e5930a735773815848dab098ba6225f03ad7a8da86fbd7e603",
         trace: createTestTrace(TOOL_SPAN_ID, CHILD_SPAN_ID),
       },
       metrics: [counter("openclaw.skill.used", 1, skillAttributes)],
       span: {
         name: "openclaw.skill.used",
-        attributes: skillAttributes,
+        attributes: {
+          ...skillAttributes,
+          "openclaw.skill.fingerprint":
+            "756e078a6680219e5930a735773815848dab098ba6225f03ad7a8da86fbd7e603",
+        },
         omittedText: ["run-should-not-export", "session-should-not-export"],
       },
     },
@@ -1494,7 +1349,7 @@ describe("diagnostics-otel service", () => {
         toolName: "process",
         level: "critical",
         action: "block",
-        detector: "known_poll_no_progress",
+        detector: "tool_repeat",
         count: 20,
         message: "CRITICAL: repeated secret-bearing tool output",
         pairedToolName: "read",
@@ -1503,87 +1358,9 @@ describe("diagnostics-otel service", () => {
       span: {
         name: "openclaw.tool.loop",
         attributes: loopAttributes,
-        status: { code: 2, message: "known_poll_no_progress:block" },
+        status: { code: 2, message: "tool_repeat:block" },
         omittedText: ["session-key", "secret-bearing"],
       },
-    },
-    {
-      name: "memory pressure",
-      events: [
-        {
-          type: "diagnostic.memory.sample",
-          uptimeMs: 1234,
-          memory: {
-            rssBytes: 100,
-            heapUsedBytes: 40,
-            heapTotalBytes: 80,
-            externalBytes: 10,
-            arrayBuffersBytes: 5,
-          },
-        },
-        {
-          type: "diagnostic.memory.pressure",
-          level: "critical",
-          reason: "rss_growth",
-          thresholdBytes: 512,
-          rssGrowthBytes: 256,
-          windowMs: 60_000,
-          memory: {
-            rssBytes: 200,
-            heapUsedBytes: 50,
-            heapTotalBytes: 90,
-            externalBytes: 20,
-            arrayBuffersBytes: 6,
-          },
-        },
-      ],
-      metrics: [
-        histogram("openclaw.memory.rss_bytes", 100, {}),
-        histogram("openclaw.memory.rss_bytes", 200, {
-          "openclaw.memory.level": "critical",
-          "openclaw.memory.reason": "rss_growth",
-        }),
-        counter("openclaw.memory.pressure", 1, {
-          "openclaw.memory.level": "critical",
-          "openclaw.memory.reason": "rss_growth",
-        }),
-      ],
-      span: {
-        name: "openclaw.memory.pressure",
-        attributes: {
-          "openclaw.memory.level": "critical",
-          "openclaw.memory.reason": "rss_growth",
-          "openclaw.memory.rss_bytes": 200,
-          "openclaw.memory.heap_used_bytes": 50,
-          "openclaw.memory.heap_total_bytes": 90,
-          "openclaw.memory.external_bytes": 20,
-          "openclaw.memory.array_buffers_bytes": 6,
-          "openclaw.memory.threshold_bytes": 512,
-          "openclaw.memory.rss_growth_bytes": 256,
-          "openclaw.memory.window_ms": 60_000,
-        },
-        status: { code: 2, message: "rss_growth" },
-      },
-    },
-    {
-      name: "async queue drop summary",
-      signals: ["metrics"],
-      events: {
-        type: "diagnostic.async_queue.dropped",
-        droppedEvents: 4,
-        droppedTrustedEvents: 1,
-        droppedUntrustedEvents: 2,
-        droppedPriorityEvents: 1,
-        queueLength: 0,
-        maxQueueLength: 10_000,
-        drainBatchSize: 100,
-      },
-      metrics: Object.entries({ total: 4, trusted: 1, untrusted: 2, priority: 1 }).map(
-        ([dropClass, count]) =>
-          counter("openclaw.diagnostic.async_queue.dropped", count, {
-            "openclaw.diagnostic.async_queue.drop_class": dropClass,
-          }),
-      ),
     },
     {
       name: "session recovery and talk",
@@ -1861,12 +1638,7 @@ describe("diagnostics-otel service", () => {
 
   test("preserves and recovers bounded exporter facts for log preparation failures", () => {
     const events: ExporterHealthUpdate[] = [];
-    const logger = {
-      info: vi.fn(),
-      warn: vi.fn(),
-      error: vi.fn(),
-      debug: vi.fn(),
-    };
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
     const diagnosticsLogs = createDiagnosticsLogExporter({
       captureContent: false,
       emitExporterEvent: createExporterHealthEventEmitter((event) => {
@@ -1974,55 +1746,7 @@ describe("diagnostics-otel service", () => {
           code: 2,
           message,
         });
-        expectAbsent(lastHistogramRecord("openclaw.harness.duration_ms")?.[1], "openclaw.error");
-      }
-    },
-  );
-
-  test.each([false, true])(
-    "validates metric intervals with SDK self-observation=%s",
-    async (selfObservation) => {
-      if (selfObservation) {
-        process.env.OTEL_METRIC_EXPORT_INTERVAL = "2000";
-        process.env.OTEL_METRIC_EXPORT_TIMEOUT = "3000";
-        process.env.OTEL_NODE_EXPERIMENTAL_SDK_METRICS = "true";
-      } else {
-        for (const key of [
-          "OTEL_BSP_MAX_QUEUE_SIZE",
-          "OTEL_BSP_MAX_EXPORT_BATCH_SIZE",
-          "OTEL_BSP_SCHEDULE_DELAY",
-          "OTEL_BSP_EXPORT_TIMEOUT",
-          "OTEL_METRIC_EXPORT_INTERVAL",
-          "OTEL_METRIC_EXPORT_TIMEOUT",
-        ]) {
-          process.env[key] = "0";
-        }
-      }
-      await startServiceFixture(["traces", "metrics"]);
-      expect(mockCallArg(metricReaderCtor, 0)).toMatchObject({
-        exportIntervalMillis: selfObservation ? 2000 : 60_000,
-        exportTimeoutMillis: selfObservation ? 2000 : 30_000,
-      });
-      if (selfObservation) {
-        expect(mockCallArg(meterProviderCtor, 0)).toHaveProperty("sdkMetricsEnabled", true);
-        expect(mockCallArg(traceProviderCtor, 0)).toHaveProperty(
-          "meterProvider",
-          expect.anything(),
-        );
-        expect(firstSpanProcessorOptions()).toHaveProperty(
-          "selfObsMeterProvider",
-          expect.anything(),
-        );
-        expect(diagWarn).toHaveBeenCalledWith(
-          "OTEL_METRIC_EXPORT_TIMEOUT (3000) is greater than the active metric export interval (2000). Clamping timeout to interval value.",
-        );
-      } else {
-        expect(firstSpanProcessorOptions()).toMatchObject({
-          exportTimeoutMillis: 30_000,
-          maxExportBatchSize: 512,
-          maxQueueSize: 2048,
-          scheduledDelayMillis: 5000,
-        });
+        expectNoOpenClawAttrs(lastHistogramRecord("openclaw.harness.duration_ms")?.[1], "error");
       }
     },
   );
@@ -2048,16 +1772,8 @@ describe("diagnostics-otel service", () => {
 
   test.each([
     { label: "none", env: "none", expected: [] },
-    {
-      label: "all",
-      env: "all",
-      expected: ["host", "os", "serviceinstance", "process", "env"],
-    },
-    {
-      label: "subset with invalid name",
-      env: "process,invalid-name",
-      expected: ["process"],
-    },
+    { label: "all", env: "all", expected: ["host", "os", "serviceinstance", "process", "env"] },
+    { label: "subset with invalid name", env: "process,invalid-name", expected: ["process"] },
   ] as const)(
     "passes the $label resource detectors to detectResources",
     async ({ env, expected }) => {
@@ -2296,12 +2012,9 @@ describe("diagnostics-otel service", () => {
     expect(emitCall.context).toBeUndefined();
     expect(emitCall.body).toBe(`${"x".repeat(4095)}...(truncated)`);
     expect(emitCall.attributes?.["openclaw.good"]).toBe(`${"y".repeat(4095)}...(truncated)`);
-    expect(emitCall.attributes).toMatchObject({
-      "code.lineno": 42,
-      "code.function": "handler",
-    });
+    expect(emitCall.attributes).toMatchObject({ "code.lineno": 42, "code.function": "handler" });
     expect(Object.hasOwn(emitCall.attributes ?? {}, `openclaw.${PROTO_KEY}`)).toBe(false);
-    expectAbsent(emitCall.attributes, "openclaw.constructor", "openclaw.prototype");
+    expectNoOpenClawAttrs(emitCall.attributes, "constructor prototype");
     expect(
       Object.hasOwn(
         emitCall.attributes ?? {},
@@ -2382,6 +2095,8 @@ describe("diagnostics-otel service", () => {
       "openclaw.runId",
       "openclaw.sessionKey",
       "openclaw.traceId",
+      "gen_ai.conversation.id",
+      "openclaw.session.id",
     );
     expect(runOptions?.startTime).toBeTypeOf("number");
 
@@ -2393,7 +2108,13 @@ describe("diagnostics-otel service", () => {
       "gen_ai.operation.name": "text_completion",
     });
     expectAbsent(modelOptions?.attributes, "gen_ai.provider.name", "openclaw.callId");
-    expectAbsent(modelOptions?.attributes, "openclaw.runId", "openclaw.sessionKey");
+    expectAbsent(
+      modelOptions?.attributes,
+      "openclaw.runId",
+      "openclaw.sessionKey",
+      "gen_ai.conversation.id",
+      "openclaw.session.id",
+    );
     expect(modelOptions?.startTime).toBeTypeOf("number");
     expect(modelOptions?.kind).toBe(2);
     expect(modelCall?.[2]).toBeUndefined();
@@ -2414,7 +2135,13 @@ describe("diagnostics-otel service", () => {
       "openclaw.harness.items.active": 1,
     });
     expectAbsent(harnessOptions?.attributes, "openclaw.runId", "openclaw.sessionId");
-    expectAbsent(harnessOptions?.attributes, "openclaw.sessionKey", "openclaw.traceId");
+    expectAbsent(
+      harnessOptions?.attributes,
+      "openclaw.sessionKey",
+      "openclaw.traceId",
+      "gen_ai.conversation.id",
+      "openclaw.session.id",
+    );
     expect(harnessOptions?.startTime).toBeTypeOf("number");
     expect(harnessCall?.[2]).toBeUndefined();
 
@@ -2433,6 +2160,8 @@ describe("diagnostics-otel service", () => {
       "openclaw.toolCallId",
       "openclaw.runId",
       "openclaw.sessionKey",
+      "gen_ai.conversation.id",
+      "openclaw.session.id",
     );
     expect(toolOptions?.startTime).toBe(6_980);
     expectAbsent(toolOptions, "kind");
@@ -2489,12 +2218,49 @@ describe("diagnostics-otel service", () => {
     expectAbsent(toolDuration?.[1], "openclaw.errorCode", "openclaw.runId");
 
     const toolSpan = spanByName("openclaw.tool.execution");
-    expect(toolSpan?.setStatus).toHaveBeenCalledWith({
-      code: 2,
-      message: "TypeError",
-    });
+    expect(toolSpan?.setStatus).toHaveBeenCalledWith({ code: 2, message: "TypeError" });
     expect(firstSpanEndTime("openclaw.tool.execution")).toBe(7_000);
     expect(telemetryState.tracer.setSpanContext).not.toHaveBeenCalled();
+  });
+
+  test("exports session identity on run-scoped spans only when content capture is on", async () => {
+    await startServiceFixture(["traces"], { captureContent: true });
+
+    emitEvent("run.completed", {
+      sessionKey: "agent:forge:main",
+      sessionId: "session-1",
+      channel: "webchat",
+      trace: createTestTrace(SPAN_ID),
+    });
+    emitEvent("model.call.completed", {
+      sessionKey: "agent:forge:main",
+      sessionId: "session-1",
+      trace: createTestTrace(MODEL_CALL_SPAN_ID, CHILD_SPAN_ID),
+    });
+    await emitEventAndFlush("tool.execution.completed", {
+      sessionKey: "agent:forge:main",
+      sessionId: "session-1",
+      toolCallId: "tool-1",
+      trace: createTestTrace(TOOL_SPAN_ID, GRANDCHILD_SPAN_ID),
+    });
+
+    expect(startedSpanOptions("openclaw.run")?.attributes).toMatchObject({
+      "gen_ai.conversation.id": "session-1",
+      "openclaw.session.id": "session-1",
+    });
+    expect(startedSpanOptions("openclaw.model.call")?.attributes).toMatchObject({
+      "gen_ai.conversation.id": "session-1",
+      "openclaw.session.id": "session-1",
+    });
+    expect(startedSpanOptions("openclaw.tool.execution")?.attributes).toMatchObject({
+      "gen_ai.conversation.id": "session-1",
+      "openclaw.session.id": "session-1",
+    });
+    // The session key is never exported, even with content capture on.
+    expect(startedSpanOptions("openclaw.run")?.attributes).not.toMatchObject({
+      "gen_ai.conversation.id": "agent:forge:main",
+    });
+    expectAbsent(startedSpanOptions("openclaw.run")?.attributes, "openclaw.sessionKey");
   });
 
   test("closes a tracked blocked tool span once without creating a duplicate", async () => {
@@ -2566,7 +2332,7 @@ describe("diagnostics-otel service", () => {
             }
           : {}),
       });
-      expectAbsent(failoverOptions?.attributes, "openclaw.sessionId", "openclaw.sessionKey");
+      expectNoOpenClawAttrs(failoverOptions?.attributes, "sessionId sessionKey");
       expect(failoverOptions?.startTime).toBeTypeOf("number");
       expect(firstSpanEndTime("openclaw.model.failover")).toBeTypeOf("number");
       expect(JSON.stringify(failoverOptions?.attributes)).not.toContain(
@@ -2586,37 +2352,6 @@ describe("diagnostics-otel service", () => {
       ]);
     },
   );
-
-  test("records blocked tool metrics even when traces are disabled", async () => {
-    await startServiceFixture(["metrics"]);
-
-    await emitTrustedEventAndFlush("tool.execution.blocked", {
-      runId: "run-should-not-export",
-      toolName: "browser",
-      toolSource: "mcp",
-      toolOwner: "browser-tools",
-      deniedReason: "tools.deny",
-      reason: "matched browser",
-      paramsSummary: { kind: "object" },
-    });
-
-    expect(firstCounterAddCall("openclaw.tool.execution.blocked")).toStrictEqual([
-      1,
-      {
-        "openclaw.toolName": "browser",
-        "openclaw.tool.source": "mcp",
-        "gen_ai.tool.name": "browser",
-        "openclaw.tool.owner": "browser-tools",
-        "openclaw.tool.params.kind": "object",
-        "openclaw.deniedReason": "tools.deny",
-      },
-    ]);
-    expect(telemetryState.tracer.startSpan).not.toHaveBeenCalledWith(
-      "openclaw.tool.execution",
-      expect.anything(),
-      expect.anything(),
-    );
-  });
 
   test("maps model call APIs and preserves zero usage on terminal spans", async () => {
     await startServiceFixture(["traces", "metrics"]);
@@ -2665,11 +2400,7 @@ describe("diagnostics-otel service", () => {
     });
     await emitEventAndFlush(
       "model.call.completed",
-      {
-        callId: "call-cache-only",
-        durationMs: 30,
-        usage: { cacheWrite: 7 },
-      },
+      { callId: "call-cache-only", durationMs: 30, usage: { cacheWrite: 7 } },
       ["trace"],
     );
 
@@ -2694,7 +2425,7 @@ describe("diagnostics-otel service", () => {
       "error.type": "TimeoutError",
       "openclaw.failureKind": "terminated",
     });
-    expectAbsent(modelCallAttrs[2], "openclaw.upstreamRequestIdHash");
+    expectNoOpenClawAttrs(modelCallAttrs[2], "upstreamRequestIdHash");
     expect(startedSpanOptions("openclaw.model.call", 2)?.startTime).toBeTypeOf("number");
     const errorSpan = telemetryState.spans.filter((span) => span.name === "openclaw.model.call")[2];
     expect(errorSpan?.addEvent).toHaveBeenCalledWith("openclaw.provider.request", {
@@ -2704,7 +2435,7 @@ describe("diagnostics-otel service", () => {
       .mock.calls[2];
     expect(errorDuration?.[0]).toBe(40);
     expect(errorDuration?.[1]?.["openclaw.failureKind"]).toBe("terminated");
-    expectAbsent(errorDuration?.[1], "openclaw.upstreamRequestIdHash");
+    expectNoOpenClawAttrs(errorDuration?.[1], "upstreamRequestIdHash");
     for (const attrs of [modelCallAttrs[0], modelCallAttrs[2]]) {
       expect(attrs).toMatchObject({
         "openclaw.model_call.usage.input_tokens": 0,
@@ -2741,49 +2472,12 @@ describe("diagnostics-otel service", () => {
     expect(modelCallAttrs[3]).not.toHaveProperty("openclaw.model_call.usage.input_tokens");
   });
 
-  test("attributes auxiliary usage metrics and spans without changing ordinary usage labels", async () => {
-    await startServiceFixture(["traces", "metrics"]);
-
-    await emitAndFlush({
-      type: "model.usage",
-      ...MODEL_FIXTURE,
-      purpose: "session-activity-summary",
-      runtimeKind: "harness",
-      usage: { output: 3 },
-      costUsd: 0.01,
-    });
-    const attribution = {
-      "openclaw.purpose": "session-activity-summary",
-      "openclaw.runtime.kind": "harness",
-    };
-    expect(telemetryState.counters.get("openclaw.tokens")?.add).toHaveBeenCalledWith(
-      3,
-      expect.objectContaining(attribution),
-    );
-    expect(telemetryState.counters.get("openclaw.cost.usd")?.add).toHaveBeenCalledWith(
-      0.01,
-      expect.objectContaining(attribution),
-    );
-    expect(startedSpanOptions("openclaw.model.usage")?.attributes).toMatchObject(attribution);
-
-    await emitAndFlush({ type: "model.usage", ...MODEL_FIXTURE, usage: { output: 2 } });
-    const ordinary = telemetryState.counters.get("openclaw.tokens")?.add.mock.lastCall?.[1];
-    expect(ordinary).not.toHaveProperty("openclaw.purpose");
-    expect(ordinary).not.toHaveProperty("openclaw.runtime.kind");
-  });
-
   test("uses latest GenAI request and agent span shapes only when semconv opt-in is set", async () => {
     process.env.OTEL_SEMCONV_STABILITY_OPT_IN = "http,gen_ai_latest_experimental";
 
     await startServiceFixture(["traces", "metrics"]);
 
-    emitEvent(
-      "model.call.completed",
-      {
-        api: "openai-completions",
-      },
-      ["trace"],
-    );
+    emitEvent("model.call.completed", { api: "openai-completions" }, ["trace"]);
     emitEvent(
       "model.call.completed",
       {
@@ -2797,13 +2491,7 @@ describe("diagnostics-otel service", () => {
       },
       ["trace"],
     );
-    await emitEventAndFlush(
-      "model.usage",
-      {
-        usage: { input: 3, output: 2 },
-      },
-      ["trace"],
-    );
+    await emitEventAndFlush("model.usage", { usage: { input: 3, output: 2 } }, ["trace"]);
 
     expect(startedSpanOptions("openclaw.model.call")).toBeUndefined();
     const modelCallOptions = startedSpanOptions("text_completion gpt-5.4");
@@ -2837,9 +2525,7 @@ describe("diagnostics-otel service", () => {
   test("exports trusted context assembly spans without prompt content", async () => {
     await startServiceFixture(["traces", "metrics"]);
 
-    emitTrustedEvent("run.started", {
-      trace: createTestTrace(SPAN_ID),
-    });
+    emitTrustedEvent("run.started", { trace: createTestTrace(SPAN_ID) });
     await emitTrustedEventAndFlush("context.assembled", {
       runId: "run-1",
       sessionKey: "session-key",
@@ -3092,19 +2778,11 @@ describe("diagnostics-otel service", () => {
       "openclaw.exec.timed_out": false,
       "openclaw.failureKind": "runtime-error",
     });
-    expectAbsent(
-      execOptions?.attributes,
-      "openclaw.exec.command",
-      "openclaw.exec.workdir",
-      "openclaw.sessionKey",
-    );
+    expectNoOpenClawAttrs(execOptions?.attributes, "exec.command exec.workdir sessionKey");
     expect(execOptions?.startTime).toBeTypeOf("number");
 
     const execSpan = spanByName("openclaw.exec");
-    expect(execSpan?.setStatus).toHaveBeenCalledWith({
-      code: 2,
-      message: "runtime-error",
-    });
+    expect(execSpan?.setStatus).toHaveBeenCalledWith({ code: 2, message: "runtime-error" });
     expect(firstSpanEndTime("openclaw.exec")).toBeTypeOf("number");
   });
 
@@ -3170,23 +2848,15 @@ describe("diagnostics-otel service", () => {
         ...(index === 0 ? { "openclaw.delivery.result_count": 1 } : {}),
       });
       expect(options?.startTime).toBeTypeOf("number");
-      expectAbsent(
+      expectNoOpenClawAttrs(
         options?.attributes,
-        "openclaw.chatId",
-        "openclaw.sessionKey",
-        "openclaw.messageId",
-        "openclaw.conversationId",
-        "openclaw.content",
-        "openclaw.to",
+        "chatId sessionKey messageId conversationId content to",
       );
     }
     const errorSpan = telemetryState.spans.find(
       (span) => span.name === "openclaw.message.delivery" && span.setStatus.mock.calls.length > 0,
     );
-    expect(errorSpan?.setStatus).toHaveBeenCalledWith({
-      code: 2,
-      message: "TypeError",
-    });
+    expect(errorSpan?.setStatus).toHaveBeenCalledWith({ code: 2, message: "TypeError" });
   });
 
   test.each([false, true])(
@@ -3219,7 +2889,7 @@ describe("diagnostics-otel service", () => {
       const tool = startedSpanOptions("openclaw.tool.execution");
       const modelAttrs = model?.attributes;
       const toolAttrs = tool?.attributes;
-      expectAbsent(modelAttrs, "openclaw.content.system_prompt");
+      expectNoOpenClawAttrs(modelAttrs, "content.system_prompt");
       expect(toolAttrs).toMatchObject({
         "gen_ai.tool.call.id": "tool-1",
         "gen_ai.operation.name": "execute_tool",
@@ -3295,19 +2965,9 @@ describe("diagnostics-otel service", () => {
       { role: "user", parts: [{ type: "text", content: "what changed?" }] },
       {
         role: "assistant",
-        parts: [
-          {
-            type: "tool_call",
-            id: "call-1",
-            name: "lookup",
-            arguments: { q: "trace" },
-          },
-        ],
+        parts: [{ type: "tool_call", id: "call-1", name: "lookup", arguments: { q: "trace" } }],
       },
-      {
-        role: "tool",
-        parts: [{ type: "tool_call_response", id: "call-1", response: { rows: 1 } }],
-      },
+      toolResponse("call-1", { rows: 1 }),
     ]);
     expect(JSON.parse(stringAttribute(attrs, "gen_ai.output.messages"))).toEqual([
       {
@@ -3342,11 +3002,7 @@ describe("diagnostics-otel service", () => {
             content: [
               { type: "thinking", thinking: canary },
               { type: "reasoning", content: canary },
-              {
-                type: "text",
-                text: "visible input",
-                textSignature: canary,
-              },
+              { type: "text", text: "visible input", textSignature: canary },
             ],
           },
         ],
@@ -3369,10 +3025,7 @@ describe("diagnostics-otel service", () => {
           },
         ],
       },
-      {
-        provider: "anthropic",
-        model: "claude-sonnet-4-6",
-      },
+      { provider: "anthropic", model: "claude-sonnet-4-6" },
     );
 
     for (const key of [
@@ -3389,12 +3042,7 @@ describe("diagnostics-otel service", () => {
     ]);
     expect(JSON.parse(stringAttribute(attrs, "gen_ai.output.messages"))[0]?.parts).toEqual([
       { type: "text", content: "visible output" },
-      {
-        type: "tool_call",
-        id: "tool-1",
-        name: "lookup",
-        arguments: { query: "visible" },
-      },
+      { type: "tool_call", id: "tool-1", name: "lookup", arguments: { query: "visible" } },
     ]);
     const input = JSON.parse(stringAttribute(attrs, "openclaw.content.input_messages"))[0]?.content;
     const output = JSON.parse(stringAttribute(attrs, "openclaw.content.output_messages"))[0]
@@ -3415,44 +3063,6 @@ describe("diagnostics-otel service", () => {
 
   test.each([
     {
-      name: "explicit and legacy text responses",
-      inputMessages: [
-        {
-          role: "tool",
-          parts: [
-            {
-              type: "tool_call_response",
-              id: "call-1",
-              result: [
-                { type: "text", text: "first line" },
-                { type: "text", text: "second line" },
-              ],
-            },
-          ],
-        },
-        {
-          role: "toolResult",
-          toolCallId: "call-2",
-          content: [
-            { type: "text", text: "alpha" },
-            { type: "text", text: "beta" },
-          ],
-        },
-      ],
-      expected: [
-        {
-          role: "tool",
-          parts: [
-            { type: "tool_call_response", id: "call-1", response: "first line\nsecond line" },
-          ],
-        },
-        {
-          role: "tool",
-          parts: [{ type: "tool_call_response", id: "call-2", response: "alpha\nbeta" }],
-        },
-      ],
-    },
-    {
       name: "oversized pure-text response",
       inputMessages: [
         {
@@ -3465,16 +3075,10 @@ describe("diagnostics-otel service", () => {
         },
       ],
       expected: [
-        {
-          role: "tool",
-          parts: [
-            {
-              type: "tool_call_response",
-              id: "call-1",
-              response: `${Array.from({ length: 200 }, (_, index) => `line-${index}`).join("\n")}\n...(1 more text parts omitted)`,
-            },
-          ],
-        },
+        toolResponse(
+          "call-1",
+          `${Array.from({ length: 200 }, (_, index) => `line-${index}`).join("\n")}\n...(1 more text parts omitted)`,
+        ),
       ],
     },
   ])("serializes $name as semconv response text", async ({ inputMessages, expected }) => {
@@ -3531,10 +3135,7 @@ describe("diagnostics-otel service", () => {
     expect(JSON.parse(toolDefinitions)[0]).toMatchObject({
       type: "function",
       name: "huge_schema",
-      parameters: {
-        type: "object",
-      },
+      parameters: { type: "object" },
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

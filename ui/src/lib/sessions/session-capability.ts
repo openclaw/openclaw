@@ -1,6 +1,7 @@
 import type { SessionCatalogPullRequestSummary } from "../../../../packages/gateway-protocol/src/schema/sessions-catalog.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { BootRecord } from "../../app/boot-record.ts";
+import type { ConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import type { BootRoster } from "./session-boot-roster.ts";
 import type { createSessionDeletions } from "./session-deletions.ts";
 import type { createSessionGitHubPublication } from "./session-github-publication.ts";
@@ -20,6 +21,11 @@ import type {
 
 export type * from "./session-types.ts";
 
+export type SessionCacheOptions = {
+  bootRecord?: BootRecord | null;
+  connectionBootstrap?: ConnectionBootstrapCoordinator;
+};
+
 export function createSessionState(
   bootRecord?: Pick<BootRecord, "groups" | "sectionOrder"> | null,
 ): SessionState {
@@ -38,7 +44,15 @@ export function createSessionState(
 
 type SessionRoster = ReturnType<typeof createSessionRosterRefresh>;
 type SessionGroups = ReturnType<typeof createSessionGroupCatalog>;
-type SessionGroupMethod = "load" | "status" | "invalidate" | "put" | "rename" | "update" | "delete";
+type SessionGroupMethod =
+  | "load"
+  | "status"
+  | "invalidate"
+  | "create"
+  | "put"
+  | "rename"
+  | "update"
+  | "delete";
 
 /** Public operations come from their concrete owners; internal lifecycle methods stay private. */
 export type SessionCapability = Pick<
@@ -47,8 +61,10 @@ export type SessionCapability = Pick<
   | "createResult"
   | "patch"
   | "patchMany"
+  | "acknowledgeHiddenRuns"
   | "archiveVisibility"
   | "beginArchive"
+  | "setInvolvement"
   | "assignOwner"
   | "retireModelOverride"
   | "settingsPreview"
@@ -64,6 +80,7 @@ export type SessionCapability = Pick<
     | "subscribeList"
     | "observeList"
     | "refreshList"
+    | "wakeList"
     | "refresh"
     | "refreshReplacement"
   > &
@@ -73,8 +90,12 @@ export type SessionCapability = Pick<
   } & {
     readonly githubPublication: Pick<ReturnType<typeof createSessionGitHubPublication>, "attach">;
     readonly state: SessionState;
+    /** Current drop preview, never persisted in the saved catalog. */
+    readonly pendingSectionOrder?: readonly string[];
     /** Broad observer outage, independent of query and operation errors. */
     readonly eventSubscriptionError: string | null;
+    /** Current primary list failure, excluding mutation and observer errors. */
+    readonly canonicalListError: string | null;
     /** Advances for every publication, including pending facts outside state. */
     readonly revision: number;
     /** Memory-only presentation; never authority for mutations or live row observations. */
@@ -83,6 +104,7 @@ export type SessionCapability = Pick<
     };
     /** Advances only when a canonical sessions.list result is published. */
     readonly canonicalListRevision: number;
+    readonly canonicalListReady: boolean;
     /** Initial routing hints only; cached agent discovery never grants live authority. */
     readonly cachedRoutingDefaults?: {
       readonly mainKey: string;

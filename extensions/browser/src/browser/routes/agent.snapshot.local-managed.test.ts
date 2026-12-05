@@ -14,10 +14,12 @@ const tabLookup = vi.hoisted(() => vi.fn());
 const routeState = vi.hoisted(() => ({
   profileCtx: {
     profile: {
-      driver: "openclaw" as const,
+      driver: "openclaw" as "extension" | "openclaw",
       name: "openclaw",
       cdpUrl: "http://127.0.0.1:18800",
+      cdpHost: "127.0.0.1",
       cdpIsLoopback: true,
+      headless: false,
     },
     ensureTabAvailable: vi.fn(async () => ({
       targetId: "7",
@@ -29,6 +31,8 @@ const routeState = vi.hoisted(() => ({
 }));
 
 const cdp = vi.hoisted(() => ({
+  readCdpTargetCrashState: async () => false,
+  captureScreenshot: vi.fn(),
   getDocumentIdentitiesViaCdp: vi.fn<
     (_opts?: unknown) => Promise<{ mainFrame?: string; frameTree?: string }>
   >(async () => ({ mainFrame: "cdp:test-document", frameTree: "cdp:test-tree" })),
@@ -45,6 +49,22 @@ const playwright = vi.hoisted(() => ({
   module: null as null | Record<string, ReturnType<typeof vi.fn>>,
 }));
 
+const browserRuntime = vi.hoisted(() => ({
+  profiles: new Map<
+    string,
+    {
+      running: { headless?: boolean; headlessSource?: string } | null;
+      externalBrowserMode?: { browserWebSocketUrl: string; headless: Promise<boolean | undefined> };
+    }
+  >(),
+}));
+const pwMocks = vi.hoisted(() => ({
+  screenshot: false,
+  connected: false,
+  hasCachedPlaywrightBrowserConnection: vi.fn(() => pwMocks.connected),
+  takeScreenshotViaPlaywright: vi.fn(async () => ({ buffer: Buffer.from("owned screenshot") })),
+}));
+
 const navigation = vi.hoisted(() => ({
   assertBrowserNavigationAllowed: vi.fn(async () => {}),
   assertBrowserNavigationResultAllowed: vi.fn(async (): Promise<void> => {}),
@@ -54,12 +74,11 @@ const navigation = vi.hoisted(() => ({
 // mock-isolation: Supply this suite's synthetic Playwright module without process-wide browser state.
 vi.mock("../pw-ai-module.js", () => ({
   getPwAiModule: vi.fn(async () => playwright.module),
-  getLoadedPwAiModule: () => null,
+  getLoadedPwAiModule: () => (pwMocks.screenshot ? pwMocks : null),
 }));
 
 // mock-isolation: Keep managed snapshot capture in the synthetic CDP fixture, not a live browser.
 vi.mock("../cdp.js", () => ({
-  captureScreenshot: vi.fn(),
   ...cdp,
 }));
 
@@ -73,6 +92,7 @@ vi.mock("../chrome-mcp.js", () => ({
 // mock-isolation: Observe navigation policy checks without resolving or connecting fixture URLs.
 vi.mock("../navigation-guard.js", () => navigation);
 
+// mock-isolation: Supply synthetic profile and tab ownership without starting a browser service.
 vi.mock("./agent.shared.js", () => ({
   browserNavigationPolicyForProfile: vi.fn(() => ({
     ssrfPolicy: { dangerouslyAllowPrivateNetwork: false },
@@ -85,10 +105,28 @@ vi.mock("./agent.shared.js", () => ({
     },
   ),
   readBody: vi.fn((req: BrowserRequest) => req.body ?? {}),
-  requirePwAi: vi.fn(async () => null),
+  requirePwAi: vi.fn(async () => (pwMocks.screenshot ? pwMocks : null)),
   resolveProfileContext: vi.fn(() => routeState.profileCtx),
   withPlaywrightRouteContext: vi.fn(),
-  withRouteTabContext: vi.fn(),
+  withRouteTabContext: vi.fn(
+    async (params: {
+      run: (ctx: {
+        profileCtx: typeof routeState.profileCtx;
+        tab: { targetId: string; url: string; wsUrl: string; wsLookup: typeof tabLookup };
+        cdpUrl: string;
+      }) => Promise<void>;
+    }) =>
+      await params.run({
+        profileCtx: routeState.profileCtx,
+        tab: {
+          targetId: "tab-1",
+          url: "https://example.com",
+          wsUrl: "ws://127.0.0.1:18800/devtools/page/tab-1",
+          wsLookup: tabLookup,
+        },
+        cdpUrl: "http://127.0.0.1:18800",
+      }),
+  ),
 }));
 
 const { registerBrowserAgentSnapshotRoutes } = await import("./agent.snapshot.js");
@@ -98,6 +136,7 @@ const blocked = "browser navigation blocked by policy";
 const changed = "Frame changed while its browser snapshot was being captured; retry.";
 const roleQuery = { format: "ai", interactive: "true" };
 const snapshotState = () => ({
+  profiles: browserRuntime.profiles,
   resolved: { ssrfPolicy: { dangerouslyAllowPrivateNetwork: false } },
 });
 const dialogState = (pending: { id: string; message: string }[] = []) => ({
@@ -135,6 +174,7 @@ function createPwModule(overrides: Record<string, ReturnType<typeof vi.fn>> = {}
 describe("local-managed browser snapshot routes", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    pwMocks.screenshot = false;
     cdp.getDocumentIdentitiesViaCdp.mockReset();
     cdp.snapshotRoleViaCdp.mockReset();
     playwright.module = null;
@@ -174,6 +214,7 @@ describe("local-managed browser snapshot routes", () => {
     );
     expect(pw.storeSnapshotRefsViaPlaywright).toHaveBeenCalledWith({
       ...target,
+      cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
       expectedDocumentIdentity: "pw:test-document",
       refs: { e1: { role: "link", name: "private" } },
       signal: expect.any(AbortSignal),
@@ -236,6 +277,7 @@ describe("local-managed browser snapshot routes", () => {
     expect(response.statusCode).toBe(200);
     expect(snapshotRoleViaPlaywright).toHaveBeenCalledWith({
       ...target,
+      cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
       refsMode: "aria",
       signal: expect.any(AbortSignal),
       ssrfPolicy: { dangerouslyAllowPrivateNetwork: false },
@@ -330,5 +372,102 @@ describe("captureBrowserOperationTarget", () => {
     });
     expect(await resolveRelayTarget?.()).toBeUndefined();
     expect(await outcome("unrelated-999")).toBe("old-123");
+  });
+});
+
+async function screenshot(body: Record<string, unknown> = {}) {
+  const { app, postHandlers } = createBrowserRouteApp();
+  registerBrowserAgentSnapshotRoutes(app, {
+    state: () => ({ resolved: { extraArgs: [] }, profiles: browserRuntime.profiles }),
+  } as never);
+  return await runRoute(postHandlers.get("/screenshot"), { body: { type: "png", ...body } });
+}
+
+describe("browser agent snapshot timeout routing", () => {
+  beforeEach(() => {
+    pwMocks.screenshot = true;
+    cdp.captureScreenshot.mockReset();
+    routeState.profileCtx.profile.driver = "openclaw";
+    routeState.profileCtx.profile.headless = false;
+    browserRuntime.profiles.clear();
+    pwMocks.connected = false;
+    pwMocks.takeScreenshotViaPlaywright.mockClear();
+  });
+
+  it("uses the existing Playwright viewport owner even when the tab has a CDP URL", async () => {
+    pwMocks.connected = true;
+    cdp.captureScreenshot.mockRejectedValueOnce(new Error("fresh CDP loses the viewport"));
+    const response = await screenshot({ timeoutMs: 4321 });
+    expect(response.statusCode).toBe(200);
+    expect(pwMocks.takeScreenshotViaPlaywright).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cdpUrl: "http://127.0.0.1:18800",
+        targetId: "tab-1",
+        timeoutMs: 4321,
+      }),
+    );
+    expect(cdp.captureScreenshot).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "headed launched browser", running: { headless: false, headlessSource: "request" } },
+    { name: "observed headed external browser", running: null },
+  ])("passes the actual launch mode for $name", async ({ running }) => {
+    routeState.profileCtx.profile.headless = true;
+    browserRuntime.profiles.set(routeState.profileCtx.profile.name, {
+      running,
+      ...(running === null
+        ? {
+            externalBrowserMode: {
+              browserWebSocketUrl: "ws://127.0.0.1:18800/devtools/browser/test-browser",
+              headless: Promise.resolve(false),
+            },
+          }
+        : {}),
+    });
+    cdp.captureScreenshot.mockResolvedValueOnce(Buffer.from("png"));
+    const response = await screenshot();
+    expect(response.statusCode).toBe(200);
+    expect(cdp.captureScreenshot).toHaveBeenCalledWith(
+      expect.objectContaining({ headless: false }),
+    );
+    pwMocks.connected = true;
+    expect((await screenshot()).statusCode).toBe(200);
+    expect(pwMocks.takeScreenshotViaPlaywright).toHaveBeenCalledWith(
+      expect.objectContaining({ headless: false }),
+    );
+  });
+
+  it("passes headed mode for an extension relay profile, whose launch mode is never observed", async () => {
+    routeState.profileCtx.profile.driver = "extension";
+    routeState.profileCtx.profile.headless = false;
+    browserRuntime.profiles.set(routeState.profileCtx.profile.name, { running: null });
+    cdp.captureScreenshot.mockResolvedValueOnce(Buffer.from("png"));
+    expect((await screenshot()).statusCode).toBe(200);
+    expect(cdp.captureScreenshot).toHaveBeenCalledWith(
+      expect.objectContaining({ headless: false }),
+    );
+    pwMocks.connected = true;
+    expect((await screenshot()).statusCode).toBe(200);
+    expect(pwMocks.takeScreenshotViaPlaywright).toHaveBeenCalledWith(
+      expect.objectContaining({ headless: false }),
+    );
+  });
+
+  it("keeps an unobserved non-extension profile unresolved so headless captures still activate", async () => {
+    routeState.profileCtx.profile.driver = "openclaw";
+    routeState.profileCtx.profile.headless = false;
+    browserRuntime.profiles.set(routeState.profileCtx.profile.name, { running: null });
+    cdp.captureScreenshot.mockResolvedValueOnce(Buffer.from("png"));
+    expect((await screenshot()).statusCode).toBe(200);
+    const capture = cdp.captureScreenshot.mock.calls[0]?.[0] as { headless?: boolean } | undefined;
+    expect(capture?.headless).toBeUndefined();
+  });
+
+  it("rejects loose screenshot timeoutMs values before dispatching", async () => {
+    const response = await screenshot({ timeoutMs: "1e3" });
+    expect(response.statusCode).toBe(400);
+    expect(response.body).toEqual({ error: "timeoutMs must be a positive integer." });
+    expect(cdp.captureScreenshot).not.toHaveBeenCalled();
   });
 });

@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { createReadStream, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { isBuiltin, registerHooks } from "node:module";
 import path from "node:path";
-import { pipeline } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { list as listTar, Parser } from "tar";
-import { toErrorObject } from "./error-format.mts";
+import { list as listTar } from "tar/raw";
 import { hashFile } from "./gateway-bench-installed-package.ts";
 import { PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH } from "./package-lifecycle-marker.mjs";
 import { isRecord } from "./record-shared.mjs";
@@ -25,17 +23,16 @@ export async function verifyPackageMember(packageRoot: string, tarball: string, 
   let matches = 0;
   let sha256: string | undefined;
   // Read drive-letter paths directly; GNU tar can interpret them as remote hosts.
-  const parser = new Parser({
+  await listTar({
     file: tarball,
     strict: true,
     // The member byte ceiling owns this verifier's limit, including compressible files.
     maxDecompressionRatio: Infinity,
     filter: (name) => name === `package/${relative}`,
-    onReadEntry(entry) {
+    async onEntry(entry) {
       matches += 1;
       if (matches !== 1) {
-        parser.abort(new Error(`Expected one package member: ${relative}`));
-        return;
+        throw new Error(`Expected one package member: ${relative}`);
       }
       if (
         entry.type !== "File" ||
@@ -43,36 +40,22 @@ export async function verifyPackageMember(packageRoot: string, tarball: string, 
         entry.size < 0 ||
         entry.size > maxBytes
       ) {
-        parser.abort(
-          new Error(`Expected a regular package member within ${maxBytes} bytes: ${relative}`),
-        );
-        return;
+        throw new Error(`Expected a regular package member within ${maxBytes} bytes: ${relative}`);
       }
       const hash = createHash("sha256");
       let bytes = 0;
-      entry.on("data", (chunk: Buffer) => {
+      for await (const chunk of entry.body) {
         bytes += chunk.length;
         if (bytes > maxBytes) {
-          parser.abort(new Error(`Package member exceeds ${maxBytes} bytes: ${relative}`));
-          return;
+          throw new Error(`Package member exceeds ${maxBytes} bytes: ${relative}`);
         }
         hash.update(chunk);
-      });
-      entry.on("end", () => {
-        if (bytes === entry.size && bytes <= maxBytes) {
-          sha256 = hash.digest("hex");
-        }
-      });
-      entry.resume();
+      }
+      if (bytes === entry.size && bytes <= maxBytes) {
+        sha256 = hash.digest("hex");
+      }
     },
   });
-  try {
-    await pipeline(createReadStream(tarball, { highWaterMark: 16 * 1024 * 1024 }), parser);
-  } catch (error) {
-    // Parser has no destroy method; also release its decompressor on input failure.
-    parser.abort(toErrorObject(error, "Package archive verification failed"));
-    throw error;
-  }
   assert.equal(matches, 1, `Expected one package member: ${relative}`);
   assert.ok(sha256, `Expected a regular package member within ${maxBytes} bytes: ${relative}`);
   assert.equal(
@@ -96,7 +79,7 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
   await listTar({
     file: tarball,
     strict: true,
-    onReadEntry(entry) {
+    async onEntry(entry) {
       const parts = entry.path.replace(/\/$/u, "").split("/");
       if (
         parts.shift() !== "package" ||
@@ -121,10 +104,10 @@ export async function createPackagedOwnerLoader(installedRoot: string, tarball: 
       const binding = { file: relative, sha256: "" };
       bindings.set(relative, binding);
       const hash = createHash("sha256");
-      entry.on("data", (chunk: Buffer) => hash.update(chunk));
-      entry.on("end", () => {
-        binding.sha256 = hash.digest("hex");
-      });
+      for await (const chunk of entry.body) {
+        hash.update(chunk);
+      }
+      binding.sha256 = hash.digest("hex");
     },
   });
   assert.equal(errors.length, 0, errors.join("\n"));

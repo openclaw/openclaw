@@ -5,7 +5,11 @@ import { closedObject } from "./closed-object.js";
 import { ErrorShapeSchema } from "./error-shape.js";
 import { NonEmptyString, SessionLabelString } from "./primitives.js";
 import { SessionCommunicationPatchSchema } from "./sessions-communication.js";
-import { SessionPermissionModeSchema, SessionToolOverridesSchema } from "./sessions-row.js";
+import {
+  CyberAccessProgramSchema,
+  SessionPermissionModeSchema,
+  SessionToolOverridesSchema,
+} from "./sessions-row.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
 export const SESSIONS_PATCH_MANY_MAX_TARGETS = 100;
@@ -41,6 +45,7 @@ const SessionsPatchMutationProperties = {
   ),
   ttlMinutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 120 })),
   archived: Type.Optional(Type.Boolean()),
+  requestArchiveUndo: Type.Optional(Type.Literal(true)),
   pinned: Type.Optional(Type.Boolean()),
   /** Independent sidebar placement without changing origin or execution ownership. */
   sidebarRoot: Type.Optional(Type.Boolean()),
@@ -55,6 +60,7 @@ const SessionsPatchMutationProperties = {
   ),
   contextWindow: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   thinkingLevel: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
+  cyberAccessProgram: Type.Optional(Type.Union([CyberAccessProgramSchema, Type.Null()])),
   fastMode: Type.Optional(
     Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast"), Type.Null()]),
   ),
@@ -118,13 +124,27 @@ const SessionOrganizationExpectations = {
   ),
 };
 
+/** Complete wire shape permitted by the target-bound permission-narrowing operation. */
+export const SessionPermissionNarrowingPatchFields = [
+  "key",
+  "agentId",
+  "expectedSessionId",
+  "expectedLifecycleRevision",
+  "expectedPermissionMode",
+  "permissionMode",
+] as const satisfies readonly (keyof Static<typeof SessionsPatchParamsSchema>)[];
+
 /** Mutable per-session preferences and routing metadata. */
 export const SessionsPatchParamsSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
+  archiveUndoToken: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  /** Ordinary single Restore may compare the archived occurrence before recreating a checkout. */
+  expectedArchivedAt: Type.Optional(Type.Integer({ minimum: 0 })),
   /** Reject the mutation if the session was reset or replaced before it commits. */
   expectedSessionId: Type.Optional(NonEmptyString),
-  expectedLifecycleRevision: Type.Optional(NonEmptyString),
+  /** null asserts a legacy row with no recorded lifecycle revision. */
+  expectedLifecycleRevision: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedPermissionMode: Type.Optional(Type.Union([SessionPermissionModeSchema, Type.Null()])),
   expectedSandboxMode: Type.Optional(Type.Union([Type.Literal("off"), Type.Null()])),
   expectedNativeRuntimeConsent: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
@@ -146,10 +166,12 @@ export const SessionsPatchMutationSchema = Type.Object(SessionsPatchMutationProp
 
 export const SessionsPatchManyTargetSchema = closedObject({
   key: NonEmptyString,
+  expectedMarkedUnreadAt: ExpectedMarkedUnreadAt,
   ...SessionOrganizationExpectations,
   agentId: Type.Optional(NonEmptyString),
   expectedSessionId: Type.Optional(NonEmptyString),
-  expectedLifecycleRevision: Type.Optional(NonEmptyString),
+  /** null asserts a legacy row with no recorded lifecycle revision. */
+  expectedLifecycleRevision: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedSandboxMode: Type.Optional(Type.Union([Type.Literal("off"), Type.Null()])),
   expectedPermissionMode: Type.Optional(Type.Union([SessionPermissionModeSchema, Type.Null()])),
   expectedNativeRuntimeConsent: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
@@ -173,6 +195,7 @@ export const SessionsPatchManyResultSchema = closedObject({
     Type.Union([
       closedObject({
         ok: Type.Literal(true),
+        archiveUndoToken: Type.Optional(NonEmptyString),
         ...SessionsPatchManyOutcomeIdentitySchema,
       }),
       closedObject({

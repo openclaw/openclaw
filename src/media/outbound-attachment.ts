@@ -10,18 +10,23 @@ export async function resolveOutboundAttachmentFromUrl(
     mediaAccess?: OutboundMediaAccess;
     localRoots?: readonly string[];
     readFile?: (filePath: string) => Promise<Buffer>;
+    /** Additional native-read confinement selected by the source owner. */
+    sourceRoot?: string;
+    /** Host-selected publication intent; does not grant file-read or delivery authority. */
+    htmlPublication?: "explicit";
   },
 ): Promise<{ path: string; contentType?: string }> {
   const { loadWebMedia, markTrustedGeneratedHtmlPath } = await import("./web-media.js");
-  const media = await loadWebMedia(
-    mediaUrl,
-    buildOutboundMediaLoadOptions({
+  const media = await loadWebMedia(mediaUrl, {
+    ...buildOutboundMediaLoadOptions({
       maxBytes,
       mediaAccess: options?.mediaAccess,
       mediaLocalRoots: options?.localRoots,
       mediaReadFile: options?.readFile,
     }),
-  );
+    htmlPublication: options?.htmlPublication,
+    sourceRoot: options?.sourceRoot,
+  });
   // Preserve source file names so outbound attachments keep useful names after UUID staging.
   const saved = await saveMediaBuffer(
     media.buffer,

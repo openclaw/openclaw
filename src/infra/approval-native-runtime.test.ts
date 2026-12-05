@@ -1,7 +1,16 @@
-// Covers native approval runtime delivery and resolution.
+import { text } from "node:stream/consumers";
+import { withServer } from "openclaw/plugin-sdk/test-env";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChannelApprovalNativeAdapter } from "../channels/plugins/types.adapters.js";
+import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createChannelApprovalHandlerFromCapability } from "./approval-handler-runtime.js";
+// Covers native approval runtime delivery and resolution.
+import {
+  createExecRequest,
+  createSystemAgentChangeRequest,
+} from "./approval-handler.test-helpers.js";
 import { createChannelNativeApprovalRuntime as createChannelNativeApprovalRuntimeRaw } from "./approval-native-runtime.js";
 
 const hoisted = vi.hoisted(() => ({
@@ -33,21 +42,21 @@ vi.mock("../../packages/gateway-client/src/readiness.js", () => ({
   startGatewayClientWhenEventLoopReady: hoisted.startGatewayClientWhenEventLoopReady,
 }));
 
-const execRequest = {
-  id: "approval-1",
-  request: {
-    command: "uname -a",
-  },
-  createdAtMs: 0,
-  expiresAtMs: 120_000,
-};
+const execRequest = createExecRequest("approval-1", "uname -a", 0, 120_000);
 
 const approvalRuntimes: Array<ReturnType<typeof createChannelNativeApprovalRuntimeRaw>> = [];
 
 function createChannelNativeApprovalRuntime(
-  params: Parameters<typeof createChannelNativeApprovalRuntimeRaw>[0],
+  params: Omit<
+    Parameters<typeof createChannelNativeApprovalRuntimeRaw>[0],
+    "clientDisplayName" | "isConfigured"
+  >,
 ) {
-  const runtime = createChannelNativeApprovalRuntimeRaw(params);
+  const runtime = createChannelNativeApprovalRuntimeRaw({
+    ...params,
+    clientDisplayName: "Test",
+    isConfigured: () => true,
+  });
   approvalRuntimes.push(runtime);
   return runtime;
 }
@@ -62,12 +71,69 @@ afterEach(async () => {
 
 const requireRecord = createRequireRecord("record", "expected-non-array-record");
 
-function mockCallArg(mock: ReturnType<typeof vi.fn>, index = 0): Record<string, unknown> {
-  const arg = mock.mock.calls[index]?.[0];
+function mockCallArg(mock: ReturnType<typeof vi.fn>): Record<string, unknown> {
+  const arg = mock.mock.calls[0]?.[0];
   return requireRecord(arg);
 }
 
 describe("createChannelNativeApprovalRuntime", () => {
+  it("does not repeat a Slack approval or send a fallback after the card response is lost", async () => {
+    const options = { retryConfig: { retries: 1, minTimeout: 1 } };
+    const { slackPlugin, createSlackWebClient } = await loadBundledPluginFacade<{
+      slackPlugin: ChannelPlugin;
+      createSlackWebClient: (token: string, config: typeof options) => unknown;
+    }>({ pluginId: "slack", artifactBasename: "api" });
+    const requests: Promise<string>[] = [];
+    await withServer(
+      (req) => {
+        requests.push(text(req));
+        req.once("end", () => req.socket.destroy());
+      },
+      async (url) => {
+        vi.stubEnv("SLACK_API_URL", url + "/api/");
+        const client = createSlackWebClient("xoxb-test", options);
+        const handler = await createChannelApprovalHandlerFromCapability({
+          label: "test/slack",
+          clientDisplayName: "Test",
+          channel: "slack",
+          channelLabel: "Slack",
+          accountId: "default",
+          capability: slackPlugin.approvalCapability,
+          cfg: {
+            channels: {
+              slack: {
+                botToken: "xoxb-test",
+                appToken: "xapp-test",
+                execApprovals: { enabled: true, approvers: ["U123OWNER"], target: "channel" },
+              },
+            },
+          },
+          context: { app: { client }, workspaceTeamId: "TWORKSPACE" },
+        });
+        expect.assert(handler);
+        try {
+          await handler.start();
+          await handler.handleRequested({
+            ...execRequest,
+            expiresAtMs: Date.now() + 60_000,
+            request: {
+              ...execRequest.request,
+              turnSourceChannel: "slack",
+              turnSourceTo: "channel:C123",
+              turnSourceAccountId: "default",
+            },
+          });
+          const forms = (await Promise.all(requests)).map((raw) => new URLSearchParams(raw));
+          expect(forms.map((form) => form.has("blocks") && form.get("channel"))).toEqual(["C123"]);
+          expect(hoisted.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+        } finally {
+          await handler.stop();
+          vi.unstubAllEnvs();
+        }
+      },
+    );
+  });
+
   it("dedupes converged prepared targets", async () => {
     vi.useFakeTimers();
     const adapter: ChannelApprovalNativeAdapter = {
@@ -107,11 +173,9 @@ describe("createChannelNativeApprovalRuntime", () => {
 
     const runtime = createChannelNativeApprovalRuntime({
       label: "test/native-runtime-dedupe",
-      clientDisplayName: "Test",
       cfg: {} as never,
       nowMs: () => 0,
       nativeAdapter: adapter,
-      isConfigured: () => true,
       shouldHandle: () => true,
       buildPendingContent: () => "pending exec",
       prepareTarget,
@@ -154,11 +218,9 @@ describe("createChannelNativeApprovalRuntime", () => {
 
     const runtime = createChannelNativeApprovalRuntime({
       label: "test/native-runtime-delivery-failure",
-      clientDisplayName: "Test",
       cfg: {} as never,
       nowMs: () => 0,
       nativeAdapter: adapter,
-      isConfigured: () => true,
       shouldHandle: () => true,
       buildPendingContent: () => "pending exec",
       prepareTarget: ({ plannedTarget }) => ({
@@ -183,7 +245,6 @@ describe("createChannelNativeApprovalRuntime", () => {
     const finalizeExpired = vi.fn().mockResolvedValue(undefined);
     const runtime = createChannelNativeApprovalRuntime({
       label: "test/system-agent-native-runtime",
-      clientDisplayName: "Test",
       channel: "telegram",
       channelLabel: "Telegram",
       cfg: {} as never,
@@ -198,7 +259,6 @@ describe("createChannelNativeApprovalRuntime", () => {
         }),
         resolveOriginTarget: () => ({ to: "123" }),
       },
-      isConfigured: () => true,
       shouldHandle: vi.fn().mockReturnValue(true),
       buildPendingContent: vi.fn().mockResolvedValue({ text: "pending" }),
       prepareTarget: ({ plannedTarget }) => ({
@@ -212,14 +272,7 @@ describe("createChannelNativeApprovalRuntime", () => {
 
     await runtime.handleRequested({
       id: "system-agent:native-1",
-      request: {
-        title: "OpenClaw change",
-        description: "restart the Gateway",
-        command: "restart the Gateway",
-        proposalHash: "a".repeat(64),
-        allowedDecisions: ["allow-once", "deny"],
-        sessionId: "delegation-1",
-      },
+      request: createSystemAgentChangeRequest("delegation-1"),
       createdAtMs: 0,
       expiresAtMs: 2_000,
     });
@@ -254,7 +307,6 @@ describe("createChannelNativeApprovalRuntime", () => {
     const finalizeResolved = vi.fn().mockResolvedValue(undefined);
     const runtime = createChannelNativeApprovalRuntime({
       label: "test/native-runtime",
-      clientDisplayName: "Test",
       channel: "telegram",
       channelLabel: "Telegram",
       cfg: {} as never,
@@ -264,7 +316,6 @@ describe("createChannelNativeApprovalRuntime", () => {
         describeDeliveryCapabilities,
         resolveApproverDmTargets,
       },
-      isConfigured: () => true,
       shouldHandle: () => true,
       buildPendingContent,
       prepareTarget,
@@ -340,10 +391,8 @@ describe("createChannelNativeApprovalRuntime", () => {
     const buildPendingContent = vi.fn().mockResolvedValue("pending");
     const runtime = createChannelNativeApprovalRuntime({
       label: "test/native-runtime-legacy-kind",
-      clientDisplayName: "Test",
       cfg: {} as never,
       resolveApprovalKind,
-      isConfigured: () => true,
       shouldHandle: () => true,
       buildPendingContent,
       prepareTarget: async () => null,
@@ -372,7 +421,6 @@ describe("createChannelNativeApprovalRuntime", () => {
   it("sends route notices over least-privilege gateway calls", async () => {
     const runtime = createChannelNativeApprovalRuntime({
       label: "test/native-runtime-route-notice",
-      clientDisplayName: "Test",
       channel: "slack",
       channelLabel: "Slack",
       cfg: { gateway: { auth: { token: "configured-token" } } } as never,
@@ -391,7 +439,6 @@ describe("createChannelNativeApprovalRuntime", () => {
         }),
         resolveApproverDmTargets: async () => [{ to: "user:owner" }],
       },
-      isConfigured: () => true,
       shouldHandle: () => true,
       buildPendingContent: async () => "pending exec",
       prepareTarget: async ({ plannedTarget }) => ({
@@ -443,7 +490,6 @@ describe("createChannelNativeApprovalRuntime", () => {
     const finalizeExpired = vi.fn().mockResolvedValue(undefined);
     const runtime = createChannelNativeApprovalRuntime({
       label: "test/native-runtime-expiry",
-      clientDisplayName: "Test",
       channel: "telegram",
       channelLabel: "Telegram",
       cfg: {} as never,
@@ -457,7 +503,6 @@ describe("createChannelNativeApprovalRuntime", () => {
         }),
         resolveApproverDmTargets: async () => [{ to: "owner" }],
       },
-      isConfigured: () => true,
       shouldHandle: () => true,
       buildPendingContent: async () => "pending exec",
       prepareTarget: async () => ({

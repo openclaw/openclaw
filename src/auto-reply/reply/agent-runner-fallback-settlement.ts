@@ -1,14 +1,18 @@
 import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { isContextOverflowError } from "../../agents/failover/context-overflow.js";
+import { isProviderRequestSizeCeilingError } from "../../agents/failover/message-patterns.js";
 import {
   PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE,
   renderControlUiAgentFailureCopy,
 } from "../../agents/failover/user-copy.js";
-import { resolveReplyExpectation } from "../../agents/reply-completion.js";
-import { logVerbose } from "../../globals.js";
+import {
+  isHostMissingReplyNoticeText,
+  resolveReplyExpectation,
+} from "../../agents/reply-completion.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { defaultRuntime } from "../../runtime.js";
+import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import { resolveSourceReplyPolicy } from "./agent-runner-core.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
@@ -42,16 +46,10 @@ export async function settleAgentFallbackCycle(params: {
       ? cycle.state.pendingLifecycleTerminal.backstop
       : undefined;
   cycle.state.pendingLifecycleTerminal = undefined;
-  if (
-    !resolveReplyOperationAbortReason(turn.replyOperation) &&
-    (await turn.isRestartRecoveryArmed?.())
-  ) {
-    turn.replyOperation?.abortForRestart();
-  }
   const abortReason = resolveReplyOperationAbortReason(turn.replyOperation);
   if (abortReason) {
     settledLifecycleTerminal?.emit("end", runResult, terminalMetadata);
-    await drainPendingToolTasks({ tasks: turn.pendingToolTasks, onTimeout: logVerbose });
+    await drainPendingToolTasks({ tasks: turn.pendingToolTasks });
     return { kind: "aborted", reason: abortReason };
   }
   cycle.commitTerminalOutcome();
@@ -71,10 +69,19 @@ export async function settleAgentFallbackCycle(params: {
   const userFacingErrorPayload = runResult.payloads?.find(
     (payload) => payload.isError === true && payload.text !== undefined,
   )?.text;
+  const hostMissingReplyError = isHostMissingReplyNoticeText(embeddedError?.message)
+    ? embeddedError?.message
+    : undefined;
+  const deferredTerminal = resolveDeferredLifecycleTerminal(
+    runResult,
+    deferredLifecycleError,
+    terminalMetadata,
+  );
   // The timeout owner distinguishes its diagnostic from earlier tool failures.
   const terminalErrorMessage =
-    deferredLifecycleError ??
+    deferredTerminal.error ??
     (terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload) ??
+    hostMissingReplyError ??
     (embeddedError ? "Agent run failed" : undefined);
   const emitSettledLifecycleError = (error: Error, extraData?: Record<string, unknown>) => {
     if (settledLifecycleTerminal) {
@@ -95,25 +102,37 @@ export async function settleAgentFallbackCycle(params: {
       },
     });
   };
-  const isCompactionFailure = embeddedError && isContextOverflowError(embeddedError.message);
-  if (isCompactionFailure || embeddedError?.kind === "role_ordering") {
+  if (
+    userFacingErrorPayload &&
+    (embeddedError?.kind === "context_overflow" || embeddedError?.kind === "compaction_failure") &&
+    isProviderRequestSizeCeilingError(embeddedError.message)
+  ) {
+    emitSettledLifecycleError(new Error(userFacingErrorPayload), {
+      ...terminalMetadata,
+      errorNotice: userFacingErrorPayload,
+      summaryAsTitle: true,
+    });
+    turn.replyOperation?.fail("run_failed", embeddedError);
+    return {
+      kind: "final",
+      payload: markAgentRunFailureReplyPayload({ text: userFacingErrorPayload }),
+      postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
+    };
+  }
+  const isContextOverflow =
+    embeddedError &&
+    embeddedError.kind !== "compaction_failure" &&
+    isContextOverflowError(embeddedError.message);
+  if (isContextOverflow || embeddedError?.kind === "role_ordering") {
     emitSettledLifecycleError(new Error(terminalErrorMessage ?? "Agent run failed"));
-    if (isCompactionFailure) {
+    if (isContextOverflow) {
       defaultRuntime.error(
         `Auto-compaction failed (${embeddedError.message}). Preserving existing session mapping for ${turn.sessionKey ?? turn.followupRun.run.sessionId}.`,
       );
     }
     turn.replyOperation?.fail("run_failed", embeddedError);
-    const text = isCompactionFailure
-      ? buildContextOverflowRecoveryText({
-          cfg: cycle.runtimeConfig,
-          agentId: turn.followupRun.run.agentId,
-          primaryProvider: turn.followupRun.run.provider,
-          primaryModel: turn.followupRun.run.model,
-          runtimeProvider: cycle.state.attemptedRuntimeProvider,
-          runtimeModel: cycle.state.attemptedRuntimeModel,
-          activeSessionEntry: turn.getActiveSessionEntry(),
-        })
+    const text = isContextOverflow
+      ? buildContextOverflowRecoveryText()
       : cycle.shouldSurfaceToControlUi
         ? renderControlUiAgentFailureCopy()
         : PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE;
@@ -141,11 +160,14 @@ export async function settleAgentFallbackCycle(params: {
   const privateFinalTerminalReply =
     !hasPendingContinuation &&
     isStrandedPrivateMessageToolFinal({
-      replyExpectation: resolveReplyExpectation(turn.followupRun.run),
+      replyExpectation: resolveReplyExpectation({
+        ...turn.followupRun.run,
+        replyOperation: turn.replyOperation,
+        scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
+      }),
       sourceReplyDeliveryMode: sourceReplyPolicy?.sourceReplyDeliveryMode,
       sendPolicyDenied: sourceReplyPolicy?.sendPolicyDenied === true,
       successfulSourceReplyDelivery,
-      isHeartbeat: turn.isHeartbeat,
       isRoomEvent: turn.sessionCtx.InboundEventKind === "room_event",
       terminalReply: runResult.meta?.terminalReply,
     })
@@ -170,7 +192,7 @@ export async function settleAgentFallbackCycle(params: {
     ) {
       cycle.modelPatch.captureFailure(embeddedError ?? terminalError);
     }
-    emitSettledLifecycleError(terminalError, terminalMetadata);
+    emitSettledLifecycleError(terminalError, deferredTerminal.metadata);
     turn.replyOperation?.fail("run_failed", terminalError);
   } else {
     if (privateFinalTerminalReply) {

@@ -1,18 +1,24 @@
+import {
+  buildMediaGenerationNormalizationMetadata,
+  normalizeDurationToClosestMax,
+} from "../../packages/media-generation-core/src/normalization.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentModelTimeoutMsValue } from "../config/model-input.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { createMediaProviderLookup } from "../media-generation/provider-registry.js";
 import type {
   getMusicGenerationProvider,
   listMusicGenerationProviders,
 } from "../media-generation/registry.js";
 import {
-  buildMediaGenerationNormalizationMetadata,
-  normalizeDurationToClosestMax,
   resolveReferenceImageCapabilityError,
   runMediaGenerationCandidates,
 } from "../media-generation/runtime-shared.js";
 import { withAcquiredPluginCapabilityProviders } from "../plugins/capability-provider-acquisition.js";
-import { resolveMusicGenerationModeCapabilities } from "./capabilities.js";
+import { createCapabilityProviderLookup } from "../plugins/provider-registry-shared.js";
+import {
+  resolveMusicGenerationModeCapabilities,
+  validateMusicGenerationDuration,
+} from "./capabilities.js";
 import type { GenerateMusicParams, GenerateMusicRuntimeResult } from "./runtime-types.js";
 import type {
   MusicGenerationIgnoredOverride,
@@ -23,27 +29,35 @@ import type {
 const log = createSubsystemLogger("music-generation");
 
 type MusicGenerationRuntimeDeps = {
-  getProvider: typeof getMusicGenerationProvider;
-  listProviders: typeof listMusicGenerationProviders;
+  getProvider?: typeof getMusicGenerationProvider;
+  listProviders?: typeof listMusicGenerationProviders;
+  /** The requester's admitted authority for tool and Gateway callers. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 /** Generate music with provider fallback and capability-aware request normalization. */
 export async function generateMusic(
   params: GenerateMusicParams,
-  deps?: MusicGenerationRuntimeDeps,
+  deps: MusicGenerationRuntimeDeps = {},
 ): Promise<GenerateMusicRuntimeResult> {
-  if (deps) {
-    return runMusicGeneration(params, deps);
+  const { getProvider, listProviders, operatorAuthority } = deps;
+  if (getProvider && listProviders) {
+    return runMusicGeneration(params, { getProvider, listProviders, operatorAuthority });
   }
   return withAcquiredPluginCapabilityProviders(
     { key: "musicGenerationProviders", cfg: params.cfg },
-    (providers) => runMusicGeneration(params, createMediaProviderLookup(providers)),
+    (providers) =>
+      runMusicGeneration(params, {
+        ...createCapabilityProviderLookup(providers),
+        operatorAuthority,
+      }),
   );
 }
 
 async function runMusicGeneration(
   params: GenerateMusicParams,
-  deps: MusicGenerationRuntimeDeps,
+  deps: Required<Pick<MusicGenerationRuntimeDeps, "getProvider" | "listProviders">> &
+    Pick<MusicGenerationRuntimeDeps, "operatorAuthority">,
 ): Promise<GenerateMusicRuntimeResult> {
   const timeoutMs =
     params.timeoutMs ??
@@ -54,6 +68,7 @@ async function runMusicGeneration(
     listProviders: deps.listProviders,
     capability: "music",
     getProvider: (providerId) => deps.getProvider(providerId, params.cfg),
+    operatorAuthority: deps.operatorAuthority,
     onFailure: (attempt) => {
       log.warn(
         `music-generation candidate failed: ${attempt.provider}/${attempt.model}: ${attempt.error}`,
@@ -96,10 +111,15 @@ async function runMusicGeneration(
             ignoredOverrides.push({ key: "instrumental", value: instrumental });
             instrumental = undefined;
           }
-          if (typeof durationSeconds === "number" && !caps.supportsDuration) {
+          const exactDuration = validateMusicGenerationDuration({
+            capabilities: caps,
+            model: candidate.model,
+            durationSeconds,
+          });
+          if (!exactDuration && typeof durationSeconds === "number" && !caps.supportsDuration) {
             ignoredOverrides.push({ key: "durationSeconds", value: durationSeconds });
             durationSeconds = undefined;
-          } else if (typeof durationSeconds === "number") {
+          } else if (!exactDuration && typeof durationSeconds === "number") {
             const normalizedDurationSeconds = normalizeDurationToClosestMax(
               durationSeconds,
               caps.maxDurationSeconds,

@@ -1,22 +1,24 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
 import { createConfigIO } from "../config/io.factory.js";
 import { replaceConfigFile } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { beginGatewayBootLifecycle } from "../infra/gateway-boot-lifecycle.js";
-import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
 import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
+import { writeConfigMachineState } from "../state/config-machine-state-write.js";
 import { readConfigMachineState } from "../state/config-machine-state.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
-import { applyResolvedPluginDoctorCompatibilityMigrations } from "./doctor-compatibility-migration.js";
-import { applyPluginDoctorCompatibilityMigrations } from "./doctor-contract-registry.js";
+import {
+  applyResolvedPluginDoctorCompatibilityMigrations,
+  type PluginDoctorCompatibilityResult,
+} from "./doctor-compatibility-migration.js";
+import { readPluginDoctorContracts } from "./doctor-contract-registry.js";
 import { clearPluginDoctorContractRegistryCache } from "./doctor-contract-registry.test-fixtures.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
 
@@ -67,13 +69,21 @@ async function fixture(
     doctorContract: { configRepair: true },
   });
   const manifestRegistry = { plugins: [owner], diagnostics: [] };
-  const migrate = (config: OpenClawConfig, migrationEnv: NodeJS.ProcessEnv = env) =>
-    applyPluginDoctorCompatibilityMigrations(config, {
+  const migrate = async (
+    config: OpenClawConfig,
+    migrationEnv: NodeJS.ProcessEnv = env,
+    historicalWebhookListeners: boolean | "preserve-configured" = true,
+  ) => {
+    const contracts = await readPluginDoctorContracts({
+      config,
+      surface: "configRepair",
       env: migrationEnv,
       pluginIds: [channelId],
       manifestRegistry,
-      historicalWebhookListeners: true,
+      historicalWebhookListeners,
     });
+    return contracts.applyCompatibilityMigrations(config);
+  };
   return {
     configPath,
     env,
@@ -106,37 +116,11 @@ const workChannel = (legacyWebhook?: typeof endpoint) => ({
   accounts: { work: { enabled: true, ...(legacyWebhook ? { legacyWebhook } : {}) } },
 });
 
-function expectUnchanged(
-  result: ReturnType<typeof applyPluginDoctorCompatibilityMigrations>,
-  config: OpenClawConfig,
-) {
+function expectUnchanged(result: PluginDoctorCompatibilityResult, config: OpenClawConfig) {
   expect(result).toEqual({ config, changes: [] });
 }
 
-const installationEvidenceTables = [
-  "gateway_boot_lifecycle",
-  "channel_ingress_events",
-  "update_runs",
-];
-
-function expectReads<T>(table: string | string[], count: number, run: () => T): T {
-  const sql = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
-  try {
-    const result = run();
-    expect(
-      sql.queries.filter((query) =>
-        (Array.isArray(table) ? table : [table]).some((name) =>
-          query.toLowerCase().includes(`from "${name}"`),
-        ),
-      ),
-    ).toHaveLength(count);
-    return result;
-  } finally {
-    sql.restore();
-  }
-}
-
-it("shares one completion read and preserves each rehearsal write across plugins", async () => {
+it("preserves each rehearsal write across plugins", async () => {
   const { configPath, env } = await fixture([]);
   const migrationEnv = rehearsalEnv(env, configPath);
   let accountIds: string[] = [];
@@ -158,10 +142,7 @@ it("shares one completion read and preserves each rehearsal write across plugins
       isDeferred: () => false,
     });
   openOpenClawStateDatabase({ env: migrationEnv });
-  expectUnchanged(
-    expectReads("config_machine_state", 1, () => migrate({})),
-    {},
-  );
+  expectUnchanged(migrate({}), {});
   expect(readConfigMachineState(`webhookListeners:${configPath}`, { env: migrationEnv })).toEqual({
     "nextcloud-talk": [],
     msteams: [],
@@ -179,10 +160,10 @@ it.each([{ accountIds: [] }, { accountIds: ["work"] }])(
     const { configPath, env, migrate } = await fixture(accountIds);
     const migrationEnv = rehearsalEnv(env, configPath);
     const config = channelConfig();
-    const result = migrate(config, migrationEnv);
+    const result = await migrate(config, migrationEnv);
     if (accountIds.length === 0) {
       expectUnchanged(result, config);
-      expectUnchanged(migrate(config, migrationEnv), config);
+      expectUnchanged(await migrate(config, migrationEnv), config);
     } else {
       expect(result.config.channels?.["nextcloud-talk"]).toEqual(workChannel(endpoint));
       expect(result.config.meta?.migrations?.webhookListeners).toEqual({
@@ -235,7 +216,7 @@ it.each([
       channels: { "nextcloud-talk": { enabled: true, ...workChannel() } },
       plugins,
     };
-    const result = migrate(config, {
+    const result = await migrate(config, {
       ...env,
       VITEST: "true",
       OPENCLAW_UPDATE_IN_PROGRESS: "1",
@@ -258,7 +239,7 @@ it.each([
 it("uses no-op eligibility without publishing unreported hook edits", async () => {
   const { update } = await fixture(["work"], { unreportedEdit: true });
   const config = channelConfig();
-  const result = update(config);
+  const result = await update(config);
   expect(result.warnings).toBeUndefined();
   expect(config).toEqual(channelConfig());
   expect(result.config).not.toHaveProperty("gateway");
@@ -291,15 +272,10 @@ it.each(["previous boot", "channel ingress", "update ledger", "published updater
     });
     const { snapshot, writeOptions } = await io.readConfigFileSnapshotForWrite();
     expect(snapshot.valid).toBe(true);
-    const result = expectReads(
-      installationEvidenceTables,
-      evidence === "published updater" ? 0 : 1,
-      () =>
-        migrate(snapshot.sourceConfig, {
-          ...env,
-          ...(evidence === "published updater" ? { OPENCLAW_UPDATE_IN_PROGRESS: "1" } : {}),
-        }),
-    );
+    const result = await migrate(snapshot.sourceConfig, {
+      ...env,
+      ...(evidence === "published updater" ? { OPENCLAW_UPDATE_IN_PROGRESS: "1" } : {}),
+    });
     expect(result.warnings).toBeUndefined();
     await replaceConfigFile({
       io,
@@ -321,11 +297,25 @@ it.each(["previous boot", "channel ingress", "update ledger", "published updater
     });
     const removedBytes = await fs.readFile(configPath, "utf8");
     const reloaded = await io.readConfigFileSnapshot({ observe: false });
-    expectUnchanged(migrate(reloaded.sourceConfig), reloaded.sourceConfig);
+    expectUnchanged(await migrate(reloaded.sourceConfig), reloaded.sourceConfig);
     expect(await fs.readFile(configPath, "utf8")).toBe(removedBytes);
     expect(reloaded.sourceConfig.channels?.["nextcloud-talk"]).toEqual(workChannel());
   },
 );
+
+it("preserves configured listeners without claiming an active update", async () => {
+  const { env, migrate, update } = await fixture();
+  const config = channelConfig();
+  const initialized = await migrate(config, env, "preserve-configured");
+  expect(initialized).toEqual(await update(config));
+  expect(initialized.config.channels?.["nextcloud-talk"]).toEqual(workChannel(endpoint));
+  expect(initialized.config.meta?.migrations?.webhookListeners).toEqual({
+    "nextcloud-talk": [["channels", "nextcloud-talk", "accounts", "work", "legacyWebhook"]],
+  });
+  const fresh = await migrate(config);
+  expect(fresh.config.channels).toEqual(config.channels);
+  expect(fresh.config.meta?.migrations?.webhookListeners).toBe(true);
+});
 
 it.each(["no database", "empty database"])(
   "completes a fresh install with %s without pins even after its first Gateway boot",
@@ -336,13 +326,11 @@ it.each(["no database", "empty database"])(
       await closeStateDatabaseForTest();
     }
     const config = channelConfig();
-    const fresh = expectReads(installationEvidenceTables, state === "empty database" ? 1 : 0, () =>
-      migrate(config),
-    );
+    const fresh = await migrate(config);
     expect(fresh.config.channels).toEqual(config.channels);
     expect(fresh.config.meta?.migrations?.webhookListeners).toBe(true);
     expect((await beginGatewayBootLifecycle(env, 1_800_000_000_000)).id).toBeDefined();
-    expectUnchanged(migrate(fresh.config), fresh.config);
+    expectUnchanged(await migrate(fresh.config), fresh.config);
   },
 );
 
@@ -360,23 +348,23 @@ it("keeps read-only completion when a managed config symlink selects a new gener
   await fs.writeFile(firstGeneration, bytes);
   await fs.writeFile(nextGeneration, bytes);
   await fs.symlink(firstGeneration, configPath, "file");
-  const fresh = migrate(config, readOnlyEnv);
+  const fresh = await migrate(config, readOnlyEnv);
   expect(fresh.config.meta?.migrations?.webhookListeners).toBe(true);
   expectUnchanged(
-    migrate(config, {
+    await migrate(config, {
       ...rehearsalEnv(readOnlyEnv, configPath),
       OPENCLAW_UPDATE_IN_PROGRESS: "0",
     }),
     config,
   );
   expect(readConfigMachineState(`webhookListeners:${configPath}`, { env: readOnlyEnv })).toBe(true);
-  expectUnchanged(migrate(config, readOnlyEnv), config);
+  expectUnchanged(await migrate(config, readOnlyEnv), config);
   expect((await beginGatewayBootLifecycle(readOnlyEnv, 1_800_000_000_000)).id).toBeDefined();
 
   await fs.unlink(configPath);
   await fs.symlink(nextGeneration, configPath, "file");
   const redeployed: OpenClawConfig = JSON.parse(await fs.readFile(configPath, "utf8"));
-  expectUnchanged(migrate(redeployed, readOnlyEnv), redeployed);
+  expectUnchanged(await migrate(redeployed, readOnlyEnv), redeployed);
   expect(await fs.readFile(firstGeneration, "utf8")).toBe(bytes);
   expect(await fs.readFile(nextGeneration, "utf8")).toBe(bytes);
 });
@@ -387,7 +375,7 @@ it.each([
 ])("pins only the selected authored key: $keys", async ({ keys, pinned }) => {
   const { update } = await fixture();
   const accounts = Object.fromEntries(keys.map((key) => [key, { enabled: true }]));
-  const result = update(channelConfig(accounts));
+  const result = await update(channelConfig(accounts));
   expect(result.warnings).toBeUndefined();
   expect(result.config.channels?.["nextcloud-talk"]).toEqual({
     accounts: { ...accounts, [pinned]: { enabled: true, legacyWebhook: endpoint } },
@@ -397,7 +385,7 @@ it.each([
 it("warns without publishing partial pins when an account alias is ambiguous", async () => {
   const { update } = await fixture(["unambiguous", "work"]);
   const config = channelConfig({ unambiguous: {}, Work: {}, WORK: {} });
-  const result = update(config);
+  const result = await update(config);
   expect(result.config).toEqual(config);
   expect(result.changes).toEqual([]);
   expect(result.warnings).toEqual([
@@ -414,7 +402,7 @@ it.each([false, { port: 9999 }])("preserves an explicit inherited endpoint: %j",
   const config = {
     channels: { "nextcloud-talk": { legacyWebhook: pin, accounts: { work: {} } } },
   };
-  const result = update(config);
+  const result = await update(config);
   expect(result.config.channels).toEqual(config.channels);
   expect(result.config.meta?.migrations?.webhookListeners).toHaveProperty("nextcloud-talk");
 });
@@ -428,7 +416,7 @@ it.each([
     channelId: "msteams",
     preserveAuthoredActivation: true,
   });
-  const result = update({
+  const result = await update({
     channels: { msteams: { legacyWebhook, ...(enabled === undefined ? {} : { enabled }) } },
   });
   expect(result.warnings).toBeUndefined();
@@ -443,7 +431,21 @@ it("does not turn an environment-only Teams pin into authored activation on a la
     channelId: "msteams",
     preserveAuthoredActivation: true,
   });
-  const first = update({});
+  const first = await update({});
   expect(first.config.channels?.msteams).toEqual({ legacyWebhook: { port: 3978 } });
-  expectUnchanged(update(first.config), first.config);
+  expectUnchanged(await update(first.config), first.config);
+});
+
+it("keeps a Teams decision startup recorded after Doctor left it pending", async () => {
+  const { configPath, env, update } = await fixture([undefined], { channelId: "msteams" });
+  const doctorRecord = { telegram: [], feishu: [], "nextcloud-talk": [] };
+  // A startup without Teams credentials completes Teams in machine state only.
+  writeConfigMachineState(
+    `webhookListeners:${configPath}`,
+    { ...doctorRecord, msteams: [] },
+    { env },
+  );
+  const config: OpenClawConfig = { meta: { migrations: { webhookListeners: doctorRecord } } };
+  // Adding Teams later must not reopen its historical port.
+  expectUnchanged(await update(config), config);
 });

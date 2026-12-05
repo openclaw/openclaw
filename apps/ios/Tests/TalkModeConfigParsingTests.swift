@@ -3,7 +3,59 @@ import Foundation
 import OpenClawChatUI
 import OpenClawKit
 import Testing
+import XCTest
 @testable import OpenClaw
+
+private actor TalkTurnGateway {
+    private(set) var runTimeoutMs: Int?
+
+    func receive(socket: GatewayTestWebSocketTask, message: URLSessionWebSocketTask.Message) throws {
+        let data: Data = switch message {
+        case let .data(value): value
+        case let .string(value): Data(value.utf8)
+        @unknown default: throw URLError(.cannotParseResponse)
+        }
+        let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let method = try #require(request["method"] as? String)
+        if method == "connect" { return }
+        let id = try #require(request["id"] as? String)
+        let params = request["params"] as? [String: Any] ?? [:]
+        var payload: [String: Any]
+        var finalEvent: Data?
+
+        switch method {
+        case "talk.config":
+            let config: [String: Any] = [
+                "talk": ["provider": "xiaomi", "resolved": [
+                    "provider": "xiaomi", "config": [String: String](),
+                ]],
+            ]
+            payload = ["config": config]
+        case "chat.send":
+            let runId = try #require(params["idempotencyKey"] as? String)
+            self.runTimeoutMs = params["timeoutMs"] as? Int
+            payload = ["runId": runId, "status": "started"]
+            let event: [String: Any] = [
+                "type": "event", "event": "chat", "seq": 1,
+                "payload": ["runId": runId, "state": "final", "message": [
+                    "role": "assistant",
+                    "content": [["type": "text", "text": "Spoken reply"]],
+                ]],
+            ]
+            finalEvent = try JSONSerialization.data(withJSONObject: event)
+        default:
+            payload = [:]
+        }
+
+        let response = try JSONSerialization.data(withJSONObject: [
+            "type": "res", "id": id, "ok": true, "payload": payload,
+        ])
+        socket.emitReceiveSuccess(.data(response))
+        if let finalEvent {
+            socket.emitReceiveSuccess(.data(finalEvent))
+        }
+    }
+}
 
 @MainActor
 struct TalkModeManagerTests {
@@ -283,6 +335,81 @@ struct TalkModeManagerTests {
         #expect(manager._test_runtimeRoute() == .realtimeRelay)
     }
 
+    @Test(.testWaitLimit)
+    func `native fallback from a realtime route offers the reply chime and cues call end`() async {
+        let parsed = Self.parseRealtime(
+            provider: "openai",
+            mode: "realtime",
+            transport: "gateway-relay")
+        let chimes = AsyncStream<TalkChimeLifecycle.Cue>.makeStream()
+        defer { chimes.continuation.finish() }
+        let manager = TalkModeManager(
+            allowSimulatorCapture: true,
+            chimePlaybackOverride: { chimes.continuation.yield($0) })
+        manager._test_applyLoadedTalkConfig(parsed)
+        #expect(manager._test_runtimeRoute() == .realtimeRelay)
+        #expect(!manager.talkReplyChimeAvailable)
+
+        manager.updateGatewayConnected(true)
+        manager.gatewayTalkConfigLoaded = true
+        manager.isEnabled = true
+        await manager.start()
+        // No gateway is attached, so the configured realtime relay cannot start and native speech
+        // owns the call. The configured route still says realtime.
+        #expect(manager.isListening)
+        #expect(manager._test_runtimeRoute() == .realtimeRelay)
+        #expect(manager.talkReplyChimeAvailable)
+        manager.stop()
+        #expect(!manager.talkReplyChimeAvailable)
+        var cues = chimes.stream.makeAsyncIterator()
+        #expect(await cues.next() == .wake)
+        #expect(await cues.next() == .bye)
+    }
+
+    @Test(.testWaitLimit)
+    func `push to talk taking over during the end cue keeps its audio session`() async throws {
+        let parsed = Self.parseRealtime(
+            provider: "openai",
+            mode: "realtime",
+            transport: "gateway-relay")
+        let endCueGate = AsyncStream<Void>.makeStream()
+        let endCueStarted = AsyncStream<Void>.makeStream()
+        var deactivations = 0
+        let manager = TalkModeManager(
+            allowSimulatorCapture: true,
+            audioSessionDeactivationAction: { deactivations += 1 },
+            chimePlaybackOverride: { cue in
+                guard cue == .bye else { return }
+                endCueStarted.continuation.yield()
+                for await _ in endCueGate.stream {
+                    break
+                }
+            })
+        manager._test_applyLoadedTalkConfig(parsed)
+        manager.updateGatewayConnected(true)
+        manager.gatewayTalkConfigLoaded = true
+        manager.isEnabled = true
+        await manager.start()
+        #expect(manager.isListening)
+
+        manager.stop()
+        var started = endCueStarted.stream.makeAsyncIterator()
+        _ = await started.next()
+        let baseline = deactivations
+
+        let capture = try await manager.beginPushToTalk(transcriptionOnly: true)
+        endCueGate.continuation.yield()
+        endCueGate.continuation.finish()
+        for _ in 0..<20 {
+            await Task.yield()
+        }
+
+        // The old end cue's cleanup must not deactivate the session the new capture owns.
+        #expect(deactivations == baseline)
+        #expect(manager._test_audioSessionIsActive())
+        _ = manager.cancelPushToTalk(captureId: capture.captureId)
+    }
+
     @Test func `preserves the released realtime model override`() {
         let parsed = Self.parseRealtime(
             provider: "openai",
@@ -477,6 +604,20 @@ struct TalkModeManagerTests {
         #expect(manager.watchPresentation == .phase)
     }
 
+    @Test func `realtime input loss notices keep the call listening`() {
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+
+        manager._test_handleRealtimeRelayStatus("Realtime audio input fell behind; repeat the last part")
+        #expect(manager.phase == .listening)
+        #expect(manager.isListening)
+        #expect(manager.watchPresentation == .localized("Realtime audio input fell behind; repeat the last part"))
+
+        manager._test_handleRealtimeRelayStatus("Microphone input recovered; repeat the last part")
+        #expect(manager.phase == .listening)
+        #expect(manager.isListening)
+        #expect(manager.watchPresentation == .localized("Microphone input recovered; repeat the last part"))
+    }
+
     @Test func `WebRTC progress remains semantic on the watch`() {
         let manager = TalkModeManager(allowSimulatorCapture: true)
 
@@ -492,9 +633,19 @@ struct TalkModeManagerTests {
     }
 
     @Test(arguments: [false, true])
-    func `relay close recovers disconnections but preserves explicit stop`(explicitStop: Bool) {
+    func `relay close recovers disconnections but preserves explicit stop`(explicitStop: Bool) async {
         let manager = TalkModeManager(allowSimulatorCapture: true)
         manager._test_prepareEnabledRealtimeSessionForClose()
+        let restarted = XCTestExpectation(description: "Remote close admits the scheduled replacement start")
+        manager._test_setStartEntryHandler {
+            restarted.fulfill()
+            // Admission is the regression boundary; do not request permissions or contact a provider.
+            manager.stop()
+        }
+        defer {
+            manager._test_setStartEntryHandler(nil)
+            manager.stop()
+        }
 
         manager._test_handleRealtimeRelayStatus("Listening (Realtime)")
         manager._test_handleRealtimeRelayStatus("Ready")
@@ -505,7 +656,10 @@ struct TalkModeManagerTests {
         #expect(manager.statusText == (explicitStop ? "Off" : "Reconnecting"))
         #expect(manager.isEnabled == !explicitStop)
         #expect(manager._test_rapidRealtimeRestartCount() == (explicitStop ? 0 : 1))
-        manager.isEnabled = false
+        if !explicitStop {
+            let result = await XCTWaiter.fulfillment(of: [restarted], timeout: 3)
+            #expect(result == .completed)
+        }
     }
 
     @Test func `recurring realtime ready status preserves push to talk capture`() {
@@ -791,90 +945,154 @@ struct TalkModeManagerTests {
         #expect(TalkModeManager._test_isPCMFormatRejectedByAPI(error) == false)
     }
 
-    @Test func `history fallback only selects the current run reply`() {
-        let messages: [[String: Any]] = [
-            [
-                "role": "assistant",
-                "idempotencyKey": "old-run",
-                "content": [["type": "text", "text": "stale answer"]],
-            ],
-            [
-                "role": "assistant",
-                "__openclaw": ["idempotencyKey": "current-run"],
-                "content": [["type": "text", "text": "current answer"]],
-            ],
-        ]
-
-        #expect(TalkModeManager._test_latestAssistantText(
-            messages: messages,
-            runId: "current-run") == "current answer")
-        #expect(TalkModeManager._test_latestAssistantText(
-            messages: messages,
-            runId: "missing-run") == nil)
-    }
-
-    @Test func `native Talk chat request inherits thinking policy`() {
-        let request = OpenClawChatGatewayRequests.sendMessage(
-            sessionKey: "agent:main:main",
-            agentID: nil,
-            expectedSessionRoutingContract: nil,
+    @Test func `native Talk chat request inherits Gateway run timeout and thinking policy`() {
+        let request = TalkModeManager.chatSendRequest(
             message: "hello",
-            thinking: TalkModeManager.chatThinkingOverride,
-            idempotencyKey: "talk-1",
-            attachments: [],
-            runTimeoutMs: 30000)
+            sessionKey: "agent:main:main",
+            idempotencyKey: "talk-1")
 
-        #expect(TalkModeManager.chatThinkingOverride == nil)
         #expect(request.method == "chat.send")
         #expect(request.params["message"]?.value as? String == "hello")
         #expect(request.params["sessionKey"]?.value as? String == "agent:main:main")
         #expect(request.params["idempotencyKey"]?.value as? String == "talk-1")
         #expect(request.params["thinking"] == nil)
-        #expect(request.params["timeoutMs"]?.value as? Int == 30000)
+        #expect(request.params["timeoutMs"] == nil)
+        #expect(request.timeoutMs == 30000)
     }
 
-    @Test func `subscribes before sending chat completion request`() throws {
-        let testsURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        let sourceURL = testsURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Voice/TalkModeManager.swift")
-        let source = try String(contentsOf: sourceURL, encoding: .utf8)
-        let processingStart = try #require(source.range(of: "private func runTranscriptProcessing("))
-        let completionStart = try #require(
-            source.range(
-                of: "private func completeTranscriptResponse(",
-                range: processingStart.upperBound..<source.endIndex))
-        let waiterStart = try #require(
-            source.range(
-                of: "private func waitForChatCompletion(",
-                range: completionStart.upperBound..<source.endIndex))
-        let streamingStart = try #require(
-            source.range(
-                of: "private func streamAssistant(",
-                range: waiterStart.upperBound..<source.endIndex))
-        let streamingEnd = try #require(
-            source.range(
-                of: "private func updateIncrementalContextIfNeeded(",
-                range: streamingStart.upperBound..<source.endIndex))
-        let processing = source[processingStart.lowerBound..<completionStart.lowerBound]
-        let completion = source[completionStart.lowerBound..<waiterStart.lowerBound]
-        let streaming = source[streamingStart.lowerBound..<streamingEnd.lowerBound]
-        let subscription = try #require(
-            processing.range(of: "let completionSubscription = await gateway.makeServerEventSubscription"))
-        let cleanup = try #require(processing.range(of: "defer { completionSubscription.cancel() }"))
-        let retention = try #require(processing.range(of: "streamingOwner.completionEvents = completionEvents"))
-        let send = try #require(processing.range(of: "let acknowledgement = try await sendChat("))
+    @Test(.testWaitLimit)
+    func `native Talk speaks a correlated reply without overriding the run deadline`() async throws {
+        let audio = Data([4, 5, 6])
+        let synthesizer = RecordingGatewaySpeechSynthesizer(audio: TalkGatewaySpeechAudio(
+            data: audio,
+            provider: "xiaomi",
+            outputFormat: "mp3"))
+        let player = RecordingBufferedAudioPlayer()
+        let chimes = AsyncStream<TalkChimeLifecycle.Cue>.makeStream()
+        defer { chimes.continuation.finish() }
+        let manager = TalkModeManager(
+            allowSimulatorCapture: true,
+            gatewaySpeechSynthesizer: synthesizer,
+            chimePlaybackOverride: { cue in
+                if cue == .follow {
+                    #expect(player.finishedPlayback)
+                    #expect(player.payloads == [audio])
+                }
+                chimes.continuation.yield(cue)
+            })
+        manager.bufferedPlayer = player
+        let gateway = GatewayNodeSession()
+        let fixture = TalkTurnGateway()
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            try await fixture.receive(socket: socket, message: message)
+        })
 
-        #expect(subscription.lowerBound < cleanup.lowerBound)
-        #expect(cleanup.lowerBound < retention.lowerBound)
-        #expect(retention.lowerBound < send.lowerBound)
-        #expect(processing.contains("idempotencyKey: runId"))
-        #expect(completion.contains("guard let completionEvents = streamingOwner.completionEvents"))
-        #expect(completion.contains("stream: completionEvents"))
-        #expect(streaming.contains("as: OpenClawChatEventPayload.self"))
-        #expect(streaming.contains("OpenClawChatEventText.assistantText"))
-        #expect(streaming.contains(#"chatEvent.state == "delta" || chatEvent.state == "final""#))
-        #expect(!streaming.contains("OpenClawAgentEventPayload"))
+        do {
+            _ = try await connectTalkCleanupTestGateway(gateway, socket: socket)
+            manager.attachGateway(gateway)
+            manager.updateGatewayConnected(true)
+            manager.isEnabled = true
+            await manager.start()
+            try #require(manager.isListening)
+
+            await manager._test_handleTranscript(
+                "Say a short reply",
+                isFinal: true,
+                pttCaptureId: nil,
+                recognitionGeneration: manager._test_recognitionGeneration())
+            let runTimeoutMs = await fixture.runTimeoutMs
+            #expect(runTimeoutMs == nil)
+            #expect(synthesizer.requests.map(\.text) == ["Spoken reply"])
+            #expect(player.payloads == [audio])
+            var cues = chimes.stream.makeAsyncIterator()
+            #expect(await cues.next() == .wake)
+            #expect(await cues.next() == .follow)
+        } catch {
+            manager.stop()
+            await gateway.disconnect()
+            throw error
+        }
+        manager.stop()
+        await gateway.disconnect()
+    }
+
+    @Test(.testWaitLimit)
+    func `chat final published before the send reply completes the turn`() async throws {
+        let talkMode = TalkModeManager(allowSimulatorCapture: true)
+        let gateway = GatewayNodeSession()
+        let turnOutcomes = AsyncStream<String>.makeStream()
+        let finishTurn: @MainActor @Sendable (String) -> Void = { request in
+            turnOutcomes.continuation.yield(request)
+            // Reply delivery is the boundary under test; stop before real speech output.
+            talkMode.stop()
+        }
+        defer { talkMode.stop() }
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            let data: Data = switch message {
+            case let .data(value): value
+            case let .string(value): Data(value.utf8)
+            @unknown default: Data()
+            }
+            let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            guard let method = frame["method"] as? String, method != "connect" else { return }
+            let params = frame["params"] as? [String: Any] ?? [:]
+            var payload: [String: Any] = [:]
+            switch method {
+            case "talk.config":
+                let provider: [String: Any] = ["model": "speech-model"]
+                payload = ["config": ["talk": [
+                    "provider": "xiaomi",
+                    "providers": ["xiaomi": provider],
+                    "resolved": ["provider": "xiaomi", "config": provider],
+                ]]]
+            case "chat.send":
+                let runId = try #require(params["idempotencyKey"] as? String)
+                // A run that finishes at once can publish its final before chat.send returns.
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                    "type": "event", "event": "chat",
+                    "payload": ["runId": runId, "state": "final", "message": "Fast reply"],
+                ])))
+                payload = ["runId": runId, "status": "started"]
+            case "talk.speak":
+                await finishTurn("talk.speak: \(params["text"] as? String ?? "")")
+            case "chat.history":
+                await finishTurn("chat.history")
+            default:
+                break
+            }
+            try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                "type": "res", "id": #require(frame["id"] as? String), "ok": true, "payload": payload,
+            ])))
+        }, receiveHook: { socket, index in
+            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+            return .data(GatewayWebSocketTestSupport.connectOkData(
+                id: socket.snapshotConnectRequestID() ?? "connect",
+                capabilities: [GatewayServerCapability.chatSendRoutingContract.rawValue]))
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        try await gateway.connect(
+            url: #require(URL(string: "ws://talk-fast-final-test.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            // The fixture sends no ticks, so a turn stuck waiting for a lost final ends here.
+            onDisconnected: { _ in turnOutcomes.continuation.yield("gateway disconnected") },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        talkMode.attachGateway(gateway)
+        talkMode.updateMainSessionKey("agent:main:fast-final-test")
+        talkMode.updateGatewayConnected(true)
+        let capture = try await talkMode.beginPushToTalk()
+        await talkMode._test_handlePushToTalkTranscript(
+            "What is the time?", isFinal: false, captureId: capture.captureId)
+        #expect(talkMode.endPushToTalk(captureId: capture.captureId).status == "queued")
+
+        var outcomes = turnOutcomes.stream.makeAsyncIterator()
+        let firstOutcome = await outcomes.next()
+        await gateway.disconnect()
+
+        #expect(firstOutcome == "talk.speak: Fast reply")
     }
 
     @Test func `late incremental final cannot reopen canceled speech ownership`() async {
@@ -888,5 +1106,232 @@ struct TalkModeManagerTests {
 
         #expect(!completed)
         #expect(!manager._test_hasIncrementalSpeechOwnership())
+    }
+}
+
+@MainActor
+struct TalkConfigRefreshTests {
+    @Test func `talk start uses the provider and voice changed on the gateway since the last start`() async throws {
+        let served = ServedTalkConfig(Self.relayTalkConfig(provider: "xai", voice: "ara"))
+        let creates = AsyncStream<Data>.makeStream()
+        defer { creates.continuation.finish() }
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        let socket = GatewayTestWebSocketTask(sendHook: { [weak manager] socket, message, _ in
+            let method = GatewayWebSocketTestSupport.requestMethod(from: message)
+            guard let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
+            if method == "talk.config" {
+                try await socket.emitReceiveSuccess(.data(served.response(id: id)))
+            } else if method == "talk.session.create" {
+                if case let .string(text) = message { creates.continuation.yield(Data(text.utf8)) }
+                if case let .data(data) = message { creates.continuation.yield(data) }
+                // Stop before replying so the start never opens a provider call.
+                await manager?.stop()
+                try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                    id: id, code: "UNAVAILABLE", message: "Synthetic stop", details: [:])))
+            }
+        })
+        let gateway = GatewayNodeSession()
+        defer { manager.stop() }
+        do {
+            try await gateway.connect(
+                url: #require(URL(string: "ws://talk-config-refresh.invalid")),
+                credentials: .init(),
+                connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
+                sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+            manager.attachGateway(gateway)
+            manager.updateGatewayConnected(true)
+            await manager.reloadConfig(gateway: gateway)
+            var requests = creates.stream.makeAsyncIterator()
+            var observed: [[String?]] = []
+            for next in [nil, Self.relayTalkConfig(provider: "openai", voice: "ember")] {
+                if let next { await served.set(next) }
+                manager._test_prepareEnabledRealtimeSessionForClose()
+                await manager.start()
+                let frame = try #require(await requests.next())
+                let request = try #require(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+                let params = try #require(request["params"] as? [String: Any])
+                observed.append([params["provider"] as? String, params["voice"] as? String])
+            }
+
+            #expect(observed == [["xai", "ara"], ["openai", "ember"]])
+        } catch {
+            await gateway.disconnect()
+            throw error
+        }
+        await gateway.disconnect()
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func `talk start keeps the last loaded provider when the config refresh fails`(
+        viaTalkToggle: Bool) async throws
+    {
+        let served = ServedTalkConfig(Self.relayTalkConfig(provider: "xai", voice: "ara"))
+        let creates = AsyncStream<Data>.makeStream()
+        defer { creates.continuation.finish() }
+        let previousTalkEnabled = UserDefaults.standard.object(forKey: "talk.enabled")
+        UserDefaults.standard.set(false, forKey: "talk.enabled")
+        defer { UserDefaults.standard.set(previousTalkEnabled, forKey: "talk.enabled") }
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        // The Talk toggle also reloads config beside the start's own refresh; both fail here.
+        let appModel = viaTalkToggle ? NodeAppModel(talkMode: manager) : nil
+        let socket = GatewayTestWebSocketTask(sendHook: { [weak manager] socket, message, _ in
+            let method = GatewayWebSocketTestSupport.requestMethod(from: message)
+            guard let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
+            if method == "talk.config" {
+                if await served.isFailing {
+                    try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                        id: id, code: "UNAVAILABLE", message: "Synthetic refresh failure", details: [:])))
+                } else {
+                    try await socket.emitReceiveSuccess(.data(served.response(id: id)))
+                }
+            } else if method == "talk.session.create" {
+                if case let .string(text) = message { creates.continuation.yield(Data(text.utf8)) }
+                if case let .data(data) = message { creates.continuation.yield(data) }
+                await manager?.stop()
+                try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                    id: id, code: "UNAVAILABLE", message: "Synthetic stop", details: [:])))
+            }
+        })
+        let gateway = GatewayNodeSession()
+        defer { manager.stop() }
+        do {
+            try await gateway.connect(
+                url: #require(URL(string: "ws://talk-config-refresh-failure.invalid")),
+                credentials: .init(),
+                connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
+                sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+            manager.attachGateway(gateway)
+            manager.updateGatewayConnected(true)
+            await manager.reloadConfig(gateway: gateway)
+            await served.setFailing(true)
+            if let appModel {
+                appModel.setTalkEnabled(true)
+            } else {
+                manager._test_prepareEnabledRealtimeSessionForClose()
+                await manager.start()
+            }
+            var requests = creates.stream.makeAsyncIterator()
+            // Bounded wait: without the fix no create is sent; the watchdog ends the stream so the
+            // #require below fails the assertion instead of hanging.
+            let watchdog = Task {
+                try? await Task.sleep(for: .seconds(5))
+                creates.continuation.finish()
+            }
+            defer { watchdog.cancel() }
+            let frame = try #require(await requests.next())
+            let request = try #require(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+            let params = try #require(request["params"] as? [String: Any])
+
+            #expect([params["provider"] as? String, params["voice"] as? String] == ["xai", "ara"])
+        } catch {
+            await gateway.disconnect()
+            throw error
+        }
+        await gateway.disconnect()
+    }
+
+    @Test func `config reload keeps the realtime prefetch until provider model or voice change`() async throws {
+        let served = ServedTalkConfig(Self.webRTCTalkConfig(voice: "marin"))
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            let method = GatewayWebSocketTestSupport.requestMethod(from: message)
+            guard let id = GatewayWebSocketTestSupport.requestID(from: message) else { return }
+            switch method {
+            case "talk.config":
+                try await socket.emitReceiveSuccess(.data(served.response(id: id)))
+            case "talk.client.create":
+                try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                    "type": "res", "id": id, "ok": true, "payload": [
+                        "provider": "openai", "transport": "webrtc", "voiceSessionId": "voice-1",
+                        "clientSecret": "synthetic",
+                    ],
+                ])))
+            case "talk.client.close", "talk.session.close":
+                socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
+            default:
+                return
+            }
+        })
+        let gateway = GatewayNodeSession()
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        defer { manager.stop() }
+        do {
+            try await gateway.connect(
+                url: #require(URL(string: "ws://talk-config-prefetch.invalid")),
+                credentials: .init(),
+                connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
+                sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+            manager.attachGateway(gateway)
+            manager.updateGatewayConnected(true)
+            await manager.reloadConfig(gateway: gateway)
+            await manager.prefetchRealtimeSessionIfReady()
+            for _ in 0..<2000 where !manager._test_hasPrefetchedRealtimeSession() {
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+            #expect(manager._test_hasPrefetchedRealtimeSession())
+
+            await manager.reloadConfig(gateway: gateway)
+            #expect(manager._test_hasPrefetchedRealtimeSession(), "An unchanged config keeps the prefetch")
+
+            await served.set(Self.webRTCTalkConfig(voice: "ember"))
+            await manager.reloadConfig(gateway: gateway)
+            #expect(!manager._test_hasPrefetchedRealtimeSession(), "A voice change drops the prefetch")
+        } catch {
+            await gateway.disconnect()
+            throw error
+        }
+        await gateway.disconnect()
+    }
+
+    private static func relayTalkConfig(provider: String, voice: String) -> Data {
+        self.json(["talk": ["realtime": [
+            "provider": provider, "mode": "realtime", "transport": "gateway-relay", "brain": "agent-consult",
+            "providers": [provider: ["voice": voice]],
+        ]]])
+    }
+
+    private static func webRTCTalkConfig(voice: String) -> Data {
+        self.json(["talk": ["realtime": [
+            "provider": "openai", "mode": "realtime", "transport": "webrtc", "brain": "agent-consult",
+            // speakerVoice stays fixed: iOS sends `voice`, so only `voice` may decide reuse.
+            "model": "gpt-realtime-2", "voice": voice, "speakerVoice": "marin",
+        ]]])
+    }
+
+    private static func json(_ object: [String: Any]) -> Data {
+        (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
+    }
+}
+
+/// The Gateway's current `talk.config`, changeable between requests like a web config edit.
+private actor ServedTalkConfig {
+    private var config: Data
+    private(set) var isFailing = false
+
+    init(_ config: Data) {
+        self.config = config
+    }
+
+    func set(_ config: Data) {
+        self.config = config
+    }
+
+    func setFailing(_ failing: Bool) {
+        self.isFailing = failing
+    }
+
+    func response(id: String) throws -> Data {
+        let config = try JSONSerialization.jsonObject(with: self.config)
+        return try JSONSerialization.data(withJSONObject: [
+            "type": "res", "id": id, "ok": true, "payload": ["config": config],
+        ])
     }
 }
