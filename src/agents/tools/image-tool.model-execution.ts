@@ -93,6 +93,30 @@ export async function prepareImageCompressionPolicy(params: {
   };
 }
 
+/**
+ * Configured image entries may name a model or cover a whole provider. An exact model entry
+ * describes the selected model, so it decides the endpoint and timeout even when a provider-wide
+ * entry appears first; the provider-wide entry remains the fallback.
+ */
+function findImageModelEntry(params: {
+  entries: readonly MediaUnderstandingModelConfig[] | undefined;
+  provider: string;
+  model: string;
+  providerRegistry: Map<string, MediaUnderstandingProvider>;
+}): MediaUnderstandingModelConfig | undefined {
+  let providerWide: MediaUnderstandingModelConfig | undefined;
+  for (const entry of params.entries ?? []) {
+    if (!matchesImageModelEntry({ ...params, entry })) {
+      continue;
+    }
+    if (entry.model?.trim()) {
+      return entry;
+    }
+    providerWide ??= entry;
+  }
+  return providerWide;
+}
+
 function matchesImageModelEntry(params: {
   entry: MediaUnderstandingModelConfig;
   provider: string;
@@ -189,9 +213,12 @@ export async function runImagePrompt(params: {
           preparedProviders ?? [],
         );
         const media = providerCfg.tools?.media;
-        const sharedEntry = media?.models?.find((entry) =>
-          matchesImageModelEntry({ entry, provider, model: modelId, providerRegistry }),
-        );
+        const sharedEntry = findImageModelEntry({
+          entries: media?.models,
+          provider,
+          model: modelId,
+          providerRegistry,
+        });
         // Endpoint and timeout defaults may match a whole provider; credentials belong to an exact model entry.
         const [selected] = resolveModelEntries({
           cfg: providerCfg,
