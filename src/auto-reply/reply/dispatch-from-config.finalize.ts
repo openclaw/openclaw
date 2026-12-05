@@ -187,6 +187,15 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       if (getReplyPayloadMetadata(reply)?.pendingFinalDeliveryCompletion) {
         setReplyPayloadMetadata(reply, { pendingFinalDeliveryCleanup: {} });
       }
+      const adopt = state.params.replyOptions?.turnAdoptionLifecycle?.onAdopted;
+      if (
+        adopt &&
+        state.resolvedCommandReply &&
+        replies.length === 1 &&
+        !state.turnAdoptionState?.adopted
+      ) {
+        setReplyPayloadMetadata(reply, { onCommandReplyQueued: adopt });
+      }
       const shouldAttachDeferredText = deferFinalTtsText && isReplyPayloadTerminalContent(reply);
       const finalReply = await state.sendFinalPayload(reply, {
         deliveryId: String(replyIndex),

@@ -294,6 +294,8 @@ export type ReplyPayloadMetadata = {
   replyDispatcherNormalizationOwner?: object;
   /** The command owner produced this terminal reply without starting an agent run. */
   commandReply?: true;
+  /** Retire the command input only once recovery owns its complete text reply. */
+  onCommandReplyQueued?: () => void | Promise<void>;
   /** Inline acknowledgements accompany a model turn and do not own another command input. */
   inlineCommandReply?: true;
   /** A status or fast approval exchange belongs in history, not model context. */

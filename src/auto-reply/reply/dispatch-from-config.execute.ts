@@ -626,10 +626,6 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
         };
       }
     }
-    // A terminal command has consumed its input. Commit adoption before its reply can be sent.
-    if (resolvedCommandReply && !state.turnAdoptionState?.adopted) {
-      await params.replyOptions?.turnAdoptionLifecycle?.onAdopted();
-    }
     const nextState = Object.assign(state, {
       resolvedCommandReply,
       pendingContinuation,

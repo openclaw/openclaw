@@ -1,6 +1,6 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 // Owns durable queue admission and hands stable custody to the execution loop.
-import { readAskUserQuestionId } from "../../auto-reply/reply-payload.js";
+import { getReplyPayloadMetadata, readAskUserQuestionId } from "../../auto-reply/reply-payload.js";
 import { deriveDurableFinalDeliveryRequirementsForBatch } from "../../channels/message/capabilities.js";
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
 import type { ChannelMessageDeferredDeliveryAdmissionResult } from "../../channels/message/types.js";
@@ -530,6 +530,10 @@ async function runOutboundDeliveryWithQueue(
       }
     }
     if (queueId) {
+      const singleReply = payloads.length === 1 ? payloads[0] : undefined;
+      if (deliveryParams.retryAmbiguousFinalText && singleReply) {
+        await getReplyPayloadMetadata(singleReply)?.onCommandReplyQueued?.();
+      }
       emitOutboundAuditLifecycle({
         context: deliveryParams,
         outcome: "queued",
