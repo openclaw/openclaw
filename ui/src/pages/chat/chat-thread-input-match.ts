@@ -51,6 +51,7 @@ export function sameChatItemsStructuralInput(
     // renderChat derives this list of immutable Gateway records on every render,
     // including scroll-driven ones; identity would rebuild all loaded history.
     sameEntries(previous.pendingInputs, next.pendingInputs) &&
+    previous.canResend === next.canResend &&
     previous.workspaceSyncPendingRunIds === next.workspaceSyncPendingRunIds &&
     previous.workerSetupPending === next.workerSetupPending &&
     previous.showToolCalls === next.showToolCalls &&
@@ -70,7 +71,7 @@ export function sameChatItemsStructuralInput(
     sameEntries(previous.replyPeople, next.replyPeople) &&
     previous.replyLocalPerson === next.replyLocalPerson &&
     previous.searchOpen === next.searchOpen &&
-    previous.searchQuery === next.searchQuery &&
+    previous.searchQuery?.query === next.searchQuery?.query &&
     previous.skillCommands === next.skillCommands &&
     previous.messageRecovery?.messages === next.messageRecovery?.messages &&
     previous.messageRecovery?.revision === next.messageRecovery?.revision &&

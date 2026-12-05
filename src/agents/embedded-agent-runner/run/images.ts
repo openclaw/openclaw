@@ -196,6 +196,26 @@ function rawAliasDedupeKey(alias: string): string | undefined {
     : undefined;
 }
 
+const MEDIA_LOAD_REASON_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+
+/**
+ * Names why a media load failed without paths or file content. Error messages carry paths, so
+ * only an error code (from the error or its causes) or the error class name is reported.
+ */
+function describeMediaLoadFailure(error: unknown): string {
+  let current: unknown = error;
+  for (let depth = 0; current instanceof Error && depth < 4; depth++) {
+    const code = "code" in current ? current.code : undefined;
+    if (typeof code === "string" && MEDIA_LOAD_REASON_PATTERN.test(code)) {
+      return code;
+    }
+    current = current.cause;
+  }
+  return error instanceof Error && MEDIA_LOAD_REASON_PATTERN.test(error.name)
+    ? error.name
+    : "unknown";
+}
+
 async function loadMediaFromRef(
   ref: MediaFileRef & { workspaceDir?: string },
   options: PromptMediaOptions,
@@ -271,9 +291,11 @@ async function loadMediaFromRef(
 
     options.signal?.throwIfAborted();
     return media;
-  } catch {
+  } catch (error) {
     options.signal?.throwIfAborted();
-    log.warn(`${label}: failed to load`);
+    log.warn(
+      `${label}: failed to load (reason=${describeMediaLoadFailure(error)}, ref=${ref.type})`,
+    );
     return null;
   }
 }

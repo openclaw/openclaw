@@ -8,6 +8,9 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { assertCompletedUpdate } from "../../../lib/update-receipt.mjs";
+import { readMockUserText } from "../mock-inference-facts.ts";
+import { waitForUpdateActivation } from "./first-hop-activation.mjs";
 import { readDatabase } from "./observations.mjs";
 
 // Disposable published-driver prefix, fresh state root, packed candidate, full expected commit.
@@ -16,8 +19,9 @@ assert(["stored", "literal", "env-ref", "no-model"].includes(mode));
 assert.match(commit, /^[a-f0-9]{40}$/);
 const port = Number(rawPort);
 const run = promisify(execFile);
-const cli = path.join(prefix, "bin/openclaw");
-const pkg = path.join(prefix, "lib/node_modules/openclaw");
+let cli = path.join(prefix, "bin/openclaw");
+let pkg = path.join(prefix, "lib/node_modules/openclaw");
+let residentLauncher;
 const readJson = async (file) => JSON.parse(await fs.readFile(file, "utf8"));
 assert.equal((await readJson(path.join(pkg, "package.json"))).version, version);
 process.umask(0o077);
@@ -116,8 +120,16 @@ async function stop(proc) {
 }
 async function gateway(name) {
   const proc = await start(
-    cli,
-    ["gateway", "--bind", "loopback", "--port", String(port), "--allow-unconfigured"],
+    residentLauncher ? process.execPath : cli,
+    [
+      ...(residentLauncher ? [residentLauncher] : []),
+      "gateway",
+      "--bind",
+      "loopback",
+      "--port",
+      String(port),
+      "--allow-unconfigured",
+    ],
     name,
   );
   for (let i = 0; i < 180; i++) {
@@ -277,7 +289,18 @@ try {
       { env: updateEnv },
     ),
   );
-  assert.equal(update.status, "ok");
+  let updatedGateway;
+  if (update.status === "running" && update.phase === "activating" && update.runId) {
+    // A release-aware updater hands off a trial. Its launcher, not the previous npm package,
+    // owns the next Gateway start and the terminal update receipt.
+    residentLauncher = path.join(state, "git-install/openclaw-launcher.mjs");
+    updatedGateway = await gateway("new-gateway");
+    await waitForUpdateActivation(state, update.runId);
+    pkg = path.join(state, "git-install/openclaw");
+    cli = path.join(pkg, "openclaw.mjs");
+  } else {
+    assertCompletedUpdate(update);
+  }
   const installed = (await readJson(path.join(pkg, "dist/build-info.json"))).commit;
   assert.equal(installed, commit);
   const upgraded = storedJob(job.id);
@@ -287,7 +310,7 @@ try {
     mode === "stored" ? "proof:fixture" : mode === "literal" ? "proof:default" : null,
   );
   await fs.writeFile(requestLog, "");
-  const updatedGateway = await gateway("new-gateway");
+  updatedGateway ??= await gateway("new-gateway");
   const retained = JSON.parse(
     await call(["cron", "runs", "--id", job.id, "--limit", "5", "--json"]),
   ).entries.find((row) => row.runAtMs === before.runAtMs && row.jobId === job.id);
@@ -415,6 +438,49 @@ try {
   } else {
     assert.equal(after.status, "ok", after.error);
     assert(requests > 0, "saved event did not reach the model");
+  }
+  if (mode === "stored") {
+    // Reuse the reminder created by the old binary and upgraded by its own updater.
+    const notice = "upgrade-pending-notice-" + randomBytes(8).toString("hex");
+    const due = Date.now() + 60_000;
+    await call(["cron", "edit", job.id, "--at", new Date(due).toISOString(), "--keep-after-run"]);
+    assert.deepEqual(
+      JSON.parse(
+        await call(["system", "event", "--mode", "next-heartbeat", "--text", notice, "--json"]),
+      ),
+      { ok: true },
+    );
+    await stop(updatedGateway);
+    assert(Date.now() < due, "Gateway did not stop before the reminder");
+    await fs.writeFile(requestLog, "");
+    await gateway("restart-with-pending-notice");
+    let finished;
+    for (const timeout = due + 180_000; Date.now() < timeout;) {
+      const { entries } = JSON.parse(
+        await call(["cron", "runs", "--id", job.id, "--limit", "1", "--json"]),
+      );
+      finished = entries.find((entry) => entry.runAtMs >= due);
+      if (finished) {
+        break;
+      }
+      await delay(2000);
+    }
+    assert.equal(finished?.status, "ok", "upgraded reminder did not complete");
+    const modelRequests = (await fs.readFile(requestLog, "utf8"))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.method === "POST" && entry.path === "/v1/chat/completions");
+    assert.equal(modelRequests.length, 1, "expected one inference request after restart");
+    const { messages } = JSON.parse(modelRequests[0].body);
+    const input = messages
+      .slice(messages.findLastIndex((message) => message.role === "assistant") + 1)
+      .map(readMockUserText)
+      .findLast((value) => value !== undefined);
+    assert(input?.includes(text), "new input did not contain the reminder");
+    assert.equal(input.split(notice).length - 1, 1, "expected exactly one notice in the new input");
+    console.log(`Restarted reminder ${finished.runId}: one notice in its new input`);
   }
 } finally {
   for (const child of [...children].toReversed()) {

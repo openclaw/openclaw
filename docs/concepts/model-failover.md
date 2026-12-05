@@ -31,6 +31,12 @@ is instructed to inspect interrupted actions before deciding whether to repeat
 them. A retry status shows the wait and attempt count. Cancellation remains
 available. No additional configuration is required.
 
+A model server that explicitly reports too little memory to load or run the model
+is not retried with the same model or another saved login, and does not put the
+login on cooldown. OpenClaw tries a configured fallback when safe; otherwise it
+asks you to choose a smaller model or free memory on the model server. Generic
+HTTP 500 errors keep their normal bounded retries.
+
 Explicit organization tokens-per-minute (TPM) exhaustion is tracked per model.
 Embedded model calls and direct completions share a process-local admission gate:
 requests using the affected provider endpoint, account, and model wait for
@@ -186,6 +192,11 @@ while a turn prepares its own write, OpenClaw surfaces that error without trying
 another model. Changing providers cannot repair stale session state.
 The `model-fallback/decision` logger records `local_runtime_coordination` for
 these stops and `transcript_not_continuable` when the transcript cannot continue.
+
+When a turn needs to resume from recorded tool results, OpenClaw skips CLI
+backends and native runtimes that can only start a new turn. It tries the remaining
+configured candidates in order and reports the runtime's continuation error if
+the chain runs out without a successful continuation.
 
 Fallback requests reuse the original user turn and its attachments exactly once.
 Fresh plugin context for the fallback model is added separately, preserving the
@@ -370,7 +381,7 @@ Use `openai:*` for both ChatGPT/Codex OAuth profiles and OpenAI API-key profiles
 
 Use a user-pinned profile to make one account/key the durable first preference for that session. If it becomes unavailable, OpenClaw temporarily rotates through the remaining eligible `auth.order.openai` profiles and returns to the pinned profile after recovery.
 
-Some providers keep automatic turns on one billing class, such as the Google AI Ultra plan rather than API-key billing. A plan limit or sign-in failure stops the turn instead of silently switching classes. To allow crossing, configure an explicit auth order such as `auth.order.google` that lists accounts from both classes.
+Some providers keep automatic turns on one billing class, such as a subscription plan rather than API-key billing. A plan limit or sign-in failure stops the turn instead of silently switching classes. To allow crossing, configure an explicit auth order such as `auth.order.google` that lists accounts from both classes.
 
 ## Cooldowns
 
@@ -598,6 +609,13 @@ messages remain held for individual review and retry.
 Continuation sends the acknowledged message exactly once as the next user turn.
 Runtime context stays separate, and existing transcript messages remain unchanged.
 
+To drop a pending review instead, reset the chat: choose **Reset chat** in the
+review dialog in the Control UI, or send `/reset` in a channel conversation. A
+reset starts a fresh session lifecycle, like a new chat: it sends nothing to the
+provider, discards the pending review and its findings, and does not continue
+the reviewed turn. Ordinary sends, Talk, and queued input stay paused until the
+review is continued or the chat is reset.
+
 Ordinary API-key Responses and incognito conversations do not offer continuation.
 Missing or incomplete findings also cannot authorize one. A stopped conversation
 does not undo actions already completed. See [OpenAI's misalignment monitoring
@@ -663,6 +681,8 @@ When a fallback or recovery transcript event was recorded for the active model, 
 
 While recovery is in progress, the Control UI updates the working claw with **Retrying…**, a countdown when the runtime reports a retry deadline, or **Trying fallback model…**. Individual failed attempts do not become warning messages, including after a history reload. When the run recovers, the status returns to normal and the successful answer appears without a failure notice. Hidden internal continuation prompts do not start a new user turn for recovery matching.
 
+Channels that show progress drafts (for example Slack, Telegram and Discord) show one fixed headline while a model request is retried: **Connection dropped, retrying…** after a dropped connection or timeout, **Model busy, retrying…** after a rate limit, overload or provider error, and **Still working. Retrying…** for other retries. The headline clears when the retried request starts producing output.
+
 If the run ultimately fails after its available recovery attempts, the Control UI shows one terminal failure notice, not one warning per attempt. Partial output and media remain visible, and the raw transcript retains attempt diagnostics for troubleshooting. The latest failed run offers **Try again** to send a continuation that checks completed work before retrying actions, and **Change model** opens the existing model picker. Neither action silently replays the original prompt or clears an unsent draft.
 
 ## Observability and failure summaries
@@ -690,6 +710,18 @@ That cooldown summary is model-aware:
 When chat skips its only model, it shows a provider reset date if the stored
 provider deadline matches the cooldown for that account and model. Older
 cooldowns without a recorded provider deadline still enforce their saved wait.
+
+A provider entry bound to one saved account reports only that account’s reset;
+a different saved key becoming available does not make the bound route usable.
+When every eligible account for that model is rate-limited and each has its own
+provider reset, chat names the account that resets first and the one that
+resets last, for example "Retry with account 1 in 10 minutes. Account 2 resets
+in 60 minutes." To try sooner, choose another model or set up fallbacks in Settings.
+Accounts are numbered in auth profile ID order among the
+accounts OpenClaw could use for that model; `openclaw models auth list --provider <id>`
+lists saved profiles in the same ID order. Chat never shows profile IDs, emails,
+or keys. With a single account, a direct credential, a missing provider reset,
+or another block such as billing, chat keeps the single model-wide reset above.
 
 ## Related config
 

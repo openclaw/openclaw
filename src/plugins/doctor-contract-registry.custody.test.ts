@@ -3,8 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { preparePluginDoctorContractModules } from "./doctor-contract-preparation.js";
-import { listPluginDoctorStateMigrationEntries } from "./doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "./doctor-contract-registry.js";
 import { createDoctorGenerationFixture } from "./doctor-generation.test-support.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import {
@@ -41,8 +40,11 @@ function fixture() {
   });
   const declared = inventory({ stateMigrations: [{ id: "repair" }] });
   const load = async () => {
-    await preparePluginDoctorContractModules({ inventory: declared });
-    return listPluginDoctorStateMigrationEntries({ inventory: declared })[0]!.migration;
+    const entries = await readPluginDoctorContracts({
+      inventory: declared,
+      surface: "stateMigrations",
+    });
+    return entries[0]!.migration;
   };
   return { rootDir, source, actions, input, load };
 }

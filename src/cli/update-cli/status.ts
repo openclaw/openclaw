@@ -29,6 +29,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { readGatewayLastInstallationReplacementAsync } from "../../infra/gateway-boot-lifecycle.js";
 import { withSqliteDatabaseAdmissionWait } from "../../infra/sqlite-worker-database-admission-relay.js";
 import {
+  channelToNpmTag,
   normalizeUpdateChannel,
   resolveUpdateChannelDisplay,
 } from "../../infra/update-channels.js";
@@ -51,6 +52,7 @@ import { redactSensitiveText } from "../../logging/redact.js";
 import { defaultRuntime } from "../../runtime.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { withArtifactPreservingStateSnapshot } from "../../state/openclaw-state-inspection-snapshot.js";
+import { canWriteUpdatePackage } from "../../update/package-write-access.js";
 import { resolveSafeTimeoutDelayMs } from "../../utils/timer-delay.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -421,6 +423,13 @@ async function inspectUpdateStatus(
     return;
   }
 
+  const packageRoot = update.root ?? root;
+  const packageNotWritable =
+    packageRoot !== null && !(await canWriteUpdatePackage(packageRoot, update.installKind));
+  const automaticUpdateHint = packageNotWritable
+    ? `Automatic core updates cannot apply: the package is not writable by the service account. Run: sudo openclaw update --yes --tag ${channelToNpmTag(channelInfo.channel)}`
+    : null;
+
   const displayedRun = activeRun ?? ("lastRun" in runStatus ? runStatus.lastRun : undefined);
   const currentRunHealth =
     displayedRun?.status === "failed"
@@ -646,9 +655,10 @@ async function inspectUpdateStatus(
   }
 
   const updateHint =
-    activeRun || progressUnavailable || releaseStatus?.notice
+    automaticUpdateHint ??
+    (activeRun || progressUnavailable || releaseStatus?.notice
       ? null
-      : formatUpdateAvailableHint(update);
+      : formatUpdateAvailableHint(update));
   if (updateHint) {
     printWarning(updateHint);
   }

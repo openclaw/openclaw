@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -9,8 +10,12 @@ import {
   prepareModelRunCapabilities,
   type PreparedModelThinkingCapability,
 } from "../../agents/model-catalog-lookup.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
+import { buildThinkingCatalog } from "../../agents/model-thinking-default-core.js";
+import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import {
   normalizeThinkingCatalogProviders,
+  resolveCandidateAgentRuntime,
   resolveCandidateThinkingLevel,
 } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
@@ -42,6 +47,7 @@ import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-trans
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import type { TemplateContext } from "../templating.js";
+import { normalizeThinkLevel, resolveThinkingSelectionForModel } from "../thinking.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -186,21 +192,53 @@ export function resolveFollowupCurrentMessageId(queued: FollowupRun): string | u
     : queued.messageId;
 }
 
-/** Remaps the original inline request without reusing a queued model's clamped level. */
-export function resolveRunThinkingLevelForFallbackCandidate(
+/** Preserves a pinned request while resolving defaults for the model actually attempted. */
+export function resolveRunThinkingForFallbackCandidate(
   params: Omit<Parameters<typeof resolveCandidateThinkingLevel>[0], "level"> & {
     run: FollowupRun["run"];
+    sessionThinkLevel?: SessionEntry["thinkingLevel"];
+    preparedModelProfile?: PreparedCandidateModelProfile;
   },
 ) {
-  const { run, ...candidate } = params;
-  return resolveCandidateThinkingLevel({
-    ...candidate,
-    // Reset and inherited choices already resolved defaults when this turn was admitted.
-    level:
-      run.thinkLevelOverride === "default"
-        ? run.thinkLevel
-        : (run.thinkLevelOverride ?? run.thinkLevel),
+  const { run, sessionThinkLevel, preparedModelProfile, ...candidate } = params;
+  const sameModel =
+    normalizeProviderId(candidate.provider) === normalizeProviderId(run.provider) &&
+    candidate.modelId === run.model;
+  if (sameModel && (run.thinkLevel !== undefined || run.thinkingExplicit !== false)) {
+    const override = run.thinkLevelOverride === "default" ? undefined : run.thinkLevelOverride;
+    return {
+      level: resolveCandidateThinkingLevel({ ...candidate, level: override ?? run.thinkLevel }),
+      requestedLevel: run.thinkLevel,
+      thinkingExplicit: run.thinkingExplicit,
+    };
+  }
+
+  const pinnedLevel =
+    run.thinkLevelOverride === "default"
+      ? undefined
+      : (run.thinkLevelOverride ?? normalizeThinkLevel(sessionThinkLevel));
+  if (pinnedLevel !== undefined) {
+    return {
+      level: resolveCandidateThinkingLevel({ ...candidate, level: pinnedLevel }),
+      requestedLevel: pinnedLevel,
+      thinkingExplicit: true,
+    };
+  }
+
+  const { cfg = run.config, agentId, provider, modelId: model, catalog } = candidate;
+  const configured = resolveConfiguredThinkingDefault({ cfg, agentId, provider, model });
+  const row = findModelInCatalog(catalog ?? [], provider, model);
+  const { level } = resolveThinkingSelectionForModel({
+    provider,
+    model,
+    level: configured,
+    ...(row
+      ? { catalogResolver: () => row }
+      : { catalog: buildThinkingCatalog({ cfg, provider, model }) }),
+    preparedModelProfile,
+    agentRuntime: resolveCandidateAgentRuntime(candidate),
   });
+  return { level, requestedLevel: undefined, thinkingExplicit: configured !== undefined };
 }
 
 export function resolveRunFastModeForFallbackCandidate(params: {

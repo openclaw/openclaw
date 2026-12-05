@@ -29,6 +29,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   sessionControllerMailboxes,
   submitSessionControllerTask,
+  submitSessionControllerInput,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -188,6 +189,10 @@ describe("Goal continuation eligibility", () => {
     if (marker) {
       const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
       expect(queued.goalContinuation).toEqual({ ...identity, [marker]: true });
+      const input = submitSessionControllerInput(f.params.queueKey, queued, f.params.settings, {
+        storePath: f.params.storePath,
+      });
+      expect(input.sourceAdapter?.initiatingPersonalOperator).toBe(f.params.base.operatorAuthority);
     }
   });
   it.each([
@@ -439,7 +444,7 @@ describe("Goal queue custody", () => {
     },
   );
   // Post-turn session maintenance waits in the mailbox as a native task. It never evaluates
-  // the Goal, so deferring to it would stall the Goal until the next message (#204319).
+  // the Goal, so deferring to it would stall the Goal until the next message.
   it("continues past queued post-turn upkeep but defers to a queued reply turn", async () => {
     const f = fixture();
     const upkeep = submitSessionControllerTask(f.params.queueKey, {
@@ -691,6 +696,7 @@ describe("Goal return from committed child custody", () => {
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1];
     expect(queued?.originatingThreadId).toBe("original-thread");
     expect(queued?.operatorAuthority).toBe(source);
+    expect(queued?.controllerInput?.sourceAdapter?.initiatingPersonalOperator).toBe(source);
     expect(queued?.goalContinuation).toEqual(identity);
     if (queued?.queuedFollowupReplyDisposition?.kind !== "deliver") {
       throw new Error("Goal lost its original reply route");

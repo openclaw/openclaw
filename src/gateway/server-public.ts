@@ -12,6 +12,8 @@ export type GatewayCloseOptions = {
   retainSharedState?: boolean;
   reason?: string;
   restartExpectedMs?: number | null;
+  /** Identity of the admitted update that owns this restart, when known. */
+  updateRunId?: string;
   drainTimeoutMs?: number | null;
   /** Process-owning host only: the process exits after close, releasing native watchers. */
   exitAfterClose?: boolean;

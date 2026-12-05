@@ -4,11 +4,16 @@ import {
   type MediaGenerationCatalogKind,
 } from "../../../packages/media-generation-core/src/catalog.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { listLiveGenerationModels } from "../../media-generation/live-models.js";
 import { getProviderEnvVarsCore } from "../../secrets/provider-env-vars.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { AnyAgentTool } from "./common.js";
 import { isCapabilityProviderConfiguredAsync, resolveGenerateAction } from "./media-tool-shared.js";
 import { prepareToolAuthProfileStore } from "./model-config.helpers.js";
+
+/** Tool-description clause shared by image, video and music generation. */
+export const MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE =
+  "action=list shows each provider's live model list when the provider publishes one, otherwise examples: any model id the provider serves works as provider/model. Use the provider and model the user named; if that fails, report the provider's error and ask before switching model or provider.";
 
 export type MediaGenerateActionResult = {
   content: Array<{ type: "text"; text: string }>;
@@ -142,12 +147,23 @@ export async function createMediaGenerateProviderListActionResult<
   const providerDetails = await Promise.all(
     params.providers.map(async (provider) => {
       const modes = params.listModes(provider);
-      const models = listMediaGenerationProviderModels(provider);
+      const live = await listLiveGenerationModels({
+        cfg: params.cfg,
+        kind: params.kind,
+        provider: provider.id,
+        authStore: params.authStore,
+        workspaceDir: params.workspaceDir,
+        agentDir: params.agentDir,
+      });
       return {
         id: provider.id,
         ...(provider.label ? { label: provider.label } : {}),
         ...(provider.defaultModel ? { defaultModel: provider.defaultModel } : {}),
-        models,
+        models: live
+          ? [...new Set(live.map((row) => row.model))]
+          : listMediaGenerationProviderModels(provider),
+        // complete: the provider's own live list; otherwise the ids are examples.
+        complete: Boolean(live),
         modes,
         configured: await isCapabilityProviderConfiguredAsync({
           providers: params.providers,
@@ -162,12 +178,17 @@ export async function createMediaGenerateProviderListActionResult<
         ...(provider.capabilitiesByModel
           ? { capabilitiesByModel: provider.capabilitiesByModel }
           : {}),
-        // Catalog entries are generated for model browser/search without invoking provider code.
-        catalog: synthesizeMediaGenerationCatalogEntries({
-          kind: params.kind,
-          provider,
-          modes,
-        }),
+        catalog:
+          live ??
+          synthesizeMediaGenerationCatalogEntries({
+            kind: params.kind,
+            provider,
+            modes,
+            modesFromCapabilities:
+              params.kind === "video_generation"
+                ? (capabilities) => params.listModes({ ...provider, capabilities })
+                : undefined,
+          }),
       };
     }),
   );
@@ -176,7 +197,6 @@ export async function createMediaGenerateProviderListActionResult<
     const provider = params.providers[index]!;
     const authHints = details.authEnvVars;
     const capabilities = params.summarizeCapabilities(provider);
-    const modelLine = details.models.length > 0 ? details.models.join(", ") : "unknown";
     const authHint =
       params.formatAuthHint?.({ id: details.id, authEnvVars: authHints }) ??
       (authHints.length > 0 ? `set ${authHints.join(" / ")} to use ${details.id}/*` : undefined);
@@ -205,10 +225,14 @@ export async function createMediaGenerateProviderListActionResult<
     });
     return [
       `${details.id}${details.defaultModel ? ` (default ${details.defaultModel})` : ""}`,
-      `  models: ${modelLine}`,
+      ...(details.complete
+        ? [`  models: ${details.models.join(", ")}`]
+        : [
+            ...(details.models.length > 0 ? [`  examples: ${details.models.join(", ")}`] : []),
+            `  not a full list: any model id ${details.id} serves is accepted as ${details.id}/<model id>`,
+          ]),
       `  configured: ${details.configured ? "yes" : "no"}`,
       ...(authHint ? [`  auth: ${authHint}`] : []),
-      "  source: static",
       ...(capabilities ? [`  capabilities: ${capabilities}`] : []),
       ...modelCapabilityLines,
     ];

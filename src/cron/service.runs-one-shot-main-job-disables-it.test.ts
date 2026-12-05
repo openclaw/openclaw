@@ -11,6 +11,7 @@ import {
   createCronServiceWithStateForTest,
   setupCronServiceSuite,
 } from "./service.test-harness.js";
+import { createHeldCronRunner } from "./service/ops.test-support.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { onTimer } from "./service/timer.test-support.js";
 import { cronStoreKey } from "./store/key.js";
@@ -99,6 +100,67 @@ it("disables a retained one-shot after success and does not replay it when re-en
   expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
   await f.tick(atMs + 1_000);
   expect(f.deps.runSessionEvent).toHaveBeenCalledOnce();
+});
+
+it("runs a failed one-shot once more when explicitly re-enabled", async () => {
+  let now = atMs;
+  const run = vi
+    .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+    .mockResolvedValueOnce({ status: "error", error: "command failed" })
+    .mockResolvedValue({ status: "ok" });
+  await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+  const { job } = await f.run(isolatedJob({ deleteAfterRun: false, delivery: { mode: "none" } }));
+  now += 4 * 60 * 60_000;
+  expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBe(now);
+  await f.restart();
+  await f.tick(++now);
+  expect(f.history(job.id).map((entry) => entry.status)).toEqual(["ok", "error"]);
+  expect(f.cron.getJob(job.id)?.enabled).toBe(false);
+});
+
+it.each(["scheduled", "manual", "paused manual", "manual enabled mid-run"] as const)(
+  "does not replay a stopped %s one-shot when enabled",
+  async (mode) => {
+    let now = atMs;
+    const held = createHeldCronRunner();
+    await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: held.runner });
+    const job = await f.cron.add(
+      isolatedJob({
+        enabled: mode === "scheduled" || mode === "manual",
+        deleteAfterRun: false,
+        delivery: { mode: "none" },
+      }),
+    );
+    now += 1_000;
+    const running = mode === "scheduled" ? f.tick(now) : f.cron.run(job.id, "force");
+    try {
+      await held.started;
+      if (mode === "manual enabled mid-run") {
+        await f.cron.update(job.id, { enabled: true });
+      }
+      now += 1_000;
+      await f.cron.update(job.id, { enabled: false });
+    } finally {
+      held.release.resolve({ status: "ok" });
+      await running;
+    }
+    expect(f.history(job.id).map((entry) => entry.status)).toEqual(["error"]);
+    expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
+  },
+);
+
+it("does not replay a stopped retry on enable, even after an earlier failure", async () => {
+  let now = atMs;
+  const run = vi
+    .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+    .mockResolvedValueOnce({ status: "error", error: "429 rate limited" })
+    .mockResolvedValue({ status: "error", errorClassification: { kind: "aborted" } });
+  await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+  const { job } = await f.run(isolatedJob({ delivery: { mode: "none" } }));
+  now = f.cron.getJob(job.id)!.state.nextRunAtMs!;
+  await f.tick(now);
+  expect(f.cron.getJob(job.id)?.enabled).toBe(false);
+  expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
 });
 
 it.each(["before pause", "while paused", "after deadline"] as const)(

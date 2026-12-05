@@ -14,6 +14,7 @@ import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI selected text destinations" });
 const selectedText = "Review the deployment checklist.";
+const quotedSelection = "> Review the deployment checklist\\.";
 const draft = "Please explain the next step.";
 const viewports = [
   { width: 1440, height: 900 },
@@ -255,7 +256,7 @@ suite.define(() => {
         await button(page, "Send message").tap();
         const request = await gateway.waitForRequest("chat.send");
         const params = request.params as { idempotencyKey: string; message: string };
-        expect(params.message).toBe(`> ${selectedText}\n\nCheck the rollback steps. 🦞`);
+        expect(params.message).toBe(`${quotedSelection}\n\nCheck the rollback steps. 🦞`);
         await gateway.emitChatFinal({
           runId: params.idempotencyKey,
           text: "Selected passage received.",
@@ -344,7 +345,7 @@ suite.define(() => {
         const params = await sentMessage(gateway);
         // Comments are part of the user message, in order, ahead of the draft.
         expect(params.message).toBe(
-          `> ${selectedText}\n\nExplain the rollback checks. 🦞\n\n> ${selectedText}\n\n${draft}`,
+          `${quotedSelection}\n\nExplain the rollback checks. 🦞\n\n${quotedSelection}\n\n${draft}`,
         );
         expect(params.attachments ?? []).toHaveLength(0);
         await pollValue(composer).toBe("");
@@ -500,7 +501,9 @@ suite.define(() => {
           await composer.fill(draft);
           await send.click();
           const params = await sentMessage(gateway);
-          expect(params.message).toBe(`> ${selectedText}\n\nReview before deployment.\n\n${draft}`);
+          expect(params.message).toBe(
+            `${quotedSelection}\n\nReview before deployment.\n\n${draft}`,
+          );
           expect(params.attachments ?? []).toHaveLength(0);
           await pollCount(pin).toBe(0);
         },
@@ -636,7 +639,7 @@ suite.define(() => {
       await input.press("ControlOrMeta+Enter");
       const create = await gateway.waitForRequest("sessions.create");
       expect(create.params).toMatchObject({
-        message: `> ${selectedText}\n\nFrom agent:main:main\n\nSummarize the risks.`,
+        message: `${quotedSelection}\n\nFrom agent:main:main\n\nSummarize the risks.`,
       });
       expect(create.params).not.toHaveProperty("attachments");
       expect(await composer.inputValue()).toBe(draft);

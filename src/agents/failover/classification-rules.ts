@@ -31,6 +31,19 @@ export function inferSignalStatus(signal: FailoverSignal): number | undefined {
   const message = stripErrorPrefix(signal.message?.trim() ?? "");
   return extractLeadingHttpStatus(message)?.code ?? extractProviderWrappedHttpStatus(message)?.code;
 }
+/** A refused socket never reached the provider. An HTTP rejection must still fail over. */
+export function isRefusedProviderRoute(
+  reason: FailoverReason | null | undefined,
+  signal?: FailoverSignal,
+): boolean {
+  return (
+    reason === "route_unavailable" &&
+    signal?.code === "ECONNREFUSED" &&
+    signal.errorType === "local_daemon_connection_refused" &&
+    inferSignalStatus(signal) === undefined
+  );
+}
+
 function isExplicitNoBodyHttpMessage(raw: string | undefined, status: number): boolean {
   const trimmed = raw?.trim();
   if (!trimmed) {
@@ -389,7 +402,7 @@ export function isReplayInvalidErrorMessage(raw: string): boolean {
 // (anthropic, google, vertex, openai-completions, mistral, bedrock, etc.) when a
 // stream ends with stopReason === "aborted" | "error" without specific info. Treat
 // it as a transient transport failure so the configured fallback chain rotates
-// instead of returning the bare string to the user (#71620).
+// instead of returning the bare string to the user.
 export function isGenericUnknownStreamErrorMessage(raw: string): boolean {
   return /^\s*an unknown error occurred\.?\s*$/i.test(raw);
 }

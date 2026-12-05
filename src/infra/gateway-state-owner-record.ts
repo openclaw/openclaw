@@ -151,6 +151,7 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
     databasePath,
     `OpenClaw state ${activity} by ${role} process ${owner.pid}, started ${owner.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\`. Database: ${databasePath}. ${describeGatewayLockHolder(owner, ownerPath, namespace === "same" ? "live" : "unknown")}`,
     owner.pid,
+    namespace === "same",
   );
 }
 

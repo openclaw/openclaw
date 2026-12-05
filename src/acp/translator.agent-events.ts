@@ -155,6 +155,9 @@ export class AcpTranslatorAgentEvents {
         if (pending.toolCalls.has(toolCallId)) {
           return;
         }
+        if (typeof data.textLengthBeforeTool === "number") {
+          pending.textLengthBeforeTool = data.textLengthBeforeTool;
+        }
         const args = data.args as Record<string, unknown> | undefined;
         const title = formatToolTitle(name, args);
         const kind = inferToolKind(name);

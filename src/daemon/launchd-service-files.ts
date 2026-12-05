@@ -185,7 +185,10 @@ async function warnAboutLaunchAgentWrapperOverwrite(
 
 async function prepareLaunchAgentPlist(
   params: Omit<GatewayServiceInstallArgs, "stdout"> & {
+    program?: string;
     label: string;
+    plistPath: string;
+    preservePolicy?: readonly string[];
     stdoutPath: string;
     stdout?: NodeJS.WritableStream;
     definitionTransaction: GatewayServiceDefinitionTransactionHooks;
@@ -202,13 +205,10 @@ async function prepareLaunchAgentPlist(
   try {
     // Read the actual installed service before replacing its private env file.
     // The invoking updater shell does not own the service's CA configuration.
-    const installed = await readLaunchAgentProgramArgumentsFromFile(
-      resolveLaunchAgentPlistPathForLabel(params.env, params.label),
-      {
-        ...resolveLaunchAgentEnvironmentReadOptions(params.env, params.label),
-        requireEffective: true,
-      },
-    );
+    const installed = await readLaunchAgentProgramArgumentsFromFile(params.plistPath, {
+      ...resolveLaunchAgentEnvironmentReadOptions(params.env, params.label),
+      requireEffective: true,
+    });
     installedExtraCa = installed?.environment?.NODE_EXTRA_CA_CERTS;
   } catch (error) {
     rethrowCaMigrationAuthorityError(error);
@@ -225,7 +225,7 @@ async function prepareLaunchAgentPlist(
     warn,
   });
   const entries = collectLaunchAgentEnvironmentEntries(environment);
-  let { programArguments } = params;
+  let { program, programArguments } = params;
   if (entries.length > 0) {
     // Secret values belong to the private env file, never inline plist XML.
     const envDir = resolveLaunchAgentEnvDir(params.env);
@@ -248,7 +248,7 @@ async function prepareLaunchAgentPlist(
     });
     if (
       !(
-        (programArguments[0] === wrapperPath && programArguments[1] === envFilePath) ||
+        ((program ?? programArguments[0]) === wrapperPath && programArguments[1] === envFilePath) ||
         (programArguments[0] === LAUNCH_AGENT_ENV_WRAPPER_SHELL &&
           programArguments[1] === wrapperPath &&
           programArguments[2] === envFilePath)
@@ -258,11 +258,14 @@ async function prepareLaunchAgentPlist(
         LAUNCH_AGENT_ENV_WRAPPER_SHELL,
         wrapperPath,
         envFilePath,
-        ...programArguments,
+        ...(program ? [program, ...programArguments.slice(1)] : programArguments),
       ];
+      // Only a newly inserted wrapper takes over the native Program selection.
+      program = undefined;
     }
   }
-  return buildLaunchAgentPlist({
+  const plist = buildLaunchAgentPlist({
+    program,
     label: params.label,
     comment: resolveGatewayServiceDescription(params),
     programArguments,
@@ -271,6 +274,16 @@ async function prepareLaunchAgentPlist(
     // Diagnostics reads stdout; launchd needs both handles pointed at that same file.
     stderrPath: params.stdoutPath,
   });
+  if (!params.preservePolicy?.length) {
+    return plist;
+  }
+  const { preserveServicePolicyXml } = await import("./service-policy-xml.js");
+  return preserveServicePolicyXml(
+    plist,
+    await normalizeLaunchdPlistXml(await fs.readFile(params.plistPath)),
+    params.preservePolicy,
+    "plist",
+  );
 }
 
 export function resolveLaunchAgentPlistPath(env: GatewayServiceEnv): string {
@@ -508,9 +521,11 @@ export async function writeLaunchAgentPlist(
   if (tmpDir) {
     await ensureSecureDirectory(tmpDir, LAUNCH_AGENT_PRIVATE_DIR_MODE);
   }
-  let plist = await prepareLaunchAgentPlist({
+  const plist = await prepareLaunchAgentPlist({
     env,
     label,
+    plistPath,
+    preservePolicy: definitionTransaction.preservePolicy,
     programArguments,
     workingDirectory,
     description,
@@ -521,15 +536,6 @@ export async function writeLaunchAgentPlist(
     definitionTransaction,
   });
 
-  if (definitionTransaction.preservePolicy?.length) {
-    const { preserveServicePolicyXml } = await import("./service-policy-xml.js");
-    plist = preserveServicePolicyXml(
-      plist,
-      await normalizeLaunchdPlistXml(await fs.readFile(plistPath)),
-      definitionTransaction.preservePolicy,
-      "plist",
-    );
-  }
   await publishLaunchAgentPlist({ label, plistPath, contents: plist, definitionTransaction });
   return { plistPath, stdoutPath };
 }
@@ -546,10 +552,10 @@ export async function rewriteLaunchAgentPlistForRestart({
   stdout?: NodeJS.WritableStream;
   warn?: (message: string) => void;
 }): Promise<boolean> {
-  const existing = await readLaunchAgentProgramArgumentsFromFile(
-    plistPath,
-    resolveLaunchAgentEnvironmentReadOptions(env, label),
-  );
+  const existing = await readLaunchAgentProgramArgumentsFromFile(plistPath, {
+    ...resolveLaunchAgentEnvironmentReadOptions(env, label),
+    forRewrite: true,
+  });
   if (!existing?.programArguments.length) {
     return false;
   }
@@ -572,6 +578,9 @@ export async function rewriteLaunchAgentPlistForRestart({
     const plist = await prepareLaunchAgentPlist({
       env,
       label,
+      program: existing.program,
+      plistPath,
+      preservePolicy: existing.preservePolicy,
       programArguments: existing.programArguments,
       workingDirectory: existing.workingDirectory,
       description: serviceDescription,

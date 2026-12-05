@@ -378,7 +378,7 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
       expectSuccess(await fixture.call(), { created: true, importedItems: 2 });
       const stored = await fixture.transcript();
       expect(stored[1]?.message).toMatchObject({
-        content: [{ type: "text", text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT") }],
+        content: [{ type: "text", text: "Tool result\n\nfailure" }],
       });
       const display = projectChatDisplayMessagesWithState(
         stored.map(({ message, entryId }) =>
@@ -504,7 +504,7 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
       const first = await fixture.transcript();
       expect(first).toHaveLength(3);
       expect(JSON.stringify(first)).toContain("Synthetic imported question");
-      expect(JSON.stringify(first)).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+      expect(JSON.stringify(first)).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       expect(fixture.entry()?.displayName).toBe("Preserved investigation");
       fixture.locator.displayName = "Changed source title";
       await fixture.expectImport(false, 0);
@@ -614,7 +614,7 @@ describe("sessions.catalog.import with durable Gateway owners", () => {
       });
       const transcript = JSON.stringify(await fixture.transcriptFor(sessionKey));
       expect(transcript).toContain("Synthetic imported question");
-      expect(transcript).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+      expect(transcript).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       expect((await listSessionStateEventsSince(sessionKey, "main", 0)).events).toEqual(
         expect.arrayContaining([expect.objectContaining({ kind: "adopted" })]),
       );

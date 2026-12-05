@@ -10,6 +10,7 @@ import type { WidgetPresenter } from "../plugins/plugin-registration.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import * as userProfileList from "../state/user-profile-list.native.js";
+import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import { getAgentToolExecutionLocation } from "./agent-tool-metadata.js";
@@ -520,6 +521,48 @@ describe("gateway client capability tool filtering", () => {
     expect(allowsMove("agent:main:resident")).toBe(true);
   });
 
+  it("refuses session_project at the turn gate unless the sender is owner or an operator was admitted", async () => {
+    const sessionProject = (options: {
+      senderIsOwner: boolean;
+      pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
+    }) =>
+      expectToolNamed(
+        createOpenClawCodingToolsInternal({
+          config: withDefaultRoster(undefined),
+          sessionKey: "agent:main:dashboard:project",
+          sessionProjectMoveEligible: true,
+          ...options,
+        }),
+        "session_project",
+      );
+    const refused = await sessionProject({ senderIsOwner: false }).execute("guest", {
+      action: "list",
+    });
+    expect(refused.content).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining(
+          "I did not run session_project. It needs the Gateway owner's authority",
+        ),
+      },
+    ]);
+    // The owner and an admitted non-owner operator reach the tool, which then needs its conversation.
+    for (const options of [
+      { senderIsOwner: true },
+      {
+        senderIsOwner: false,
+        pluginExecutionAuthority: createTestOperatorAuthority({
+          profileId: "member",
+          scopes: ["operator.write"],
+        }),
+      },
+    ]) {
+      await expect(sessionProject(options).execute("call", { action: "list" })).rejects.toThrow(
+        "session_project requires the current Gateway conversation.",
+      );
+    }
+  });
+
   describe.each(["embedded", "cli"] as const)("%s project-move tool eligibility", (runtime) => {
     const workspaceDir = path.resolve("project-move-default");
     const alternateDir = path.resolve("project-move-alternate");
@@ -924,6 +967,43 @@ describe("gateway client capability tool filtering", () => {
       ),
     ).toBe(false);
   });
+
+  it.each([
+    { name: "unset settings", gateway: {}, theme: true, terminal: true },
+    {
+      name: "Control UI off",
+      gateway: { controlUi: { enabled: false } },
+      theme: false,
+      terminal: true,
+    },
+    {
+      name: "terminal off",
+      gateway: { terminal: { enabled: false } },
+      theme: true,
+      terminal: false,
+    },
+    {
+      name: "both off",
+      gateway: { controlUi: { enabled: false }, terminal: { enabled: false } },
+      theme: false,
+      terminal: false,
+    },
+  ] satisfies {
+    name: string;
+    gateway: NonNullable<OpenClawConfig["gateway"]>;
+    theme: boolean;
+    terminal: boolean;
+  }[])(
+    "offers theme and terminal by feature setting with $name",
+    ({ gateway, theme, terminal }) => {
+      const tools = createOpenClawTools({
+        agentSessionKey: "agent:main:main",
+        config: { gateway },
+      });
+      expect(hasTool(tools, "theme")).toBe(theme);
+      expect(hasTool(tools, "terminal")).toBe(terminal);
+    },
+  );
 
   it("does not let tools.allow resurrect a gated tool for a channel run", () => {
     const tools = createOpenClawCodingTools({

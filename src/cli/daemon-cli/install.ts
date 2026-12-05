@@ -179,6 +179,10 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     }
     loaded = false;
   }
+  if (opts.stageOnly && (process.platform !== "linux" || !loaded || !opts.force)) {
+    fail("File-only refresh requires an installed, enabled Linux Gateway service and --force.");
+    return;
+  }
   const existingManagedCommand = resolveManagedGatewayServiceCommand(existingServiceCommand);
   const existingServiceEnv = existingManagedCommand?.environment;
   const installEnv = mergeInstallInvocationEnv({
@@ -612,7 +616,8 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   const install =
     (beforeMutation?: () => Promise<void>, beforeRecovery?: () => Promise<void>) =>
     async (definitionTransaction?: GatewayServiceDefinitionTransactionHooks) => {
-      await service.install({
+      const write = opts.stageOnly ? service.stage : service.install;
+      await write({
         beforeMutation,
         beforeRecovery,
         runtimePinUpdate: {
@@ -638,7 +643,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         definitionTransaction,
       });
     };
-  const successMessage = `Gateway service installed. Runtime readiness has not been checked; startup may still be in progress. Run ${formatCliCommand("openclaw gateway start")} to wait until it is ready.`;
+  const successMessage = opts.stageOnly
+    ? "Gateway service files refreshed without starting the service."
+    : `Gateway service installed. Runtime readiness has not been checked; startup may still be in progress. Run ${formatCliCommand("openclaw gateway start")} to wait until it is ready.`;
   await installDaemonServiceAndEmit({
     serviceNoun: "Gateway",
     service,

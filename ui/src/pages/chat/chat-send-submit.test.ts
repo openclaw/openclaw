@@ -442,6 +442,42 @@ describe("Home work context admission", () => {
 });
 
 describe("handleSendChat immediate local commands", () => {
+  it("sends a widget-prompt stop alias as marked text instead of aborting the run", async () => {
+    const host = makeChatHost({
+      connected: true,
+      chatMessage: "stop",
+      chatRunId: "active-source-run",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host, "stop", { widgetPrompt: true });
+    // The widget's conversational text reaches chat.send with its provenance
+    // marker; no local alias interception may turn it into an abort.
+    const payload = findChatSendPayload(host);
+    expect(payload.message).toBe("stop");
+    expect(payload.widgetPrompt).toBe(true);
+    expect(
+      host.request.mock.calls.some(
+        ([method]) => method === "chat.abort" || method === "sessions.abort",
+      ),
+    ).toBe(false);
+    expect(host.chatQueue).toEqual([]);
+  });
+
+  it("still aborts an operator-typed stop alias immediately", async () => {
+    const host = makeChatHost({
+      connected: true,
+      chatMessage: "stop",
+      chatRunId: "active-source-run",
+      requestHandlers: { "chat.abort": { status: "ok" } },
+    });
+    await handleSendChat(host, "stop");
+    expect(
+      host.request.mock.calls.some(
+        ([method]) => method === "chat.abort" || method === "sessions.abort",
+      ),
+    ).toBe(true);
+    expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+  });
   it.each(["completed", "failed"] as const)(
     "runs /fork immediately and retains staged files when %s",
     async (result) => {

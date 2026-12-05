@@ -67,7 +67,7 @@ public final class OpenClawChatViewModel {
     var modelSelectionPolicy: OpenClawChatModelSelectionPolicy?
     var modelCatalogInvalidated = false
     var hasReceivedModelCatalog = false
-    public internal(set) var modelCatalogMessage: String?
+    var modelCatalogIssue: ChatModelCatalogIssue?
     /// The last effort, speed or model change that could not be saved, for the app's toast.
     public internal(set) var settingsChangeFailure: ChatSettingsChangeFailure?
     var modelCatalogCacheScopeOverride: String?
@@ -574,6 +574,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored var olderHistoryMessageIDs: Set<UUID> = []
     @ObservationIgnored var olderHistoryLoad: (id: UInt64, cursor: String, task: Task<Bool, Never>)?
     @ObservationIgnored var lastOlderHistoryLoadID: UInt64 = 0
+    /// False while the reader owns the scroll; an older page waits to publish until it is true.
+    @ObservationIgnored var olderHistoryCanPublish: (@MainActor () -> Bool)?
     /// Runs synchronously just before older rows are published, so a view can record its reading position.
     @ObservationIgnored var olderHistoryWillPrepend: (@MainActor () -> Void)?
     @ObservationIgnored
@@ -1327,7 +1329,7 @@ extension OpenClawChatViewModel {
         self.modelAvailabilityIsSessionScoped = false
         self.invalidateModelChoices()
         self.modelSelectionPolicy = nil
-        self.modelCatalogMessage = nil
+        self.modelCatalogIssue = nil
         self.narration = ChatNarration()
         replaceMessages(retained)
         self.isShowingCachedTranscript = !retained.isEmpty

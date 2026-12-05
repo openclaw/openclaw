@@ -16,6 +16,7 @@ import { createConfigIO } from "../config/io.factory.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import { createJob } from "../cron/service/jobs.js";
 import { loadCronJobsStore, saveCronJobsStore, saveCronQuarantinedJobs } from "../cron/store.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
@@ -341,6 +342,28 @@ it.skipIf(process.platform !== "linux")(
     );
   },
 );
+
+it("does not schedule credential store recovery for a reminder that follows its session", async () => {
+  await withOpenClawTestState({ label: "boot-session-reminder" }, async (state) => {
+    const cfg = { plugins: { enabled: false } };
+    await state.writeConfig(cfg);
+    const job = createJob(
+      { deps: { nowMs: Date.now, defaultAgentId: "ops" } },
+      {
+        name: "Reminder",
+        agentId: "ops",
+        enabled: false,
+        schedule: { kind: "cron", expr: "17 3 * * *", tz: "UTC" },
+        sessionTarget: "main",
+        wakeMode: "next-heartbeat",
+        payload: { kind: "systemEvent", text: "Remember" },
+      },
+    );
+    await saveCronJobsStore(state.statePath("cron", "jobs.json"), { version: 1, jobs: [job] });
+    const owners = await startupMigrations.planDoctorStartupMigrations({ cfg, env: state.env });
+    expect(owners.flatMap((owner) => owner.databasePaths)).toEqual([]);
+  });
+});
 
 it.each([false, true])(
   "adopts a legacy automation account during boot without Doctor (quarantined: %s)",

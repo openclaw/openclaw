@@ -66,7 +66,9 @@ The weekly Skill Workshop curator (declaration key `skill-collection-review:<age
 
 New jobs that can run tools always store an explicit tool policy. A job created without
 `--tools` (or with `*`) stores `*`: each run uses the owner session's current tool policy,
-including its group, agent, sandbox, and runtime restrictions. An agent that requests a
+including its group, agent, sandbox, and runtime restrictions. A `read-only` owner session
+stays `read-only` for its isolated and current-session jobs: their runs omit managed mutation
+tools and deny exec, and the ceiling follows the owner session's current mode. An agent that requests a
 finite list is capped to the tools available to its creating turn and cannot widen the
 stored list. If a requested name, group, or pattern matches no captured tool, agent-created
 jobs and agent tool-cap edits fail with that entry in the error instead of saving a partial
@@ -267,16 +269,19 @@ New scheduled prompts, including `--session main --message`, privately retain th
 changing interactive defaults, profile order, or the job’s plain model selection does
 not switch the job’s account or billing route. Automatic ownership remains distinct
 from an explicit user profile pin. Token refresh within the same authorization is
-allowed. Deleting, replacing, or revoking that authorization refuses the job's models on
-that provider instead of switching to another of its accounts. Model and route
-compatibility still apply.
+allowed. Model and route compatibility still apply.
 
-The recorded account governs only its own provider. Configured fallback models on other
-providers select their credentials live, the same way an interactive run does, so a job
-bound to one provider still fails over when that provider is out of quota or down. This
-also applies when the recorded account was replaced or removed: its provider is refused,
-and the rest of the fallback chain still runs. If a job has no model of its own and the
-default model moves to another provider, the job follows it with live credentials.
+The recorded account is used while it exists. If it was removed, signed out, or
+signed in again, each run decides at its start: the job's provider selects its
+account live, the same way a chat turn does. Signing back in to the same account,
+signing in to another account on the same provider, or keeping a second account
+signed in lets the job run again at its next scheduled time, with no command. The
+job never switches to another provider because its account went away.
+
+Configured fallback models on other providers always select their credentials live,
+so a job bound to one provider still fails over when that provider is out of quota or
+down. If a job has no model of its own and the default model moves to another
+provider, the job follows it with live credentials.
 
 At creation, account capture follows scheduled-model selection, including an
 allowed `model@profile` value in per-agent or global `subagents.model`. A disallowed
@@ -286,20 +291,10 @@ To change an account deliberately, update the job with a model/profile selection
 for example `--model "openai/gpt-4.1@work"`. This captures a fresh authorization.
 To list accounts while the Gateway runs, use `openclaw gateway call models.authStatus`.
 
-A run that reaches a removed, signed-out or replaced recorded account, and that no
-fallback on another provider could finish, auto-disables the job once with reason
-`account-unavailable`. A fallback that failed for a reason that can pass keeps the
-normal retry schedule. The notice names the repair: sign in again if needed, record
-the account with `model@profile`, then run `openclaw automations enable <jobId>`. The
-notice does not name the account; run history keeps the full refusal.
-
-If the recorded account was removed or signed out, an explicit plain-model edit
-such as `openclaw automations edit <jobId> --model openai/gpt-4.1` can release the
-dead binding when that model selects a key in the environment or provider config.
-The edit preserves the job and its history, and cannot change its recorded runtime
-on the same provider. A remaining stored account still requires an explicit
-`model@profile` selection. Valid bindings, unrelated edits, and
-`--clear-model` keep the recorded account.
+If no account on that provider can run the job, the run fails with the provider's
+sign-in error and the job stays enabled on its normal schedule. The failure alert is
+sent as plain text, without a model turn, and names the sign-in step. The same
+failure is repeated at most once a day. The next run after sign-in runs normally.
 
 For legacy jobs without a recorded inference owner, `openclaw doctor --fix` records
 the account the job's next unbound run would use: an explicit selection, or else the
@@ -388,7 +383,7 @@ When a runtime reports token usage without a cost, automation estimates use the 
 
 If a run hits a live model-switch handoff, the scheduler retries with the switched provider/model and persists that model selection for the active run. A job with a recorded inference account retains that account and its compatible authentication route; a switch cannot adopt a different account. Retries are bounded: after the initial attempt plus 2 switch retries, the scheduler aborts instead of looping.
 
-Before an isolated run starts, OpenClaw checks reachable local endpoints for configured `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`. This preflight walks the job's configured fallback chain and only marks the run `skipped` once every candidate is unreachable; `--fallbacks ""` keeps that walk strict to just the primary model, and a user-selected stored session model keeps it strict to that model. A down endpoint records the run as `skipped` with a clear error instead of starting a model call. The result is cached for 5 minutes per endpoint (not per job or model), so many due jobs sharing a dead local Ollama/vLLM/SGLang/LM Studio server cost one check instead of a request storm. Skipped preflight runs do not increment execution-error backoff. They use the existing [failure-alert policy](/automation/cron-jobs/delivery#failure-notifications) without requiring `failureAlert.includeSkipped`; recurring jobs remain enabled and recover automatically when a later preflight finds the provider reachable.
+Before an isolated run starts, OpenClaw checks reachable local endpoints for configured `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`. On-demand providers with [`localService`](/gateway/local-model-services) are not probed; the normal model request starts the service when needed and waits for readiness. This preflight walks the job's configured fallback chain and only marks the run `skipped` once every candidate is unreachable; `--fallbacks ""` keeps that walk strict to just the primary model, and a user-selected stored session model keeps it strict to that model. A down endpoint records the run as `skipped` with a clear error instead of starting a model call. Scheduled runs share each endpoint’s result for 5 minutes, so jobs using the same unavailable server do not repeatedly check it. **Run Now** checks a previously unreachable endpoint again without waiting. Skipped preflight runs do not increment execution-error backoff. They use the existing [failure-alert policy](/automation/cron-jobs/delivery#failure-notifications) without requiring `failureAlert.includeSkipped`; recurring jobs remain enabled and recover automatically when a later preflight finds the provider reachable.
 
 Client-side preflight timeouts are not cached. The next scheduled run checks the endpoint again instead of inheriting a timeout from another run.
 
@@ -617,7 +612,7 @@ With `announce`, agent, command, and script results belong to the chat or topic 
   <Accordion title="Unattended run contract">
     A started scheduled turn finishes under the configuration it started with; configuration edits apply to the next run. The MCP owner still retires changed server connections; retained calls cannot use a retired connection. Unstarted work can re-admit automatically after a relevant policy change.
 
-    Isolated automation and hook agent turns are explicitly unattended: no one is present to clarify or approve. The final reply must be the deliverable rather than a plan, acknowledgement, or request for input. If the job asks for a status or digest every run, the agent returns it as the final reply even if nothing changed. It does not record `no_change` or return `NO_REPLY` for a required report. An intentionally quiet check returns `NO_REPLY` and can optionally record `{"action":"record_result","outcome":"no_change"}` without a summary. New blockers and changes that need action get a concise result. Execution failures remain visible rather than being treated as no change. For machine-checkable conditions, use an existing deterministic condition trigger or script to skip inference when nothing changed, instead of paying for a model turn to rediscover that fact.
+    Isolated automation and hook agent turns are explicitly unattended: no one is present to clarify or approve. The final reply must be the deliverable rather than a plan, acknowledgement, or request for input. If the job asks for a status or digest every run, the agent returns it as the final reply even if nothing changed. It does not record `no_change` or return `NO_REPLY` for a required report. An intentionally quiet check returns `NO_REPLY` and can optionally record `{"action":"record_result","outcome":"no_change"}` without a summary. Routine upkeep that leaves nothing for a person to read, such as a keep-alive or a sync that worked, is `no_change`, not `done`, so it stays out of **Unread** in the Control UI. New blockers and changes that need action get a concise result. Execution failures remain visible rather than being treated as no change. For machine-checkable conditions, use an existing deterministic condition trigger or script to skip inference when nothing changed, instead of paying for a model turn to rediscover that fact.
 
     A completed model run is not proof that the requested task succeeded. The scheduler does not classify assistant prose as an execution error: a blocker report remains ordinary output, including a subagent's settled final answer. It follows the job's delivery policy and does not itself trigger retries, error backoff, failure alerts, or owner-conversation repair. Runtime failures, such as provider errors or execution timeouts, still fail the run and use the normal scheduler failure policy. Required delivery failures are tracked separately; see [Failure notifications](/automation/cron-jobs/delivery#failure-notifications).
 

@@ -491,8 +491,9 @@ it.each(["removed", "disabled"] as const)(
 );
 
 it("#102238 waits for a disabled run to abort before a re-enabled timer tick", async () => {
-  const now = Date.parse("2026-07-09T12:00:00.000Z");
-  const job = dueJob("disable-enable-timer", now, now - 60_000);
+  let now = Date.parse("2026-07-09T12:00:00.000Z");
+  const scheduledAt = now + 60_000;
+  const job = dueJob("disable-enable-timer", now, scheduledAt);
 
   const firstRunStarted = createDeferred<AbortSignal>();
   let dispatchCount = 0;
@@ -520,6 +521,8 @@ it("#102238 waits for a disabled run to abort before a re-enabled timer tick", a
   const firstAbortSignal = await firstRunStarted.promise;
   expect(isCronJobActive(job.id)).toBe(true);
 
+  // The early manual run is still active when its separate scheduled occurrence becomes due.
+  now = scheduledAt;
   await update(state, job.id, { enabled: false });
   expect(firstAbortSignal.aborted).toBe(true);
   await firstRun;

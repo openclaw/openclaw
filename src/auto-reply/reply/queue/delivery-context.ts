@@ -2,7 +2,7 @@ import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RuntimeContextFragment } from "../../../agents/internal-runtime-context.js";
 import { resolveRequesterPrincipalKey } from "../../../agents/requester-origin.js";
-import { withSandboxRuntimeStatusesInWorker } from "../../../agents/sandbox/runtime-status.js";
+import { withSandboxRuntimeStatusInWorker } from "../../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
 import { readToolAllowlistIntersection } from "../../../agents/tool-policy.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
@@ -80,6 +80,7 @@ export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
     execution.senderE164 ?? "",
     execution.senderIsOwner === true,
     Boolean(run.createChannelCronAuthority),
+    Boolean(run.createPersonalCronEditor),
     execution.execOverrides?.host ?? "",
     execution.execOverrides?.security ?? "",
     execution.execOverrides?.ask ?? "",
@@ -193,15 +194,20 @@ export async function prepareNextDeliveryGroup(
     return { items, assertCurrent };
   }
   const policyItems = items.filter((item) => item.run.gatewayUiCommandTarget && !item.disableTools);
-  const statuses = await withSandboxRuntimeStatusesInWorker(
-    policyItems.map(({ run }) => ({
-      cfg: run.config,
-      agentId: run.agentId,
-      sessionKey: run.sessionKey,
-      classificationSessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
-    })),
-    { env: { ...process.env }, cwd: process.cwd(), assertCurrent },
-    (prepared) => prepared,
+  const source = { env: { ...process.env }, cwd: process.cwd(), assertCurrent };
+  const statuses = await Promise.all(
+    policyItems.map(({ run }) =>
+      withSandboxRuntimeStatusInWorker(
+        {
+          cfg: run.config,
+          agentId: run.agentId,
+          sessionKey: run.sessionKey,
+          classificationSessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
+        },
+        source,
+        async (prepared) => prepared,
+      ),
+    ),
   );
   return await withPreparedSessionCapabilityRead(() => {
     const group: FollowupRun[] = [];
@@ -375,6 +381,7 @@ export function collectRuntimeMetadata(items: FollowupRun[], abortSignal?: Abort
   return {
     sourceTurnId: authoritySource?.sourceTurnId,
     createChannelCronAuthority: authoritySource?.createChannelCronAuthority,
+    createPersonalCronEditor: authoritySource?.createPersonalCronEditor,
     readAdmissionConfig: authoritySource?.readAdmissionConfig,
     operatorAuthority: authoritySource?.operatorAuthority,
     personalBootstrapEligible:

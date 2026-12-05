@@ -383,6 +383,7 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
     }
   }
 
+  const assertCallerCurrent = captureChannelReadScope()?.assertCurrent ?? (() => {});
   for (const { sessionKey, agentId, messageIds, records } of history.values()) {
     const matches = await withManagedImageSessionRead<Set<string> | false>(
       {
@@ -390,7 +391,7 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
         agentId,
         sessionKey,
         stateDir,
-        assertCurrent: captureChannelReadScope()?.assertCurrent ?? (() => {}),
+        assertCurrent: assertCallerCurrent,
         unavailable: false,
       },
       async (scope, assertCurrent) => {
@@ -1430,4 +1431,3 @@ export async function handleManagedOutgoingMediaHttpRequest(
   }
   return true;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

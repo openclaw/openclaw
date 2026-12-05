@@ -39,6 +39,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { formatDateTimeMs, formatTimeAgo } from "../../lib/format.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { DeviceUpdates } from "./updates-device.tsx";
+import { UpdatesHistory } from "./updates-history.tsx";
 import { RecordedAttempt } from "./updates-recorded-attempt.tsx";
 import { UpdatesSchedule } from "./updates-schedule.tsx";
 import { UpdatesStatus } from "./updates-status.tsx";
@@ -325,6 +326,27 @@ function GatewayUpdates(props: UpdatesViewProps) {
         checking={checking()}
         onUpdateNow={updateNow}
       />
+      <Show when={props.historyClient || (!props.connected && props.update.updateRun)}>
+        <UpdatesHistory
+          client={props.historyClient ?? null}
+          latestRun={props.update.updateRun}
+          serving={
+            props.connected
+              ? { version: props.gatewayVersion, buildId: props.gatewayBuildId }
+              : undefined
+          }
+          nowMs={props.nowMs}
+          canRetry={
+            props.connected &&
+            props.canAdmin &&
+            props.canUpdate &&
+            !props.updateBusy &&
+            !confirming() &&
+            !props.update.updateStatusRefreshing
+          }
+          onRetry={() => void updateNow()}
+        />
+      </Show>
       <SettingsSection title={t("updates.page.policyTitle")}>
         <SettingsRow
           setting="update.channel"

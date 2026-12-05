@@ -725,7 +725,7 @@ it
           }
         }
         if (action === "policy-unavailable") {
-          // The outage refuses the wake. Since #204178 the child's end state is delivered as
+          // The outage refuses the wake. The child's end state is delivered as
           // model-visible requester history, once, with no retried wake turn.
           await vi.waitFor(
             () => {

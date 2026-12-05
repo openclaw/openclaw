@@ -780,7 +780,8 @@ public enum OpenClawChatGatewayRequests {
                     "type": attachment.type,
                     "mimeType": attachment.mimeType,
                     "fileName": attachment.fileName,
-                    "content": attachment.content,
+                    attachment.videoUploadID == nil ? "content" : "videoUploadId": attachment
+                        .videoUploadID ?? attachment.content,
                 ]
             }
             params["attachments"] = AnyCodable(encoded)
@@ -854,13 +855,15 @@ extension GatewayNodeSession {
     public func request(
         _ request: OpenClawChatGatewayRequest,
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute? = nil,
-        distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
+        distinguishPreDispatchRouteChange: Bool = false,
+        reportSocketLoss: Bool = false) async throws -> Data
     {
         try await self.request(
             method: request.method,
             params: request.params,
             timeoutMs: request.timeoutMs,
             ifCurrentRoute: expectedRoute,
-            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange)
+            distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange,
+            reportSocketLoss: reportSocketLoss)
     }
 }
