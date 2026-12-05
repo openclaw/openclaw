@@ -522,11 +522,22 @@ extension OpenClawChatView {
                 .modifier(ChatScrollFollowAnchorModifier(scroll: self.scroll))
                 // Lazy row sizing can cross the threshold repeatedly within one layout. Observe the
                 // distance so a coalesced update still reconciles the stored live-edge state.
+                #if os(iOS)
+                .onScrollGeometryChange(for: ChatWidgetReaderPosition.self) { geometry in
+                    ChatWidgetReaderPosition(
+                        distanceFromEnd: geometry.contentSize.height - geometry.visibleRect.maxY,
+                        viewportHeight: geometry.visibleRect.height)
+                } action: { _, position in
+                    self.handleTranscriptDistanceChange(position.distanceFromEnd)
+                    self.widgetPages.readerMoved(to: position)
+                }
+                #else
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
                     geometry.contentSize.height - geometry.visibleRect.maxY
                 } action: { _, distanceFromBottom in
                     self.handleTranscriptDistanceChange(distanceFromBottom)
                 }
+                #endif
                 .onScrollPhaseChange { _, phase in self.handleTranscriptScrollPhase(phase) }
                 .chatBehaviorProbeScroll()
                 #if os(iOS)

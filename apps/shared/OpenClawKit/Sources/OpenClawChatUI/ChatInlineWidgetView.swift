@@ -870,12 +870,39 @@ extension EnvironmentValues {
     @Entry var chatWidgetPages: ChatInlineWidgetPageRegistry?
 }
 
+struct ChatWidgetReaderPosition: Equatable {
+    let distanceFromEnd: CGFloat
+    let viewportHeight: CGFloat
+}
+
 @MainActor
 final class ChatInlineWidgetPageRegistry {
-    // Two recent pages cover adjacent cells being replaced in one List update. Never build a
-    // browser history for the transcript; a completed page is dropped as soon as its cell retires.
+    // Two entries cover adjacent cells being replaced in a single List update, without keeping
+    // browser history. A completed page stays near its last host for a short scroll back.
     private static let capacity = 2
     private var entries: [ChatInlineWidgetPage] = []
+    private var reader = ChatWidgetReaderPosition(distanceFromEnd: 0, viewportHeight: 0)
+
+    func readerMoved(to position: ChatWidgetReaderPosition) {
+        self.reader = position
+        guard !self.entries.isEmpty else { return }
+        for index in self.entries.indices.reversed() where self.shouldRetire(self.entries[index]) {
+            self.entries.remove(at: index).retireIfDetached()
+        }
+    }
+
+    private func shouldRetire(_ page: ChatInlineWidgetPage) -> Bool {
+        guard page.webView.superview == nil else { return false }
+        switch page.delegate.documentState {
+        case .failed: return true
+        case .provisional: return false
+        case .committed:
+            // Keep the neighboring screenful on either side. Beyond two viewport heights from
+            // the last mount the reader has passed the intervening screenful entirely.
+            return abs(self.reader.distanceFromEnd - page.mountedDistanceFromEnd) > 2 * self.reader.viewportHeight
+        }
+    }
+
     var scope: ChatInlineWidgetScope? {
         didSet {
             guard self.scope != oldValue else { return }
@@ -893,6 +920,7 @@ final class ChatInlineWidgetPageRegistry {
             if existing.delegate.resource == widget.resource, existing.allowsScripts == widget.allowsScripts,
                existing.delegate.documentState != .failed
             {
+                existing.mountedDistanceFromEnd = self.reader.distanceFromEnd
                 self.entries.append(existing)
                 return existing
             }
@@ -900,6 +928,7 @@ final class ChatInlineWidgetPageRegistry {
         }
         if self.entries.count == Self.capacity { self.entries.removeFirst().retireIfDetached() }
         let page = ChatInlineWidgetPage(widget)
+        page.mountedDistanceFromEnd = self.reader.distanceFromEnd
         self.entries.append(page)
         return page
     }
@@ -911,8 +940,7 @@ final class ChatInlineWidgetPageRegistry {
 
     fileprivate func detached(_ page: ChatInlineWidgetPage) {
         if let index = self.entries.firstIndex(where: { $0 === page }) {
-            // Bridge a mounting cell's provisional load, not the lifetime of an already presented document.
-            if page.delegate.documentState == .provisional { return }
+            if !self.shouldRetire(page) { return }
             self.entries.remove(at: index)
         }
         page.retireIfDetached()
@@ -921,6 +949,7 @@ final class ChatInlineWidgetPageRegistry {
 
 @MainActor
 private final class ChatInlineWidgetPage {
+    var mountedDistanceFromEnd: CGFloat = 0
     let id: ChatInlineWidgetID
     let allowsScripts: Bool
     let webView: WKWebView
