@@ -16,8 +16,8 @@ type InternalSourceReplySinkInput = {
   cfg: OpenClawConfig;
   action: string;
   toolContext?: ChannelThreadingToolContext;
+  /** The session the producing run writes to. */
   sessionKey?: string;
-  sourceReplySessionKey?: string;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
 };
 
@@ -37,12 +37,11 @@ function hasExternalRouteParam(
     return false;
   }
   // Route hints may restate the admitted WebChat source, never select a new one.
-  const sourceKey = input.sourceReplySessionKey ?? input.sessionKey;
   return (
     normalizeMessageChannel(input.toolContext?.currentChannelProvider) !==
       INTERNAL_MESSAGE_CHANNEL ||
     (channel !== undefined && normalizeMessageChannel(channel) !== INTERNAL_MESSAGE_CHANNEL) ||
-    targets.some((target) => target !== undefined && target !== sourceKey) ||
+    targets.some((target) => target !== undefined && target !== input.sessionKey) ||
     ["accountId", "threadId", "replyTo"].some(
       (key) => readToolStringParam(params, key) !== undefined,
     )

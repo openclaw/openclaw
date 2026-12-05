@@ -574,6 +574,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored var olderHistoryMessageIDs: Set<UUID> = []
     @ObservationIgnored var olderHistoryLoad: (id: UInt64, cursor: String, task: Task<Bool, Never>)?
     @ObservationIgnored var lastOlderHistoryLoadID: UInt64 = 0
+    /// False while the reader owns the scroll; an older page waits to publish until it is true.
+    @ObservationIgnored var olderHistoryCanPublish: (@MainActor () -> Bool)?
     /// Runs synchronously just before older rows are published, so a view can record its reading position.
     @ObservationIgnored var olderHistoryWillPrepend: (@MainActor () -> Void)?
     @ObservationIgnored

@@ -7,6 +7,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
+import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
 import {
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
@@ -22,6 +23,7 @@ import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import {
   applyCronCreateCallerScopeDefault,
@@ -45,6 +47,7 @@ import {
 import { respondInvalidCronParams, respondRefusedCronAgent } from "./cron-job-access.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import type { GatewayRequestHandler } from "./types.js";
+import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { assertValidParams } from "./validation.js";
 
 // A title is optional. Share one short budget across setup and both model attempts.
@@ -157,16 +160,21 @@ export const cronAddHandler: GatewayRequestHandler = async ({
   }
   let creatorOptions: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined;
   let namingAuthority: AdmittedRunOperatorAuthority | undefined;
+  let personalSelection: UserModelAccountSelection | undefined;
   const commitGuard = () => {
     commandCreation.creation?.assertCurrent();
     assertMutationCurrent?.();
     capture?.assertCurrent();
-    creatorOptions?.assertInferenceSelectionCurrent?.();
+    personalSelection?.assertCurrent();
     assertCronModelJobAllowed(client, cfg, jobCreate);
     creator.assertCurrent();
     execPolicy?.assertCurrentSource?.();
   };
   try {
+    personalSelection = await preparePersonalModelSelection(
+      { client, context, signal },
+      jobCreate.payload.kind === "agentTurn" ? jobCreate.payload.model : undefined,
+    );
     // Consume once, then retain the result and its current-authority guard through commit.
     const runtimeAuthority = capture?.captureRuntimeAuthority();
     capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
@@ -183,7 +191,6 @@ export const cronAddHandler: GatewayRequestHandler = async ({
         },
       },
       cfg,
-      runtimeAuthority !== undefined,
     );
     await assertValidCronSessionTarget(jobCreate, cfg);
     await assertValidCronCreateDelivery(
@@ -193,7 +200,6 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     );
   } catch (err) {
     creatorOptions?.disposeOperatorSource?.();
-    creatorOptions?.disposeInferenceAuthorization?.();
     respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
     return;
   }
@@ -246,6 +252,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
   // Resolve the preview before durable add so a preview failure cannot duplicate a retry.
   const previewContext = { cfg, defaultAgentId: context.cron.getDefaultAgentId() };
   const setupSession = creator.session;
+  const creatorProfileId = sessionCreatorProfileId(creatorOptions.createdActor);
   const keepDeclarationFor =
     !commandCreation.creation &&
     setupSession &&
@@ -317,6 +324,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
               job,
               input: jobCreate,
               callerScope,
+              creatorProfileId,
               defaultAgentId: context.cron.getDefaultAgentId(),
             }),
           ...(cronJobUsesToolRuntime(jobCreate)
@@ -355,7 +363,6 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     return;
   } finally {
     creatorOptions.disposeOperatorSource?.();
-    creatorOptions.disposeInferenceAuthorization?.();
   }
   const job = "job" in result ? result.job : result;
   commandCreation.creation?.record(job);

@@ -17,6 +17,14 @@ import type { AgentMessage } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { resetSubagentRegistryForTests } from "../../subagents/registry/subagent-registry.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { registerHeadlessToolSearchCatalog } from "../../tool-search-catalog.js";
+import {
+  buildRunGrantedToolDirectory,
+  NO_RUN_GRANTED_TOOLS,
+  RUN_GRANTED_TOOLS_HEADING,
+} from "../../tool-search-directory.js";
+import type { ToolSearchCatalogRef } from "../../tool-search-types.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -542,6 +550,50 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
           ? expect.stringContaining("## Active Subagents")
           : expect.not.stringContaining("## Active Subagents"),
       );
+    },
+  );
+
+  it.each([false, true])(
+    "sends watched sessions and the run-granted tool list only when they change; in-history updates=%s",
+    async (inHistorySystemUpdates) => {
+      const fixture = createInput();
+      const granted: ToolSearchCatalogRef = {};
+      registerHeadlessToolSearchCatalog({
+        catalogRef: granted,
+        tools: [createStubTool("skill_library")],
+      });
+      const watched = "## Watched Sessions\nnone";
+      let history = [...messages];
+      const turn = async (catalogRef: ToolSearchCatalogRef) => {
+        const prepared = await prepareContext({
+          ...fixture.input,
+          appendOnlyRuntimeContext: true,
+          inHistorySystemUpdates,
+          messages: history,
+          systemPromptRuntimeContextFragments: [
+            { kind: "runtime-instruction", text: buildRunGrantedToolDirectory(catalogRef) },
+            { kind: "conversation-data", text: watched },
+          ],
+        });
+        const carrier = prepared.runtimeContextMessageForCurrentTurn!;
+        history = [
+          ...history,
+          carrier,
+          makeAgentAssistantMessage({ content: [{ type: "text", text: "Done." }] }),
+        ];
+        return carrier.content;
+      };
+
+      const first = await turn({});
+      expect(first).toContain("Watched Sessions");
+      expect(first).not.toContain(RUN_GRANTED_TOOLS_HEADING);
+      expect(await turn(granted)).toContain("- skill_library (core)");
+      const repeated = await turn(granted);
+      expect(repeated).not.toContain(RUN_GRANTED_TOOLS_HEADING);
+      expect(repeated).not.toContain("Watched Sessions");
+      // Revoked: the model hears that the earlier grant ended.
+      expect(await turn({})).toContain(NO_RUN_GRANTED_TOOLS);
+      expect(await turn({})).not.toContain(RUN_GRANTED_TOOLS_HEADING);
     },
   );
 

@@ -576,8 +576,7 @@ describe("updateNpmInstalledPlugins", () => {
     installPluginFromClawHubMock.mockReset();
     fetchClawHubPackageDetailMock.mockReset();
     installPluginFromGitSpecMock.mockReset();
-    resolveBundledPluginSourcesMock.mockReset();
-    resolveBundledPluginSourcesMock.mockReturnValue(new Map());
+    resolveBundledPluginSourcesMock.mockReset().mockReturnValue(new Map());
     runCommandWithTimeoutMock.mockReset();
     validatePackageExtensionEntriesForInstallMock.mockReset();
   });
@@ -1410,19 +1409,31 @@ describe("updateNpmInstalledPlugins", () => {
       integrity: "sha512-same",
       shasum: "same",
     });
-    runCommandWithTimeoutMock.mockResolvedValueOnce({
-      code: 1,
-      stdout: "",
-      stderr: "npm error code E404",
+    runCommandWithTimeoutMock.mockImplementation(async (argv) => {
+      const [command, spec] = npmCommandArgs(argv) ?? [];
+      if (command === "view" && spec === "@acme/demo@beta") {
+        return { code: 1, stdout: "", stderr: "npm error code E404" };
+      }
+      if (command === "view" && spec === "@acme/demo@latest") {
+        return {
+          code: 0,
+          stdout: JSON.stringify({ name: "@acme/demo", version: "1.2.4" }),
+          stderr: "",
+        };
+      }
+      throw new Error(`Unexpected npm command: ${argv.join(" ")}`);
     });
-    mockNpmViewMetadata({ name: "@acme/demo", version: "1.2.4" });
-    installPluginFromNpmSpecMock.mockRejectedValue(new Error("installer should not run"));
 
     const result = await updatePlugin(config, "demo", { updateChannel: "beta" });
 
     expect(installPluginFromNpmSpecMock).not.toHaveBeenCalled();
-    expect(runCommandWithTimeoutMock.mock.calls).toHaveLength(3);
-    expect(runCommandWithTimeoutMock.mock.calls[2]?.[0]).toContain("@acme/demo@latest");
+    expect(runCommandWithTimeoutMock.mock.calls.map(([argv]) => npmCommandArgs(argv)?.[1])).toEqual(
+      expect.arrayContaining(["@acme/demo@beta", "@acme/demo@latest"]),
+    );
+    expect(result.config.plugins?.installs?.demo).toMatchObject({
+      spec: "@acme/demo@1.2.3",
+      resolvedVersion: "1.2.3",
+    });
     expectOutcome(result, {
       pluginId: "demo",
       status: "unchanged",
@@ -2840,6 +2851,7 @@ describe("updateNpmInstalledPlugins", () => {
 
 describe("syncPluginsForUpdateChannel", () => {
   beforeEach(() => {
+    fetchClawHubPackageDetailMock.mockReset();
     installPluginFromNpmSpecMock.mockReset();
     installPluginFromClawHubMock.mockReset();
     installPluginFromGitSpecMock.mockReset();
@@ -2946,7 +2958,6 @@ describe("syncPluginsForUpdateChannel", () => {
       const pluginId = "diagnostics-otel";
       const npmSpec = "@openclaw/diagnostics-otel";
       const clawhubSpec = `clawhub:${npmSpec}`;
-      const coreVersion = "2026.8.1-beta.3";
       const clawhubBetaSpec = `${clawhubSpec}@beta`;
       if (source !== "clawhub") {
         mockNpmViewMetadata({ name: npmSpec, version: "2026.7.1-beta.1" });
@@ -2979,11 +2990,11 @@ describe("syncPluginsForUpdateChannel", () => {
 
       const result = await syncExternalizedPlugin({
         channel: "beta",
-        coreVersion,
+        coreVersion: "2026.8.1-beta.3",
         bridge: {
           bundledPluginId: pluginId,
           npmSpec: source === "clawhub" ? undefined : npmSpec,
-          clawhubSpec: source === "npm" ? undefined : clawhubSpec,
+          clawhubSpec,
           expectedIntegrity: "sha512-catalog-default",
           channelIds: [pluginId],
         },
@@ -2997,6 +3008,7 @@ describe("syncPluginsForUpdateChannel", () => {
           : [{ spec: `${npmSpec}@2026.8.0`, expectedIntegrity: undefined }]),
         ...(source === "npm" ? [] : [{ spec: clawhubBetaSpec }, { spec: clawhubSpec }]),
       ]);
+      expect(fetchClawHubPackageDetailMock).toHaveBeenCalledTimes(source === "npm" ? 0 : 1);
       expect(result.config.plugins?.installs?.[pluginId]).toMatchObject({
         source: source === "npm" ? "npm" : "clawhub",
         spec: source === "npm" ? npmSpec : clawhubSpec,

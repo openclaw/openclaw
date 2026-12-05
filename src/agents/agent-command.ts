@@ -13,6 +13,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { defaultRuntime, type RuntimeEnv, withoutRuntimeOutput } from "../runtime.js";
+import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { getCurrentSessionControllerOwner } from "../sessions/session-controller.lifecycle.js";
@@ -319,7 +320,12 @@ async function agentCommandInternalOwned(
           updatedAt: now,
           status: undefined,
           abortedLastRun: false,
-          endedAt: undefined,
+          // A child result still in preparation does not own the yielded run.
+          // Its lifecycle start clears endedAt when it takes over.
+          endedAt:
+            entry.status === undefined && isCompletionReportInputProvenance(opts.inputProvenance)
+              ? entry.endedAt
+              : undefined,
           lastRunError: undefined,
           sessionStartedAt: isSessionRollover ? now : entry.sessionStartedAt,
           lastInteractionAt: isSessionRollover ? now : entry.lastInteractionAt,

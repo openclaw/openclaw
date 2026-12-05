@@ -19,7 +19,7 @@ afterEach(resetTranscriptTestDom);
 
 it("offers Retry without labeling a registered inline view unavailable", async () => {
   const detail = recordReplacement("workspace", "Incident details");
-  const { context } = createViewRuntime(detail.view, { key: "review/incident@1" });
+  const { context, invalidate } = createViewRuntime(detail.view, { key: "review/incident@1" });
   const registration = context.plugins.selectedReplacement("workspace");
   Object.assign(context.plugins, {
     registrations: () => [registration],
@@ -50,9 +50,21 @@ it("offers Retry without labeling a registered inline view unavailable", async (
   await waitForSolid(() =>
     expect(view.getByRole("alert").textContent).toContain("Missing incident title"),
   );
+  expect.soft(view.queryByText("Incident summary")).not.toBeNull();
   expect(view.queryByText(/This view is unavailable/)).toBeNull();
   view.getByRole("button", { name: "Retry plugin view" }).click();
   await waitForSolid(() => expect(view.getByText("Incident details")).toBeTruthy());
+  expect(view.queryByText("Incident summary")).toBeNull();
+  for (const loading of [true, false]) {
+    Object.assign(context.plugins, { isLoading: () => loading, registrations: () => [] });
+    invalidate();
+    await waitForSolid(() =>
+      expect(view.getByRole("status").textContent).toMatch(
+        loading ? /Loading plugin view/ : /This view is unavailable/,
+      ),
+    );
+    expect.soft(view.getByRole("status").textContent).toContain("Incident summary");
+  }
 });
 
 it.each([true, false])("uses the latest queued visibility from presented=%s", async (presented) => {
@@ -146,6 +158,8 @@ it.each([true, false])("uses the latest queued visibility from presented=%s", as
     const placeholder = container.querySelector(".chat-plugin-inline-view");
     expect(row).not.toBeNull();
     expect(placeholder?.textContent).toContain("Incident detail");
+    expect(row?.textContent).not.toContain("Incident summary");
+    expect(placeholder?.getAttribute("aria-label")).toBe("Incident summary");
     const original = contexts[0]!;
 
     // Keep row props and the last near-viewport receipt unchanged. The canonical
