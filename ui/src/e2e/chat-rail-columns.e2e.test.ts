@@ -15,6 +15,7 @@ import {
   activateChatHeaderPanelAction,
   dockChatSidePanel,
   openChatSidePanelType as openFromPlus,
+  waitForPanelGeometry,
 } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -265,19 +266,6 @@ async function narrowestRailTabLabel(page: Page): Promise<number> {
     .evaluateAll((labels) =>
       Math.min(...labels.map((label) => (label as HTMLElement).getBoundingClientRect().width)),
     );
-}
-
-async function waitForPanelGeometry(page: Page): Promise<void> {
-  await page.locator(".sidebar-region").evaluate(async (element) => {
-    const animations = element
-      .getAnimations({ subtree: true })
-      .filter(
-        (animation) =>
-          animation.playState === "running" &&
-          Number.isFinite(animation.effect?.getComputedTiming().endTime),
-      );
-    await Promise.all(animations.map((animation) => animation.finished.catch(() => undefined)));
-  });
 }
 
 async function expectExpandedSidePanelFillsRegion(
