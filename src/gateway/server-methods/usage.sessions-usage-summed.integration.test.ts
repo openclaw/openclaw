@@ -121,7 +121,7 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
             // Another key directly owns the family's earlier session; off the page it still wins.
             const retained = `agent:main:dashboard:retained-${index}`;
             await upsertSessionEntryCore(
-              { ...scope, sessionKey: retained, sessionId: `${sessionId}-earlier` },
+              { agentId, sessionKey: retained, storePath: scope.storePath },
               { sessionId: `${sessionId}-earlier`, updatedAt: base - 86_400_000, label: retained },
             );
           }
