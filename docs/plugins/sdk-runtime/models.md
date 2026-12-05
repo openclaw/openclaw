@@ -91,6 +91,9 @@ references, custom request headers, and custom request transport are unsupported
 This is a private JavaScript-only host binding for bundled and separately
 published official plugins, not a third-party plugin API.
 
+Set `expiresAt` to the job’s deadline as a Unix timestamp in milliseconds. It must
+be in the future and no more than 24 hours away.
+
 ```typescript
 const { withConfiguredModelEgress } = await import("openclaw/plugin-sdk/secret-egress-runtime");
 await withConfiguredModelEgress({ config, provider, model, signal, expiresAt }, async (egress) => {
