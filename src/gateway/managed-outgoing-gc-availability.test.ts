@@ -111,7 +111,7 @@ describe("cleanupManagedOutgoingMediaRecords availability fail-safe", () => {
       createdAt: "2026-01-01T00:00:00.000Z",
     });
     const controller = new AbortController();
-    const paused = createDeferred<void>();
+    const paused = createDeferred();
     const delay = timers.setTimeout;
     const spy = vi.spyOn(timers, "setTimeout").mockImplementation((ms, value, options) => {
       if (options?.signal === controller.signal) {
