@@ -35,7 +35,7 @@ describe("private portal ingress config", () => {
   );
 });
 
-describe("pinned portal config", () => {
+describe("permanent portal config", () => {
   const parse = (gateway: Record<string, unknown>) => GatewayConfigSchema.safeParse(gateway);
 
   it("accepts named loopback apps", () => {
@@ -43,7 +43,7 @@ describe("pinned portal config", () => {
       parse({
         portals: {
           ingress,
-          pinned: { app: { port: 8770, title: "App", description: "Notes", path: "/home" } },
+          permanent: { app: { port: 8770, title: "App", description: "Notes", path: "/home" } },
         },
       }).success,
     ).toBe(true);
@@ -56,7 +56,7 @@ describe("pinned portal config", () => {
     ["the Gateway port", { app: { port: 18789 } }],
     ["the ingress port", { app: { port: ingress.port } }],
     ["a duplicate port", { app: { port: 8770 }, other: { port: 8770 } }],
-  ])("rejects %s", (_case, pinned) => {
-    expect(parse({ portals: { ingress, pinned } }).success).toBe(false);
+  ])("rejects %s", (_case, permanent) => {
+    expect(parse({ portals: { ingress, permanent } }).success).toBe(false);
   });
 });

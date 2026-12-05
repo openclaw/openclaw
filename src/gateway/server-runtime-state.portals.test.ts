@@ -82,17 +82,17 @@ describe("Gateway portal ingress startup", () => {
     },
   );
 
-  it("opens pinned portals after the listener starts", async () => {
+  it("opens permanent portals after the listener starts", async () => {
     const runtime = await createGatewayRuntimeStateForTest(undefined, {
-      cfg: { gateway: { portals: { pinned: { notes: { port: 3000, title: "Notes" } } } } },
+      cfg: { gateway: { portals: { permanent: { notes: { port: 3000, title: "Notes" } } } } },
     });
     runtimes.push(runtime);
     await runtime.startListening();
     const onChanged = vi.fn();
-    runtime.startPinnedPortals(onChanged);
+    runtime.startPermanentPortals(onChanged);
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
     expect(runtime.portalService.list()).toEqual([
-      expect.objectContaining({ id: "p3000", title: "Notes", pinned: { name: "notes" } }),
+      expect.objectContaining({ id: "p3000", title: "Notes", permanent: { name: "notes" } }),
     ]);
   });
 

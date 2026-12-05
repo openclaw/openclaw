@@ -184,7 +184,9 @@ export async function finishGatewayStartup(params: {
   await startupTrace.measure("http.listen", () => runtime.startListening());
   startupTrace.mark("http.bound");
   if (!opts.updateCanary) {
-    runtime.startPinnedPortals(() => broadcastPortalChange({ broadcast }, runtime.portalService));
+    runtime.startPermanentPortals(() =>
+      broadcastPortalChange({ broadcast }, runtime.portalService),
+    );
   }
   // Join independent preparation before channels start or failure cleanup retires its owners.
   const requestRuntimeReady = runtime.ensureRequestRuntimeReady().then(() => {

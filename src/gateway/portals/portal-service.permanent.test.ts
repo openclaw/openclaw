@@ -4,10 +4,10 @@ import { requestText, usePortalHarness } from "./portal.test-support.js";
 
 const { target, makeService } = usePortalHarness();
 
-function startPinned(service: ReturnType<typeof makeService>["service"]) {
+function startPermanent(service: ReturnType<typeof makeService>["service"]) {
   const onChanged = vi.fn();
   const warn = vi.fn();
-  service.startPinned({ onChanged, warn });
+  service.startPermanent({ onChanged, warn });
   return { onChanged, warn };
 }
 
@@ -25,11 +25,13 @@ async function closedPort() {
 
 afterEach(() => vi.useRealTimers());
 
-describe("pinned portals", () => {
+describe("permanent portals", () => {
   it("opens declared apps at start with config metadata and a fresh link per lifetime", async () => {
-    const pinned = { app: { port: target.port, title: "App", description: "Notes", path: "/x" } };
-    const first = makeService({ pinned }).service;
-    const { onChanged, warn } = startPinned(first);
+    const permanent = {
+      app: { port: target.port, title: "App", description: "Notes", path: "/x" },
+    };
+    const first = makeService({ permanent }).service;
+    const { onChanged, warn } = startPermanent(first);
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
     const [portal] = first.list();
     expect(portal).toMatchObject({
@@ -37,28 +39,28 @@ describe("pinned portals", () => {
       title: "App",
       description: "Notes",
       path: "/x",
-      pinned: { name: "app" },
+      permanent: { name: "app" },
     });
     expect((await requestText(portal!.url!)).body).toBe("target");
     expect(warn).not.toHaveBeenCalled();
     await first.closeAll();
 
     // A restarted Gateway reopens the same entry with a new bearer link.
-    const second = makeService({ pinned }).service;
-    startPinned(second);
+    const second = makeService({ permanent }).service;
+    startPermanent(second);
     await vi.waitFor(() => expect(second.list()).toHaveLength(1));
-    expect(second.list()[0]).toMatchObject({ id: portal!.id, pinned: { name: "app" } });
+    expect(second.list()[0]).toMatchObject({ id: portal!.id, permanent: { name: "app" } });
     expect(second.list()[0]!.tokenQuery).not.toBe(portal!.tokenQuery);
   });
 
   it("keeps a random ingress hostname per lifetime", async () => {
-    const pinned = { app: { port: target.port } };
+    const permanent = { app: { port: target.port } };
     const ingress = { domain: "previews.example.net", port: 0 };
     const hostnames: string[] = [];
     while (hostnames.length < 2) {
-      const { service } = makeService({ pinned, ingress });
+      const { service } = makeService({ permanent, ingress });
       await service.startIngress();
-      startPinned(service);
+      startPermanent(service);
       await vi.waitFor(() => expect(service.list()).toHaveLength(1));
       hostnames.push(new URL(service.list()[0]!.publicUrl).hostname);
       await service.closeAll();
@@ -69,8 +71,8 @@ describe("pinned portals", () => {
 
   it("publishes a waiting page while the app is not listening yet", async () => {
     const port = await closedPort();
-    const { service } = makeService({ pinned: { app: { port } } });
-    const { warn } = startPinned(service);
+    const { service } = makeService({ permanent: { app: { port } } });
+    const { warn } = startPermanent(service);
     await vi.waitFor(() => expect(service.list()).toHaveLength(1));
     const response = await requestText(service.list()[0]!.url!);
     expect(response.status).toBe(502);
@@ -80,8 +82,8 @@ describe("pinned portals", () => {
   it("retries until the transport is available and warns once", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const httpBindHosts: string[] = [];
-    const { service } = makeService({ httpBindHosts, pinned: { app: { port: target.port } } });
-    const { onChanged, warn } = startPinned(service);
+    const { service } = makeService({ httpBindHosts, permanent: { app: { port: target.port } } });
+    const { onChanged, warn } = startPermanent(service);
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(warn).toHaveBeenCalledOnce();
@@ -95,19 +97,23 @@ describe("pinned portals", () => {
   });
 
   it("lets callers reuse it without changing config metadata", async () => {
-    const { service } = makeService({ pinned: { app: { port: target.port, title: "App" } } });
-    startPinned(service);
+    const { service } = makeService({ permanent: { app: { port: target.port, title: "App" } } });
+    startPermanent(service);
     await vi.waitFor(() => expect(service.list()).toHaveLength(1));
     const reused = await service.open({ targetPort: target.port, title: "Other", path: "/y" });
-    expect(reused).toMatchObject({ id: `p${target.port}`, title: "App", pinned: { name: "app" } });
+    expect(reused).toMatchObject({
+      id: `p${target.port}`,
+      title: "App",
+      permanent: { name: "app" },
+    });
     expect(reused.path).toBeUndefined();
     expect(service.list()).toHaveLength(1);
   });
 
   it("closes until restart or an explicit reopen", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { service } = makeService({ pinned: { app: { port: target.port, title: "App" } } });
-    startPinned(service);
+    const { service } = makeService({ permanent: { app: { port: target.port, title: "App" } } });
+    startPermanent(service);
     await vi.waitFor(() => expect(service.list()).toHaveLength(1));
     const { url } = service.list()[0]!;
     await service.close(`p${target.port}`);
@@ -116,13 +122,13 @@ describe("pinned portals", () => {
     // The direct listener is gone, so the copied link no longer reaches the app.
     await expect(requestText(url!)).rejects.toThrow("ECONNREFUSED");
     const reopened = await service.open({ targetPort: target.port });
-    expect(reopened).toMatchObject({ title: "App", pinned: { name: "app" } });
+    expect(reopened).toMatchObject({ title: "App", permanent: { name: "app" } });
   });
 
   it("does not mark agent-opened portals on other ports", async () => {
     const other = await closedPort();
-    const { service } = makeService({ pinned: { app: { port: target.port } } });
+    const { service } = makeService({ permanent: { app: { port: target.port } } });
     const opened = await service.open({ targetPort: other, title: "Scratch" });
-    expect(opened.pinned).toBeUndefined();
+    expect(opened.permanent).toBeUndefined();
   });
 });
