@@ -51,11 +51,18 @@ it("opens and refreshes a linked card outside the held page without walking the 
   const linked = createWorkboardCard({ id: "linked", position: 50000 });
   const cursor = { id: first.id, position: first.position, createdAt: first.createdAt };
   let unavailable = false;
+  let deleted = false;
   const { ctx, state } = setup((method, params) => {
     if (method === "workboard.cards.runs") {
       expect(params).toEqual({ id: linked.id });
       if (unavailable) {
         throw new Error("Card details temporarily unavailable");
+      }
+      if (deleted) {
+        throw new GatewayProtocolRequestError({
+          code: "workboard_error",
+          details: { type: "workboard_card_not_found", cardId: linked.id },
+        });
       }
       return { card: linked, attempts: [] };
     }
@@ -78,6 +85,11 @@ it("opens and refreshes a linked card outside the held page without walking the 
   expect(state.error).toBeNull();
   expect(state.nextCursor).toEqual(cursor);
   expect(state.cards.map((card) => card.id)).toEqual([first.id, linked.id]);
+  deleted = true;
+  expect(await refreshWorkboard({ ...ctx, source: "live" })).toBe(true);
+  expect(state.cards).toEqual([first]);
+  expect(state.detailCardId).toBeNull();
+  expect(state.nextCursor).toEqual(cursor);
 });
 
 it("shares dependency lookup work without mixing interleaved card arrays", () => {

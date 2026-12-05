@@ -135,6 +135,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/unknown-route.real-gateway.e2e.test.ts",
   "ui/src/pages/plugins/plugins-base-path.e2e.test.ts",
   "ui/src/pages/workboard/workboard-distribution.e2e.test.ts",
+  "ui/src/pages/workboard/workboard-live-deletion.real-gateway.e2e.test.ts",
 ].map((file) => resolveUiTypeScriptPath(file));
 
 export const uiE2eRuntimeBudgetTestFile = resolveUiTypeScriptPath(

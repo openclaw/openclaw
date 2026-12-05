@@ -85,6 +85,10 @@ describe("workboard gateway methods", () => {
     await store.archive(data.card.id, true);
     await expect(remove.execute("guard", board)).rejects.toThrow("board still has cards");
     await store.delete(data.card.id);
+    expect((await invoke("cards.runs", { id: data.card.id })).error).toMatchObject({
+      code: "workboard_error",
+      details: { type: "workboard_card_not_found", cardId: data.card.id },
+    });
     expect((await invoke("boards.list")).data).toEqual({ boards: [] });
     await store.upsertBoard(board);
     expect((await remove.execute("delete", board)).details).toEqual({ deleted: true });

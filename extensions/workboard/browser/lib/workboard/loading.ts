@@ -1,4 +1,5 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isGatewayRequestError } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { setWorkboardCards } from "./card-state.ts";
 import { normalizeWorkboardChange } from "./change-payload.ts";
@@ -117,9 +118,20 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
         includeId &&
         !cards.some((card) => card.id === includeId)
       ) {
-        const extra = normalizeCardPayload(
-          await client.request("workboard.cards.runs", { id: includeId }),
-        );
+        const extra = await client
+          .request("workboard.cards.runs", { id: includeId })
+          .then(normalizeCardPayload)
+          .catch((error: unknown) => {
+            if (
+              isGatewayRequestError(error) &&
+              isRecord(error.details) &&
+              error.details.type === "workboard_card_not_found" &&
+              error.details.cardId === includeId
+            ) {
+              return null;
+            }
+            throw error;
+          });
         if (runtime.loadPromise !== loadPromise) {
           return false;
         }
@@ -129,6 +141,14 @@ export async function loadWorkboard(params: LoadWorkboardParams): Promise<boolea
         }
       }
       if (!params.more) {
+        if (
+          includeId &&
+          includeId === state.detailCardId &&
+          !cards.some((card) => card.id === includeId)
+        ) {
+          state.detailCardId = null;
+          state.detailCommentBody = "";
+        }
         runtime.cardsRevision = normalizeWorkboardChange(
           isRecord(payload) ? payload.revision : null,
         );

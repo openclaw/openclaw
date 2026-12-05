@@ -148,6 +148,9 @@ same scope. `plugin.workboard.changed` includes
 an event `revision` and a separate `cardsRevision`: session-fact notifications
 advance the event sequence without invalidating unchanged cards.
 
+If another operator deletes the card you are viewing, its details close and the
+board continues updating, even when more cards are available on later pages.
+
 ## Sessions board
 
 Use a Sessions board to see where your conversations stand without creating
