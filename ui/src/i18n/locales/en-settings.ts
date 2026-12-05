@@ -2319,7 +2319,7 @@ const enSettings = {
     rawDiscard: "Discard",
     rawDraftPendingFormTitle:
       "Unsaved raw config edits — save or discard them before switching to Form.",
-    rawDiffUnavailable: "Changes detected (JSON diff not available)",
+    rawDiffUnavailable: "Your draft text changed. No comparison is available.",
     rawConfig: "Raw config (JSON/JSON5)",
     sessionSources: {
       title: "Session sources",
