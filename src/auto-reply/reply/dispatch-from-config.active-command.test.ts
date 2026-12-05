@@ -231,6 +231,19 @@ it.each(["/login cancel", "/reset", "/new continue"])(
   },
 );
 
+it("withholds the command acknowledgement when ingress adoption fails", async () => {
+  const { start } = commandFixture("text", false);
+  const lost = new Error("ingress claim lost");
+  const { work, dispatcher } = start(
+    "/model openai/test -s",
+    async () => markCommandReplyForDelivery({ text: "Model set." }),
+    {},
+    { turnAdoptionLifecycle: { onAdopted: vi.fn().mockRejectedValue(lost) } },
+  );
+  await expect(work).rejects.toBe(lost);
+  expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+});
+
 it("lets text /steer reach queue policy beside its active turn", async ({ signal }) => {
   await withActive("text", false, async ({ key, operation, start }) => {
     const reached = createDeferred<boolean>();
