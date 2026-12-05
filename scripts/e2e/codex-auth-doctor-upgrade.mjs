@@ -62,18 +62,17 @@ try {
     run: (args, updateEnv) => run(cli, args, updateEnv),
   });
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(packageRoot, buildInfo))), build);
-  const after = fs.readFileSync(config, "utf8");
-  assert.equal(
-    JSON.parse(after).plugins?.entries?.codex?.enabled,
-    true,
-    "Updater left Codex repair pending",
-  );
-  run(cli, ["doctor", "--fix", "--yes", "--non-interactive"]);
-  assert.equal(
-    fs.readFileSync(config, "utf8") === after,
-    true,
-    "Repeat Doctor changed the upgraded config",
-  );
+  const readConfig = () => fs.readFileSync(config);
+  const codexEnabled = () =>
+    JSON.parse(readConfig().toString("utf8")).plugins?.entries?.codex?.enabled;
+  assert.equal(codexEnabled(), true, "Updater left Codex repair pending");
+  // Updates preserve optional skills; the first standalone repair may disable unavailable ones.
+  const doctor = () => run(cli, ["doctor", "--fix", "--yes", "--non-interactive"]);
+  doctor();
+  const afterRepair = readConfig();
+  assert.equal(codexEnabled(), true, "Standalone Doctor disabled the restored Codex runtime");
+  doctor();
+  assert.ok(readConfig().equals(afterRepair), "Second standalone Doctor changed the config");
   console.log("Unchanged after Doctor:", baseline, "->", build.commit);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
