@@ -195,6 +195,14 @@ sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file unzip \
   patchelf xdg-utils
 ```
 
+openSUSE development packages:
+
+```bash
+sudo zypper install gcc gcc-c++ make curl wget file unzip \
+  libopenssl-devel libayatana-appindicator3-devel librsvg-devel \
+  xdotool-devel patchelf xdg-utils 'pkgconfig(webkit2gtk-4.1)'
+```
+
 Install a current stable Rust toolchain with `rustup`.
 
 ## Media codecs
@@ -210,6 +218,13 @@ either Linux bundle, install the packages and inspection tool explicitly:
 ```bash
 sudo apt update && sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad gstreamer1.0-tools patchelf xdg-utils
+```
+
+**openSUSE:**
+
+```bash
+sudo zypper install gstreamer-plugins-libav gstreamer-plugins-good \
+  gstreamer-plugins-bad gstreamer-utils patchelf xdg-utils
 ```
 
 The packaging script stages only that media capability set before Tauri invokes

@@ -45,6 +45,7 @@ On a Linux desktop with PipeWire-Pulse:
 
 ```bash
 sudo apt install pipewire-audio pulseaudio-utils # Debian/Ubuntu
+sudo zypper install pipewire-pulseaudio pulseaudio-utils # openSUSE
 systemctl --user --now enable pipewire pipewire-pulse wireplumber
 pactl info
 command -v pactl pacat parec

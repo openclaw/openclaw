@@ -128,6 +128,12 @@ External schedulers and pinned crontab paths remain operator-managed.
     sudo dnf install nodejs
     ```
 
+    **openSUSE:**
+
+    ```bash
+    sudo zypper install nodejs24 npm24
+    ```
+
     Some distro Node packages link the system SQLite library. The recommended OpenClaw installer checks the effective Node and SQLite combination and automatically uses a user-space Node runtime when the distro build is unsafe; it does not remove the distro package.
 
     Or use a version manager (see below).
