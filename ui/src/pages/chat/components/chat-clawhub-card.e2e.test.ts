@@ -323,7 +323,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "unavailable",
         installed: false,
         unavailable: true,
-        status: "Unavailable",
+        status: "Not available to install",
         action: "Details",
       },
       {

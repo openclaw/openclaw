@@ -56,7 +56,7 @@ const enPluginManagement = {
       connected: "Signed in",
       disabled: "Disabled",
       permissionRequired: "Permission required",
-      unavailable: "Unavailable",
+      unavailable: "Not available to install",
     },
   },
   custodian: {

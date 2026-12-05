@@ -467,11 +467,11 @@ describe("ClawHub chat recommendations", () => {
       const { card, context, request } = mount(async () => result);
       await vi.waitFor(() =>
         expect(part(card, action === "install" ? "install" : "status")?.textContent?.trim()).toBe(
-          action === "install" ? "Install" : "Unavailable",
+          action === "install" ? "Install" : "Not available to install",
         ),
       );
       expect(part(card, "status")?.textContent?.trim()).toBe(
-        action === "install" ? "Ready to install" : "Unavailable",
+        action === "install" ? "Ready to install" : "Not available to install",
       );
       expect(card.querySelector(".plugin-official-badge")).toBeNull();
       expect(part(card, "dismiss")).toBeNull();
