@@ -29,7 +29,7 @@ import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
 import { findBrowsableDeviceFolderHost } from "./device-placement.ts";
 import type { BrowserProjectRegistration } from "./draft-place-browser.ts";
-import { isAbsolutePath, parentFolderDisplayName } from "./path.ts";
+import { isAbsolutePath, isKnownWorkspacePath, parentFolderDisplayName } from "./path.ts";
 import { PickerNavigation, pickerOptionRef } from "./picker-navigation.ts";
 import { createPickerScrollRef, PickerSkeleton } from "./picker.tsx";
 import { PlaceBrowser } from "./place-browser.tsx";
@@ -331,8 +331,16 @@ export function ProjectPickerContent(props: ProjectChipProps) {
           !props.params.submitting &&
           !props.params.pendingPlacement
         ) {
-          props.params.place.browser.selectGatewayBrowser(
-            props.params.place.folder.trim() || view().workspace,
+          const place = props.params.place;
+          const projectRoot =
+            !props.nativeTerminal && !place.remotePlacement
+              ? place.browser.selectedProject()?.repoRoot
+              : undefined;
+          place.browser.selectGatewayBrowser(
+            projectRoot &&
+              (place.isAdmin() || isKnownWorkspacePath(place.knownWorkspaceRoots(), projectRoot))
+              ? projectRoot
+              : place.folder.trim() || view().workspace,
           );
         }
       }}
