@@ -189,7 +189,7 @@ function resolveDelegatedPolicy(
           cfg: config,
           store: completionStore,
           directCompletion:
-            depth === 0 && !settleBatch && params.trustedInternalHandoff?.sourceIsOneShot
+            depth === 0 && !settleBatch && params.trustedInternalHandoff?.oneShotSourceRevision
               ? params.trustedInternalHandoff
               : undefined,
         });

@@ -63,7 +63,7 @@ export type SubagentAnnounceDirectParams = {
   directOrigin?: DeliveryContext;
   requesterSessionOrigin?: DeliveryContext;
   sourceSessionKey?: string;
-  sourceIsOneShot?: boolean;
+  oneShotSourceRevision?: string;
   sourceTool?: string;
   settleWakeSourceSessionKeys?: readonly string[];
   isSourceSessionEffectsAllowed?: () => boolean;

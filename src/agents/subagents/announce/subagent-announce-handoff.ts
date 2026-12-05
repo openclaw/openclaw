@@ -14,7 +14,7 @@ export type TrustedSubagentCompletionHandoff = {
   kind: "subagent-completion";
   sourceSessionKey: string;
   sourceSessionId?: string;
-  sourceIsOneShot?: true;
+  oneShotSourceRevision?: string;
   targetSessionKey: string;
   targetSessionId: string;
   provider: string;
@@ -25,7 +25,7 @@ export type TrustedSubagentCompletionHandoff = {
 export type SubagentCompletionToolHandoffRegistration = {
   sourceSessionKey: string;
   sourceSessionId?: string;
-  sourceIsOneShot?: true;
+  oneShotSourceRevision?: string;
   targetSessionKey: string;
   targetSessionId: string;
   idempotencyKey: string;

@@ -304,6 +304,7 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     directCompletion?: {
       sourceSessionKey: string;
       sourceSessionId?: string;
+      oneShotSourceRevision?: string;
       targetSessionKey: string;
     };
   },
@@ -336,13 +337,25 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     const receipt = opts?.directCompletion;
     if (
       classified ||
+      entry.spawnDepth !== undefined ||
+      entry.subagentRole !== undefined ||
+      entry.subagentControlScope !== undefined ||
       !isAcpSessionKey(normalizedSessionKey) ||
       entry.createdVia !== "spawn" ||
       entry.inheritedToolPolicySource !== undefined ||
       entry.delegatedToolPolicy !== undefined ||
+      ![entry.inheritedToolAllow, entry.inheritedToolDeny].every(
+        (list) =>
+          list === undefined ||
+          (Array.isArray(list) &&
+            list.length > 0 &&
+            list.every((name) => typeof name === "string" && name.trim())),
+      ) ||
       receipt?.sourceSessionKey !== normalizedSessionKey ||
       !receipt.sourceSessionId ||
       receipt.sourceSessionId !== entry.sessionId ||
+      !receipt.oneShotSourceRevision ||
+      receipt.oneShotSourceRevision !== entry.lifecycleRevision ||
       receipt.targetSessionKey !== spawnedBy ||
       completionOwnerSessionKey !== spawnedBy
     ) {
