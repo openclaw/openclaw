@@ -25,7 +25,11 @@ function project(rawServer: Record<string, unknown>) {
     capabilities: { tools: { listChanged: false }, resources: undefined, prompts: undefined },
     serverVersion: undefined,
     serverCapabilities: {},
-    connection: { requestTimeoutMs: 1000, supportsParallelToolCalls: false },
+    connection: {
+      transportType: "streamable-http",
+      requestTimeoutMs: 1000,
+      supportsParallelToolCalls: false,
+    },
   }).catalog;
 }
 
