@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { captureRuntimeConfigAsyncReader } from "../../../config/config.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
@@ -154,6 +155,120 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
         },
       }),
     );
+    // Frozen pre-fix shapes: a self-owned wake on the unqualified global key recorded
+    // the config default agent's identity and store locators when launch resolved it,
+    // and a requester-bound run whose requester is the *same* unqualified key (main
+    // dispatching work under global scope with current-requester delivery legitimately
+    // records both owners on "global"). Key equality alone cannot separate the two, and
+    // neither can the completion flag: inline acknowledgment of a watched sessions_send
+    // run durably writes it false while preserving the requester turn and completion
+    // target. Only that bound evidence lets both bound rows survive restore untouched.
+    entries.push(
+      createSubagentRunRecord({
+        runId: "legacy-global-wake",
+        childAgentId: "work",
+        childSessionKey: "global",
+        childSessionIdentity: {
+          sessionId: "legacy-global-wake",
+          lifecycleRevision: "legacy-global-wake",
+        },
+        controllerSessionKey: "global",
+        requesterSessionKey: "global",
+        requesterDisplayKey: "global",
+        requesterAgentId: "main",
+        requesterStorePath: resolvePhysicalSessionStorePath({
+          sessionKey: "global",
+          agentId: "main",
+        }),
+        controllerStorePath: resolvePhysicalSessionStorePath({
+          sessionKey: "global",
+          agentId: "main",
+        }),
+        label: "plugin:memory-core",
+        spawnMode: "run",
+        cleanup: "keep",
+        expectsCompletionMessage: false,
+        execution: {
+          status: "terminal",
+          startedAt: endedAt - 10,
+          endedAt,
+          outcome: { status: "ok" },
+        },
+      }),
+      createSubagentRunRecord({
+        runId: "requester-bound-global",
+        childAgentId: "work",
+        childSessionKey: "global",
+        childSessionIdentity: {
+          sessionId: "requester-bound-global",
+          lifecycleRevision: "requester-bound-global",
+        },
+        controllerSessionKey: "global",
+        requesterSessionKey: "global",
+        requesterDisplayKey: "global",
+        requesterAgentId: "main",
+        requesterStorePath: resolvePhysicalSessionStorePath({
+          sessionKey: "global",
+          agentId: "main",
+        }),
+        controllerStorePath: resolvePhysicalSessionStorePath({
+          sessionKey: "global",
+          agentId: "main",
+        }),
+        label: "plugin:memory-core",
+        spawnMode: "run",
+        cleanup: "keep",
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "done", capturedAt: endedAt },
+        delivery: { status: "delivered" },
+        execution: {
+          status: "terminal",
+          startedAt: endedAt - 10,
+          endedAt,
+          outcome: { status: "ok" },
+        },
+      }),
+      // The same watched sessions_send run after its inline result was acknowledged:
+      // the ack owner persists expectsCompletionMessage=false while keeping the requester
+      // turn, completion target, and bound lineage. Key shapes and the completion flag
+      // now match a requesterless wake; only the turn/target evidence separates them, so
+      // restore must leave this acknowledged bound row owned by main.
+      createSubagentRunRecord({
+        runId: "acknowledged-bound-global",
+        childAgentId: "work",
+        childSessionKey: "global",
+        childSessionIdentity: {
+          sessionId: "acknowledged-bound-global",
+          lifecycleRevision: "acknowledged-bound-global",
+        },
+        controllerSessionKey: "global",
+        requesterSessionKey: "global",
+        requesterDisplayKey: "global",
+        requesterAgentId: "main",
+        requesterStorePath: resolvePhysicalSessionStorePath({
+          sessionKey: "global",
+          agentId: "main",
+        }),
+        controllerStorePath: resolvePhysicalSessionStorePath({
+          sessionKey: "global",
+          agentId: "main",
+        }),
+        requesterTurnRunId: "turn-acknowledged",
+        completionTarget: "parent",
+        completionRequesterSessionId: "requester-session",
+        spawnMode: "session",
+        cleanup: "keep",
+        expectsCompletionMessage: false,
+        completion: { required: false, resultText: "inline reply", capturedAt: endedAt },
+        delivery: { status: "delivered", announcedAt: endedAt },
+        execution: {
+          status: "terminal",
+          startedAt: endedAt - 10,
+          endedAt,
+          outcome: { status: "ok" },
+        },
+      }),
+    );
     try {
       saveSubagentRegistryToSqlite(new Map(entries.map((entry) => [entry.runId, entry])));
       await createSubagentRegistryRestorer({
@@ -177,6 +292,37 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
           killReconciliation: { killedAt: endedAt, suppressTaskDelivery: true },
         });
       }
+      // The self-owned global wake is repaired to its validated child owner and store
+      // locators; the bound-global row keeps the cross-agent lineage recorded at launch.
+      const workGlobalStore = resolvePhysicalSessionStorePath({
+        sessionKey: "global",
+        agentId: "work",
+      });
+      const mainGlobalStore = resolvePhysicalSessionStorePath({
+        sessionKey: "global",
+        agentId: "main",
+      });
+      expect(stored.get("legacy-global-wake")).toMatchObject({
+        requesterAgentId: "work",
+        requesterStorePath: workGlobalStore,
+        controllerStorePath: workGlobalStore,
+      });
+      expect(stored.get("requester-bound-global")).toMatchObject({
+        requesterAgentId: "main",
+        requesterStorePath: mainGlobalStore,
+        controllerStorePath: mainGlobalStore,
+        delivery: { status: "delivered" },
+      });
+      expect(stored.get("acknowledged-bound-global")).toMatchObject({
+        requesterAgentId: "main",
+        requesterStorePath: mainGlobalStore,
+        controllerStorePath: mainGlobalStore,
+        requesterTurnRunId: "turn-acknowledged",
+        completionTarget: "parent",
+        // The storage codec rehydrates acknowledged rows with the requesterless
+        // delivery status; the durable acknowledgment receipt is the flag itself.
+        delivery: { status: "not_required" },
+      });
       // Restoring metadata grants no authority to deliver historical work.
       for (const entry of subagentRuns.values()) {
         expect(subagentRuns.isCompletionAuthorityRetired(entry)).toBe(true);
