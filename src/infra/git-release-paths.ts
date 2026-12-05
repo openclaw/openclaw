@@ -1,12 +1,17 @@
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveStateDir } from "../config/paths.js";
+import { ignoreMissingPath } from "./errno.js";
 import {
   packageReleaseGlobalRoot,
   packageReleasePrefixOfRoot,
   readPackageReleaseSlotSync,
 } from "./package-release-slot-path.js";
+import { realpathOrResolve } from "./path-existence.js";
+import type { CommandRunner } from "./update-global-command-runner.js";
+import { probeNpmGlobalPrefix } from "./update-npm-prefix.js";
 
 const GIT_RELEASE_DIR = "git-install";
 
@@ -176,4 +181,32 @@ export function resolveGitReleaseEntrypointForForwardingTree(entrypoint: string)
     return release && fs.existsSync(release) ? release : null;
   }
   return null;
+}
+
+export function readPackageForwardingLauncher(root: string) {
+  return fsPromises
+    .readFile(path.join(root, ".openclaw-launcher"), "utf8")
+    .then((marker) => fsPromises.realpath(path.resolve(marker.trim())))
+    .catch(ignoreMissingPath);
+}
+
+/** The npm package a converted install keeps as its owner while a Git release serves. */
+export async function resolveGitReleaseNpmFrontend(
+  root: string,
+  runCommand: CommandRunner,
+  timeoutMs: number,
+): Promise<string | undefined> {
+  const slot = readPackageReleaseSlotSync(servingGitReleaseSlot(resolveGitReleasePrefix()));
+  if (!slot || slot.releaseRoot !== (await realpathOrResolve(root))) {
+    return undefined;
+  }
+  const layout = await probeNpmGlobalPrefix(runCommand, timeoutMs);
+  if (!layout) {
+    return undefined;
+  }
+  const frontend = path.join(layout.globalRoot, "openclaw");
+  return (await readPackageForwardingLauncher(frontend)) ===
+    path.join(slot.prefix, GIT_RELEASE_LAUNCHER)
+    ? frontend
+    : undefined;
 }

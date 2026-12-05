@@ -6,9 +6,11 @@ import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js
 import * as processExec from "../process/exec.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { markForwarding } from "../update/attach-launcher.js";
 import { resolveVersionFromModuleUrl } from "../version.js";
 import { checkUpdateStatus, resolveUpdateInstallKind } from "./update-check.js";
 import { verifyGitUpdateRecovery } from "./update-git-runtime.js";
+import { resolveNpmGlobalPrefixLayoutFromPrefix } from "./update-npm-prefix.js";
 
 const runCommandWithTimeout = processExec.runCommandWithTimeout;
 
@@ -439,4 +441,63 @@ it("reports a missing dependency marker and accepts an older valid marker", asyn
 
   const installed = await inspectStatus(root, { fetchGit: false, timeoutMs: 1000 });
   expect(installed.deps).toMatchObject({ manager: "pnpm", status: "ok" });
+});
+
+/** An npm global install converted to managed Git releases: the slot serves, npm keeps the marker. */
+async function createConvertedInstall(base: string) {
+  const stateDir = path.join(base, "state");
+  const prefix = path.join(stateDir, "git-install");
+  const selected = path.join(prefix, "releases", "selected", "openclaw");
+  await fs.mkdir(selected, { recursive: true });
+  await writeJson(path.join(selected, "package.json"), { name: "openclaw", version: "2026.9.3" });
+  const launcher = path.join(prefix, "openclaw-launcher.mjs");
+  await fs.writeFile(launcher, "");
+  const slot = path.join(prefix, "openclaw");
+  await fs.symlink(selected, slot, "junction");
+  const npmPrefix = path.join(base, "npm");
+  const frontend = path.join(
+    resolveNpmGlobalPrefixLayoutFromPrefix(npmPrefix).globalRoot,
+    "openclaw",
+  );
+  await fs.mkdir(frontend, { recursive: true });
+  await writeJson(path.join(frontend, "package.json"), { name: "openclaw", version: "2026.9.1" });
+  await markForwarding(frontend, launcher, prefix);
+  return { stateDir, prefix, slot, npmPrefix, frontend };
+}
+
+it("reports npm ownership for a converted install serving from a release slot", async ({
+  base,
+}) => {
+  const fixture = await createConvertedInstall(base);
+  await withEnvAsync(
+    { OPENCLAW_STATE_DIR: fixture.stateDir, npm_config_prefix: fixture.npmPrefix },
+    async () => {
+      const status = await inspectStatus(fixture.slot, { fetchGit: false, timeoutMs: 10_000 });
+      expect(status).toMatchObject({
+        root: fixture.slot,
+        installKind: "package",
+        packageManager: "npm",
+        deps: { manager: "npm" },
+      });
+    },
+  );
+});
+
+it("keeps ownership unknown when the converted install's forwarding marker is missing or misdirected", async ({
+  base,
+}) => {
+  const fixture = await createConvertedInstall(base);
+  await withEnvAsync(
+    { OPENCLAW_STATE_DIR: fixture.stateDir, npm_config_prefix: fixture.npmPrefix },
+    async () => {
+      const readManager = async () =>
+        (await inspectStatus(fixture.slot, { fetchGit: false, timeoutMs: 10_000 })).packageManager;
+      await fs.rm(path.join(fixture.frontend, ".openclaw-launcher"));
+      expect(await readManager()).toBe("unknown");
+      const foreignLauncher = path.join(fixture.prefix, "other-launcher.mjs");
+      await fs.writeFile(foreignLauncher, "");
+      await fs.writeFile(path.join(fixture.frontend, ".openclaw-launcher"), `${foreignLauncher}\n`);
+      expect(await readManager()).toBe("unknown");
+    },
+  );
 });

@@ -9,6 +9,7 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
+import { readPackageForwardingLauncher } from "../infra/git-release-paths.js";
 import { readPackageVersion } from "../infra/package-json.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
@@ -55,13 +56,6 @@ export class UnverifiedForegroundUpdateOwnerError extends Error {
       `Cannot verify which installation the live foreground Gateway (PID ${pid}) uses. Run the update from that Gateway in Control UI or with operator access (\`openclaw update\`), or stop the Gateway through its owner and rerun this command.`,
     );
   }
-}
-
-export function readPackageForwardingLauncher(root: string) {
-  return fs
-    .readFile(path.join(root, ".openclaw-launcher"), "utf8")
-    .then((marker) => fs.realpath(path.resolve(marker.trim())))
-    .catch(ignoreMissingPath);
 }
 
 /** Git releases are linked worktrees; their common directory, not their root, is stable. */

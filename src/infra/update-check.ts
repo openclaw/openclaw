@@ -5,6 +5,7 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { detectPackageManager } from "./detect-package-manager.js";
 import { isMissingPathError } from "./errno.js";
 import { createGitCommandError, executeGitCommand } from "./git-exec.js";
+import { resolveGitReleaseNpmFrontend } from "./git-release-paths.js";
 import { readInstallOwner, type InstallOwner } from "./install-owner.js";
 import { readPackageName } from "./package-json.js";
 import { canAccess } from "./path-existence.js";
@@ -22,6 +23,7 @@ import {
   type GitUpdateSourceHint,
 } from "./update-git-metadata.js";
 import { readBuiltRuntimeCommit, readGitRuntimeArtifactStatus } from "./update-git-runtime.js";
+import type { CommandRunner } from "./update-global-command-runner.js";
 import { detectGlobalInstallManagerForRoot } from "./update-global.js";
 import type { UpdateInstallKind } from "./update-install-kind.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
@@ -659,20 +661,21 @@ export async function checkUpdateStatus(params: {
       error: { status: "unknown", code: "installation-unclassified", message: failure.message },
     };
   }
+  const runCommand: CommandRunner = async (argv, options) => {
+    params.signal?.throwIfAborted();
+    return runCommandWithTimeout(argv, {
+      ...options,
+      signal: params.signal,
+      killProcessTree: true,
+    });
+  };
+  // A converted npm install serves from a release slot; its npm frontend still owns it.
+  const ownerRoot = isGit
+    ? root
+    : ((await resolveGitReleaseNpmFrontend(root, runCommand, timeoutMs)) ?? root);
   const packageManager = isGit
     ? ((await detectPackageManager(root)) ?? "unknown")
-    : ((await detectGlobalInstallManagerForRoot(
-        async (argv, options) => {
-          params.signal?.throwIfAborted();
-          return runCommandWithTimeout(argv, {
-            ...options,
-            signal: params.signal,
-            killProcessTree: true,
-          });
-        },
-        root,
-        timeoutMs,
-      )) ?? "unknown");
+    : ((await detectGlobalInstallManagerForRoot(runCommand, ownerRoot, timeoutMs)) ?? "unknown");
   params.signal?.throwIfAborted();
 
   // Start all local Git reads together; only registry selection needs to wait
