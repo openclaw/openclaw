@@ -137,7 +137,7 @@ it.each([
   ),
   availability(
     "unverified",
-    "Couldn’t verify the GitHub account. Try publishing again or check gh auth status on the computer running OpenClaw.",
+    "Couldn’t verify the shared GitHub account. Select Refresh publication to check again, or ask an admin to check the account.",
   ),
   availability(
     "unsupported_workspace",
