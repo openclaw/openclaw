@@ -143,7 +143,8 @@ export function finalizeUpdatedJob(params: {
     stoppingRun &&
     enablementOnly &&
     job.schedule.kind === "at" &&
-    job.state.runningScheduleChangeId === undefined &&
+    (job.state.runningScheduleChangeId === undefined ||
+      job.state.runningScheduleChangeId === job.state.runningReceiptId) &&
     job.state.forcePreservedNextRunAtMs === undefined
   ) {
     nextJob.state.oneShotEnded = true;

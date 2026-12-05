@@ -117,7 +117,7 @@ it("runs a failed one-shot once more when explicitly re-enabled", async () => {
   expect(f.cron.getJob(job.id)?.enabled).toBe(false);
 });
 
-it.each(["scheduled", "manual", "paused manual"] as const)(
+it.each(["scheduled", "manual", "paused manual", "manual enabled mid-run"] as const)(
   "does not replay a stopped %s one-shot when enabled",
   async (mode) => {
     let now = atMs;
@@ -125,7 +125,7 @@ it.each(["scheduled", "manual", "paused manual"] as const)(
     await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: held.runner });
     const job = await f.cron.add(
       isolatedJob({
-        enabled: mode !== "paused manual",
+        enabled: mode === "scheduled" || mode === "manual",
         deleteAfterRun: false,
         delivery: { mode: "none" },
       }),
@@ -134,6 +134,9 @@ it.each(["scheduled", "manual", "paused manual"] as const)(
     const running = mode === "scheduled" ? f.tick(now) : f.cron.run(job.id, "force");
     try {
       await held.started;
+      if (mode === "manual enabled mid-run") {
+        await f.cron.update(job.id, { enabled: true });
+      }
       now += 1_000;
       await f.cron.update(job.id, { enabled: false });
     } finally {
