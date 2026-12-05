@@ -311,7 +311,9 @@ describe("outbound enqueue worker", () => {
     const producer = createInitialDeliveryProducerClaim();
     const batch = createUnmodifiedPreparedOutboundBatch([{ text }]);
     const prepared = batch.entries[0];
-    if (prepared?.status !== "accepted") throw new Error("missing accepted fixture");
+    if (prepared?.status !== "accepted") {
+      throw new Error("missing accepted fixture");
+    }
     prepared.preparedText = {
       accepted: 1,
       remaining: [{ plainText: text, sourceText: text, sourceTextMode: "markdown" }],

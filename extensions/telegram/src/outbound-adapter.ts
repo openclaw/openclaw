@@ -518,7 +518,9 @@ export function createTelegramOutboundAdapter(
         : undefined;
       if (cursor && preparedText) {
         cursor.nextPartIndex = preparedText.accepted;
-        if (preparedText.skipped) cursor.invalidate();
+        if (preparedText.skipped) {
+          cursor.invalidate();
+        }
       }
       const result = await sendTelegramPayloadMessages({
         send,

@@ -209,7 +209,9 @@ export function createTelegramPreparedSender(config: {
         prepared = params.preparePage(index, acceptedPages);
       } catch (error) {
         // A local custody/prepare error is not a platform rejection.
-        if (params.onSkipped) fail(error, start, params.tracking.partialDeliveryResult?.());
+        if (params.onSkipped) {
+          fail(error, start, params.tracking.partialDeliveryResult?.());
+        }
         await reject(error, page.plainText);
         continue;
       }

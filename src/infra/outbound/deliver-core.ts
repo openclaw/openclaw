@@ -216,7 +216,9 @@ export async function deliverOutboundPayloadsCore(
     }
     if (command && commandOwner) {
       await command.record(commandOwner, params.deliveryQueueStateContext, delivery);
-      if (delivery.outcome === "not_sent") return; // A recorded gap is not a receipt.
+      if (delivery.outcome === "not_sent") {
+        return; // A recorded gap is not a receipt.
+      }
     }
     if (!observeDeliveryResult(delivery)) {
       return;
@@ -488,8 +490,9 @@ export async function deliverOutboundPayloadsCore(
       };
       const deliveryTarget = () =>
         deliveryHandler.buildTargetRef({ threadId: preparedTarget.threadId });
-      if (commandOwner && !deliveryHandler.sendPayload)
+      if (commandOwner && !deliveryHandler.sendPayload) {
         throw new Error("Missing prepared text transport");
+      }
       const beforeCount = results.length;
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
@@ -515,8 +518,9 @@ export async function deliverOutboundPayloadsCore(
           commandSendActive = false;
         }
         await recordIdentifiedDeliveryResult(delivery);
-        if (command?.incomplete())
+        if (command?.incomplete()) {
           throw new Error("Telegram command delivery incomplete: a page was not sent");
+        }
         adoptSuccessfulResultsSince(beforeCount);
         if (results.length <= beforeCount) {
           finishDeliveryDiagnostics(0);

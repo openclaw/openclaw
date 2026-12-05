@@ -69,8 +69,9 @@ export function freezeTelegramCommandPages(
         return true;
     }
   }
-  if (pages.some((p) => !p.plainText.trim() || p.richMessage?.blocks.some((b) => !textOnly(b))))
+  if (pages.some((p) => !p.plainText.trim() || p.richMessage?.blocks.some((b) => !textOnly(b)))) {
     return [];
+  }
   return pages.map(({ fullSourceText: _draftSource, ...page }) => {
     const chunks = page.richMessage ? splitTelegramPlainTextChunks(page.plainText) : [];
     return chunks.length <= 1

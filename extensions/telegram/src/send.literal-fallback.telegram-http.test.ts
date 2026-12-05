@@ -129,7 +129,9 @@ describe("literal recap fallback over Telegram HTTP", () => {
       sourceTextMode: "markdown" as const,
     }));
     fixture.handleRequest = (_method, fields, response) => {
-      if (fields.text !== "TWO") return false;
+      if (fields.text !== "TWO") {
+        return false;
+      }
       response.statusCode = 400;
       response.end(
         JSON.stringify({

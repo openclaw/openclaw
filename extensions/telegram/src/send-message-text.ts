@@ -170,7 +170,9 @@ export function createTelegramTextSender(config: {
           kind: "text",
           onPrepared: (delivery) => deliveryResults.push(delivery),
         });
-      if (opts.preparedText) await report();
+      if (opts.preparedText) {
+        await report();
+      }
       if (options.beforeFirstAccepted && sender.parts.length === start + 1) {
         await options.beforeFirstAccepted();
       }
@@ -178,7 +180,9 @@ export function createTelegramTextSender(config: {
         accountId: account.accountId,
         agentId: ownerAgentId,
       });
-      if (!opts.preparedText) await report();
+      if (!opts.preparedText) {
+        await report();
+      }
       const previousChunk = pendingChunk;
       pendingChunk = {
         ...params,
@@ -233,7 +237,7 @@ export function createTelegramTextSender(config: {
               await opts.onDeliveryResult?.({
                 outcome: "not_sent",
                 messageId: "",
-                chatId: String(chatId),
+                chatId,
                 meta: { telegramSkippedText: text },
               });
             }

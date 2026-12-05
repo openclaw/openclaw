@@ -97,8 +97,11 @@ export function createCommandPageProgress(plan: CommandReplyPages) {
         throw new Error("Missing command page checkpoint receipt");
       }
       pagesLeft = left;
-      if (omit) skipped++;
-      else confirmedIds.add(result.messageId);
+      if (omit) {
+        skipped++;
+      } else {
+        confirmedIds.add(result.messageId);
+      }
     },
     rejected(error: unknown) {
       // A partial wrapper is historical only if every one of its receipts
