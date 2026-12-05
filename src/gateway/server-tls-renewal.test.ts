@@ -86,9 +86,11 @@ it("keeps serving the current certificate until the replacement becomes valid", 
   tls.read.loaded.resolve(next);
   await tls.read.wake;
   await tls.clock.advanceTo(999);
+  expect(tls.owner.getPendingValidFrom()).toBe("1970-01-01T00:00:01.000Z");
   expect(tls.events.publish).not.toHaveBeenCalled();
   expect(tls.runtime.fingerprintSha256).toBe(fingerprint);
   await tls.clock.advanceTo(1_000);
+  expect(tls.owner.getPendingValidFrom()).toBeUndefined();
   expect(tls.events.publish).toHaveBeenCalledExactlyOnceWith(next.tlsOptions);
   expect(tls.runtime.fingerprintSha256).toBe("renewed");
 });

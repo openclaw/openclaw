@@ -33,6 +33,14 @@ export function formatContextEngineHealthLine(summary: HealthSummary): string | 
   return `Context engine: warning (${quarantined.length} quarantined; downgraded to legacy: ${engines})`;
 }
 
+export function formatTlsRenewalHealthLine(
+  summary: Pick<HealthSummary, "tlsRenewalValidFrom">,
+): string | null {
+  return summary.tlsRenewalValidFrom
+    ? `Gateway certificate: a renewed certificate is waiting. It becomes valid at ${sanitizeTerminalText(summary.tlsRenewalValidFrom)}.`
+    : null;
+}
+
 export function formatConfigReloadHealthLine(summary: HealthSummary): string | null {
   if (summary.configReload?.hotReloadStatus !== "disabled") {
     return null;
@@ -327,6 +335,10 @@ export const formatHealthChannelLines = (
     lines.push(
       `Plugins: warning - ${pluginWarnings.length - 20} additional plugin warnings; run openclaw doctor`,
     );
+  }
+  const renewal = formatTlsRenewalHealthLine(summary);
+  if (renewal) {
+    lines.push(renewal);
   }
   return lines;
 };
