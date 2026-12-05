@@ -89,11 +89,11 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                     let first: DOMRect | undefined;
                     let shown = false;
                     let hidden = false;
-                    for (const block of element.querySelectorAll<HTMLElement>(".chat-text")) {
-                      const box = block.getBoundingClientRect();
+                    for (const bubble of transcript.messageElements?.elements.values() ?? []) {
+                      const box = bubble.getBoundingClientRect();
                       if (box.bottom > viewport.top && box.top < viewport.bottom) {
                         shown = true;
-                        const entry = matcher.matchBlock(block).nodes[0];
+                        const entry = matcher.matchBlock(bubble).nodes[0];
                         const match = entry?.matches[0];
                         if (entry && match) {
                           const range = document.createRange();
