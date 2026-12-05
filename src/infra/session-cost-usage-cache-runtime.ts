@@ -444,6 +444,42 @@ export async function loadSessionUsageOverviewFromCache(params: {
   return { ...status, usage: { kind: "packed", batch, refreshing } };
 }
 
+/**
+ * The unfiltered overview of one agent summed in SQL, or why its sessions need per-session
+ * rows: private stores, retained transcript files, pending refreshes, and the other
+ * refusals of `readUsageOverviewSqlInDatabase`.
+ */
+export async function loadUsageOverviewSqlFromCache(params: {
+  config?: OpenClawConfig;
+  agentId: string;
+  startMs: number;
+  endMs: number;
+  includeUntimestamped?: boolean;
+  dayBucket?: UsageDailyBucket;
+  pageSize: number;
+}): Promise<Extract<UsageCostWorkerResult, { kind: "overview-sql" }>> {
+  const prepared = prepareUsageCostWorker(params);
+  if (prepared.memory) {
+    return { kind: "overview-sql", refusal: "private-sessions" };
+  }
+  const result = await runUsageCostWorker(prepared, {
+    kind: "overview-sql",
+    pricingFingerprint: await resolveUsageCostPricingFingerprint(
+      prepared.config,
+      prepared.agentDir,
+    ),
+    startMs: params.startMs,
+    endMs: params.endMs,
+    includeUntimestamped: params.includeUntimestamped,
+    dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
+    pageSize: params.pageSize,
+  });
+  if (result.kind !== "overview-sql") {
+    throw new Error("Usage worker returned an invalid overview");
+  }
+  return result;
+}
+
 export function requestCostUsageCacheRefresh(params: UsageCostRefreshRequest): void {
   const scopeSignal = getAsyncWorkSignal();
   if (scopeSignal?.aborted) {
