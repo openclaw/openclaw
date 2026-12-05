@@ -2134,7 +2134,7 @@ const enSettings = {
         responseUrl: "tweakcn returned an unexpected response URL.",
         redirect: "tweakcn redirected to an unexpected URL.",
         http: "tweakcn returned HTTP {status}.",
-        tooLarge: "The theme file is too large.",
+        tooLarge: "This theme file exceeds the 200 KB limit. Try a different theme.",
         unreadable: "tweakcn returned an unreadable theme file.",
         invalidJson:
           "tweakcn sent a response in a format OpenClaw couldn’t read. Try a different theme.",
