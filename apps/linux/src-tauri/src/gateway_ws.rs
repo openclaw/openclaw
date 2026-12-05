@@ -217,7 +217,7 @@ pub(crate) struct ChatHistoryPage {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HistorySessionInfo {
-    pub(crate) has_active_run: Option<bool>,
+    pub(crate) active_run_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
