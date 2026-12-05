@@ -14,10 +14,16 @@ OpenClaw can run agent turns through a local AI CLI, such as Claude Code or Gemi
 - Sessions are supported, so follow-up turns stay coherent. During a Claude CLI session turn, the context meter updates when the parent model call reports usage. It does not count a subagent’s context or use the whole turn’s billing total. Backends that report usage only at the end do not show a new measurement mid-turn.
 - Images pass through if the CLI accepts image paths.
 
+If Claude continues a turn after a background task finishes, the saved turn usage
+includes both the original query and the continuation. The context meter still
+shows the latest parent call, not the sum.
+
 With Claude CLI, a successful `sessions_yield` closes the current subprocess after
 its tool result is consumed and suppresses later reply text. A confirmed final
 `message` reply to the current conversation ends the turn the same way, so the chat
-shows that reply without a second native conclusion. The next turn resumes the same
+shows that reply without a second native conclusion. After a final send, OpenClaw
+briefly waits for the active call's usage. It does not send another prompt or
+deliver text from that call. The next turn resumes the same
 saved Claude session in a new subprocess. This avoids recording the yield or final
 reply as a user interruption; it adds process startup time to the next turn.
 An intentional yield is not a failed completion and does not trigger model fallback,
