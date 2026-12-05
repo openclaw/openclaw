@@ -18,8 +18,8 @@ const catalog = {
     restorePermissionDenied: "You need write access to restore this session.",
     archiveBatchPermissionDenied: "You need write access to archive the selected sessions.",
     restoreBatchPermissionDenied: "You need write access to restore the selected sessions.",
-    snoozePermissionDenied: "You don’t have permission to snooze this session.",
-    wakePermissionDenied: "You don’t have permission to wake this session.",
+    snoozePermissionDenied: "You need write access to snooze this session.",
+    wakePermissionDenied: "You need write access to wake this session.",
     deletePermissionDenied: "You don’t have permission to delete this session.",
     deleteBatchPermissionDenied: "You don’t have permission to delete these sessions.",
     forkPermissionDenied:

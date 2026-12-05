@@ -13,6 +13,8 @@ it("names the blocked session actions for a read-only connection", () => {
     rename: "You need write access to rename this session.",
     "set-icon": "You need write access to change this session’s appearance.",
     "toggle-archived": "You need write access to archive this session.",
+    snooze: "You need write access to snooze this session.",
+    wake: "You need write access to wake this session.",
     delete: "You don’t have permission to delete this session.",
   });
   expect(
