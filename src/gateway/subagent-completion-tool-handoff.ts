@@ -44,6 +44,7 @@ function normalizeRegistration(
   return {
     sourceSessionKey,
     ...(sourceSessionId ? { sourceSessionId } : {}),
+    ...(params.sourceIsOneShot ? { sourceIsOneShot: true } : {}),
     targetSessionKey,
     targetSessionId,
     idempotencyKey,
@@ -134,6 +135,7 @@ export function consumeSubagentCompletionToolHandoff(params: {
     kind: "subagent-completion",
     sourceSessionKey,
     ...(sourceSessionId ? { sourceSessionId } : {}),
+    ...(entry.sourceIsOneShot ? { sourceIsOneShot: true } : {}),
     targetSessionKey,
     targetSessionId,
     provider,

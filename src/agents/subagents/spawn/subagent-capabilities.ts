@@ -301,6 +301,11 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     cfg?: OpenClawConfig;
     store?: SessionCapabilityStore;
     agentId?: string;
+    directCompletion?: {
+      sourceSessionKey: string;
+      sourceSessionId?: string;
+      targetSessionKey: string;
+    };
   },
   visited = new Set<string>(),
 ): PersistedSubagentToolPolicyEnvelope | undefined {
@@ -320,16 +325,30 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     entry.spawnDepth >= 1;
   const role = normalizeSubagentRole(entry?.subagentRole);
   const controlScope = normalizeSubagentControlScope(entry?.subagentControlScope);
-  if (
-    !entry ||
-    !spawnedBy ||
-    entry.inheritedToolPolicyVersion !== 1 ||
-    !isSubagentEnvelopeSession(normalizedSessionKey, { ...opts, store, entry }) ||
-    (!hasSpawnDepth && role === undefined && controlScope === undefined)
-  ) {
+  if (!entry || !spawnedBy || entry.inheritedToolPolicyVersion !== 1) {
     return undefined;
   }
   const completionOwnerSessionKey = normalizeOptionalString(entry.completionOwnerSessionKey);
+  const classified = isSubagentEnvelopeSession(normalizedSessionKey, { ...opts, store, entry });
+  if (!(classified && (hasSpawnDepth || role !== undefined || controlScope !== undefined))) {
+    // An unrestricted one-shot ACP child records a direct parent, not a subagent role.
+    // Only the exact consumed completion receipt can use that edge to replay the parent's cap.
+    const receipt = opts?.directCompletion;
+    if (
+      classified ||
+      !isAcpSessionKey(normalizedSessionKey) ||
+      entry.createdVia !== "spawn" ||
+      entry.inheritedToolPolicySource !== undefined ||
+      entry.delegatedToolPolicy !== undefined ||
+      receipt?.sourceSessionKey !== normalizedSessionKey ||
+      !receipt.sourceSessionId ||
+      receipt.sourceSessionId !== entry.sessionId ||
+      receipt.targetSessionKey !== spawnedBy ||
+      completionOwnerSessionKey !== spawnedBy
+    ) {
+      return undefined;
+    }
+  }
   let delegatedToolPolicy = readDelegatedToolPolicy(entry.delegatedToolPolicy);
   if (delegatedToolPolicy) {
     const targetAgentId = delegatedToolPolicy.targetAgentId;
