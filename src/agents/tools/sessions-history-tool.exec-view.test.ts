@@ -22,20 +22,43 @@ function result(toolCallId: string, output: string) {
   };
 }
 
-it("charges requested limits on empty Gateway pages and never falls back to a numeric seek", async () => {
-  const edge = (id: string) =>
-    resolveChatHistoryPageCursors(
-      {
-        sessionId: "transcript",
-        source: "source",
-        oldestMessageId: id,
-        newestMessageId: id,
-        hasOlder: true,
-        hasNewer: true,
+function edge(id: string) {
+  return resolveChatHistoryPageCursors(
+    {
+      sessionId: "transcript",
+      source: "source",
+      oldestMessageId: id,
+      newestMessageId: id,
+      hasOlder: true,
+      hasNewer: true,
+    },
+    [],
+    [],
+  );
+}
+
+it("inspects ordinary conversation once across a full sparse seek", async () => {
+  let pages = 0;
+  let visits = 0;
+  const { tool } = historyFixture(() => ({
+    messages: Array.from({ length: 32 }, () => ({
+      role: "assistant",
+      get content() {
+        visits++;
+        return [{ type: "text", text: "ordinary conversation" }];
       },
-      [],
-      [],
-    );
+    })),
+    ...edge(String(++pages)),
+  }));
+  expect(await readHistory(tool, { view: "files", matchLimit: 1 })).toMatchObject({
+    messages: [],
+    olderCursor: edge("8").olderCursor,
+    scan: { stopReason: "budget", pages: 8, requested: 256 },
+  });
+  expect(visits).toBe(256);
+});
+
+it("charges requested limits on empty Gateway pages and never falls back to a numeric seek", async () => {
   const limits: number[] = [];
   const { tool } = historyFixture((request) => {
     expect(request.method).toBe("chat.history");

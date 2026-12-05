@@ -367,7 +367,7 @@ async function readMatchingActivityPages(options: {
   let requestedSourceLimit = 0;
   const sourceLimit = Math.min(options.limit ?? 32, 64);
   let limit = sourceLimit;
-  let messages: unknown[] = [];
+  let activitySources: unknown[] = [];
   let receipts: NonNullable<HistoryPage["activity"]> = [];
   const payload = (
     rows: unknown[],
@@ -430,13 +430,16 @@ async function readMatchingActivityPages(options: {
       delete accepted.olderCursor;
       return finish(accepted, "noCursor");
     }
-    const combined = historyWindow(page.messages, after).concat(messages);
+    // Older calls or results can change a join, but ordinary conversation cannot.
+    const combined = historyWindow(page.messages, after).concat(activitySources);
     const activity = (page.activity ?? []).concat(receipts);
     const unresolved = new Set<string>();
+    const retainedSources: unknown[] = [];
     const { rows, incomplete } = projectActivityHistory(combined, {
       ...projection,
       activity,
       unresolvedFailures: unresolved,
+      retainedSources,
     });
     const hasMore = !atCheckpoint && Boolean(next || page.hasMore);
     const candidate = payload(
@@ -480,7 +483,7 @@ async function readMatchingActivityPages(options: {
     cursor = next;
     limit = sourceLimit;
     accepted = candidate;
-    messages = combined;
+    activitySources = retainedSources;
     receipts = activity;
   }
 }

@@ -203,6 +203,7 @@ export function projectActivityHistory(
     maxBytes,
     activity,
     unresolvedFailures,
+    retainedSources,
   }: {
     view: "exec" | "files";
     includeTools: boolean;
@@ -212,6 +213,7 @@ export function projectActivityHistory(
     maxBytes: number;
     activity?: ChatHistoryActivity[];
     unresolvedFailures?: Set<string>;
+    retainedSources?: unknown[];
   },
 ) {
   const rows: ActivityRow[] = [];
@@ -347,6 +349,7 @@ export function projectActivityHistory(
           (!source.customType || source.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE)))
     ) {
       // The Gateway replaced the whole source; even the presence of a call is unknown.
+      retainedSources?.push(source);
       incomplete = true;
       const messageId = readChatHistoryMessageId(source);
       if (messageId) {
@@ -359,6 +362,7 @@ export function projectActivityHistory(
       continue;
     }
     if (isToolResultContentType(role) || role === "tool" || role === "function") {
+      retainedSources?.push(source);
       visit(source, source, "result");
       continue;
     }
@@ -370,6 +374,7 @@ export function projectActivityHistory(
     if (!(role === "assistant" || role === "user" || nested) || !Array.isArray(content)) {
       continue;
     }
+    let hasActivity = false;
     for (const item of content) {
       const block = asOptionalRecord(item);
       if (!block) {
@@ -382,7 +387,13 @@ export function projectActivityHistory(
         visit(source, block, "call");
       } else if (isToolResultContentType(block.type) || isContractToolResultBlock(block)) {
         visit(source, block, "result");
+      } else {
+        continue;
       }
+      hasActivity = true;
+    }
+    if (hasActivity) {
+      retainedSources?.push(source);
     }
   }
 
