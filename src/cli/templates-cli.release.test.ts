@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { setAppliedRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { defaultRuntime } from "../runtime.js";
+import { openExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db.js";
 import {
   makeProvenancePlan,
   seedLegacyTemplateInstall,
@@ -60,6 +61,35 @@ describe("templates release", () => {
     await runTemplatesReleaseCommand("worker", { yes: true });
 
     await expect(resolveConsentAfterRestart()).resolves.toEqual({ frozen: false });
+  });
+
+  it("releases an orphaned Template install without removing ordinary resources", async () => {
+    const root = path.dirname(process.env.OPENCLAW_STATE_DIR!);
+    const { plan } = await makeProvenancePlan(root, { schemaVersion: 1, agent: { id: "lead" } });
+    const { plan: otherPlan } = await makeProvenancePlan(
+      root,
+      { schemaVersion: 1, agent: { id: "other" } },
+      { workspace: path.join(root, "workspace-other") },
+    );
+    seedLegacyTemplateInstall(plan, { env: process.env });
+    seedLegacyTemplateInstall(otherPlan, { env: process.env });
+    const workspaceFile = path.join(plan.agent.workspace, "notes.txt");
+    await fs.mkdir(plan.agent.workspace, { recursive: true });
+    await fs.writeFile(workspaceFile, "Keep this note.");
+    await setAppliedRuntimeConfigSnapshot(fixture.config, fixture.config);
+
+    await runTemplatesReleaseCommand("lead", { yes: true });
+
+    const database = await openExistingOpenClawStateDatabaseReadOnly({ env: process.env });
+    expect(database).toBeDefined();
+    try {
+      expect(
+        database?.db.prepare("SELECT agent_id FROM template_installs ORDER BY agent_id").all(),
+      ).toEqual([{ agent_id: "other" }]);
+    } finally {
+      database?.walMaintenance.close();
+    }
+    await expect(fs.readFile(workspaceFile, "utf8")).resolves.toBe("Keep this note.");
   });
 
   it("keeps the Template consent when release is not confirmed", async () => {

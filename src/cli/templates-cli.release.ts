@@ -36,10 +36,6 @@ export async function runTemplatesReleaseCommand(
     runLocal: async ({ env, assertCurrent }) => {
       const config = getRuntimeConfig();
       const agent = listAgentEntries(config).find((entry) => entry.id === agentId);
-      if (!agent) {
-        fail(`Agent ${JSON.stringify(agentId)} is not configured. Run \`openclaw agents list\`.`);
-        return;
-      }
       const context = captureOpenClawStateWorkerContext({ env });
       const rows = await runOpenClawStateWorkerOperation(
         context,
@@ -52,6 +48,10 @@ export async function runTemplatesReleaseCommand(
       );
       const record = rows?.find((row) => row.agentId === agentId);
       if (!record) {
+        if (!agent) {
+          fail(`Agent ${JSON.stringify(agentId)} is not configured. Run \`openclaw agents list\`.`);
+          return;
+        }
         runtime.log(`Agent ${agentId} is not Template-managed. Nothing to release.`);
         return;
       }
@@ -77,13 +77,19 @@ export async function runTemplatesReleaseCommand(
           );
         }
       }
-      runtime.log(
-        `Tool settings it keeps: ${sanitizeTerminalText(JSON.stringify(agent.tools ?? {}))}`,
-      );
-      runtime.log(
-        "Release removes the Template consent record. The agent, workspace, sessions, plugins, " +
-          "MCP servers, and automations stay, and its settings are no longer checked against the Template.",
-      );
+      if (agent) {
+        runtime.log(
+          `Tool settings it keeps: ${sanitizeTerminalText(JSON.stringify(agent.tools ?? {}))}`,
+        );
+        runtime.log(
+          "Release removes the Template consent record. The agent, workspace, sessions, plugins, " +
+            "MCP servers, and automations stay, and its settings are no longer checked against the Template.",
+        );
+      } else {
+        runtime.log(
+          "This agent is no longer configured. Release removes only its legacy Template ownership records.",
+        );
+      }
 
       const approved =
         opts.yes ||
@@ -120,7 +126,11 @@ export async function runTemplatesReleaseCommand(
         );
         return;
       }
-      runtime.log(`Released ${agentId}. It is now an ordinary agent; start the Gateway to use it.`);
+      runtime.log(
+        agent
+          ? `Released ${agentId}. It is now an ordinary agent; start the Gateway to use it.`
+          : `Released legacy Template ownership for ${agentId}.`,
+      );
     },
   });
 }
