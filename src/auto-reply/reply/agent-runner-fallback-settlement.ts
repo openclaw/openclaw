@@ -119,16 +119,19 @@ export async function settleAgentFallbackCycle(params: {
       postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
     };
   }
-  const isCompactionFailure = embeddedError && isContextOverflowError(embeddedError.message);
-  if (isCompactionFailure || embeddedError?.kind === "role_ordering") {
+  const isContextOverflow =
+    embeddedError &&
+    embeddedError.kind !== "compaction_failure" &&
+    isContextOverflowError(embeddedError.message);
+  if (isContextOverflow || embeddedError?.kind === "role_ordering") {
     emitSettledLifecycleError(new Error(terminalErrorMessage ?? "Agent run failed"));
-    if (isCompactionFailure) {
+    if (isContextOverflow) {
       defaultRuntime.error(
         `Auto-compaction failed (${embeddedError.message}). Preserving existing session mapping for ${turn.sessionKey ?? turn.followupRun.run.sessionId}.`,
       );
     }
     turn.replyOperation?.fail("run_failed", embeddedError);
-    const text = isCompactionFailure
+    const text = isContextOverflow
       ? buildContextOverflowRecoveryText()
       : cycle.shouldSurfaceToControlUi
         ? renderControlUiAgentFailureCopy()
@@ -159,6 +162,7 @@ export async function settleAgentFallbackCycle(params: {
     isStrandedPrivateMessageToolFinal({
       replyExpectation: resolveReplyExpectation({
         ...turn.followupRun.run,
+        replyOperation: turn.replyOperation,
         scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
       }),
       sourceReplyDeliveryMode: sourceReplyPolicy?.sourceReplyDeliveryMode,

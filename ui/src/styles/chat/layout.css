@@ -87,24 +87,27 @@ openclaw-pending-session-create {
   }
 }
 
-/* Keep the neighbor frame even when the generic toast sheet loads later.
-   The link, the action and the dismiss share one row centered on the copy. */
+/* The composer frame must win even when the generic toast sheet loads later. */
+.chat-composer-neighbor-card,
 .chat-error.app-toast.chat-composer-neighbor-card {
-  --app-toast-row: 20px;
   display: grid;
   align-items: center;
+  gap: 10px;
+  background: var(--chat-composer-surface, var(--popover));
+  color: var(--text);
+  box-shadow: none;
+}
+
+.chat-error.app-toast.chat-composer-neighbor-card {
+  --app-toast-row: 20px;
   /* The dismiss is optional: it takes an implicit track, so the copy keeps
      the full width when there is none. */
   grid-template-columns: 18px minmax(0, 1fr);
   grid-auto-columns: auto;
   grid-auto-flow: column;
-  gap: 10px;
   min-width: 0;
   padding: 10px 10px 10px 12px;
   border: 1px solid color-mix(in srgb, var(--danger) 16%, transparent);
-  background: var(--chat-composer-surface, var(--popover));
-  color: var(--text);
-  box-shadow: none;
 
   > .app-toast__icon {
     width: 18px;
@@ -316,19 +319,6 @@ openclaw-pending-session-create {
   color: MarkText;
 }
 
-.chat-workspace-conflict-notice,
-.chat-cloud-disk-space-notice {
-  flex: 0 0 auto;
-  margin: 12px 16px 0;
-  color: var(--text);
-}
-
-.chat-cloud-disk-space-notice {
-  display: grid;
-  gap: 8px;
-}
-
-.chat-cloud-disk-space-notice p,
 .chat-workspace-conflict-notice__content p,
 .chat-workspace-conflict-event p {
   margin: 0;
@@ -398,19 +388,13 @@ openclaw-pending-session-create {
 }
 
 .chat-composer-neighbor-card {
-  display: grid;
-  align-items: center;
-  gap: 10px;
   padding: 10px 12px;
-  background: var(--chat-composer-surface, var(--popover));
-  color: var(--text);
   grid-template-columns: 18px minmax(0, 1fr) auto;
   width: calc(100% - 36px);
   max-width: var(--chat-thread-max-width, 48rem);
   min-height: 52px;
   margin: 8px auto 0;
   border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  box-shadow: none;
 }
 
 .chat-composer-neighbor-card__icon {
@@ -475,13 +459,9 @@ openclaw-pending-session-create {
   color: color-mix(in srgb, var(--danger) 80%, var(--text));
 }
 
-.chat-composer-neighbor-card.chat-cloud-disk-space-notice,
-.chat-composer-neighbor-card.chat-workspace-conflict-notice {
-  width: calc(100% - 36px);
-  max-width: var(--chat-thread-max-width, 48rem);
-  margin: 8px auto 0;
-  background: var(--chat-composer-surface, var(--popover));
-  box-shadow: none;
+.chat-cloud-disk-space-notice,
+.chat-workspace-conflict-notice {
+  flex: 0 0 auto;
   animation: none;
 }
 
@@ -2816,6 +2796,10 @@ openclaw-chat-ci-details {
   }
 }
 @media (max-width: 560px) {
+  .agent-chat__input--chat.agent-chat__input--mobile-toolbar {
+    --chat-composer-primary-icon-size: var(--chat-mobile-row-icon-size);
+  }
+
   .agent-chat__input--chat .chat-mobile-primary-action {
     display: inline-flex;
     margin-inline-start: var(--chat-mobile-row-action-gap);
@@ -2835,11 +2819,6 @@ openclaw-chat-ci-details {
     .agent-chat__composer-footer
     :is(.chat-controls__permission-icon svg, .chat-controls__permission-lock svg) {
     stroke-width: var(--chat-mobile-row-permission-stroke);
-  }
-
-  .agent-chat__input--chat :is(.chat-send-btn--send, .chat-send-btn--stop) > svg {
-    width: var(--chat-mobile-row-icon-size);
-    height: var(--chat-mobile-row-icon-size);
   }
 
   /* Stop keeps its smaller target regardless of lazy composer stylesheet order. */
@@ -3079,4 +3058,27 @@ openclaw-chat-ci-details {
 .chat-pane__chat-toggle[aria-pressed="true"] {
   color: var(--text);
   background: var(--bg-hover);
+}
+
+.chat-mobile-people__list,
+.chat-outputs__group,
+.chat-pr-mobile__group,
+.chat-sharing-options,
+.chat-sharing-mobile__group,
+:where(.session-automation-mobile__group) {
+  border-radius: var(--radius-lg);
+  background: var(--mobile-list-surface, color-mix(in srgb, var(--popover) 95%, var(--text) 5%));
+}
+
+/* These collections clip rows at the group corners instead of rounding each row. */
+.chat-outputs__group,
+.chat-pr-mobile__group,
+.chat-sharing-mobile__group,
+.session-automation-mobile__group {
+  overflow: hidden;
+}
+
+.chat-pr-mobile__group,
+.session-automation-mobile__group {
+  min-width: 0;
 }

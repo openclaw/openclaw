@@ -704,7 +704,6 @@ describe("gateway server chat", () => {
         runId: "run-embedded",
         text: "",
         startedAt: 1_700_000_000_000,
-        sessionAbortable: true,
         events: [
           replayEvent("run-embedded", 1, "item", {
             kind: "preamble",
@@ -738,7 +737,6 @@ describe("gateway server chat", () => {
       expect(await readInFlight(context)).toMatchObject({
         runId: "run-queued-client",
         text: "Queued reply",
-        sessionAbortable: true,
       });
     } finally {
       detachActiveEmbeddedRun("sess-main", handle, "agent:main:main");
@@ -2159,7 +2157,8 @@ describe("gateway server chat", () => {
               content: expect.arrayContaining([expect.objectContaining({ text: "direct reply" })]),
             }),
           }),
-          { sessionKeys: ["agent:main:main"] },
+          // The final carries the run's notification facts, read before cleanup.
+          { sessionKeys: ["agent:main:main"], notificationRun: { automation: false } },
         );
         const firstAssistantIndex = timingPayloads().findIndex(
           (payload) => payload.phase === "first-assistant-event",
@@ -2876,4 +2875,3 @@ describe("gateway server chat", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

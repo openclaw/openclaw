@@ -45,14 +45,8 @@ import {
   resolveDirectProviderCredentialMode,
   type ResolvedProviderAuth,
 } from "./model-auth-runtime-shared.js";
-import { isLocalProviderBaseUrl } from "./model-provider-local.js";
+import { EXPLICIT_LOCAL_HOSTNAMES, isLocalProviderBaseUrl } from "./model-provider-local.js";
 import type { ProviderAuthAliasLookupParams } from "./provider-auth-aliases.js";
-
-const MODEL_AUTH_LOCAL_HOST_ALIASES = new Set([
-  "docker.orb.internal",
-  "host.docker.internal",
-  "host.orb.internal",
-]);
 
 export function projectResolvedProfileAuth(params: {
   apiKey: string;
@@ -221,7 +215,7 @@ export function resolveUsableCustomProviderApiKey(params: {
     customProviderConfig &&
     (customProviderConfig.api === "openai-completions" || customProviderConfig.api === "ollama") &&
     customProviderConfig.baseUrl &&
-    isLocalAuthProviderBaseUrl(customProviderConfig.baseUrl)
+    isLocalProviderBaseUrl(customProviderConfig.baseUrl, EXPLICIT_LOCAL_HOSTNAMES, customKey)
   ) {
     return {
       apiKey: customProviderConfig.api === "ollama" ? customKey : CUSTOM_LOCAL_AUTH_MARKER,
@@ -282,7 +276,7 @@ export function hasSyntheticLocalProviderAuthConfig(params: {
     typeof route.api === "string" &&
     route.api.trim().length > 0 &&
     typeof route.baseUrl === "string" &&
-    isLocalAuthProviderBaseUrl(route.baseUrl)
+    isLocalProviderBaseUrl(route.baseUrl, EXPLICIT_LOCAL_HOSTNAMES)
   );
 }
 
@@ -535,10 +529,6 @@ export function resolveConfiguredAwsSdkProfileAuth(params: {
     profileId: params.profileId,
     source: `profile:${params.profileId}`,
   };
-}
-
-function isLocalAuthProviderBaseUrl(baseUrl: string): boolean {
-  return isLocalProviderBaseUrl(baseUrl, MODEL_AUTH_LOCAL_HOST_ALIASES);
 }
 
 function hasExplicitProviderApiKeyConfig(providerConfig: ModelProviderConfig): boolean {

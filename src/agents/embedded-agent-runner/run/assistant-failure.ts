@@ -1,3 +1,4 @@
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
@@ -29,7 +30,7 @@ import {
   recordModelFallbackStop,
   resolveFailoverStatus,
 } from "../../failover-error.js";
-import { inferSignalStatus } from "../../failover/classification-rules.js";
+import { inferSignalStatus, isRefusedProviderRoute } from "../../failover/classification-rules.js";
 import { MODEL_CHAT_REJECTED_CODE, MODEL_CHAT_REJECTED_TEXT } from "../../failover/error.js";
 import { isTimeoutErrorMessage } from "../../failover/message-patterns.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
@@ -186,7 +187,8 @@ export async function handleEmbeddedAssistantFailure(input: {
     !continuationFallback &&
     (terminalAssistantError ||
       isEmbeddedRunTimeoutFinal(attempt) ||
-      !isCurrentAttemptReplaySafe(attempt))
+      !isCurrentAttemptReplaySafe(attempt) ||
+      (assistantFailoverReason === "rate_limit" && !attempt.replayMetadata.replaySafe))
   ) {
     return buildOutcome(input, {
       action: "proceed",
@@ -372,6 +374,9 @@ export async function handleEmbeddedAssistantFailure(input: {
       provider: activeErrorContext.provider,
       model: activeErrorContext.model,
       result: effectiveFailoverReason === "timeout" ? "timeout" : result,
+      ...(runInput.runParams.modelRun && runtime.lastProfileId
+        ? { authProfileIdHash: redactIdentifier(runtime.lastProfileId) }
+        : {}),
       ...(effectiveFailoverReason ? { reason: effectiveFailoverReason } : {}),
       stage: "assistant",
       ...(status !== undefined ? { status } : {}),
@@ -397,7 +402,13 @@ export async function handleEmbeddedAssistantFailure(input: {
       ...details,
       ...(errorCopy?.providerAuthored
         ? { userMessage: errorCopy.text, providerAuthoredUserMessage: true }
-        : {}),
+        : // Keep curated model-load and local-daemon copy through fallback aggregation;
+          // neither should be replaced by the generic route_unavailable notice.
+          errorCopy &&
+            (errorCopy.modelLoadFailure ||
+              isRefusedProviderRoute(assistantFailoverReason, assistantSignal))
+          ? { userMessage: errorCopy.text }
+          : {}),
     });
     if (decision.action === "surface_error" && error.reason === "format") {
       // A different model cannot repair a rejected request. Context overflow
@@ -431,10 +442,10 @@ export async function handleEmbeddedAssistantFailure(input: {
     }
     try {
       await input.failover.maybeMarkAuthProfileFailure({
+        ...assistantSignal,
         profileId: failedProfileId,
         reason: assistantProfileFailureReason,
         modelId,
-        retryAfterMs: assistantSignal?.retryAfterMs,
       });
     } catch (err) {
       log.warn(`profile failure mark failed: ${String(err)}`);

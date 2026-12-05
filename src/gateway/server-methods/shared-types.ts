@@ -211,6 +211,7 @@ type GatewayKernelContext = {
   isConfigReloadSettled: () => boolean;
   /** Prepared listener certificate pin; undefined when Gateway TLS is disabled. */
   gatewayTlsFingerprint?: string;
+  getTlsRenewalValidFrom?: () => string | undefined;
   sessionCompanion?: import("../session-companion.js").SessionCompanionService;
   sessionObserver?: SessionObserverService;
   sessionActivitySummaries?: import("../session-activity-summaries.js").SessionActivitySummaryService;
@@ -499,6 +500,8 @@ export type GatewayRequestContext = GatewayKernelContext &
 
 /** Full dispatch context for raw request frames before params are normalized. */
 export type GatewayRequestOptions = {
+  /** Host-captured physical target, never accepted from a request frame. */
+  expectedSessionMutationTarget?: import("../session-sharing-authorization.js").ExpectedSessionMutationTarget;
   /** Transport can forward trusted worker JSON without materializing it. */
   acceptsSerializedJson?: boolean;
   /** Transport can reuse worker-produced raw deflate with the default 15-bit window. */
@@ -687,12 +690,24 @@ type GatewayBroadcastStateVersion = {
   health?: number;
 };
 
+/** The ending run's facts, read from its owners before terminal cleanup or id remapping. */
+export type NotificationRunFacts = Readonly<{
+  /** An automation started the run and no person's message has taken it over. */
+  automation: boolean;
+  /** The run replied even though its final carries no message, as transcript-owned text. */
+  replied?: true;
+  /** The chat conversation the run's reply is delivered to, when it came from a chat app. */
+  replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
+}>;
+
 export type GatewayBroadcastOpts = {
   /** Agent scope for agent-relative keys such as `global`. */
   agentId?: string;
   dropIfSlow?: boolean;
   /** Omit a redundant projection for clients that advertise this capability. */
   excludeClientCapability?: GatewayClientCap;
+  /** Connections receiving a separate private projection of this publication. */
+  excludeConnIds?: ReadonlySet<string>;
   /** Canonical subscription keys for session-scoped delivery. */
   sessionKeys?: readonly string[];
   /** Producer-resolved exact subscription keys for traffic attribution; never changes recipients. */
@@ -703,9 +718,13 @@ export type GatewayBroadcastOpts = {
   sessionSubscriptionVerified?: boolean;
   /** Question owner authorizes ordinary own-run recipients without a broad question grant. */
   questionRecipient?: (client: GatewayClient) => boolean;
+  /** Presentation only, after the worker question's recipient check. */
+  questionRequesterSessionKey?: (client: GatewayClient) => string | null | undefined;
   /** Host-only exact live exec binding; does not replace session disclosure checks. */
   participationApprovalRecipient?: (client: GatewayClient) => boolean;
   stateVersion?: GatewayBroadcastStateVersion;
+  /** Gateway-internal facts about the run a chat terminal ends; never sent to clients. */
+  notificationRun?: NotificationRunFacts;
   /** Private live-text ownership; omitting coalesce flushes this group's progress. */
   liveText?: {
     group: AbortSignal;

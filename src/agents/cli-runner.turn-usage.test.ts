@@ -1,4 +1,5 @@
 /** Tests that a CLI turn's whole-turn usage reaches the persisted assistant transcript. */
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
@@ -6,6 +7,9 @@ import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext, requireRecord } from "./cli-runner.test-helpers.js";
+import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
+import { buildCliAssistantTranscriptUsage } from "./cli-runner/cli-run-transcript.js";
+import { resolveClaudeCliProjectDirForWorkspace } from "./command/claude-cli-project-dir.js";
 
 const { executePreparedCliRunMock } = vi.hoisted(() => ({
   executePreparedCliRunMock: vi.fn(),
@@ -75,4 +79,79 @@ it("persists the terminal Claude turn usage for a multi-call turn", async () => 
     contextUsage: { state: "available", promptTokens: 27_378, totalTokens: 27_379 },
   });
   expect(result.meta.agentMeta?.costUsd).toBeCloseTo(0.0062451, 12);
+});
+
+it("prices only the current child invocation and retains the subtotal if another child is missing", async () => {
+  const homeDir = sessionDirs.make();
+  const project = { workspaceDir: homeDir, homeDir };
+  const dir = path.join(resolveClaudeCliProjectDirForWorkspace(project), "native", "subagents");
+  mkdirSync(dir, { recursive: true });
+  const call = (id: string, parentUuid: string) => ({
+    type: "assistant",
+    uuid: id,
+    parentUuid,
+    requestId: id,
+    message: {
+      id,
+      model: "child",
+      stop_reason: "end_turn",
+      usage: { input_tokens: 20, output_tokens: 4 },
+    },
+  });
+  const rows = [
+    { type: "user", uuid: "earlier", promptId: "old" },
+    call("old-call", "earlier"),
+    { type: "user", uuid: "now", promptId: "current" },
+    call("new-call", "now"),
+    call("new-call", "now"),
+    // Even a matching parent UUID, prompt and agent cannot authorize another native transcript.
+    { ...call("foreign-call", "now"), sessionId: "other", promptId: "current" },
+  ];
+  writeFileSync(
+    path.join(dir, "agent-worker.jsonl"),
+    rows
+      .map((row) =>
+        JSON.stringify({ agentId: "worker", sessionId: "native", isSidechain: true, ...row }),
+      )
+      .join("\n"),
+  );
+  const models = ["parent", "child"].map((id, i) => ({
+    id,
+    name: id,
+    input: ["text" as const],
+    reasoning: false,
+    maxTokens: 64,
+    contextWindow: 200000,
+    cost: { input: i + 1, output: 5 * (i + 1), cacheRead: 0, cacheWrite: 0 },
+  }));
+  const runParams = {
+    provider: "claude-cli",
+    config: {
+      models: { providers: { "claude-cli": { baseUrl: "https://unused.invalid", models } } },
+    },
+  };
+  for (const missing of [false, true]) {
+    const childUsage = await readClaudeChildUsage(
+      { nativeSessionId: "native", runs: [["worker", "current"], ...(missing ? [null] : [])] },
+      project,
+    );
+    const { usage, costUsd } = await buildCliAssistantTranscriptUsage({
+      runParams,
+      modelId: "parent",
+      usage: { input: 10, output: 2 },
+      turnUsage: { input: 10, output: 2 },
+      childUsage,
+    });
+    expect(usage).toMatchObject({
+      input: 30,
+      output: 6,
+      contextUsage: { state: "available", promptTokens: 10, totalTokens: 12 },
+      cost: { total: expect.closeTo(0.0001, 12), status: missing ? "partial" : "complete" },
+    });
+    if (missing) {
+      expect(costUsd).toBeUndefined();
+    } else {
+      expect(costUsd).toBeCloseTo(0.0001, 12);
+    }
+  }
 });

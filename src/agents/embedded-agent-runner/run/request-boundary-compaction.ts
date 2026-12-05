@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { resolveOpenAIResponsesServerCompactionPlan } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import {
   captureOpenAIResponsesCompaction,
@@ -71,15 +72,23 @@ export function requestBoundaryOwnsCompaction(params: {
   );
 }
 
-/** Capability, not provider identity, selects the native checkpoint variant. */
+/**
+ * Capability, not provider identity, selects the native checkpoint variant. A route
+ * whose params explicitly turn on OpenAI server-side compaction leaves the threshold to
+ * the provider; the pre-prompt budget check and the window guard still apply.
+ */
 export function resolveRequestBoundaryCompaction(
   params: Parameters<typeof requestBoundaryOwnsCompaction>[0] & {
-    model: Pick<Model, "api" | "provider" | "baseUrl">;
+    model: Pick<Model, "api" | "provider" | "baseUrl" | "compat">;
     extraParams: Record<string, unknown>;
     compactionReplayEnabled: boolean;
   },
 ): RequestBoundaryCompaction | undefined {
-  if (!requestBoundaryOwnsCompaction(params)) {
+  if (
+    !requestBoundaryOwnsCompaction(params) ||
+    (params.extraParams.responsesServerCompaction === true &&
+      resolveOpenAIResponsesServerCompactionPlan(params.model, params.extraParams).enabled)
+  ) {
     return undefined;
   }
   return params.compactionReplayEnabled &&
@@ -438,7 +447,9 @@ export function createRequestBoundaryCompaction(params: {
           const compacted = await compactWithSafetyTimeout(
             (timeoutSignal) =>
               requestPreparedOpenAIResponsesCompaction(
-                streamFn,
+                // V2 sends this foreground context plus a transport-level compaction trigger.
+                (compactionModel, compactionContext, compactionOptions) =>
+                  streamFn(compactionModel, compactionContext, compactionOptions, requestAnchor),
                 model,
                 context,
                 { ...requestOptions, signal: timeoutSignal },

@@ -37,7 +37,7 @@ export function buildRuntimeContextSection(): string[] {
 export function buildToolCallStyleSection(): string[] {
   return [
     "## Tool Call Style",
-    "- Run routine low-risk calls silently; narrate only complex, sensitive/destructive, or requested steps.",
+    '- Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").',
     "- Prefer first-class tools over asking the user to run equivalent CLI/slash commands.",
     "- `/approve` is user-only (never via shell/tool); `allow-once` covers only that exact command. Keep exact full command previews (chains/multiline included) apart from `/approve`; never use a script as an approval id.",
     "",
@@ -48,7 +48,7 @@ export function buildCareSection(params: { controlToolsAvailable: boolean }): st
   return [
     "## Care",
     "- Inspect and preserve/merge config/scheduler edits (crontab/systemd/nginx/shell rc/timers); replace whole files only when asked.",
-    // #197663: prevent redundant clones before scratch cleanup has to reclaim their objects.
+    // Prevent redundant clones before scratch cleanup has to reclaim their objects.
     "- Reuse existing workspace repo checkouts (multi-PR batches too); for another checkout use its workflow or `git worktree add`, never clone into scratch or copy/hardlink Git objects. Report scope blockers before cloning independently.",
     buildCredentialSafetyPrompt(params),
     "",

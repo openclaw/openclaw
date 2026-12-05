@@ -21,6 +21,7 @@ import { hasOrphanReasoningCloseBoundary } from "../shared/text/reasoning-tags.j
 import { trimTextPreservingCode } from "../shared/text/text-projection.js";
 import type { BlockChunkMetadata } from "./embedded-agent-block-chunker.js";
 import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
+import { visibleMessagingToolEvidence } from "./embedded-agent-messaging-evidence.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
   shouldSuppressSourceReplyOutput,
@@ -125,7 +126,6 @@ export function createStreamRendering({
   pushAssistantText,
   shouldSkipAssistantText,
 }: StreamRenderingParams) {
-  const messagingToolSentTexts = state.messagingToolSentTexts;
   const partialReplyDirectiveAccumulator = createStreamingDirectiveAccumulator();
   let reasoningProjection = createAssistantThinkingStream();
   const coveredBlockSources = new Map<
@@ -406,9 +406,19 @@ export function createStreamRendering({
     const repeatedTexts = prefixReplayCandidate
       ? [chunk.trim(), blockReplySuffix.trim()]
       : [chunk.trim()];
-    const isMessagingDuplicate = messagingToolSentTexts.some(
-      (sentText) => Boolean(sentText.trim()) && repeatedTexts.includes(sentText.trim()),
-    );
+    const isMessagingDuplicate =
+      state.currentSourceMessagingToolSentTexts.some(
+        (sent) => sent.text && repeatedTexts.includes(sent.text.trim()),
+      ) ||
+      // Legacy subscriptions without a source route can only compare their visible aggregate.
+      (!params.currentChannelId &&
+        !params.currentMessagingTarget &&
+        visibleMessagingToolEvidence(
+          state.messagingToolSentTargets,
+          state.messagingToolSentTexts,
+        ).messagingToolSentTexts.some(
+          (sentText) => Boolean(sentText.trim()) && repeatedTexts.includes(sentText.trim()),
+        ));
     if (isMessagingDuplicate) {
       if (prefixReplayCandidate) {
         markBlockReplyTextHandled();

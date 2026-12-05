@@ -41,12 +41,14 @@ import {
   type AdmittedRunContext,
   type OperationalRunInstanceRef,
 } from "../admitted-run-context.js";
+import { runOutsideSessionMcpToolCallAuthority } from "../agent-bundle-mcp-request-context.js";
 import type { WebchatMcpRequester } from "../agent-bundle-mcp-webchat-requester.types.js";
 import { wrapAgentToolExecutionContext } from "../agent-tool-metadata.js";
 import {
   captureActiveEmbeddedRunPersonalToolParticipants,
   type EmbeddedRunToolAuthorityBinding,
 } from "../embedded-agent-runner/run-state.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import {
   captureRequesterOrigin,
   requesterCreatorProfileId,
@@ -66,6 +68,9 @@ type GatewayToolCallerIdentity = {
   personalToolSelection?: GatewayToolOperatorSelection;
   agentId: string;
   sessionKey: string;
+  runtimePolicySessionKey?: string;
+  /** Exact transcript input for the caller's current turn, when already committed. */
+  userTurnEntryId?: string;
   requesterOrigin?: RequesterOrigin;
   /** Restrict-only executable surface captured for internal follow-ups. */
   sessionEventToolsAllow?: readonly string[];
@@ -77,11 +82,13 @@ type GatewayToolCallerIdentity = {
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   /** Follow-ups cannot add automatic delivery to a message-tool-only source. */
   sessionEventDelivery?: false;
+  /** The producing turn's model; its follow-ups run on it instead of the agent default. */
+  sessionEventModel?: ModelRef;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
   /** Prepared requesting-tool posture; absent authority never bypasses approvals. */
   fullPermission?: boolean;
   /** Host-held current delegation grant. A posture boolean alone never authorizes a write. */
-  assertAutoApproveChangesCurrent?: () => void;
+  assertAutoApproveChangesCurrent?: () => void | Promise<void>;
   operationalRunInstance?: OperationalRunInstanceRef;
   embeddedRunToolAuthorityBinding?: EmbeddedRunToolAuthorityBinding;
   /** Exact run authority used to fence delegated system-agent approvals. */
@@ -168,7 +175,10 @@ type AdmittedGatewayToolCallerParams = {
   mintCronRequesterGrant?: GatewayToolCallerIdentity["mintCronRequesterGrant"];
   approvalSignals?: readonly AbortSignal[];
   agentId?: string;
+  /** The admitted run's selected model; its follow-ups run on it instead of the agent default. */
+  sessionEventModel?: ModelRef;
   sessionKey?: string;
+  runtimePolicySessionKey?: string;
   turnSourceChannel?: string;
   turnSourceLocal?: true;
   turnSourceTo?: string;
@@ -203,6 +213,7 @@ export function createAdmittedGatewayToolCallerIdentity(
   return {
     agentId,
     sessionKey,
+    runtimePolicySessionKey: params.runtimePolicySessionKey,
     requesterOrigin: captureRequesterOrigin({ requesterOrigin: params.requesterOrigin }),
     operationalRunInstance: params.admittedRunContext.operationalRunInstance,
     ...(delegatedAuthority ? { approvalAuthority: delegatedAuthority } : {}),
@@ -219,6 +230,7 @@ export function createAdmittedGatewayToolCallerIdentity(
       params.receiptAuthority,
     ),
     ...(params.receiptAdmission ? { receiptAdmissions: [params.receiptAdmission] } : {}),
+    ...(params.sessionEventModel ? { sessionEventModel: params.sessionEventModel } : {}),
     ...(params.approvalSignals?.length ? { approvalSignals: params.approvalSignals } : {}),
     ...(params.mintCronRequesterGrant
       ? { mintCronRequesterGrant: params.mintCronRequesterGrant }
@@ -235,6 +247,17 @@ export function getGatewayToolCallerIdentity(): GatewayToolCallerIdentity | unde
   return gatewayToolCallerStorage.getStore();
 }
 
+export function captureGatewayForkRequester(sessionKey: string, agentId: string) {
+  const caller = getGatewayToolCallerIdentity();
+  if (caller?.sessionKey !== sessionKey || !caller.userTurnEntryId) {
+    return undefined;
+  }
+  return {
+    userEntryId: caller.userTurnEntryId,
+    run: caller.agentId === agentId ? caller.operationalRunInstance : undefined,
+  };
+}
+
 /** The requester a retained continuation re-entered, for its next agent admission. */
 export function readRetainedRequesterToolCaller(): TrustedAgentToolCaller | undefined {
   const caller = getGatewayToolCallerIdentity();
@@ -243,6 +266,7 @@ export function readRetainedRequesterToolCaller(): TrustedAgentToolCaller | unde
     ? {
         agentId: caller.agentId,
         sessionKey: caller.sessionKey,
+        runtimePolicySessionKey: caller.runtimePolicySessionKey,
         requesterOrigin: selection.requesterOrigin,
         assertCurrent: selection.assertCurrent,
       }
@@ -427,7 +451,7 @@ export async function prepareGatewayToolCallerAssertion(): Promise<{
 
 /** Process-owned work must not retain the turn that authorized its launch. */
 export function withoutGatewayToolCallerIdentity<T>(run: () => T): T {
-  return gatewayToolCallerStorage.exit(run);
+  return gatewayToolCallerStorage.exit(() => runOutsideSessionMcpToolCallAuthority(run));
 }
 
 export async function withGatewayToolCallerIdentity<T>(
@@ -495,6 +519,8 @@ export async function withGatewayToolCallerIdentity<T>(
     {
       agentId: inheritedOwner?.agentId ?? identity.agentId.trim(),
       sessionKey: inheritedOwner?.sessionKey ?? identity.sessionKey.trim(),
+      runtimePolicySessionKey: inheritedValue("runtimePolicySessionKey"),
+      userTurnEntryId: inheritedValue("userTurnEntryId"),
       watchdogAttempt: identity.watchdogAttempt ?? inheritedOwner?.watchdogAttempt,
       requesterOrigin: inheritedOwner?.requesterOrigin ?? identity.requesterOrigin,
       sessionEventDelivery:
@@ -508,6 +534,7 @@ export async function withGatewayToolCallerIdentity<T>(
               identity.sessionEventSettings,
             )
           : (identity.sessionEventSettings ?? inheritedOwner?.sessionEventSettings),
+      sessionEventModel: inheritedValue("sessionEventModel"),
       ...inheritSessionEventToolPolicy(identity, inheritedOwner),
       workspaceBaseRefreshSandbox: inheritedValue("workspaceBaseRefreshSandbox"),
       workspacePrAdoptionSessionId: inheritedValue("workspacePrAdoptionSessionId"),
@@ -529,8 +556,10 @@ export async function withGatewayToolCallerIdentity<T>(
       assertAutoApproveChangesCurrent:
         inheritedOwner?.assertAutoApproveChangesCurrent || identity.assertAutoApproveChangesCurrent
           ? () => {
-              inheritedOwner?.assertAutoApproveChangesCurrent?.();
-              identity.assertAutoApproveChangesCurrent?.();
+              const inheritedApproval = inheritedOwner?.assertAutoApproveChangesCurrent?.();
+              return inheritedApproval instanceof Promise
+                ? inheritedApproval.then(() => identity.assertAutoApproveChangesCurrent?.())
+                : identity.assertAutoApproveChangesCurrent?.();
             }
           : undefined,
       operationalRunInstance: inheritedValue("operationalRunInstance"),

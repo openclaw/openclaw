@@ -20,6 +20,7 @@ import {
 import { mergeConfiguredThinkingLevelMap } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { effectiveModelServingContextWindow } from "./model-serving-context.js";
 import { openAIModelCatalogRoutePolicy } from "./openai-model-routes.js";
 import { createProviderModelCatalogRoutePolicy } from "./provider-model-route.js";
 
@@ -126,7 +127,9 @@ function applyLogicalOverrides(
     return entry;
   }
   const thinkingLevelMap = mergeConfiguredThinkingLevelMap(entry, overrides);
-  return { ...entry, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
+  const merged = { ...entry, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
+  const servingWindow = effectiveModelServingContextWindow(merged);
+  return servingWindow === undefined ? merged : { ...merged, contextTokens: servingWindow };
 }
 
 /**
@@ -198,6 +201,7 @@ export function projectModelCatalogEntryForRoute(params: {
         ? { contextWindow: donor.contextWindow, contextWindowSource: donor.contextWindowSource }
         : {}),
       ...(donor?.contextTokens !== undefined ? { contextTokens: donor.contextTokens } : {}),
+      ...(donor?.servingContextLimit ? { servingContextLimit: donor.servingContextLimit } : {}),
       ...(donor?.parameterCount !== undefined ? { parameterCount: donor.parameterCount } : {}),
       ...(donor?.contextCapacitySource
         ? { contextCapacitySource: donor.contextCapacitySource }

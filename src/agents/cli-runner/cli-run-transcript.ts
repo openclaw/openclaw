@@ -15,6 +15,7 @@ import {
 } from "../../config/sessions/session-actor-storage-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
+import { bindCliDeliveryMirrorCheckpoint } from "../../config/sessions/session-message-rewrite.js";
 import { resolvePersistedSessionStoreOwnerForTarget } from "../../config/sessions/session-store-owner.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import {
@@ -32,7 +33,10 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { estimateTranscriptUsageCost } from "../../infra/session-cost-usage-pricing.js";
 import type { StopReason, Usage } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
+import {
+  captureModelCostPricing,
+  resolveModelCostConfig,
+} from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type { CliNativeReply, CliOutput, CliUsage } from "../cli-output-contracts.js";
@@ -52,7 +56,9 @@ import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
+import { USAGE_COST_COMPONENTS } from "../usage.js";
 import { cliAssistantItemId, cliInterimAssistantItemId } from "./assistant-identity.js";
+import type { readClaudeChildUsage } from "./claude-child-usage.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
@@ -70,61 +76,14 @@ export function resolveCliAssistantStopReason(output: CliOutput): StopReason {
   return output.terminalInterruption ? "aborted" : "stop";
 }
 
-/**
- * Claude saves each completed text record as its own native row. Each keeps a canonical row
- * by that identity, so history retains it after the native session rotates. The run row holds
- * the final message, or only text an interruption cut off before any native record held it.
- */
-export function resolveCliAssistantRows(params: {
-  output: CliOutput;
-  finalMessageText?: string;
-  cliSessionId?: string;
-  nativeReplies: Iterable<CliNativeReply>;
-  sourceReplyWasDelivered: boolean;
-}): {
-  text: string;
-  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
-  nativeReplies: CliNativeReply[];
-} {
-  const { output } = params;
-  // A paused turn keeps its progress row. Dispatch owns source-reply mirrors.
-  const mirrored = new Set(output.messagingToolSourceReplyPayloads?.map((p) => p.text?.trim()));
-  const replies = output.yielded
-    ? []
-    : [...params.nativeReplies].filter((reply) => !mirrored.has(reply.text.trim()));
-  const terminal =
-    !output.yielded &&
-    !output.terminalInterruption &&
-    output.resumeCheckpointId &&
-    params.cliSessionId &&
-    params.finalMessageText
-      ? {
-          text: params.finalMessageText,
-          cliSessionId: params.cliSessionId,
-          externalId: output.resumeCheckpointId,
-        }
-      : !params.sourceReplyWasDelivered && !output.pendingNativeText
-        ? replies.at(-1)
-        : undefined;
-  return {
-    // Dispatch owns source-reply transcript mirrors and their idempotency keys.
-    text: params.sourceReplyWasDelivered
-      ? ""
-      : (terminal?.text ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
-    ...(terminal
-      ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
-      : {}),
-    nativeReplies: replies,
-  };
-}
-
 /** One attempt's completed Claude text records; a failed attempt still keeps them. */
 export function collectCliNativeReplies(runParams: RunCliAgentParams, modelId: string) {
   const replies = new Map<string, CliNativeReply>();
   return {
     replies,
-    add: (reply: CliNativeReply) => {
-      replies.set(reply.externalId, reply);
+    callbacks: {
+      onNativeReply: (reply: CliNativeReply) => replies.set(reply.externalId, reply),
+      onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
     },
     persistFailed: (error: unknown) =>
       persistCliAssistantTranscript({
@@ -206,16 +165,52 @@ export async function buildCliAssistantTranscriptUsage(params: {
   usage?: CliUsage;
   /** Terminal whole-turn usage, when the backend reports it separately from the latest call. */
   turnUsage?: CliUsage;
+  childUsage?: Awaited<ReturnType<typeof readClaudeChildUsage>>;
 }): Promise<{ usage: Usage; costUsd?: number }> {
   const counters = buildCliTranscriptCounters(params.usage, params.turnUsage);
   // Text-output backends report no counters; their zero placeholders measure nothing.
   const reported = params.turnUsage ?? params.usage;
-  if (
-    !reported ||
-    [reported.input, reported.output, reported.cacheRead, reported.cacheWrite].every(
-      (count) => count === undefined,
-    )
-  ) {
+  const parentMeasured =
+    reported && USAGE_COST_COMPONENTS.some((key) => reported[key] !== undefined);
+  if (params.childUsage) {
+    const pricing = await captureModelCostPricing(params.runParams.config, params.agentDir);
+    const ratesFor = (model: string) => pricing.resolve(params.runParams.provider, model);
+    const parentRates = ratesFor(params.modelId);
+    const parentCost =
+      parentMeasured && parentRates
+        ? estimateTranscriptUsageCost(counters, parentRates)
+        : undefined;
+    if (parentCost) {
+      counters.cost = parentCost;
+    }
+    let measured = Boolean(parentCost);
+    let partial = params.childUsage.incomplete || !parentCost;
+    // The final parent context is independent of every child's input and output.
+    counters.contextUsage ??= { state: "unavailable" };
+    for (const { model, usage } of params.childUsage.calls) {
+      const rates = ratesFor(model);
+      const cost = rates && estimateTranscriptUsageCost(usage, rates);
+      for (const key of USAGE_COST_COMPONENTS) {
+        counters[key] += usage[key] ?? 0;
+        counters.totalTokens += usage[key] ?? 0;
+        if (cost) {
+          counters.cost[key] += cost[key];
+        }
+      }
+      if (usage.cacheWrite1h) {
+        counters.cacheWrite1h = (counters.cacheWrite1h ?? 0) + usage.cacheWrite1h;
+      }
+      if (cost) {
+        measured = true;
+        counters.cost.total += cost.total;
+      } else {
+        partial = true;
+      }
+    }
+    counters.cost.status = measured ? (partial ? "partial" : "complete") : "unavailable";
+    return { usage: counters, ...(!partial ? { costUsd: counters.cost.total } : {}) };
+  }
+  if (!parentMeasured) {
     return { usage: counters };
   }
   const rates = await resolveModelCostConfig({
@@ -258,6 +253,7 @@ export async function persistCliAssistantTranscript(params: {
   yielded?: true;
   /** The native Claude row this message mirrors; the history merge joins them by it. */
   nativeIdentity?: { cliSessionId: string; externalId: string };
+  sourceReplyCheckpointKey?: string;
   /** Held answers commit before the final run-owned row and retain their own retry identity. */
   interim?: true;
   /** When the native record was written; it orders this row among native tool records. */
@@ -267,14 +263,41 @@ export async function persistCliAssistantTranscript(params: {
 }): Promise<{
   owned: boolean;
   idempotencyKey?: string;
+  committedCheckpointId?: string;
   terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
 }> {
   const { runParams } = params;
+  const writeTarget = {
+    agentId: runParams.agentId,
+    storePath: runParams.storePath ?? runParams.sessionTarget?.storePath,
+    expectedLifecycleRevision: runParams.expectedLifecycleRevision,
+    expectedWriterRunId: runParams.expectedWriterRunId,
+  };
+  let committedCheckpointId: string | undefined;
+  const nativeMetadata = params.nativeIdentity && {
+    importedFrom: "claude-cli",
+    ...params.nativeIdentity,
+  };
   if (
     runParams.currentInboundEventKind !== "room_event" &&
     runParams.persistAssistantTranscript &&
     runParams.sessionKey
   ) {
+    if (params.nativeIdentity && params.sourceReplyCheckpointKey) {
+      try {
+        const bound = await bindCliDeliveryMirrorCheckpoint(
+          { ...writeTarget, sessionKey: runParams.sessionKey, sessionId: runParams.sessionId },
+          params.sourceReplyCheckpointKey,
+          runParams.runId,
+          params.nativeIdentity,
+        );
+        if (bound) {
+          committedCheckpointId = params.nativeIdentity.externalId;
+        }
+      } catch (error) {
+        log.warn(`CLI source reply checkpoint persistence failed: ${formatErrorMessage(error)}`);
+      }
+    }
     // Deduplicate the final answer by its transcript item key, not a session admission pin.
     const finalNativeItem = params.nativeIdentity
       ? cliInterimAssistantItemId(runParams.runId, params.nativeIdentity)
@@ -298,6 +321,7 @@ export async function persistCliAssistantTranscript(params: {
     const admission = runParams.userTurnTranscriptRecorder?.getAdmissionReceipt();
     return {
       owned: runParams.currentInboundEventKind === "room_event",
+      committedCheckpointId,
       ...(admission ? { terminalAnchor: admission } : {}),
     };
   }
@@ -311,16 +335,9 @@ export async function persistCliAssistantTranscript(params: {
   let committed = false;
   try {
     const result = await appendExactAssistantMessageToSessionTranscript({
+      ...writeTarget,
       sessionKey: runParams.sessionKey,
-      agentId: runParams.agentId,
       expectedSessionId: runParams.sessionId,
-      ...(runParams.expectedLifecycleRevision !== undefined
-        ? { expectedLifecycleRevision: runParams.expectedLifecycleRevision }
-        : {}),
-      ...(runParams.expectedWriterRunId !== undefined
-        ? { expectedWriterRunId: runParams.expectedWriterRunId }
-        : {}),
-      storePath: runParams.storePath,
       idempotencyKey,
       runId: runParams.runId,
       config: runParams.config,
@@ -348,9 +365,7 @@ export async function persistCliAssistantTranscript(params: {
           : null;
       },
       message: {
-        ...(params.nativeIdentity
-          ? { __openclaw: { importedFrom: "claude-cli", ...params.nativeIdentity } }
-          : {}),
+        ...(nativeMetadata ? { __openclaw: nativeMetadata } : {}),
         ...buildAssistantMessage({
           model: {
             api: "cli",

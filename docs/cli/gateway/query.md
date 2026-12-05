@@ -434,6 +434,11 @@ resolved URL before connecting and fails if the destination changed. Automation
 can obtain the endpoint from `gateway.url` in `openclaw status --json`; a redacted
 URL cannot serve as an exact endpoint assertion.
 
+The CLI normally requests the method's least-privilege scopes. Pass `--admin` to
+explicitly request `operator.admin` when your target requires admin access.
+The Gateway must approve that scope. Device grants and named operator
+roles still limit access.
+
 ```bash
 openclaw gateway call status
 openclaw gateway call health --port 18999
@@ -451,21 +456,26 @@ coordination; `--timeout` independently limits how long this CLI waits:
 openclaw gateway call sessions.send --params '{"key":"<session-key>","message":"Status update"}' --timeout 10000
 ```
 
-A `started` response confirms acceptance, not a completed reply. These CLI methods
-are for operators and external automation. Agents use their exposed
-[`sessions_send` tool](/concepts/session-tool#sending-cross-session-messages),
-never a shell or direct RPC substitute. An unavailable messaging tool is not
-permission to use the CLI. Subagents return results through their accepted task
-completion path; the parent relays any necessary coordination with other sessions.
+A `started` response confirms acceptance. The receiving agent's reply may arrive later.
+Operators, external automation, and top-level agent scripts can use the CLI to
+start sessions and send messages. For messages between sessions on the same Gateway,
+the [`sessions_send` tool](/concepts/session-tool#sending-cross-session-messages)
+identifies the sending session to the receiver.
 
-In an agent's `exec` subprocess (`OPENCLAW_SHELL=exec`), message RPCs are
-refused before connecting so worker reports cannot appear as fresh human input.
-Ordinary operator terminals and non-message Gateway diagnostics are unchanged.
+The CLI blocks `sessions.send`, `sessions.steer`, and `chat.send` from subagent
+shells. A visible subagent can use `sessions_send` when its tool and session
+permissions allow it. Hidden subagents return results to their parent through
+task completion. See [Sub-agent tool policy](/tools/subagents/tool-policy).
 
 <a id="param-params"></a>
 
 <ParamField path="--params <json>" type="string" default="{}">
   JSON object string for params.
+</ParamField>
+<a id="param-admin"></a>
+
+<ParamField path="--admin" type="boolean" default="false">
+  Request admin access (`operator.admin`) for this call. Requires Gateway approval.
 </ParamField>
 <a id="param-url-2"></a>
 

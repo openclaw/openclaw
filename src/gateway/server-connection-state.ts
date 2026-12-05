@@ -205,7 +205,13 @@ export function createGatewayConnectionState(params: {
       notifications.handleEvent(
         event,
         payload,
-        opts ? { agentId: opts.agentId, sessionKeys: opts.sessionKeys } : undefined,
+        opts
+          ? {
+              agentId: opts.agentId,
+              sessionKeys: opts.sessionKeys,
+              notificationRun: opts.notificationRun,
+            }
+          : undefined,
       ),
   });
   const mentionInbox = createMentionInbox({

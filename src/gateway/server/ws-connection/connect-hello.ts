@@ -280,10 +280,15 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.NODE_WORKER_PORTAL_STREAM,
         GATEWAY_SERVER_CAPS.NODE_WORKER_PROMPT_CONTEXT,
         GATEWAY_SERVER_CAPS.NODE_WORKER_STATUS_WAIT,
+        GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP,
         GATEWAY_SERVER_CAPS.PROFILE_BINDING,
         GATEWAY_SERVER_CAPS.PUBLISHED_MODEL_CATALOG,
+        GATEWAY_SERVER_CAPS.SKILL_PLUGIN_CATALOG_NAMES,
         GATEWAY_SERVER_CAPS.PROGRESS_CARD_AGENT_SCOPE,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_CHAT_METADATA,
+        ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS)
+          ? [GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS]
+          : []),
         GATEWAY_SERVER_CAPS.SESSION_APPROVAL_RECIPIENTS,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_MODEL_CATALOG,
         GATEWAY_SERVER_CAPS.PERSONAL_SESSION_PINS,
@@ -340,7 +345,11 @@ export async function sendGatewayHello(
       maxPayload: MAX_PAYLOAD_BYTES,
       maxBufferedBytes: MAX_BUFFERED_BYTES,
       tickIntervalMs: TICK_INTERVAL_MS,
-      attachments: resolveChatAttachmentPolicy(context.configSnapshot),
+      attachments: resolveChatAttachmentPolicy(
+        context.configSnapshot,
+        connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.CHAT_VIDEO_UPLOAD) &&
+          context.configSnapshot.gateway?.uploads?.enabled !== false,
+      ),
       allowedSessionVisibilities: allowedSessionVisibilities(context.configSnapshot),
       hasMultipleSessionSharingIdentities: hasMultipleResidentSessionSharingIdentities(),
     },
@@ -348,6 +357,7 @@ export async function sendGatewayHello(
   // Capture the advertised fact before bootstrap bookkeeping can await. Committed
   // policy changes must retire this hello, never overwrite it with a newer claim.
   if (role === "operator" && activityClient) {
+    activityClient.recoveryScope = recoveryScope;
     activityClient.profileActivity = { viewerId: profileActivityViewerId };
   }
   context.recordAttachTiming?.("helloDescriptorsMs", descriptorsStartedAt);

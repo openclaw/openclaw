@@ -111,10 +111,11 @@ tools. To keep the defaults and add browser access instead, use:
 }
 ```
 
-Both fields require `maxInvitedAccess` and `others: "invited"`. Setting both is a
+Both fields require `maxInvitedAccess`. Setting both is a
 config error, even if either list is empty. Omit both, or use
 `invitedAlsoAllow: []`, to keep the defaults. These include file, shell, web,
-discovery, skill, image, progress, GitHub publication, and native child tools.
+discovery, skill, image, progress, GitHub publication, native child, and
+[conversation move](/tools/session-project) tools.
 Both lists accept ordinary tool names, groups, and wildcards for core, plugin,
 and MCP tools that are otherwise offered and authorized. There is no fixed upper
 allowlist, but the `openclaw` tool and Gateway configuration, role, membership,
@@ -273,6 +274,21 @@ Use `sessions.others: "invited"` when a person should see only shared sessions t
 are explicitly invited into. A session creator or administrator can select that
 person in an @mention to invite them. The person's actual profile role, agent
 allowlist, and sandbox requirement still apply.
+
+To let a person read every shared session but participate only where invited,
+add an invitation ceiling to a `"view"` (or `"suggest"`) role:
+
+```json5 validate=false
+{
+  sessions: { others: "view", maxInvitedAccess: "send", invitedPermission: "read-only" },
+  scopes: ["operator.sessions.read"],
+}
+```
+
+Sessions they are not a member of keep the role-wide `"view"` access. In
+sessions a creator or administrator invites them to, the invitation sets their
+level, up to the ceiling, with the same participant permission, tool and sandbox
+limits as an `"invited"` role.
 
 #### Coding as a guest
 

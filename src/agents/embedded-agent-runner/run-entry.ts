@@ -81,6 +81,7 @@ export async function runEmbeddedAgentEntry<T extends EmbeddedAgentRunResult>(
   const requester = {
     ...params.identity,
     preparedRunAdmission: admission,
+    implicitChildSettlement: params.implicitChildSettlement,
     abortSignal: params.abortSignal,
   };
   try {

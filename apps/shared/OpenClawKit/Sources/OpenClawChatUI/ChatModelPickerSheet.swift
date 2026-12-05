@@ -211,7 +211,8 @@ struct ChatModelPickerSheet: View {
                 if let message = self.viewModel.modelCatalogMessage {
                     Text(message).font(OpenClawChatTypography.settingsBody).foregroundStyle(.secondary)
                         .accessibilityIdentifier("chat-model-picker-message")
-                    // As on the accounts page: the failure and the way to try again in one card.
+                }
+                if self.viewModel.modelCatalogIssue != nil {
                     ChatModelSignInButtonRow(
                         title: ChatModelAccountsCopy.tryAgain,
                         isBusy: false,
@@ -383,7 +384,10 @@ private struct ChatModelPickerModelRow: View {
             self.onPick()
         } label: {
             HStack(spacing: 12) {
-                ChatProviderMark(providerID: self.providerID)
+                // A routed model shows its maker, like the composer chip; the provider row keeps the router's.
+                ChatProviderMark(providerID: ChatProviderMarks.markProviderID(
+                    provider: self.providerID,
+                    modelID: self.model.modelID) ?? self.providerID)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: name).font(OpenClawChatTypography.settingsBody).foregroundStyle(Color.primary)
                     if !detail.isEmpty {

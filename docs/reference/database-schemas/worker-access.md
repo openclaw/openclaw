@@ -291,8 +291,11 @@ The lifecycle owner closes its read scope and drains accepted writes before
 retiring the store.
 
 Session-entry and transcript readers resolve read scopes without loading synchronous
-writer admission. A passive process-local borrower owner shares already admitted
-handles, failure visibility, pins, and idle activity with the writable lifecycle.
+writer admission. For ordinary reads inside an active matching read scope, the reader
+owns its scoped read-only connection (including source checks, validation, and cleanup)
+and does not borrow a process-held writable handle. Outside a matching scope, a passive
+process-local borrower owner shares already admitted handles, failure visibility, pins,
+and idle activity with the writable lifecycle.
 The writable lifecycle alone opens and publishes those handles and owns leases,
 migrations, timers, and closure. Borrowers prevent idle eviction; explicit disposal
 can still close the connection and invalidate its claims immediately. Maintenance
@@ -1195,6 +1198,12 @@ Durable append receipts remain proportional to appended events; they omit full
 transcript indexes, per-event byte tables, and retry history. The Gateway retains
 selected positive anchors from hydration and append receipts. A missing anchor
 is unknown, so requests for it use the canonical reader.
+
+For fresh SessionManager messages, the committed receipt carries the stored
+event envelope and references the immutable message body retained by that append
+on the host. The writer supplies the full body when it uses different bytes,
+including accepted-input custody and replay. Final admission and commit ordering
+still belong to the same writer and host closures.
 
 The actor retains exact context event and byte totals separately from its bounded
 transcript window. Cold admission counts once; ordinary appends and metadata-only
@@ -6312,8 +6321,12 @@ Planning retains the original physical reader, and the accepted patch settles
 through the writer after reader custody ends.
 
 Skill Workshop reflection prepares and completes its source context through the
-same anchor reader. Later appends remain valid; reset, rewrite, replacement,
-permission changes, and revocation refuse stale evidence. The review caches the
+same anchor reader. Later appends preserve the anchor. An exact-row or suffix
+rewrite can publish its preceding generation and first changed sequence. If all
+changed rows follow the finished turn, the fork validates its anchor against the
+new generation. Transcript cursors still rotate. Reset, replacement, permission
+changes, revocation, and rewrites without proof of an unchanged prefix refuse
+stale evidence. The review caches the
 worker's authority result against existing Gateway write receipts for the session
 key and transcript. Membership changes invalidate the session-key receipt too.
 Each asynchronous effect scope refreshes changed facts; `@openclaw/fs-safe`'s

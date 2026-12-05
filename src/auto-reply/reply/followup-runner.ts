@@ -50,7 +50,11 @@ import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
 import { enqueueTurnSuccessor, createGoalContinuationReturn } from "./goal-continuation.js";
 import { completeFollowupRunLifecycle, type FollowupRun } from "./queue.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
-import { isFollowupRunAborted, type QueuedFollowupReplyBatch } from "./queue/types.js";
+import {
+  isFollowupRunAborted,
+  type InternalFollowupRun,
+  type QueuedFollowupReplyBatch,
+} from "./queue/types.js";
 import {
   prepareReplyAgentTurn,
   type AdmittedFollowupTurn,
@@ -66,9 +70,11 @@ import { createTypingController, type TypingController } from "./typing.js";
 
 type FollowupDrainDisposition = { kind: "consumed" } | { kind: "retry"; error: unknown };
 
+type FollowupCompletion = Exclude<QueuedFollowupReplyBatch["completion"], { kind: "progress" }>;
+
 function resolveFollowupCompletion(
   outcome: AgentTurnExecutionResult["outcome"],
-): QueuedFollowupReplyBatch["completion"] {
+): FollowupCompletion {
   const meta = outcome.kind === "settled" ? outcome.result.meta : undefined;
   const failed =
     outcome.kind === "rejected" || (outcome.kind === "settled" && outcome.status === "failed");
@@ -153,7 +159,7 @@ export function createFollowupRunner(
       ),
     );
   const executeFollowup = async (
-    queued: FollowupRun,
+    queued: InternalFollowupRun,
     defaults: FollowupRunnerParams,
   ): Promise<void> => {
     let disposition: FollowupDrainDisposition = { kind: "retry", error: undefined };
@@ -163,7 +169,7 @@ export function createFollowupRunner(
     let terminalPayloads: ReplyPayload[] = [];
     let progressContinuation: ProgressContinuationCapability | undefined;
     const admissionNotices: ReplyPayload[] = [];
-    let completion: QueuedFollowupReplyBatch["completion"] = { kind: "completed" };
+    let completion: FollowupCompletion = { kind: "completed" };
     let executionEntered = false;
     // A revoked input settles visibly through its source, also before turn admission.
     let withheld = false;
@@ -623,7 +629,7 @@ export function createFollowupRunner(
                 ? await routeReply({
                     payload: { text: refusal.message, isError: true },
                     channel: origin,
-                    to: queued.originatingTo,
+                    to: queued.originatingDeliveryTo ?? queued.originatingTo,
                     agentId: queued.run.agentId,
                     sessionKey,
                     accountId: queued.originatingAccountId,
@@ -649,7 +655,10 @@ export function createFollowupRunner(
       }
       try {
         if (admittedTurn) {
-          await settleQueuedFollowupPresentation(defaults.opts?.onQueuedFollowupSettled);
+          await settleQueuedFollowupPresentation(
+            defaults.opts?.onQueuedFollowupSettled,
+            completion.kind,
+          );
         }
       } finally {
         progressContinuation?.close();

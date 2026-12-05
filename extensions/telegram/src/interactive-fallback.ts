@@ -23,7 +23,7 @@ import {
   type TelegramButtonBuildOptions,
   type TelegramDroppedControl,
 } from "./button-types.js";
-import { escapeTelegramHtml } from "./format-html.js";
+import { escapeTelegramHtml, escapeTelegramHtmlAttr } from "./format-html.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 
 const TELEGRAM_CONTROL_ONLY_FALLBACK = "Choose an option.";
@@ -159,7 +159,7 @@ export const applyTextToPayload = (payload: ReplyPayload, text: string): ReplyPa
 /** Convert portable presentation into the one Telegram payload shape used by every send funnel. */
 export function canonicalizeTelegramPresentationPayload(
   payload: ReplyPayload,
-  options?: { allowWebAppButtons?: boolean; richTables?: boolean },
+  options?: { allowWebAppButtons?: boolean; richTables?: boolean; htmlText?: boolean },
 ): ReplyPayload {
   const telegramData = payload.channelData?.telegram as
     | (Record<string, unknown> & {
@@ -255,11 +255,14 @@ export function canonicalizeTelegramPresentationPayload(
   );
   const buttons = existingButtons ?? presentationButtons;
 
-  // A linked title is a bold Markdown link; the title stays literal text inside it.
+  // A linked title is a bold link in the text's own syntax. Markdown text is parsed again
+  // before sending, so its title is escaped as literal Markdown, never as HTML.
   const { title, titleUrl, ...untitled } = presentation;
   const linkedTitle =
     title && titleUrl
-      ? `**[${title.replace(MARKDOWN_PUNCTUATION, "\\$&")}](<${titleUrl.replace(/[<>\s]/gu, encodeURIComponent)}>)**`
+      ? options?.htmlText === true
+        ? `<b><a href="${escapeTelegramHtmlAttr(titleUrl)}">${escapeTelegramHtml(title)}</a></b>`
+        : `**[${title.replace(MARKDOWN_PUNCTUATION, "\\$&")}](<${titleUrl.replace(/[<>\s]/gu, encodeURIComponent)}>)**`
       : undefined;
   const fallbackPresentation = linkedTitle
     ? { ...untitled, blocks: fallbackBlocks }

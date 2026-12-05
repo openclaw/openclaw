@@ -90,7 +90,7 @@ describe("executeFollowupTurn queue overflow notice", () => {
         ) ?? [],
     );
     expect(modelContexts).toEqual([notices, []]);
-    clearFollowupQueue(q.key);
+    clearFollowupQueue(q.key, "reset");
   });
 });
 

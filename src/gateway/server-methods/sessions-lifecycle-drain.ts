@@ -157,7 +157,7 @@ export async function prepareSessionLifecycleDrain(
         params.onPrepared?.();
         releaseAdmissions = closeSessionControllerAdmission({
           target,
-          reason: createAgentRunDirectAbortError(),
+          reason: createAgentRunDirectAbortError(params.action),
           assertCurrent: params.authorize,
         });
         params.authorize?.();
@@ -206,6 +206,7 @@ export async function prepareSessionLifecycleDrain(
           agentId: params.agentId,
           defaultAgentId: params.defaultAgentId,
           stopReason: params.action,
+          diagnosticReason: params.action,
           stopSource: "mutation",
           requester: { isAdmin: true },
           cascadeDescendants: true,

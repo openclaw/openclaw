@@ -20,7 +20,7 @@ import { CodexAppServerStartupError, withCodexStartupTimeout } from "./attempt-t
 import { ensureCodexAppServerClientRuntime } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import { startCodexComputerUseHealthMonitor } from "./computer-use-health.js";
-import { ensureCodexComputerUse } from "./computer-use.js";
+import { buildCodexComputerUseDeniedThreadConfig, ensureCodexComputerUse } from "./computer-use.js";
 import {
   hasCodexMcpToolApprovalOverrides,
   withMcpElicitationsApprovalPolicy,
@@ -96,6 +96,8 @@ export async function startCodexAttemptThread(params: {
   disableLoginShell?: boolean;
   buildAttemptParams: () => EmbeddedRunAttemptParams;
   runtimeModelId?: string;
+  preparedRuntimePrompt?: Parameters<typeof startOrResumeThread>[0]["preparedRuntimePrompt"];
+  nativeExecutionPolicy?: Parameters<typeof startOrResumeThread>[0]["nativeExecutionPolicy"];
   sessionAgentId: string;
   effectiveWorkspace: string;
   effectiveCwd: string;
@@ -304,10 +306,16 @@ export async function startCodexAttemptThread(params: {
             const turnRouter = getCodexAppServerTurnRouter(activeStartupClient);
             let computerUseTools: string[] = [];
             let computerUseConfig = params.computerUseConfig;
-            // Computer Use readiness follows the native tool surface decision. Turns without
-            // that surface (an active OpenClaw sandbox, restricted turns) skip it so Computer
-            // Use setup cannot block them; this does not unload an installed plugin.
-            if (params.nativeToolSurfaceEnabled) {
+            // A `computer` deny provisions nothing and disables every installed
+            // Computer Use plugin for this thread; shell, view_image and browser stay.
+            const computerUseDenied =
+              attemptParams.pluginHarnessToolPolicySafeDeniedTools?.includes("computer") === true;
+            // Computer Use readiness also follows the native tool surface decision. Turns
+            // without that surface (an active OpenClaw sandbox, restricted turns) skip it so
+            // Computer Use setup cannot block them; this does not unload an installed plugin.
+            const computerUseProvisioned = params.nativeToolSurfaceEnabled && !computerUseDenied;
+            let lifecycleThreadConfig = threadConfig;
+            if (computerUseProvisioned) {
               try {
                 enterStartupStage("computer-use");
                 const computerUseStatus = await ensureCodexComputerUse({
@@ -384,9 +392,14 @@ export async function startCodexAttemptThread(params: {
                     runtime: params.runtime,
                     appServerStartOptions: params.appServer.start,
                     timeoutMs: params.appServer.requestTimeoutMs,
-                    // Paired-node channels outlive startup's abort forwarding;
-                    // retain run cancellation after this function returns.
-                    signal: AbortSignal.any([params.signal, startupAbandonController.signal]),
+                    // Internal permission restarts must retain the exec-server until
+                    // native terminal cleanup finishes. Startup abandonment and the
+                    // enclosing run's Stop still cancel it; resource release closes it.
+                    signal: AbortSignal.any(
+                      [attemptParams.abortSignal, startupAbandonController.signal].filter(
+                        (signal): signal is AbortSignal => signal !== undefined,
+                      ),
+                    ),
                     onExecutionDisconnect: params.onExecutionDisconnect,
                     requireProcessAuthority: Boolean(
                       attemptParams.hostCapabilities.retainSourceAuthority,
@@ -458,6 +471,7 @@ export async function startCodexAttemptThread(params: {
                 authority: params.authority,
                 params: params.buildAttemptParams(),
                 runtimeModelId: params.runtimeModelId,
+                preparedRuntimePrompt: params.preparedRuntimePrompt,
                 agentId: params.sessionAgentId,
                 agentDir: params.agentDir,
                 cwd: startupExecutionCwd,
@@ -472,7 +486,7 @@ export async function startCodexAttemptThread(params: {
                 refreshableInstructions: params.refreshableInstructions,
                 turnRefreshableInstructions: params.turnRefreshableInstructions,
                 agentWorkspaceDeveloperInstructions: params.agentWorkspaceDeveloperInstructions,
-                config: threadConfig,
+                config: lifecycleThreadConfig,
                 shellEnvironment: params.shellEnvironment,
                 shellPathPrepend: params.shellPathPrepend,
                 shellGitConfigParameters: params.shellGitConfigParameters,
@@ -481,6 +495,7 @@ export async function startCodexAttemptThread(params: {
                 nativeHookRelayRequired: params.nativeHookRelayRequired,
                 nativeModelAdmission: params.nativeModelAdmission,
                 nativeCodeModeEnabled: params.nativeToolSurfaceEnabled,
+                nativeExecutionPolicy: params.nativeExecutionPolicy,
                 nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
                 nativeCodeModeOnlyEnabled: params.appServer.codeModeOnly,
                 userMcpServersEnabled: params.configuredMcpDynamicSurface
@@ -507,6 +522,19 @@ export async function startCodexAttemptThread(params: {
                 }),
               }) satisfies Parameters<typeof startOrResumeThread>[0];
             try {
+              if (computerUseDenied) {
+                // Read at the thread's own cwd so project config layers count.
+                lifecycleThreadConfig = mergeCodexThreadConfigs(
+                  threadConfig,
+                  await buildCodexComputerUseDeniedThreadConfig({
+                    client: activeStartupClient,
+                    pluginConfig: params.pluginConfig,
+                    cwd: startupExecutionCwd,
+                    timeoutMs: params.appServer.requestTimeoutMs,
+                    signal: startupAbandonController.signal,
+                  }),
+                );
+              }
               enterStartupStage("thread-lifecycle");
               const startupThread = await startOrResumeThread({
                 ...buildThreadLifecycleParams(
@@ -543,8 +571,8 @@ export async function startCodexAttemptThread(params: {
                 throw new Error("codex app-server startup did not reserve its thread route");
               }
               startupSandboxEnvironmentAcquired = false;
-              // The monitor belongs to the client; a turn without the surface leaves it alone.
-              if (params.nativeToolSurfaceEnabled) {
+              // The monitor belongs to the client; a turn that skipped provisioning leaves it alone.
+              if (computerUseProvisioned) {
                 startCodexComputerUseHealthMonitor({
                   client: activeStartupClient,
                   config: computerUseConfig,

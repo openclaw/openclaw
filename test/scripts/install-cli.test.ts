@@ -983,6 +983,7 @@ esac
   });
   it.each([
     ["prefix", "npm"],
+    ["prefix", "runtime-unknown"],
     ["prefix", "release"],
     ["prefix", "resident"],
     ["prefix-other", "resident"],
@@ -1065,8 +1066,10 @@ esac
     f.write(
       "status.json",
       JSON.stringify({
+        gateway: { port: 28789, portSource: "service args" },
         service: {
           loaded: true,
+          runtime: { state: layout === "runtime-unknown" ? undefined : "active" },
           layout:
             layout === "unknown"
               ? undefined
@@ -1079,6 +1082,8 @@ esac
               "--profile",
               "dev",
               "gateway",
+              "--port",
+              "28789",
             ],
           },
         },
@@ -1089,7 +1094,7 @@ esac
       `
         printf '%s\\n' "$*" >> "$ROOT/commands"
         if [[ "$*" == "gateway status --json" ]]; then cat "$ROOT/status.json"; fi
-        if [[ "$*" == "gateway install --force" ]]; then
+        if [[ "$1 $2" == "gateway install" ]]; then
           printf '%s\\n' incidental-output-canary
           printf '%s\\n' 'Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install.'
         fi
@@ -1102,6 +1107,7 @@ esac
     const calls = readFileSync(join(f.root, "commands"), "utf8").trim().split("\n");
     if (
       servicePrefix !== "prefix" ||
+      (layout === "runtime-unknown" && process.platform === "linux") ||
       layout === "unknown" ||
       layout === "resident-foreign-release" ||
       layout === "resident-to-resident" ||
@@ -1113,7 +1119,7 @@ esac
     }
     expect(calls).toEqual([
       "gateway status --json",
-      "gateway install --force",
+      "gateway install --force --port 28789",
       "gateway status --json",
     ]);
     expect(result.stderr).toContain("Gateway service Node runtime replaced.");

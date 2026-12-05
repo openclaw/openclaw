@@ -6,8 +6,9 @@ import { projectSessionsYieldItems } from "./chat-sessions-yield.ts";
 import { projectSubagentCompletions } from "./chat-subagent-completions.ts";
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
-import { createChatSearchMatcher, timestampAfterVisibleItems } from "./chat-thread-items.ts";
+import { timestampAfterVisibleItems } from "./chat-thread-items.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
+import type { TranscriptSearchQuery } from "./chat-transcript-query.ts";
 import type { ChatReasoning } from "./tool-stream-contract.ts";
 
 export type ChatThreadDisplayProps = {
@@ -18,7 +19,7 @@ export type ChatThreadDisplayProps = {
   streamStartedAt: number | null;
   showToolCalls: boolean;
   searchOpen?: boolean;
-  searchQuery?: string;
+  searchQuery?: TranscriptSearchQuery;
   skillCommands?: readonly SlashCommandDef[];
   /** True while the agent is visibly working (isChatRunWorking). */
   runWorking?: boolean;
@@ -44,7 +45,7 @@ export function groupChatDisplayItems(
       sourceItems,
       props.showToolCalls,
       completionHidden,
-      hidden ? createChatSearchMatcher(props.searchQuery ?? "") : undefined,
+      hidden ? props.searchQuery?.matches : undefined,
     ),
   );
   if (facts) {

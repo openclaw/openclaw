@@ -20,10 +20,12 @@ import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
-import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import {
   normalizeGeneratedHelpCommandArgv,
   normalizeRootHelpTargetArgv,
+  resolveCliArgvInvocation,
+} from "./argv-invocation.js";
+import {
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
   rewriteUpdateFlagArgv,
@@ -600,6 +602,8 @@ export async function runCli(
     runtimeRecoveryEnv?: NodeJS.ProcessEnv;
   } = {},
 ) {
+  // Bootstrap respawns need the loop guard; commands started by this invocation must forward anew.
+  delete process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED;
   const runtimeRecoveryEnv = options.runtimeRecoveryEnv ?? { ...process.env };
   const originalArgv = normalizeWindowsArgv(argv);
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
@@ -1081,7 +1085,7 @@ async function runCliWithPreparedOutputMode(
     // `openclaw <typo> --help` surfaces the same Unknown command error as
     // `openclaw <typo>` instead of silently showing generic top-level help.
     // Runs after legitimate precomputed help fast paths so known help commands
-    // still dispatch normally. See #81077.
+    // still dispatch normally.
     if (resolveUnownedCliPrimaryCandidate(normalizedArgv)) {
       const config = await readBestEffortCliConfig();
       await assertCliPrimaryOwned({
@@ -1313,4 +1317,3 @@ async function runCliWithPreparedOutputMode(
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

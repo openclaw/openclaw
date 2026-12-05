@@ -561,14 +561,14 @@ export const streamGoogleInteractions: StreamFunction<
           }
 
           const status = typeof interaction.status === "string" ? interaction.status : "completed";
-          if (status === "failed" || status === "cancelled" || status === "budget_exceeded") {
-            throw new Error(`Google Interactions API completed with status: ${status}`);
-          }
           if (status === "incomplete") {
             output.stopReason = "length";
-          } else {
+          } else if (status === "completed" || status === "requires_action") {
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";
+          } else {
+            // failed, cancelled, budget_exceeded, and any status Google adds later.
+            throw new Error(`Google Interactions API completed with status: ${status}`);
           }
         }
       }
@@ -638,6 +638,7 @@ export const streamSimpleGoogleInteractions: StreamFunction<
   return streamGoogleInteractions(model, context, {
     ...base,
     ...(typeof record.perUserQuota === "boolean" ? { perUserQuota: record.perUserQuota } : {}),
+    ...(record.supportsSystemInput === true ? { supportsSystemInput: true } : {}),
     ...(typeof record.topP === "number" ? { topP: record.topP } : {}),
     ...(typeof record.seed === "number" ? { seed: record.seed } : {}),
     thinking: buildGoogleInteractionsSimpleThinking(model, options),

@@ -12,12 +12,14 @@ import {
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QaLabRunSelection, QaLabRunnerSnapshot } from "../runner-contract.js";
-import { writeQaLabSuiteResultFixture } from "./lab-server-suite.test-support.js";
+import {
+  observeQaLabSuiteSummary,
+  writeQaLabSuiteResultFixture,
+} from "./lab-server-suite.test-support.js";
 import { resolveUiAssetVersion } from "./lab-server-ui.js";
 import { startQaLabServer, type QaLabServerStartParams } from "./lab-server.js";
 import * as runConfig from "./run-config.js";
 import * as selfCheck from "./self-check.js";
-import * as suiteSummary from "./suite-summary.js";
 
 const qaChannelMock = vi.hoisted(() => ({
   resolveAccount: vi.fn(),
@@ -490,7 +492,7 @@ describe("qa-lab server", () => {
     }
   });
 
-  it.each<{
+  it.for<{
     name: string;
     scenarios?: NonNullable<Parameters<typeof suiteResult>[0]>["scenarios"];
     summary?: string;
@@ -538,7 +540,9 @@ describe("qa-lab server", () => {
         },
       ],
     },
-  ])("$name", async (fixture) => {
+  ])("$name", async (fixture, { signal }) => {
+    const summary = observeQaLabSuiteSummary();
+    using _ = summary.spy;
     const lab = await startLab();
     const result = await suiteResult({ scenarios: fixture.scenarios });
     if (fixture.summary) {
@@ -553,7 +557,8 @@ describe("qa-lab server", () => {
         })
       : postBaselineSuite(lab.baseUrl));
     expect(response.status).toBe(202);
-    await expectBootstrap(lab.baseUrl, {
+    await withinTest(summary.settled, signal);
+    expect(await readBootstrap(lab.baseUrl)).toMatchObject({
       runner: {
         status: fixture.expectedError === null ? "completed" : "failed",
         error:
@@ -681,16 +686,8 @@ describe("qa-lab server", () => {
   it("serializes suite admission and drains accepted work before stopping the bus", async ({
     signal,
   }) => {
-    const summaryValidated = Promise.withResolvers<number>();
-    const readSummary = suiteSummary.readQaSuiteFailedOrSkippedScenarioCountFromFile;
-    using _ = vi
-      .spyOn(suiteSummary, "readQaSuiteFailedOrSkippedScenarioCountFromFile")
-      .mockImplementation((...args) => {
-        const validation = readSummary(...args);
-        // Returning the same promise lets the server publish status before this test resumes.
-        void validation.then(summaryValidated.resolve, summaryValidated.reject);
-        return validation;
-      });
+    const summary = observeQaLabSuiteSummary();
+    using _ = summary.spy;
     const modelCatalog = await import("./model-catalog.runtime.js");
     using catalog = vi.spyOn(modelCatalog, "loadQaRunnerModelOptions").mockResolvedValue([]);
     const lab = await startStoppableLab();
@@ -736,7 +733,7 @@ describe("qa-lab server", () => {
       }
     } finally {
       finishSuite.resolve(result);
-      await withinTest(summaryValidated.promise, signal);
+      expect(await withinTest(summary.settled, signal)).toMatchObject({ status: "fulfilled" });
       await withinTest(stoppedRun, signal);
     }
     expect(stopped).toBe(true);
@@ -1408,4 +1405,3 @@ describe("qa-lab server", () => {
     expect(captureMock.store.close).toHaveBeenCalledTimes(1);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

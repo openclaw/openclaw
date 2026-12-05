@@ -33,7 +33,6 @@ export function createShellViewCallbacks(host: {
     toggleSidebar: () => host.toggleNavigationSurface(),
     updateSidebarEntries: (entries: string[]) =>
       host.context?.navigation.update({ sidebarEntries: entries }),
-    openDevicePairSetup: () => void host.context?.overlays.openDevicePairSetup(),
     requestOpenNewSession: (agentId: string, target?: NewSessionTarget) => {
       const context = host.context;
       if (

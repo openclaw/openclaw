@@ -9182,7 +9182,9 @@ struct ChatViewModelTests {
                 baseEnabled: true,
                 missingDependencies: false,
                 blocked: false)],
+            connectors: [OpenClawChatComposerConnector(name: "photos", baseEnabled: true, tools: [])],
             skillsAvailable: true,
+            connectorsAvailable: true,
             permissionMutationAvailable: true,
             toolOverrideMutationAvailable: false,
             canSelectFullPermission: false)
@@ -9208,6 +9210,10 @@ struct ChatViewModelTests {
         #expect(await MainActor.run {
             vm.composerCapabilityCatalog.skills.isEmpty && vm.composerCapabilityMutationDisabled
         })
+        #expect(await MainActor.run {
+            vm.composerAddRows?.skills == true && vm.composerAddRows?.connectors == true &&
+                vm.composerAddCatalog == loadedCatalog
+        })
         await MainActor.run { vm.selectComposerPermissionMode(.full) }
         try await Task.sleep(for: .milliseconds(20))
         #expect(await transport.sessionSettingsPatches().isEmpty)
@@ -9216,6 +9222,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run {
             vm.composerCapabilityCatalog.skills.isEmpty && vm.composerCapabilityMutationDisabled
         })
+        #expect(await MainActor.run { vm.composerAddRows == nil && vm.composerAddCatalog.connectors.isEmpty })
         await gate.open()
         await load.value
 
@@ -9225,6 +9232,51 @@ struct ChatViewModelTests {
             vm.toggleComposerWebSearch()
         }
         #expect(await transport.sessionSettingsPatches().isEmpty)
+    }
+
+    @Test func `Add distinguishes unavailable shortcuts from a recoverable catalog failure`() async throws {
+        let failed = "Could not load Skills. Try again."
+        let catalog = OpenClawChatComposerCapabilityCatalog(
+            sessionSettingsAvailable: true,
+            skillsAvailable: true,
+            connectorsAvailable: true)
+        let partial = OpenClawChatComposerCapabilityCatalog(
+            sessionSettingsAvailable: true,
+            connectors: [OpenClawChatComposerConnector(name: "photos", baseEnabled: true, tools: [])],
+            connectorsAvailable: true,
+            loadFailureMessage: failed)
+        let calls = AsyncCounter()
+        let gate = AsyncGate()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            composerCapabilityCatalogHook: { _, _ in
+                switch await calls.increment() {
+                case 1: return catalog
+                case 2: return partial
+                default:
+                    await gate.wait()
+                    return catalog
+                }
+            })
+        try await loadAndWaitBootstrap(vm: vm)
+        await vm.loadComposerCapabilities()
+        #expect(await MainActor.run {
+            vm.composerAddRows?.skills == false && vm.composerAddRows?.connectors == false &&
+                vm.composerAddLoadError == nil
+        })
+
+        await vm.loadComposerCapabilities(force: true)
+        #expect(await MainActor.run {
+            vm.composerAddRows?.skills == false && vm.composerAddRows?.connectors == true &&
+                vm.composerAddLoadError == failed
+        })
+
+        let retry = Task { await vm.loadComposerCapabilities(force: true) }
+        await calls.wait { $0 >= 3 }
+        #expect(await MainActor.run { vm.composerCapabilitiesLoading && vm.composerAddLoadError == failed })
+        await gate.open()
+        await retry.value
+        #expect(await MainActor.run { vm.composerAddLoadError == nil })
     }
 
     @Test func `compact trigger compacts session and reloads history`() async throws {
@@ -9538,13 +9590,14 @@ struct ChatViewModelTests {
     }
 
     @Test(arguments: ["/models", "/login"])
-    @MainActor func `older Gateway guidance keeps slash commands usable`(command: String) async throws {
+    @MainActor func `older Gateway leaves the composer quiet and slash commands usable`(command: String) async throws {
         let (transport, vm) = await makeViewModel(historyResponses: [historyPayload()])
         try await loadAndWaitBootstrap(vm: vm)
         await vm.fetchModels()
 
-        #expect(vm.modelCatalogMessage ==
-            "Update your Gateway to use session model choices. Slash commands are still available.")
+        #expect(vm.modelCatalogMessage == nil)
+        #expect(vm.modelCatalogIssue == .unsupportedGateway)
+        #expect(!vm.showsModelPicker)
         #expect(!vm.showsThinkingPicker)
         #expect(!vm.selectedModelSupportsFastMode)
         let context = await vm.modelSignInContext()
@@ -15418,14 +15471,14 @@ struct ChatHistoryCoalescingTests {
         await gate.waitUntilBlocked()
         let lease = OpenClawChatTransportRouteLease(
             sendTargetedMessage: { _, _, _, _, _, _ in throw NSError(domain: "unused-send", code: 1) },
-            requestTargetedHistory: { _, _ in
+            requestHistoryWithReceipts: { _, _, _ in
                 _ = await confirmations.increment()
                 return historyPayload()
             })
         let confirmation = Task {
             Task { @MainActor in _ = await entered.increment() }
             await model.refreshHistoriesAfterOutboxFlush(
-                targets: [.init(presentationSessionKey: "main", deliverySessionKey: "main", agentID: nil)],
+                targets: [.init(presentationSessionKey: "main", deliverySessionKey: "main", agentID: nil): []],
                 routeLease: lease)
         }
         await entered.wait { $0 == 1 }

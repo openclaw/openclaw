@@ -21,7 +21,9 @@ function harness(params: {
   links: string[];
   allowFrom: string[];
   admin: boolean;
+  scopes?: string[];
   stored?: unknown;
+  unreachable?: Array<{ senderId: string; reason: string }>;
 }) {
   const request = vi.fn(async (method: string, body: Record<string, unknown>) => {
     switch (method) {
@@ -30,7 +32,14 @@ function harness(params: {
       case "users.channelIdentity":
         return {
           status: "ready",
-          accounts: [{ accountId: "default", available: true, senderIds: params.links }],
+          accounts: [
+            {
+              accountId: "default",
+              available: true,
+              senderIds: params.links,
+              ...(params.unreachable ? { unreachable: params.unreachable } : {}),
+            },
+          ],
         };
       case "users.prefs.get":
         return {
@@ -50,7 +59,7 @@ function harness(params: {
       server: { connId: "c1" },
       auth: {
         role: "operator",
-        scopes: params.admin ? ["operator.admin"] : ["operator.read"],
+        scopes: params.scopes ?? (params.admin ? ["operator.admin"] : ["operator.read"]),
       },
     },
   } as unknown as ApplicationGatewaySnapshot);
@@ -62,6 +71,30 @@ describe("chat app notification settings", () => {
     expect(chatAppAccountKey({ channelId: "slack", accountId: "work", senderId: "U1" })).toBe(
       '["slack","work","U1"]',
     );
+  });
+
+  it("shows why the Gateway cannot reach a linked account", async () => {
+    const reason =
+      "Telegram won't let this bot message you until you open it in Telegram and press Start.";
+    const { state } = harness({
+      links: ["42", "43"],
+      allowFrom: [],
+      admin: false,
+      unreachable: [{ senderId: "43", reason }],
+    });
+    await vi.waitFor(() => expect(state.accounts).toHaveLength(2));
+    expect(state.accounts.map((account) => account.unreachable)).toEqual([undefined, reason]);
+  });
+
+  it("stays hidden without sending channels.status when the person lacks operator.read", () => {
+    const { state, request } = harness({
+      links: ["42"],
+      allowFrom: [],
+      admin: false,
+      scopes: ["operator.sessions.read"],
+    });
+    expect(state.available).toBe(false);
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("offers only a concrete allowlist entry", async () => {

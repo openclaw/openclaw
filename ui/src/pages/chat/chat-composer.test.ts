@@ -42,7 +42,7 @@ const voiceButton = (container: Element) =>
 
 async function mountTalk(
   catalog: { transcription: { ready: boolean }; realtime?: { ready: boolean } },
-  overrides: Parameters<typeof props>[0] = {},
+  overrides: Parameters<typeof props>[0],
   session = false,
 ) {
   vi.useFakeTimers();
@@ -433,16 +433,18 @@ it("keeps the dictation button stable when tapped and blocks Talk while recordin
   vi.stubGlobal("AudioContext", MockDictationAudioContext);
   const { container, query, request } = await mountTalk(
     { realtime: { ready: true }, transcription: { ready: true } },
-    { draft: "Keep this text" },
+    {},
     true,
   );
+  const talk = () => query(`button[aria-label="${t("chat.composer.realtimeTalkCapability")}"]`);
+  expect(talk()).not.toBeNull();
   const mic = voiceButton(container);
   mic.click();
   await vi.waitFor(() =>
     expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything()),
   );
   expect(button(container, t("chat.composer.dictationStopAndKeep"))).toBe(mic);
-  expect(button(container, t("chat.composer.realtimeTalkCapability")).disabled).toBe(true);
+  expect(talk()).toBeNull();
   expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull();
 });
 

@@ -106,7 +106,7 @@ export function handleMessageEnd(
     ctx.state.messageToolOnlySourceReplyDelivered = false;
     ctx.state.deterministicApprovalPromptPending = false;
     ctx.state.deterministicApprovalPromptSent = false;
-    ctx.state.currentSourceMessagingToolSentTextsNormalized.length = 0;
+    ctx.state.currentSourceMessagingToolSentTexts.length = 0;
     ctx.state.lastAssistant = undefined;
     return;
   }
