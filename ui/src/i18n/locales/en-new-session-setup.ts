@@ -129,7 +129,7 @@ const enNewSessionSetup = {
     browserUse: "Use this folder",
     browserEmpty: "No subfolders yet.",
     browserNoMatches: "No folders match your search.",
-    browserLoadFailed: "Couldn’t list that folder. Try again.",
+    browserLoadFailed: "Couldn’t show the folder’s contents.",
     hiddenFolder: "Hidden folder",
     worktreeUnavailable: "A new worktree isn’t available for this workspace.",
     worktreeBaseRef: "From",
