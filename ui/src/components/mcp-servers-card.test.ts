@@ -521,11 +521,21 @@ it.each([
   expect(card.querySelector(".mcp-server-form")).toBeNull();
 });
 it.each([
-  ["bad name!", httpTransport, docsServer.url, "Server names use"],
+  [
+    "bad name!",
+    httpTransport,
+    docsServer.url,
+    "Start the name with A–Z, a–z, or 0–9. After that, you can also use dots, dashes, and underscores.",
+  ],
   ["new", "stdio", docsServer.url, "valid command line"],
   ["new", httpTransport, "npx mcp", "valid command line"],
   ["new", "stdio", 'npx mcp "unfinished', "valid command line"],
-  ["docs", httpTransport, httpSseUrl, "An MCP server named “docs” already exists."],
+  [
+    "docs",
+    httpTransport,
+    httpSseUrl,
+    "An MCP server named “docs” already exists. Choose an unused name.",
+  ],
 ] as const)("rejects %s / %s / %s before patching", async (name, transport, target, error) => {
   const { card, harness } = await mountCard({ servers: { docs: docsServer } });
   await submitAddForm(card, name, target, transport);
