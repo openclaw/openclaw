@@ -153,7 +153,7 @@ export async function resolveTarget(params: {
   timeoutMs?: number;
   /** The release worktree or package archive lives here through preparation. */
   staging?: string;
-  buildDevCandidate?: (target: GitUpdateTarget) => Promise<boolean>;
+  buildDevCandidate?: (target: GitUpdateTarget) => Promise<Error | undefined>;
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;

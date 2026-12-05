@@ -58,7 +58,12 @@ import {
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkNodeNpm, preflight } from "./preflight.js";
-import { prepareGit, type PrepareResult } from "./prepare-git.js";
+import {
+  buildGitWorktree,
+  prepareGit,
+  type BuiltGitWorktree,
+  type PrepareResult,
+} from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
   captureServingRelease,
@@ -397,17 +402,16 @@ export async function prepareUpdate(params: {
         }
       };
       const stagingPath = staging.path;
-      const buildGit = (target: GitUpdateTarget, buildEnv = env) =>
-        prepareGit({
-          ...target,
-          runningRoot,
-          staging: stagingPath,
-          node,
-          env: buildEnv,
-          timeoutMs: remainingMs(),
-          onStep,
-        });
-      let selectedBuild: PrepareResult | undefined;
+      const gitBuildOptions = (target: GitUpdateTarget) => ({
+        ...target,
+        runningRoot,
+        staging: stagingPath,
+        node,
+        env,
+        timeoutMs: remainingMs(),
+        onStep,
+      });
+      let selectedBuild: BuiltGitWorktree | undefined;
       let trialSupported: boolean | undefined;
       let target: UpdateTarget;
       try {
@@ -426,32 +430,40 @@ export async function prepareUpdate(params: {
                 if (trialSupported) {
                   await checkTarget(candidate);
                 }
-                selectedBuild = await withInstallWorkspace("dev-candidate-", (state) =>
-                  buildGit(candidate, {
-                    ...env,
-                    OPENCLAW_HOME: state,
-                    OPENCLAW_STATE_DIR: state,
-                    OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
-                    OPENCLAW_AGENT_DIR: path.join(state, "agent"),
+                const built = await withInstallWorkspace("dev-candidate-", (state) =>
+                  buildGitWorktree({
+                    ...gitBuildOptions(candidate),
+                    runningRoot: trialSupported ? runningRoot : undefined,
+                    env: {
+                      ...env,
+                      OPENCLAW_HOME: state,
+                      OPENCLAW_STATE_DIR: state,
+                      OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
+                      OPENCLAW_AGENT_DIR: path.join(state, "agent"),
+                    },
                   }),
                 );
                 remainingMs();
-                if (selectedBuild.ok) {
-                  return true;
+                if (built.ok) {
+                  selectedBuild = built;
+                  return;
                 }
-                if (!selectedBuild.tryOlder) {
-                  throw new UpdatePreMutationError(selectedBuild.reason, selectedBuild.stderrTail);
+                const error = new UpdatePreMutationError(
+                  built.buildFailure === "insufficient-space"
+                    ? "preflight-insufficient-space"
+                    : built.reason,
+                  built.stderrTail,
+                );
+                if (built.buildFailure !== "failed") {
+                  throw error;
                 }
                 buildSteps.push({
                   step: `prepare:${candidate.sha.slice(0, 12)}`,
                   status: "failed",
-                  detail: sliceUtf16Safe(
-                    stripAnsi(selectedBuild.stderrTail),
-                    -UPDATE_RUN_TEXT_LIMIT,
-                  ),
+                  detail: sliceUtf16Safe(stripAnsi(built.stderrTail), -UPDATE_RUN_TEXT_LIMIT),
                   endedAtMs: Date.now(),
                 });
-                return false;
+                return error;
               }
             : undefined,
           onReplaySkipped: async (detail) => {
@@ -463,14 +475,6 @@ export async function prepareUpdate(params: {
           },
         });
       } catch (error) {
-        if (
-          error instanceof UpdatePreMutationError &&
-          error.reason === "preflight-no-good-commit" &&
-          selectedBuild &&
-          !selectedBuild.ok
-        ) {
-          return await fail(selectedBuild.reason, selectedBuild.stderrTail);
-        }
         return error instanceof UpdatePreMutationError
           ? await fail(error.reason, error.message)
           : await fail("no-target", `No update target: ${formatErrorMessage(error)}`);
@@ -533,7 +537,7 @@ export async function prepareUpdate(params: {
       }
       const prepared: PrepareResult =
         target.kind === "git"
-          ? (selectedBuild ?? (await buildGit(target)))
+          ? await prepareGit(selectedBuild ?? gitBuildOptions(target))
           : await preparePackage({
               spec: target.spec,
               archivePath: target.archivePath,
@@ -550,9 +554,6 @@ export async function prepareUpdate(params: {
           "The new version could not be built. The current version is still running.",
           prepared.stderrTail,
         );
-      }
-      if (!prepared.version) {
-        return await fail("metadata-failed", "Prepared release has no package version.");
       }
       // An explicit artifact can be rebuilt at the same version: only the same known build
       // identity is current. Missing identity is not equality.

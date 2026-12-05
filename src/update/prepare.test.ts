@@ -194,7 +194,7 @@ describe("release preparation", () => {
       },
     );
 
-    it.each(["plain", "detached", "tracked"] as const)(
+    it.each(["plain", "detached", "tracked", "ENOSPC"] as const)(
       "publishes the first buildable worktree only for plain dev (%s)",
       async (mode) => {
         const { source, git, remote } = await repository(
@@ -212,18 +212,27 @@ describe("release preparation", () => {
         await fs.writeFile(script, recordBuild + original);
         await git("commit", "-am", "buildable parent");
         const parent = (await git("rev-parse", "HEAD")).stdout.trim();
-        await fs.writeFile(script, recordBuild + "throw new Error('broken tip');");
+        const failure = mode === "ENOSPC" ? "ENOSPC: no space left on device, write" : "broken tip";
+        await fs.writeFile(
+          script,
+          recordBuild + `console.error(${JSON.stringify(failure)}); process.exit(42);`,
+        );
         await git("commit", "-am", "broken build with compatible Node");
         await git("push", remote, "HEAD:main");
         const tip = (await git("rev-parse", "HEAD")).stdout.trim();
         const prepared = await prepareUpdateCommand(opts);
-        if (mode !== "plain") {
+        if (mode === "detached" || mode === "tracked") {
           prepared.devTarget =
             mode === "detached"
               ? { mode, ref: tip }
               : { mode, upstreamRef: "origin/main", upstreamSha: tip };
         }
-        await tryRunReleaseUpdateCommand(opts, prepared);
+        const update = tryRunReleaseUpdateCommand(opts, prepared);
+        if (mode === "ENOSPC") {
+          await expect(update).rejects.toMatchObject({ reason: "preflight-insufficient-space" });
+        } else {
+          await update;
+        }
         const attempts = (await fs.readFile(builds, "utf8")).trim().split("\n");
         const trial = await readTrial();
         if (mode !== "plain") {

@@ -60,6 +60,7 @@ type GitCandidatePreflightResult =
 
 type PreflightCandidateResult =
   | { status: "ok"; candidateSha: string }
+  | { status: "unbuildable"; error: Error }
   | { status: "manager-unavailable"; reason: string }
   | {
       status:
@@ -83,15 +84,16 @@ async function testPreflightCandidate(
     mergeLocalHistory: boolean;
   },
 ): Promise<PreflightCandidateResult> {
-  const worktreeFailure = "selection" in params ? "stopped" : "failed";
+  const worktreeFailure = (step?: UpdateStepResult): PreflightCandidateResult => ({
+    status:
+      step && classifyPreflightFailure(step) === "insufficient-space"
+        ? "insufficient-space"
+        : "selection" in params
+          ? "stopped"
+          : "failed",
+  });
   if (!(await resetPreflightCandidateWorktree(params.worktreeDir, params.workStep))) {
-    const failed = params.steps.at(-1);
-    return {
-      status:
-        failed && classifyPreflightFailure(failed) === "insufficient-space"
-          ? "insufficient-space"
-          : worktreeFailure,
-    };
+    return worktreeFailure(params.steps.at(-1));
   }
   const runCandidateCheck = async (
     name: string,
@@ -111,19 +113,14 @@ async function testPreflightCandidate(
     params.sha,
   ]);
   if (checkout) {
-    return {
-      status:
-        classifyPreflightFailure(checkout) === "insufficient-space"
-          ? "insufficient-space"
-          : worktreeFailure,
-    };
+    return worktreeFailure(checkout);
   }
   if (params.rebaseFrom) {
     const rebaseFrom = params.rebaseFrom;
     const replay = await replayLocalCommits({ ...params, rebaseFrom });
     if (replay) {
       return replay.status === "failed" && !replay.replayConflictPaths?.length
-        ? { status: worktreeFailure }
+        ? worktreeFailure()
         : replay;
     }
   }
@@ -135,7 +132,7 @@ async function testPreflightCandidate(
     },
   );
   if (candidateHead.code !== 0 || !candidateHead.stdout.trim()) {
-    return { status: worktreeFailure };
+    return worktreeFailure();
   }
   const candidateSha = candidateHead.stdout.trim();
   // A local rebase can change package metadata from the fetched base revision.
@@ -156,13 +153,8 @@ async function testPreflightCandidate(
     return { status: "node-runtime-incompatible" };
   }
   if ("selection" in params) {
-    if (
-      params.selection.build &&
-      !(await params.selection.build(candidateSha, params.worktreeDir))
-    ) {
-      return { status: "failed" };
-    }
-    return { status: "ok", candidateSha };
+    const error = await params.selection.build?.(candidateSha, params.worktreeDir);
+    return error ? { status: "unbuildable", error } : { status: "ok", candidateSha };
   }
   if (params.referenceSource) {
     const version = parsePnpmPackageManagerVersion(
@@ -345,7 +337,7 @@ type GitCandidateSelection = Omit<GitBuildOptions, "beforeCandidate" | "validate
   /** The release owner keeps the selected worktree until it publishes or discards it. */
   selection: {
     staging?: string;
-    build?: (sha: string, worktree: string) => Promise<boolean>;
+    build?: (sha: string, worktree: string) => Promise<Error | undefined>;
     git: (args: string[], allowMissing?: boolean) => Promise<string>;
     onReplaySkipped?: (message: string) => Promise<void>;
   };
@@ -691,7 +683,11 @@ export async function selectGitCandidate(
       // Preserve build failures over manager failures, and manager failures over
       // runtime-only rejection when a compatible candidate was attempted.
       const runtimeMismatch = candidate.status === "node-runtime-incompatible";
-      if (tested?.status !== "failed" && (!runtimeMismatch || !tested)) {
+      if (
+        tested?.status !== "failed" &&
+        tested?.status !== "unbuildable" &&
+        (!runtimeMismatch || !tested)
+      ) {
         tested = candidate;
       }
     }
@@ -718,6 +714,9 @@ export async function selectGitCandidate(
         await cleanup();
       }
     }
+  }
+  if (tested?.status === "unbuildable") {
+    throw tested.error;
   }
   if (tested?.status !== "ok") {
     return {

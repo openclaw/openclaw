@@ -22,9 +22,11 @@ import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 
+export type BuiltGitWorktree = { ok: true; releaseRoot: string };
+type PrepareFailure = { ok: false; reason: string; stderrTail: string };
 export type PrepareResult =
-  | { ok: true; releaseRoot: string; buildId?: string; version: string | null }
-  | { ok: false; reason: string; stderrTail: string; tryOlder?: true };
+  | (BuiltGitWorktree & { buildId?: string; version: string })
+  | PrepareFailure;
 
 const IROH_CRATE = "crates/openclaw-iroh-node";
 const IROH_BUILD_STEP = "build:iroh";
@@ -78,9 +80,10 @@ async function selectIrohArtifact(
   return {};
 }
 /** One deadline includes fetch, dependencies and the full build, including opt-in iroh. */
-export async function prepareGit(params: {
+export async function buildGitWorktree(params: {
   checkout: string;
-  runningRoot: string;
+  /** A release retains its serving native binding; a legacy handoff does not publish this tree. */
+  runningRoot?: string;
   sha: string;
   staging: string;
   replayedRoot?: string;
@@ -88,7 +91,9 @@ export async function prepareGit(params: {
   env?: NodeJS.ProcessEnv;
   timeoutMs: number;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
-}): Promise<PrepareResult> {
+}): Promise<
+  BuiltGitWorktree | (PrepareFailure & { buildFailure?: "failed" | "insufficient-space" })
+> {
   const releaseRoot = params.replayedRoot ?? path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
   const baseEnv = params.env ?? process.env;
@@ -102,7 +107,7 @@ export async function prepareGit(params: {
   };
   const steps: UpdateStepResult[] = [];
   let reason = "fetch-failed";
-  let tryOlder = false;
+  let buildFailure: "failed" | "insufficient-space" | undefined;
   let cleanupManager: (() => Promise<void>) | undefined;
   let restoreWorkspace: (() => Promise<void>) | undefined;
   const remaining = () => {
@@ -151,19 +156,21 @@ export async function prepareGit(params: {
       await params.onStep?.(name, "in_progress");
       const result = await runCommand(argv, { cwd, env: commandEnv, timeoutMs: remaining() });
       if (result.code !== 0 || result.killed || result.signal) {
+        const failure = classifyPreflightFailure({
+          stdoutTail: result.stdout,
+          stderrTail: result.stderr,
+        });
         if (
-          classifyPreflightFailure({ stdoutTail: result.stdout, stderrTail: result.stderr }) ===
-          "insufficient-space"
-        ) {
-          reason = "preflight-insufficient-space";
-        } else {
-          tryOlder =
-            (name === "install" || name === "build" || name === IROH_BUILD_STEP) &&
+          failure === "insufficient-space" ||
+          (name === "build" &&
             result.termination === "exit" &&
             !result.killed &&
             !result.signal &&
+            !result.outputLimitExceeded &&
             result.code !== 130 &&
-            result.code !== 143;
+            result.code !== 143)
+        ) {
+          buildFailure = failure;
         }
         throw new Error(result.stderr || result.stdout || `${name} exited ${result.code}`);
       }
@@ -221,7 +228,7 @@ export async function prepareGit(params: {
     reason = IROH_BUILD_STEP + "-failed";
     const binary = irohNativeBinaryName();
     const iroh = await selectIrohArtifact(
-      [params.runningRoot, params.checkout],
+      params.runningRoot ? [params.runningRoot, params.checkout] : [],
       releaseRoot,
       binary,
       async (cwd, args) => {
@@ -283,16 +290,13 @@ export async function prepareGit(params: {
         );
       }
     }
-    reason = "metadata-failed";
-    const version = await readPackageVersion(releaseRoot);
-    const buildId = await readBuiltGatewayBuildId(releaseRoot);
-    return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
+    return { ok: true, releaseRoot };
   } catch (error) {
     return {
       ok: false,
       reason,
       stderrTail: formatErrorMessage(error).slice(-8192),
-      ...(tryOlder ? { tryOlder: true } : {}),
+      ...(buildFailure ? { buildFailure } : {}),
     };
   } finally {
     try {
@@ -300,5 +304,29 @@ export async function prepareGit(params: {
     } finally {
       await cleanupManager?.();
     }
+  }
+}
+
+export async function prepareGit(
+  params: Parameters<typeof buildGitWorktree>[0] | BuiltGitWorktree,
+): Promise<PrepareResult> {
+  const built = "ok" in params ? params : await buildGitWorktree(params);
+  if (!built.ok) {
+    return built;
+  }
+  const { releaseRoot } = built;
+  try {
+    const version = await readPackageVersion(releaseRoot);
+    if (!version) {
+      throw new Error("Prepared release has no package version.");
+    }
+    const buildId = await readBuiltGatewayBuildId(releaseRoot);
+    return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "metadata-failed",
+      stderrTail: formatErrorMessage(error).slice(-8192),
+    };
   }
 }
