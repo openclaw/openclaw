@@ -7,7 +7,7 @@ const catalog = {
     iconPermissionDenied: "You need write access to change this session’s appearance.",
     colorPermissionDenied: "You don’t have permission to change this session’s color.",
     communicationPermissionDenied:
-      "You don’t have permission to change this session’s communication settings.",
+      "You need Gateway write access to change how this session exchanges messages with other sessions.",
     promotePermissionDenied: "You need write access to move this session to the top level.",
     readStatusPermissionDenied: "You need session write access to mark sessions as read or unread.",
     involvementPermissionDenied:

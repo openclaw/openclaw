@@ -60,6 +60,31 @@ it("names the Gateway write requirement for moving one or more sessions to a gro
   expect(sessionMenuReasons({ snapshot, session, batchRows })["move-to-group"]).toBe(reason);
 });
 
+const communicationWriteReason =
+  "You need Gateway write access to change how this session exchanges messages with other sessions.";
+
+it.each([
+  ["read-only creator", ["operator.read"], "owner", communicationWriteReason],
+  ["session-scoped creator", ["operator.sessions.write"], "owner", communicationWriteReason],
+  [
+    "Gateway writer who is not the creator",
+    ["operator.write"],
+    "member",
+    "Only the session creator or an admin can make this change.",
+  ],
+  ["Gateway writer who is the creator", ["operator.write"], "owner", undefined],
+  ["Gateway admin who is not the creator", ["operator.admin"], "member", undefined],
+] as const)(
+  "shows the cross-session messaging permission for a %s",
+  (_, scopes, sharingRole, reason) => {
+    const h = createHarness({ scopes: [...scopes] });
+    const session = sessionRow(1, { sharingRole });
+    expect(
+      sessionMenuReasons({ snapshot: h.scope.gateway.snapshot, session })["set-communication"],
+    ).toBe(reason);
+  },
+);
+
 it("names the blocked paired-device stop action without calling it a cloud device", () => {
   const h = createHarness({ methods: ["sessions.reclaim"], scopes: ["operator.read"] });
   expect(
