@@ -246,6 +246,7 @@ struct ChatComposerAddSheet: View {
         .presentationDragIndicator(.visible)
         // Below full height iOS draws a sheet as glass, which lets the composer's red button tint it.
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
+        .task(id: self.library.refreshID) { await self.library.refresh() }
         .task(id: self.viewModel.composerCapabilityOwnerID) {
             // After a failed load, opening the sheet is the "Try again".
             await self.viewModel.loadComposerCapabilities(force: self.viewModel.composerCapabilityErrorMessage != nil)
@@ -385,7 +386,12 @@ private struct ChatComposerPhotoRow: View {
     var body: some View {
         let access = self.library.access
         Group {
-            if access == .limited || (access == .full && !self.library.assets.isEmpty) {
+            if access == .loading {
+                HStack(spacing: Self.spacing) {
+                    self.cameraTile
+                    ProgressView().frame(maxWidth: .infinity)
+                }
+            } else if access == .limited || (access == .full && !self.library.assets.isEmpty) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: Self.spacing) {
                         self.cameraTile
@@ -486,10 +492,10 @@ private struct ChatComposerPhotoRow: View {
         return ChatPhotoTileButton(
             menuTitle: self.library.addLabel(for: self.selection.attaching(id)),
             onAttach: { self.onAttach(id) },
-            preview: { Self.preview(asset, manager: self.library.imageManager) })
+            preview: { Self.preview(asset) })
             .frame(width: self.side, height: self.side)
             .background {
-                ChatRecentPhotoThumbnail(asset: asset, manager: self.library.imageManager, side: self.side)
+                ChatRecentPhotoThumbnail(asset: asset, side: self.side)
                     .frame(width: self.side, height: self.side)
                     .clipShape(Self.tileShape)
                     .overlay(alignment: .bottomTrailing) {
@@ -529,13 +535,13 @@ private struct ChatComposerPhotoRow: View {
     }
 
     /// The whole photo, fitted to a 360 by 480 pt box.
-    private static func preview(_ asset: PHAsset, manager: PHCachingImageManager) -> UIViewController {
+    private static func preview(_ asset: PHAsset) -> UIViewController {
         let width = CGFloat(max(asset.pixelWidth, 1))
         let height = CGFloat(max(asset.pixelHeight, 1))
         let scale = min(360 / width, 480 / height)
         let size = CGSize(width: width * scale, height: height * scale)
         let controller = UIHostingController(rootView: ChatRecentPhotoThumbnail(
-            asset: asset, manager: manager, side: max(size.width, size.height))
+            asset: asset, side: max(size.width, size.height))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.photoLabel(asset))
             .accessibilityIdentifier("chat-composer-recent-photo-preview"))
