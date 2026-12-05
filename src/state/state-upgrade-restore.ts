@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readBackupEngineImage } from "../infra/database-engine/physical-store-inspection.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
@@ -28,6 +29,7 @@ export type StateUpgradeRestore = {
   generation: string;
   existing: RestoreManifest | undefined;
 };
+export type StateUpgradeRecoveryCleanup = (signal: AbortSignal) => Promise<void>;
 const COMPANIONS = ["-wal", "-shm", "-journal", ".seal"] as const;
 const log = createSubsystemLogger("state/upgrade");
 
@@ -335,14 +337,18 @@ export async function pruneGenerations(
   pinnedVersions: ReadonlySet<string>,
   ownedFiles: ReadonlySet<string>,
   postgres: { config: OpenClawConfig; activeAnchors: string[]; warn: (message: string) => void },
+  defer?: (cleanup: StateUpgradeRecoveryCleanup) => boolean,
 ): Promise<string[]> {
-  const removed: string[] = [];
   const keep = new Set([keepVersion, ...pinnedVersions]);
-  let freedBytes = 0;
   const databases = new Set(postgres.activeAnchors);
   // Old manifests have no engine. Only known PostgreSQL stores need anchor reads;
   // untyped images are SQLite files and can be removed without opening them.
-  const generations: Array<{ absolute: string; retained: boolean; database: boolean }> = [];
+  const generations: Array<{
+    absolute: string;
+    retained: boolean;
+    database: boolean;
+    identity: fs.Stats;
+  }> = [];
   for (const directory of new Set([...ownedFiles].map((file) => path.dirname(file)))) {
     if (!fs.existsSync(directory)) {
       continue;
@@ -359,12 +365,17 @@ export async function pruneGenerations(
       }
       const [, original, generation] = match;
       const absolute = path.join(directory, name);
-      if (ownedFiles.has(path.join(directory, original!)) && fs.lstatSync(absolute).isFile()) {
+      const live = path.join(directory, original!);
+      if (!ownedFiles.has(live)) {
+        continue;
+      }
+      const identity = fs.lstatSync(absolute);
+      if (identity.isFile()) {
         generations.push({
           absolute,
           retained: keep.has(generation!) || keep.has(absolute),
-          database:
-            databases.has(path.join(directory, original!)) && !/\.tmp-\d+$/u.test(generation!),
+          database: databases.has(live) && !/\.tmp-\d+$/u.test(generation!),
+          identity,
         });
       }
     }
@@ -381,27 +392,58 @@ export async function pruneGenerations(
       return engine.engine === "postgres" ? [engine.namespace] : [];
     }),
   );
-  for (const { absolute, retained, database } of generations) {
-    if (retained) {
-      continue;
-    }
-    const engine = database ? readBackupEngineImage(absolute, absolute) : undefined;
-    if (engine?.engine === "postgres" && !protectedNamespaces.has(engine.namespace)) {
-      try {
-        await retirePostgresUpgrade(absolute, postgres.config, retainedAnchors);
-      } catch (error) {
-        postgres.warn(
-          `Previous PostgreSQL recovery data was kept because cleanup could not finish: ${formatErrorMessage(error)}. Run openclaw doctor to inspect retained recovery data.`,
-        );
-        continue;
+  const obsolete = generations.filter((entry) => !entry.retained);
+  const remove = async (signal?: AbortSignal) => {
+    const removed: string[] = [];
+    let freedBytes = 0;
+    for (const { absolute, database, identity } of obsolete) {
+      signal?.throwIfAborted();
+      const engine = database ? readBackupEngineImage(absolute, absolute) : undefined;
+      if (engine?.engine === "postgres" && !protectedNamespaces.has(engine.namespace)) {
+        try {
+          await retirePostgresUpgrade(absolute, postgres.config, retainedAnchors);
+        } catch (error) {
+          postgres.warn(
+            `Previous PostgreSQL recovery data was kept because cleanup could not finish: ${formatErrorMessage(error)}. Run openclaw doctor to inspect retained recovery data.`,
+          );
+          continue;
+        }
       }
+      if (signal) {
+        try {
+          const current = await fs.promises.lstat(absolute);
+          // The serving owner can outlive the inventory's offline custody.
+          if (current.dev !== identity.dev || current.ino !== identity.ino) {
+            continue;
+          }
+          signal.throwIfAborted();
+          await fs.promises.unlink(absolute);
+        } catch (error) {
+          if (hasErrnoCode(error, "ENOENT")) {
+            continue;
+          }
+          throw error;
+        }
+      } else {
+        fs.rmSync(absolute);
+      }
+      freedBytes += identity.size;
+      removed.push(path.relative(root, absolute));
     }
-    freedBytes += fs.statSync(absolute).size;
-    fs.rmSync(absolute);
-    removed.push(path.relative(root, absolute));
+    if (removed.length > 0) {
+      log.info(`Recovery images removed: ${removed.length} files, ${freedBytes} bytes freed`);
+    }
+    return removed;
+  };
+  // PostgreSQL retirement inspects live anchors and changes server namespaces.
+  if (
+    obsolete.length > 0 &&
+    databases.size === 0 &&
+    defer?.(async (signal) => {
+      await remove(signal);
+    })
+  ) {
+    return [];
   }
-  if (removed.length > 0) {
-    log.info(`Recovery images removed: ${removed.length} files, ${freedBytes} bytes freed`);
-  }
-  return removed;
+  return await remove();
 }

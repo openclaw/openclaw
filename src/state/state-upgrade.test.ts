@@ -728,7 +728,10 @@ describe("canonical in-place migration", () => {
         }
         rename(source, destination);
       });
-      const upgrade = async () => {
+      const info = vi.fn();
+      const upgrade = async (
+        deferRecoveryCleanup?: (run: (signal: AbortSignal) => Promise<void>) => boolean,
+      ) => {
         const lock = await acquireGatewayLock({
           env,
           role: "sqlite-maintenance",
@@ -736,7 +739,7 @@ describe("canonical in-place migration", () => {
         });
         try {
           return await lock?.run(() =>
-            upgradeStateDirectory({ env, log: { info() {}, warn() {} } }),
+            upgradeStateDirectory({ env, log: { info, warn() {} }, deferRecoveryCleanup }),
           );
         } finally {
           await lock?.release();
@@ -848,7 +851,29 @@ describe("canonical in-place migration", () => {
         }
         const imageIdentity = fs.statSync(preimage);
         const configImageIdentity = fs.statSync(configPreimage);
-        await expect(upgrade()).resolves.toEqual({ status: "current" });
+        const settledAgent = fs.statSync(agentPath, { bigint: true });
+        const obsolete = `${agentPath}.pre-obsolete`;
+        fs.writeFileSync(obsolete, "obsolete recovery image");
+        const cleanup: Array<(signal: AbortSignal) => Promise<void>> = [];
+        info.mockClear();
+        await expect(
+          upgrade((run) => {
+            cleanup.push(run);
+            return true;
+          }),
+        ).resolves.toEqual({ status: "current" });
+        expect(info).not.toHaveBeenCalledWith(expect.stringContaining("in place from schema"));
+        expect(fs.statSync(agentPath, { bigint: true })).toMatchObject({
+          ino: settledAgent.ino,
+          mtimeNs: settledAgent.mtimeNs,
+          size: settledAgent.size,
+        });
+        expect(
+          fs.readdirSync(path.dirname(agentPath)).filter((name) => name.includes(".pre-")),
+        ).toEqual([path.basename(obsolete)]);
+        expect(cleanup).toHaveLength(1);
+        await cleanup[0]!(new AbortController().signal);
+        expect(fs.existsSync(obsolete)).toBe(false);
         expect(fs.readFileSync(manifestPath, "utf8")).toBe(encoded);
         expect(fs.statSync(preimage)).toMatchObject({
           dev: imageIdentity.dev,

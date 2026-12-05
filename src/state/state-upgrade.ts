@@ -81,6 +81,7 @@ import {
   beginStateUpgradeRestore,
   pruneGenerations,
   publishStateUpgradeRestore,
+  type StateUpgradeRecoveryCleanup,
   type StateUpgradeRestore,
 } from "./state-upgrade-restore.js";
 
@@ -94,6 +95,7 @@ const CONVERGED_BUILD_KEY = "state.upgrade.convergedBuild";
 export async function upgradeStateDirectory(params: {
   env: NodeJS.ProcessEnv;
   log: { info: (message: string) => void; warn: (message: string) => void };
+  deferRecoveryCleanup?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
 }): Promise<StateUpgradeResult> {
   const { env, log } = params;
   const stateDir = path.resolve(resolveStateDir(env));
@@ -324,7 +326,17 @@ export async function upgradeStateDirectory(params: {
           }
         }
         await closeOpenClawStateDatabaseAsync();
-        // Retire old generations before any new image can consume disk space.
+        const restoreTargets = [
+          ...protectedTargets,
+          ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
+          ...(configWritePending || includeRepair
+            ? [{ path: snapshot.path, engine: "file" as const }]
+            : []),
+          ...(includeRepair && includeTarget
+            ? [{ path: includeTarget, engine: "file" as const }]
+            : []),
+        ];
+        // Reclaim disk space before migrating or writing new recovery images.
         await pruneGenerations(
           stateDir,
           restore?.generation ?? buildId ?? VERSION,
@@ -345,6 +357,9 @@ export async function upgradeStateDirectory(params: {
               .map((target) => target.path),
             warn: log.warn,
           },
+          outdated.length === 0 && (!restore || restoreTargets.length === 0)
+            ? params.deferRecoveryCleanup
+            : undefined,
         );
         if (restore) {
           const postgres = protectedTargets.filter((target) => target.engine === "postgres");
@@ -356,16 +371,7 @@ export async function upgradeStateDirectory(params: {
           }
         }
         const completeRestore = await publishStateUpgradeRestore(restore, {
-          targets: [
-            ...protectedTargets,
-            ...dataMigrations.flatMap((owner) => owner.fileTargets ?? []),
-            ...(configWritePending || includeRepair
-              ? [{ path: snapshot.path, engine: "file" as const }]
-              : []),
-            ...(includeRepair && includeTarget
-              ? [{ path: includeTarget, engine: "file" as const }]
-              : []),
-          ],
+          targets: restoreTargets,
           config,
         });
         const migrationResult = await runWithDoctorMigrationBackup(
@@ -459,7 +465,7 @@ export async function upgradeStateDirectory(params: {
                 );
               }
               if (
-                floorRaisingDatabases(inventory.targets).length > 0 ||
+                protectedTargets.length > 0 ||
                 (!snapshot.valid && (configRepair || includeRepair)) ||
                 heartbeatMigration ||
                 legacySources
