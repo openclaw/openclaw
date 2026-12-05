@@ -39,7 +39,7 @@ const enBoard = {
         "Widget authorization failed after repeated refresh attempts. If the gateway runs behind a reverse proxy or tunnel that does not route the widget sandbox port, set mcp.apps.sandboxOrigin to a dedicated public origin routed to the sandbox listener.",
       moreInfo: "More info",
       sandboxUnreachableHint:
-        "The widget sandbox didn’t respond. The gateway might run behind a reverse proxy or tunnel that doesn’t route the widget sandbox port. If so, set mcp.apps.sandboxOrigin to a dedicated public origin routed to the sandbox listener.",
+        "The widget sandbox didn’t respond. If a proxy or tunnel doesn’t forward sandbox requests, a Gateway admin can route a separate public address to the sandbox port and set mcp.apps.sandboxOrigin to that address.",
       errorTitle: "Couldn’t load this widget.",
       errorDetail: "The problem is contained to this card.",
       actionErrorTitle: "Couldn’t save the widget change. Try again.",
