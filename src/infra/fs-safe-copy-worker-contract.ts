@@ -50,17 +50,27 @@ export type FsSafeExecReply =
   | { type: "exec-scratch"; directory: string }
   | { type: "exec-state-paths"; inside: boolean };
 
+export type FsSafeCanonicalPathsCommand = {
+  type: "canonical-path-pair";
+  paths: readonly [string, string];
+  requireExistingRoot?: true;
+  nativeMode: FsSafeNativeMode;
+};
+export type FsSafeCanonicalPathsReply = { type: "canonical-path-pair"; paths: [string, string] };
+
 export type FsSafeFilesystemCommand =
   | WorkspaceFilesystemCommand
   | WorkspaceFilesystemReadCommand
   | FsSafeStoreCommand
-  | FsSafeExecCommand;
+  | FsSafeExecCommand
+  | FsSafeCanonicalPathsCommand;
 export type FsSafeStoreReply = Extract<FsSafeCopyReply, { type: "written" | "failed" }>;
 export type FsSafeFilesystemReply =
   | WorkspaceFilesystemReply
   | WorkspaceFilesystemReadReply
   | FsSafeStoreReply
-  | FsSafeExecReply;
+  | FsSafeExecReply
+  | FsSafeCanonicalPathsReply;
 
 export type FsSafeProvisionCopy = FsSafeProvisionCopyInput & { decision: SharedArrayBuffer };
 
@@ -107,6 +117,7 @@ export type FsSafeCopyReply =
   | WorkspaceFilesystemReply
   | WorkspaceFilesystemReadReply
   | FsSafeExecReply
+  | FsSafeCanonicalPathsReply
   | { type: "probe"; backend: TreeCloneBackend | undefined; nativeMode: FsSafeNativeMode }
   | { type: "metadata"; entries: (CloneFileMetadata | undefined)[] }
   | { type: "acl"; acl: DarwinAclInspection }

@@ -1317,6 +1317,18 @@ async function buildResponsesPayload(
   if (/\bmarker\b/i.test(prompt) && promptMarkerReply) {
     return buildAssistantEvents(promptMarkerReply);
   }
+  if (currentPrompt.includes("How many persisted child links are missing")) {
+    const [, persisted, visible] =
+      /Persisted links: (.+)\n\s*Listed links: (.+)/u.exec(currentPrompt) ?? [];
+    if (persisted && visible) {
+      const listed = new Set(visible.trim().split(" "));
+      const missing = persisted
+        .trim()
+        .split(" ")
+        .filter((key) => !listed.has(key));
+      return buildAssistantEvents(String(missing.length));
+    }
+  }
   const isTelegramCurrentSessionStatusTurn =
     QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE.test(prompt) ||
     (hasCompletedToolOutput && QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE.test(allInputText));

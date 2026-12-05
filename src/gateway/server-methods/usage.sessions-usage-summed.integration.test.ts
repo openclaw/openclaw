@@ -1,0 +1,168 @@
+import path from "node:path";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
+import {
+  persistSessionTranscriptTurn,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runtime.js";
+import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
+import type { SessionsUsageResult } from "../../shared/usage-types.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import { createResidentSessionRowReader } from "../session-row-projection.test-support.js";
+import { invokeUsage, usageMessage, usageReply } from "./usage.test-support.js";
+
+let sessionRows: ReturnType<typeof createResidentSessionRowReader>;
+
+beforeEach(() => {
+  const reader = createResidentSessionRowReader();
+  sessionRows = reader;
+  onTestFinished(() => reader.dispose());
+});
+
+async function readUsage(params: Record<string, unknown>) {
+  const projection = await sessionRows.ready();
+  const [ok, payload, error] = usageReply(
+    await invokeUsage("sessions.usage", params, getRuntimeConfig(), {
+      context: bindSessionRowProjection(
+        createDirectChatContext({ getRuntimeConfig }),
+        () => projection,
+      ),
+    }),
+  );
+  expect(ok, JSON.stringify({ params, error })).toBe(true);
+  return payload as SessionsUsageResult;
+}
+
+// Sums in a different order; compare costs to a fixed precision.
+const settled = (value: unknown): unknown =>
+  JSON.parse(
+    JSON.stringify(value, (_key, item: unknown) =>
+      typeof item === "number" ? Math.round(item * 1e9) / 1e9 : item,
+    ),
+  );
+
+it("sums the unfiltered overview in SQL exactly like per-session rows", async () => {
+  await withOpenClawTestState({ label: "usage-summed" }, async (state) => {
+    await state.writeConfig({
+      agents: { ownership: "explicit", entries: { main: {}, opus: {} } },
+      plugins: { enabled: false },
+    });
+    await captureRuntimeConfigAsyncReader()();
+    try {
+      const ada = ensureProfileForEmail("ada@example.test");
+      const now = Date.now();
+      const models = [
+        ["openai", "gpt-a"],
+        ["anthropic", "claude-b"],
+        // An unpriced model whose name is also an Object.prototype property.
+        ["fixture", "constructor"],
+      ] as const;
+      const creators: Array<Partial<SessionEntry>> = [
+        { createdActor: { type: "human", source: "profile", id: ada.id } },
+        { createdActor: { type: "agent", id: "main" } },
+        {
+          createdActor: { type: "human", source: "channel", id: "u1" },
+          delivery: {
+            kind: "external",
+            context: { channel: "telegram" },
+            origin: { provider: "telegram", accountId: "bot-1" },
+          },
+        } as Partial<SessionEntry>,
+        {},
+      ];
+      for (const agentId of ["main", "opus"]) {
+        for (let index = 0; index < 14; index += 1) {
+          const sessionId = `summed-${agentId}-${index}`;
+          const key = `agent:${agentId}:dashboard:${sessionId}`;
+          const scope = {
+            agentId,
+            sessionKey: key,
+            sessionId,
+            storePath: path.join(state.sessionsDir(agentId), "sessions.json"),
+          };
+          // Activity across several IST days, including just before and after midnight.
+          const base = now - (index % 5) * 86_400_000 - (index % 3) * 3_600_000 - 60_000;
+          await upsertSessionEntryCore(scope, {
+            sessionId,
+            updatedAt: base,
+            label: `${agentId} ${index}`,
+            ...creators[index % creators.length],
+          });
+          const [provider, model] = models[index % models.length]!;
+          await persistSessionTranscriptTurn(scope, {
+            cwd: state.workspaceDir,
+            updateMode: "none",
+            messages: [0, 1, 2].slice(0, 1 + (index % 3)).map((turn) => {
+              const timestamp = base - turn * 5_400_000;
+              const message = {
+                ...usageMessage(
+                  100 * (index + 1) + turn,
+                  timestamp,
+                  provider === "fixture" ? 0 : 0.013 * (turn + 1),
+                  7,
+                ),
+                provider,
+                model,
+              };
+              return { message, now: timestamp };
+            }),
+          });
+        }
+      }
+      for (const agentId of ["main", "opus"]) {
+        for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId })) {
+          await loadSessionCostSummary({
+            agentId,
+            sessionId,
+            sessionFile,
+            config: getRuntimeConfig(),
+          });
+        }
+      }
+      const request = {
+        agentScope: "all",
+        projection: "overview",
+        range: "7d",
+        mode: "specific",
+        timeZone: "Asia/Kolkata",
+      };
+      const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");
+      const summed = await readUsage(request);
+      const operations = worker.mock.calls.map(([, operation]) => operation.kind);
+      const results = await Promise.all(worker.mock.results.map((result) => result.value));
+      worker.mockRestore();
+      expect(operations).toContain("overview-sql");
+      expect(results.filter((result) => result.kind === "overview-sql")).toEqual([
+        expect.objectContaining({ report: expect.any(Object) }),
+        expect.objectContaining({ report: expect.any(Object) }),
+      ]);
+      // Family grouping reads every session's rows; single-instance families equal instances.
+      const exact = await readUsage({ ...request, groupBy: "family" });
+      expect(summed.sessions).toHaveLength(28);
+      const rows = (result: SessionsUsageResult) =>
+        result.sessions.map(({ key, agentId, label, updatedAt, usage, creatorKey, channel }) => ({
+          key,
+          agentId,
+          label,
+          updatedAt,
+          usage,
+          creatorKey,
+          channel,
+        }));
+      expect(settled(rows(summed))).toEqual(settled(rows(exact)));
+      expect(settled(summed.totals)).toEqual(settled(exact.totals));
+      expect(settled(summed.aggregates)).toEqual(settled(exact.aggregates));
+      expect(settled(summed.overview)).toEqual(settled(exact.overview));
+      expect(settled(summed.creatorOptions)).toEqual(settled(exact.creatorOptions));
+      expect(summed.cacheStatus).toMatchObject({ status: "fresh", cachedFiles: 28 });
+      expect(summed.partial).toBeUndefined();
+    } finally {
+      await sessionRows.dispose();
+    }
+  });
+});
