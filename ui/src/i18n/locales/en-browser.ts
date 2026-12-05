@@ -61,7 +61,7 @@ const enBrowser = {
       screenshotFetchTimedOut: "Couldn’t load the screenshot in time. Try again.",
       screenshotFetchFailed: "Couldn’t load the screenshot ({status}). Try again.",
       screenshotReadFailed: "Couldn’t read the screenshot. Try again.",
-      screenshotDecodeFailed: "Screenshot decode failed.",
+      screenshotDecodeFailed: "Your browser couldn’t display the screenshot it received.",
       canvasUnavailable: "Couldn’t annotate the page. Canvas 2D is unavailable. Try again.",
     },
     annotatePrompt: {
