@@ -619,9 +619,11 @@ function wirePayloads(events: readonly TraceEvent[], method: string) {
 }
 
 describe("slack delivery trace goldens", () => {
-  const store = createSlackSessionStoreFixture("slack-compact-clarification-");
+  const store = createSlackSessionStoreFixture("slack-progress-clarification-");
+  const styles = [{ style: "compact" }, { style: "card", toolProgress: true }] as const;
 
-  it("keeps a human reply to active top-level compact progress in the originating session", async () => {
+  it.each(styles)("routes replies under $style progress to the original task", async (progress) => {
+    const channel = `C${progress.style.toUpperCase()}`;
     const { client, requests } = createSlackHttpRecorder();
     traceState.client = client as unknown as Record<string, unknown>;
     const ingress = createSlackSystemEventTestHarness();
@@ -633,7 +635,7 @@ describe("slack delivery trace goldens", () => {
         channels: {
           slack: {
             replyToMode: "off",
-            streaming: { mode: "progress", progress: { style: "compact" } },
+            streaming: { mode: "progress", progress },
           },
         },
       },
@@ -653,7 +655,7 @@ describe("slack delivery trace goldens", () => {
         body: { api_app_id: "A1", team_id: "T1" },
         event: {
           type: "message",
-          channel: CHANNEL_ID,
+          channel,
           channel_type: "channel",
           user: USER_ID,
           text: `<@B1> ${text}`,
@@ -700,7 +702,7 @@ describe("slack delivery trace goldens", () => {
       vi.useRealTimers();
     }
     expect(traceRuntimeError).not.toHaveBeenCalled();
-    const channelSession = "agent:main:slack:channel:c0trace";
+    const channelSession = `agent:main:slack:channel:${channel.toLowerCase()}`;
     expect.soft(sessions).toEqual([channelSession, channelSession]);
     expect
       .soft(requests.some((r) => r.method === "chat.delete" && r.body.get("ts") === rootTs))

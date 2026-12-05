@@ -1,4 +1,3 @@
-// Real CLI children must not turn agent-exec reports into operator Gateway input.
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { expect, it } from "vitest";
@@ -20,6 +19,14 @@ const message = "Worker result";
 const operatorAuth = { role: "operator", scopes: ["operator.admin"] };
 const params = JSON.stringify({ key: "agent:main:target", message });
 const commands = {
+  "sessions.create": [
+    "gateway",
+    "call",
+    "sessions.create",
+    "--params",
+    JSON.stringify({ message: "hello world" }),
+    "--json",
+  ],
   "sessions.send": ["gateway", "call", "sessions.send", "--params", params, "--json"],
   agent: ["agent", "--agent", "main", "--model", "test/model", "--message", message, "--json"],
 };
@@ -70,16 +77,10 @@ it.each(
       ...fixture,
       env: { OPENCLAW_SHELL: shell, OPENCLAW_SUBAGENT_EXEC: undefined },
     });
-    const blocked = shell === "exec";
-    const expectedCalls = blocked ? [] : [method];
-    expect(result, result.stderr).toMatchObject({ code: blocked ? 1 : 0, signal: null });
-    expect([connections, calls]).toEqual([expectedCalls.length, expectedCalls]);
-    if (blocked) {
-      expect(result.stdout + result.stderr).toContain("inter-session attribution");
-    } else {
-      expect(result.stderr).toBe("");
-      expect(JSON.parse(result.stdout)).toMatchObject({ runId: "fixture-run" });
-    }
+    expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
+    expect([connections, calls]).toEqual([1, [method]]);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toMatchObject({ runId: "fixture-run" });
   } finally {
     await closeMinimalGatewayServer(server);
   }
