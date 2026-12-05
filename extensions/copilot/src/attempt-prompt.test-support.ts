@@ -1,14 +1,24 @@
+import fsp from "node:fs/promises";
+import path from "node:path";
 import type { Tool as SdkTool } from "@github/copilot-sdk";
 import {
   activatePluginForTest,
   type createMockPluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import type { AttemptParamsLike } from "./attempt-types.js";
-import type { FakeSdk, FakeSession } from "./attempt.test-support.js";
+import {
+  makeAssistantMessageEvent,
+  type FakeSdk,
+  type FakeSession,
+} from "./attempt.test-support.js";
 import type { createCopilotToolBridge } from "./tool-bridge.js";
 
 type Bridge = Awaited<ReturnType<typeof createCopilotToolBridge>>;
+
+const TINY_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAsTAAALEwEAmpwYAAAADUlEQVR4nGP4////KwAJ5gPoxLp9owAAAABJRU5ErkJggg==";
 
 export function registerCopilotPromptTests({
   makeAttempt,
@@ -22,7 +32,7 @@ export function registerCopilotPromptTests({
   waitForEventLoopTurn,
   workspaceBootstrapMock,
 }: {
-  makeAttempt: () => {
+  makeAttempt: (configure?: (session: FakeSession) => void) => {
     sdk: FakeSdk;
     run: (overrides?: Partial<AttemptParamsLike>) => Promise<unknown>;
   };
@@ -66,6 +76,40 @@ export function registerCopilotPromptTests({
         );
       },
     );
+
+    it("sends returned-result instructions before the prompt, keeping replay and images", async () => {
+      const state = await createOpenClawTestState({ layout: "state-only", prefix: "copilot-ctx-" });
+      onTestFinished(() => state.cleanup());
+      const workspaceDir = state.statePath("workspace");
+      await fsp.mkdir(workspaceDir, { recursive: true });
+      await fsp.writeFile(path.join(workspaceDir, "chart.png"), Buffer.from(TINY_PNG, "base64"));
+      const { sdk, run } = makeAttempt((session) => {
+        // The SDK echoes the sent prompt as the turn's user message.
+        session.sendAndWait.mockImplementationOnce(async (options) => {
+          session.emit("user.message", { content: (options as { prompt: string }).prompt });
+          return makeAssistantMessageEvent("done");
+        });
+      });
+      const instructions =
+        "Current turn instructions (apply only to this turn):\n\nDo not resend the message or the reply. The peer saved ./chart.png.";
+      const result = await run({
+        model: {
+          api: "openai-responses",
+          id: "gpt-4o",
+          input: ["text", "image"],
+          provider: "github-copilot",
+        },
+        workspaceDir,
+        currentInboundContext: { text: instructions },
+      } as never);
+      const sent = requireSession(sdk).sendAndWait.mock.calls[0]?.[0];
+      expect(sent).toMatchObject({ prompt: `${instructions}\n\nhello` });
+      expect(sent).not.toHaveProperty("attachments");
+      expect(result).toMatchObject({
+        journalValidated: true,
+        replayMetadata: { replaySafe: true },
+      });
+    });
 
     it("wraps minimal context without inventing workspace sections", async () => {
       const { sdk, run } = makeAttempt();

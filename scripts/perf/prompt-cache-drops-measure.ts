@@ -242,7 +242,10 @@ try {
             toolSearchDirectoryEnabled: false,
             toolSearchRuntimeConfig: config,
           });
-          const fragments = prepared.runtimeContextFragments ?? [];
+          const fragments = [
+            ...(command.opts.runtimeContextFragments ?? []),
+            ...(prepared.runtimeContextFragments ?? []),
+          ];
           const carrier = buildRuntimeContextCustomMessage(
             fragments.map((fragment) => fragment.text).join("\n\n"),
             fragments,

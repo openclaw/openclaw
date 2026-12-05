@@ -72,6 +72,8 @@ export function createAttemptTranscriptJournal(params: {
   messages: AgentMessage[];
   onInitialSdkUserValidated?: () => void;
   sdkSessionId: string;
+  /** Adds what the sent prompt carries around the user text, such as this turn's context. */
+  wrapSentUserText?: (text: string) => string;
 }) {
   const hiddenTurn = params.attempt.trigger === "memory";
   const projectDisplay = (message: AgentMessage) =>
@@ -523,7 +525,8 @@ export function createAttemptTranscriptJournal(params: {
         initialSdkUserObserved = true;
         if (
           !persistedInitialUser ||
-          userText(persistedInitialUser.content) !== userText(input.message.content)
+          (params.wrapSentUserText?.(userText(persistedInitialUser.content)) ??
+            userText(persistedInitialUser.content)) !== userText(input.message.content)
         ) {
           replayInvalid = true;
         } else {

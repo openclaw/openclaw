@@ -40,10 +40,9 @@ import {
 } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { consumeTurn } from "./src/events.js";
 import { MusePool, openMuseSession } from "./src/runtime.js";
+import { buildMuseTurnInput } from "./src/turn-input.js";
 import { museTurnUsage } from "./src/usage.js";
 import { MuseCatalogReader } from "./src/verify-setup.js";
-
-type MuseInputPart = Parameters<Session["sendUserTurn"]>[0]["input"][number];
 
 export type MuseSessionBinding = { sessionId: string; compatibility: string };
 export type MuseHarnessOptions = {
@@ -428,20 +427,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         assertDispatchActive();
         await params.userTurnTranscriptRecorder?.persistApproved();
         assertDispatchActive();
-        // MSP has no system/developer instruction field; preserve host context in user input.
-        const input: MuseInputPart[] = [
-          {
-            type: "text",
-            text: [sessionContext, params.extraSystemPrompt, params.prompt]
-              .filter(Boolean)
-              .join("\n\n"),
-          },
-          ...(params.images ?? []).map((image): MuseInputPart => ({
-            type: "image",
-            mediaType: image.mimeType,
-            base64Data: image.data,
-          })),
-        ];
+        const input = buildMuseTurnInput(params, sessionContext);
         lifecycle.emitExecutionPhaseOnce("context", { phase: "context_assembled" });
         turn = await session.sendUserTurn({
           input,

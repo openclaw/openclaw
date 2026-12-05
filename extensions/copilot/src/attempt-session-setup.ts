@@ -1,4 +1,5 @@
 import type { SessionConfig } from "@github/copilot-sdk";
+import { buildCurrentInboundPrompt } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   buildCredentialSafetyPrompt,
@@ -13,7 +14,11 @@ import {
   normalizeUniqueStringEntries,
   readNonEmptyStringPreservingWhitespace as readNonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { readResolvedAttemptPath, type resolvePoolAcquire } from "./attempt-config.js";
+import {
+  createMessageOptions,
+  readResolvedAttemptPath,
+  type resolvePoolAcquire,
+} from "./attempt-config.js";
 import { isRawCopilotModelRun } from "./attempt-mode.js";
 import {
   assertCopilotAttemptHostCapabilities,
@@ -96,6 +101,8 @@ export async function createCopilotSessionSetup(params: {
     }
     promptBuild = await resolveAgentHarnessBeforePromptBuildResult({
       prompt: input.prompt,
+      currentInboundContext: input.currentInboundContext,
+      currentUserMessage: input.userTurnTranscriptRecorder?.message ?? input.prompt,
       developerInstructions: {
         build: ({ toolsAllow }) => {
           promptPolicyResult = promptToolPolicy.apply({ toolsAllow, forceToolNames });
@@ -165,6 +172,14 @@ export async function createCopilotSessionSetup(params: {
   }
   const attemptInput =
     promptBuild.prompt === input.prompt ? input : { ...input, prompt: promptBuild.prompt };
+  // Image references stay those of the prompt before inbound context, as in Codex: quoted or
+  // returned text must not attach workspace images.
+  const inputRange = promptBuild.promptInputRange;
+  const imageReferencePrompt = inputRange
+    ? promptBuild.prompt.slice(0, inputRange.start) +
+      input.prompt +
+      promptBuild.prompt.slice(inputRange.end)
+    : promptBuild.prompt;
   const promptTools = promptPolicyResult?.tools ?? [];
   const finalDeveloperInstructions = promptBuild.developerInstructions;
   // Restricted turns may expose native ask_user only when its policy-filtered
@@ -275,8 +290,14 @@ export async function createCopilotSessionSetup(params: {
     attemptInput,
     compactionSessionConfig,
     emitLlmInput,
+    createMessageOptions: (
+      context: Omit<Parameters<typeof createMessageOptions>[1], "imageReferencePrompt">,
+    ) => createMessageOptions(attemptInput, { ...context, imageReferencePrompt }),
     hasNativePromptHook,
     sessionConfig,
+    // The SDK echoes the user text with this turn's inbound context in front, as sent.
+    wrapSentUserText: (text: string) =>
+      buildCurrentInboundPrompt({ context: input.currentInboundContext, prompt: text }),
     setPromptImagesCount: (count: number) => {
       promptImagesCount = count;
     },

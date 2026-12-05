@@ -144,6 +144,7 @@ export async function createMessageOptions(
   context: {
     effectiveCwd: string | undefined;
     effectiveWorkspaceDir: string | undefined;
+    imageReferencePrompt: string;
     provider: ResolvedCopilotProvider;
     sandbox: SandboxContext | null;
     workspaceOnly: boolean;
@@ -164,7 +165,7 @@ export async function createMessageOptions(
         : undefined;
     const model = params.model;
     const result = await detectAndLoadAgentHarnessPromptImages({
-      prompt: params.prompt,
+      prompt: context.imageReferencePrompt,
       workspaceDir,
       model: { input: typeof model === "object" ? (model.input ?? ["image"]) : ["image"] },
       existingImages: params.images,
