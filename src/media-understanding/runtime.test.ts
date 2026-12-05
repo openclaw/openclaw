@@ -382,6 +382,30 @@ describe("media-understanding runtime", () => {
     expect(mocks.cleanup).toHaveBeenCalledOnce();
   });
 
+  it("uses only the selected image model's endpoint and headers for an explicit description", async () => {
+    const endpoint = { baseUrl: "http://selected.test", headers: { "X-Vision": "selected" } };
+    await describeImageFileWithModel({
+      ...IMAGE_MODEL_DEFAULTS,
+      filePath: "/tmp/photo.png",
+      cfg: {
+        tools: {
+          media: {
+            image: { baseUrl: "http://default.test", headers: { Authorization: "default" } },
+            models: [
+              { provider: "other", model: "selected", capabilities: ["image"] },
+              { provider: "ollama", model: "selected", capabilities: ["image"], ...endpoint },
+            ],
+          },
+        },
+      },
+      provider: "ollama",
+      model: "selected",
+    });
+    expect(mocks.describeImageWithModel).toHaveBeenCalledWith(
+      expect.objectContaining({ requestEndpoint: endpoint }),
+    );
+  });
+
   it("caps explicit image description timeouts before fetch and provider execution", async () => {
     mocks.normalizeMediaAttachments.mockReturnValue([
       { index: 0, url: "https://example.com/photo.png", mime: "image/png" },
