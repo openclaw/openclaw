@@ -5,7 +5,6 @@ import { join, posix, resolve } from "node:path";
 import { beforeAll, expect, it } from "vitest";
 import noForcedProcessExit from "../../scripts/lib/no-forced-process-exit.mjs";
 import {
-  ACCESS_RECHECK_FILES,
   ADMISSION_FILES,
   MINT_FILES,
   TOOL_OWNER_READ_FILES,
@@ -47,8 +46,8 @@ const cases = [
   ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.test-harness.ts", 0],
   ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.e2e.ts", 0],
   ["no-operator-permission-read", "operator-permission-recheck-violation.ts", 4, [1, 4, 6, 8]],
-  // A started run re-checks access (line 8) and mints its own authority (lines 1, 4 and 9).
-  ["no-operator-permission-read", "run-authority-mint-violation.ts", 4, [1, 4, 8, 9]],
+  // A started run mints its own authority (lines 1, 3 and 7).
+  ["no-operator-permission-read", "run-authority-mint-violation.ts", 3, [1, 3, 7]],
   // The stop-on-access-loss module reads admission (lines 1, 6) and a role (lines 2, 6).
   ["no-operator-permission-read", "stop-work-authority-read-violation.ts", 4, [1, 2, 6, 6]],
   // A tool reads the sender bit (lines 4, 9); its grant read (line 8) is fine.
@@ -73,7 +72,6 @@ const cases = [
 const allowlists = [
   ["no-operator-permission-read", "Permission read:", ADMISSION_FILES, 58],
   ["no-operator-permission-read", "Run authority minted:", MINT_FILES, 6],
-  ["no-operator-permission-read", "Access re-check:", ACCESS_RECHECK_FILES, 2],
   ["no-operator-permission-read", "Tool owner check:", TOOL_OWNER_READ_FILES, 13],
   ["no-operator-refusal-construction", "", REFUSAL_FILES, 9],
   ["no-turn-authority-derivation", "Turn-kind flag:", TURN_FLAG_FILES, 18],

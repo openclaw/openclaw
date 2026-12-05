@@ -98,12 +98,6 @@ export const MINT_FILES = new Map([
   ["src/plugin-sdk/plugin-test-runtime.ts", 2],
 ]);
 
-// Requests that re-check their connection's access after admission.
-export const ACCESS_RECHECK_FILES = new Map([
-  ["src/gateway/question-session-access.ts", 3],
-  ["src/gateway/session-communication-approval.ts", 1],
-]);
-
 // Agent tools that still read the sender bit. Owner-only tools are gated once by the turn tool
 // gate; a tool reads the admitted grant, never the sender. Forwarding the bit to another
 // factory counts too. `session-portal-target.ts` builds the turn gate's owner-only denylist.
@@ -158,11 +152,6 @@ const CHECKS = {
     message: () =>
       `Run authority minted: ${MINTER} outside admission. Pass the admitted run authority on; a started run keeps it until it ends.`,
   },
-  recheck: {
-    files: ACCESS_RECHECK_FILES,
-    message: () =>
-      "Access re-check: operatorAccessAuthority.assertCurrent() after the request started. Access is checked once when the request is admitted; a started request finishes.",
-  },
   tool: {
     files: TOOL_OWNER_READ_FILES,
     message: () =>
@@ -179,8 +168,7 @@ export default {
   meta: {
     type: "problem",
     docs: {
-      description:
-        "Only admission files may read live operator permissions, mint run authority or re-check access.",
+      description: "Only admission files may read live operator permissions or mint run authority.",
     },
     schema: [
       {
@@ -202,7 +190,7 @@ export default {
     }
     const ignoreAllowlists = context.options[0]?.ignoreAllowlists === true;
     const seen = new Set();
-    const counts = { read: 0, mint: 0, recheck: 0, stop: 0, tool: 0 };
+    const counts = { read: 0, mint: 0, stop: 0, tool: 0 };
     const toolModule = TOOL_ROOTS.some((root) => repoPath.startsWith(root));
     const stopModule = STOP_MODULES.has(repoPath);
     const report = (kind, node) => {
@@ -229,12 +217,6 @@ export default {
       MemberExpression(node) {
         if (toolModule && node.property.name === "senderIsOwner") {
           report("tool", node.property);
-        } else if (
-          node.property.name === "assertCurrent" &&
-          node.object.type === "MemberExpression" &&
-          node.object.property.name === "operatorAccessAuthority"
-        ) {
-          report("recheck", node.property);
         }
       },
     };
