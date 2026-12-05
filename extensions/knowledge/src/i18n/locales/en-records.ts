@@ -191,7 +191,7 @@ export default {
   record: {
     unavailable: "Record unavailable",
     unavailableBody:
-      "This record can’t be opened in the current scope. No matching record was selected arbitrarily.",
+      "This record isn’t available in the store you’re viewing. Choose Recent or Browse to find another record.",
     aliases: "Also called",
     back: "← Knowledge",
     backLabel: "Back to Knowledge",

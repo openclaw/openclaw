@@ -338,3 +338,27 @@ it("explains the ranked search display limit when another page exists", async ()
     "OpenClaw shows up to 520 results per search. Narrow your search to focus the results.",
   );
 });
+
+it("points to Recent or Browse when the selected record is unavailable", async () => {
+  mount(
+    [],
+    [],
+    { record: "synthetic_missing" },
+    {
+      actions: {
+        record_detail: {
+          view: "content",
+          record: null,
+          content: { offset: 0, totalChars: 0, nextOffset: null },
+          issues: [],
+        },
+      },
+      page: { sessions: [], hasMore: false },
+      roster: [],
+    },
+  );
+  await shows("Record unavailable");
+  expect($(".knowledge-content .knowledge-empty p")?.textContent).toBe(
+    "This record isn’t available in the store you’re viewing. Choose Recent or Browse to find another record.",
+  );
+});
