@@ -6,7 +6,7 @@ import { resolveZstdCodec } from "./zstd-codec.js";
 
 // Cache data is rebuildable. Semantic changes get a new version; old rows are
 // ignored and rebuilt instead of normalized through a runtime compatibility path.
-export const USAGE_COST_ROLLUP_VERSION = 13;
+export const USAGE_COST_ROLLUP_VERSION = 14;
 const USAGE_COST_ROLLUP_FORMAT_VERSION = 1;
 export const USAGE_COST_ROLLUP_SCOPE = "session-cost-usage-rollup-v3";
 /**
@@ -95,6 +95,47 @@ export function decodeUsageCostRollupFacts(
   updatedAt: number,
   pricingFingerprint: string,
 ): UsageCostRollupFacts | undefined {
+  const facts = parseUsageCostRollupFacts(text, updatedAt);
+  return facts &&
+    (facts.pricingFingerprint === pricingFingerprint ||
+      facts.pricingFingerprint === USAGE_COST_UNPRICED_FINGERPRINT)
+    ? facts
+    : undefined;
+}
+
+/**
+ * Column values of the facts written with rollup update `updatedAt`, for SQL validity and
+ * freshness checks; `undefined` when the facts do not describe that update. Only SQLite
+ * checkpoints carry a mutation time and generation; JSONL sources leave them `null`.
+ */
+export function usageCostRollupFactColumns(
+  text: string | null,
+  updatedAt: number,
+):
+  | {
+      checkpointMtimeMs: number | null;
+      checkpointGeneration: string | null;
+      timed: number;
+      scannedAt: number;
+    }
+  | undefined {
+  const facts = parseUsageCostRollupFacts(text, updatedAt);
+  if (!facts) {
+    return undefined;
+  }
+  const { checkpoint } = facts;
+  return {
+    checkpointMtimeMs: checkpoint.kind === "sqlite" ? checkpoint.mtimeMs : null,
+    checkpointGeneration: checkpoint.kind === "sqlite" ? (checkpoint.generation ?? null) : null,
+    timed: facts.includesTimedUsage ? 1 : 0,
+    scannedAt: facts.scannedAt,
+  };
+}
+
+function parseUsageCostRollupFacts(
+  text: string | null,
+  updatedAt: number,
+): UsageCostRollupFacts | undefined {
   if (text === null) {
     return undefined;
   }
@@ -105,8 +146,7 @@ export function decodeUsageCostRollupFacts(
       record.version !== USAGE_COST_ROLLUP_VERSION ||
       record.format !== USAGE_COST_ROLLUP_FORMAT_VERSION ||
       record.updatedAt !== updatedAt ||
-      (record.pricingFingerprint !== pricingFingerprint &&
-        record.pricingFingerprint !== USAGE_COST_UNPRICED_FINGERPRINT) ||
+      typeof record.pricingFingerprint !== "string" ||
       !isRecord(record.checkpoint) ||
       (record.checkpoint.kind !== "jsonl" && record.checkpoint.kind !== "sqlite") ||
       typeof record.scannedAt !== "number" ||

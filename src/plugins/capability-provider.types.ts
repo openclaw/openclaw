@@ -372,6 +372,12 @@ export type WorkerProvider = {
   provisionBeforeInstallation?: boolean;
   /** Provider allocates a node host through the environment-owned enrollment callback. */
   requiresNodeEnrollment?: boolean;
+  /** Node.js target facts known locally, without commands, network, or credentials. */
+  resolveNodeRuntimeTarget?: (
+    profile: WorkerProfile,
+    machineClass?: string,
+    os?: string,
+  ) => { platform: string; arch?: string } | undefined;
   /** Prepare a pristine project before enrollment so it can be included in a reusable image. */
   supportsProjectPreparation?: (
     profile: WorkerProfile,

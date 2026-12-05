@@ -1,11 +1,19 @@
 import { spawnSync } from "node:child_process";
 // Check Openclaw Package Tarball tests cover check openclaw package tarball script behavior.
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { Header, type HeaderData, Pax } from "tar/raw";
+import { extractSync, Header, type HeaderData, Pax } from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
 import { LOCAL_BUILD_METADATA_DIST_PATHS } from "../../scripts/lib/local-build-metadata-paths.mts";
 import {
@@ -13,6 +21,7 @@ import {
   PACKAGE_LIFECYCLE_MARKER_CONTRACT_RELATIVE_PATH,
   PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH,
 } from "../../scripts/lib/package-lifecycle-marker.mjs";
+import { portableExtractionPathKey } from "../../scripts/lib/portable-extraction-path.mts";
 import { WORKSPACE_TEMPLATE_PACK_PATHS } from "../../scripts/lib/workspace-bootstrap-smoke.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -54,12 +63,12 @@ function writeCraftedTarball(
       ...data,
     };
     if (pax) {
-      blocks.push(new Pax({ ...headerData, ...pax }).encode());
+      blocks.push(Buffer.from(new Pax({ ...headerData, ...pax }).encode()));
     }
     const header = new Header(headerData);
     const headerBlock = Buffer.alloc(512);
     if (header.encode(headerBlock) && !pax) {
-      blocks.push(new Pax(headerData).encode());
+      blocks.push(Buffer.from(new Pax(headerData).encode()));
     }
     blocks.push(headerBlock, contents);
     const padding = contents.length % 512;
@@ -220,6 +229,16 @@ describe("check-openclaw-package-tarball", () => {
         },
       ],
       "tar entry is not world-readable (0600): package/package.json",
+    );
+  });
+
+  it("rejects a tarball that exceeds the decompression ratio bound", () => {
+    checkCraftedTarball(
+      [
+        { path: "package/package.json", type: "File", body: '{"name":"openclaw"}\n' },
+        { path: "package/bomb", type: "File", body: Buffer.alloc(8 * 1024 * 1024) },
+      ],
+      "package tarball exceeds the 1000:1 decompression ratio limit",
     );
   });
 
@@ -447,6 +466,20 @@ syncBuiltinESMExports();
     );
   });
 
+  it("rejects a ustar linkname field on regular files", () => {
+    checkCraftedTarball(
+      [
+        {
+          path: "package/package.json",
+          type: "File",
+          body: "{}\n",
+          linkpath: "package/target",
+        },
+      ],
+      "unsupported tar entry type File: package/package.json",
+    );
+  });
+
   it.each([
     {
       name: "multiple manifests",
@@ -506,12 +539,55 @@ syncBuiltinESMExports();
       error: "package tarball contains portable path collision: package/a:b, package/a\uF03Ab",
     },
     {
+      name: "Windows pipe collision",
+      entries: [
+        { path: "package/package.json", type: "File" as const, body: "{}\n" },
+        { path: "package/a|b", type: "File" as const, body: "one\n" },
+        { path: "package/a\uF07Cb", type: "File" as const, body: "two\n" },
+      ],
+      error: "package tarball contains portable path collision: package/a|b, package/a\uF07Cb",
+    },
+    {
+      name: "Windows question-mark collision",
+      entries: [
+        { path: "package/package.json", type: "File" as const, body: "{}\n" },
+        { path: "package/a?b", type: "File" as const, body: "one\n" },
+        { path: "package/a\uF03Fb", type: "File" as const, body: "two\n" },
+      ],
+      error: "package tarball contains portable path collision: package/a?b, package/a\uF03Fb",
+    },
+    {
       name: "manifest directory",
       entries: [{ path: "package/package.json/", type: "Directory" as const }],
       error: "package tarball must contain exactly one regular package/package.json (found 0)",
     },
   ])("rejects crafted archive with $name", ({ entries, error }) => {
     checkCraftedTarball(entries, error);
+  });
+
+  // Keep the two Unicode spellings in separate extraction roots because some
+  // filesystems treat them as the same file.
+  it.each([
+    "package/reserved|pipe.txt",
+    "package/reserved<less.txt",
+    "package/reserved>greater.txt",
+    "package/reserved?question.txt",
+    "package/reserved:colon.txt",
+    "package/caf\u00e9.txt",
+    "package/cafe\u0301.txt",
+  ])("matches tar 8's Windows extraction mapping for %s", (name) => {
+    const root = tempDirs.make("openclaw-package-tarball-winchars-");
+    const tarball = join(root, "crafted.tgz");
+    writeCraftedTarball(tarball, [{ path: name, type: "File", body: "x" }]);
+    const extractedRoot = join(root, "extracted");
+    mkdirSync(extractedRoot);
+    extractSync({ file: tarball, cwd: extractedRoot, platform: "win32" });
+    // The extracted names already carry tar's reserved-character mapping; only the
+    // key's own NFC and case folding are left to compare against.
+    const extractedKeys = listFilesRecursively(extractedRoot).map((file) =>
+      file.normalize("NFC").toLowerCase(),
+    );
+    expect(extractedKeys).toEqual([portableExtractionPathKey(name)]);
   });
 
   it("rejects private QA inventory entries omitted from package tarballs", () => {

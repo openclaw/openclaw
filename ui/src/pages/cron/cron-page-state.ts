@@ -243,6 +243,12 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     preparePanel();
     eventSource.sync();
+    // An open automation shows its latest result in its history, so that result is read.
+    const opened = cron.cronEditingJob;
+    const resultAtMs = opened?.state.lastMeaningfulResult?.atMs;
+    if (opened && resultAtMs !== undefined) {
+      context().sidebarAttention.markAutomationResultRead(opened.id, resultAtMs);
+    }
     projection.publish();
     // The state writer owns route admission; its DOM requests follow this publication's commit.
     onSettled(() => {

@@ -173,8 +173,9 @@ outside the Gateway's cgroup. When the root command exits, the unit stays loaded
 (`RemainAfterExit=yes`) with the real exit status, whatever that status is, so processes
 the command left running keep running in the unit's cgroup. `KillMode=control-group`
 lets `process kill` stop the entire tree through `systemctl --user stop` while the root
-runs. The registry releases the unit once its cgroup is empty; if those processes outlive
-the completed record, the empty unit stays loaded until the user manager restarts.
+runs. Clearing or expiring the completed command removes it from the process list.
+If its unit still holds processes, the log keeps its name so you can inspect their output.
+The registry releases the unit and removes the expired log once the cgroup is empty.
 On macOS, each durable command is a transient `ai.openclaw.durable-proc.<opaque id>` launchd job
 in the user's `gui/<uid>` domain, loaded from a plist under `$OPENCLAW_STATE_DIR/processes/`
 rather than `~/Library/LaunchAgents`, so it is never reloaded at login. launchd starts a
@@ -434,7 +435,7 @@ Actions:
 | `submit`    | Send Enter/carriage return to a PTY-backed session.                           |
 | `paste`     | Send literal text, optionally wrapped in bracketed paste mode.                |
 | `kill`      | Request termination, or return retained terminal facts if already finished.   |
-| `clear`     | Remove a finished retained session, including its durable record and log.     |
+| `clear`     | Remove a finished retained session and schedule its durable log for cleanup.  |
 | `remove`    | Kill if running, otherwise clear if finished.                                 |
 
 Notes:
@@ -455,7 +456,7 @@ Notes:
 - `process list` includes a derived `name` (command verb + target) for quick scans.
 - `process list`, `poll`, and `log` report `waitingForInput` only when the session still has writable stdin and has been idle longer than the input-wait threshold (default 15000 ms, `OPENCLAW_PROCESS_INPUT_WAIT_IDLE_MS`).
 - `process log` uses line-based `offset`/`limit`. When both are omitted, it returns the last 200 lines with a paging hint. When `offset` is set and `limit` isn't, it returns from `offset` to the end (not capped to 200).
-- `process poll` and `process log` distinguish output discarded at the aggregate retention cap from output merely omitted by the pending buffer or retained tail. Paged logs can inspect only the retained portion. When earlier output is saved, the note names the [output file](/tools/exec) or, for a durable command, its existing log. Workspace-only `read` can page a new durable log from the transcript that started the command. Older logs without a transcript owner stay outside the workspace. Clearing the durable process record also removes its log.
+- `process poll` and `process log` distinguish output discarded at the aggregate retention cap from output merely omitted by the pending buffer or retained tail. Paged logs can inspect only the retained portion. When earlier output is saved, the note names the [output file](/tools/exec) or, for a durable command, its existing log. Workspace-only `read` can page a new durable log from the transcript that started the command. Older logs without a transcript owner stay outside the workspace. On Linux, if the durable unit still holds processes when you clear the record, the log remains at its original path until the unit is empty.
 - `poll`'s `timeout` waits up to that many milliseconds before returning; values above 30000 are clamped to 30000. The wait ends as soon as the process owner records new output or completion.
 - Polling is for on-demand status, not wait-loop scheduling. If the work should happen later, use cron.
 

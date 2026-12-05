@@ -2,9 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Command } from "commander";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VoiceCallRuntime } from "./runtime-entry.js";
 import { normalizeVoiceCallConfig } from "./src/config.js";
+import { VoiceCallToolSchema } from "./src/tool-schema.js";
 import type { CallRecord } from "./src/types.js";
 
 let runtimeStub: VoiceCallRuntime;
@@ -392,23 +394,26 @@ it.each([Date.UTC(2026, 4, 2, 9, 18, 23), Number.POSITIVE_INFINITY])(
 );
 
 it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
-  "freezes invocation context for tool-created calls ($action)",
+  "keeps tool-created calls in the invoking agent's session scope ($action)",
   async (params) => {
     const tool = await activeTool({
       agentId: "support",
       sessionKey: "agent:support:discord:channel:general",
     });
-
-    await tool.execute("id", {
+    // Older tool calls may still send sessionKey; they are accepted and the field is ignored.
+    const args = {
       ...params,
       to: "+15550001234",
       requesterSessionKey: "agent:spoofed:requester",
-      sessionKey: "agent:support:voice:call-1",
-    });
+      sessionKey: "agent:support:main",
+    };
+    expect(Value.Check(VoiceCallToolSchema, args)).toBe(true);
+
+    await tool.execute("id", args);
 
     expect(runtimeStub.manager["initiateCall"]).toHaveBeenCalledWith(
       "+15550001234",
-      "agent:support:voice:call-1",
+      undefined,
       expect.objectContaining({
         agentId: "support",
         message: "Hello",
@@ -418,8 +423,8 @@ it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
   },
 );
 
-it("does not expose requester session identity to the model", () => {
-  expect(JSON.stringify(setup().tool().parameters)).not.toContain("requesterSessionKey");
+it("does not expose call or requester session keys to the model", () => {
+  expect(JSON.stringify(setup().tool().parameters)).not.toMatch(/sessionKey/i);
 });
 
 it("tells the initiating model where to put an ongoing call task", () => {
