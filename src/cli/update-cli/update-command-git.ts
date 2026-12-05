@@ -11,6 +11,7 @@ import { restoreInterruptedNpmPackageRootLink } from "../../infra/package-update
 import { hasNodeErrorCode } from "../../infra/path-guards.js";
 import { DEV_BRANCH, type UpdateChannel } from "../../infra/update-channels.js";
 import {
+  devTargetRaisesSchema,
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
 } from "../../infra/update-dev-target.js";
@@ -24,6 +25,7 @@ import {
   resolveGlobalInstallTarget,
   type ResolvedGlobalInstallTarget,
 } from "../../infra/update-global.js";
+import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
 import {
   DEFAULT_UPDATE_STEP_TIMEOUT_MS,
   UPDATE_RUNNER_TIMEOUT_MS,
@@ -477,7 +479,18 @@ export async function updateGitInstall(params: {
         await createSystemPackageOwnershipInspection(effectiveTimeout).assertUnowned(gitRoot);
         assertCurrent?.();
       },
-      inspectGitTarget: (target) => params.inspectGitTarget(target, installTarget ?? undefined),
+      inspectGitTarget: async (target) => {
+        if (
+          params.devTarget?.mode === "detached" &&
+          devTargetRaisesSchema(target.schemaVersions, params.devTarget.walk?.servingSchemas)
+        ) {
+          throw new UpdatePreMutationError(
+            "requires-release-trial",
+            "This fallback commit raises a database schema. Select it explicitly for a release trial instead of an in-place switch.",
+          );
+        }
+        await params.inspectGitTarget(target, installTarget ?? undefined);
+      },
       validateCandidate: params.validateCandidate,
     },
   });

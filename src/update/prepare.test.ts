@@ -286,6 +286,9 @@ describe("release preparation", () => {
         const switchOptions = { ...opts, fullIntegrityCheck: version === null };
         const prepared = await prepareUpdateCommand(switchOptions);
 
+        await git("commit", "--allow-empty", "-m", "captured upstream");
+        await git("push", remote, "HEAD:main");
+        const tip = (await git("rev-parse", "HEAD")).stdout.trim();
         await git("commit", "--allow-empty", "-m", "unrelated branch");
         await git("push", remote, "HEAD:other");
         // The selected branch need not have a remote-tracking ref.
@@ -298,7 +301,11 @@ describe("release preparation", () => {
         ]);
         await exec("git", ["-C", checkout, "update-ref", "-d", "refs/remotes/origin/main"]);
         const run = commands.runCommandWithTimeout;
+        const attemptedBuilds: string[][] = [];
         vi.spyOn(commands, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+          if (argv[0] === "pnpm" && (argv[1] === "install" || argv[1] === "build")) {
+            attemptedBuilds.push([...argv]);
+          }
           const result = await run(argv, options);
           if (argv.includes("fetch") && argv.includes("--no-recurse-submodules")) {
             expect(await readUpdateLock()).not.toBeNull();
@@ -307,7 +314,12 @@ describe("release preparation", () => {
           return result;
         });
         expect(await tryRunReleaseUpdateCommand(switchOptions, prepared)).toBe(false);
-        expect(prepared.devTarget).toEqual({ mode: "detached", ref: sha });
+        expect(attemptedBuilds).toEqual([]);
+        expect(prepared.devTarget).toEqual({
+          mode: "detached",
+          ref: tip,
+          walk: { older: [sha], servingSchemas: schemas },
+        });
         expect(await readTrial()).toBeNull();
         expect(await listUpdateRunsAsync()).toEqual([]);
         expect(

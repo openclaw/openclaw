@@ -385,6 +385,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions) {
     if (result?.status === "in-place") {
       return {
         sha: result.sha,
+        walk: result.walk,
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       };
     }

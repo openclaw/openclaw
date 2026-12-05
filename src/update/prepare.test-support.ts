@@ -85,10 +85,12 @@ export async function repository(
       name: "openclaw",
       version: version ?? undefined,
       engines: { node: engine },
+      packageManager: "pnpm@10.0.0",
       scripts: { build: "node build.cjs", "ui:build": "node ui.cjs" },
       ...(schemaVersions ? { openclaw: { schemaVersions } } : {}),
     }),
   );
+  await fs.writeFile(path.join(source, ".gitignore"), "dist/\nsteps.txt\nui-builds.txt\n");
   await fs.writeFile(path.join(source, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
   await fs.writeFile(path.join(source, "pnpm-workspace.yaml"), "packages: [.]\n");
   if (releaseAware) {
@@ -112,7 +114,7 @@ export async function repository(
   );
   await fs.writeFile(
     path.join(source, "ui.cjs"),
-    "const fs=require('node:fs'); fs.appendFileSync('ui-builds.txt', 'ui\\n'); fs.writeFileSync('dist/ui-built', 'ready');",
+    "const fs=require('node:fs'); fs.appendFileSync('ui-builds.txt', 'ui\\n'); fs.writeFileSync('dist/ui-built', 'ready'); fs.mkdirSync('dist/control-ui/assets',{recursive:true}); fs.writeFileSync('dist/control-ui/assets/ui.js', 'export {};'); fs.writeFileSync('dist/control-ui/index.html', '<script type=module src=\"./assets/ui.js\"></script>');",
   );
   await git("add", ".");
   await git("commit", "-m", "fixture");

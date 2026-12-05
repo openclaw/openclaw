@@ -166,7 +166,7 @@ export async function tryRunReleaseUpdateCommand(
       prepared.devTarget =
         devTarget?.mode === "tracked"
           ? { ...devTarget, upstreamSha: legacy.sha }
-          : { mode: "detached", ref: legacy.sha };
+          : { mode: "detached", ref: legacy.sha, ...(legacy.walk ? { walk: legacy.walk } : {}) };
       prepared.timeoutMs = legacy.timeoutMs;
       return legacyRoute(owned || (await hasReleaseUpdateOwner(env)));
     }

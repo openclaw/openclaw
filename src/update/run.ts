@@ -17,11 +17,10 @@ import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
-import { withInstallWorkspace } from "../infra/install-source-utils.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
-import type { DevUpdateTarget } from "../infra/update-dev-target.js";
+import type { DevUpdateTarget, DevUpdateWalk } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
@@ -36,6 +35,7 @@ import type {
   UpdateRunStep,
 } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
+import { updateRunStepsFromResultStep } from "../infra/update-run-step.js";
 import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import {
@@ -44,6 +44,7 @@ import {
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
+import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
@@ -58,12 +59,7 @@ import {
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkNodeNpm, preflight } from "./preflight.js";
-import {
-  buildGitWorktree,
-  prepareGit,
-  type BuiltGitWorktree,
-  type PrepareResult,
-} from "./prepare-git.js";
+import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
   captureServingRelease,
@@ -138,13 +134,13 @@ export async function prepareUpdate(params: {
   timeoutMs?: number;
   /** `--accept-capabilities`: plugin maintenance may accept widened plugin capabilities. */
   acceptCapabilities?: boolean;
-}): Promise<UpdateRunOutcome | { status: "in-place"; sha: string }> {
+}): Promise<UpdateRunOutcome | { status: "in-place"; sha: string; walk?: DevUpdateWalk }> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
-  const buildFirstDevCandidate = Boolean(
+  const qualifyDev = Boolean(
     params.firstDevSwitch && !params.firstDevSwitch.devTarget && !params.sha && !params.tag,
   );
-  const selectionDeadline = buildFirstDevCandidate
+  const selectionDeadline = qualifyDev
     ? deadline
     : Date.now() + (params.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS);
   let started = !params.firstDevSwitch;
@@ -351,22 +347,6 @@ export async function prepareUpdate(params: {
       }
       gitCheckout = destination.kind === "git" ? destination.checkout : undefined;
       staging = await allocateStaging(destination, prefix);
-      const firstDevTrialSupported = async (target: GitUpdateTarget) => {
-        const route = await devSwitchRoute(target, serving, remainingMs());
-        const supported =
-          route !== "in-place" && (await gitTargetSupportsReleaseUpdates(target, remainingMs()));
-        remainingMs();
-        if (!supported && route === "requires-trial") {
-          throw new UpdatePreMutationError(
-            "release-updates-unsupported",
-            "This commit raises a database schema but cannot start a release trial. The current installation was not switched.",
-          );
-        }
-        if (supported && params.firstDevSwitch?.refusal) {
-          throw new UpdatePreMutationError("unsupported-option", params.firstDevSwitch.refusal);
-        }
-        return supported;
-      };
       const checkTarget = async (target: UpdateTarget) => {
         // Keep the final check: access can change after campaign admission.
         if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
@@ -387,32 +367,25 @@ export async function prepareUpdate(params: {
           throw new UpdatePreMutationError(checked.reason, checked.message);
         }
       };
-      // A first switch does not own a ledger row or channel setting until the installer is known.
-      const buildSteps: UpdateRunStep[] = [];
-      const onStep = async (name: string, status: "in_progress" | "completed") => {
-        const step: UpdateRunStep = {
-          step: `prepare:${name}`,
-          status,
-          ...(status === "in_progress" ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
-        };
-        if (started) {
-          await recordStep(step);
-        } else {
-          buildSteps.push(step);
+      const admitsTrial = async (target: GitUpdateTarget) => {
+        const route = await devSwitchRoute(target, serving, remainingMs());
+        const supported =
+          route !== "in-place" && (await gitTargetSupportsReleaseUpdates(target, remainingMs()));
+        remainingMs();
+        if (!supported && route === "requires-trial") {
+          throw new UpdatePreMutationError(
+            "release-updates-unsupported",
+            "This commit raises a database schema but cannot start a release trial. The current installation was not switched.",
+          );
         }
+        if (supported && params.firstDevSwitch?.refusal) {
+          throw new UpdatePreMutationError("unsupported-option", params.firstDevSwitch.refusal);
+        }
+        return supported;
       };
-      const stagingPath = staging.path;
-      const gitBuildOptions = (target: GitUpdateTarget) => ({
-        ...target,
-        runningRoot,
-        staging: stagingPath,
-        node,
-        env,
-        timeoutMs: remainingMs(),
-        onStep,
-      });
-      let selectedBuild: BuiltGitWorktree | undefined;
-      let trialSupported: boolean | undefined;
+      const buildSteps: UpdateStepResult[] = [];
+      let qualified: Extract<PrepareResult, { ok: true }> | undefined;
+      let supported: boolean | undefined;
       let target: UpdateTarget;
       try {
         target = await resolveTarget({
@@ -424,46 +397,34 @@ export async function prepareUpdate(params: {
           sha: params.sha,
           timeoutMs: remainingMs(),
           staging: staging.path,
-          buildDevCandidate: buildFirstDevCandidate
-            ? async (candidate) => {
-                trialSupported = await firstDevTrialSupported(candidate);
-                if (trialSupported) {
-                  await checkTarget(candidate);
-                }
-                const built = await withInstallWorkspace("dev-candidate-", (state) =>
-                  buildGitWorktree({
-                    ...gitBuildOptions(candidate),
-                    runningRoot: trialSupported ? runningRoot : undefined,
-                    env: {
-                      ...env,
-                      OPENCLAW_HOME: state,
-                      OPENCLAW_STATE_DIR: state,
-                      OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
-                      OPENCLAW_AGENT_DIR: path.join(state, "agent"),
-                    },
-                  }),
-                );
-                remainingMs();
-                if (built.ok) {
-                  selectedBuild = built;
-                  return;
-                }
-                const error = new UpdatePreMutationError(
-                  built.buildFailure === "insufficient-space"
-                    ? "preflight-insufficient-space"
-                    : built.reason,
-                  built.stderrTail,
-                );
-                if (built.buildFailure !== "failed") {
-                  throw error;
-                }
-                buildSteps.push({
-                  step: `prepare:${candidate.sha.slice(0, 12)}`,
-                  status: "failed",
-                  detail: sliceUtf16Safe(stripAnsi(built.stderrTail), -UPDATE_RUN_TEXT_LIMIT),
-                  endedAtMs: Date.now(),
-                });
-                return error;
+          release: qualifyDev
+            ? {
+                env,
+                node,
+                steps: buildSteps,
+                admit: async (candidate) => {
+                  supported = await admitsTrial(candidate);
+                  if (supported) {
+                    await checkTarget(candidate);
+                  }
+                  return supported;
+                },
+                finish: async (sha, checkout, root, builtEnv) => {
+                  const result = await prepareGit({
+                    sha,
+                    checkout,
+                    runningRoot,
+                    replayedRoot: root,
+                    staging: path.dirname(root),
+                    node,
+                    timeoutMs: remainingMs(),
+                    builtEnv,
+                  });
+                  if (!result.ok) {
+                    throw new UpdatePreMutationError(result.reason, result.stderrTail);
+                  }
+                  qualified = result;
+                },
               }
             : undefined,
           onReplaySkipped: async (detail) => {
@@ -480,8 +441,12 @@ export async function prepareUpdate(params: {
           : await fail("no-target", `No update target: ${formatErrorMessage(error)}`);
       }
       if (params.firstDevSwitch && target.kind === "git") {
-        if (!(trialSupported ?? (await firstDevTrialSupported(target)))) {
-          return { status: "in-place", sha: target.sha };
+        if (!(supported ?? (await admitsTrial(target)))) {
+          return {
+            status: "in-place",
+            sha: target.sha,
+            ...(target.walk ? { walk: { ...target.walk, servingSchemas: serving.schemas } } : {}),
+          };
         }
         await params.firstDevSwitch.start();
         started = true;
@@ -497,8 +462,10 @@ export async function prepareUpdate(params: {
           ...(target.kind === "git" ? { sha: target.sha } : {}),
         },
       });
-      for (const step of buildSteps) {
-        await recordStep(step);
+      for (const step of buildSteps.filter((entry) => entry.name.startsWith("preflight-"))) {
+        for (const receipt of updateRunStepsFromResultStep(step)) {
+          await recordStep(receipt);
+        }
       }
       if (
         target.kind === "package" &&
@@ -522,7 +489,7 @@ export async function prepareUpdate(params: {
       const releases = path.join(prefix, "releases");
       const globalPackage =
         install.kind === "package" && !runningRoot.startsWith(releases + path.sep);
-      if (!selectedBuild) {
+      if (!qualified) {
         await checkTarget(target);
       }
       if (
@@ -535,9 +502,26 @@ export async function prepareUpdate(params: {
           `This commit predates release updates. In your OpenClaw Git checkout, run: git checkout ${target.sha} && pnpm install --frozen-lockfile && pnpm build && pnpm ui:build. The current version is still running.`,
         );
       }
+      const onStep = async (name: string, status: "in_progress" | "completed") => {
+        await recordStep({
+          step: `prepare:${name}`,
+          status,
+          ...(status === "in_progress" ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
+        });
+      };
       const prepared: PrepareResult =
         target.kind === "git"
-          ? await prepareGit(selectedBuild ?? gitBuildOptions(target))
+          ? (qualified ??
+            (await prepareGit({
+              checkout: target.checkout,
+              runningRoot,
+              sha: target.sha,
+              replayedRoot: target.replayedRoot,
+              staging: staging.path,
+              node,
+              timeoutMs: remainingMs(),
+              onStep,
+            })))
           : await preparePackage({
               spec: target.spec,
               archivePath: target.archivePath,

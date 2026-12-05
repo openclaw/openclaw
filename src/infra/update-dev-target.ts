@@ -1,13 +1,28 @@
 import { safeParseJson, stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
+import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
+
+/** The first switch hands the in-place installer only the unused part of its fetched window. */
+export type DevUpdateWalk = {
+  older: string[];
+  replayFrom?: string;
+  servingSchemas?: OpenClawSchemaVersions;
+};
+
+export function devTargetRaisesSchema(
+  next?: OpenClawSchemaVersions,
+  before?: OpenClawSchemaVersions,
+) {
+  return Boolean(next && before && (next.state > before.state || next.agent > before.agent));
+}
 
 const UPDATE_DEV_TARGET_REF_ENV = "OPENCLAW_UPDATE_DEV_TARGET_REF";
 const TRACKED_DEV_TARGET_PREFIX = "openclaw-dev-target:v1:";
 const MAX_TRACKED_DEV_TARGET_PAYLOAD_LENGTH = 4096;
 
 export type DevUpdateTarget =
-  | { mode: "detached"; ref: string }
+  | { mode: "detached"; ref: string; walk?: DevUpdateWalk }
   | { mode: "tracked"; upstreamRef: string; upstreamSha: string };
 
 export type TrackedDevUpdateTarget = Extract<DevUpdateTarget, { mode: "tracked" }>;

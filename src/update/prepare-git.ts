@@ -12,7 +12,6 @@ import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
 import {
-  classifyPreflightFailure,
   gitCandidateWorktreeArgv,
   prepareCandidateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
@@ -22,11 +21,9 @@ import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 
-export type BuiltGitWorktree = { ok: true; releaseRoot: string };
-type PrepareFailure = { ok: false; reason: string; stderrTail: string };
 export type PrepareResult =
-  | (BuiltGitWorktree & { buildId?: string; version: string })
-  | PrepareFailure;
+  | { ok: true; releaseRoot: string; buildId?: string; version: string }
+  | { ok: false; reason: string; stderrTail: string };
 
 const IROH_CRATE = "crates/openclaw-iroh-node";
 const IROH_BUILD_STEP = "build:iroh";
@@ -80,34 +77,29 @@ async function selectIrohArtifact(
   return {};
 }
 /** One deadline includes fetch, dependencies and the full build, including opt-in iroh. */
-export async function buildGitWorktree(params: {
+export async function prepareGit(params: {
   checkout: string;
-  /** A release retains its serving native binding; a legacy handoff does not publish this tree. */
-  runningRoot?: string;
+  runningRoot: string;
   sha: string;
   staging: string;
   replayedRoot?: string;
+  builtEnv?: NodeJS.ProcessEnv;
   node: string;
-  env?: NodeJS.ProcessEnv;
   timeoutMs: number;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
-}): Promise<
-  BuiltGitWorktree | (PrepareFailure & { buildFailure?: "failed" | "insufficient-space" })
-> {
+}): Promise<PrepareResult> {
   const releaseRoot = params.replayedRoot ?? path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
-  const baseEnv = params.env ?? process.env;
   const env = {
-    ...baseEnv,
+    ...process.env,
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     OPENCLAW_UPDATE_RESTART_CMD: "",
     sourceRuntimePrepared: "false", // Detached candidates do not prepare installed-source artifacts.
     GIT_COMMIT: params.sha,
-    PATH: `${path.dirname(params.node)}${path.delimiter}${baseEnv.PATH ?? ""}`,
+    PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,
   };
   const steps: UpdateStepResult[] = [];
   let reason = "fetch-failed";
-  let buildFailure: "failed" | "insufficient-space" | undefined;
   let cleanupManager: (() => Promise<void>) | undefined;
   let restoreWorkspace: (() => Promise<void>) | undefined;
   const remaining = () => {
@@ -156,22 +148,6 @@ export async function buildGitWorktree(params: {
       await params.onStep?.(name, "in_progress");
       const result = await runCommand(argv, { cwd, env: commandEnv, timeoutMs: remaining() });
       if (result.code !== 0 || result.killed || result.signal) {
-        const failure = classifyPreflightFailure({
-          stdoutTail: result.stdout,
-          stderrTail: result.stderr,
-        });
-        if (
-          failure === "insufficient-space" ||
-          (name === "build" &&
-            result.termination === "exit" &&
-            !result.killed &&
-            !result.signal &&
-            !result.outputLimitExceeded &&
-            result.code !== 130 &&
-            result.code !== 143)
-        ) {
-          buildFailure = failure;
-        }
         throw new Error(result.stderr || result.stdout || `${name} exited ${result.code}`);
       }
       await params.onStep?.(name, "completed");
@@ -193,42 +169,45 @@ export async function buildGitWorktree(params: {
       const argv = gitCandidateWorktreeArgv(params.checkout, releaseRoot, params.sha);
       await run("worktree", argv, params.checkout);
     }
-    // The target's packageManager pin selects pnpm; installers leave no global pnpm on PATH.
-    reason = "package-manager-unavailable";
-    const manager = await resolveUpdateBuildManager(runCommand, releaseRoot, remaining(), env, {
-      timeoutMs: remaining(),
-    });
-    if (manager.kind !== "resolved" || manager.manager !== "pnpm") {
-      throw new Error(
-        `Could not provide the target's pnpm (${manager.kind === "resolved" ? manager.manager : manager.reason}). Install pnpm or enable Corepack, then retry the update.`,
-      );
-    }
-    cleanupManager = manager.cleanup;
-    const candidate = await prepareCandidateCommandEnv(
-      "pnpm",
-      manager.env ?? env,
-      releaseRoot,
-      runCommand,
-      remaining(),
-    );
-    restoreWorkspace = candidate.restoreWorkspace;
-    const pnpmEnv = candidate.env;
-    await run(
-      "install",
-      [
+    let pnpmEnv = params.builtEnv;
+    if (!pnpmEnv) {
+      // The target's packageManager pin selects pnpm; installers leave no global pnpm on PATH.
+      reason = "package-manager-unavailable";
+      const manager = await resolveUpdateBuildManager(runCommand, releaseRoot, remaining(), env, {
+        timeoutMs: remaining(),
+      });
+      if (manager.kind !== "resolved" || manager.manager !== "pnpm") {
+        throw new Error(
+          `Could not provide the target's pnpm (${manager.kind === "resolved" ? manager.manager : manager.reason}). Install pnpm or enable Corepack, then retry the update.`,
+        );
+      }
+      cleanupManager = manager.cleanup;
+      const candidate = await prepareCandidateCommandEnv(
         "pnpm",
+        manager.env ?? env,
+        releaseRoot,
+        runCommand,
+        remaining(),
+      );
+      restoreWorkspace = candidate.restoreWorkspace;
+      pnpmEnv = candidate.env;
+      await run(
         "install",
-        "--frozen-lockfile",
-        ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
-      ],
-      releaseRoot,
-      pnpmEnv,
-    );
-    await run("build", ["pnpm", "build"], releaseRoot, pnpmEnv);
+        [
+          "pnpm",
+          "install",
+          "--frozen-lockfile",
+          ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
+        ],
+        releaseRoot,
+        pnpmEnv,
+      );
+      await run("build", ["pnpm", "build"], releaseRoot, pnpmEnv);
+    }
     reason = IROH_BUILD_STEP + "-failed";
     const binary = irohNativeBinaryName();
     const iroh = await selectIrohArtifact(
-      params.runningRoot ? [params.runningRoot, params.checkout] : [],
+      [params.runningRoot, params.checkout],
       releaseRoot,
       binary,
       async (cwd, args) => {
@@ -290,32 +269,7 @@ export async function buildGitWorktree(params: {
         );
       }
     }
-    return { ok: true, releaseRoot };
-  } catch (error) {
-    return {
-      ok: false,
-      reason,
-      stderrTail: formatErrorMessage(error).slice(-8192),
-      ...(buildFailure ? { buildFailure } : {}),
-    };
-  } finally {
-    try {
-      await restoreWorkspace?.();
-    } finally {
-      await cleanupManager?.();
-    }
-  }
-}
-
-export async function prepareGit(
-  params: Parameters<typeof buildGitWorktree>[0] | BuiltGitWorktree,
-): Promise<PrepareResult> {
-  const built = "ok" in params ? params : await buildGitWorktree(params);
-  if (!built.ok) {
-    return built;
-  }
-  const { releaseRoot } = built;
-  try {
+    reason = "metadata-failed";
     const version = await readPackageVersion(releaseRoot);
     if (!version) {
       throw new Error("Prepared release has no package version.");
@@ -323,10 +277,12 @@ export async function prepareGit(
     const buildId = await readBuiltGatewayBuildId(releaseRoot);
     return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
   } catch (error) {
-    return {
-      ok: false,
-      reason: "metadata-failed",
-      stderrTail: formatErrorMessage(error).slice(-8192),
-    };
+    return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
+  } finally {
+    try {
+      await restoreWorkspace?.();
+    } finally {
+      await cleanupManager?.();
+    }
   }
 }

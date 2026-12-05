@@ -6,15 +6,21 @@ import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-sou
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
-import type { DevUpdateTarget } from "../infra/update-dev-target.js";
+import {
+  devTargetRaisesSchema,
+  type DevUpdateTarget,
+  type DevUpdateWalk,
+} from "../infra/update-dev-target.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   resolveGlobalInstallSpec,
 } from "../infra/update-global.js";
 import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { isFailedUpdateStep } from "../infra/update-run-step.js";
+import { resolveGitUpdateCommandEnv } from "../infra/update-runner-git-commands.js";
 import { selectGitCandidate } from "../infra/update-runner-git-preflight.js";
 import { readGitTargetSchemaVersions } from "../infra/update-runner-git-schema.js";
+import { createGitCandidateReader } from "../infra/update-runner-git-steps.js";
 import { fetchGitUpdateTarget, selectChannelTag } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
@@ -31,6 +37,7 @@ export type GitUpdateTarget = {
   sha: string;
   version?: string;
   replayedRoot?: string;
+  walk?: DevUpdateWalk;
   schemaVersions?: OpenClawSchemaVersions;
   engines: { node?: string };
 };
@@ -87,7 +94,7 @@ export async function devSwitchRoute(
     return "in-place";
   }
   // Either database can raise its reader floor. The trial's schema preflight also checks the other one.
-  if (next.state > before.state || next.agent > before.agent) {
+  if (devTargetRaisesSchema(next, before)) {
     return "requires-trial";
   }
   const order = compareSemverStrings(target.version ?? null, serving.version);
@@ -143,7 +150,7 @@ export async function gitTargetSupportsReleaseUpdates(
 }
 
 /** Resolve once; preparation and engine checks consume the same pinned target. */
-export async function resolveTarget(params: {
+type ResolveTargetOptions = {
   kind: UpdateTarget["kind"];
   channel: UpdateChannel;
   checkout?: string;
@@ -153,9 +160,17 @@ export async function resolveTarget(params: {
   timeoutMs?: number;
   /** The release worktree or package archive lives here through preparation. */
   staging?: string;
-  buildDevCandidate?: (target: GitUpdateTarget) => Promise<Error | undefined>;
+  release?: {
+    env: NodeJS.ProcessEnv;
+    node: string;
+    steps: UpdateStepResult[];
+    admit: (target: GitUpdateTarget) => Promise<boolean>;
+    finish: (sha: string, checkout: string, root: string, env: NodeJS.ProcessEnv) => Promise<void>;
+  };
   onReplaySkipped?: (message: string) => Promise<void>;
-}): Promise<UpdateTarget> {
+};
+
+export async function resolveTarget(params: ResolveTargetOptions): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;
   if (params.kind === "package") {
     if (params.sha) {
@@ -225,27 +240,51 @@ export async function resolveTarget(params: {
     throw new Error("unsupported_git_channel");
   }
   const checkout = params.checkout;
+  return params.release
+    ? withInstallWorkspace("dev-candidate-", (state) =>
+        resolveGitTarget(params, checkout, timeoutMs, state),
+      )
+    : resolveGitTarget(params, checkout, timeoutMs);
+}
+
+async function resolveGitTarget(
+  params: ResolveTargetOptions,
+  checkout: string,
+  timeoutMs: number,
+  state?: string,
+): Promise<GitUpdateTarget> {
+  const release = params.release;
+  const env =
+    release && state
+      ? resolveGitUpdateCommandEnv({
+          ...release.env,
+          PATH: `${path.dirname(release.node)}${path.delimiter}${release.env.PATH ?? ""}`,
+          OPENCLAW_HOME: state,
+          OPENCLAW_STATE_DIR: state,
+          OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
+          OPENCLAW_AGENT_DIR: path.join(state, "agent"),
+          OPENCLAW_UPDATE_IN_PROGRESS: "1",
+          OPENCLAW_UPDATE_RESTART_CMD: "",
+          sourceRuntimePrepared: "false",
+        })
+      : undefined;
   const deadline = Date.now() + timeoutMs;
   const runCommand: RunStepOptions["runCommand"] = (argv, options) =>
     runCommandWithTimeout(argv, {
       ...options,
+      env: options.env ?? env,
       timeoutMs: Math.min(options.timeoutMs ?? timeoutMs, Math.max(1, deadline - Date.now())),
       killProcessTree: true,
     });
-  const git = async (args: string[], allowMissing = false) => {
-    const result = await runCommand(gitCommandArgv(checkout, args), {});
-    if (result.termination === "exit" && !result.killed && !result.signal) {
-      if (result.code === 0) {
-        return result.stdout.trim();
-      }
-      if (allowMissing && result.code === 1) {
-        return "";
-      }
-    }
-    throw new Error(`git ${args[0]} failed: ${result.stderr.slice(-8192)}`);
-  };
-  const steps: UpdateStepResult[] = [];
-  const step = (name: string, argv: string[], cwd: string): RunStepOptions => ({
+  const git = createGitCandidateReader(checkout, runCommand, timeoutMs);
+  const steps: UpdateStepResult[] = release?.steps ?? [];
+  const step = (
+    name: string,
+    argv: string[],
+    cwd: string,
+    commandEnv?: NodeJS.ProcessEnv,
+  ): RunStepOptions => ({
+    env: commandEnv ?? env,
     name,
     argv,
     cwd,
@@ -274,7 +313,8 @@ export async function resolveTarget(params: {
     }
     throw new Error(steps.findLast(isFailedUpdateStep)?.stderrTail || "Git target fetch failed.");
   }
-  const readTarget = async (sha: string, replayedRoot?: string): Promise<GitUpdateTarget> => {
+  let cached: GitUpdateTarget | undefined;
+  const readTarget = async (sha: string): Promise<GitUpdateTarget> => {
     const manifest = await readGitTargetSchemaVersions({
       runCommand,
       root: checkout,
@@ -288,23 +328,24 @@ export async function resolveTarget(params: {
       kind: "git",
       checkout,
       sha,
-      replayedRoot,
       version: manifest.version,
       engines: { node: manifest.nodeEngine ?? undefined },
       schemaVersions: manifest.schemaVersions,
     };
   };
+  let admitted = false;
+  let revision: { sha: string; replayedRoot?: string; walk?: DevUpdateWalk };
   if (!params.sha && !params.tag && params.channel === "dev") {
-    const build = params.buildDevCandidate;
-    let builtTarget: GitUpdateTarget | undefined;
     const selected = await selectGitCandidate({
       gitRoot: checkout,
-      artifactRoot: checkout,
+      artifactRoot: state ?? checkout,
+      frozenLockfile: Boolean(release),
+      sourceRuntimePrepared: false,
       devTarget,
       ...fetched,
       needsCheckoutMain: true,
       beforeRuntimeVerified: false,
-      defaultCommandEnv: undefined,
+      defaultCommandEnv: env,
       runCommand,
       timeoutMs,
       steps,
@@ -312,14 +353,17 @@ export async function resolveTarget(params: {
       workStep: step,
       selection: {
         staging: params.staging,
-        git,
         onReplaySkipped: params.onReplaySkipped,
-        build:
-          build &&
-          (async (sha, worktree) => {
-            builtTarget = await readTarget(sha, worktree);
-            return build(builtTarget);
-          }),
+        release: release && {
+          admit: async (sha) => {
+            if (cached?.sha !== sha) {
+              cached = await readTarget(sha);
+              admitted = await release.admit(cached);
+            }
+            return admitted;
+          },
+          finish: (sha, root, candidateEnv) => release.finish(sha, checkout, root, candidateEnv),
+        },
       },
     });
     if (selected.status !== "ok") {
@@ -331,16 +375,25 @@ export async function resolveTarget(params: {
           : failed?.failureFacts?.[0]?.message || failed?.stderrTail || selected.reason,
       );
     }
-    return builtTarget ?? (await readTarget(selected.candidateSha, selected.replayedRoot));
+    revision = {
+      sha: selected.candidateSha,
+      replayedRoot: selected.replayedRoot,
+      walk: selected.walk,
+    };
+  } else {
+    const ref =
+      params.sha ??
+      params.tag ??
+      (params.channel === "dev"
+        ? null
+        : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
+    if (!ref) {
+      throw new Error("No Git release is available for this channel.");
+    }
+    revision = { sha: await git(["rev-parse", "--verify", `${ref}^{commit}`]) };
   }
-  const ref =
-    params.sha ??
-    params.tag ??
-    (params.channel === "dev"
-      ? null
-      : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
-  if (!ref) {
-    throw new Error("No Git release is available for this channel.");
-  }
-  return readTarget(await git(["rev-parse", "--verify", `${ref}^{commit}`]));
+  return {
+    ...(cached?.sha === revision.sha ? cached : await readTarget(revision.sha)),
+    ...revision,
+  };
 }
