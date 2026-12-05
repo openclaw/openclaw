@@ -64,7 +64,7 @@ const enOpenClawId = {
     error_devices:
       "OpenClaw couldn’t load your signed-in devices. Close and reopen Signed-in devices to try again.",
     error_remove:
-      "Could not confirm that access was removed. Check Signed-in devices before trying again.",
+      "OpenClaw couldn’t confirm that access was removed. Check whether the device still appears in Signed-in devices before trying again.",
     error_approval:
       "Could not confirm the approval. Check Signed-in devices. If the new browser has access, remove its access before starting a new request.",
     error_saveKit: "Could not save the kit this way. Use another option or copy it.",

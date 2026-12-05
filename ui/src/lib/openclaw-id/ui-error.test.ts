@@ -48,8 +48,8 @@ describe("OpenClaw ID display errors", () => {
   });
 
   it("does not infer causes or success from arbitrary prose or shared codes", () => {
-    expect(openClawIdUiError(new Error("issuer_invalid: all fine"), "remove").message).toContain(
-      "Could not confirm",
+    expect(openClawIdUiError(new Error("issuer_invalid: all fine"), "remove").message).toBe(
+      "OpenClaw couldn’t confirm that access was removed. Check whether the device still appears in Signed-in devices before trying again.",
     );
     expect(openClawIdUiError(refusal("malformed", "certificate expired")).message).toContain(
       "request could not be accepted",
