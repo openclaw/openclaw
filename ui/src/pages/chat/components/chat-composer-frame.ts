@@ -558,7 +558,9 @@ export function createChatComposerContext(
     submitPending: props.submitPending,
     connected: props.connected,
     draft: visibleDraft,
-    hasAttachments: !props.suggestionComposer && Boolean(props.attachments?.length),
+    hasAttachments:
+      !props.suggestionComposer &&
+      Boolean(props.attachments?.some((attachment) => !attachment.workContext)),
     videoPreparationStatus: props.attachmentReads?.videoPreparationStatus,
     preparingAttachments:
       (props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) > 0,

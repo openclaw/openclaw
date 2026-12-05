@@ -19,6 +19,7 @@ import type { PaneLayoutData } from "./chat-pane-layout-view.tsx";
 import { filesJump, type createChatPaneRails } from "./chat-pane-rails.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
 import { renderSidebarRegion } from "./chat-pane-sidebar-layout.ts";
+import { workspaceLinkPresentation } from "./chat-pane-workspace-links.ts";
 import { hasTerminalRunStatus } from "./chat-run-working.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createChatToolIcons, type PluginToolIcons } from "./chat-tool-icon-controller.ts";
@@ -255,16 +256,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
             }
           }
         : undefined,
-      onOpenWorkspaceFile: chatProps.onOpenWorkspaceFile
-        ? (target) => {
-            const result = chatProps.onOpenWorkspaceFile?.(target);
-            // The native file owner admits the preview synchronously before its async read.
-            if (state.connected && state.client) {
-              this.onSidebarPanelOpened("workspace");
-            }
-            return result;
-          }
-        : undefined,
+      ...workspaceLinkPresentation(state, () => this.onSidebarPanelOpened("workspace"), chatProps),
       onOpenWorkspace: () => openPanelSlot("workspace"),
       onOpenSessionDiff: chatProps.onOpenSessionDiff
         ? () => {
