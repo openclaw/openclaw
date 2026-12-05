@@ -23,6 +23,7 @@ import {
 } from "../plugins/capability-consent.js";
 import { isUnavailableClawHubTarget } from "../plugins/clawhub-error-codes.js";
 import { buildClawHubPluginInstallRecordFields } from "../plugins/clawhub-install-records.js";
+import { resolveBundledPluginSourceRoot } from "../plugins/dev-source-root.js";
 import { enableExplicitlySelectedPluginInConfig } from "../plugins/enable.js";
 import {
   installWithSourceFallback,
@@ -121,7 +122,7 @@ function resolveGitDirectoryMarker(dir: string): string | null {
   }
 }
 
-function hasTrustedGitWorkspace(root: string): boolean {
+function hasGitWorkspace(root: string): boolean {
   const realRoot = resolveRealDirectory(root);
   if (!realRoot) {
     return false;
@@ -190,17 +191,13 @@ function formatPortableLocalPath(localPath: string, workspaceDir?: string): stri
 
 function resolveLocalPath(params: {
   entry: OnboardingPluginInstallEntry;
-  workspaceDir?: string;
-  allowLocal: boolean;
+  roots: readonly string[];
 }): string | null {
-  if (!params.allowLocal) {
-    return null;
-  }
   const raw = params.entry.install.localPath?.trim();
   if (!raw) {
     return null;
   }
-  const bases = resolveLocalPluginRoots(params.workspaceDir)
+  const bases = params.roots
     .map(resolveRealDirectory)
     .filter((base): base is string => base !== null);
   for (const base of bases) {
@@ -640,9 +637,21 @@ export async function ensureOnboardingPluginInstalled(
       }),
     );
   }
-  const allowLocal = resolveLocalPluginRoots(workspaceDir).some(hasTrustedGitWorkspace);
+  const localRoots = resolveLocalPluginRoots(workspaceDir);
   const bundledLocalPath = resolveBundledLocalPath({ entry, workspaceDir });
-  const localPath = bundledLocalPath ?? resolveLocalPath({ entry, workspaceDir, allowLocal });
+  const sourceRoot = entry.trustedSourceLinkedOfficialInstall
+    ? resolveBundledPluginSourceRoot()
+    : null;
+  const sourceLinkedLocalPath = sourceRoot
+    ? resolveLocalPath({ entry, roots: [sourceRoot] })
+    : null;
+  const localPath =
+    bundledLocalPath ??
+    sourceLinkedLocalPath ??
+    (localRoots.some(hasGitWorkspace) ? resolveLocalPath({ entry, roots: localRoots }) : null);
+  // A Git checkout offers a local choice, but cannot silently replace an official install.
+  const allowDefaultLocal =
+    !entry.trustedSourceLinkedOfficialInstall || Boolean(bundledLocalPath || sourceLinkedLocalPath);
   const rawClawHubSpec = entry.install.clawhubSpec?.trim();
   const clawhubSpec =
     rawClawHubSpec && parseClawHubPluginSpec(rawClawHubSpec) ? rawClawHubSpec : null;
@@ -658,9 +667,9 @@ export async function ensureOnboardingPluginInstalled(
     const remoteDefault = (): InstallChoice =>
       resolvePluginInstallSources(entry.install)[0]?.source ?? "skip";
     if (!hasRemoteSpec) {
-      return localPath ? "local" : "skip";
+      return localPath && allowDefaultLocal ? "local" : "skip";
     }
-    if (!localPath) {
+    if (!localPath || !allowDefaultLocal) {
       return remoteDefault();
     }
     if (bundledLocalPath) {
@@ -714,7 +723,11 @@ export async function ensureOnboardingPluginInstalled(
               ...(safeLocalPath ? { hint: safeLocalPath } : {}),
             });
           }
-          if (autoConfirmSingleSource && options.length === 1) {
+          if (
+            autoConfirmSingleSource &&
+            options.length === 1 &&
+            (options[0]!.value !== "local" || allowDefaultLocal)
+          ) {
             return options[0]!.value;
           }
           options.push({ value: "skip", label: t("common.skipForNow") });
@@ -751,7 +764,7 @@ export async function ensureOnboardingPluginInstalled(
             const capabilityConsent = await prepareManagedPluginArtifactConsentHandler({
               config: cfg,
               source: "path",
-              spec: npmSpec ?? selectedPath,
+              spec: selectedPath,
               onCapabilityConsent: consent.onCapabilityConsent,
               beforePersistentEffect,
             });

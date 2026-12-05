@@ -229,6 +229,7 @@ describe("ensureOnboardingPluginInstalled", () => {
     runCommandWithTimeout.mockReset();
     vi.stubEnv("OPENCLAW_ALLOW_PLUGIN_INSTALL_OVERRIDES", undefined);
     vi.stubEnv("OPENCLAW_PLUGIN_INSTALL_OVERRIDES", undefined);
+    vi.stubEnv("OPENCLAW_DEV_SOURCE_ROOT", undefined);
     withTimeout.mockImplementation(async <T>(promise: Promise<T>) => await promise);
     prepareManagedPluginArtifactConsentHandler.mockResolvedValue({
       onBeforePluginArtifactCommit: async () => {},
@@ -366,7 +367,7 @@ describe("ensureOnboardingPluginInstalled", () => {
         const pending = runInstall(
           installEntry(
             source === "local"
-              ? { localPath: artifactDir }
+              ? { localPath: artifactDir, npmSpec, defaultChoice: "local" }
               : source === "clawhub"
                 ? { clawhubSpec }
                 : { npmSpec },
@@ -393,6 +394,11 @@ describe("ensureOnboardingPluginInstalled", () => {
         if (consentRequired) {
           expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initialValue: false }));
           expect([...note.mock.calls, ...log.mock.calls].flat().join("\n")).toContain("demo.write");
+          if (source === "local") {
+            expect([...note.mock.calls, ...log.mock.calls].flat().join("\n")).toContain(
+              `Source: path: ${await fs.realpath(artifactDir)}`,
+            );
+          }
         }
         if (source !== "local") {
           expect(committed).toBe(shouldInstall);
@@ -1016,6 +1022,88 @@ describe("ensureOnboardingPluginInstalled", () => {
       expect(error).toHaveBeenCalledWith(
         "Plugin install failed: demo-plugin is disabled (blocked by allowlist).",
       );
+    }));
+
+  it.each([undefined, "dev"] as const)(
+    "keeps an unrelated checkout out of automatic official installs on %s",
+    (channel) =>
+      withTestDir({ prefix: "openclaw-official-local-choice-" }, async (temp) => {
+        const { workspaceDir } = await localWorkspace(temp);
+        installers.npm.mockResolvedValueOnce(installedPlugin({}));
+        const result = await runInstall(
+          installEntry(
+            { localPath: "plugins/demo", npmSpec: "@demo/plugin@1.2.3", defaultChoice: "local" },
+            { trustedSourceLinkedOfficialInstall: true },
+          ),
+          choose("npm", { progress: progress(), note: vi.fn(async () => {}) }),
+          {
+            cfg: channel ? { update: { channel } } : {},
+            promptInstall: false,
+            workspaceDir,
+          },
+        );
+        expect(result.installed).toBe(true);
+        expect(installRecord()).toMatchObject({ source: "npm", spec: "@demo/plugin@1.2.3" });
+        expect(result.cfg.plugins?.load?.paths).toBeUndefined();
+      }),
+  );
+
+  it("prefers the selected development source for automatic official local installs", () =>
+    withTestDir({ prefix: "openclaw-official-source-choice-" }, async (temp) => {
+      const { workspaceDir } = await localWorkspace(temp);
+      const sourceRoot = path.join(temp, "source");
+      const sourcePlugin = path.join(sourceRoot, "plugins", "demo");
+      await fs.mkdir(sourcePlugin, { recursive: true });
+      await fs.mkdir(path.join(sourceRoot, "src"));
+      await fs.mkdir(path.join(sourceRoot, "extensions"));
+      await fs.writeFile(path.join(sourceRoot, "package.json"), '{"name":"openclaw"}');
+      vi.stubEnv("OPENCLAW_DEV_SOURCE_ROOT", sourceRoot);
+      const result = await runInstall(
+        installEntry(
+          { localPath: "plugins/demo", npmSpec: "@demo/plugin@1.2.3", defaultChoice: "local" },
+          { trustedSourceLinkedOfficialInstall: true },
+        ),
+        choose("local"),
+        { promptInstall: false, workspaceDir },
+      );
+      expect(result.installed).toBe(true);
+      expect(installRecord()).toMatchObject({
+        source: "path",
+        installPath: await fs.realpath(sourcePlugin),
+      });
+      expect(installers.npm).not.toHaveBeenCalled();
+    }));
+
+  it("keeps an explicitly selected local path available for an official catalog entry", () =>
+    withTestDir({ prefix: "openclaw-official-explicit-local-" }, async (temp) => {
+      const { workspaceDir, realPluginDir } = await localWorkspace(temp);
+      const result = await runInstall(
+        installEntry(
+          { localPath: "plugins/demo", npmSpec: "@demo/plugin@1.2.3", defaultChoice: "local" },
+          { trustedSourceLinkedOfficialInstall: true },
+        ),
+        choose("local"),
+        { workspaceDir },
+      );
+      expect(result.installed).toBe(true);
+      expect(installRecord()).toMatchObject({ source: "path", installPath: realPluginDir });
+    }));
+
+  it("asks before using an unrelated local-only official entry", () =>
+    withTestDir({ prefix: "openclaw-official-local-only-" }, async (temp) => {
+      const { workspaceDir } = await localWorkspace(temp);
+      const select = vi.fn(async () => "skip" as const);
+      const result = await runInstall(
+        installEntry(
+          { localPath: "plugins/demo", defaultChoice: "local" },
+          { trustedSourceLinkedOfficialInstall: true },
+        ),
+        { select } as never,
+        { autoConfirmSingleSource: true, workspaceDir },
+      );
+      expect(result).toEqual(notInstalled("skipped"));
+      expect(select).toHaveBeenCalledOnce();
+      expect(recordPluginInstall).not.toHaveBeenCalled();
     }));
 
   it.each([
