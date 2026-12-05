@@ -16,6 +16,10 @@ describe("Markdown hex colors", () => {
       "#000000",
       "#FFFFFF",
     ]);
+    expect([...fragment.querySelectorAll("[tabindex='0']")].map((el) => el.textContent)).toEqual([
+      "#178969",
+      "#000000",
+    ]);
     for (const image of swatches(fragment)) {
       expect(image.alt).toBe("");
       expect(image.getAttribute("aria-hidden")).toBe("true");
@@ -65,21 +69,6 @@ describe("Markdown hex colors", () => {
         "#126126",
       ]);
       expect(fragment.textContent?.trim()).toBe(source.replaceAll("**", ""));
-    }
-  });
-
-  it("keeps a bold list-item number plain without suppressing colors in the description or later prose", () => {
-    const source = "- **#123456**, use #178969.\n\nThe accent is #aabbcc.";
-    for (const html of [
-      toSanitizedMarkdownHtml(source),
-      toStreamingMarkdownParts(source).join(""),
-    ]) {
-      const fragment = htmlFragment(html);
-      expect(fragment.querySelector("li strong")?.textContent).toBe("#123456");
-      expect(swatches(fragment).map((image) => image.parentElement?.textContent)).toEqual([
-        "#178969",
-        "#aabbcc",
-      ]);
     }
   });
 

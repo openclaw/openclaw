@@ -182,6 +182,25 @@
   user-select: none;
 }
 
+.markdown-hex-color[tabindex] {
+  position: relative;
+  margin: 0;
+  font-weight: inherit;
+  cursor: help;
+
+  > img {
+    position: absolute;
+    inset-block-end: 100%;
+    inset-inline-start: 0;
+    visibility: hidden;
+  }
+
+  &:focus > img,
+  &:hover > img {
+    visibility: visible;
+  }
+}
+
 .chat-text :where(p, ul, ol, pre, blockquote, table, details, .markdown-table) {
   margin: 0;
 }

@@ -24,7 +24,7 @@ function qualifiedRepository(prefix: string) {
 export function installMarkdownGitHubRefs(markdownParser: MarkdownIt): void {
   markdownParser.core.ruler.before("web-link-classes", "github-item-refs", (state) => {
     let inHeading = false;
-    for (const [blockIndex, blockToken] of state.tokens.entries()) {
+    for (const blockToken of state.tokens) {
       if (blockToken.type === "heading_open") {
         inHeading = true;
       } else if (blockToken.type === "heading_close") {
@@ -34,12 +34,6 @@ export function installMarkdownGitHubRefs(markdownParser: MarkdownIt): void {
       if (inHeading || blockToken.type !== "inline" || !children) {
         continue;
       }
-      // A bold item number followed by a comma labels the list entry, not a color.
-      const listItemLabel =
-        state.tokens[blockIndex - 2]?.type === "list_item_open" &&
-        /^(\*\*|__)#\d+\1,\s/.test(blockToken.content)
-          ? children.find((child) => child.content)
-          : undefined;
       const contexts = new Map<
         Token,
         { run: { content: string; scannedTo: number }; offset: number }
@@ -114,7 +108,7 @@ export function installMarkdownGitHubRefs(markdownParser: MarkdownIt): void {
                       ?.repository
                   : undefined);
               if (!repository) {
-                if (!keyword && token !== listItemLabel) {
+                if (!keyword) {
                   return null;
                 }
                 const reference = new state.Token("text", "", 0);
