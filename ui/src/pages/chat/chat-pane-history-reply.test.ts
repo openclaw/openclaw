@@ -577,7 +577,7 @@ it.each([
     parts: [
       {
         ...cappedOriginal,
-        __openclaw: { ...cappedOriginal.__openclaw, truncatedField: "content" },
+        __openclaw: { ...cappedOriginal["__openclaw"], truncatedField: "content" },
       },
     ],
   },
