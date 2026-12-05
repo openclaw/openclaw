@@ -84,9 +84,9 @@ function sourceFactColumns(rollupKey: string, facts: string | null, updatedAt: n
 }
 
 /**
- * Session facts for sources that have none yet, from the entry of their window's session
- * (`bindSessionUsageSourceFacts`), a page of sources at a time. Sources whose session is gone
- * keep none; the entry writer keeps the facts current after this.
+ * Session facts for sources that have none yet, from the live entry of their window's session
+ * (`bindSessionUsageSourceFacts`), a page of sources at a time. Sources whose session or entry
+ * is gone keep none; the entry writer keeps the facts current after this.
  */
 function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly number[]) {
   const kysely = getNodeSqliteKysely<
@@ -101,6 +101,7 @@ function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly 
           .innerJoin("session_windows as window", "window.session_id", "source.session_id")
           .innerJoin("session_nodes as node", "node.session_key", "window.session_key")
           .select(["source.source_id", "node.session_key", "node.entry_json"])
+          .where("node.entry_valid", "=", 1)
           .where("source.family_key", "is", null)
           .where("source.source_id", ">", after)
           .$if(ids !== undefined, (query) => query.where("source.source_id", "in", ids!))
@@ -115,9 +116,9 @@ function fillSessionUsageSourceFacts(db: EngineConnection, sourceIds?: readonly 
           continue;
         }
         if (isRecord(entry)) {
-          // SAFETY: the binder normalizes every field it reads from the stored entry.
           const facts = bindSessionUsageSourceFacts(
             row.session_key,
+            // SAFETY: the binder normalizes every field it reads from the stored entry.
             entry as Parameters<typeof bindSessionUsageSourceFacts>[1],
           );
           executeSqliteQuerySync(

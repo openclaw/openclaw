@@ -3,6 +3,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it } from "vitest";
 import {
+  deleteSessionEntryLifecycle,
   persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
@@ -461,12 +462,13 @@ it("keeps each usage source's applied seq and session facts, and fills stores wr
 
     // The entry writer keeps the facts current when sharing changes.
     await upsertSessionEntryCore(
-      { agentId, sessionKey: "agent:main:dashboard:by-agent", sessionId: "by-agent" },
+      { agentId, sessionKey: "agent:main:dashboard:by-agent", storePath },
       { sessionId: "by-agent", updatedAt: now + 1, visibility: "draft" },
     );
     expect(facts()[0]).toMatchObject({ session_id: "by-agent", private: 1 });
 
-    // A store written by a build without the columns gets them filled on the next usage write.
+    // A store written by a build without the columns gets them filled on the next usage write,
+    // except for a session whose entry was deleted while its transcript was kept.
     db.exec(
       ["applied_seq", "agent_id", "created_actor_type", "created_actor_id", "private", "family_key"]
         .map((column) => `ALTER TABLE session_usage_sources DROP COLUMN ${column};`)
@@ -478,7 +480,14 @@ it("keeps each usage source's applied seq and session facts, and fills stores wr
     expect(filled).toMatchObject([
       { ...expected[0], private: 1 },
       expected[1],
-      expected[2],
+      {
+        session_id: "draft",
+        agent_id: null,
+        created_actor_type: null,
+        created_actor_id: null,
+        private: null,
+        family_key: null,
+      },
       { session_id: "later", agent_id: "main", private: 0 },
     ]);
     for (const row of filled) {
