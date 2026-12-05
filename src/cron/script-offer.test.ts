@@ -60,6 +60,29 @@ describe("compareCronJobWithScript", () => {
     await expect(runScript(offer!.script, "96 errors: 0\n")).rejects.toThrow();
   });
 
+  it("keeps an unseen exception on the agent even when every recorded decision matches", () => {
+    const offerFor = (message: string) => {
+      const candidate = { ...job, message };
+      const definition = scriptEvidenceDefinition(candidate);
+      return compareCronJobWithScript(
+        candidate,
+        history([72, 93, 81, 87, 70, 92, 77, 88]).map(({ entry, evidence }) => ({
+          entry,
+          evidence: { ...evidence, definition },
+        })),
+      );
+    };
+    const prompt = job.message.replace(
+      "say so",
+      "say so, like: Disk usage is 91%, above the 85% limit",
+    );
+    expect(offerFor(prompt)?.checkedRuns).toBe(6);
+    expect(
+      offerFor(prompt.replace("85, say so", "85 except at exactly 90%, say so")),
+    ).toBeUndefined();
+    expect(offerFor(prompt + " Maintenance windows are silent.")).toBeUndefined();
+  });
+
   it("makes no offer from quiet runs, past a run it could not check, or after an edit", () => {
     expect(compareCronJobWithScript(job, history([62, 70, 55, 67, 60]))).toBeUndefined();
 

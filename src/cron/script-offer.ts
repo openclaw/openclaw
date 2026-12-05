@@ -1,7 +1,7 @@
 /**
  * Compares a scheduled agent job's recorded choices with the one-command script that could
  * replace it. A run whose whole tool use was one `exec` that printed a single number records that
- * call and the number; history reads check the one limit the job's instructions name against them.
+ * call and the number; an offer needs the whole decision to be one comparison and every run to agree.
  * Nothing here calls a tool or the model.
  */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -31,12 +31,30 @@ const REPLAYED_EXEC_ARGS = new Set(["command", "workdir", "env", "timeoutSeconds
 const IGNORED_EXEC_ARGS = new Set(["title", "yieldMs"]);
 /** Recording the outcome is what a script's return value does; every other action reads or changes state. */
 const IGNORED_AUTOMATION_ACTIONS = new Set(["record_result"]);
-/**
- * Longer phrases first, so "at or above" never reads as "above". A number that goes on
- * ("85,000", "85k") is not read as a shorter limit.
- */
-const LIMIT_PATTERN =
-  /\b(at or above|at least|at or below|at most|greater than|more than|higher than|exceeds?|above|over|less than|lower than|below|under)\s+(-?\d+(?:\.\d+)?)(?![\d,.]*\d|[a-z])/gi;
+// Instructions for performing the one recorded call. Nothing here changes when to alert.
+const REPLAY_DIRECTIONS = new Set([
+  "make exactly one direct exec tool call",
+  "use the printed result, then give your final reply immediately",
+  "do not repeat the call, invoke another tool, or add optional arguments",
+]);
+// These are scalar names, not arbitrary prose before the comparator: "twice the reading"
+// and "Monday and the reading" would each change what the script has to compute.
+const READING_NAME =
+  /(?:the )?(?:it|(?:printed |returned )?(?:reading|number|value|result|output)|(?:(?:archive|buffer|cpu|disk|export|import|memory|orchard|queue|spool|storage|supplier) )*(?:usage|depth|backlog|count|price|quote|temperature))/;
+const COMPARISON =
+  /at or above|at least|at or below|at most|greater than|more than|higher than|exceeds?|above|over|less than|lower than|below|under/;
+const NUMBER = /-?\d+(?:\.\d+)?/;
+const UNIT = /(?:\s*%|\s*°[CF]| (?:jobs?|items?|units?|seconds?|bytes|USD(?: per unit)?))?/;
+const CONDITION = new RegExp(
+  `^(?:${READING_NAME.source} (?:is )?)?(${COMPARISON.source}) (${NUMBER.source})${UNIT.source}$`,
+  "i",
+);
+// An unquoted example is usable only if its entire text describes a sample number, not a rule.
+const EXAMPLE_REPLY = new RegExp(
+  `(?:^|,? )(?:like|example reply): ${READING_NAME.source} is ${NUMBER.source}${UNIT.source}` +
+    `(?:, (?:above|below) the ${NUMBER.source}${UNIT.source} limit)?$`,
+  "i",
+);
 const LIMIT_OPERATORS: Record<string, ">" | ">=" | "<" | "<="> = {
   "at or above": ">=",
   "at least": ">=",
@@ -144,12 +162,49 @@ function runChoice(entry: CronRunLogEntry): "alert" | "quiet" | undefined {
 type Limit = { operator: ">" | ">=" | "<" | "<="; value: number };
 type Rule = { args: Record<string, unknown>; limit: Limit };
 
-/** Limits the instructions state with their comparison, such as "above 85" or "at least 3". */
-function namedLimits(message: string): Limit[] {
-  return [...message.matchAll(LIMIT_PATTERN)].map((match) => ({
-    operator: LIMIT_OPERATORS[match[1]!.toLowerCase()] ?? ">",
-    value: Number(match[2]),
-  }));
+/**
+ * A command or reply example can contain numbers without being a decision. An unrecognized
+ * instruction, even in a separate sentence, could be another one.
+ */
+function instructedLimit(message: string, args: Record<string, unknown>): Limit | undefined {
+  let limit: Limit | undefined;
+  let hasCommand = false;
+  for (const part of message.trim().split(/(?<=\.)\s+|;\s+|[\r\n]+/)) {
+    const sentence = part.trim().replace(/\.$/, "");
+    const command = /^(?:use exec to )?run (?:this exact (?:read-only )?command: )?(.+)$/i.exec(
+      sentence,
+    )?.[1];
+    if (command) {
+      if (hasCommand || command.replace(/^`(.+)`$/, "$1") !== args.command) {
+        return undefined;
+      }
+      hasCommand = true;
+      continue;
+    }
+    if (
+      sentence === `Its entire arguments object is: ${JSON.stringify(args)}` ||
+      REPLAY_DIRECTIONS.has(sentence.toLowerCase()) ||
+      /^(?:otherwise,? (?:stay quiet|(?:reply|return)(?: only)? NO_REPLY)|if there is nothing to report, return only NO_REPLY)$/i.test(
+        sentence,
+      ) ||
+      /^for an alert, say (?:“[^”]*”|"[^"]*")(?: with N replaced by the reading)?$/i.test(sentence)
+    ) {
+      continue;
+    }
+    const decision = sentence.replace(EXAMPLE_REPLY, "");
+    if (!decision && decision !== sentence) {
+      continue;
+    }
+    const condition =
+      /^(?:alert|notify)(?: me)? (?:(?:if|when) )?(.+)$/i.exec(decision)?.[1] ??
+      /^(?:if|when) (.+), (?:say so|alert|notify(?: me)?)$/i.exec(decision)?.[1];
+    const match = condition && CONDITION.exec(condition);
+    if (!match || limit) {
+      return undefined;
+    }
+    limit = { operator: LIMIT_OPERATORS[match[1]!.toLowerCase()] ?? ">", value: Number(match[2]) };
+  }
+  return limit;
 }
 
 function readValue(run: RunFacts, rule: Pick<Rule, "args">): number | undefined {
@@ -169,31 +224,6 @@ function decide(limit: Limit, value: number): "alert" | "quiet" {
           ? value < bound
           : value <= bound;
   return alert ? "alert" : "quiet";
-}
-
-/** The command whose reading the named limit explains over the most runs, once quiet runs and alerts both appear. */
-function fitRule(runs: RunFacts[], limit: Limit): Rule | undefined {
-  let best: { rule: Rule; points: number } | undefined;
-  const commands = new Map<string, Record<string, unknown>>();
-  for (const { reading } of runs) {
-    if (reading) {
-      commands.set(JSON.stringify(reading.args), reading.args);
-    }
-  }
-  for (const args of commands.values()) {
-    const points = runs.flatMap((run) => {
-      const value = readValue(run, { args });
-      return value === undefined ? [] : [{ value, choice: run.choice }];
-    });
-    const choices = new Set(points.map((point) => point.choice));
-    if (choices.size < 2 || points.length <= (best?.points ?? 0)) {
-      continue;
-    }
-    if (points.every((point) => decide(limit, point.value) === point.choice)) {
-      best = { rule: { args, limit }, points: points.length };
-    }
-  }
-  return best?.rule;
 }
 
 /** Reuses the agent's latest alert wording when it shows the reading as a number of its own. */
@@ -251,12 +281,6 @@ export function compareCronJobWithScript(
   history: Array<{ entry: CronRunLogEntry; evidence?: CronScriptEvidence }>,
 ): CronScriptOffer | undefined {
   const definition = scriptEvidenceDefinition(job);
-  // A second limit is a second condition this one-comparison script would drop.
-  const limits = new Map(namedLimits(job.message).map((named) => [JSON.stringify(named), named]));
-  const [limit] = limits.values();
-  if (limits.size !== 1 || !limit) {
-    return undefined;
-  }
   // Runs from an earlier version of the instructions or tools describe a different task.
   const runs = history.flatMap(({ entry, evidence }): RunFacts[] => {
     const choice = runChoice(entry);
@@ -271,28 +295,28 @@ export function compareCronJobWithScript(
         ]
       : [];
   });
-  // Each run is judged only by what the runs before it showed, so agreement is never the
-  // rule restating the history it was fitted on.
+  // Every run must have used the same command. Bind any literal command/arguments in the prompt
+  // to that call, not to a command guessed from the wording.
+  const args = runs.at(-1)?.reading?.args;
+  const limit = args && instructedLimit(job.message, args);
+  if (!args || !limit || job.sessionTarget !== "isolated") {
+    return undefined;
+  }
+  const rule = { args, limit };
+  const earlierChoices = new Set<RunFacts["choice"]>();
   const checked: RunFacts[] = [];
-  for (const [index, run] of runs.entries()) {
-    const earlier = fitRule(runs.slice(index + 1), limit);
-    if (!earlier) {
-      continue;
-    }
-    const value = readValue(run, earlier);
-    if (value === undefined || decide(earlier.limit, value) !== run.choice) {
+  for (const run of runs.toReversed()) {
+    const value = readValue(run, rule);
+    if (value === undefined || decide(limit, value) !== run.choice) {
       return undefined;
     }
-    checked.push(run);
+    // Only count a run as held out once earlier readings demonstrated both outcomes.
+    if (earlierChoices.size === 2) {
+      checked.push(run);
+    }
+    earlierChoices.add(run.choice);
   }
-  const rule = fitRule(runs, limit);
-  // Runs too old to be judged still need their reading: one that lacks it may have done more.
-  if (
-    !rule ||
-    checked.length < MIN_CHECKED_RUNS ||
-    job.sessionTarget !== "isolated" ||
-    runs.some((run) => readValue(run, rule) === undefined)
-  ) {
+  if (checked.length < MIN_CHECKED_RUNS) {
     return undefined;
   }
   const tokens = checked.flatMap((run) => (run.tokens === undefined ? [] : [run.tokens]));
