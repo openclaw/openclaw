@@ -68,7 +68,7 @@ it.each([
     }
     expect(connections.manage).toBeUndefined();
     expect(en.agentTools.githubVerify).toBeUndefined();
-    expect(t("githubPublication.failedAttempt")).toBe("Couldn’t publish. Try again.");
+    expect(t("githubPublication.failedAttempt")).toBe("Review failed publication");
     expect(t("sessionHovercard.agentNotepad")).toBe("Task progress");
     expect(t("sessionHovercard.states.open")).toBe("Open");
     expect(t("sessionHovercard.checks.passing")).toBe("CI-Prüfungen erfolgreich");

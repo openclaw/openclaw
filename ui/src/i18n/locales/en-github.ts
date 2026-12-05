@@ -112,7 +112,7 @@ const enGitHub = {
     publishAs: "Publish as @{account}",
     account: "Publication account",
     newAction: en.githubPublication.newAction,
-    failedAttempt: "Couldn’t publish. Try again.",
+    failedAttempt: "Review failed publication",
     capacity: en.githubPublication.capacity,
     confirm: "Confirm original publication",
     check: "Check publication",
