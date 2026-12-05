@@ -2200,7 +2200,7 @@ EOF
       node_binary_has_safe_sqlite() { return 0; }
       node() { printf 'v%s\\n' "$fixture_version"; }
       npm() {
-        [[ "$*" == 'view openclaw@extended-stable engines.node --fetch-timeout=5000 --fetch-retries=0 --global' ]] || exit 91
+        [[ "$*" == 'view openclaw@extended-stable engines.node --fetch-timeout=5000 --fetch-retries=0 --global --no-json' ]] || exit 91
         [[ -n "$fixture_engine" ]] || return 1
         printf '%s\\n' "$fixture_engine"
       }
