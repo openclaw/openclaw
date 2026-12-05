@@ -70,27 +70,31 @@ export function createSessionEventReplyDelivery(params: {
     deliveryAmbiguous: boolean;
     deliveryError?: string;
     summary?: string;
+    readonly channelRoute: DeliveryContext | undefined;
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
     deliveryAttempted: false,
     deliveryAmbiguous: false,
+    get channelRoute() {
+      if (params.options.deliver === false || params.target()?.deliver === false) {
+        return undefined;
+      }
+      const route = params.route();
+      // Internal/WebChat transcript results are not evidence of a transport send.
+      return route?.channel && route.channel !== INTERNAL_MESSAGE_CHANNEL ? route : undefined;
+    },
     async deliver(payload, kind) {
       await params.prepareCurrent();
       if (kind === "final" && payload.text) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
+      const route = state.channelRoute;
       if (
-        params.options.deliver === false ||
-        params.target()?.deliver === false ||
+        !route ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
         (kind === "final" && params.sourceReplyDelivered())
       ) {
-        return;
-      }
-      const route = params.route();
-      if (!route?.channel || route.channel === INTERNAL_MESSAGE_CHANNEL) {
-        // Internal/WebChat transcript results are not evidence of a transport send.
         return;
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
