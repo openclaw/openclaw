@@ -27,7 +27,7 @@ interactive content such as a 3D viewer or a code block.
 A deliberate edge swipe opens the full drawer while your finger is still down,
 rather than holding a partly clipped sidebar over the conversation. Short drags
 and vertical scrolling leave navigation closed. In the mobile browser, opening
-**Automations**, **ClawHub**, **Systems**, or **Workboard** from the rail or
+**Automations**, **Customize**, **Systems**, or **Workboard** from the rail or
 **Pages** keeps the drawer open so you can use that section's list. Tap outside
 the drawer to close it and see the page underneath.
 
@@ -1027,6 +1027,8 @@ permissions, including the admin requirement for an explicit **Full access** cho
 <a id="projects-tab" />
 
 **Projects tab.** The Sessions page's **Projects** tab, between **Sessions** and **Worktrees**, lists every project the connection can see, with its type, checkout location (at `operator.write`), and the named roles it is shared with. Admins register projects from **Register project**: **Browse folders on this computer** registers a Git checkout on the Gateway host, and **Clone from GitHub** clones a repository URL into the Gateway-managed projects area. Select a project to see its source, rename it, or remove it; removing a Gateway-managed clone can also delete its checkout, which the Gateway refuses while a session or managed worktree still references it. **Shared with roles** shows one switch per role in `gateway.roles.definitions`. Admin roles and roles with `operator.write` can use every project and stay on; roles that cannot start sessions stay off; a role whose `projects` is `"*"` uses all projects. Other switches add or remove the project ID in that role's [`projects` grant](/gateway/operator-scopes#project-grants) through the same configuration write as Settings, so they are disabled when the Gateway configuration is read-only; turning off a role's last project removes its `projects` field. The switches show explicit shares only: roles without `operator.write` can also use public GitHub repositories, and a project they can use only through a share always opens in a new Worktree. Agent workspaces follow each role's `agents` list instead. Writers see the tab read-only, and the New Session project picker offers admins **Manage projects** to open it. When a restricted role has no shared projects, the picker says so; connections without `operator.write` do not see **Browse folders**, because browsing Gateway folders requires that scope.
+
+If you open **Projects** while the Gateway is disconnected and the list has not loaded, the tab waits for the connection instead of reporting an empty list. Projects load automatically when the Gateway reconnects.
 
 You can also register an existing checkout through the
 [Gateway CLI](/cli/gateway/query#gateway-call-%3Cmethod%3E). Registration requires

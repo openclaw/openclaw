@@ -145,6 +145,7 @@ const enSettings = {
         web: "Web",
         memory: "Memory",
         sessions: "Sessions",
+        github: "GitHub",
         ui: "UI",
         messaging: "Messaging",
         automation: "Automation",

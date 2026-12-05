@@ -191,6 +191,7 @@ const read: SessionRowReadView = {
   hasMembership: () => false,
   memberAccess: () => undefined,
   readChildVisibility: (...args) => visibility.read(...args),
+  readLinkedSubagentWork: activity.readLinkedSubagentWork,
   readChildActivity: (record, clock, excluded, revision) =>
     activity.read(record, metadata.current, clock, excluded, revision),
   present: (record, options) => {

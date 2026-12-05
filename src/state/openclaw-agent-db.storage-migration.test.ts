@@ -520,33 +520,42 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
   });
 });
 
-it("advances and restores only SQLite metadata for PostgreSQL transcript search", async () => {
-  const withFixture = migrationFixture({
-    predecessor: 45,
-    target: 46,
-    scope: ["schema_meta"],
-    seed(db) {
-      db.exec(getOpenClawAgentMigrationSchema(45));
-      seedVersion(db, 45);
-      db.exec(
-        `${insertNodes}; INSERT INTO cache_entries (scope,key,blob,updated_at) VALUES ('unrelated','bytes',X'00FF',1); ANALYZE;`,
-      );
-    },
-  });
-  await withFixture(
-    "transcript-search.sqlite",
-    async ({ database: db, migrate, restore }) => {
-      await migrate("rollback");
-      expectVersion(db, 45);
-      await restore(() => readRow(db, "SELECT * FROM schema_meta"));
-      expectVersion(db, 45);
-      await migrate();
-      expectVersion(db, 46);
-      expect(readExistingAgentSchemaMeta(db)?.minReader).toBe(45);
-    },
-    "state",
-  );
-});
+it.each([45, 46])(
+  "advances and restores only SQLite metadata for PostgreSQL search from schema %i",
+  async (predecessor) => {
+    const target = predecessor + 1;
+    const withFixture = migrationFixture({
+      predecessor,
+      target,
+      scope: ["schema_meta"],
+      seed(db) {
+        db.exec(getOpenClawAgentMigrationSchema(predecessor));
+        seedVersion(db, predecessor);
+        if (predecessor === 46) {
+          db.exec(
+            "ALTER TABLE schema_meta ADD COLUMN min_reader INTEGER; UPDATE schema_meta SET min_reader = 45",
+          );
+        }
+        db.exec(
+          `${insertNodes}; INSERT INTO cache_entries (scope,key,blob,updated_at) VALUES ('unrelated','bytes',X'00FF',1); ANALYZE;`,
+        );
+      },
+    });
+    await withFixture(
+      "transcript-search.sqlite",
+      async ({ database: db, migrate, restore }) => {
+        await migrate("rollback");
+        expectVersion(db, predecessor);
+        await restore(() => readRow(db, "SELECT * FROM schema_meta"));
+        expectVersion(db, predecessor);
+        await migrate();
+        expectVersion(db, target);
+        expect(readExistingAgentSchemaMeta(db)?.minReader).toBe(45);
+      },
+      "state",
+    );
+  },
+);
 
 it("restores the pre-upgrade session rows and v44 shape without reverting unrelated writes", async () => {
   await archiveUndoFixture(

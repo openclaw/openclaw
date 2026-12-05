@@ -53,6 +53,8 @@ export type ChatAttachment = {
   /** UI-local context that must remain coupled to its annotated screenshot. */
   browserAnnotation?: BrowserAnnotationAttachment;
   selectionAnnotation?: ChatSelectionAnnotation;
+  /** Context-only plugin reference; sends carry it as work context, never as a file. */
+  workContext?: ChatWorkContext;
 };
 
 // Shared payload contract: draft and outbox storage must not import each other's runtime.
@@ -271,6 +273,13 @@ export type ChatItem =
       activityBoundary?: true;
       /** A background skill review's changes; rendered as a native row instead of `text`. */
       skillChanges?: SkillWorkshopChangeNotice;
+      pluginNotice?: {
+        pluginId: string;
+        type: string;
+        version: number;
+        messageId: string;
+        data: Record<string, unknown>;
+      };
       runError?: RunFailureNotice;
       /** Total identical failures represented by the latest display notice. */
       repeatCount?: number;
