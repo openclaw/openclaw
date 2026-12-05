@@ -1209,12 +1209,17 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
     expect(result.apiCalls[`repos/${REPOSITORY}/${path}`]).toBe(reads);
   });
 
-  it.each([false, true])(
-    "keeps incomplete live job pages pending without hiding identity changes: %s",
-    (changedIdentity) => {
+  it.each([
+    [2, false],
+    [0, false],
+    [2, true],
+    [0, true],
+  ] as const)(
+    "keeps inconsistent live job pages pending (count %i, changed identity %s)",
+    (totalCount, changedIdentity) => {
       const test = fixture();
       test.api("actions/runs/81/attempts/1/jobs?per_page=100&page=1", {
-        total_count: 2,
+        total_count: totalCount,
         jobs: [{ ...test.jobs[0], ...(changedIdentity ? { head_sha: "c".repeat(40) } : {}) }],
       });
       test.collect(

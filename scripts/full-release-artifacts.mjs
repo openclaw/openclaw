@@ -952,13 +952,12 @@ function artifactAttemptJobs(request, runId, attempt, run) {
     if (jobs.length === response.total_count) {
       break;
     }
-    // A live reusable workflow can expose its expanded count before all jobs
-    // appear. Leave this observation pending; never admit a partial inventory.
+    // Live workflow expansion can race the count and rows in either direction.
+    // Discard inconsistent live observations; never admit a partial inventory.
     if (
       run &&
       run.status !== "completed" &&
-      response.jobs.length < 100 &&
-      jobs.length < response.total_count
+      (response.jobs.length < 100 || jobs.length > response.total_count)
     ) {
       return [];
     }
