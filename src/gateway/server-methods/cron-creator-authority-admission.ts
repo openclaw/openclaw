@@ -277,10 +277,7 @@ export function resolveGatewayChatCronCreatorAuthorityAdmission(
     {
       ...source,
       // A fresh human message is not the scheduled run whose history is in this chat.
-      personalEditsOnly:
-        params.isIncognito ||
-        params.hasRestoredCronContinuation ||
-        Boolean(params.operatorAuthority?.participationCeiling),
+      personalEditsOnly: params.isIncognito || params.hasRestoredCronContinuation,
     },
     // Restoring direct input never gives a handed-off chat global cron management.
     params.isUncontrolledDashboardChild === true,
