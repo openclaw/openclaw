@@ -93,7 +93,7 @@ const enModelControls = {
       modelPending: "Model pending",
       modelsUnavailable: "Models unavailable",
       runtimeUnavailable: "This harness is unavailable for this model.",
-      modelsRefreshFailed: "Couldn’t refresh some models. Open Models to try again.",
+      modelsRefreshFailed: "Couldn’t refresh the model list. Reopen the model picker to try again.",
       noModelsAvailable: "No models available",
       claudeCliNotReady: "Claude CLI isn’t ready. If signed out, run claude auth login.",
       noPermittedModels: "No models are permitted by your admin.",

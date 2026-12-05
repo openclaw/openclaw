@@ -19,7 +19,12 @@ it.each([
   ["ready", true, ["openai"], undefined],
   ["loading", false, ["openai"], undefined],
   ["ready", false, ["openai"], undefined],
-  ["error", true, undefined, "Couldn’t refresh some models."],
+  [
+    "error",
+    true,
+    undefined,
+    "Couldn’t refresh the model list. Reopen the model picker to try again.",
+  ],
   ["offline", true, undefined, "Disconnected"],
   ["ready", false, undefined, "No models available"],
 ] as const)("presents %s with options=%s and pending=%j", (status, hasOptions, pending, label) => {
