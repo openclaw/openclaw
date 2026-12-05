@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import {
   clearMemoryPluginState,
   type MemoryPluginPublicArtifact,
@@ -15,6 +16,7 @@ const { createTempDir, createVault } = createMemoryWikiTestHarness();
 
 describe("syncMemoryWikiBridgeSources", () => {
   afterEach(() => {
+    __setFsSafeTestHooksForTest();
     vi.restoreAllMocks();
     clearMemoryPluginState();
   });
@@ -233,20 +235,16 @@ describe("syncMemoryWikiBridgeSources", () => {
     const previousContent = await fs.readFile(previousPage, "utf8");
 
     registerBridgeArtifacts(artifacts.slice(1));
-    const readFile = fs.readFile.bind(fs);
-    const readSpy = vi
-      .spyOn(fs, "readFile")
-      .mockImplementation(
-        async (...args: Parameters<typeof fs.readFile>): ReturnType<typeof fs.readFile> => {
-          const content = await readFile(...args);
-          if (args[0] === artifacts[1]?.absolutePath) {
-            clearMemoryPluginState();
-          }
-          return content;
-        },
-      );
+    const currentPath = await fs.realpath(artifacts[1]!.absolutePath);
+    __setFsSafeTestHooksForTest({
+      afterOpen: (file) => {
+        if (file === currentPath) {
+          clearMemoryPluginState();
+        }
+      },
+    });
     const second = await syncMemoryWikiBridgeSources({ config, appConfig });
-    readSpy.mockRestore();
+    __setFsSafeTestHooksForTest();
 
     expect(second).toMatchObject({ importedCount: 1, removedCount: 0 });
     await expect(fs.readFile(previousPage, "utf8")).resolves.toBe(previousContent);
