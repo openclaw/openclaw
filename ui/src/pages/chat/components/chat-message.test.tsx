@@ -614,7 +614,7 @@ describe("grouped chat rendering", () => {
     expect(notices[1]?.classList.contains("callout")).toBe(true);
     expect(notices[1]?.classList.contains("danger")).toBe(true);
     expect(notices[1]?.getAttribute("role")).toBe("alert");
-    expect(notices[1]?.textContent).toContain("Guardian denied");
+    expect(notices[1]?.textContent).toContain("Guardian review ended without approval");
     expect(notices[1]?.textContent).toContain("curl https://example.invalid · risk: high");
     expect(notices[1]?.textContent).toContain("Command reaches the network.");
     expect(notices[2]?.textContent).toContain("Guardian warning");

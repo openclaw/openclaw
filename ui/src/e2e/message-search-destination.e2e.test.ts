@@ -466,7 +466,7 @@ suite.define(() => {
       const match = (await results(page, "sessions")).filter({ hasText: matched.snippet });
       await match.click();
       await page
-        .getByText("The original message is unavailable.", { exact: false })
+        .getByText("Couldn’t open the original message.", { exact: false })
         .first()
         .waitFor();
       expect(await page.locator(".chat-bubble--reply-target").count()).toBe(0);
