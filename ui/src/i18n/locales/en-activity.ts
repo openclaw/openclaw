@@ -34,7 +34,7 @@ const enActivity = {
       title: "Active sessions",
       loading: "Loading active sessions…",
       empty: "No active sessions.",
-      disconnected: "Reconnect to load active sessions.",
+      disconnected: "OpenClaw needs a Gateway connection to check for active sessions.",
       loadFailed: "Couldn’t load active sessions. Try again.",
       queued: "Queued",
       limit: "Showing {count} of {total} active sessions.",
