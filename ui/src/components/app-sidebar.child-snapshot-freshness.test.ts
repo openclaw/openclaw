@@ -185,7 +185,7 @@ it("keeps a selected child query across unrelated publications", async () => {
     };
     return { ...result([currentChild]), totalCount: 1, hasMore: false, nextOffset: null };
   });
-  const { sidebar, provider, sessions, data, harness } = await mountChildren(
+  const { sidebar, provider, context, sessions, data, harness } = await mountChildren(
     parent,
     childList,
     (method, params) =>
@@ -195,6 +195,7 @@ it("keeps a selected child query across unrelated publications", async () => {
   );
   const projectRows = vi.spyOn(sidebarAgentSessionRows, "projectSidebarAgentSessionRows");
   const projectSections = vi.spyOn(SidebarSessionProjection.prototype, "project");
+  const bootstrapRun = vi.spyOn(context.connectionBootstrap, "run");
   sidebar.activeRouteId = "chat";
   sidebar.sessionKey = queryChildKey;
   await sidebar.updateComplete;
@@ -205,16 +206,17 @@ it("keeps a selected child query across unrelated publications", async () => {
   await vi.advanceTimersByTimeAsync(5_000);
   expect(childList).toHaveBeenCalledTimes(1);
   await settleLitElement(sidebar);
-  const loadChildren = vi.spyOn(data, "loadChildSessions");
+  const childScope = data.childSessionScope;
   projectRows.mockClear();
   projectSections.mockClear();
+  bootstrapRun.mockClear();
 
   for (let index = 0; index < 3; index++) {
     await sessions.refresh({ agentId: "main", force: true });
     await settleLitElement(sidebar);
   }
   expect(childList).toHaveBeenCalledTimes(1);
-  expect(loadChildren).not.toHaveBeenCalled();
+  expect(bootstrapRun.mock.calls.filter(([key]) => key === childScope)).toHaveLength(0);
   // Settled observations need at most the full projection for each render.
   expect(projectSections.mock.calls.length).toBeGreaterThan(0);
   expect(projectRows.mock.calls.length).toBeLessThanOrEqual(projectSections.mock.calls.length);

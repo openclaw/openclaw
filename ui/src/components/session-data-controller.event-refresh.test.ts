@@ -600,7 +600,7 @@ describe("filtered sidebar session event refresh", () => {
   );
 
   it("shares connection slots between child lists and other work as parents change", async () => {
-    const { controller, context, host, list } = await readyController("active");
+    const { controller, context, host, list } = await readyController("active", 1, true);
     const first = "agent:main:first";
     const collapsed = "agent:main:collapsed";
     const last = "agent:main:last";
@@ -611,6 +611,9 @@ describe("filtered sidebar session event refresh", () => {
     const requested: string[] = [];
     const listRows = list.getMockImplementation()!;
     list.mockImplementation(async (options) => {
+      if (options?.includeOwnerSessionCounts) {
+        requested.push("owner counts");
+      }
       const parent = options?.spawnedBy;
       if (!parent) {
         return listRows(options);
@@ -629,8 +632,15 @@ describe("filtered sidebar session event refresh", () => {
 
       parents.delete(collapsed);
       controller.refreshPresentation();
+      const readCounts = () =>
+        context.sessions.list({ source: "sidebar", includeOwnerSessionCounts: true, limit: 1 });
+      const counts = context.connectionBootstrap.run(readCounts, readCounts);
       otherWork.resolve();
-      await vi.waitFor(() => expect(requested).toEqual([first, last]));
+      await counts;
+      expect(requested).toEqual([first, "owner counts"]);
+
+      firstReply.resolve();
+      await vi.waitFor(() => expect(requested).toEqual([first, "owner counts", last]));
     } finally {
       firstReply.resolve();
       otherWork.resolve();

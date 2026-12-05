@@ -216,10 +216,15 @@ function mergeRefreshedChildSessionRows(
   };
 }
 
+export type SidebarChildSessionScope = {
+  pendingParents: Set<string>;
+  cancelQueued?: () => void;
+};
+
 export function scheduleSidebarChildSessions(
   owner: {
     readonly context: ApplicationContext | undefined;
-    readonly childSessionScope: Map<string, () => void>;
+    readonly childSessionScope: SidebarChildSessionScope;
     readonly isSessionDataHostConnected: boolean;
     readonly sessionLineageVisible: boolean;
     retireStaleChildSessions(revalidating: ReadonlySet<string>): void;
@@ -230,40 +235,50 @@ export function scheduleSidebarChildSessions(
 ): void {
   const parents = readParents();
   owner.retireStaleChildSessions(parents);
-  const context = owner.context;
-  const client = context?.gateway.snapshot.client;
   const scope = owner.childSessionScope;
-  for (const [parentKey, cancel] of scope) {
-    if (!parents.has(parentKey)) {
-      scope.delete(parentKey);
-      cancel();
+  scope.pendingParents.clear();
+  for (const parentKey of parents) {
+    if (owner.needsChildSessionLoad(parentKey)) {
+      scope.pendingParents.add(parentKey);
     }
   }
-  if (!context || !client) {
+  if (!scope.pendingParents.size) {
+    scope.cancelQueued?.();
     return;
   }
-  for (const parentKey of parents) {
-    if (scope.has(parentKey) || !owner.needsChildSessionLoad(parentKey)) {
-      continue;
-    }
-    // Each child window competes for a connection slot alongside other bootstrap reads.
-    const load = async () => {
-      scope.delete(parentKey);
-      if (
-        owner.context === context &&
-        owner.childSessionScope === scope &&
-        context.gateway.snapshot.client === client &&
-        owner.isSessionDataHostConnected &&
-        owner.sessionLineageVisible &&
-        owner.needsChildSessionLoad(parentKey) &&
-        readParents().has(parentKey)
-      ) {
-        await owner.loadChildSessions(parentKey);
-      }
-    };
-    scope.set(parentKey, () => context.connectionBootstrap.cancelQueued(load));
-    void context.connectionBootstrap.run(load, load, { background: true });
+  const context = owner.context;
+  const client = context?.gateway.snapshot.client;
+  if (!context || !client || scope.cancelQueued) {
+    return;
   }
+  const isCurrent = () =>
+    owner.context === context &&
+    owner.childSessionScope === scope &&
+    context.gateway.snapshot.client === client &&
+    owner.isSessionDataHostConnected &&
+    owner.sessionLineageVisible;
+  const loadNext = async () => {
+    const [parentKey] = scope.pendingParents;
+    if (parentKey === undefined || !isCurrent()) {
+      return;
+    }
+    scope.pendingParents.delete(parentKey);
+    if (owner.needsChildSessionLoad(parentKey)) {
+      await owner.loadChildSessions(parentKey);
+    }
+  };
+  const enqueueNext = () => {
+    if (!scope.pendingParents.size || !isCurrent()) {
+      return;
+    }
+    // One child window leaves room for other reads. Each successor rejoins the queue.
+    scope.cancelQueued = () => context.connectionBootstrap.cancelQueued(scope);
+    void context.connectionBootstrap.run(scope, loadNext, { background: true }).then(() => {
+      scope.cancelQueued = undefined;
+      enqueueNext();
+    });
+  };
+  enqueueNext();
 }
 
 /** Admit the observed child window before publishing its sidebar presentation. */
