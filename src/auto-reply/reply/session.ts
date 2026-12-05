@@ -617,6 +617,7 @@ async function initSessionStateAttemptLocked(
     ...creationStamp,
     ...(creationSandbox ? { sandbox: creationSandbox } : {}),
     sessionId,
+    previousSessionId: entry?.sessionId === sessionId ? entry.previousSessionId : undefined,
     lifecycleRevision: isNewSession ? crypto.randomUUID() : baseEntry?.lifecycleRevision,
     updatedAt: retainPendingResetMarker
       ? 0

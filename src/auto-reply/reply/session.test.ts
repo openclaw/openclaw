@@ -868,6 +868,7 @@ describe("initSessionState RawBody", () => {
       const staleStartedAt = Date.now() - 48 * 60 * 60 * 1000;
 
       const preserved = {
+        previousSessionId: "earlier-transcript",
         thinkingLevel: "medium",
         verboseLevel: "on",
         traceLevel: "high",
