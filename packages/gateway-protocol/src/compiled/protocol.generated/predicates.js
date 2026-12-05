@@ -999,14 +999,14 @@ var External = [
     /(^query$|^limit$)/u,
     /(^query$|^searchSource$|^intent$|^category$|^cursor$|^pageSize$)/u,
     /(^id$|^version$)/u,
-    /(^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^packageName$|^version$|^expectedPluginId$|^expectedIntegrity$)/u,
-    /(^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^pluginId$|^version$|^pin$)/u,
-    /(^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^spec$|^pin$|^expectedPluginId$|^expectedIntegrity$)/u,
-    /(^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^spec$)/u,
-    /(^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^path$|^link$)/u,
-    /(^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^archivePath$)/u,
-    /(^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^marketplace$|^plugin$)/u,
-    /(^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^pluginId$|^spec$)/u,
+    /(^sessionKey$|^agentId$|^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^packageName$|^version$|^expectedPluginId$|^expectedIntegrity$)/u,
+    /(^sessionKey$|^agentId$|^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^pluginId$|^version$|^pin$)/u,
+    /(^sessionKey$|^agentId$|^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^spec$|^pin$|^expectedPluginId$|^expectedIntegrity$)/u,
+    /(^sessionKey$|^agentId$|^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^spec$)/u,
+    /(^sessionKey$|^agentId$|^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^path$|^link$)/u,
+    /(^sessionKey$|^agentId$|^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^archivePath$)/u,
+    /(^sessionKey$|^agentId$|^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^marketplace$|^plugin$)/u,
+    /(^sessionKey$|^agentId$|^enable$|^mode$|^acknowledgeInstallPolicyWarning$|^acknowledgeCapabilities$|^source$|^pluginId$|^spec$)/u,
     /(^pluginId$|^enabled$|^allowlistPolicy$|^acknowledgeCapabilities$)/u,
     /(^pluginId$|^keepFiles$)/u,
     /(^ok$|^descriptors$|^generation$|^methods$|^controlUiTabs$|^controlUiWidgetKinds$|^controlUiLinkReaders$|^pluginSurfaceUrls$)/u,
@@ -8330,6 +8330,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_730, unique_731) => External[376].test(unique_730) || check_2(value[unique_730]),
     ) &&
+    (value.sessionKey === void 0 || !("sessionKey" in value) || check_96(value.sessionKey)) &&
+    (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     (value.enable === void 0 || !("enable" in value) || check_64(value.enable)) &&
     (value.mode === void 0 || !("mode" in value) || check_1178(value.mode)) &&
     (value.acknowledgeInstallPolicyWarning === void 0 ||
@@ -8358,6 +8360,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_732, unique_733) => External[377].test(unique_732) || check_2(value[unique_732]),
     ) &&
+    (value.sessionKey === void 0 || !("sessionKey" in value) || check_96(value.sessionKey)) &&
+    (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     (value.enable === void 0 || !("enable" in value) || check_64(value.enable)) &&
     (value.mode === void 0 || !("mode" in value) || check_1178(value.mode)) &&
     (value.acknowledgeInstallPolicyWarning === void 0 ||
@@ -8380,6 +8384,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_734, unique_735) => External[378].test(unique_734) || check_2(value[unique_734]),
     ) &&
+    (value.sessionKey === void 0 || !("sessionKey" in value) || check_96(value.sessionKey)) &&
+    (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     (value.enable === void 0 || !("enable" in value) || check_64(value.enable)) &&
     (value.mode === void 0 || !("mode" in value) || check_1178(value.mode)) &&
     (value.acknowledgeInstallPolicyWarning === void 0 ||
@@ -8407,6 +8413,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_736, unique_737) => External[379].test(unique_736) || check_2(value[unique_736]),
     ) &&
+    (value.sessionKey === void 0 || !("sessionKey" in value) || check_96(value.sessionKey)) &&
+    (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     (value.enable === void 0 || !("enable" in value) || check_64(value.enable)) &&
     (value.mode === void 0 || !("mode" in value) || check_1178(value.mode)) &&
     (value.acknowledgeInstallPolicyWarning === void 0 ||
@@ -8427,6 +8435,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_738, unique_739) => External[380].test(unique_738) || check_2(value[unique_738]),
     ) &&
+    (value.sessionKey === void 0 || !("sessionKey" in value) || check_96(value.sessionKey)) &&
+    (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     (value.enable === void 0 || !("enable" in value) || check_64(value.enable)) &&
     (value.mode === void 0 || !("mode" in value) || check_1178(value.mode)) &&
     (value.acknowledgeInstallPolicyWarning === void 0 ||
@@ -8448,6 +8458,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_740, unique_741) => External[381].test(unique_740) || check_2(value[unique_740]),
     ) &&
+    (value.sessionKey === void 0 || !("sessionKey" in value) || check_96(value.sessionKey)) &&
+    (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     (value.enable === void 0 || !("enable" in value) || check_64(value.enable)) &&
     (value.mode === void 0 || !("mode" in value) || check_1178(value.mode)) &&
     (value.acknowledgeInstallPolicyWarning === void 0 ||
@@ -8469,6 +8481,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_742, unique_743) => External[382].test(unique_742) || check_2(value[unique_742]),
     ) &&
+    (value.sessionKey === void 0 || !("sessionKey" in value) || check_96(value.sessionKey)) &&
+    (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     (value.enable === void 0 || !("enable" in value) || check_64(value.enable)) &&
     (value.mode === void 0 || !("mode" in value) || check_1178(value.mode)) &&
     (value.acknowledgeInstallPolicyWarning === void 0 ||
@@ -8490,6 +8504,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_744, unique_745) => External[383].test(unique_744) || check_2(value[unique_744]),
     ) &&
+    (value.sessionKey === void 0 || !("sessionKey" in value) || check_96(value.sessionKey)) &&
+    (value.agentId === void 0 || !("agentId" in value) || check_65(value.agentId)) &&
     (value.enable === void 0 || !("enable" in value) || check_64(value.enable)) &&
     (value.mode === void 0 || !("mode" in value) || check_1178(value.mode)) &&
     (value.acknowledgeInstallPolicyWarning === void 0 ||

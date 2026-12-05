@@ -117,23 +117,36 @@ it("runs a failed one-shot once more when explicitly re-enabled", async () => {
   expect(f.cron.getJob(job.id)?.enabled).toBe(false);
 });
 
-it("does not schedule an overdue run after disabling a running one-shot", async () => {
-  let now = atMs;
-  const held = createHeldCronRunner();
-  await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: held.runner });
-  const job = await f.cron.add(isolatedJob({ deleteAfterRun: false, delivery: { mode: "none" } }));
-  const running = f.tick(atMs);
-  try {
-    await held.started;
+it.each(["scheduled", "manual", "paused manual", "manual enabled mid-run"] as const)(
+  "does not replay a stopped %s one-shot when enabled",
+  async (mode) => {
+    let now = atMs;
+    const held = createHeldCronRunner();
+    await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: held.runner });
+    const job = await f.cron.add(
+      isolatedJob({
+        enabled: mode === "scheduled" || mode === "manual",
+        deleteAfterRun: false,
+        delivery: { mode: "none" },
+      }),
+    );
     now += 1_000;
-    await f.cron.update(job.id, { enabled: false });
-  } finally {
-    held.release.resolve({ status: "ok" });
-    await running;
-  }
-  expect(f.history(job.id).map((entry) => entry.status)).toEqual(["error"]);
-  expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
-});
+    const running = mode === "scheduled" ? f.tick(now) : f.cron.run(job.id, "force");
+    try {
+      await held.started;
+      if (mode === "manual enabled mid-run") {
+        await f.cron.update(job.id, { enabled: true });
+      }
+      now += 1_000;
+      await f.cron.update(job.id, { enabled: false });
+    } finally {
+      held.release.resolve({ status: "ok" });
+      await running;
+    }
+    expect(f.history(job.id).map((entry) => entry.status)).toEqual(["error"]);
+    expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
+  },
+);
 
 it("does not replay a stopped retry on enable, even after an earlier failure", async () => {
   let now = atMs;

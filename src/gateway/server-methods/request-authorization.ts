@@ -119,6 +119,12 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   if (scopeAuthorization.error) {
     return { error: scopeAuthorization.error };
   }
+  // A card install keeps its admin gate above and also needs ordinary chat authority.
+  const installSessionKey =
+    params.method === "plugins.install"
+      ? readSessionSharingStringParam(params.requestParams, "sessionKey")
+      : undefined;
+  const sessionMethod = installSessionKey ? "chat.send" : params.method;
   // Check once: a run's authority is decided when its request starts and holds until it ends.
   const runtimeIdentity = params.client?.internal?.agentRuntimeIdentity;
   if (
@@ -174,7 +180,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         params.expectedProfileBinding !== undefined ||
         params.methodRegistry.requiresAuthenticatedProfile(params.method) ||
         resolveDirectIncognitoTargets(params.method, params.requestParams).length > 0 ||
-        (sessionMutationTargetFields(params.method).length > 0 &&
+        (sessionMutationTargetFields(sessionMethod).length > 0 &&
           (isNamedOperatorRoleEnforcementEnabled(
             (params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig)(),
           ) ||
@@ -354,8 +360,13 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     if (params.consumeSessionTurn && (params.method !== "chat.send" || sessionPolicy)) {
       throw new Error("Session turn consumers require core chat.send admission");
     }
-    let requestParams = params.requestParams;
-    if (params.method === "chat.send" && !sessionPolicy) {
+    let requestParams = installSessionKey
+      ? {
+          sessionKey: installSessionKey,
+          agentId: readSessionSharingStringParam(params.requestParams, "agentId"),
+        }
+      : params.requestParams;
+    if (sessionMethod === "chat.send" && !sessionPolicy) {
       const cfg = params.context.getRuntimeConfig();
       const normalized = resolveChatSendAuthorizationParams(cfg, requestParams);
       if (!normalized.ok) {
@@ -365,7 +376,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         const routing = captureSessionMutationRouting(
           cfg,
           undefined,
-          resolveDirectSessionTargets(params.method, requestParams),
+          resolveDirectSessionTargets(sessionMethod, requestParams),
         );
         assertChatRoutingCurrent = () => routing(params.context.getRuntimeConfig());
       }
@@ -374,13 +385,13 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     }
     const projection =
       !sessionPolicy &&
-      resolveDirectSessionTargets(params.method, requestParams).length > 0 &&
-      (params.consumeSessionTurn || params.method === "chat.send" || !isGatewayAdmin(params.client))
+      resolveDirectSessionTargets(sessionMethod, requestParams).length > 0 &&
+      (params.consumeSessionTurn || sessionMethod === "chat.send" || !isGatewayAdmin(params.client))
         ? getSessionRowProjection(params.context)
         : undefined;
     const sessionAuthorizationParams = {
       client: params.client ?? null,
-      method: params.method,
+      method: sessionMethod,
       requestParams,
       expectedTarget: params.expectedSessionMutationTarget,
       context: params.context,

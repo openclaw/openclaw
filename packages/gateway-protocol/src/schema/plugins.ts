@@ -32,7 +32,7 @@ import {
 } from "./plugin-inspection.js";
 import { PluginJsonValueSchema } from "./plugin-json-value.js";
 import { PluginInspectRuntimeRetentionSchema } from "./plugin-retention.js";
-import { NonEmptyString } from "./primitives.js";
+import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
 import { RecommendedPromptsSchema } from "./recommended-prompts.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
@@ -594,6 +594,9 @@ export const PluginsInspectResultSchema = closedObject({
 });
 
 const PluginInstallOptions = {
+  /** Chat card that requested the install; resume its conversation after activation. */
+  sessionKey: Type.Optional(ChatSendSessionKeyString),
+  agentId: Type.Optional(NonEmptyString),
   /** False preserves existing enablement policy while installing the source. */
   enable: Type.Optional(Type.Boolean()),
   mode: Type.Optional(stringLiteralUnion(["install", "update"])),
