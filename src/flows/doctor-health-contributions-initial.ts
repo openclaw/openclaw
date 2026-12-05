@@ -441,6 +441,10 @@ export function resolveInitialDoctorHealthContributions(params: {
       // under --lint/--fix; a plain `openclaw doctor` needs this runner to report.
       ...coreHealthContribution("core/doctor/stale-runtime-build"),
     }),
+    createDoctorHealthContribution("doctor:agent-configured-paths", "Agent configured paths", {
+      healthCheckIds: ["core/doctor/agent-configured-paths"],
+      ...coreHealthContribution("core/doctor/agent-configured-paths"),
+    }),
     createDoctorHealthContribution("doctor:disk-space", "Disk space", {
       pending: "diagnostic-only",
       placement: "after-restart",
