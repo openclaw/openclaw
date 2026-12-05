@@ -90,7 +90,7 @@ struct ChatWidgetScreenRegistryTests {
         await other.pollHealthIfNeeded(force: true)
         other.replaceMessages([message])
         screen.host.rootView = OpenClawChatView(viewModel: other, loadsOnAppear: false, showsComposer: false)
-        let replacement = try await screen.mountedPage()
+        let replacement = try await screen.mountedPage(in: other)
         try #require(replacement.view !== old.view)
         try await screen.waitForRequest(2)
         try await TestWait.state("previous model's detached page released") { old.view == nil }
@@ -128,6 +128,7 @@ private final class WidgetScreen {
     private let server: DashboardHTTPFixture
     private let window: UIWindow
     private final class Requests {
+        var resolutions = 0
         var arrivals = 0
         var documentResponses = 0
     }
@@ -149,7 +150,7 @@ private final class WidgetScreen {
                 if request.hasPrefix("GET /widget.html ") { requests.documentResponses += 1 }
                 return nil
             })
-        self.transport = WidgetFixtureTransport(url: self.server.url("/widget.html"))
+        self.transport = WidgetFixtureTransport(url: self.server.url("/widget.html")) { requests.resolutions += 1 }
         self.model = OpenClawChatViewModel(sessionKey: "main", transport: self.transport)
         await self.model.pollHealthIfNeeded(force: true)
         self.model.replaceMessages(rows.isEmpty ? [self.placeholder] : rows)
@@ -181,7 +182,11 @@ private final class WidgetScreen {
             url: "/__openclaw__/canvas/documents/fixture/index.html",
             viewId: "widget",
             sandbox: "scripts")
-        return OpenClawChatMessage(role: "assistant", content: [.init(type: "canvas", preview: canvas)], timestamp: nil)
+        // Like C-500: the text makes the assistant row visible before its canvas is rendered.
+        return OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "text", text: "H3 widget message"), .init(type: "canvas", preview: canvas)],
+            timestamp: nil)
     }
 
     var list: UICollectionView? {
@@ -197,8 +202,32 @@ private final class WidgetScreen {
         return view.subviews.lazy.compactMap { Self.find(type, in: $0) }.first
     }
 
-    func mountedPage() async throws -> WeakWidgetPage {
-        try await TestWait.state("widget mounted in visible transcript cell") { self.visiblePage != nil }
+    func mountedPage(in replacement: OpenClawChatViewModel? = nil) async throws -> WeakWidgetPage {
+        let model = replacement ?? self.model
+        let rows = ChatTranscriptPresentation.Inputs(
+            model.transcriptMessages,
+            model: model,
+            displayOptions: [],
+            searchActive: false,
+            collapsesWork: true,
+            streamingTextRunID: nil).project().rows
+        let hasWidget = rows.contains { row in
+            guard case let .message(message) = row else { return false }
+            return message.content.contains { $0.type == "canvas" && $0.preview?.inlineWidgetPath != nil }
+        }
+        try #require(
+            model.healthOK && hasWidget,
+            "Before mount: healthy=\(model.healthOK) rows=\(rows.count) projectedWidget=\(hasWidget)")
+        do {
+            try await TestWait.state("widget mounted in visible transcript cell") { self.visiblePage != nil }
+        } catch {
+            let cells = self.list?.indexPathsForVisibleItems.map(\.item).sorted()
+            Issue.record("""
+            Mount: attached=\(self.host.view.window === self.window) cells=\(String(describing: cells)) \
+            resolutions=\(self.requests.resolutions) arrivals=\(self.requests.arrivals)
+            """)
+            throw error
+        }
         return try WeakWidgetPage(#require(self.visiblePage))
     }
 
@@ -218,10 +247,12 @@ private final class WidgetScreen {
 /// All chat behavior is the test target's existing fake; only the canvas resolver gets a loopback document.
 private struct WidgetFixtureTransport: OpenClawChatTransport {
     let url: URL
+    let didResolve: @MainActor @Sendable () -> Void
     let base = ToolResultIngestionTransport()
 
     func resolveInlineWidgetURL(path _: String, replacing failed: URL?) async -> URL? {
-        failed == nil ? self.url : nil
+        await self.didResolve()
+        return failed == nil ? self.url : nil
     }
 
     func requestHealth(timeoutMs: Int) async throws -> Bool {
