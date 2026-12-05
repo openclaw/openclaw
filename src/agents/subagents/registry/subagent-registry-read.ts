@@ -339,10 +339,18 @@ export function resolveSessionYieldWait(
 /** Resolve live owners through the existing aliases without scanning retained history. */
 export function listActiveSubagentSessionKeys(): string[] {
   const runIds = new Set([...listLiveAgentRunIds(), ...listSwarmRunReservationIds()]);
+  return listSubagentSessionKeysForRuns(runIds, true);
+}
+
+/** Resolve published run IDs through both protocol and scheduler aliases. */
+export function listSubagentSessionKeysForRuns(
+  runIds: ReadonlySet<string>,
+  activeOnly = false,
+): string[] {
   const sessionKeys = new Set<string>();
   for (const runId of getSubagentSessionReadLookup(subagentRuns).selectRunIds(runIds)) {
     const entry = subagentRuns.get(runId);
-    if (entry && (isSubagentRunLive(entry) || isSubagentRunQueued(entry))) {
+    if (entry && (!activeOnly || isSubagentRunLive(entry) || isSubagentRunQueued(entry))) {
       sessionKeys.add(entry.childSessionKey);
     }
   }
