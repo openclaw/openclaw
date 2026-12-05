@@ -577,9 +577,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
       await installProgress.stop();
       nodeWorkerBundleTransfer.closeAll();
     },
-    applyTranscriptCommit: createWorkerTranscriptCommitter({
-      getConfig: getRuntimeConfig,
-    }).commit,
+    applyTranscriptCommit: createWorkerTranscriptCommitter().commit,
     placementStore: placementGate,
     createGatewayTools: (request) => createGatewayTools(request),
     liveEvents: workerLiveEvents,
