@@ -459,8 +459,8 @@ apply on the next sweep.
 TLS certificate renewal watches the files at the running Gateway's accepted
 certificate, key, and CA paths. Valid replacement material updates existing and
 future HTTPS listeners, discovery, and pairing fingerprints without interrupting
-connections. Incomplete or invalid replacements, including an expired server
-certificate, keep the previous material serving.
+connections. Incomplete or invalid replacements, including an expired certificate
+anywhere in the served chain, keep the previous material serving.
 If the replacement server certificate is not valid yet, the Gateway keeps serving
 the current certificate and rechecks the files when the new certificate becomes valid.
 Reload mode `off` pauses renewal; re-enabling checks changes made while paused.

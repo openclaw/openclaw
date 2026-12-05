@@ -522,9 +522,10 @@ export function createProcessTool(
           );
           const runtime = scopedSession ? describeRunningSession(scopedSession) : undefined;
           const ended = record.exited && record.endedAt !== undefined;
+          const emptyLog = scopedSession ? "(no output yet)" : "(no output recorded)";
           const text =
             renderExecDroppedOutputNote(record) +
-            (slice || (scopedSession ? "(no output yet)" : "(no output recorded)")) +
+            (totalLines > 0 ? slice : emptyLog) +
             defaultTailNote(totalLines, window.usingDefaultTail) +
             (ended ? `\n\n${finishedSessionText(record)}` : "");
           const output = runtime

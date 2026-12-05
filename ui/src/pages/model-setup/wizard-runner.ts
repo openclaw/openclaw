@@ -30,6 +30,8 @@ import {
   wizardStateFromResult,
 } from "./state.ts";
 
+export type McpCardOrigin = { agentId: string; sessionKey: string };
+
 export type ModelSetupWizardCompletion = {
   startMethod: ModelSetupWizardStartMethod;
   preparedModelRef?: string;
@@ -74,6 +76,7 @@ type WizardSession = {
   authKind?: ProviderLoginOption["kind"];
   handoff?: SignInHandoff;
   openedUrl?: string;
+  cardSignIn?: boolean;
   externalInputTimer?: ReturnType<typeof setTimeout>;
   externalInputRequest?: Promise<ModelSetupWizardCompletion | null>;
   admitted?: boolean;
@@ -235,8 +238,11 @@ export class ModelSetupWizardRunner {
     );
   }
 
-  startMcpLogin(serverName: string): Promise<ModelSetupWizardCompletion | null> {
-    return this.startSession(serverName, "mcp.authLogin", { serverName });
+  startMcpLogin(
+    serverName: string,
+    origin?: McpCardOrigin,
+  ): Promise<ModelSetupWizardCompletion | null> {
+    return this.startSession(serverName, "mcp.authLogin", { serverName, ...origin });
   }
 
   startRuntime(
@@ -254,7 +260,7 @@ export class ModelSetupWizardRunner {
     params:
       | { authChoice: string; modelTarget?: "utility"; selectModel?: true }
       | SystemAgentSetupActivateParams
-      | { serverName: string }
+      | { serverName: string; sessionKey?: string; agentId?: string }
       | { agentId: string; runtimeId: string; configPatch: Record<string, unknown> },
     activationTargetId?: string,
   ): Promise<ModelSetupWizardCompletion | null> {
@@ -271,6 +277,7 @@ export class ModelSetupWizardRunner {
       authChoice,
       authKind: this.pendingSignIn?.kind,
       handoff: this.pendingSignIn?.handoff,
+      cardSignIn: startMethod === "mcp.authLogin" && "sessionKey" in params,
       abortController: new AbortController(),
       startMethod,
       activationTargetId,
@@ -355,6 +362,16 @@ export class ModelSetupWizardRunner {
       }
       this.handleError(error, session);
       return null;
+    }
+  }
+
+  dispose(): void {
+    // After handing a card sign-in to the browser, leaving this chat only retires its UI.
+    // The Gateway still owns the callback, explicit cancellation and connection lifetime.
+    if (this.session?.cardSignIn && this.session.openedUrl) {
+      this.close();
+    } else {
+      void this.cancel();
     }
   }
 

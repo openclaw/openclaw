@@ -57,7 +57,7 @@ type BundlePluginManifest = {
   capabilities: string[];
 };
 
-export function mergeBundlePathLists(...groups: string[][]): string[] {
+function mergeBundlePathLists(...groups: string[][]): string[] {
   return [...new Set(groups.flat())];
 }
 
