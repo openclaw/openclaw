@@ -163,6 +163,35 @@ describe("Browser panel", () => {
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
   });
 
+  it("shows an unconfirmed Take control reply in the Browser alert details", async () => {
+    stubScreenshotMedia();
+    const url = "https://example.test/page";
+    const { client } = createBrowserClient(async ({ method, path }) => {
+      switch (path) {
+        case "/tabs":
+          return { running: true, tabs: [createBrowserPanelTestTab("tab-a", url, "Page")] };
+        case "/screenshot":
+          return { path: "/fresh.png", targetId: "raw-tab-a", url };
+        case "/act":
+          return createBrowserPanelTestMetrics(url, "Page");
+        case "/control":
+          return method === "GET"
+            ? { available: true, controlled: false, byYou: false }
+            : { available: true, controlled: true };
+        default:
+          throw new Error(`Unexpected browser route: ${path}`);
+      }
+    });
+    const { panel, mounted } = mountPanel({ client });
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    mounted.getByRole("button", { name: "Take control" }).click();
+    await waitForSolid(() =>
+      expect(mounted.getByRole("alert").querySelector("details")?.textContent).toContain(
+        "Couldn’t confirm who has control of the browser.",
+      ),
+    );
+  });
+
   it("renders async page loads and retains the page and focus through successful and failed refreshes", async () => {
     stubScreenshotMedia();
     const response = createDeferred<unknown>();

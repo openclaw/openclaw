@@ -15,7 +15,7 @@ const enBrowser = {
     releaseControlHint: "Release control: let the agent use this browser again",
     controlReleased:
       "Control was released after 5 minutes without input, or from another window. The agent can use this browser again.",
-    controlInvalidReply: "The browser returned an invalid control reply.",
+    controlInvalidReply: "Couldn’t confirm who has control of the browser.",
     profile: "Browser profile: {profile}",
     title: "Browser",
     chooseOption: "Choose an option",
