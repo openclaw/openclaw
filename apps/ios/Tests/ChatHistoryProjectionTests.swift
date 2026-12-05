@@ -75,7 +75,8 @@ final class ChatHistoryProjectionTests: XCTestCase {
     func testHistoricalTextRowRebuildsForEditedTextAndNewSession() {
         let model = self.model()
         defer { model.detachTransport() }
-        let original = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Before")])
+        let original = OpenClawChatMessage(
+            role: "assistant", content: [.init(type: "text", text: "Before")], timestamp: 1)
         func inputs(_ message: OpenClawChatMessage, generation: UInt64 = 0) -> ChatHistoricalTextRowInputs {
             ChatHistoricalTextRowInputs(
                 scope: .init(
