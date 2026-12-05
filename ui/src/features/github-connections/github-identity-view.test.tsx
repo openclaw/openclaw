@@ -81,6 +81,22 @@ describe("GitHub identity view", () => {
     expect(details?.textContent).toContain("Synthetic provider detail");
   });
 
+  it("says the sign-in check will retry automatically while the code stays active", () => {
+    const identity = githubIdentityViewFixture({
+      connectionReady: true,
+      authorizable: true,
+      authorizationActive: true,
+      authorization: {
+        ...authorizationCode,
+        phase: "network_error",
+        displayExpiresAtMs: Date.now() + authorizationCode.expiresInMs,
+      },
+    });
+    const view = mountSolid(() => <GitHubConnectionSetup identity={identity} />);
+    expect(view.getByText("Couldn’t check GitHub sign-in. Retrying automatically.")).toBeTruthy();
+    expect(view.getByText(authorizationCode.userCode)).toBeTruthy();
+  });
+
   it("shows device request and cancellation progress before the server settles", async () => {
     const start = createDeferred<typeof authorizationCode>();
     const cancel = createDeferred<{ cancelled: boolean }>();
