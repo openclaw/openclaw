@@ -12,6 +12,7 @@ import {
   normalizeMainKey,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
+import { readPrivateCommandDisplay } from "../shared/private-command-display.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import type { ChatLog } from "./components/chat-log.js";
 import type { TuiAgentsList, TuiBackend, TuiSessionMutationResult } from "./tui-backend.js";
@@ -569,7 +570,10 @@ export function createSessionActions(context: SessionActionContext) {
             includeThinking: state.showThinking,
           });
           if (text) {
-            chatLog.finalizeAssistant(text, undefined, extractTuiImageSources(message));
+            const privateRunId = readPrivateCommandDisplay(message)
+              ? (entry.identity?.runId ?? entry.identity?.id ?? undefined)
+              : undefined;
+            chatLog.finalizeAssistant(text, privateRunId, extractTuiImageSources(message));
           }
           continue;
         }

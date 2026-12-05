@@ -176,7 +176,7 @@ it("keeps database-opening workers outside update migration attribution", async 
   }
 });
 
-it("keeps the standalone launcher bootstrap within its measured metadata-only boundary", async () => {
+it("keeps the standalone launcher bootstrap within its measured profile-and-state boundary", async () => {
   const selected = configs.find((config) =>
     hasWorkerEntry(config, "node-host-launcher-bootstrap", "src/node-host/launcher-bootstrap.ts"),
   );
@@ -215,11 +215,21 @@ it("keeps the standalone launcher bootstrap within its measured metadata-only bo
       modules.filter(
         (id) =>
           /^src\/(?:agents|gateway|tui|cron)\//u.test(id) ||
+          id === "src/cli/program/core-command-descriptors.ts" ||
+          id === "src/cli/program/subcli-command-metadata.ts" ||
           id === "src/cli/program/subcli-descriptors.ts",
       ),
     ).toEqual([]);
-    expect(modules).toContain("src/cli/program/subcli-command-metadata.ts");
-    // Corrected canonical output measured 60,979 bytes; allow a small metadata margin.
+    expect(modules).toEqual(
+      expect.arrayContaining([
+        "cli-root-options.mjs",
+        "src/cli/argv.ts",
+        "src/cli/profile.ts",
+        "src/config/state-dir.ts",
+        "src/infra/dotenv-global-core.ts",
+      ]),
+    );
+    // Keep profile and state selection within the existing standalone size budget.
     expect(
       fs.statSync(path.join(root, "node-host-launcher-bootstrap.js")).size,
     ).toBeLessThanOrEqual(64 * 1024);

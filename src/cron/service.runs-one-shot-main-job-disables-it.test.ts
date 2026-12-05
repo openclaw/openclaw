@@ -110,7 +110,8 @@ it("runs a failed one-shot once more when explicitly re-enabled", async () => {
     .mockResolvedValue({ status: "ok" });
   await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
   const { job } = await f.run(isolatedJob({ deleteAfterRun: false, delivery: { mode: "none" } }));
-  await f.cron.update(job.id, { enabled: true });
+  now += 4 * 60 * 60_000;
+  expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBe(now);
   await f.restart();
   await f.tick(++now);
   expect(f.history(job.id).map((entry) => entry.status)).toEqual(["ok", "error"]);

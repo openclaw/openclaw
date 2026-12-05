@@ -30,6 +30,7 @@ registerModelSetupEnglish();
 registerEnglishCatalog(registerSettingsEnglish);
 
 export function createWizardLogin(options: {
+  deferBrowserTab?: boolean;
   getClient: () => GatewayBrowserClient | null;
   getAgentId: () => string | null;
   onClose: () => void;
