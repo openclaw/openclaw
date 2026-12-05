@@ -209,6 +209,9 @@ describe("web push Gateway reconciliation", () => {
         <NotificationsSection {...webProps} webPush={capability.snapshot} />
       ));
       expect(container.textContent).toContain("Unavailable");
+      expect(container.textContent).toContain(
+        "You need write access to this Gateway to manage browser notifications.",
+      );
       expect(container.textContent).not.toContain("Enable notifications");
       expect(container.textContent).not.toContain("Test all browsers");
     } finally {
