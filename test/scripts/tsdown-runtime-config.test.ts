@@ -185,12 +185,14 @@ describe("tsdown config", () => {
     );
   });
 
-  it("builds the two broker attachments together outside the shared Gateway graph", async () => {
+  it("builds broker attachments together outside the shared Gateway graph", async () => {
+    const envFile = "infra/container-env-file.resource";
     const sqlite = "infra/sqlite-readonly-native-resource";
     const plugin = "plugins/plugin-capture-native-resource";
     const graph = runtimeGraph(sqlite);
+    expect(graph).toBe(runtimeGraph(envFile));
     expect(graph).toBe(runtimeGraph(plugin));
-    expect(Object.keys(entrySources(graph)).toSorted()).toEqual([sqlite, plugin]);
+    expect(Object.keys(entrySources(graph)).toSorted()).toEqual([envFile, sqlite, plugin]);
     expect(graph.outputOptions).toMatchObject({
       codeSplitting: true,
       chunkFileNames: "native-resource-private/[name]-[hash].mjs",

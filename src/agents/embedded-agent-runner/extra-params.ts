@@ -37,10 +37,7 @@ import {
   getModelProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
 } from "../../plugins/provider-hook-runtime.js";
-import {
-  resolveProviderModelProfilePolicy,
-  type ProviderModelProfilePolicy,
-} from "../../plugins/provider-model-profiles.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import type { ProviderPrepareExtraParamsContext } from "../../plugins/provider-runtime.types.js";
 import {
@@ -48,7 +45,7 @@ import {
   resolveModelExtraParamSources,
   sanitizeExtraParamsRecord,
 } from "../model-extra-params.js";
-import type { PreparedModelProfile } from "../model-profile.js";
+import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
 import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";

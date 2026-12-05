@@ -1,3 +1,4 @@
+import type { ExpressionBuilder } from "kysely";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -22,7 +23,11 @@ import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
-import { prepareColdTranscriptPayload, readTranscriptPayload } from "./transcript-payload.js";
+import {
+  MAX_COMPRESSED_EVENT_BYTES,
+  prepareColdTranscriptPayload,
+  readTranscriptPayload,
+} from "./transcript-payload.js";
 
 export function selectSessionColdBatch(input: SessionColdBatchInput) {
   return withOpenClawAgentDatabaseReadOnly(
@@ -152,6 +157,27 @@ export function selectSessionColdBatch(input: SessionColdBatchInput) {
   );
 }
 
+// An integer is distinct from both canonical identity TEXT and compressed BLOB.
+const RETAINED_WITH_NAVIGATION = 1;
+
+function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_events">) {
+  return (
+    eb
+      .case()
+      .when(eb.and([eb("event_json", "is", null), eb("event_zstd", "is", null)]))
+      .then(null)
+      .when("navigation_json", "is not", null)
+      .then(eb.lit(RETAINED_WITH_NAVIGATION))
+      .when("event_json", "is", null)
+      .then(eb.ref("event_zstd"))
+      // Only UTF-8 identities can gain cold navigation. Their stored byte length is exact.
+      .when(eb(eb.fn<number>("octet_length", ["event_json"]), "<=", MAX_COMPRESSED_EVENT_BYTES))
+      .then(eb.ref("event_json"))
+      .end()
+      .as("candidate")
+  );
+}
+
 /** Bound discovery even when no archive needs cleanup; cursors wrap to revisit interrupted work. */
 function selectSessionColdCleanupSessions(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -160,7 +186,7 @@ function selectSessionColdCleanupSessions(
 ): { cleanupSessionIds: string[]; cleanupCursor?: SessionColdCleanupCursor } {
   const db = getNodeSqliteKysely<DB>(database.db);
   // PostgreSQL buffers the full page through the bridge before iteration.
-  const filterStrippedEvents =
+  const filterCleanupPage =
     !isPostgresSqlConnection(database.db) && supportsSqliteSubqueryOrderReuse();
   const pending: string[] = [];
   let remainingRows = 65_536;
@@ -212,33 +238,49 @@ function selectSessionColdCleanupSessions(
         .orderBy("seq")
         .limit(remainingRows);
       // Apply the row budget before filtering so stripped events still advance discovery.
-      const page = events
-        .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
-        .select((eb) => eb("navigation_json", "is not", null).as("hasNavigation"));
-      const rows = filterStrippedEvents
-        ? db
-            .selectFrom(page.as("page"))
-            .selectAll()
-            .where((eb) =>
-              eb.or([eb("event_json", "is not", null), eb("event_zstd", "is not", null)]),
-            )
-            .orderBy("seq")
-        : page;
+      const page = events.select(["seq", "event_utf8_bytes"]);
+      const rows = filterCleanupPage
+        ? iterateSqliteQuerySync(
+            database.db,
+            db
+              .selectFrom(page.select(projectColdCleanupCandidate).as("page"))
+              .selectAll()
+              .where("candidate", "is not", null)
+              .orderBy("seq"),
+          )
+        : iterateSqliteQuerySync(
+            database.db,
+            events
+              .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
+              .select((eb) => eb("navigation_json", "is not", null).as("hasNavigation")),
+          );
       let scannedRows = 0;
-      for (const row of iterateSqliteQuerySync(database.db, rows)) {
+      for (const row of rows) {
         scannedRows++;
         cleanupCursor.afterSeq = row.seq;
+        const candidate = "candidate" in row ? row.candidate : (row.event_json ?? row.event_zstd);
+        if (candidate === null) {
+          continue;
+        }
         if (
-          (row.event_json !== null || row.event_zstd !== null) &&
-          (row.hasNavigation ||
-            prepareColdTranscriptPayload(database.db, readTranscriptPayload(row))
-              .navigation_json !== null)
+          candidate === RETAINED_WITH_NAVIGATION ||
+          ("hasNavigation" in row && row.hasNavigation) ||
+          prepareColdTranscriptPayload(
+            database.db,
+            typeof candidate === "string"
+              ? candidate
+              : readTranscriptPayload({
+                  event_json: null,
+                  event_zstd: candidate,
+                  event_utf8_bytes: row.event_utf8_bytes,
+                }),
+          ).navigation_json !== null
         ) {
           needsCleanup = true;
           break;
         }
       }
-      if (filterStrippedEvents) {
+      if (filterCleanupPage) {
         // Sequence gaps do not count. Charge physical rows through the hit or the end of the page.
         const through = needsCleanup ? cleanupCursor.afterSeq : undefined;
         const scanned = (through === undefined ? events : events.where("seq", "<=", through))

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import {
   admitObservationRoot,
   isPathInside,
@@ -136,7 +137,13 @@ export class MemoryWatchPolicy {
         const authority = admitted.root;
         signal.throwIfAborted();
         const relative = path.relative(authority.rootDir, absolute) || ".";
-        const link = await firstLink(authority, relative, signal);
+        const link = await firstLink(authority, relative, signal).catch((error: unknown) => {
+          if (extractErrorCode(error) === "path-mismatch") {
+            // Fail this scan, but let recovery admit the replacement at the configured path.
+            this.roots.delete(boundary);
+          }
+          throw error;
+        });
         signal.throwIfAborted();
         add(admitted, {
           scope: link

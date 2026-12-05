@@ -25,6 +25,7 @@ import {
   boundAgentHarnessToolResult,
   getInternalToolResultContentSource,
   createAgentHarnessToolSurfaceRuntimeAsync,
+  readToolExecutionRefusal,
   type AgentHarnessToolSurfaceRuntime,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { toStringifiedError as toCopilotToolError } from "openclaw/plugin-sdk/error-runtime";
@@ -61,6 +62,8 @@ type CopilotToolCompletion = {
   isError: boolean;
   error?: string;
   startedAt: number;
+  /** The turn refused this tool before it ran; no tool-call hook may observe it. */
+  pureGate?: true;
 };
 
 interface CopilotToolBridgeInput {
@@ -383,10 +386,7 @@ function resolveCopilotSpill(input: CopilotToolBridgeInput) {
 }
 
 function resolveCopilotSpillOwner(input: CopilotToolBridgeInput) {
-  return {
-    agentId: input.agentId,
-    sessionKey: input.attemptParams.sessionKey?.trim() || input.sessionId,
-  };
+  return { agentId: input.agentId, sessionId: input.sessionId };
 }
 
 function convertOpenClawToolToSdkTool(
@@ -522,6 +522,7 @@ function convertOpenClawToolToSdkTool(
       resultContentSource: getInternalToolResultContentSource(rawResult),
       isError: resultIsError,
       ...(resultError ? { error: resultError } : {}),
+      ...(readToolExecutionRefusal(sourceTool.execute)?.pureGate ? { pureGate: true } : {}),
       startedAt,
     });
     return sdkResult;
@@ -598,6 +599,7 @@ async function executeCatalogTool(
       result: sanitizedResult,
       isError,
       ...(error ? { error } : {}),
+      ...(readToolExecutionRefusal(sourceTool.execute)?.pureGate ? { pureGate: true } : {}),
       startedAt,
     });
     return result;

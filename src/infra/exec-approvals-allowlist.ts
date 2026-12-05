@@ -61,6 +61,7 @@ import {
 } from "./package-manager-exec-wrapper.js";
 import {
   advancePosixInlineOptionScan,
+  createPosixShellOptionNormalizer,
   POSIX_INLINE_COMMAND_FLAGS,
   isDirectShellPositionalCarrierCommand,
   isPowerShellInlineFileCommandFlag,
@@ -815,10 +816,11 @@ function resolveShellWrapperScriptCandidatePath(params: {
   const wrapperName = normalizeExecutableToken(argv[0] ?? "");
   const isPowerShell = POWERSHELL_WRAPPERS.has(wrapperName);
   const supportsPosixPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(wrapperName);
+  const normalizeOption = createPosixShellOptionNormalizer(argv);
 
   let idx = 1;
   while (idx < argv.length) {
-    const token = argv[idx]?.trim() ?? "";
+    const token = normalizeOption(argv[idx]?.trim() ?? "", idx);
     if (!token) {
       idx += 1;
       continue;

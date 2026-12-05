@@ -119,6 +119,7 @@ import { resolveTelegramToken } from "./token.js";
 import {
   parseTelegramTopicConversation,
   buildTelegramConversationId,
+  formatTelegramDeliveryTarget,
   resolveTelegramConversationRef,
   resolveTelegramCurrentChannelId,
   resolveTelegramDeliveryTarget,
@@ -396,12 +397,15 @@ export const telegramPlugin = createChatChannelPlugin({
         return chatType === "unknown" ? undefined : chatType;
       },
       preserveHeartbeatThreadIdForGroupRoute: true,
-      formatTargetDisplay: ({ target, display, kind }) => {
+      formatTargetDisplay: ({ target, display, kind, threadId }) => {
         const formatted = display?.trim();
         if (formatted) {
           return formatted;
         }
-        const trimmedTarget = target.trim();
+        const trimmedTarget =
+          threadId === undefined
+            ? target.trim()
+            : formatTelegramDeliveryTarget(target.trim(), parseTelegramThreadId(threadId));
         if (!trimmedTarget) {
           return trimmedTarget;
         }

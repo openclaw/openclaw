@@ -10,7 +10,11 @@ import {
 import type { AnyAgentTool } from "../agent-tools.types.js";
 import { boundToolResult } from "../embedded-agent-runner/tool-result-bound.js";
 import type { PrivateTempFileOptions } from "../sessions/tools/private-temp-file.js";
-import { consumeToolExecutionNotStarted as consumeTrustedToolNoStartError } from "../tool-effect-receipt.js";
+import {
+  consumeToolExecutionNotStarted as consumeTrustedToolNoStartError,
+  readToolExecutionRefusal,
+} from "../tool-effect-receipt.js";
+import { formatToolExecutionErrorMessage } from "../tool-execution-error.js";
 import { resolveToolResultFailureKind } from "../tool-result-error.js";
 import { createAgentHarnessToolExecutionBoundaryRegistry } from "./tool-execution.js";
 import { resolveAgentHarnessToolResultPresentation } from "./tool-result-facts.js";
@@ -66,43 +70,52 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
         params.unavailableToolMessage ?? `OpenClaw tool is unavailable: ${params.call.toolName}`,
       );
     }
-    const prepare = tool.prepareArguments;
-    const toolArgs = prepare
-      ? Reflect.apply(prepare, tool, [params.call.arguments])
-      : params.call.arguments;
-    let preparedArgs = toolArgs;
-    if (params.prepareArguments) {
-      const prepared = params.prepareArguments(toolArgs, Boolean(prepare));
-      preparedArgs = isPromiseLike(prepared) ? await prepared : prepared;
+    if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
+      rawResult = await tool.execute(params.call.toolCallId, params.call.arguments, params.signal);
+    } else {
+      const prepare = tool.prepareArguments;
+      const toolArgs = prepare
+        ? Reflect.apply(prepare, tool, [params.call.arguments])
+        : params.call.arguments;
+      let preparedArgs = toolArgs;
+      if (params.prepareArguments) {
+        const prepared = params.prepareArguments(toolArgs, Boolean(prepare));
+        preparedArgs = isPromiseLike(prepared) ? await prepared : prepared;
+      }
+      // MCP servers own their schemas; forward their arguments as the model sent them.
+      if (params.validateArguments && classifyAgentToolSource(tool).source === "openclaw") {
+        preparedArgs = coerceToolExecutionArguments(tool, tool.parameters, preparedArgs);
+      }
+      const executionArguments = isRecord(preparedArgs) ? preparedArgs : initialArguments;
+      // Preparation can mutate in place; otherwise the initial capture is already exact.
+      if (prepare || params.prepareArguments || executionArguments !== initialArguments) {
+        boundary.setArguments(executionArguments);
+      }
+      const beforeExecuteResult = params.beforeExecute?.();
+      if (beforeExecuteResult) {
+        await beforeExecuteResult;
+      }
+      params.assertCurrent?.();
+      boundary.markDispatched();
+      const shouldValidateArguments = params.shouldValidateArguments?.() ?? true;
+      const invokeTool = () => tool.execute(params.call.toolCallId, preparedArgs, params.signal);
+      rawResult = await (params.validateArguments && shouldValidateArguments
+        ? runWithToolExecutionValidation(
+            params.call.toolCallId,
+            params.validateArguments,
+            invokeTool,
+          )
+        : invokeTool());
     }
-    // MCP servers own their schemas; forward their arguments as the model sent them.
-    if (params.validateArguments && classifyAgentToolSource(tool).source === "openclaw") {
-      preparedArgs = coerceToolExecutionArguments(tool, tool.parameters, preparedArgs);
-    }
-    const executionArguments = isRecord(preparedArgs) ? preparedArgs : initialArguments;
-    // Preparation can mutate in place; otherwise the initial capture is already exact.
-    if (prepare || params.prepareArguments || executionArguments !== initialArguments) {
-      boundary.setArguments(executionArguments);
-    }
-    const beforeExecuteResult = params.beforeExecute?.();
-    if (beforeExecuteResult) {
-      await beforeExecuteResult;
-    }
-    params.assertCurrent?.();
-    boundary.markDispatched();
-    const shouldValidateArguments = params.shouldValidateArguments?.() ?? true;
-    const invokeTool = () => tool.execute(params.call.toolCallId, preparedArgs, params.signal);
-    rawResult = await (params.validateArguments && shouldValidateArguments
-      ? runWithToolExecutionValidation(params.call.toolCallId, params.validateArguments, invokeTool)
-      : invokeTool());
-    boundary.capture();
+    const refusal = readToolExecutionRefusal(rawResult);
+    boundary.capture({ noStart: refusal !== undefined });
     const resultFacts = {
       boundary,
       startedAt,
       executedArguments: boundary.executedArguments,
       rawResult,
     };
-    const rawFailureKind = resolveToolResultFailureKind(rawResult);
+    const rawFailureKind = refusal ? "blocked" : resolveToolResultFailureKind(rawResult);
     const rawIsError = rawFailureKind !== undefined;
     params.beforeSnapshotResult?.({ ...resultFacts, rawIsError });
     const rawResultSnapshot = params.snapshotResult ? params.snapshotResult(rawResult) : rawResult;
@@ -145,8 +158,19 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
   } catch (error) {
     // Presentation can fail after dispatch; execution evidence remains monotonic.
     boundary.capture({ noStart: consumeTrustedToolNoStartError(error) });
+    // The error text reaches the model like a result does, so it gets the same one bound.
+    const failureText = await boundToolResult(
+      {
+        content: [
+          { type: "text", text: formatToolExecutionErrorMessage(error, "Tool execution failed.") },
+        ],
+      },
+      params.resultBound?.contextWindowTokens,
+      params.resultBound?.spill,
+    );
     const response = params.onError({
       error,
+      message: failureText.content.map((block) => block.text).join("\n"),
       boundary,
       startedAt,
       executedArguments: boundary.executedArguments,
@@ -186,6 +210,8 @@ type AgentHarnessToolPresentation = AgentHarnessToolExecution & {
 
 type AgentHarnessToolInvocationFailure = {
   error: unknown;
+  /** The error text the model sees, already bounded. */
+  message: string;
   boundary: AgentHarnessToolExecution["boundary"];
   startedAt: number;
   executedArguments: Readonly<Record<string, unknown>>;

@@ -44,7 +44,10 @@ import type {
   SessionManagerBoundedContext,
   SessionManagerBoundedView,
 } from "./session-manager-view-types.js";
-import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerReadTranscriptEntry,
+} from "./session-manager-view-types.js";
 
 /** @internal Fresh payload adoption and metadata consumption share one history admission. */
 export const sessionManagerReloadTranscriptCohort = Symbol.for(
@@ -449,6 +452,13 @@ export class SessionManagerCore extends SessionManagerNavigation {
   getEntry(id: string): SessionEntry | undefined {
     this.assertTranscriptViewAvailable();
     this.ownTranscriptEntries([this.byId.get(id)]);
+    const entry = this.byId.get(id);
+    return entry ? this.normalizeEntryParent(entry) : undefined;
+  }
+
+  /** Borrow an entry for internal inspection without detaching its payload for SDK writes. */
+  [sessionManagerReadTranscriptEntry](id: string): Readonly<SessionEntry> | undefined {
+    this.assertTranscriptViewAvailable();
     const entry = this.byId.get(id);
     return entry ? this.normalizeEntryParent(entry) : undefined;
   }

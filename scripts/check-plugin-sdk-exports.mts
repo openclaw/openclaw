@@ -85,6 +85,7 @@ let missing = 0;
       join(consumerRoot, "index.ts"),
       `import { buildChannelConfigSchema, DmPolicySchema } from "openclaw/plugin-sdk/channel-config-schema";
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/core";
+import { resolveThinkingDefault } from "openclaw/plugin-sdk/agent-runtime";
 import type { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import type {
   EmbeddingBatchChunk,
@@ -198,6 +199,31 @@ type AckOptionsUnchanged = RequireTrue<Equal<NonNullable<Parameters<QueueOwner["
   suppressCompletionReceipt?: boolean;
   expectedPlatformSendAttemptId?: string | null;
 }>>;
+
+// The shipped thinking resolver accepts named catalog rows and public resolver options.
+type ThinkingDefaultParams = Parameters<typeof resolveThinkingDefault>[0];
+type ThinkingDefaultCatalogNameUnchanged = RequireTrue<
+  Equal<NonNullable<ThinkingDefaultParams["catalog"]>[number]["name"], string>
+>;
+type PreparedThinkingProfileIsPrivate = RequireNever<
+  Extract<keyof ThinkingDefaultParams, "preparedModelProfile">
+>;
+resolveThinkingDefault({
+  cfg: {},
+  provider: "fixture-provider",
+  model: "fixture-model",
+  catalog: [{
+    provider: "fixture-provider",
+    id: "fixture-model",
+    name: "Fixture Model",
+    reasoning: true,
+  }],
+  agentId: "fixture-agent",
+  agentRuntime: "openclaw",
+  withoutAgentThinkingDefault: true,
+  providerPolicySource: "active",
+  catalogResolver: ({ provider, model }) => provider && model ? { provider, id: model } : undefined,
+});
 
 // Compile-only consumers retain the WebSocket contract shipped in v2026.9.6.
 type WebSocketOptionsUnchanged = RequireTrue<Equal<ClientOptions, PublishedClientOptions>>;

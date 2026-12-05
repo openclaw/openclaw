@@ -1,6 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  matchCliTranscriptRun,
   readCliTranscriptRunMetadata,
   resolveCliTranscriptResumeStart,
 } from "../../config/sessions/cli-session-binding.js";
@@ -111,9 +110,22 @@ export function selectCliResumeEntries(
   localSessionId: string | undefined,
   lastOrdinaryReply: number | undefined,
   eligible: ReadonlySet<SessionEntry>,
-  requesterUserEntryId?: string,
-  requesterRunId?: string,
+  isRequesterInput: (entry: SessionMessageEntry) => boolean,
+  opening?: { copiedThrough: number; currentUserEntryId?: string },
 ): SessionEntry[] {
+  if (opening) {
+    const laterTurn = entries
+      .slice(opening.copiedThrough + 1)
+      .some(
+        (entry) =>
+          entry.type === "message" &&
+          entry.id !== opening.currentUserEntryId &&
+          (entry.message.role === "user" || entry.message.role === "assistant"),
+      );
+    return laterTurn
+      ? []
+      : entries.filter((entry) => entry.type === "message" && isRequesterInput(entry));
+  }
   const start = resolveCliTranscriptResumeStart({
     entries,
     binding,
@@ -145,11 +157,7 @@ export function selectCliResumeEntries(
       }
     } else if (message.role === "user") {
       const key = asOptionalRecord(message)?.idempotencyKey;
-      if (
-        entry.id === requesterUserEntryId ||
-        matchCliTranscriptRun(message, requesterRunId) === "steer" ||
-        (typeof key === "string" && stoppedInputs.has(key))
-      ) {
+      if (isRequesterInput(entry) || (typeof key === "string" && stoppedInputs.has(key))) {
         turns.push(entry);
       }
     }

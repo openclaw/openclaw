@@ -25,7 +25,7 @@ export async function prepareLocalWorkspaceReconciliation(params: {
 }) {
   const { request, hashMemo } = params;
   const pending = await request.journal.load();
-  if (pending) {
+  if (pending && !pending.appliedManifestRef) {
     await recoverWorkerWorkspaceReconciliation({
       root: request.localPath,
       journal: pending,
@@ -77,6 +77,15 @@ export async function prepareLocalWorkspaceReconciliation(params: {
         snapshot.gitHistory.headCommit !== snapshot.gitHistory.baseCommit);
     const unchanged =
       !needsHistorySettlement && inspected?.conflictPaths.length === 0 ? inspected : undefined;
+    // An applied journal must not be rolled back or applied again. Only the ordinary
+    // unchanged-result fence can finish it without a published result ref.
+    if (
+      pending?.appliedManifestRef &&
+      (pending.currentManifestRef !== pending.appliedManifestRef ||
+        unchanged?.manifestRef !== pending.appliedManifestRef)
+    ) {
+      throw new Error("Cloud workspace result is already applied and awaits fence acceptance");
+    }
     if (!unchanged) {
       await snapshot.verifyStable();
     }

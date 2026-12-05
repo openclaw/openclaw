@@ -149,6 +149,8 @@ export class ConversationScribeWork {
         }
       } else if (
         !error &&
+        // Activity-only recall did not read the conversation, even on its terminal page.
+        data.view === undefined &&
         typeof data.sessionKey === "string" &&
         this.listed.has(data.sessionKey) &&
         Array.isArray(data.messages) &&

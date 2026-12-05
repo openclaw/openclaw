@@ -7,6 +7,7 @@ import {
   hasGatewayServiceStopUnsafeError,
 } from "../daemon/service-inspection-error.js";
 import { GatewayServiceAuthorityError } from "../daemon/service-update-authority.js";
+import { resolveDoctorMode } from "../flows/doctor-health-contribution-utils.js";
 import { acquireWithWait } from "../infra/acquire-with-wait.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatGatewayLockFailure } from "../infra/gateway-lock-diagnostics.js";
@@ -185,6 +186,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         // Custody consent restores our own stop; it does not authorize starting
         // a service the operator had already stopped. Explicit repair retains recovery.
         leaveStopped:
+          resolveDoctorMode(cfg) === "remote" ||
           (params.interactiveRepair &&
             params.options.repair !== true &&
             params.options.yes !== true) ||
@@ -402,6 +404,16 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
               ...(error instanceof UpdateDoctorError ? { failureFacts: error.failureFacts } : {}),
             },
           );
+    if (newerSchema && process.platform === "darwin") {
+      // Lazy: launchd readers load only for this macOS refusal.
+      const { describeCompatibleGatewayCli } = await import("./doctor-maintenance-gateway-cli.js");
+      const gatewayCli = await describeCompatibleGatewayCli(env, process.argv).catch(
+        () => undefined,
+      );
+      if (gatewayCli) {
+        refusal.message += `\n${gatewayCli}`;
+      }
+    }
     const recovery =
       inspectingActivation && !newerSchema
         ? await resolveUpdateDoctorGitRecovery({ root: params.root })

@@ -317,11 +317,13 @@ it("keeps individually admissible hosted retries in separate hourly jobs", () =>
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
   const names = new Set(["agentic-agents-tools", "agentic-command-support"]);
+  // Either retry fits an hour; together they leave no room for a whole config in a two-hour job.
+  const hostedSeconds = 60 * 60;
   const readTimings = testTimings.readCompactGroupTimings;
   vi.spyOn(testTimings, "readCompactGroupTimings").mockImplementation((profile) => ({
     ...readTimings(profile),
-    "changed-agentic-agents-tools": profile === "github" ? 2_000 : 20,
-    "changed-agentic-command-support": profile === "github" ? 2_000 : 20,
+    "changed-agentic-agents-tools": profile === "github" ? hostedSeconds : 20,
+    "changed-agentic-command-support": profile === "github" ? hostedSeconds : 20,
   }));
   const selectedOptions = {
     ...options,

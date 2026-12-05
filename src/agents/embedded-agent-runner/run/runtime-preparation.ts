@@ -4,10 +4,8 @@ import { resolveProviderModelProfilePolicy } from "../../../plugins/provider-mod
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolvePreparedModelThinkingCompat } from "../../model-catalog-lookup.js";
-import {
-  prepareCandidateModelProfile,
-  type PreparedCandidateModelProfile,
-} from "../../model-profile-selection.js";
+import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
+import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { resolveProviderEndpoint } from "../../provider-attribution.js";
 import { getModelProviderRequestRouteFacts } from "../../provider-request-config.js";
@@ -242,6 +240,7 @@ export async function prepareEmbeddedRunTransport(input: {
       provider,
       modelId,
       wireModelId: models.effective.id,
+      modelParams: models.effective.params,
       runtime: agentHarness.id,
       policy: resolveProviderModelProfilePolicy({
         provider,
@@ -270,6 +269,8 @@ export async function prepareEmbeddedRunTransport(input: {
     provider,
     modelId,
     model: models.effective,
+    agentRuntime: agentHarness.id,
+    preparedModelProfile,
   });
   const initialThinkLevel = modelSelectionChangedByHook
     ? (resolveCandidateThinkingLevel({
@@ -390,7 +391,6 @@ export async function prepareEmbeddedRunTransport(input: {
     authStorage,
     profileCandidates,
     lockedProfileId,
-    authProfileBinding: params.authProfileBinding,
     initialThinkLevel,
     attemptedThinking,
     fallbackConfigured: input.fallbackConfigured,

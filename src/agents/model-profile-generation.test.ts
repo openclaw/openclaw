@@ -1,10 +1,10 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import type { ProviderModelProfilePolicy } from "../plugins/provider-model-profiles.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   resolveExtraParams,
   resolvePreparedExtraParams,
 } from "./embedded-agent-runner/extra-params.js";
+import type { ProviderModelProfilePolicy } from "./model-profile.types.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import { buildAgentRuntimePlan } from "./runtime-plan/build.js";
 

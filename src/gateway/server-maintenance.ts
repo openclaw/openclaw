@@ -586,26 +586,22 @@ export function startGatewayMaintenanceTimers(params: {
     }
   });
 
-  const runManagedOutgoingMediaGc = async () => {
-    return await cleanupManagedOutgoingMediaRecords({
+  const runManagedOutgoingMediaGc = () =>
+    cleanupManagedOutgoingMediaRecords({
       hasActiveSessionRun: (sessionKey, agentId) => {
         const cfg = params.getRuntimeConfig();
-        const defaultAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
-        if (!agentId && !defaultAgentId) {
+        const ownerAgentId = agentId ?? tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
+        if (!ownerAgentId) {
           return false;
         }
         return hasRegisteredChatRunForSessionKey({
-          storePath: resolveSessionStorePathCore(cfg.session?.store, {
-            agentId: agentId ?? defaultAgentId,
-          }),
+          storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: ownerAgentId }),
           resolveGatewayContext: params.resolveGatewayContext,
           sessionKey,
-          agentId,
-          defaultAgentId,
+          agentId: ownerAgentId,
         });
       },
     });
-  };
   let mediaCleanupStarted = false;
   const startMediaCleanup = () => {
     if (mediaScheduler.signal.aborted || mediaCleanupStarted) {

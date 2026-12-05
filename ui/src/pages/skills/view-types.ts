@@ -57,7 +57,7 @@ export type SkillsProps = {
   readCategories: () => SkillCategoryDirectory | null;
   onRetryCategories: () => void;
   onCategoryChange: (category: SkillsPresentation["clawhubCategory"]) => void;
-  hasNextPage: boolean;
+  nextPage: { cursor: string; initial: boolean } | null;
   onLoadMore: () => void;
   clawhubSearchEpoch: number;
   surface?: "discovery" | "settings";
