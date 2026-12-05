@@ -48,7 +48,11 @@ import {
 } from "./cli-output-stream-limits.js";
 import { resolveCliStreamOutput } from "./cli-output-stream-output.js";
 import { createCliUsageObserver } from "./cli-output-usage.js";
+import { stripOpenClawMcpToolPrefix } from "./tool-display-call.js";
 export { CLI_STREAM_JSON_MISSING_RESULT_ERROR } from "./cli-output-stream-output.js";
+
+const isSessionsYieldTool = (name: unknown) =>
+  typeof name === "string" && stripOpenClawMcpToolPrefix(name) === "sessions_yield";
 const CLAUDE_SYNTHETIC_NO_RESPONSE_ERROR = "Claude CLI returned a synthetic no-response result.";
 
 export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOptions) {
@@ -56,6 +60,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let assistantText = "";
   let customThinkingText = "";
   let pendingClaudeText = "";
+  // Visible text of the current message in either lane; a yield's answer candidate.
+  let currentMessageVisibleText = "";
+  let holdingYieldText = false;
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   // Raw Claude text after the last completed native text record; an interruption can cut it off.
@@ -139,17 +146,30 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
   };
 
-  const beginToolSegment = () => {
+  // A yield may end the turn, making its message's text the answer rather than
+  // commentary. Hold that text until the next message shows the yield was declined.
+  const beginToolSegment = (toolName: unknown) => {
+    holdingYieldText ||= classifyClaudeCommentary && isSessionsYieldTool(toolName);
+    if (!holdingYieldText) {
+      flushPendingClaudeText("commentary");
+    }
     sawToolUseSinceText = true;
     finalItemText = undefined;
     currentMessageHadToolUse = true;
-    flushPendingClaudeText("commentary");
+  };
+
+  const releaseHeldYieldText = () => {
+    if (holdingYieldText) {
+      holdingYieldText = false;
+      flushPendingClaudeText("commentary");
+    }
   };
 
   const emitClaudeVisibleText = (delta: string) => {
     if (!delta) {
       return;
     }
+    currentMessageVisibleText += delta;
     if (classifyClaudeCommentary) {
       pendingClaudeText = `${pendingClaudeText}${delta}`;
       return;
@@ -198,6 +218,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const beginClaudeMessage = (messageId?: string) => {
     finishTaggedReasoningMessage();
+    releaseHeldYieldText();
+    currentMessageVisibleText = "";
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
     pendingMessageSeparator = true;
@@ -420,6 +442,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     if (parsed.type === "result" || stopHook) {
       finishTaggedReasoningMessage();
       if (classifyClaudeCommentary) {
+        releaseHeldYieldText();
         flushPendingClaudeText("assistant");
       }
     }
@@ -553,9 +576,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         isRecord(evt.content_block) &&
         isClaudeToolUseBlockType(evt.content_block.type);
       if (isToolUseBlockStart) {
-        beginToolSegment();
+        beginToolSegment(isRecord(evt.content_block) ? evt.content_block.name : undefined);
       } else if (
         classifyClaudeCommentary &&
+        !holdingYieldText &&
         (evt.type === "content_block_start" || evt.type === "message_stop")
       ) {
         flushPendingClaudeText("assistant");
@@ -614,7 +638,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
             ? parsed.message
             : undefined;
         if (snapshot) {
-          beginToolSegment();
+          beginToolSegment(tool.name);
         }
         // A snapshot can introduce a call and later text together. In that case the
         // current wire offset is not the call's boundary; don't claim it.
@@ -629,7 +653,15 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           !classifyClaudeCommentary &&
           !pendingMessageSeparator &&
           currentClaudeMessageText;
-        params.onToolUseStart?.(followsText ? { ...tool, followsAssistantText: true } : tool);
+        // Only this message's text; a later message's yield never reaches back to it.
+        const textBeforeYield = isSessionsYieldTool(tool.name)
+          ? currentMessageVisibleText.trim()
+          : "";
+        params.onToolUseStart?.({
+          ...tool,
+          ...(followsText ? { followsAssistantText: true as const } : {}),
+          ...(textBeforeYield ? { textBeforeYield } : {}),
+        });
       };
       dispatchClaudeCliStreamingToolEvent({
         backend: params.backend,
@@ -736,6 +768,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
         finishTaggedReasoningMessage();
         if (classifyClaudeCommentary) {
+          releaseHeldYieldText();
           flushPendingClaudeText("assistant");
         }
       } finally {

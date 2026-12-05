@@ -77,6 +77,11 @@ export function createCliYieldTurnEnd(
   // Per input: a steered input must deliver its own reply before its yield ends the turn.
   let deliveredForInput = false;
   let pendingAfterSourceReply = false;
+  // A progress post is not the reply; the text written before the yield still is.
+  let repliedForInput = false;
+  // The answer the model wrote before the sessions_yield call that ends the turn
+  // (embedded parity: the turn's last assistant text is its reply).
+  let textBeforeYield: string | undefined;
   return {
     yielded: () => yielded,
     /** A supported yield or source-reply interrupt owns the turn's end; later text is not a reply. */
@@ -85,13 +90,24 @@ export function createCliYieldTurnEnd(
     markYielded() {
       yielded = true;
     },
-    markDelivered(delivered: boolean) {
+    markDelivered(delivered: boolean, progress = false) {
       deliveredForInput ||= delivered;
+      repliedForInput ||= delivered && !progress;
     },
     beginInput() {
       deliveredForInput = false;
+      repliedForInput = false;
       pendingAfterSourceReply = false;
+      textBeforeYield = undefined;
     },
+    onToolStart(toolName: string, text: string | undefined) {
+      // Once the turn's end is requested, later queued calls cannot replace its answer.
+      if (!turnInterrupt.reason() && stripOpenClawMcpToolPrefix(toolName) === "sessions_yield") {
+        textBeforeYield = text;
+      }
+    },
+    /** The yielded turn's reply, unless this input already delivered one. */
+    replyBeforeYield: () => (yielded && !repliedForInput ? textBeforeYield : undefined),
     observe(toolName: string, call: { outcome: string; result?: unknown }) {
       pendingAfterSourceReply ||=
         deliveredForInput &&
