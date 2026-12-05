@@ -310,14 +310,14 @@ export function createGatewayPortalService(params: {
     Object.entries(params.pinned ?? {}).map(([name, entry]) => [entry.port, { name, ...entry }]),
   );
   const closedPinnedPorts = new Set<number>();
-  const pinnedRetry = {
-    timer: undefined as ReturnType<typeof setTimeout> | undefined,
-    delayMs: 0,
-    started: false,
-    failing: false,
-    onChanged: (): void => {},
-    warn: (_message: string): void => {},
-  };
+  const pinnedRetry: {
+    timer?: ReturnType<typeof setTimeout>;
+    delayMs: number;
+    started: boolean;
+    failing: boolean;
+    onChanged: () => void;
+    warn: (message: string) => void;
+  } = { delayMs: 0, started: false, failing: false, onChanged: () => {}, warn: () => {} };
   const operations = new Map<string, Promise<void>>();
   let closed = false;
   const isAvailable = (runtime: PortalRuntimeEntry) =>
