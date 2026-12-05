@@ -892,6 +892,7 @@ describe("spawnAcpDirect", () => {
       { mode: "session", thread: true },
       channelContext("custom", "channel:123456", {
         agentSessionKey: "agent:main:custom:channel:123456",
+        agentAccountId: undefined,
       }),
     );
 
