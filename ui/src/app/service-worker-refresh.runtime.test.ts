@@ -85,7 +85,7 @@ describe("Control UI service-worker reconnect refresh", () => {
         };
       }
       const refresh = refreshControlUiServiceWorker();
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(30_000);
       await expect(refresh).resolves.toBe(false);
       complete();
       await vi.advanceTimersByTimeAsync(1_000);

@@ -446,7 +446,6 @@ export class ShellOwner
       return Promise.resolve(false);
     }
     return retryStaleChunkReloadWhenReachable({
-      timeoutMs: 0,
       ...createGatewayControlUiReloadOptions(
         context.gateway,
         () => this.context === context && context.overlays.snapshot.controlUiRefreshRequired,

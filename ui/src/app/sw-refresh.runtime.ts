@@ -1,7 +1,7 @@
 import { raceWithTimeout } from "@openclaw/retry";
 import { controlUiWorkerActivationRetires } from "../build-info.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
+import { CONTROL_UI_RECOVERY_TIMEOUT_MS, scheduleStaleChunkReload } from "./stale-chunk-reload.ts";
 
 declare global {
   interface Navigator {
@@ -38,7 +38,7 @@ function probeWorker(worker: ServiceWorker, ports: MessagePort[] = []) {
   );
 }
 
-function waitForReplacementWorker(worker: ServiceWorker): Promise<boolean> {
+function waitForReplacementWorker(worker: ServiceWorker, timeoutMs: number): Promise<boolean> {
   if (worker.state === "activated" || worker.state === "redundant") {
     return Promise.resolve(true);
   }
@@ -48,7 +48,7 @@ function waitForReplacementWorker(worker: ServiceWorker): Promise<boolean> {
       stopStateChange();
       resolve(settled);
     };
-    const timeout = setTimeout(() => finish(false), 10_000);
+    const timeout = setTimeout(() => finish(false), timeoutMs);
     const stopStateChange = listen(worker, "statechange", () => {
       if (worker.state === "activated" || worker.state === "redundant") {
         finish(true);
@@ -104,10 +104,11 @@ async function reconcileActiveWorker(
 /** Returns true only when recovery actually admitted a document reload. */
 export async function refreshControlUiServiceWorker(): Promise<boolean> {
   let current = true;
+  const deadline = performance.now() + CONTROL_UI_RECOVERY_TIMEOUT_MS;
   try {
     return await raceWithTimeout(
-      () => refresh(() => current),
-      10_000,
+      () => refresh(() => current, deadline),
+      CONTROL_UI_RECOVERY_TIMEOUT_MS,
       () => false,
     );
   } finally {
@@ -115,7 +116,7 @@ export async function refreshControlUiServiceWorker(): Promise<boolean> {
   }
 }
 
-async function refresh(isCurrent: () => boolean): Promise<boolean> {
+async function refresh(isCurrent: () => boolean, deadline: number): Promise<boolean> {
   const serviceWorker =
     typeof navigator !== "undefined" && "serviceWorker" in navigator
       ? navigator.serviceWorker
@@ -146,7 +147,10 @@ async function refresh(isCurrent: () => boolean): Promise<boolean> {
   if (!isCurrent()) {
     return false;
   }
-  if (replacement && !(await waitForReplacementWorker(replacement))) {
+  if (
+    replacement &&
+    !(await waitForReplacementWorker(replacement, Math.max(0, deadline - performance.now())))
+  ) {
     return false;
   }
   // Query even when no update was discovered: activation may be long finished.

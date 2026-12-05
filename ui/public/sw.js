@@ -9,7 +9,8 @@ const CACHE_VERSION =
     : URL_CACHE_VERSION) || "dev";
 // Replaced by Vite with generic HTML and integrity-bound boot/deferred inventories.
 const OFFLINE_BOOT = null;
-const NAVIGATION_TIMEOUT_MS = 10_000;
+// Match the document-side Control UI recovery budget.
+const NAVIGATION_TIMEOUT_MS = 30_000;
 const NATIVE_AUTH_PARAM = "openclaw_http_auth";
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}${OFFLINE_BOOT ? `-${OFFLINE_BOOT.id}` : ""}`;
 const SCOPE_URL = new URL(self.registration.scope);

@@ -279,18 +279,29 @@ export async function scheduleStaleChunkReload(deps: StaleChunkReloadDeps = {}):
   // A reload resets the in-memory state, so without a persisted guard a broken
   // build would reload forever. When storage is unavailable or rejects the
   // write, leave recovery to the manual Retry path instead of reloading.
-  const reload = deps.reload ?? reloadControlUiDocument;
+  return admitDocumentReload(deps, storage, recovery);
+}
+
+function admitDocumentReload(
+  deps: StaleChunkReloadDeps,
+  storage: StaleChunkReloadDeps["storage"],
+  recovery: RecoveryState,
+  manual = false,
+): boolean {
+  const identity = storage ?? unavailableStorage;
+  const buildId = recovery.buildId;
   if (
-    !canReloadControlUiDocument() ||
+    buildId === null ||
     deps.canReload?.() === false ||
-    recoveryByStorage.get(storageIdentity) !== recovery ||
-    recovery.buildId !== buildId ||
-    !persistGuardBuildId(storage, buildId)
+    !canReloadControlUiDocument(manual) ||
+    recoveryByStorage.get(identity) !== recovery ||
+    (!persistGuardBuildId(storage ?? null, buildId) && !manual)
   ) {
     return false;
   }
   recovery.buildId = null;
-  reload();
+  recovery.controller?.abort();
+  (deps.reload ?? reloadControlUiDocument)();
   return true;
 }
 
@@ -333,7 +344,7 @@ export async function reloadAfterRenderErrorOnce(
 // A restarting gateway is the common case behind this banner: the stale chunk
 // exists precisely because the gateway was just updated. Give the restart time
 // to finish rather than declining the reload on the first failed probe.
-const REACHABLE_WAIT_TIMEOUT_MS = 30_000;
+export const CONTROL_UI_RECOVERY_TIMEOUT_MS = 30_000;
 const REACHABLE_WAIT_INTERVAL_MS = 1_000;
 
 type ReachableReloadDeps = StaleChunkReloadDeps & {
@@ -345,7 +356,7 @@ async function waitForReachableControlUiDocument(
   isCurrent: () => boolean,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const deadline = performance.now() + (deps.timeoutMs ?? REACHABLE_WAIT_TIMEOUT_MS);
+  const deadline = performance.now() + (deps.timeoutMs ?? CONTROL_UI_RECOVERY_TIMEOUT_MS);
   for (let attempt = 0; ; attempt += 1) {
     if (signal?.aborted || !isCurrent()) {
       return false;
@@ -434,26 +445,16 @@ export async function retryStaleChunkReloadWhenReachable(
     !(await waitForReachableControlUiDocument(
       deps,
       () => deps.canReload?.() !== false && canReloadControlUiDocument(true),
-    )) ||
-    deps.canReload?.() === false ||
-    !canReloadControlUiDocument(true)
+    ))
   ) {
     return false;
   }
-  const reload = deps.reload ?? reloadControlUiDocument;
   const recovery = recoveryByStorage.get(storageIdentity) ?? {
     buildId: CONTROL_UI_BUILD_INFO.buildId,
     attemptedAt: Date.now(),
   };
   recoveryByStorage.set(storageIdentity, recovery);
-  const buildId = recovery.buildId;
-  if (buildId === null) {
-    return false;
-  }
-  recovery.buildId = null;
-  persistGuardBuildId(storage, buildId);
-  reload();
-  return true;
+  return admitDocumentReload(deps, storage, recovery, true);
 }
 
 /** Classify caught failures by the serving build, including exhausted background retries. */
