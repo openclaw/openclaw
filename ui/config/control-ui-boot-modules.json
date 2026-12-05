@@ -1221,7 +1221,6 @@
   "ui/src/pages/new-session/draft-submission-input.ts",
   "ui/src/pages/new-session/draft-suggested-cloud-profile.ts",
   "ui/src/pages/new-session/draft-target-actions.ts",
-  "ui/src/pages/new-session/draft-terminal-host-state.ts",
   "ui/src/pages/new-session/draft-title.ts",
   "ui/src/pages/new-session/draft-welcome.tsx",
   "ui/src/pages/new-session/draft.ts",
