@@ -64,6 +64,27 @@ it("merges provisional and committed live-output interest without changing the w
   expectWire(request, "unsubscribe");
 });
 
+it("drops a departed viewer's live-output upgrade while preserving the shared approval replay", async () => {
+  const { approval, coordinator, request } = pendingApprovalClient();
+  const original = coordinator.acquire("main", { includeApprovals: true });
+  const view = new AbortController();
+  const joining = coordinator.acquire("main", {
+    includeApprovals: true,
+    includeLiveToolOutput: true,
+    initialHistory: { limit: 20 },
+    signal: view.signal,
+  });
+  view.abort();
+  const replay = { approvals: [{ id: "pending" }] };
+  approval.resolve({ key: "main", approvalReplay: replay });
+  const owner = await original;
+  await expect(joining).rejects.toMatchObject({ name: "AbortError" });
+  expect(owner.approvalReplay).toEqual(replay);
+  expectWireCalls(request, "subscribe", [{ includeApprovals: true }]);
+  await coordinator.release(owner);
+  expectWire(request, "unsubscribe");
+});
+
 it("settles the final plain release after a failed provisional output/approval admission", async () => {
   const { approval, coordinator, request } = pendingApprovalClient();
   const plain = await coordinator.acquire("main");

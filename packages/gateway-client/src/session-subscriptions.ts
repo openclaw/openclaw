@@ -226,6 +226,7 @@ export class GatewaySessionMessageSubscriptionCoordinator {
         (!narration && entry.mode === "narration") ||
         (includeLiveToolOutput && !entry.includeLiveToolOutput)
       ) {
+        signal?.throwIfAborted();
         const upgrade = await this.#requestSubscribe(entry, false, options.initialHistory);
         initialHistory ??= upgrade.initialHistory;
       }
