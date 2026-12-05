@@ -477,7 +477,7 @@ extension OpenClawSnapshotUITests {
             closeMenu()
         }
         // Opus offers Low, Medium, High, Extra high, Maximum and Ultra; the control shows the one picked.
-        for level in ["Low", "Medium", "Maximum", "Extra high", "High"] {
+        for level in ["Low", "Medium", "Max", "Extra high", "High"] {
             model.tap()
             let item = app.buttons[level]
             XCTAssertTrue(item.waitForExistence(timeout: 3), app.debugDescription)
