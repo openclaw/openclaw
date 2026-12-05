@@ -17,6 +17,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { createDirectChatContext } from "../gateway/server-chat.agent-events.test-helpers.js";
+import { resolveSessionSearchScope } from "../gateway/server-methods/sessions-search-scope.js";
 import { createTestProjection } from "../gateway/session-row-projection.read-fixture.test-support.js";
 import { resolveSessionMutationAuthorizationAsync } from "../gateway/session-sharing-authorization-async.js";
 import { sharingPolicyClient } from "../gateway/session-sharing.test-utils.js";
@@ -310,6 +311,10 @@ it.for(["valid", "invalid-row", "missing-index", "failed", "stopped", "supersede
           }
         }
         if (contents === "valid" || contents === "missing-index") {
+          for (const sessionKeys of [[scope.sessionKey], undefined]) {
+            const search = resolveSessionSearchScope(config, { query: "retained", sessionKeys });
+            expect(search.ok).toBe(contents === "valid");
+          }
           for (const method of ["sessions.resolve", "chat.metadata", "test.plugin.read"]) {
             const result = await withinTest(
               resolveSessionMutationAuthorizationAsync({
