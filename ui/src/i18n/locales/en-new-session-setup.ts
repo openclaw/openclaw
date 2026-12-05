@@ -239,7 +239,7 @@ const enNewSessionSetup = {
     terminalNeedsFolder: "Pick a folder before starting in a terminal.",
     noSessionHosts:
       "No devices have session hosting enabled. Connect a device with session hosting enabled, or enable it on a paired device.",
-    deviceUnavailable: "Device unavailable. Reconnect it and try again.",
+    deviceUnavailable: "This device isn’t connected. Reconnect it and try again.",
     environmentUnavailable: "Unavailable",
     sessionHostingDisabled:
       "Session hosting is disabled. On the paired device, run openclaw config set nodeHost.workerRuns.enabled true, then openclaw node install --force.",

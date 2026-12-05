@@ -50,7 +50,7 @@ describe("device placement projection", () => {
     [
       "offline durable host",
       { status: "unavailable", workerSlots: undefined },
-      "Device unavailable. Reconnect it and try again.",
+      "This device isn’t connected. Reconnect it and try again.",
     ],
     [
       "connected non-host",
