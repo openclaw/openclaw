@@ -272,6 +272,15 @@ export const AgentDefaultsBaseSchema = z.strictObject({
       thinking: z.string().optional(),
       runTimeoutSeconds: z.number().int().min(0).optional(),
       announceTimeoutMs: z.number().int().positive().optional(),
+      yieldSettleWindowMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(10_000)
+        .optional()
+        .describe(
+          "After sessions_yield, how long (ms) a finished child result waits for siblings that finish close behind it, so they wake the parent together. Default: 0 (each result wakes the parent right away); max 10000.",
+        ),
       requireAgentId: z.boolean().optional(),
     })
     .optional(),

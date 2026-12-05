@@ -317,7 +317,7 @@ export function scheduleRequesterSettleWake(
     return;
   }
   const evaluation: RequesterSettleWakeEvaluation = { entry };
-  let descendantWait: RequesterSettleWakeWait | undefined;
+  let settleWait: RequesterSettleWakeWait | undefined;
   context.activeRequesterSettleWakes.set(scope, evaluation);
   const stateContext = originalContext ?? captureOpenClawStateWorkerContext();
   const admittedIdentity = captureRequesterSettleRunIdentity(entry);
@@ -424,7 +424,10 @@ export function scheduleRequesterSettleWake(
                     );
                   },
                   onDescendantsPending: (deadline) => {
-                    descendantWait = { entry, deadline };
+                    settleWait = { entry, deadline };
+                  },
+                  onSettleWindowPending: (deadline) => {
+                    settleWait = { entry, deadline };
                   },
                   transitionBatch: async (batch, state, onPublished, requesterDelivery) => {
                     // New transitions need the whole batch; retained receipts may reconcile survivors.
@@ -636,10 +639,10 @@ export function scheduleRequesterSettleWake(
         const rearm = evaluation.rearm;
         if (rearm) {
           scheduleRequesterSettleWake(context, rearm.runId, rearm, stateContext);
-        } else if (descendantWait && isSourceCurrent()) {
-          // Active descendants wake us by lifecycle event. Only terminal delivery has
-          // a bounded grace deadline, derived from durable end times by the reader.
-          const waiting = descendantWait;
+        } else if (settleWait && isSourceCurrent()) {
+          // Active descendants wake us by lifecycle event. Only terminal delivery and an
+          // opt-in settle window have a bounded deadline, derived from durable end times.
+          const waiting = settleWait;
           context.waitingRequesterSettleWakes.set(scope, waiting);
           if (waiting.deadline !== undefined) {
             waiting.timer = setTimeout(

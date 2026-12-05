@@ -1,4 +1,5 @@
 import { finishGoalContinuationSettlement } from "../../../auto-reply/reply/goal-continuation-return.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.shared.js";
 import { isSubagentDeliveryClosed } from "../registry/subagent-delivery-state.js";
 import type {
@@ -74,6 +75,8 @@ export type RequesterSettleWakeParams = RequesterSettleWakeBatchCallbacks & {
   onAccepted?: () => void;
   isSourceCurrent: () => boolean;
   onDescendantsPending?: (deadline?: number) => void;
+  /** Reruns the evaluation at the deadline of an open settle window. */
+  onSettleWindowPending?: (deadline: number) => void;
 };
 
 export function waitForRequesterDescendants(
@@ -86,6 +89,40 @@ export function waitForRequesterDescendants(
     return false;
   }
   onPending?.(active ? undefined : facts.deliveryWaitUntil);
+  return true;
+}
+
+/** Upper bound of the opt-in settle window; a ready result never waits longer for siblings. */
+const MAX_REQUESTER_SETTLE_WINDOW_MS = 10_000;
+
+export function resolveRequesterSettleWindowMs(cfg: OpenClawConfig): number {
+  const configured = cfg.agents?.defaults?.subagents?.yieldSettleWindowMs;
+  if (typeof configured !== "number" || !Number.isFinite(configured) || configured <= 0) {
+    return 0;
+  }
+  return Math.min(Math.floor(configured), MAX_REQUESTER_SETTLE_WINDOW_MS);
+}
+
+/**
+ * Opt-in settle window for a yielded cohort with members still working. The window is
+ * measured from the earliest end time among the results this wake owes, so siblings that
+ * finish within it share one wake, and neither a sweep nor a restart extends it.
+ */
+export function waitForRequesterSettleWindow(
+  owed: readonly SubagentRunRecord[],
+  windowMs: number,
+  onPending?: (deadline: number) => void,
+): boolean {
+  // Without a scheduler to rerun the evaluation at the deadline, deliver now.
+  if (windowMs <= 0 || !onPending || owed.length === 0) {
+    return false;
+  }
+  const deadline =
+    Math.min(...owed.map((entry) => entry.execution.endedAt ?? Date.now())) + windowMs;
+  if (deadline <= Date.now()) {
+    return false;
+  }
+  onPending(deadline);
   return true;
 }
 
