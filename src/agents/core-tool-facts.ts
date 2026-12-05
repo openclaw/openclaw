@@ -110,8 +110,6 @@ export const CORE_TOOL_DEFINITIONS = [
     ["conversations_turn"],
     ["sessions_send", { executionLocation: "gateway" }],
     ["sessions_spawn", { executionLocation: "gateway" }],
-    ["github_identity_status", { profiles: ["coding"] }],
-    ["github_publish", { profiles: ["coding"] }],
     ["session_project"],
     ["agents_wait", { profiles: ["coding"] }],
     ["sessions_yield"],
@@ -120,6 +118,10 @@ export const CORE_TOOL_DEFINITIONS = [
     // Offered only when the requesting operator UI can act on suggestion cards.
     ["suggest_task", { profiles: ["coding"], runGranted: true }],
     ["dismiss_task", { profiles: ["coding"], runGranted: true }],
+  ]),
+  ...coreTools("github", { profiles: ["coding"], includeInOpenClawGroup: true }, [
+    ["github_identity_status"],
+    ["github_publish"],
   ]),
   ...coreTools("ui", { profiles: ["coding"], includeInOpenClawGroup: true }, [
     [

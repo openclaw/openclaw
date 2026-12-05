@@ -100,6 +100,15 @@ describe("tool-catalog", () => {
     }
   });
 
+  it("opts out of GitHub tools by group:github, not group:sessions", () => {
+    const coding = resolveCoreToolProfilePolicy("coding");
+    for (const tool of ["github_publish", "github_identity_status"]) {
+      expectAccess(tool, [coding, { deny: ["group:sessions"] }]);
+      expectAccess(tool, [coding, { deny: ["group:github"] }], false);
+    }
+    expectAccess("sessions_spawn", [coding, { deny: ["group:github"] }]);
+  });
+
   it("lets operators configure run-dependent tools without granting restricted profiles", () => {
     const ids = listCoreToolSections().flatMap((section) => section.tools.map((tool) => tool.id));
     expect(ids).toEqual(
