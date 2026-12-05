@@ -17,7 +17,7 @@ export type SpillOwner = { agentId: string; sessionKey: string };
 // Process-local exact paths only: restart or cap eviction makes old notices unreadable.
 const ownSpillFiles = new Map<string, Set<string>>();
 
-async function recordOwnSpillFile(owner: SpillOwner, filePath: string): Promise<void> {
+export async function recordOwnSpillFile(owner: SpillOwner, filePath: string): Promise<void> {
   const resolved = await realpath(filePath);
   const key = JSON.stringify([owner.agentId, owner.sessionKey]);
   const files = ownSpillFiles.get(key) ?? new Set<string>();

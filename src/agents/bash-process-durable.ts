@@ -1,4 +1,4 @@
-import { mkdir, open, unlink } from "node:fs/promises";
+import { lstat, mkdir, open, unlink } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { resolveStateDir } from "../config/paths.js";
@@ -43,6 +43,7 @@ import {
   hasExitWake,
 } from "./bash-tools.exec-output.js";
 import { settleExecProcessExit } from "./bash-tools.exec-settlement.js";
+import { recordOwnSpillFile } from "./sessions/tools/private-temp-file.js";
 import { createStreamingBinaryOutputSanitizer } from "./shell-utils.js";
 
 let store: ReturnType<typeof createDurableProcessStore> | undefined;
@@ -60,6 +61,26 @@ async function forgetLog(file: string) {
       throw error;
     }
   });
+}
+async function registerDurableLog(record: DurableProcessRecord): Promise<void> {
+  // Adopt only the exact supervisor log, never an arbitrary stored path or a directory grant.
+  const expected = path.join(
+    resolveStateDir(),
+    "processes",
+    `${supervisor().unitName(record.id)}.log`,
+  );
+  if (record.logPath !== expected) {
+    return;
+  }
+  try {
+    if ((await lstat(expected)).isFile()) {
+      await recordOwnSpillFile(record, expected);
+    }
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) {
+      warn();
+    }
+  }
 }
 async function observe() {
   for (const session of sessions()) {
@@ -264,6 +285,7 @@ export async function initializeDurableProcesses(
       return prepareAdoptedDurableProcessNotification(session);
     };
     await prepareNotification();
+    await registerDurableLog(record);
     const run = bind(session, record, current);
     addSession(session);
     void run
@@ -378,6 +400,7 @@ export async function startDurableExecProcess(
       "Durable launch was not confirmed. Check this process and the systemd user manager or launchd before repeating work.\n",
     );
   }
+  await registerDurableLog(record);
   const run = bind(session, record, persistence);
   setDurableProcessObserver(observe);
   return run;

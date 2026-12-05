@@ -53,6 +53,7 @@ import { systemdDurableSupervisor } from "./bash-process-systemd.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
 after(shutdownProcessSupervisor);
@@ -307,6 +308,18 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     });
     assert.ok(
       poll.content.some((item) => item.type === "text" && item.text.includes(record.logPath)),
+    );
+    const owner = { agentId: "main", sessionKey };
+    assert.equal(
+      await resolveOwnSpillFile(owner, record.logPath),
+      await fs.realpath(record.logPath),
+    );
+    assert.equal(
+      await resolveOwnSpillFile(
+        { ...owner, sessionKey: "agent:main:other-session" },
+        record.logPath,
+      ),
+      undefined,
     );
     assert.equal(JSON.parse(await fs.readFile(managerFile, "utf8")), null);
     assert.partialDeepStrictEqual((await store.list())[0], {

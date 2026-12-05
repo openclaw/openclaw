@@ -505,6 +505,10 @@ function assertConfigSurvived() {
     }
   }
 
+  if (coverage && acceptsIntent(coverage, "workspace-only-read")) {
+    assert(config.tools?.fs?.workspaceOnly === true, "Update dropped workspace-only file access");
+  }
+
   if (coverage && acceptsIntent(coverage, "skill-library-split")) {
     const baseline = process.env.OPENCLAW_UPGRADE_SURVIVOR_ASSERT_STAGE === "baseline";
     const mode = process.env.OPENCLAW_FROZEN_UPGRADE_SURVIVOR_SKILL_LIBRARY_MODE ?? "current";
