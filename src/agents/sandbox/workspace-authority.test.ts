@@ -117,6 +117,7 @@ it.each<[AgentSandboxConfig, NonNullable<OpenClawConfig["tools"]>, string]>([
   [{ scope: "agent" }, {}, "not exclusive"],
   [{ scope: "shared" }, {}, "not exclusive"],
   [{}, { elevated: { enabled: true } }, "elevated execution"],
+  [{}, { elevated: { allowFrom: { telegram: ["15551212"] } } }, "elevated execution"],
   [
     {},
     {
@@ -130,6 +131,42 @@ it.each<[AgentSandboxConfig, NonNullable<OpenClawConfig["tools"]>, string]>([
     sandboxed: true,
     confinementError: expect.stringContaining(error),
   });
+});
+
+it("keeps confinement when elevated cannot grant host exec", async () => {
+  expect(
+    await confinement(
+      config({}, { elevated: { enabled: false, allowFrom: { telegram: ["15551212"] } } }),
+    ),
+  ).toBeUndefined();
+  expect(
+    await confinement(config({}, { elevated: { allowFrom: { telegram: ["  "] } } })),
+  ).toBeUndefined();
+  const agentDisabled = config({}, { elevated: { allowFrom: { telegram: ["15551212"] } } });
+  agentDisabled.agents!.entries!.main!.tools = { elevated: { enabled: false } };
+  expect(await confinement(agentDisabled)).toBeUndefined();
+
+  const agentOnly = config();
+  agentOnly.agents!.entries!.main!.tools = { elevated: { allowFrom: { slack: ["U123"] } } };
+  expect(await confinement(agentOnly)).toBeUndefined();
+
+  const emptyGlobal = config({}, { elevated: { allowFrom: { slack: [] } } });
+  emptyGlobal.agents!.entries!.main!.tools = { elevated: { allowFrom: { slack: ["U123"] } } };
+  expect(await confinement(emptyGlobal)).toBeUndefined();
+
+  const otherProvider = config({}, { elevated: { allowFrom: { telegram: ["15551212"] } } });
+  otherProvider.agents!.entries!.main!.tools = { elevated: { allowFrom: { slack: ["U123"] } } };
+  expect(await confinement(otherProvider)).toBeUndefined();
+});
+
+it("reports confinement when the agent allowFrom narrows the same global provider", async () => {
+  const cfg = config({}, { elevated: { allowFrom: { slack: ["U123"] } } });
+  cfg.agents!.entries!.main!.tools = { elevated: { allowFrom: { slack: ["U123"] } } };
+  expect(await confinement(cfg)).toContain("elevated execution");
+
+  const explicitOn = config({}, { elevated: { enabled: true, allowFrom: { slack: [] } } });
+  explicitOn.agents!.entries!.main!.tools = { elevated: { allowFrom: { slack: ["U123"] } } };
+  expect(await confinement(explicitOn)).toContain("elevated execution");
 });
 
 it("uses the runtime session visibility clamp", async () => {
