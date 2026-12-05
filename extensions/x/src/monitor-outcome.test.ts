@@ -115,6 +115,71 @@ describe("X reply outcomes", () => {
   });
 });
 
+describe("X routed mention replies", () => {
+  const maintainerSession = "agent:maintainer:x:group:500";
+  const guestSession = `${maintainerSession}:guest:504`;
+  const cfg: OpenClawConfig = structuredClone(config);
+  Object.assign(cfg.channels!.x!, { guests: { enabled: true }, failureRoute });
+  const mention = (id: string, authorId: string) => ({
+    ...post(id, authorId),
+    entities: { mentions: [{ id: "100", username: "roboclawbot" }] },
+  });
+  type Reply = { sessionKey?: string; to: string; text: string };
+  const routes = {
+    text: (reply: Reply) => xPlugin.outbound!.sendText!({ cfg, ...reply }),
+    media: (reply: Reply) => xPlugin.outbound!.sendMedia!({ cfg, ...reply }),
+    payload: (reply: Reply) =>
+      xPlugin.outbound!.sendPayload!({ cfg, ...reply, payload: { text: reply.text } }),
+    message: (reply: Reply) => xPlugin.message!.send!.text!({ cfg, ...reply }),
+  };
+
+  it.each(Object.keys(routes) as (keyof typeof routes)[])(
+    "withholds unsuccessful mention replies and posts authorized successes via %s",
+    async (route) => {
+      const test = fixture({ posts: [mention("503", "10"), mention("504", "77")], cfg });
+      for (const [sessionKey, to] of [
+        [maintainerSession, "x:503"],
+        [guestSession, "x:504"],
+      ] as const) {
+        for (const text of ["[[x_failure]] MEDIA:/synthetic/private.txt", "No result."]) {
+          await expect(routes[route]({ sessionKey, to, text })).rejects.toThrow("X reply withheld");
+        }
+        await routes[route]({ sessionKey, to, text: "[[x_success]] Done." });
+      }
+      await routes[route]({ to: "x:503", text: "Explicit public reply." });
+      expect(test.replies).toEqual([
+        { text: "Done.", parent: "503" },
+        { text: "Done.", parent: "504" },
+        { text: "Explicit public reply.", parent: "503" },
+      ]);
+      // Routed suppression must not feed model text to the separate failure-notice sender.
+      expect(routeSend).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retains the admitted tier after removal and preserves explicit sends in main", async () => {
+    const mainCfg: OpenClawConfig = { ...cfg, session: { groupScope: "main" } };
+    const test = fixture({ posts: [mention("503", "77")], cfg: mainCfg });
+    const sessionKey = "agent:maintainer:main";
+    await expect(
+      xPlugin.outbound!.sendText!({
+        cfg: mainCfg,
+        sessionKey,
+        to: "x:503",
+        text: "[[x_success]] Done.",
+      }),
+    ).rejects.toThrow("X reply author is no longer allowed");
+    await xPlugin.actions!.handleAction!({
+      channel: "x",
+      action: "send",
+      cfg: mainCfg,
+      sessionKey,
+      params: { to: "x:503", message: "Explicit public reply." },
+    });
+    expect(test.replies).toEqual([{ text: "Explicit public reply.", parent: "503" }]);
+  });
+});
+
 describe("X work-origin replies", () => {
   const child = "agent:maintainer:work:example";
   const descendant = "agent:worker:dashboard:descendant";

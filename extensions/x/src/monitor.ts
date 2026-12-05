@@ -16,7 +16,11 @@ import { openXAllowlist, XAllowlistChangedError } from "./allowlist.js";
 import { parseXPostEnvelope, type XPostEnvelope } from "./api.js";
 import { getXApi, getXTokenState } from "./client.js";
 import { runXEvents, waitForXBudgetReset, type XCursorState, type XEventStatus } from "./events.js";
-import { formatXSenderLine, resolveXGuestSettings } from "./guest-policy.js";
+import {
+  formatXSenderLine,
+  resolveXGuestSettings,
+  resolveXMentionSessionKey,
+} from "./guest-policy.js";
 import { openXGuestUsage, XGuestUsageUnavailableError } from "./guest-usage.js";
 import { getXGuestStatus, resolveXGuestContainmentError } from "./guests.js";
 import { createXPublicationPreparation, resolveXIngress, xMentionFacts } from "./ingress.js";
@@ -268,11 +272,11 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
         accountId: account.accountId,
         peer: { kind: "group", id: post.conversation_id },
       });
-      // Guest mentions never reuse a maintainer's session permissions, root, or skill state.
-      const sessionKey =
-        initialAuthorization.tier === "guest"
-          ? `${route.sessionKey}:guest:${post.id}`
-          : route.sessionKey;
+      const sessionKey = resolveXMentionSessionKey(
+        route.sessionKey,
+        initialAuthorization.tier,
+        post.id,
+      );
       // Guests may start hidden helpers, never public visible work sessions.
       const publicationSnapshot =
         initialAuthorization.tier === "maintainer" &&
