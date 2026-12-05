@@ -843,7 +843,7 @@ describe("MemoryImportPage", () => {
     await waitForMemoryImport(() =>
       expect(page.textContent).toContain("Added to short-term memory: 3"),
     );
-    expect(page.textContent).toContain("left out to avoid duplicates");
+    expect(page.textContent).toContain("left out some messages to avoid duplicates");
     expect(applyCalls).toBe(3);
     expect(page.textContent).toContain("4 session candidates processed");
     expect(page.textContent).toContain("1 day processed");
