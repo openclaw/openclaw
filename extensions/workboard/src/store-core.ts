@@ -625,6 +625,10 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     }
     if (updated) {
       await this.deleteDetachedAttachments(existing, next);
+      // Keep the top-level boardId in sync with the persisted automation metadata.
+      // Without this, the browser's workboardCardBoardId() would see the stale
+      // value from `existing` and classify the card under its former board.
+      next.boardId = cardBoardId(next);
       return next;
     }
     const current = await this.get(next.id);

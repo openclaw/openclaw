@@ -1,5 +1,5 @@
 import { normalizeUniqueTrimmedStringList } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { matchesBoardFilter } from "./board-filter.ts";
+import { matchesBoardFilter, workboardCardBoardId } from "./board-filter.ts";
 import type {
   WorkboardCard,
   WorkboardDependencyState,
