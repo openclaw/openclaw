@@ -241,13 +241,15 @@ export function createCodexSessionCatalogControl(params: {
   const indexes = new Map<string, { index: CodexCatalogIndex; binding: ResidentBinding }>();
   const directHomes = new Map<string, Promise<string>>();
   const residentRequests = new Set<Promise<CodexCatalogIndex>>();
-  let generation = params.config;
+  type Admission = ReturnType<typeof homeResolver.admit>;
+  let generation: Admission | undefined;
   let closed = false;
   let runBackground = (run: () => Promise<void>) => run();
   let retiring: Promise<void> | undefined;
   const reconcileIndexes = (
     agentId?: string,
     homes: readonly CodexCatalogControlSource[] = [],
+    admission?: Admission,
   ): Promise<void> => {
     directHomes.clear();
     const discovered = new Map(homes.map((home) => [home.sourceHomeId, home]));
@@ -256,6 +258,7 @@ export function createCodexSessionCatalogControl(params: {
       const previous = binding.source;
       const current = previous && discovered.get(previous.sourceHomeId);
       if (
+        admission &&
         current &&
         previous &&
         current.localSessionsRoot === previous.localSessionsRoot &&
@@ -265,7 +268,7 @@ export function createCodexSessionCatalogControl(params: {
         binding.agentId = agentId;
         binding.source = current;
         binding.options = resolveRequestOptions(current.appServer.start, agentId, current);
-        binding.pluginConfig = readCodexPluginConfig(params.getPluginConfig());
+        binding.pluginConfig = admission.pluginConfig;
       } else {
         indexes.delete(id);
         closing.push(index.close());
@@ -283,19 +286,20 @@ export function createCodexSessionCatalogControl(params: {
     return drain;
   };
   const observeHomes = (
-    config: OpenClawConfig | undefined,
+    admission: Admission,
     agentId: string | undefined,
     homes: readonly CodexCatalogControlSource[],
   ) => {
-    if (config !== generation) {
-      homes[0]?.assertCurrent();
-      generation = config;
-      void reconcileIndexes(agentId, homes);
+    if (admission !== generation) {
+      admission.assertCurrent();
+      generation = admission;
+      void reconcileIndexes(agentId, homes, admission);
     }
   };
   const homesForAgent = async (agentId: string) => {
-    const homes = await homeResolver.forAgent(agentId);
-    observeHomes(params.getRuntimeConfig(), agentId, homes);
+    const admission = homeResolver.admit();
+    const homes = await homeResolver.forAgent(agentId, admission);
+    observeHomes(admission, agentId, homes);
     return homes;
   };
   const resolveResident = async (
@@ -305,11 +309,12 @@ export function createCodexSessionCatalogControl(params: {
     if (closed) {
       throw new Error("Codex resident catalog is closed");
     }
-    const pluginConfig = readCodexPluginConfig(params.getPluginConfig());
+    const admission = homeResolver.admit();
+    const pluginConfig = admission.pluginConfig;
     const runtime = source?.appServer ?? resolveRuntimeOptions({ pluginConfig });
     const requestOptions = resolveRequestOptions(runtime.start, agentId, source);
     // Direct controls without discovery have no current inventory to adopt.
-    observeHomes(requestOptions.config, agentId, source ? [source] : []);
+    observeHomes(admission, agentId, source ? [source] : []);
     const key = source?.sourceHomeId ?? agentId ?? "";
     let home = directHomes.get(key);
     if (!home) {
@@ -688,8 +693,9 @@ export function createCodexSessionCatalogControl(params: {
     forUpstream,
     homesForAgent,
     async forNode(agentId) {
-      const source = await homeResolver.forNode(agentId);
-      observeHomes(params.getRuntimeConfig(), source.agentId, [source]);
+      const admission = homeResolver.admit();
+      const source = await homeResolver.forNode(agentId, admission);
+      observeHomes(admission, source.agentId, [source]);
       return {
         assertCurrent: () => source.assertCurrent(),
         control: forRequest(source.agentId, source),

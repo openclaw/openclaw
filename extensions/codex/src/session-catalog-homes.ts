@@ -1,5 +1,6 @@
 import path from "node:path";
 import { scheduler } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   listAgentIds,
   resolveAgentDir,
@@ -65,20 +66,20 @@ export function createCodexCatalogHomeResolver(params: {
   const generations = new WeakMap<OpenClawConfig, CatalogGeneration>();
   let lastConfig = params.config;
   const currentConfig = () => (lastConfig = params.getRuntimeConfig() ?? lastConfig);
-  const generation = () => {
+  const generation = (prepared?: CodexPluginConfig) => {
     const config = currentConfig();
     let current = generations.get(config);
-    if (!current) {
+    if (!current || (prepared && !isDeepStrictEqual(prepared, current.pluginConfig))) {
       current = {
         config,
         assertCurrent: () => {
-          if (currentConfig() !== config) {
+          if (currentConfig() !== config || generations.get(config) !== current) {
             throw new CatalogParamsError(
               "Codex session catalog configuration changed; retry the request",
             );
           }
         },
-        pluginConfig: readCodexPluginConfig(params.getPluginConfig()),
+        pluginConfig: prepared ?? readCodexPluginConfig(params.getPluginConfig()),
         agentDirs: new Map(),
         paths: new Map(),
         directories: new Set(),
@@ -253,10 +254,11 @@ export function createCodexCatalogHomeResolver(params: {
     return [];
   });
 
+  const admit = () => generation(readCodexPluginConfig(params.getPluginConfig()));
   return {
-    forAgent: (agentId: string) => prepareAgentHomes(generation(), agentId, true),
-    async forNode(requestedAgentId?: string): Promise<CodexNodeHome> {
-      const snapshot = generation();
+    admit,
+    forAgent: (agentId: string, snapshot = admit()) => prepareAgentHomes(snapshot, agentId, true),
+    async forNode(requestedAgentId?: string, snapshot = admit()): Promise<CodexNodeHome> {
       const configured = snapshot.pluginConfig.appServer;
       if (
         configured?.homeScope === "agent" ||

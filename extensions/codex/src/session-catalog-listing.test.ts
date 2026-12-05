@@ -101,20 +101,35 @@ async function homeFixture(label: string) {
   };
 }
 
-it("hydrates the catalog with request settings after the service start call has ended", async () => {
+it("hydrates and refreshes with the last admitted settings, outside the service start call", async () => {
   const startup = new AsyncLocalStorage<boolean>();
+  const settings = { codexDynamicToolsExclude: ["first-tool"] };
   const factory = createFactory({
     getPluginConfig: () => {
       assert(!startup.getStore(), "the service start call no longer owns a config read");
-      return defaultPluginConfig;
+      return settings;
     },
   });
   await startup.run(true, () => factory.start());
-  fixture.commandRpcMocks.codexControlRequest.mockResolvedValue({ data: [nativeThread("cold")] });
+  const rpc = fixture.commandRpcMocks.codexControlRequest;
+  rpc.mockResolvedValue({ data: [nativeThread("cold")] });
+  const provider = registeredProvider(factory);
   const home = (await factory.homesForAgent("main"))[0]!;
-  await expect(
-    registeredProvider(factory).list({ agentId: "main", hostIds: [home.hostId] }),
-  ).resolves.toMatchObject([{ connected: true, sessions: [{ threadId: "cold" }] }]);
+  const query = { agentId: "main", hostIds: [home.hostId] };
+  await expect(provider.list(query)).resolves.toMatchObject([
+    { connected: true, sessions: [{ threadId: "cold" }] },
+  ]);
+  expect(rpc.mock.calls[0]?.[0]).toMatchObject({ codexDynamicToolsExclude: ["first-tool"] });
+
+  settings.codexDynamicToolsExclude = ["next-tool"];
+  await provider.list(query);
+  expect(rpc).toHaveBeenCalledOnce();
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(Date.now() + 16 * 60_000);
+  await provider.list(query);
+  await vi.waitFor(() =>
+    expect(rpc.mock.calls[1]?.[0]).toMatchObject({ codexDynamicToolsExclude: ["next-tool"] }),
+  );
 });
 
 it("waits for the registered provider's first page and then serves its resident host", async () => {
