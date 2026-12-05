@@ -76,7 +76,7 @@ export function registerNativeCompactionPolicyTests(params: {
         ),
       );
       const requestBudget = {
-        contextWindow: 20_000,
+        contextWindow: 128_000,
         reserveTokens: 100,
         fixedTokens: 100,
         pendingTokens: 37,

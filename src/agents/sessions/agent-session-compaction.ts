@@ -31,7 +31,6 @@ import {
 } from "./compaction/request-budget.js";
 import { SAFETY_MARGIN } from "./context-token-pressure.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
-import type { SessionEntry } from "./session-manager-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 import { recordSessionModelUsage } from "./session-model-usage.js";
 import type { SettingsManager } from "./settings-manager.js";
@@ -259,9 +258,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
 
     const pathEntries = this.sessionManager.getBranch();
-    const entryByMessage = new Map<AgentMessage, SessionEntry>();
+    const entryByMessage = new Map<AgentMessage, { id: string }>();
     const prepared = prepareAgentCompactionWork(pathEntries, options, (entry, message) =>
-      entryByMessage.set(message, entry as SessionEntry),
+      entryByMessage.set(message, entry),
     );
     if (prepared.status === "skipped") {
       return prepared;
@@ -323,6 +322,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         systemPrompt,
         tools,
       }).fixedTokens;
+      // Overflow recovery narrows the request budget to the window the endpoint serves,
+      // which can be smaller than the catalog window.
+      const servingWindow = requestBudget?.contextWindow ?? model.contextWindow;
       const coldOptions: SimpleStreamOptions = {
         apiKey: auth.apiKey,
         headers: auth.headers,
@@ -358,10 +360,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             systemPrompt,
             tools,
             options: coldOptions,
-            promptTokens: model.contextWindow
+            promptTokens: servingWindow
               ? Math.floor(
-                  (model.contextWindow - options.settings.reserveTokens - fixedTokens) /
-                    SAFETY_MARGIN,
+                  (servingWindow - options.settings.reserveTokens - fixedTokens) / SAFETY_MARGIN,
                 )
               : Number.POSITIVE_INFINITY,
             onResponse: (response) => recordSessionModelUsage(this.sessionManager, response.usage),

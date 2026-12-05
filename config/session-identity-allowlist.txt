@@ -338,7 +338,6 @@ src/agents/embedded-agent-runner/run/model-setup.ts	7
 src/agents/embedded-agent-runner/run/permission-change.ts	1
 src/agents/embedded-agent-runner/run/pre-persisted-user-turn.ts	17
 src/agents/embedded-agent-runner/run/provider-review-run.ts	1
-src/agents/embedded-agent-runner/run/request-boundary-compaction.ts	1
 src/agents/embedded-agent-runner/run/run-attempt-dispatch.ts	2
 src/agents/embedded-agent-runner/run/run-settlement.ts	1
 src/agents/embedded-agent-runner/run/session-bootstrap.ts	31
@@ -346,7 +345,7 @@ src/agents/embedded-agent-runner/run/session-prompt-state.ts	6
 src/agents/embedded-agent-runner/run/session-writer-revocation.ts	4
 src/agents/embedded-agent-runner/run/settled-turn-finalization.ts	7
 src/agents/embedded-agent-runner/run/setup.ts	4
-src/agents/embedded-agent-runner/runs.ts	32
+src/agents/embedded-agent-runner/runs.ts	24
 src/agents/embedded-agent-runner/session-prompt-state.ts	1
 src/agents/embedded-agent-runner/transcript-rewrite.ts	1
 src/agents/failover/user-copy.ts	1
@@ -561,7 +560,6 @@ src/auto-reply/reply/agent-runner-core.ts	6
 src/auto-reply/reply/agent-runner-embedded-candidate.ts	2
 src/auto-reply/reply/agent-runner-execution.ts	2
 src/auto-reply/reply/agent-runner-memory-runtime.ts	4
-src/auto-reply/reply/agent-runner-memory.ts	5
 src/auto-reply/reply/agent-runner-result-accounting.ts	2
 src/auto-reply/reply/agent-runner-result.ts	5
 src/auto-reply/reply/agent-runner-session-activity.ts	4
@@ -593,7 +591,7 @@ src/auto-reply/reply/goal-continuation.ts	2
 src/auto-reply/reply/model-selection.ts	2
 src/auto-reply/reply/queue/drain.ts	3
 src/auto-reply/reply/queue/state.ts	4
-src/auto-reply/reply/reply-agent-turn-preparation.ts	21
+src/auto-reply/reply/reply-agent-turn-preparation.ts	20
 src/auto-reply/reply/reply-input-admission.ts	9
 src/auto-reply/reply/reply-input-placement.ts	3
 src/auto-reply/reply/reply-tool-authority-cohort.ts	8
@@ -690,7 +688,6 @@ src/commands/update-cleanup-unmanifested.ts	3
 src/config/control-ui-link-base.ts	2
 src/config/io.audit.ts	1
 src/context-engine/delegate.ts	2
-src/context-engine/transcript-byte-limit.ts	2
 src/cron/active-jobs.ts	4
 src/cron/isolated-agent/run-prepare-runtime.ts	2
 src/cron/isolated-agent/run-session-state.ts	2

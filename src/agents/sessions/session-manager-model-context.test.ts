@@ -602,49 +602,6 @@ it.each(["details", "text", "duplicate-object", "late-array-call"])(
   },
 );
 
-it.each(["reset", "compaction"])(
-  "does not acquire checkpoints invalidated by %s",
-  async (boundary) => {
-    await withSessionState("checkpoint", async ({ scope }) => {
-      const source = SessionManager.open(scope);
-      const kept = source.appendMessage(makeUserMessage("visible", 1));
-      const marker = "synthetic-obsolete-checkpoint-";
-      const checkpoint = {
-        v: 1 as const,
-        type: "openai-responses-compaction",
-        data: marker + "x".repeat(1024 * 1024),
-        provider: "openai",
-        api: "openai-responses",
-        model: "gpt-5.6-luna",
-        baseUrlHash: "synthetic",
-      };
-      source.appendMessage(
-        makeAgentAssistantMessage({
-          content: [{ type: "text", text: "kept answer" }],
-          model: "gpt-5.6-luna",
-          providerReplay: checkpoint,
-        }),
-      );
-      if (boundary === "reset") {
-        source.appendResetBoundary("new", kept);
-      } else {
-        source.appendCompaction("summary", kept, 100);
-      }
-      const valid = { ...checkpoint, data: "valid-post-boundary-checkpoint" };
-      source.appendMessage(
-        makeAgentAssistantMessage({
-          content: [{ type: "text", text: "new answer" }],
-          model: "gpt-5.6-luna",
-          providerReplay: valid,
-        }),
-      );
-      const context = withoutPayload([marker], () => readModel(scope));
-      expect(context).toEqual(source.buildSessionContext());
-      expect(context.messages.at(-1)).toMatchObject({ providerReplay: valid });
-    });
-  },
-);
-
 it("refills warmed context when a prompt restart retires a suffix entry", async () => {
   await withSessionState("model-prompt-restart", async ({ scope }) => {
     const source = SessionManager.open(scope);

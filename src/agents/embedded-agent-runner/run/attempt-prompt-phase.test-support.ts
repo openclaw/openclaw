@@ -55,14 +55,16 @@ vi.mock("./attempt-prompt-submit.js", () => ({
 vi.mock("./prompt-image-preparation.js", () => ({
   prepareEmbeddedAttemptPromptExecution: mocks.preparePromptExecution,
 }));
-vi.mock("./attempt-prompt-preflight.js", () => ({
+vi.mock("./attempt-prompt-preflight.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./attempt-prompt-preflight.js")>()),
   prepareEmbeddedAttemptPromptPreflight: mocks.preparePromptPreflight,
 }));
 vi.mock("./attempt-prompt-support.js", () => ({
   applyPromptBuildToolsAllow: mocks.applyPromptToolsAllow,
   observeEmbeddedAttemptPrompt: mocks.observePrompt,
 }));
-vi.mock("./attempt-transcript-helpers.js", () => ({
+vi.mock("./attempt-transcript-helpers.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./attempt-transcript-helpers.js")>()),
   removeTrailingRequestBoundaryCompactedMessage: mocks.removeTrailingCompactedMessage,
 }));
 

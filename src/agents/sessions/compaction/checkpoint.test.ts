@@ -244,6 +244,36 @@ describe("checkpoint compaction", () => {
     expect(summary.length).toBeLessThanOrEqual(600 * 4);
   });
 
+  it("keeps an omitted quote's citation reserved and citable after a reopen", async () => {
+    const asks = Array.from({ length: 30 }, (_, index) =>
+      `Ask ${String(index + 1).padStart(2, "0")}: `.padEnd(400, "z"),
+    );
+    const cited = checkpointText({
+      "Pending asks": asks.map((_, index) => `- ask [m:${index + 1}]`).join("\n"),
+    });
+    const first = await run({
+      warm: async () => reply(cited),
+      messages: asks.map((text, index) => ({ ref: index + 1, origin: "User", text })),
+      summaryTokenBudget: 600,
+    });
+    expect(first.summary).toMatch(/\(\d+ more messages not quoted\.\)/);
+    expect(first.summary).not.toContain("[m:30 User]");
+
+    // The reopened view restarts at position 1 and the model keeps every earlier citation.
+    const warm = vi.fn<CheckpointRequest>(async () => reply(cited));
+    const second = await run({
+      warm,
+      previousSummary: first.summary,
+      messages: [{ ref: 1, origin: "User", text: "Ship it." }],
+    });
+
+    expect(warm).toHaveBeenCalledOnce();
+    expect(warm.mock.calls[0]![0]).toContain("[m:31 User] Ship it.");
+    expect(second.details).not.toHaveProperty("qualityDegraded");
+    expect(second.summary).toContain("[m:31 User] Ship it.");
+    expect(second.summary).not.toContain("more messages not quoted");
+  });
+
   it("asks to update the previous checkpoint in place and keeps its references citable", async () => {
     const previous = checkpointText({ Constraints: "- no prod [m:1]" });
     const first = await run({ warm: async () => reply(previous) });
