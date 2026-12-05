@@ -10,7 +10,10 @@ import {
   freezeDiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
-import { buildInterSessionPromptContext } from "../../../sessions/input-provenance.js";
+import {
+  buildInterSessionPromptContext,
+  readInterSessionPromptEnvelope,
+} from "../../../sessions/input-provenance.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
@@ -124,17 +127,15 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         attempt.internalEvents,
         attempt.inputProvenance,
       );
+  const interSession = attempt.inputProvenance?.kind === "inter_session";
+  const envelope = interSession ? readInterSessionPromptEnvelope(effectivePrompt) : undefined;
+  // Hooks and the prefilter read the relayed text without its envelope.
+  const relayedPrompt = effectivePrompt.slice(envelope?.length ?? 0);
+  // A caller-annotated prompt already carries the one envelope the model sees.
   const originContext =
-    !preserveExactPrompt && attempt.inputProvenance?.kind === "inter_session"
+    !preserveExactPrompt && interSession && !envelope
       ? buildInterSessionPromptContext(attempt.inputProvenance)
       : undefined;
-  if (
-    originContext &&
-    (effectivePrompt === originContext.text ||
-      effectivePrompt.startsWith(`${originContext.text}\n`))
-  ) {
-    effectivePrompt = effectivePrompt.slice(originContext.text.length).replace(/^\n/, "");
-  }
   const hookCtx = {
     ...buildEmbeddedAgentHookContext(
       attempt,
@@ -150,7 +151,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   const promptBuildMessages = input.activeSession.messages;
   // A reload continuation's prompt is synthetic; prompt hooks see the user's request.
   const promptEvent = {
-    prompt: attempt.pluginRuntimeRefreshUserPrompt ?? effectivePrompt,
+    prompt: attempt.pluginRuntimeRefreshUserPrompt ?? relayedPrompt,
     messages: promptBuildMessages,
   };
   const hookResult = preserveExactPrompt
@@ -198,7 +199,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     decisionPrefilter = await evaluateAttemptDecisionToolPrefilter({
       config: readConfig(),
       agentId: input.sessionAgentId,
-      userMessage: effectivePrompt,
+      userMessage: relayedPrompt,
       messages: promptBuildMessages,
       promptBuildFields: hookResult?.decisionPromptBuildFields,
       currentInputExcluded: Boolean(

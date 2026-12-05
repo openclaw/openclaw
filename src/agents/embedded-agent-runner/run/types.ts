@@ -311,6 +311,21 @@ export type EmbeddedRunAttemptParams = EmbeddedRunAttemptBase & {
   maxBeforeAgentFinalizeRevisions?: number;
 };
 
+/** Host-private thinking decision, captured before dispatch and retained on retries. */
+export type EmbeddedRunThinking =
+  | { kind: "resolved"; level: ThinkLevel }
+  | { kind: "native"; requestedLevel?: ThinkLevel };
+
+/** Internal native-aware carrier; the shipped concrete attempt type stays unchanged. */
+export type NativeAwareEmbeddedRunAttemptParams =
+  | EmbeddedRunAttemptParams
+  | (Omit<EmbeddedRunAttemptParams, "thinkLevel" | "expectedSessionRuntimeOwnership"> & {
+      expectedSessionRuntimeOwnership: NonNullable<
+        EmbeddedRunAttemptParams["expectedSessionRuntimeOwnership"]
+      > & { model: "native"; auth: "native" };
+      thinkLevel?: ThinkLevel;
+    });
+
 export type EmbeddedRunAttemptResult = {
   /** Captured by the current attempt's agent_end owner; never carried across retries. */
   agentTerminal?: AgentTerminalSnapshot;
