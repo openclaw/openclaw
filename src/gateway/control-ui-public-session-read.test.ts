@@ -166,7 +166,7 @@ describe("anonymous published session reader", () => {
             upserts: [{ sessionKey: locator.sessionKey, entry, resetBoundary }],
           });
         } else {
-          await resetSessionEntryLifecycle({
+          const result = await resetSessionEntryLifecycle({
             agentId: locator.agentId,
             storePath,
             target: { canonicalKey: locator.sessionKey, storeKeys: [locator.sessionKey] },
@@ -174,6 +174,8 @@ describe("anonymous published session reader", () => {
             buildNextEntry: ({ currentEntry }) =>
               writer === "unchanged" ? expectDefined(currentEntry, "unchanged session") : entry,
           });
+          // A caller merging the reset receipt into its snapshot must keep the clear.
+          await upsertSessionEntryCore(locator, { ...previous, ...result.nextEntry });
         }
         await currentProjection().ensureMaterialized();
         expect(loadSessionEntry(locator)?.sessionId).toBe(locator.sessionId);

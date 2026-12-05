@@ -65,5 +65,5 @@ export function applySessionResetInDatabase(
       written,
     );
   }
-  return { current, written, progressCardReset, publicShareRevoked };
+  return { current, nextEntry, written, progressCardReset, publicShareRevoked };
 }

@@ -10,20 +10,17 @@ export function commitSessionReset(
 ) {
   return writeTransaction("session.lifecycle.reset", "Session reset", (database) => {
     let projectionNeedsReconcile = false;
-    const { current, written, progressCardReset, publicShareRevoked } = applySessionResetInDatabase(
-      database,
-      input,
-      {
+    const { current, nextEntry, written, progressCardReset, publicShareRevoked } =
+      applySessionResetInDatabase(database, input, {
         scheduleProjectionReconcile: false,
         onProjectionReconcileNeeded: () => {
           projectionNeedsReconcile = true;
         },
-      },
-    );
+      });
     const candidate: SessionResetCommitted = {
       kind: "session-reset",
       mutation: {
-        nextEntry: written,
+        nextEntry,
         ...(current ? { previousEntry: current.entry } : {}),
         ...(current?.entry.sessionId ? { previousSessionId: current.entry.sessionId } : {}),
       },
