@@ -303,30 +303,32 @@ export async function startCodexAttemptThread(params: {
             const turnRouter = getCodexAppServerTurnRouter(activeStartupClient);
             let computerUseTools: string[] = [];
             let computerUseConfig = params.computerUseConfig;
-            try {
-              enterStartupStage("computer-use");
-              const computerUseStatus = await ensureCodexComputerUse({
-                client: activeStartupClient,
-                pluginConfig: params.pluginConfig,
-                config: params.config,
-                agentDir: params.agentDir,
-                timeoutMs: params.appServer.requestTimeoutMs,
-                signal: startupAbandonController.signal,
-              });
-              computerUseTools = computerUseStatus.tools;
-              computerUseConfig = {
-                ...computerUseConfig,
-                pluginName: computerUseStatus.pluginName,
-                mcpServerName: computerUseStatus.mcpServerName,
-              };
-            } catch (error) {
-              if (startupAbandonController.signal.aborted) {
-                throw error;
+            if (params.nativeToolSurfaceEnabled) {
+              try {
+                enterStartupStage("computer-use");
+                const computerUseStatus = await ensureCodexComputerUse({
+                  client: activeStartupClient,
+                  pluginConfig: params.pluginConfig,
+                  config: params.config,
+                  agentDir: params.agentDir,
+                  timeoutMs: params.appServer.requestTimeoutMs,
+                  signal: startupAbandonController.signal,
+                });
+                computerUseTools = computerUseStatus.tools;
+                computerUseConfig = {
+                  ...computerUseConfig,
+                  pluginName: computerUseStatus.pluginName,
+                  mcpServerName: computerUseStatus.mcpServerName,
+                };
+              } catch (error) {
+                if (startupAbandonController.signal.aborted) {
+                  throw error;
+                }
+                throw new AgentHarnessPreflightError(
+                  `Codex Computer Use readiness failed: ${formatErrorMessage(error)}`,
+                  { cause: error, scope: "harness" },
+                );
               }
-              throw new AgentHarnessPreflightError(
-                `Codex Computer Use readiness failed: ${formatErrorMessage(error)}`,
-                { cause: error, scope: "harness" },
-              );
             }
             const startupRuntimeIdentity = activeStartupClient.getRuntimeIdentity();
             const pluginAppCacheKey = buildCodexPluginAppCacheKey({
@@ -536,11 +538,13 @@ export async function startCodexAttemptThread(params: {
                 throw new Error("codex app-server startup did not reserve its thread route");
               }
               startupSandboxEnvironmentAcquired = false;
-              startCodexComputerUseHealthMonitor({
-                client: activeStartupClient,
-                config: computerUseConfig,
-                tools: computerUseTools,
-              });
+              if (params.nativeToolSurfaceEnabled) {
+                startCodexComputerUseHealthMonitor({
+                  client: activeStartupClient,
+                  config: computerUseConfig,
+                  tools: computerUseTools,
+                });
+              }
               startupAttemptSucceeded = true;
               return {
                 client: activeStartupClient,
