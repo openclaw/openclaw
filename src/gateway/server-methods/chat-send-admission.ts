@@ -10,6 +10,7 @@ import {
 import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runtime.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
+import { isSessionTranscriptColdError } from "../../config/sessions/session-transcript-cold-error.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -34,10 +35,7 @@ import {
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import type { DedupeEntry } from "../server-shared.js";
-import {
-  assertExpectedLeafActive,
-  restoreColdChatSendActivePath,
-} from "./chat-send-active-leaf.js";
+import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
   createAdmittedChatSendCleanup,
   finishAbortedChatSend as publishAbortedChatSend,
@@ -472,12 +470,19 @@ export async function admitChatSend(
         },
       });
     gatewayWorkAdmission = await acquire().catch(async (error: unknown) => {
-      if (p.queueMode === "steer") {
+      if (
+        p.queueMode === "steer" ||
+        expectedLeafEntryId === undefined ||
+        !isSessionTranscriptColdError(error)
+      ) {
         throw error;
       }
-      await restoreColdChatSendActivePath(
-        error,
-        session,
+      // The failed effect released its writer before restoration takes its own reservation.
+      const { restoreQualifiedSessionColdTranscript } =
+        await import("../../config/sessions/session-cold-storage.js");
+      const restored = await restoreQualifiedSessionColdTranscript(
+        session.sessionTarget,
+        session.storePath,
         () => {
           assertAllowed();
           const closed = readSessionControllerAdmissionError({ target: sessionTarget });
@@ -491,6 +496,9 @@ export async function admitChatSend(
         },
         admittedRunAbort.controller.signal,
       );
+      if (!restored) {
+        throw error;
+      }
       return acquire();
     });
     if ((runtimeGoal || request.activeSteer) && !capturedOperator.authority) {
