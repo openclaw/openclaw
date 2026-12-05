@@ -3,7 +3,6 @@ import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { ensureTranscriptCjkIndex } from "../config/sessions/session-transcript-cjk-index.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { ensureOpenClawAgentSchema } from "../state/openclaw-agent-db-schema.js";
 import { dumpGitBackupDatabase, restoreGitBackupDirectory } from "./git-backup-codec.js";
@@ -64,7 +63,11 @@ it("restores an agent Git backup without restoring derived CJK postings", async 
   const identity = { role: "agent", agentId: "main" } as const;
   withDatabase(sourcePath, (source) => {
     ensureOpenClawAgentSchema(source, "main", sourcePath, OPENCLAW_AGENT_SCHEMA_VERSION);
-    ensureTranscriptCjkIndex(source);
+    expect(
+      source
+        .prepare("SELECT name FROM sqlite_schema WHERE name = ?")
+        .get("session_transcript_fts_cjk_postings"),
+    ).toBeDefined();
   });
   await dump(identity);
   await restore(identity);

@@ -127,6 +127,7 @@ import {
   migrateAgentTrajectoryStorageInTransaction,
   withoutTrajectoryPayloadColumns,
 } from "./openclaw-agent-trajectory-storage-migration.js";
+import { ensureTranscriptCjkIndex } from "./openclaw-agent-transcript-fts-schema.js";
 import { migrateAgentWriteLayoutInTransaction } from "./openclaw-agent-write-layout-migration.js";
 import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
@@ -479,11 +480,18 @@ function ensureAgentSchema(
       }
       finishStorageMigration();
     };
-    runSqliteImmediateTransactionSync(db, mutate, {
-      databaseLabel: pathname,
-      operationLabel: "agent.schema.ensure",
-      withCommit,
-    });
+    runSqliteImmediateTransactionSync(
+      db,
+      () => {
+        mutate();
+        // Install the derived table under the schema writer, before publishing reader or actor
+        // admission. Historical schema fixtures and version-only maintenance keep their layout.
+        if (targetVersion === OPENCLAW_AGENT_SCHEMA_VERSION && !versionMigrationOnly) {
+          ensureTranscriptCjkIndex(db);
+        }
+      },
+      { databaseLabel: pathname, operationLabel: "agent.schema.ensure", withCommit },
+    );
   } finally {
     if (db.isOpen) {
       db.exec("PRAGMA foreign_keys = ON;");

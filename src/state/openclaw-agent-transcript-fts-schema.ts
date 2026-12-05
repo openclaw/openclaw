@@ -1,7 +1,27 @@
 import type { DatabaseSync } from "node:sqlite";
 import { assertSqliteSchemaContains } from "../infra/sqlite-schema-contract.js";
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
+import { TRANSCRIPT_CJK_POSTINGS } from "./openclaw-agent-search-schema.js";
 import { DEPLOYED_FTS_ROWS_SCHEMA } from "./openclaw-agent-transcript-fts-schema-source.js";
+import { tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { createSqliteTableWithoutRowid } from "./sqlite-table-layout-migration.js";
+
+export function ensureTranscriptCjkIndex(db: DatabaseSync): void {
+  if (!tableExists(db, TRANSCRIPT_CJK_POSTINGS)) {
+    // Git snapshots omit the word FTS family and rebuild it from transcripts.
+    // Keep this projection in that family, with no standalone trigger or index.
+    createSqliteTableWithoutRowid(
+      db,
+      TRANSCRIPT_CJK_POSTINGS,
+      `(
+      gram INTEGER NOT NULL,
+      id INTEGER NOT NULL REFERENCES session_transcript_fts_rows(id) ON DELETE CASCADE,
+      PRIMARY KEY (gram, id), UNIQUE (id, gram)
+    )`,
+      "STRICT",
+    );
+  }
+}
 
 const RETIRED_FTS_ROWS = "session_transcript_fts_rows_legacy22";
 

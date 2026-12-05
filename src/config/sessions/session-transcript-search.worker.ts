@@ -24,13 +24,15 @@ import {
   type OpenClawAgentReadOnlyDatabase,
 } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
-import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
+import {
+  agentTranscriptSearchSchema,
+  TRANSCRIPT_CJK_POSTINGS,
+} from "../../state/openclaw-agent-search-schema.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import {
   unindexedTranscriptRows,
   transcriptCjkCandidates,
-  TRANSCRIPT_CJK_POSTINGS,
   type CjkDatabase,
 } from "./session-transcript-cjk-index.js";
 import {

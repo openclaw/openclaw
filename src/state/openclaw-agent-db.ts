@@ -445,6 +445,7 @@ function* openOpenClawAgentDatabaseSteps(
           // The existing full path initializes or converges them before exposure.
           invalidateOpenClawAgentDatabaseValidation(pathname, "a reopen that must converge");
           isValidatedReopen = false;
+          reusedSchema = false;
         }
         assertCanonicalAgentPersistenceVersion(db, pathname);
         finishPhase("validation");

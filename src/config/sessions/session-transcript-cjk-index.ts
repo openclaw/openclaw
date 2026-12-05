@@ -9,8 +9,7 @@ import {
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
-import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
-import { createSqliteTableWithoutRowid } from "../../state/sqlite-table-layout-migration.js";
+import { TRANSCRIPT_CJK_POSTINGS } from "../../state/openclaw-agent-search-schema.js";
 import { TRANSCRIPT_CJK_RUN } from "./session-transcript-search-policy.js";
 
 export type CjkDatabase = DB & {
@@ -18,28 +17,10 @@ export type CjkDatabase = DB & {
   session_transcript_fts_cjk_postings: { gram: number; id: ColumnType<number, bigint, never> };
 };
 
-export const TRANSCRIPT_CJK_POSTINGS = "session_transcript_fts_cjk_postings";
 // The checkpoint is outside both gram ranges. Each pair is an exact integer
 // even at U+10FFFF: radix + first * radix + second stays below 2^41.
 const SCALAR_RADIX = 0x110000;
 const CHECKPOINT = -1;
-
-export function ensureTranscriptCjkIndex(db: DatabaseSync): void {
-  if (!tableExists(db, TRANSCRIPT_CJK_POSTINGS)) {
-    // Git snapshots omit the word FTS family and rebuild it from transcripts.
-    // Keep this projection in that family, with no standalone trigger or index.
-    createSqliteTableWithoutRowid(
-      db,
-      TRANSCRIPT_CJK_POSTINGS,
-      `(
-      gram INTEGER NOT NULL,
-      id INTEGER NOT NULL REFERENCES session_transcript_fts_rows(id) ON DELETE CASCADE,
-      PRIMARY KEY (gram, id), UNIQUE (id, gram)
-    )`,
-      "STRICT",
-    );
-  }
-}
 
 function cjkGrams(text: string, forQuery: boolean): Set<number> {
   const grams = new Set<number>();
@@ -146,7 +127,6 @@ export function maintainTranscriptCjkIndex(db: EngineConnection, readinessOnly: 
   if (isPostgresSqlConnection(db)) {
     return false;
   }
-  ensureTranscriptCjkIndex(db);
   // Preflight needs only the first pending identity, never its potentially large FTS text.
   const page = unindexedTranscriptRows(getNodeSqliteKysely<CjkDatabase>(db))
     .select((eb) => eb.cast<string>("mapped.id", "text").as("id"))

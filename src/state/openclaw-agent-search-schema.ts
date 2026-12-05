@@ -1,5 +1,7 @@
 import type { SearchSchema } from "../infra/database-engine/contract.js";
 
+export const TRANSCRIPT_CJK_POSTINGS = "session_transcript_fts_cjk_postings";
+
 export const agentTranscriptSearchSchema: SearchSchema = {
   text: {
     transcript: {
