@@ -14,7 +14,7 @@ import type {
   SessionRow,
 } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { projectCronRunHistoryPage } from "../../../src/cron/run-history.js";
-import type { CronScriptComparison } from "../../../src/cron/script-offer.js";
+import type { CronScriptOffer } from "../../../src/cron/script-offer.js";
 import type { CronListPageResult } from "../../../src/cron/service/list-page-types.js";
 import type { CronStatusSummary } from "../../../src/cron/service/state.js";
 import type { ModelAuthStatusResult } from "../../../src/gateway/server-methods/models-auth-status.types.js";
@@ -197,7 +197,7 @@ export type CronJobsListResult<Row = ProtocolCronJob> = Omit<CronListPageResult,
 };
 
 export type CronRunsResult = ReturnType<typeof projectCronRunHistoryPage> & {
-  scriptComparison?: CronScriptComparison;
+  scriptOffer?: CronScriptOffer;
 };
 
 export type {

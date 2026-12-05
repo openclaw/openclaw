@@ -70,7 +70,7 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     runsState: "ready",
     runsError: null,
     runsHasMore: false,
-    scriptComparison: null,
+    scriptOffer: null,
     runsLoadingMore: false,
     runsStatuses: [],
     runsDeliveryStatuses: [],

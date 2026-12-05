@@ -46,28 +46,26 @@ async function runScript(script: string, output: string) {
 
 describe("compareCronJobWithScript", () => {
   it("offers a script that keeps the instructed limit once held-out runs agree", async () => {
-    const comparison = compareCronJobWithScript(job, history([62, 91, 70, 88, 55, 93]));
+    const offer = compareCronJobWithScript(job, history([62, 91, 70, 88, 55, 93]));
 
-    expect(comparison?.runs["run-5"]).toEqual({ verdict: "same", choice: "alert" });
-    expect(comparison?.runs["run-0"]).toBeUndefined();
-    expect(comparison?.offer).toMatchObject({
+    expect(offer).toMatchObject({
       checkedRuns: 4,
       tokensPerRun: 6_000,
       configRevision: "rev-1",
     });
-    await expect(runScript(comparison!.offer!.script, "85\n")).resolves.toEqual({
+    await expect(runScript(offer!.script, "85\n")).resolves.toEqual({
       notify: "Disk usage is 85%, above the limit.",
     });
-    await expect(runScript(comparison!.offer!.script, "84\n")).resolves.toEqual({});
-    await expect(runScript(comparison!.offer!.script, "96 errors: 0\n")).rejects.toThrow();
+    await expect(runScript(offer!.script, "84\n")).resolves.toEqual({});
+    await expect(runScript(offer!.script, "96 errors: 0\n")).rejects.toThrow();
   });
 
   it("makes no offer from quiet runs, past a run it could not check, or after an edit", () => {
     expect(compareCronJobWithScript(job, history([62, 70, 55, 67, 60]))).toBeUndefined();
 
-    const comparison = compareCronJobWithScript(job, history([62, 91, 70, undefined, 55, 93, 64]));
-    expect(comparison?.runs["run-3"]).toEqual({ verdict: "unknown" });
-    expect(comparison?.offer).toBeUndefined();
+    expect(
+      compareCronJobWithScript(job, history([62, 91, 70, undefined, 55, 93, 64])),
+    ).toBeUndefined();
 
     const edited = { ...job, message: job.message.replace("disk.txt", "other.txt") };
     expect(compareCronJobWithScript(edited, history([62, 91, 70, 88, 55, 93]))).toBeUndefined();
@@ -88,12 +86,9 @@ describe("compareCronJobWithScript", () => {
     );
     expect(compareCronJobWithScript(thousands, thousandRuns)).toBeUndefined();
 
-    const oldestUnread = compareCronJobWithScript(
-      job,
-      history([undefined, 62, 91, 70, 88, 55, 93]),
-    );
-    expect(oldestUnread?.runs["run-6"]).toEqual({ verdict: "same", choice: "alert" });
-    expect(oldestUnread?.offer).toBeUndefined();
+    expect(
+      compareCronJobWithScript(job, history([undefined, 62, 91, 70, 88, 55, 93])),
+    ).toBeUndefined();
   });
 });
 

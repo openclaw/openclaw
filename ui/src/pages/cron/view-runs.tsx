@@ -1,10 +1,7 @@
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
-import type {
-  CronScriptComparison,
-  CronScriptRunCheck,
-} from "../../../../src/cron/script-offer.js";
+import type { CronScriptOffer } from "../../../../src/cron/script-offer.js";
 import type {
   CronCompactJob,
   CronJob,
@@ -15,7 +12,7 @@ import type {
 import { ErrorDetails } from "../../components/config-error.tsx";
 import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
 import { iconButtonClass } from "../../components/solid/icon-button.tsx";
-import { Icon, sessionIcon } from "../../components/solid/icon.tsx";
+import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
@@ -52,7 +49,7 @@ type CronRunsSectionProps = Pick<
   /** Runs still in progress have no history entry until they finish. */
   runsInProgress?: Array<Pick<CronCompactJob, "id" | "name" | "displayName" | "runningAtMs">>;
   emptyHint?: string;
-  scriptComparison?: CronScriptComparison | null;
+  scriptOffer?: CronScriptOffer | null;
   conditionActivity?: {
     checkCount: number;
     lastCheckedAtMs?: number;
@@ -221,12 +218,8 @@ function hasActiveRunFilters(filters: CronRunsSectionProps) {
   );
 }
 /** A titled run list whose filters sit behind one button beside the heading. */
-/** Offers the script a job's history matched; the history below shows each run's check. */
-function ScriptOffer(props: {
-  offer: NonNullable<CronScriptComparison["offer"]>;
-  busy: boolean;
-  onSwitch: () => void;
-}) {
+/** Offers the script a job's history matched. */
+function ScriptOffer(props: { offer: CronScriptOffer; busy: boolean; onSwitch: () => void }) {
   const [dismissed, setDismissed] = createSignal(false);
   return (
     <Show when={!dismissed()}>
@@ -261,21 +254,6 @@ function ScriptOffer(props: {
     </Show>
   );
 }
-function scriptCheckLabel(check: CronScriptRunCheck): string {
-  if (check.verdict === "unknown") {
-    return t("cron.script.unknown");
-  }
-  const same = check.verdict === "same";
-  return t(
-    check.choice === "alert"
-      ? same
-        ? "cron.script.sameAlert"
-        : "cron.script.differentAlert"
-      : same
-        ? "cron.script.sameQuiet"
-        : "cron.script.differentQuiet",
-  );
-}
 export function RunHistory(
   props: CronRunsSectionProps & {
     title: string;
@@ -289,7 +267,7 @@ export function RunHistory(
   const filtersId = createUniqueId();
   const offer = () => {
     const job = props.job;
-    const matched = props.scriptComparison?.offer;
+    const matched = props.scriptOffer;
     // An offer made for an earlier version of the job would overwrite the newer one.
     return job &&
       matched &&
@@ -535,7 +513,6 @@ export function RunsSection(
             {(entry) => (
               <Run
                 entry={entry()}
-                scriptCheck={props.scriptComparison?.runs[entry().runId ?? String(entry().ts)]}
                 formatTimestamp={formatTimestamp()}
                 highlightedRunId={props.highlightedRunId}
                 showJobName={props.showJobName}
@@ -647,7 +624,6 @@ function isInteractiveTarget(target: EventTarget | null) {
 }
 function Run(props: {
   entry: CronRunLogEntry;
-  scriptCheck?: CronScriptRunCheck;
   formatTimestamp: ReturnType<typeof createCompactMsFormatter>;
   highlightedRunId?: string | null;
   showJobName?: boolean;
@@ -785,14 +761,6 @@ function Run(props: {
         {(message) => (
           <div class="cron-run-entry__body">
             <RunError error={message()} />
-          </div>
-        )}
-      </Show>
-      <Show when={props.scriptCheck}>
-        {(check) => (
-          <div class="cron-run-entry__body muted" data-test-id="cron-run-script-check">
-            <Show when={check().verdict === "same"}>{sessionIcon("check")} </Show>
-            {scriptCheckLabel(check())}
           </div>
         )}
       </Show>

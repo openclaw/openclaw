@@ -419,11 +419,6 @@ const enCron = {
       offerSavings: "Saves about {count} tokens per run.",
       notNow: "Not now",
       switch: "Switch to script",
-      sameAlert: "Script would also send the alert",
-      sameQuiet: "Script would also stay quiet",
-      differentAlert: "Script would have sent the alert",
-      differentQuiet: "Script would have stayed quiet",
-      unknown: "Script couldn’t check this run: no number was recorded",
     },
     events: {
       label: "Event",

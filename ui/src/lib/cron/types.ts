@@ -1,4 +1,4 @@
-import type { CronScriptComparison } from "../../../../src/cron/script-offer.js";
+import type { CronScriptOffer } from "../../../../src/cron/script-offer.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   CronJob,
@@ -170,7 +170,7 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   cronRuns: CronRunLogEntry[];
   cronRunsHasMore: boolean;
   /** The job's newest runs replayed against a script, from the same history read. */
-  cronRunsScriptComparison: CronScriptComparison | null;
+  cronRunsScriptOffer: CronScriptOffer | null;
   cronRunsNextOffset: number | null;
   cronRunsLimit: number;
   cronRunsScope: CronRunScope;

@@ -536,8 +536,8 @@ describe("cron.runs session visibility", () => {
     jobId: string,
   ) {
     const reply = (await query({ id: jobId })).mock.calls[0]?.[1];
-    expect(reply).toMatchObject({ scriptComparison: { runs: expect.any(Object) } });
-    expect(reply).not.toHaveProperty("scriptComparison.offer");
+    expect(reply).toMatchObject({ entries: expect.arrayContaining([expect.any(Object)]) });
+    expect(reply).not.toHaveProperty("scriptOffer");
   }
 
   it("offers a script for the current job version only while the job can take one", () =>
@@ -549,8 +549,8 @@ describe("cron.runs session visibility", () => {
       expectReply(
         offered,
         expect.objectContaining({
-          scriptComparison: expect.objectContaining({
-            offer: expect.objectContaining({ configRevision: resolveCronJobConfigRevision(job) }),
+          scriptOffer: expect.objectContaining({
+            configRevision: resolveCronJobConfigRevision(job),
           }),
         }),
       );

@@ -9,14 +9,12 @@ import { hashCronJobDefinition } from "./definition-hash.js";
 import type { CronRunLogEntry } from "./run-log-types.js";
 import type { CronScriptEvidence } from "./types.js";
 
-export type CronScriptRunCheck =
-  | { verdict: "same" | "different"; choice: "alert" | "quiet" }
-  | { verdict: "unknown" };
-
-export type CronScriptComparison = {
-  /** `configRevision` is the job version the offer replaces; switching applies only to that version. */
-  offer?: { script: string; configRevision: string; tokensPerRun?: number; checkedRuns: number };
-  runs: Record<string, CronScriptRunCheck>;
+/** `configRevision` is the job version the offer replaces; switching applies only to that version. */
+export type CronScriptOffer = {
+  script: string;
+  configRevision: string;
+  tokensPerRun?: number;
+  checkedRuns: number;
 };
 
 type CronScriptReading = NonNullable<CronScriptEvidence["reading"]>;
@@ -126,7 +124,6 @@ export function createCronScriptEvidenceCollector(definition: string) {
 }
 
 type RunFacts = {
-  key: string;
   choice: "alert" | "quiet";
   reading?: CronScriptReading;
   summary?: string;
@@ -242,7 +239,7 @@ function runTokens(entry: CronRunLogEntry): number | undefined {
   );
 }
 
-/** Newest-first history in, per-run script verdicts and an offer when every checkable run agrees. */
+/** Newest-first history in, an offer when every checkable run agrees with the script. */
 export function compareCronJobWithScript(
   job: {
     name: string;
@@ -252,7 +249,7 @@ export function compareCronJobWithScript(
     configRevision: string;
   },
   history: Array<{ entry: CronRunLogEntry; evidence?: CronScriptEvidence }>,
-): CronScriptComparison | undefined {
+): CronScriptOffer | undefined {
   const definition = scriptEvidenceDefinition(job);
   // A second limit is a second condition this one-comparison script would drop.
   const limits = new Map(namedLimits(job.message).map((named) => [JSON.stringify(named), named]));
@@ -266,7 +263,6 @@ export function compareCronJobWithScript(
     return choice && evidence?.definition === definition
       ? [
           {
-            key: entry.runId ?? String(entry.ts),
             choice,
             reading: evidence.reading,
             summary: entry.result?.summary ?? entry.summary,
@@ -277,42 +273,35 @@ export function compareCronJobWithScript(
   });
   // Each run is judged only by what the runs before it showed, so agreement is never the
   // rule restating the history it was fitted on.
-  const checks: Record<string, CronScriptRunCheck> = {};
   const checked: RunFacts[] = [];
   for (const [index, run] of runs.entries()) {
-    const rule = fitRule(runs.slice(index + 1), limit);
-    if (!rule) {
+    const earlier = fitRule(runs.slice(index + 1), limit);
+    if (!earlier) {
       continue;
     }
-    const value = readValue(run, rule);
-    const choice = value === undefined ? undefined : decide(rule.limit, value);
-    checks[run.key] = choice
-      ? { verdict: choice === run.choice ? "same" : "different", choice }
-      : { verdict: "unknown" };
+    const value = readValue(run, earlier);
+    if (value === undefined || decide(earlier.limit, value) !== run.choice) {
+      return undefined;
+    }
     checked.push(run);
-  }
-  if (checked.length === 0) {
-    return undefined;
   }
   const rule = fitRule(runs, limit);
   // Runs too old to be judged still need their reading: one that lacks it may have done more.
-  const agrees =
-    checked.every((run) => checks[run.key]?.verdict === "same") &&
-    runs.every((run) => rule !== undefined && readValue(run, rule) !== undefined);
+  if (
+    !rule ||
+    checked.length < MIN_CHECKED_RUNS ||
+    job.sessionTarget !== "isolated" ||
+    runs.some((run) => readValue(run, rule) === undefined)
+  ) {
+    return undefined;
+  }
   const tokens = checked.flatMap((run) => (run.tokens === undefined ? [] : [run.tokens]));
   return {
-    runs: checks,
-    ...(rule && agrees && checked.length >= MIN_CHECKED_RUNS && job.sessionTarget === "isolated"
-      ? {
-          offer: {
-            script: buildScript(rule, runs, job.name),
-            configRevision: job.configRevision,
-            checkedRuns: checked.length,
-            ...(tokens.length > 0
-              ? { tokensPerRun: Math.round(tokens.reduce((a, b) => a + b, 0) / tokens.length) }
-              : {}),
-          },
-        }
+    script: buildScript(rule, runs, job.name),
+    configRevision: job.configRevision,
+    checkedRuns: checked.length,
+    ...(tokens.length > 0
+      ? { tokensPerRun: Math.round(tokens.reduce((a, b) => a + b, 0) / tokens.length) }
       : {}),
   };
 }

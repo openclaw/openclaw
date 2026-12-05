@@ -13,7 +13,7 @@ import {
 import {
   compareCronJobWithScript,
   MAX_COMPARED_RUNS,
-  type CronScriptComparison,
+  type CronScriptOffer,
 } from "../../cron/script-offer.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import {
@@ -178,7 +178,7 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
     ).entries;
     // The comparison reads the job's newest runs whatever the page filters show.
     const job = scope === "all" ? undefined : context.cron.getJob(jobId!);
-    let scriptComparison: CronScriptComparison | undefined;
+    let scriptOffer: CronScriptOffer | undefined;
     if (job?.payload.kind === "agentTurn") {
       const visible = pageOptions.entryFilter;
       const recent = selectCronRunHistoryPage(records, {
@@ -205,7 +205,7 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         ).map((row) => [row.id, row]),
       );
       assertCurrent(storeKey);
-      scriptComparison = compareCronJobWithScript(
+      const offer = compareCronJobWithScript(
         {
           name: job.name,
           sessionTarget: job.sessionTarget,
@@ -220,17 +220,13 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
         }),
       );
       // An offer the switch would fail on, such as for a condition trigger, never appears.
-      if (
-        scriptComparison?.offer &&
-        !context.cron.acceptsScriptPayload(job, scriptComparison.offer.script)
-      ) {
-        scriptComparison = { runs: scriptComparison.runs };
-      }
+      scriptOffer =
+        offer && context.cron.acceptsScriptPayload(job, offer.script) ? offer : undefined;
     }
     // A concurrently removed run or revoked session can shorten this page; refresh fills it.
     respond(
       true,
-      { ...selection.page, entries, ...(scriptComparison ? { scriptComparison } : {}) },
+      { ...selection.page, entries, ...(scriptOffer ? { scriptOffer } : {}) },
       undefined,
     );
   } catch (error) {
