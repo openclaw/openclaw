@@ -425,6 +425,8 @@ export type WorkboardMetadata = {
 
 export type WorkboardCard = {
   id: string;
+  /** Board the card is persisted on. Older servers omit this; fall back to metadata.automation.boardId. */
+  boardId?: string;
   title: string;
   notes?: string;
   status: WorkboardStatus;
