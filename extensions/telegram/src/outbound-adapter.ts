@@ -314,15 +314,6 @@ export function createTelegramOutboundAdapter(
   ) {
     const outboundTo = normalizeTelegramOutboundTarget(params.to);
     const send = await resolveSend(params.deps);
-    const command = params.commandPageDelivery;
-    const cursor = command?.transcriptMessageId
-      ? createTelegramPromptContextProjectionCursor({
-          transcriptMessageId: command.transcriptMessageId,
-        })
-      : undefined;
-    if (cursor && command) {
-      cursor.nextPartIndex = command.accepted;
-    }
     return {
       outboundTo,
       send,
@@ -338,8 +329,6 @@ export function createTelegramOutboundAdapter(
         accountId: params.accountId ?? undefined,
         silent: params.silent,
         signal: params.signal,
-        commandPageDelivery: command,
-        ...(cursor ? { promptContextProjectionPlan: { cursor, finalPart: true } } : {}),
         gatewayClientScopes: params.gatewayClientScopes,
         onDeliveryResult: params.onDeliveryResult
           ? async (result) => {
@@ -520,6 +509,20 @@ export function createTelegramOutboundAdapter(
     sendPayload: async (params) => {
       const { outboundTo, send, baseOpts } = await resolveTelegramOutboundSendContext(params);
       const { reactMessageTelegram, sendLocationTelegram } = await loadSendModule();
+      const preparedCommand = params.deliveryQueueId
+        ? (await import("./prepared-command-text.js")).readTelegramCommandText(
+            params.payload,
+            params.deliveryQueueId,
+          )
+        : undefined;
+      const cursor = preparedCommand?.transcriptMessageId
+        ? createTelegramPromptContextProjectionCursor({
+            transcriptMessageId: preparedCommand.transcriptMessageId,
+          })
+        : undefined;
+      if (cursor && preparedCommand) {
+        cursor.nextPartIndex = preparedCommand.accepted;
+      }
       const result = await sendTelegramPayloadMessages({
         send,
         sendLocation: sendLocationTelegram,
@@ -528,6 +531,8 @@ export function createTelegramOutboundAdapter(
         payload: params.payload,
         baseOpts: {
           ...baseOpts,
+          preparedCommand,
+          ...(cursor ? { promptContextProjectionPlan: { cursor, finalPart: true } } : {}),
           ...(params.mediaAccess !== undefined ? { mediaAccess: params.mediaAccess } : {}),
           mediaLocalRoots: params.mediaLocalRoots,
           mediaReadFile: params.mediaReadFile,

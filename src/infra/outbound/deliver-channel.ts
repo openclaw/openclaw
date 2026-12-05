@@ -216,7 +216,6 @@ function createPluginHandler(
     assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
     onPlatformSendDispatch: params.onPlatformSendDispatch,
     onDeliveryResult: params.onDeliveryResult,
-    commandPageDelivery: params.commandPageDelivery,
   };
   const sendText = outbound?.sendText;
   const sendMedia = outbound?.sendMedia;

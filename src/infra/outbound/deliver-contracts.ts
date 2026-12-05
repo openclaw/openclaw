@@ -1,6 +1,5 @@
 import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
-import type { CommandPageDelivery } from "../../channels/message/command-reply-pages.types.js";
 import type { OutboundReplyFacts, RenderedMessageBatchPlan } from "../../channels/message/types.js";
 import type {
   ChannelDeliveryCapabilities,
@@ -17,7 +16,7 @@ import type {
   DeliveryQueueCompletionRetention,
   DeliveryQueueStateContext,
 } from "../delivery-queue-sqlite.js";
-import type { QueuedDeliveryOwner } from "./deliver-queue-state.js";
+import type { CommandPageProgress, QueuedDeliveryOwner } from "./deliver-queue-state.js";
 import type {
   OutboundDeliveryQueuePolicy,
   OutboundDeliveryResult,
@@ -177,7 +176,6 @@ type OutboundChannelContext = {
 };
 
 export type ChannelHandlerParams = OutboundChannelContext & {
-  commandPageDelivery?: CommandPageDelivery;
   /** Admitted run owner for agent-scoped channel runtime discovery. */
   agentId?: string;
   /** Originating runtime session; never replaced by the delivery policy session. */
@@ -277,6 +275,7 @@ export type DeliverOutboundPayloadsParams = DeliverOutboundPayloadsCoreParams & 
 export type InternalDeliverOutboundPayloadsParams = DeliverOutboundPayloadsParams & {
   /** Host-captured session generation retained independently by this delivery intent. */
   sessionGeneration?: ChatRef;
+  commandProgress?: CommandPageProgress;
   conversationDeliveryTarget?: ConversationDeliveryTarget;
   deliveryQueueStateContext?: DeliveryQueueStateContext;
 };

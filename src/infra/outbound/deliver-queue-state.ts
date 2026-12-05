@@ -1,7 +1,5 @@
-import type {
-  CommandPageDelivery,
-  CommandReplyPages,
-} from "../../channels/message/command-reply-pages.types.js";
+import type { CommandReplyPages } from "../../channels/message/command-reply-pages.types.js";
+import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 // Persists queue state around the irreversible platform-send boundary.
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
@@ -17,6 +15,7 @@ import { OutboundHandoffRejectedError } from "./deliver-handoff.js";
 import {
   OutboundDeliveryError,
   type OutboundDeliveryQueuePolicy,
+  type OutboundDeliveryResult,
   type OutboundPayloadDeliveryOutcome,
   type PlatformMessageNotDispatchedError,
   type PlatformSendRoute,
@@ -52,48 +51,80 @@ type QueuedDeliveryFailureRecorder = (
   expectedPlatformSendAttemptId?: string | null,
 ) => Promise<void>;
 
+/** Private attempt state: never put it on a plugin context or custom recovery callback. */
+export function createCommandPageProgress(plan: CommandReplyPages) {
+  let pagesLeft = plan.remaining.length;
+  const confirmedIds = new Set<string>();
+  let failure: unknown;
+  return {
+    plan,
+    pending: () => pagesLeft > 0,
+    failure: () => failure,
+    async record(
+      owner: { queueId: string; stateDir?: string; claimId?: string | null },
+      context: DeliveryQueueStateContext | undefined,
+      result: OutboundDeliveryResult,
+    ): Promise<void> {
+      const deliveredText = result.meta?.telegramDeliveredText;
+      if (
+        !owner.claimId ||
+        result.channel !== "telegram" ||
+        !/^[1-9]\d*$/u.test(result.messageId) ||
+        typeof deliveredText !== "string" ||
+        confirmedIds.has(result.messageId)
+      ) {
+        throw new Error("Invalid physical Telegram command receipt");
+      }
+      // Only the worker's exact claimed row can decide which frozen page (or
+      // fallback head) was delivered. No replacement payload comes back from Telegram.
+      const left = await executeDeliveryQueueOperation(context, owner.stateDir, {
+        type: "deliveryQueue.mutateOutbound",
+        input: {
+          kind: "page-accepted",
+          id: owner.queueId,
+          expectedPlatformSendAttemptId: owner.claimId,
+          messageId: result.messageId,
+          deliveredText,
+          accepted: plan.accepted + confirmedIds.size,
+        },
+      });
+      if (left === undefined) {
+        throw new Error("Missing command page checkpoint receipt");
+      }
+      pagesLeft = left;
+      confirmedIds.add(result.messageId);
+    },
+    rejected(error: unknown) {
+      // A partial wrapper is historical only if every one of its receipts
+      // actually checkpointed here. Never discard uncommitted acceptance evidence.
+      const seen = new Set<unknown>();
+      while (
+        !seen.has(error) &&
+        isChannelPartialDeliveryError(error) &&
+        error.deliveryResult.messageIds?.length &&
+        error.deliveryResult.messageIds.every((id) => confirmedIds.has(id))
+      ) {
+        seen.add(error);
+        error = error.cause;
+      }
+      failure = error;
+    },
+  };
+}
+export type CommandPageProgress = ReturnType<typeof createCommandPageProgress>;
+
 /** Keeps live and recovered queue transitions on the same producer claim. */
 export function createQueuedDeliveryOwner(
   params: {
     queueId: string;
     stateDir?: string;
     expectedPlatformSendAttemptId?: string | null;
-    commandPages?: CommandReplyPages;
+    commandProgress?: CommandPageProgress;
     signal?: AbortSignal;
   },
   context?: DeliveryQueueStateContext,
 ) {
   let custody: "held" | "released" = "held";
-  let pagesLeft = params.commandPages?.remaining.length;
-  let pageError: unknown;
-  const pageDelivery = (pages: CommandReplyPages): CommandPageDelivery => {
-    let accepted = pages.accepted;
-    return {
-      ...pages,
-      rejected(error) {
-        pageError = error;
-      },
-      async accept(messageId, fallbackRemaining) {
-        if (!owner.claimId) {
-          throw new Error("Missing command page delivery claim");
-        }
-        await executeDeliveryQueueOperation(context, owner.stateDir, {
-          type: "deliveryQueue.mutateOutbound",
-          input: {
-            kind: "page-accepted",
-            id: owner.queueId,
-            expectedPlatformSendAttemptId: owner.claimId,
-            messageId,
-            accepted,
-            fallbackRemaining,
-          },
-        });
-        accepted++;
-        pagesLeft = (pagesLeft ?? 0) - 1 + (fallbackRemaining ?? 0);
-        pageError = undefined;
-      },
-    };
-  };
   const owner = {
     queueId: params.queueId,
     stateDir: context?.stateDir ?? params.stateDir,
@@ -101,14 +132,6 @@ export function createQueuedDeliveryOwner(
     // Lease cancellation fences unsent work; a concrete receipt retires this
     // local gate while canonical settlement continues to check the exact claim.
     signal: params.signal,
-    commandPageDelivery: params.commandPages ? pageDelivery(params.commandPages) : undefined,
-    observeReceipt() {
-      // A confirmed part can settle after lease loss. Do not disarm the gate
-      // for initiating a later physical page while the producer still has one.
-      if (!pagesLeft) {
-        owner.signal = undefined;
-      }
-    },
     get custody() {
       return custody;
     },
@@ -147,7 +170,7 @@ export function createQueuedDeliveryOwner(
       return release;
     },
     async ack(options?: Parameters<typeof ackDelivery>[2]): Promise<void> {
-      if (pagesLeft) {
+      if (params.commandProgress?.pending()) {
         throw new Error("Cannot acknowledge an undelivered command reply page");
       }
       owner.signal?.throwIfAborted();
@@ -180,6 +203,7 @@ export function createQueuedDeliveryOwner(
     ): Promise<void> {
       owner.signal?.throwIfAborted();
       // Internal transitions retain captured state; caller-supplied recorders keep their public arguments.
+      const pageError = params.commandProgress?.failure();
       if (pageError && record === failDeliveryAfterPlatformSend) {
         if (isProvenDeliveryNotSentError(pageError)) {
           record = failDeliveryBeforePlatformSend;
@@ -360,6 +384,7 @@ export async function persistQueuedPostSendState(
     owner: QueuedDeliveryOwner;
     queuePolicy: OutboundDeliveryQueuePolicy;
     preserveBatch?: boolean;
+    commandPages?: boolean;
     retainSpoolArtifacts?: boolean;
     onPostSendMarkerError?: (error: unknown) => void;
   },
@@ -367,7 +392,7 @@ export async function persistQueuedPostSendState(
 ): Promise<QueuedPostSendState> {
   const { owner } = params;
   // The page checkpoint owns the receipt. A whole-batch unknown marker would strand its suffix.
-  if (owner.commandPageDelivery) {
+  if (params.commandPages) {
     return "marked";
   }
   owner.signal?.throwIfAborted();

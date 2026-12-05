@@ -1,13 +1,10 @@
 import * as bindings from "openclaw/plugin-sdk/session-binding-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareTelegramConversationFork } from "./conversation-fork.js";
-import type { TelegramSendOpts } from "./send-message-types.js";
+import { freezeTelegramCommandPages } from "./prepared-command-text.js";
 import { sendMessageTelegram } from "./send.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
-import {
-  freezeTelegramCommandPages,
-  type TelegramTextDeliveryPage,
-} from "./telegram-text-delivery.js";
+import type { TelegramTextDeliveryPage } from "./telegram-text-delivery.js";
 
 describe("literal recap fallback over Telegram HTTP", () => {
   const fixture = useTelegramHttpFixture();
@@ -140,31 +137,40 @@ describe("literal recap fallback over Telegram HTTP", () => {
       channels: { telegram: { ...fixture.cfg.channels.telegram, richMessages: true } },
     };
     fixture.rejections.push("Bad Request: RICH_MESSAGE_TEXT_INVALID");
-    type Delivery = NonNullable<TelegramSendOpts["commandPageDelivery"]>;
-    let remaining: Delivery["remaining"] = freezeTelegramCommandPages([first]);
+    let remaining = freezeTelegramCommandPages([first]);
     const ids: string[] = [];
-    const run = () =>
-      sendMessageTelegram("123", text, {
+    const firstPlanFallback = remaining[0]!.fallback!;
+    const send: typeof sendMessageTelegram = (to, body, opts) =>
+      sendMessageTelegram(to, body, { ...opts, api: fixture.bot.api });
+    const run = () => {
+      const body = remaining.map((page) => page.plainText).join("\n");
+      const deliveryId = "local-command";
+      return fixture.telegramOutbound.sendPayload!({
         cfg,
-        api: fixture.bot.api,
-        replyToMessageId: 7,
+        deps: { telegram: send },
+        to: "123",
+        text: body,
+        deliveryQueueId: deliveryId,
+        replyToId: "7",
         replyToMode: "all",
-        commandPageDelivery: {
-          remaining,
-          accepted: ids.length,
-          rejected: () => {},
-          accept: async (id, fallbackRemaining) => {
-            ids.push(id);
-            remaining = [
-              ...(fallbackRemaining ? remaining[0]!.fallback!.slice(1) : []),
-              ...remaining.slice(1),
-            ];
-            if (ids.length === 1) {
-              throw new Error("interrupted after first checkpoint");
-            }
+        payload: {
+          text: body,
+          channelData: {
+            telegram: { preparedCommand: { deliveryId, remaining, accepted: ids.length } },
           },
         },
+        onDeliveryResult: async (result) => {
+          ids.push(result.messageId);
+          if (ids.length === 1) {
+            expect(result.meta?.telegramDeliveredText).toBe(prefix);
+            remaining = firstPlanFallback.slice(1);
+            throw new Error("interrupted after first checkpoint");
+          }
+          expect(result.meta?.telegramDeliveredText).toBe(tail);
+          remaining = [];
+        },
       });
+    };
     await expect(run()).rejects.toThrow("interrupted after first checkpoint");
     expect(fixture.requests.map((r) => r.method)).toEqual(["sendRichMessage", "sendMessage"]);
     expect(remaining.map((page) => page.plainText)).toEqual([tail]);

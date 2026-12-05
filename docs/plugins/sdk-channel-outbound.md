@@ -442,6 +442,11 @@ the aggregate receipt omits `threadId`. Channels with read receipts or
 device-delivery state should track those facts through a separate
 channel-specific path.
 
+If one logical send produces several physical messages, await the send context's
+`onDeliveryResult` callback for each provider-confirmed result before starting
+the next send. The adapter reports what the platform accepted; core owns any
+durable checkpoint. The final return can still aggregate the receipts.
+
 When an adapter intentionally omits a send before dispatch, return
 `outcome: "not_sent"` with an empty receipt and no message ID (legacy outbound
 adapters use an empty `messageId`). Core records `adapter_returned_no_send` as

@@ -24,10 +24,14 @@ import {
 import { formatErrorMessage } from "../errors.js";
 import { resolveOutboundChannelMessageAdapter } from "./channel-resolution.js";
 import { prepareDeferredDeliveryAdmission } from "./deferred-delivery-admission.js";
-import type { DeliverOutboundPayloadsParams } from "./deliver-contracts.js";
+import type {
+  DeliverOutboundPayloadsParams,
+  InternalDeliverOutboundPayloadsParams,
+} from "./deliver-contracts.js";
 import { OUTBOUND_DELIVERY_LOG_SCOPE } from "./deliver-log.js";
 import { buildPayloadSummary } from "./deliver-payload.js";
 import {
+  createCommandPageProgress,
   createQueuedDeliveryOwner,
   findTerminalBatchRejection,
   persistQueuedPostSendState,
@@ -105,7 +109,7 @@ export const withActiveDeliveryClaim = recoveryCoordinator.withClaim;
 export type DeliverFn = (params: DeliverOutboundPayloadsParams) => Promise<unknown>;
 
 type InternalRecoveryDeliver = (
-  params: DeliverOutboundPayloadsParams,
+  params: InternalDeliverOutboundPayloadsParams,
   context: DeliveryQueueStateContext,
 ) => Promise<unknown>;
 
@@ -520,15 +524,17 @@ async function drainQueuedEntry(
   internalDeliver?: InternalRecoveryDeliver,
 ): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped"> {
   const { entry } = opts;
-  const deliver: DeliverFn = internalDeliver
-    ? (params) => internalDeliver(params, stateContext)
-    : opts.deliver;
+  const deliver = (params: InternalDeliverOutboundPayloadsParams) =>
+    internalDeliver ? internalDeliver(params, stateContext) : opts.deliver(params);
+  const commandProgress = entry.commandPages
+    ? createCommandPageProgress(entry.commandPages)
+    : undefined;
   const owner = createQueuedDeliveryOwner(
     {
       queueId: entry.id,
       stateDir: opts.stateDir,
       expectedPlatformSendAttemptId: recoveryPlatformAttemptId(entry),
-      commandPages: entry.commandPages,
+      commandProgress,
     },
     stateContext,
   );
@@ -684,6 +690,7 @@ async function drainQueuedEntry(
         owner,
         queuePolicy: entry.queuePolicy ?? "best_effort",
         preserveBatch: Boolean(producerClaimId),
+        commandPages: Boolean(commandProgress),
         retainSpoolArtifacts: true,
         onPostSendMarkerError: (error) => {
           opts.log.warn(
@@ -744,6 +751,7 @@ async function drainQueuedEntry(
     const result = await deliver({
       ...deliveryParams,
       deliveryQueueOwner: owner,
+      ...(commandProgress ? { commandProgress } : {}),
       assertDirectAdapterHandoff: () => {
         deliveryParams.assertDirectAdapterHandoff?.();
         generation?.assertCurrent();
@@ -757,7 +765,7 @@ async function drainQueuedEntry(
         if (!deliveredResults.includes(deliveryResult)) {
           deliveredResults.push(deliveryResult);
         }
-        if (!owner.commandPageDelivery) {
+        if (!commandProgress) {
           postSendState ??= await persistPostSendState();
         }
       },
@@ -1020,6 +1028,11 @@ async function processQueuedRecovery(
   internalDeliver?: InternalRecoveryDeliver,
 ): Promise<"continue" | "stop"> {
   const { entry, log } = opts;
+  // Custom reconnect senders do not own native command receipts. Leave these
+  // entries for the same recovery loop with its core delivery implementation.
+  if (entry.commandPages && !internalDeliver) {
+    return "continue";
+  }
   if (opts.shouldContinue?.() === false) {
     return "stop";
   }
@@ -1207,6 +1220,7 @@ export async function recoverLiveFinalDelivery(
       selectEntry: () => ({ match: true, bypassBackoff: true }),
     },
     stateContext,
+    params.deliver,
   );
   if (outcome.value.status === "recovered") {
     return outcome.value;

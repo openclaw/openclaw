@@ -125,12 +125,18 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     messageSentEvents.length = 0;
   };
   const queueOwner = queueId ? params.deliveryQueueOwner : undefined;
+  const observeReceipt = () => {
+    if (params.deliveryQueueOwner && !params.commandProgress?.pending()) {
+      params.deliveryQueueOwner.signal = undefined;
+    }
+  };
   const persistPostSendState = (owner: QueuedDeliveryOwner) =>
     persistQueuedPostSendState(
       {
         owner,
         queuePolicy,
         preserveBatch: Boolean(reusableProducerClaimId),
+        commandPages: Boolean(params.commandProgress),
       },
       params.deliveryQueueStateContext,
     );
@@ -308,8 +314,8 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       deliveredResults.push(result);
       // A concrete receipt moves this owner to claim-fenced settlement. Recovery
       // shares this owner even when the nested execution has no local queueId.
-      params.deliveryQueueOwner?.observeReceipt();
-      if (queueOwner && !queueOwner.commandPageDelivery && queuedPostSendState === undefined) {
+      observeReceipt();
+      if (queueOwner && !params.commandProgress && queuedPostSendState === undefined) {
         queuedPostSendState = await persistPostSendState(queueOwner);
       }
       await params.onDeliveryResult?.(result);
@@ -353,10 +359,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
       await params.onDeliveryAttempt?.();
       throwIfProducerLeaseLost();
     }
-    const results = await deliverOutboundPayloadsCore(
-      wrappedParams,
-      params.deliveryQueueOwner?.commandPageDelivery,
-    );
+    const results = await deliverOutboundPayloadsCore(wrappedParams);
     // Core reconciles adapter progress objects with hook-bearing final results.
     deliveredResults = results;
     const failedOutcomes = payloadOutcomes.filter((outcome) => outcome.status === "failed");
@@ -505,7 +508,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     try {
       if (err instanceof OutboundDeliveryError && err.results.length > 0) {
         deliveredResults = err.results;
-        params.deliveryQueueOwner?.observeReceipt();
+        observeReceipt();
       }
       if (deliveredResults.length === 0) {
         throwIfProducerLeaseLost();
@@ -542,7 +545,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
           await runCommitHooksAfterAck();
           emitFailedTerminals(platformSendFailureStage);
         } else if (params.abortSignal?.aborted) {
-          if (queueOwner.commandPageDelivery) {
+          if (params.commandProgress) {
             // The last native dispatch/checkpoint already distinguishes an
             // unconfirmed current page from untouched pages. Preserve it on stop.
             throw err;
@@ -626,7 +629,7 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
               const callerOwnsRetry =
                 failureIsProvenNotSent &&
                 params.deliveryRetryOwner === "caller" &&
-                !queueOwner.commandPageDelivery &&
+                !params.commandProgress &&
                 !params.deliveryCompletion;
               if (callerOwnsRetry) {
                 try {

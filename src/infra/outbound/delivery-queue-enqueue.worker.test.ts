@@ -137,7 +137,13 @@ describe("outbound enqueue worker", () => {
       retryAmbiguousFinalText: true,
       preparedBatch: createUnmodifiedPreparedOutboundBatch([{ text: "First. Second. Third." }]),
       commandPages: {
-        remaining: ["First.", "Second.", "Third."].map((plainText) => ({ plainText })),
+        remaining: [
+          {
+            plainText: "First. Second.",
+            fallback: [{ plainText: "First. " }, { plainText: "Second." }],
+          },
+          { plainText: "Third." },
+        ],
         accepted: 0,
       },
       ...createInitialDeliveryProducerClaim(),
@@ -197,7 +203,7 @@ describe("outbound enqueue worker", () => {
       entry.producerClaimId,
       context,
     );
-    const checkpoint = (claimId: string) =>
+    const checkpoint = (claimId: string, deliveredText = "First. ") =>
       executeDeliveryQueueOperation(context, stateDir, {
         type: "deliveryQueue.mutateOutbound",
         input: {
@@ -206,10 +212,12 @@ describe("outbound enqueue worker", () => {
           expectedPlatformSendAttemptId: claimId,
           accepted: 0,
           messageId: "42",
+          deliveredText,
         },
       });
     await expect(checkpoint("replaced-owner")).rejects.toThrow("claim was lost");
-    await checkpoint(entry.producerClaimId);
+    await expect(checkpoint(entry.producerClaimId, "Third.")).rejects.toThrow("does not match");
+    expect(await checkpoint(entry.producerClaimId)).toBe(2);
     await closeOpenClawStateDatabaseAsync();
     const reopened = readQueuedEntry(stateDir, entry.id);
     expect(reopened).toMatchObject({

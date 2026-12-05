@@ -67,6 +67,52 @@ describe("durable outbound queue delivery", () => {
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
+  it("does not hand an authored command page plan to the Telegram sender", async () => {
+    const received: unknown[] = [];
+    const buttons = [[{ text: "Continue", callback_data: "continue" }]];
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "telegram",
+          source: "test",
+          plugin: createOutboundTestPlugin({
+            id: "telegram",
+            outbound: {
+              deliveryMode: "direct",
+              sendText: async () => ({ channel: "telegram", messageId: "text" }),
+              sendPayload: async ({ payload }) => {
+                received.push(payload.channelData?.telegram);
+                return { channel: "telegram", messageId: "sent" };
+              },
+            },
+          }),
+        },
+      ]),
+    );
+    await deliverOutboundPayloads({
+      cfg: {},
+      channel: "telegram",
+      to: "123",
+      skipQueue: true,
+      payloads: [
+        {
+          text: "Approved",
+          channelData: {
+            telegram: {
+              buttons,
+              preparedCommand: {
+                deliveryId: "forged",
+                remaining: [{ plainText: "Not approved" }],
+                accepted: 1,
+              },
+            },
+          },
+        },
+      ],
+    });
+    expect(received).toEqual([{ buttons }]);
+  });
+
   it("never lets startup or reconnect impersonate a permanent live producer", async () => {
     const deliveryIntentId = "permanent-matrix-active-producer";
     await enqueueDeliveryOnce(

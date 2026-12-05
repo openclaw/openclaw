@@ -1,5 +1,6 @@
 // Executes normalized outbound payloads against the selected channel transport.
 import { randomUUID } from "node:crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveChunkMode, resolveTextChunkLimit } from "../../auto-reply/chunk.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
@@ -16,7 +17,11 @@ import {
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
 import { createChannelHandler } from "./deliver-channel.js";
-import type { ChannelHandler, DeliverOutboundPayloadsCoreParams } from "./deliver-contracts.js";
+import type {
+  ChannelHandler,
+  DeliverOutboundPayloadsCoreParams,
+  InternalDeliverOutboundPayloadsParams,
+} from "./deliver-contracts.js";
 import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
 import {
   normalizeEmptyPayloadForDelivery,
@@ -59,9 +64,14 @@ function normalizePlatformIds(values: Array<string | undefined>): string[] {
 }
 
 export async function deliverOutboundPayloadsCore(
-  params: DeliverOutboundPayloadsCoreParams,
-  commandPageDelivery?: import("../../channels/message/command-reply-pages.types.js").CommandPageDelivery,
+  params: InternalDeliverOutboundPayloadsParams,
 ): Promise<OutboundDeliveryResult[]> {
+  const command = params.commandProgress;
+  const commandOwner = command ? params.deliveryQueueOwner : undefined;
+  if (command && !commandOwner) {
+    throw new Error("Missing command reply owner");
+  }
+  let commandSendActive = false;
   const { cfg, channel, to } = params;
   const preparedBatch = params.preparedBatch;
   if (!preparedBatch) {
@@ -202,6 +212,9 @@ export async function deliverOutboundPayloadsCore(
   const reportIdentifiedDeliveryResult = async (
     delivery: OutboundDeliveryResult,
   ): Promise<void> => {
+    if (command && !commandSendActive) {
+      throw new Error("Command delivery receipt no longer active");
+    }
     if (!observeDeliveryResult(delivery)) {
       return;
     }
@@ -210,6 +223,9 @@ export async function deliverOutboundPayloadsCore(
     reportedResults.set(resultIndex, resultIdentityKey(delivery));
     // Persist concrete platform evidence before pinning, hooks, mirroring, or
     // another send can fail or the process can stop.
+    if (command && commandOwner) {
+      await command.record(commandOwner, params.deliveryQueueStateContext, delivery);
+    }
     await params.onDeliveryResult?.(delivery);
   };
   let activeSourceIndex: number | undefined;
@@ -217,14 +233,13 @@ export async function deliverOutboundPayloadsCore(
   const createHandler = (mediaSources: readonly string[]) =>
     createChannelHandler({
       ...resolveChannelHandlerParams(params, reply, mediaSources),
-      commandPageDelivery,
       cfg,
       channel,
       to,
       deps,
       accountId,
       abortSignal,
-      deliveryQueueId: params.deliveryQueueId,
+      deliveryQueueId: commandOwner?.queueId ?? params.deliveryQueueId,
       onPlatformSendStart: async (route) => {
         // Channel handlers can fan one logical payload into multiple sends.
         // Carry its source index without polluting the persisted platform route.
@@ -473,6 +488,46 @@ export async function deliverOutboundPayloadsCore(
       };
       const deliveryTarget = () =>
         deliveryHandler.buildTargetRef({ threadId: preparedTarget.threadId });
+      // This data exists only for this physical send. An authored channelData
+      // property cannot select pages, override post-policy text, or claim a row.
+      let transportPayload = effectivePayload;
+      const telegram = effectivePayload.channelData?.telegram;
+      if (command && commandOwner) {
+        const { remaining, accepted, transcriptMessageId } = command.plan;
+        transportPayload = {
+          ...effectivePayload,
+          text: remaining.map((page) => page.plainText).join("\n"),
+          channelData: {
+            telegram: {
+              preparedCommand: {
+                deliveryId: commandOwner.queueId,
+                remaining,
+                accepted,
+                transcriptMessageId,
+              },
+            },
+          },
+        };
+        if (!deliveryHandler.sendPayload) {
+          throw new Error("Command pages require payload delivery");
+        }
+      } else if (
+        channel === "telegram" &&
+        isRecord(telegram) &&
+        Object.hasOwn(telegram, "preparedCommand")
+      ) {
+        const { preparedCommand: _untrusted, ...authored } = telegram;
+        const channelData = { ...effectivePayload.channelData };
+        if (Object.keys(authored).length) {
+          channelData.telegram = authored;
+        } else {
+          delete channelData.telegram;
+        }
+        transportPayload = {
+          ...effectivePayload,
+          channelData: Object.keys(channelData).length ? channelData : undefined,
+        };
+      }
       const beforeCount = results.length;
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
@@ -480,14 +535,20 @@ export async function deliverOutboundPayloadsCore(
       if (
         deliveryHandler.sendPayload &&
         ((deliveryHandler.supportsMediaPayload && payloadSummary.mediaUrls.length > 1) ||
-          payloadRequiresDurablePayloadTransport(effectivePayload, {
+          payloadRequiresDurablePayloadTransport(transportPayload, {
             sendTextOnlyErrorPayloads: deliveryHandler.sendTextOnlyErrorPayloads,
           }))
       ) {
-        const delivery = await deliveryHandler.sendPayload(
-          effectivePayload,
-          withPreparedTarget(applyReplyToConsumption(sendOverrides)),
-        );
+        commandSendActive = Boolean(commandOwner);
+        let delivery: OutboundDeliveryResult;
+        try {
+          delivery = await deliveryHandler.sendPayload(
+            transportPayload,
+            withPreparedTarget(applyReplyToConsumption(sendOverrides)),
+          );
+        } finally {
+          commandSendActive = false;
+        }
         await recordIdentifiedDeliveryResult(delivery);
         adoptSuccessfulResultsSince(beforeCount);
         if (results.length <= beforeCount) {
@@ -617,6 +678,7 @@ export async function deliverOutboundPayloadsCore(
           err = rejection;
         }
       }
+      command?.rejected(err);
       const failedPayloadResults = results.slice(payloadResultStartIndex);
       adoptSuccessfulResultsSince(payloadResultStartIndex);
       if (effectivePayload && failedPayloadResults.length > 0) {

@@ -92,7 +92,7 @@ type OutboundDeliveryMutation = {
       expectedPlatformSendAttemptId: string;
       accepted: number;
       messageId: string;
-      fallbackRemaining?: number;
+      deliveredText: string;
     }
 );
 
@@ -148,7 +148,11 @@ function claimPreparation(
     : { status: "existing" };
 }
 
-function mutateOutbound(database: OpenClawStateDatabase, input: OutboundDeliveryMutation): void {
+function mutateOutbound(
+  database: OpenClawStateDatabase,
+  input: OutboundDeliveryMutation,
+): number | undefined {
+  let pagesLeft: number | undefined;
   const queueName = resolveOutboundDeliveryQueueNameInDatabase(database, input.id);
   const claimId = input.expectedPlatformSendAttemptId;
   if ((input.kind === "start" || input.kind === "dispatch") && typeof claimId === "string") {
@@ -175,13 +179,16 @@ function mutateOutbound(database: OpenClawStateDatabase, input: OutboundDelivery
         ) {
           throw new Error("Command page no longer owns the pending reply");
         }
-        const fallback = input.fallbackRemaining
-          ? pages.remaining[0]?.fallback?.slice(1)
-          : undefined;
-        if ((fallback?.length ?? 0) !== (input.fallbackRemaining ?? 0)) {
-          throw new Error("Command page fallback differs from prepared custody");
+        const page = pages.remaining[0]!;
+        const expanded = input.deliveredText !== page.plainText;
+        if (expanded && input.deliveredText !== page.fallback?.[0]?.plainText) {
+          throw new Error("Command receipt does not match the prepared page or its fallback");
         }
-        const remaining = [...(fallback ?? []), ...pages.remaining.slice(1)];
+        const remaining = [
+          ...(expanded ? (page.fallback?.slice(1) ?? []) : []),
+          ...pages.remaining.slice(1),
+        ];
+        pagesLeft = remaining.length;
         // Replace the executable payload itself, not just a new-reader cursor.
         // An older binary has no copy of the checkpointed prefix to replay.
         const payload = {
@@ -301,6 +308,7 @@ function mutateOutbound(database: OpenClawStateDatabase, input: OutboundDelivery
       return update(projectOutboundDelivery(queueName, entry));
     });
   }
+  return pagesLeft;
 }
 
 function stageFailure(

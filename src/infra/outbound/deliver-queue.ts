@@ -37,7 +37,7 @@ import {
   stageAndEnqueueOutboundDelivery,
 } from "./deliver-queue-admission.js";
 import { deliverOutboundPayloadsWithQueueCleanup } from "./deliver-queue-execute.js";
-import { createQueuedDeliveryOwner } from "./deliver-queue-state.js";
+import { createCommandPageProgress, createQueuedDeliveryOwner } from "./deliver-queue-state.js";
 import type { OutboundDeliveryResult, OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
 import { markDurableDeliveryQueued } from "./delivery-completion.js";
 import { startDeliveryProducerLease } from "./delivery-queue-lease.js";
@@ -86,6 +86,7 @@ export async function runOutboundDelivery(
   return await runOutboundDeliveryInternal({
     ...params,
     conversationDeliveryTarget: undefined,
+    commandProgress: undefined,
     sessionGeneration: undefined,
     deliveryQueueStateContext: undefined,
   });
@@ -525,13 +526,16 @@ async function runOutboundDeliveryWithQueue(
         });
 
   const queueId = queued?.id ?? null;
+  const commandProgress =
+    ingress && queueId ? createCommandPageProgress(ingress.pages) : params.commandProgress;
+  deliveryParams.commandProgress = commandProgress;
   const queueOwner = queueId
     ? createQueuedDeliveryOwner(
         {
           queueId,
           stateDir: params.deliveryQueueStateDir,
           expectedPlatformSendAttemptId: queued?.producerClaimId,
-          commandPages: ingress?.pages,
+          commandProgress,
         },
         params.deliveryQueueStateContext,
       )

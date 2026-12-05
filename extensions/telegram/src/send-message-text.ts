@@ -19,10 +19,7 @@ import type { TelegramSendOpts, TelegramSendResult } from "./send-message-types.
 import type { reportTelegramProviderDelivery } from "./send-outbound.js";
 import type { TelegramPreparedSender } from "./send-prepared.js";
 import { recordSentMessage } from "./sent-message-cache.js";
-import {
-  planTelegramOutboundTextPages,
-  type TelegramTextDeliveryPage,
-} from "./telegram-text-delivery.js";
+import { planTelegramOutboundTextPages } from "./telegram-text-delivery.js";
 
 export type TelegramDeliveryReporter = (
   params: Omit<
@@ -90,7 +87,6 @@ export function createTelegramTextSender(config: {
       messageId: number;
       acceptedParams?: TelegramThreadScopedParams | TelegramRichMessageContextParams;
       plainText: string;
-      fallbackRemaining?: number;
       reportChatId: string | number;
       hasInlineKeyboard: boolean;
     };
@@ -161,18 +157,18 @@ export function createTelegramTextSender(config: {
 
     const record = async (params: Omit<PendingChunk, "reportChatId">) => {
       const { messageId } = params;
-      // Commit the receipt and remove its page before any auxiliary cache write,
-      // callback, or subsequent recipient-visible Bot API request.
-      if (opts.commandPageDelivery) {
-        await opts.commandPageDelivery.accept(String(messageId), params.fallbackRemaining);
+      const recordLocal = async () => {
+        if (options.beforeFirstAccepted && sender.parts.length === start + 1) {
+          await options.beforeFirstAccepted();
+        }
+        await recordSentMessage(chatId, messageId, cfg, {
+          accountId: account.accountId,
+          agentId: ownerAgentId,
+        });
+      };
+      if (!opts.preparedCommand) {
+        await recordLocal();
       }
-      if (sender.parts.length === start + 1) {
-        await options.beforeFirstAccepted?.();
-      }
-      await recordSentMessage(chatId, messageId, cfg, {
-        accountId: account.accountId,
-        agentId: ownerAgentId,
-      });
       await reportDelivery({
         messageId,
         acceptedReplyToMessageId: resolveAcceptedReplyToMessageId(params.acceptedParams) ?? null,
@@ -185,6 +181,11 @@ export function createTelegramTextSender(config: {
         kind: "text",
         onPrepared: (delivery) => deliveryResults.push(delivery),
       });
+      // Core owns checkpointing on the awaited physical receipt, before even
+      // this auxiliary cache write and before initiating another page.
+      if (opts.preparedCommand) {
+        await recordLocal();
+      }
       const previousChunk = pendingChunk;
       pendingChunk = {
         ...params,
@@ -213,10 +214,8 @@ export function createTelegramTextSender(config: {
       partialDeliveryResult,
     };
     const alreadyUsed = options.replyToAlreadyUsed === true;
-    // SAFETY: Only Telegram's frozen native plan can arrive through this queue
-    // owner; the transport never reads this from user-supplied channelData.
-    const pages = opts.commandPageDelivery
-      ? (opts.commandPageDelivery.remaining as readonly TelegramTextDeliveryPage[])
+    const pages = opts.preparedCommand
+      ? opts.preparedCommand.remaining
       : planTelegramOutboundTextPages(rawText, {
           cfg,
           accountId: account.accountId,
@@ -235,13 +234,13 @@ export function createTelegramTextSender(config: {
         pages,
         context,
         tracking,
-        drainFallback: !opts.commandPageDelivery,
-        stopOnRejectedPage: opts.commandPageDelivery?.rejected,
+        drainFallback: !opts.preparedCommand,
+        stopOnRejectedPage: Boolean(opts.preparedCommand),
         observe: record,
         preparePage: (index) => ({
           requestParams: (fallback) => {
             const count = Math.max(
-              pages.length + (opts.commandPageDelivery?.accepted ?? 0),
+              pages.length + (opts.preparedCommand?.accepted ?? 0),
               fallback?.count ?? 0,
             );
             const includeReply = !alreadyUsed && (!singleUseReplyTo || count === 1);

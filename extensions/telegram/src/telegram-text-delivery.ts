@@ -18,7 +18,7 @@ import {
   splitTelegramHtmlChunks,
   telegramHtmlToPlainTextFallback,
 } from "./format.js";
-import type { InputRichBlock, TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
+import type { TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
 import {
   buildTelegramRichMarkdownPlan,
   splitTelegramRichMessageTextChunks,
@@ -94,61 +94,6 @@ export function planTelegramOutboundTextPages(
     skipEntityDetection: (params.linkPreview ?? params.accountConfig.linkPreview) === false,
     ...(html ? { textMode: "html" as const } : {}),
     warn: params.warn,
-  });
-}
-
-function isCommandTextBlock(block: InputRichBlock): boolean {
-  switch (block.type) {
-    case "blockquote":
-    case "details":
-      return block.blocks.every(isCommandTextBlock);
-    case "list":
-      return block.items.every(
-        (item) => !item.has_checkbox && item.blocks.every(isCommandTextBlock),
-      );
-    case "paragraph":
-    case "heading":
-    case "pre":
-    case "table":
-    case "footer":
-    case "pullquote":
-    case "mathematical_expression":
-    case "divider":
-    case "anchor":
-      return true;
-    default:
-      return false; // Media, locations and future transport effects retain ordinary settlement.
-  }
-}
-
-/** Keep only ordinary native text, with no full draft source left in a suffix.
- * Precompute any real formatted-to-plain expansion before queue custody. */
-export function freezeTelegramCommandPages(
-  pages: readonly TelegramTextDeliveryPage[],
-): TelegramTextDeliveryPage[] {
-  if (
-    pages.some(
-      (page) =>
-        !page.plainText.trim() ||
-        (page.richMessage && !page.richMessage.blocks.every(isCommandTextBlock)),
-    )
-  ) {
-    return [];
-  }
-  return pages.map(({ fullSourceText: _draftSource, ...page }) => {
-    if (page.richMessage) {
-      const chunks = splitTelegramPlainTextChunks(page.plainText);
-      if (chunks.length > 1) {
-        return {
-          ...page,
-          fallback: chunks.map((text) => ({
-            ...plainPage(text),
-            ...(page.literalOnly ? { literalOnly: true as const } : {}),
-          })),
-        };
-      }
-    }
-    return page;
   });
 }
 
@@ -283,7 +228,6 @@ export async function* sendTelegramTextPageParts<TPlain, THtml, TRich>(
 ): AsyncGenerator<{
   result: TPlain | THtml | TRich;
   page: TelegramTextDeliveryPage;
-  fallbackRemaining?: number;
 }> {
   const { page } = params;
   const html = params.html ?? Boolean(page.htmlText);
@@ -337,7 +281,6 @@ export async function* sendTelegramTextPageParts<TPlain, THtml, TRich>(
         delivery.label,
         page.literalOnly ? [{ type: "pre", offset: 0, length: text.length }] : undefined,
       ),
-      ...(page.fallback && index === 0 ? { fallbackRemaining: page.fallback.length - 1 } : {}),
       page: {
         plainText: text,
         sourceText: page.literalOnly

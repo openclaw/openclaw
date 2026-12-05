@@ -8,10 +8,3 @@ export type CommandReplyPages = {
   transcriptMessageId?: string;
   lastMessageId?: string;
 };
-
-export type CommandPageDelivery = CommandReplyPages & {
-  /** A rejected formatted page can expand into several physical plain sends. */
-  accept: (messageId: string, fallbackRemaining?: number) => Promise<void>;
-  /** Keep the current request error separate from receipts for earlier pages. */
-  rejected: (error: unknown) => void;
-};

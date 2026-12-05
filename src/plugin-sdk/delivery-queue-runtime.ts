@@ -39,10 +39,10 @@ export async function drainPendingDeliveries(opts: DrainPendingDeliveriesOptions
       {
         ...opts,
         deliver,
-        // Conversation records belong to the Gateway recovery loop, which reconstructs current
-        // route authority before delivery. Plugin reconnect drains cannot safely consume them.
+        // Conversation authority and native command page custody belong to the
+        // Gateway. Neither record is a candidate for a plugin-owned reconnect drain.
         selectEntry: (entry, now) =>
-          entry.deliveryCompletion?.kind === "conversation"
+          entry.commandPages || entry.deliveryCompletion?.kind === "conversation"
             ? { match: false, bypassBackoff: false }
             : opts.selectEntry(entry, now),
       },
