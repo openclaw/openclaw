@@ -263,6 +263,33 @@ it("keeps `config schema` stdout parseable at debug log level", async () => {
   });
 });
 
+it("gives a manual recovery path for malformed config", async () => {
+  await withCliHome(async (home) => {
+    const configPath = path.join(home, "openclaw.json");
+    const validate = () =>
+      runBuiltCli(
+        home,
+        ["config", "validate", "--json"],
+        { OPENCLAW_CONFIG_PATH: configPath },
+        {
+          inheritEnvironment: false,
+        },
+      );
+    await fs.writeFile(configPath, '{gateway: {mode: "local"}');
+    const failed = validate();
+    expect(failed.status, failed.stderr).toBe(1);
+    expect(JSON.parse(failed.stdout)).toMatchObject({
+      valid: false,
+      repairHint: expect.stringMatching(/edit.*config file/i),
+      issues: [{ path: "<root>", message: expect.stringContaining("JSON5") }],
+    });
+    await fs.appendFile(configPath, "}");
+    const corrected = validate();
+    expect(corrected.status, corrected.stderr).toBe(0);
+    expect(JSON.parse(corrected.stdout)).toMatchObject({ valid: true });
+  });
+});
+
 it("keeps `config validate --json` stdout parseable at debug log level", async () => {
   await withCliHome(async (tempHome) => {
     const configPath = path.join(tempHome, "openclaw.json");
