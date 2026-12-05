@@ -247,7 +247,7 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     context.reusableCliSession = { mode: "none" };
     context.params.cliSessionResumeAt = undefined;
     context.resumeContext = opening.resumeContext;
-    context.freshImageSources = opening.freshImageSources;
+    context.forkImageSources = opening.forkImageSources;
     // The task can quote the complete handoff. Only the screened, private copy counts.
     context.params.prompt = opening.resumeContext;
     context.beforeModelRequest = async ({ prompt, prependContext }) => {
@@ -294,8 +294,10 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
       readSource: { agentId: leaf.agentId, path: leaf.storePath },
     };
     const requester = { userEntryId: taskId, run };
-    execute.mockImplementation(async function* () {
-      rememberCliForkRequester(requesterTarget, leaf, requester);
+    const checkpointLeaf = { ...leaf, cliSessionBindings: { "claude-cli": binding } };
+    execute.mockImplementation(async function* (cliRequest) {
+      const child = cliRequest.args.includes("--fork-session") ? checkpointLeaf : leaf;
+      rememberCliForkRequester(requesterTarget, child, requester);
       yield SUCCESS_RESULT;
     });
     const steered = { type: "image", mimeType: "image/png", data: steerPng.toString("base64") };
@@ -307,12 +309,21 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
       ...opening.forkImages,
       steered,
     ]);
-    // A resumed parent has a checkpoint but no fresh opening images to pass on.
-    rememberCliForkRequester(
-      requesterTarget,
-      { ...leaf, cliSessionBindings: { "claude-cli": binding } },
-      requester,
-    );
+    const checkpointOpening = await loadCliSessionPromptContext({
+      ...context.params,
+      nativeSessionId: binding.sessionId,
+      forkRequesterUserEntryId: requesterId,
+      forkImageInput: { workspaceDir: dir },
+    });
+    Object.assign(context, checkpointOpening);
+    context.reusableCliSession = { mode: "reuse", sessionId: binding.sessionId };
+    context.params.cliSessionResumeAt = binding.resumeCheckpointId;
+    await executePreparedCliRun(context, binding.sessionId, {
+      forkImages: checkpointOpening.forkImages,
+    });
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([...opening.forkImages, steered]);
+    // Outside the opening turn, only the matching steer is inherited.
+    rememberCliForkRequester(requesterTarget, checkpointLeaf, requester);
     expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([steered]);
   }
   expect(quoted.match(/old stopped reply/gu) ?? []).toHaveLength(

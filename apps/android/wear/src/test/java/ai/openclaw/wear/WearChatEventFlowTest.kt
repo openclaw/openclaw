@@ -763,6 +763,22 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  fun refreshAfterLostSilentFinalAllowsFollowUpInSameChat() =
+    withFlow { flow ->
+      flow.completedRunId = "earlier-run"
+      flow.send()
+      assertEquals(flow.runId, flow.state.pendingReply?.runId)
+      flow.historyMessages = """[{"role":"user","content":"Hello","idempotencyKey":"${flow.runId}:user"}]"""
+      flow.dropSilentFinal()
+      flow.vm.refresh()
+      flow.idle()
+      assertEquals(listOf("Hello"), flow.state.messages.map { it.text })
+      flow.vm.sendReply("Follow-up")
+      flow.idle()
+      assertEquals(listOf("Hello", "Follow-up"), flow.sentMessages)
+    }
+
+  @Test
   fun terminalOnlyFinalCanFinishAfterHistoryConfirmsNoAssistantReply() =
     withFlow { flow ->
       flow.send()
@@ -3440,6 +3456,7 @@ class WearChatEventFlowTest {
     val sentMessages = mutableListOf<String>()
     var historyMessages = "[]"
     var historyRun: JsonObject? = null
+    var completedRunId: String? = null
     var historyGate: CompletableDeferred<Unit>? = null
     var historyFails = false
     var sendGate: CompletableDeferred<Unit>? = null
@@ -3773,6 +3790,7 @@ class WearChatEventFlowTest {
                 put("sessionKey", request.params.getValue("sessionKey"))
                 put("messages", Json.parseToJsonElement(historyMessages))
                 historyRun?.let { put("inFlightRun", it) }
+                completedRunId?.let { put("completedRunId", it) }
               }
             historyGate?.await()
             snapshot
@@ -3858,6 +3876,11 @@ class WearChatEventFlowTest {
         )
       }
       idle()
+    }
+
+    fun dropSilentFinal() {
+      sequence += 1
+      completedRunId = runId
     }
 
     fun emit(

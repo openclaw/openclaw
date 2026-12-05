@@ -538,7 +538,9 @@
       "untitledSession": "未命名会话",
       "archivedSessionOption": "{name}（已归档）",
       "waitingForParent": "正在等待 {parent}",
-      "waitingForParentAndMore": "正在等待 {parent} 和另外 {count} 项"
+      "waitingForParentAndMore": "正在等待 {parent} 和另外 {count} 项",
+      "cardUnavailable": "卡片不可用",
+      "viewCardBoard": "查看看板"
     }
   },
   "zh-TW": {
@@ -1080,7 +1082,9 @@
       "untitledSession": "未命名的工作階段",
       "archivedSessionOption": "{name}（已封存）",
       "waitingForParent": "正在等待 {parent}",
-      "waitingForParentAndMore": "正在等待 {parent} 及其他 {count} 項"
+      "waitingForParentAndMore": "正在等待 {parent} 及其他 {count} 項",
+      "cardUnavailable": "卡片無法使用",
+      "viewCardBoard": "檢視看板"
     }
   },
   "pt-BR": {
@@ -1622,7 +1626,9 @@
       "untitledSession": "Sessão sem título",
       "archivedSessionOption": "{name} (arquivada)",
       "waitingForParent": "Aguardando {parent}",
-      "waitingForParentAndMore": "Aguardando {parent} e mais {count}"
+      "waitingForParentAndMore": "Aguardando {parent} e mais {count}",
+      "cardUnavailable": "Cartão indisponível",
+      "viewCardBoard": "Ver quadro"
     }
   },
   "de": {
@@ -2164,7 +2170,9 @@
       "untitledSession": "Unbenannte Sitzung",
       "archivedSessionOption": "{name} (archiviert)",
       "waitingForParent": "Warten auf {parent}",
-      "waitingForParentAndMore": "Warten auf {parent} und {count} weitere"
+      "waitingForParentAndMore": "Warten auf {parent} und {count} weitere",
+      "cardUnavailable": "Karte nicht verfügbar",
+      "viewCardBoard": "Board anzeigen"
     }
   },
   "es": {
@@ -2706,7 +2714,9 @@
       "untitledSession": "Sesión sin título",
       "archivedSessionOption": "{name} (archivada)",
       "waitingForParent": "Esperando a {parent}",
-      "waitingForParentAndMore": "Esperando a {parent} y {count} más"
+      "waitingForParentAndMore": "Esperando a {parent} y {count} más",
+      "cardUnavailable": "Tarjeta no disponible",
+      "viewCardBoard": "Ver tablero"
     }
   },
   "ja-JP": {
@@ -3248,7 +3258,9 @@
       "untitledSession": "無題のセッション",
       "archivedSessionOption": "{name}（アーカイブ済み）",
       "waitingForParent": "{parent}を待機中",
-      "waitingForParentAndMore": "{parent}と他{count}件を待機中"
+      "waitingForParentAndMore": "{parent}と他{count}件を待機中",
+      "cardUnavailable": "カードを利用できません",
+      "viewCardBoard": "ボードを表示"
     }
   },
   "ko": {
@@ -3790,7 +3802,9 @@
       "untitledSession": "제목 없는 세션",
       "archivedSessionOption": "{name} (보관됨)",
       "waitingForParent": "{parent} 대기 중",
-      "waitingForParentAndMore": "{parent} 외 {count}개 대기 중"
+      "waitingForParentAndMore": "{parent} 외 {count}개 대기 중",
+      "cardUnavailable": "카드를 사용할 수 없음",
+      "viewCardBoard": "보드 보기"
     }
   },
   "fr": {
@@ -4332,7 +4346,9 @@
       "untitledSession": "Session sans titre",
       "archivedSessionOption": "{name} (archivée)",
       "waitingForParent": "En attente de {parent}",
-      "waitingForParentAndMore": "En attente de {parent} et de {count} autres"
+      "waitingForParentAndMore": "En attente de {parent} et de {count} autres",
+      "cardUnavailable": "Carte indisponible",
+      "viewCardBoard": "Afficher le tableau"
     }
   },
   "hi": {
@@ -4874,7 +4890,9 @@
       "untitledSession": "बिना शीर्षक वाला सत्र",
       "archivedSessionOption": "{name} (संग्रहीत)",
       "waitingForParent": "{parent} की प्रतीक्षा है",
-      "waitingForParentAndMore": "{parent} और {count} अन्य की प्रतीक्षा है"
+      "waitingForParentAndMore": "{parent} और {count} अन्य की प्रतीक्षा है",
+      "cardUnavailable": "कार्ड उपलब्ध नहीं है",
+      "viewCardBoard": "बोर्ड देखें"
     }
   },
   "ar": {
@@ -5416,7 +5434,9 @@
       "untitledSession": "جلسة بلا عنوان",
       "archivedSessionOption": "{name} (مؤرشفة)",
       "waitingForParent": "في انتظار {parent}",
-      "waitingForParentAndMore": "في انتظار {parent} و{count} أخرى"
+      "waitingForParentAndMore": "في انتظار {parent} و{count} أخرى",
+      "cardUnavailable": "البطاقة غير متاحة",
+      "viewCardBoard": "عرض اللوحة"
     }
   },
   "it": {
@@ -5958,7 +5978,9 @@
       "untitledSession": "Sessione senza titolo",
       "archivedSessionOption": "{name} (archiviata)",
       "waitingForParent": "In attesa di {parent}",
-      "waitingForParentAndMore": "In attesa di {parent} e altri {count}"
+      "waitingForParentAndMore": "In attesa di {parent} e altri {count}",
+      "cardUnavailable": "Scheda non disponibile",
+      "viewCardBoard": "Visualizza bacheca"
     }
   },
   "tr": {
@@ -6500,7 +6522,9 @@
       "untitledSession": "Başlıksız oturum",
       "archivedSessionOption": "{name} (arşivlenmiş)",
       "waitingForParent": "{parent} bekleniyor",
-      "waitingForParentAndMore": "{parent} ve {count} öğe daha bekleniyor"
+      "waitingForParentAndMore": "{parent} ve {count} öğe daha bekleniyor",
+      "cardUnavailable": "Kart kullanılamıyor",
+      "viewCardBoard": "Panoyu görüntüle"
     }
   },
   "uk": {
@@ -7042,7 +7066,9 @@
       "untitledSession": "Сеанс без назви",
       "archivedSessionOption": "{name} (в архіві)",
       "waitingForParent": "Очікування на {parent}",
-      "waitingForParentAndMore": "Очікування на {parent} і ще {count}"
+      "waitingForParentAndMore": "Очікування на {parent} і ще {count}",
+      "cardUnavailable": "Картка недоступна",
+      "viewCardBoard": "Переглянути дошку"
     }
   },
   "id": {
@@ -7584,7 +7610,9 @@
       "untitledSession": "Sesi tanpa judul",
       "archivedSessionOption": "{name} (diarsipkan)",
       "waitingForParent": "Menunggu {parent}",
-      "waitingForParentAndMore": "Menunggu {parent} dan {count} lainnya"
+      "waitingForParentAndMore": "Menunggu {parent} dan {count} lainnya",
+      "cardUnavailable": "Kartu tidak tersedia",
+      "viewCardBoard": "Lihat papan"
     }
   },
   "pl": {
@@ -8126,7 +8154,9 @@
       "untitledSession": "Sesja bez tytułu",
       "archivedSessionOption": "{name} (zarchiwizowana)",
       "waitingForParent": "Oczekiwanie na {parent}",
-      "waitingForParentAndMore": "Oczekiwanie na {parent} i jeszcze {count}"
+      "waitingForParentAndMore": "Oczekiwanie na {parent} i jeszcze {count}",
+      "cardUnavailable": "Karta niedostępna",
+      "viewCardBoard": "Wyświetl tablicę"
     }
   },
   "th": {
@@ -8668,7 +8698,9 @@
       "untitledSession": "เซสชันที่ไม่มีชื่อ",
       "archivedSessionOption": "{name} (เก็บถาวรแล้ว)",
       "waitingForParent": "กำลังรอ {parent}",
-      "waitingForParentAndMore": "กำลังรอ {parent} และอีก {count} รายการ"
+      "waitingForParentAndMore": "กำลังรอ {parent} และอีก {count} รายการ",
+      "cardUnavailable": "การ์ดไม่พร้อมใช้งาน",
+      "viewCardBoard": "ดูบอร์ด"
     }
   },
   "vi": {
@@ -9210,7 +9242,9 @@
       "untitledSession": "Phiên chưa có tiêu đề",
       "archivedSessionOption": "{name} (đã lưu trữ)",
       "waitingForParent": "Đang chờ {parent}",
-      "waitingForParentAndMore": "Đang chờ {parent} và {count} mục khác"
+      "waitingForParentAndMore": "Đang chờ {parent} và {count} mục khác",
+      "cardUnavailable": "Thẻ không khả dụng",
+      "viewCardBoard": "Xem bảng"
     }
   },
   "nl": {
@@ -9752,7 +9786,9 @@
       "untitledSession": "Naamloze sessie",
       "archivedSessionOption": "{name} (gearchiveerd)",
       "waitingForParent": "Wachten op {parent}",
-      "waitingForParentAndMore": "Wachten op {parent} en nog {count} andere"
+      "waitingForParentAndMore": "Wachten op {parent} en nog {count} andere",
+      "cardUnavailable": "Kaart niet beschikbaar",
+      "viewCardBoard": "Bord bekijken"
     }
   },
   "fa": {
@@ -10294,7 +10330,9 @@
       "untitledSession": "نشست بدون عنوان",
       "archivedSessionOption": "{name} (بایگانی‌شده)",
       "waitingForParent": "در انتظار {parent}",
-      "waitingForParentAndMore": "در انتظار {parent} و {count} مورد دیگر"
+      "waitingForParentAndMore": "در انتظار {parent} و {count} مورد دیگر",
+      "cardUnavailable": "کارت در دسترس نیست",
+      "viewCardBoard": "مشاهدهٔ تابلو"
     }
   },
   "ru": {
@@ -10836,7 +10874,9 @@
       "untitledSession": "Сеанс без названия",
       "archivedSessionOption": "{name} (в архиве)",
       "waitingForParent": "Ожидание {parent}",
-      "waitingForParentAndMore": "Ожидание {parent} и ещё {count}"
+      "waitingForParentAndMore": "Ожидание {parent} и ещё {count}",
+      "cardUnavailable": "Карточка недоступна",
+      "viewCardBoard": "Открыть доску"
     }
   },
   "sv": {
@@ -11319,7 +11359,9 @@
       "untitledSession": "Namnlös session",
       "archivedSessionOption": "{name} (arkiverad)",
       "waitingForParent": "Väntar på {parent}",
-      "waitingForParentAndMore": "Väntar på {parent} och {count} till"
+      "waitingForParentAndMore": "Väntar på {parent} och {count} till",
+      "cardUnavailable": "Kortet är inte tillgängligt",
+      "viewCardBoard": "Visa tavla"
     }
   },
   "ca": {
@@ -11802,7 +11844,9 @@
       "untitledSession": "Sessió sense títol",
       "archivedSessionOption": "{name} (arxivada)",
       "waitingForParent": "Esperant {parent}",
-      "waitingForParentAndMore": "Esperant {parent} i {count} més"
+      "waitingForParentAndMore": "Esperant {parent} i {count} més",
+      "cardUnavailable": "Targeta no disponible",
+      "viewCardBoard": "Mostra el tauler"
     }
   }
 }

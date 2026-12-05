@@ -8,7 +8,6 @@ import {
   hasNativeHookRelayInvocation,
   invokeNativeHookRelay,
   resolveNativeHookRelayDeferredToolApproval,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type NativeHookRelayProcessResponse,
   type NativeHookRelayRegistrationHandle,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -20,6 +19,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson, sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatCodexDisplayText } from "../command-formatters.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   commandApprovalAllowedDecisions,
   commandApprovalCapabilities,
@@ -71,7 +71,7 @@ type ApprovalNativeHookRelay = Pick<
 export async function handleCodexAppServerApprovalRequest(params: {
   method: string;
   requestParams: JsonValue | undefined;
-  paramsForRun: EmbeddedRunAttemptParams;
+  paramsForRun: CodexRunAttemptParams;
   threadId: string;
   turnId: string;
   nativeHookRelay?: ApprovalNativeHookRelay;
@@ -496,7 +496,7 @@ type ApprovalPolicyOutcome =
 async function runOpenClawToolPolicyForApprovalRequest(params: {
   method: string;
   requestParams: JsonObject | undefined;
-  paramsForRun: EmbeddedRunAttemptParams;
+  paramsForRun: CodexRunAttemptParams;
   context: ApprovalContext;
   nativeHookRelay?: ApprovalNativeHookRelay;
   autoApprove?: boolean;

@@ -151,6 +151,7 @@ const enUsage = {
       toolResults: "tool results",
       avgTokens: "Avg tokens / msg",
       missingCostHint: "Some usage has no cost data.",
+      atLeastCost: "at least {cost}",
       acrossMessages: "Across {count} messages",
       sessions: "Sessions",
       throughput: "Throughput",

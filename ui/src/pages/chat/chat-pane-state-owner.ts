@@ -233,6 +233,8 @@ export abstract class ChatPaneStateOwner {
   compact = false;
   onBackToSubagents?: () => void = undefined;
   workContext?: ChatWorkContext = undefined;
+  /** Staged once per supplied object as a removable composer attachment. */
+  workContextAttachment?: ChatWorkContext = undefined;
   // Route ownership settles after retained-pane preview; dashboard activity follows
   // the pane the user can already see so its warmed runtime paints immediately.
   private conversationVisible = false;

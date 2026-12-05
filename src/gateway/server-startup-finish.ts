@@ -464,6 +464,7 @@ export async function finishGatewayStartup(params: {
     log: log.child("tls"),
   });
   if (tlsRenewal) {
+    gatewayRequestContext.getTlsRenewalValidFrom = tlsRenewal.getPendingValidFrom;
     registerGatewayLifetimeSidecars(tlsRenewal);
   }
   let appliedCustomPluginUiEnabled = isCustomPluginUiEnabled(gatewayPluginConfigAtStart);
