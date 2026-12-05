@@ -1942,7 +1942,7 @@ not a self-contained package artifact. Use `openclaw update --channel dev` to
 switch to the supported checkout and build flow. On the first switch to a newer
 dev build, OpenClaw starts the Git worktree it already built as a trial. If that
 build fails to start after migrating state, the launcher restores the previous
-npm installation and its data. Other explicit package specs
+npm installation and only the data backed up for the trial. Other explicit package specs
 keep their package-manager behavior. Dev target inspection fetches only the selected
 upstream source, respecting the repository's ref mappings and exclusions. It does
 not download unrelated branches or change the repository's shallow boundary.
