@@ -282,7 +282,9 @@ describe("ChatPullRequests", () => {
     const retry = container.querySelector<HTMLButtonElement>(".chat-pr__create");
     expect(retry?.textContent).toContain("Retry publication");
     expect(container.textContent).toContain("Repository write permission is missing.");
-    expect(container.textContent).toContain("The outcome is unknown");
+    expect(container.textContent).toContain(
+      "OpenClaw can’t confirm whether GitHub completed the publication. If you select Retry publication, it uses the original request and account.",
+    );
     expect(query("a.chat-pr__create")).toBeNull();
   });
 });
