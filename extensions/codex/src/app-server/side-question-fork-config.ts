@@ -1,3 +1,4 @@
+import type { CodexPreparedInferenceAuthKind } from "./auth-types.js";
 import type { CodexAppServerRuntimeOptions } from "./config-contracts.js";
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
 import type { JsonObject } from "./protocol.js";
@@ -16,6 +17,7 @@ export async function buildCodexSideForkThreadConfig(params: {
   appServer: Pick<CodexAppServerRuntimeOptions, "codeModeOnly" | "networkProxy">;
   directToolEndpoints: readonly string[] | undefined;
   modelProvider: string | undefined;
+  preparedAuthKind?: CodexPreparedInferenceAuthKind;
   cwd: string;
   request: CodexAppServerScopedRequest;
   nativeHookRelayConfig: JsonObject | undefined;
@@ -33,6 +35,7 @@ export async function buildCodexSideForkThreadConfig(params: {
     (await usesCodexDirectToolEndpoint({
       endpoints: params.directToolEndpoints,
       modelProvider: params.modelProvider,
+      preparedAuthKind: params.preparedAuthKind,
       cwd: params.cwd,
       request: params.request,
     }));

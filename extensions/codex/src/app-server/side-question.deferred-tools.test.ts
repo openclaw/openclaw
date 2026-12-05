@@ -34,11 +34,19 @@ it.each([true, false, undefined])(
         return {
           config: {
             model_provider: "local",
+            openai_base_url: endpoint,
             model_providers: {
-              local: { name: "Local", base_url: endpoint, wire_api: "responses" },
+              local: {
+                name: "Local",
+                base_url: "https://other.example.test/v1",
+                wire_api: "responses",
+              },
             },
           },
         };
+      }
+      if (method === "configRequirements/read") {
+        return { requirements: null };
       }
       if (method === "account/read") {
         return { account: null, requiresOpenaiAuth: false };
@@ -51,7 +59,7 @@ it.each([true, false, undefined])(
       threadId: "parent-thread",
       cwd: "/tmp/workspace",
       model: "glm-5.3",
-      modelProvider: "local",
+      modelProvider: "openai",
       ...(dynamicToolsContainDeferred === undefined ? {} : { dynamicToolsContainDeferred }),
     });
     const params = sideParams({
@@ -77,7 +85,7 @@ it.each([true, false, undefined])(
     const fork = client.request.mock.calls.find(([method]) => method === "thread/fork")?.[1];
     expect(fork).toMatchObject({
       model: "glm-5.3",
-      modelProvider: "local",
+      modelProvider: "openai",
       config: {
         "features.code_mode": dynamicToolsContainDeferred === false ? { enabled: false } : true,
         "features.shell_tool": true,

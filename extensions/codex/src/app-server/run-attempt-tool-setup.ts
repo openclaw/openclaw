@@ -13,6 +13,7 @@ import {
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { formatStageTimings } from "openclaw/plugin-sdk/time-runtime";
 import { isCodexAppServerStartupError } from "./attempt-timeouts.js";
+import { codexPreparedInferenceAuthKind } from "./auth-types.js";
 import { isCodexAppServerBrokenPipeError } from "./client-diagnostics.js";
 import type { CodexComputerContextEpoch } from "./computer-context.js";
 import { resolveCodexPluginsPolicy, shouldAutoApproveCodexAppServerApprovals } from "./config.js";
@@ -598,6 +599,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           directToolEndpoint = await usesCodexDirectToolEndpoint({
             endpoints,
             modelProvider,
+            preparedAuthKind: codexPreparedInferenceAuthKind(connection.startupPreparedAuth),
             cwd,
             request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
               client.request<T>(method, requestParams, {

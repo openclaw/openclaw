@@ -251,6 +251,35 @@ describe("usesCodexDirectToolEndpoint", () => {
       ).resolves.toBe(direct);
     },
   );
+  it.each([
+    { preparedAuthKind: "apiKey", account: null, direct: true },
+    { preparedAuthKind: "chatgptAuthTokens", account: { type: "apiKey" }, direct: false },
+    { preparedAuthKind: "host-oauth", account: { type: "apiKey" }, direct: false },
+    { preparedAuthKind: undefined, account: { type: "apiKey" }, direct: true },
+    { preparedAuthKind: undefined, account: null, direct: false },
+  ] as const)(
+    "prefers prepared $preparedAuthKind to the default account $account",
+    async ({ preparedAuthKind, account, direct }) => {
+      const rpc = vi
+        .fn()
+        .mockResolvedValueOnce({
+          config: {
+            model_provider: "strict",
+            model_providers: { strict: { base_url: strict, requires_openai_auth: true } },
+          },
+        })
+        .mockResolvedValueOnce({ account, requiresOpenaiAuth: account !== null });
+      await expect(
+        usesCodexDirectToolEndpoint({
+          endpoints: [strict],
+          cwd: "/fixture",
+          modelProvider: "strict",
+          preparedAuthKind,
+          request: rpc,
+        }),
+      ).resolves.toBe(direct);
+    },
+  );
   it("keeps the default without an opt-in or an available endpoint snapshot", async () => {
     const rpc = vi.fn().mockRejectedValue(new Error("offline"));
     const params = { cwd: "/fixture", modelProvider: "strict", request: rpc };

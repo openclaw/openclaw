@@ -1,4 +1,5 @@
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { CodexPreparedInferenceAuthKind } from "./auth-types.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
 import { readProviderBaseUrl, readProviderField } from "./inference-provider-config.js";
@@ -124,10 +125,11 @@ export async function resolveCodexProviderWebSearchSupport(params: {
 export async function usesCodexDirectToolEndpoint(params: {
   endpoints: readonly string[] | undefined;
   modelProvider: string | undefined;
+  preparedAuthKind?: CodexPreparedInferenceAuthKind;
   cwd: string;
   request: CodexAppServerScopedRequest;
 }): Promise<boolean> {
-  if (!params.endpoints?.length) {
+  if (!params.endpoints?.length || params.preparedAuthKind === "host-oauth") {
     return false;
   }
   try {
@@ -170,6 +172,11 @@ export async function usesCodexDirectToolEndpoint(params: {
       readProviderField(config, provider, "requires_openai_auth") !== true
     ) {
       return true;
+    }
+    // For an OpenAI-authenticated provider the client's prepared login is authoritative.
+    // An auth-independent daemon default reports no account even after a successful login.
+    if (params.preparedAuthKind !== undefined) {
+      return params.preparedAuthKind === "apiKey";
     }
     const account = await params.request<CodexGetAccountResponse>({
       method: "account/read",

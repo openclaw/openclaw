@@ -28,9 +28,29 @@ it.each([
   async ({ endpoint, direct, timeout }) => {
     const params = createTestParams();
     params.modelId = "fixture-amber";
+    params.provider = "openai";
+    params.model = {
+      ...params.model,
+      id: params.modelId,
+      provider: "openai",
+      api: "openai-responses",
+    };
+    params.resolvedApiKey = "synthetic-platform-key";
     params.disableTools = false;
     setCodexTestModelSupportsTools(params, true);
     params.runtimePlan = createCodexRuntimePlanFixture();
+    params.runtimePlan.auth = {
+      providerForAuth: "openai",
+      authProfileProviderForAuth: "openai",
+      modelRoute: {
+        provider: "openai",
+        modelId: params.modelId,
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        authRequirement: "api-key",
+        requestTransportOverrides: "none",
+      },
+    };
     setCodexTestToolFactory(params, () => [createRuntimeDynamicTool("color_card")]);
     let acquisitions = 0;
     const nativeCwd = "/native/workspace";
@@ -40,7 +60,8 @@ it.each([
           // A host-local cwd would identify a different project on this native app-server.
           return {
             config: {
-              model_provider: "openai",
+              model_provider: "local",
+              model_providers: { local: { name: "Local", base_url: permissive } },
               openai_base_url: isJsonObject(arg) && arg.cwd === nativeCwd ? endpoint : permissive,
             },
             origins: {},
@@ -48,7 +69,8 @@ it.each([
           };
         }
         if (method === "account/read") {
-          return { account: { type: "apiKey" }, requiresOpenaiAuth: true };
+          // Codex reports the daemon default's account even after a prepared API-key login.
+          return { account: null, requiresOpenaiAuth: false };
         }
         return undefined;
       },
@@ -72,6 +94,7 @@ it.each([
       | CodexThreadStartParams
       | undefined;
     const feature = start?.config?.["features.code_mode"];
+    expect(start?.modelProvider).toBe("openai");
     expect(start?.cwd).toBe(nativeCwd);
     expect(isJsonObject(feature) ? feature.enabled : feature).toBe(!direct);
     expect(start?.config?.["features.shell_tool"]).toBe(true);

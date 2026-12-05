@@ -21,6 +21,7 @@ import { resolveCodexAppServerForModelProvider } from "./app-server-policy.js";
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
 import { retireUnsafeCodexTurnClientBestEffort } from "./attempt-client-cleanup.js";
 import { resolveCodexAppServerPreparedAuthHandoff } from "./auth-bridge.js";
+import { codexPreparedInferenceAuthKind } from "./auth-types.js";
 import {
   assertCodexSessionRuntimeOwnership,
   resolveCodexBindingAppServerConnection,
@@ -792,6 +793,7 @@ export async function runCodexAppServerSideQuestion(
                             ? undefined
                             : pluginConfig.appServer?.directToolEndpoints,
                           modelProvider: modelSelection.modelProvider,
+                          preparedAuthKind: codexPreparedInferenceAuthKind(startupPreparedAuth),
                           cwd: executionCwd,
                           request: <T>(req: Parameters<CodexAppServerScopedRequest>[0]) =>
                             forkClient.request<T>(
