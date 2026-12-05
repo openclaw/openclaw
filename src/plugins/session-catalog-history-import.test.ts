@@ -17,11 +17,13 @@ import {
 import { withTempHome } from "../plugin-sdk/test-env.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { createPluginInlineViewResult, bindPluginInlineViewInvocation } from "./inline-view.js";
+import { createAcpSessionCatalogAdoption } from "./session-catalog-acp-adoption.js";
 import {
   importSessionCatalogHistory,
   preserveSessionCatalogHistory,
 } from "./session-catalog-history-import.js";
 import { catalogReader, readHistory } from "./session-catalog.test-support.js";
+import type { OpenClawPluginApi } from "./types.js";
 
 function catalogStore(home: string, name: string) {
   const scope = {
@@ -35,6 +37,47 @@ function catalogStore(home: string, name: string) {
 
 async function initializeStore(scope: ReturnType<typeof catalogStore>["scope"]) {
   await upsertSessionEntry({ ...scope, entry: { sessionId: scope.sessionId, updatedAt: 1 } });
+}
+
+// Runs the real ACP adoption wiring; only session creation is stubbed to target the scoped store.
+function acpRecoveryReplay(
+  scope: ReturnType<typeof catalogStore>["scope"],
+  config: ReturnType<typeof catalogStore>["config"],
+  items: SessionCatalogTranscriptItem[],
+) {
+  const adoption = createAcpSessionCatalogAdoption({
+    api: {
+      id: "fixture-plugin",
+      runtime: {
+        agent: {
+          session: {
+            createSessionEntry: async (params: {
+              afterCreate: (entry: { sessionId: string; key: string; agentId: string }) => Promise<unknown>;
+            }) => {
+              await params.afterCreate({
+                sessionId: scope.sessionId,
+                key: scope.sessionKey,
+                agentId: scope.agentId,
+              });
+              return { key: scope.sessionKey };
+            },
+          },
+        },
+      },
+    } as unknown as OpenClawPluginApi,
+    config: () => config,
+    catalogId: "fixture-catalog",
+    hostId: "fixture-host",
+    keyPrefix: "fixture-adopted",
+    markerPluginId: "fixture-plugin",
+    markerKey: "fixtureCatalog",
+    read: catalogReader(items),
+  });
+  return adoption.create({
+    agentId: scope.agentId,
+    threadId: "source-thread",
+    session: { threadId: "source-thread" },
+  });
 }
 
 it("imports and deduplicates in the supplied config store without polluting runtime or default stores", async () => {
@@ -129,6 +172,67 @@ it("imports and deduplicates in the supplied config store without polluting runt
       env: { OPENCLAW_CONFIG_PATH: (home) => path.join(home, ".openclaw", "openclaw.json") },
     },
   );
+});
+
+it("rejects an ID-less ACP recovery replay after its retained history window shifts", async () => {
+  await withTempHome(async (home) => {
+    const { scope, config } = catalogStore(home, "shifted-window");
+    await initializeStore(scope);
+    // Oldest item first, as catalogReader expects; it serves pages newest first.
+    const repeated: SessionCatalogTranscriptItem = {
+      type: "userMessage",
+      text: "repeated prompt",
+      timestamp: "2026-01-01T00:00:00Z",
+    };
+    const distinct: SessionCatalogTranscriptItem[] = Array.from({ length: 198 }, (_, turn) => ({
+      type: "userMessage" as const,
+      text: `turn ${turn}`,
+      timestamp: new Date(Date.UTC(2026, 0, 1) + (turn + 1) * 1000).toISOString(),
+    }));
+    // 200 items: repeated, 198 distinct, repeated. The replay appends one more repeated item.
+    const sourceHistory = (repeats: number): SessionCatalogTranscriptItem[] => [
+      { ...repeated },
+      ...distinct,
+      ...Array.from({ length: repeats }, () => ({ ...repeated })),
+    ];
+    await acpRecoveryReplay(scope, config, sourceHistory(1));
+    const replay = acpRecoveryReplay(scope, config, sourceHistory(2));
+
+    await expect(replay).rejects.toThrow(/conflicts with the admitted message/u);
+    expect(await readMessages(scope)).toHaveLength(200);
+  });
+});
+
+it("keeps gateway-copy idempotency keys for ID-less catalog imports unchanged across replays", async () => {
+  await withTempHome(async (home) => {
+    const { scope, config } = catalogStore(home, "gateway-copy-keys");
+    await initializeStore(scope);
+    const history: SessionCatalogTranscriptItem[] = Array.from({ length: 3 }, (_, turn) => ({
+      type: "userMessage" as const,
+      text: `turn ${turn}`,
+      timestamp: new Date(Date.UTC(2026, 0, 1) + turn * 1000).toISOString(),
+    }));
+    const importHistory = () =>
+      importSessionCatalogHistory({
+        agentId: scope.agentId,
+        sessionId: scope.sessionId,
+        sessionKey: scope.sessionKey,
+        catalogId: "fixture-catalog",
+        threadId: "source-thread",
+        config,
+        read: catalogReader(history),
+      });
+    const expectedKeys = [0, 1, 2].map((index) => `fixture-catalog-catalog:source-thread:${index}`);
+
+    await importHistory();
+    expect((await readMessages(scope)).map((entry) => entry.idempotencyKey)).toEqual(expectedKeys);
+
+    await importHistory();
+    expect((await readMessages(scope)).map((entry) => entry.idempotencyKey)).toEqual(expectedKeys);
+
+    await acpRecoveryReplay(scope, config, history);
+    expect((await readMessages(scope)).map((entry) => entry.idempotencyKey)).toEqual(expectedKeys);
+  });
 });
 
 it("preserves items once across sync, including id-less duplicates and a shifted read window", async () => {
