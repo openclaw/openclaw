@@ -48,17 +48,14 @@ export function resolveTelegramLegacyWebhookListener(
   return { port: configured.port, host: configured.host ?? "127.0.0.1" };
 }
 
-function resolveTelegramBindingAccountId(value: unknown): string | null {
-  if (!value || typeof value !== "object") {
+function resolveTelegramBindingAccountId(
+  binding: NonNullable<OpenClawConfig["bindings"]>[number],
+): string | null {
+  const match = binding?.match;
+  if (normalizeLowercaseStringOrEmpty(match?.channel) !== "telegram") {
     return null;
   }
-  const binding = value as {
-    match?: { channel?: unknown; accountId?: unknown };
-  };
-  if (normalizeLowercaseStringOrEmpty(binding.match?.channel) !== "telegram") {
-    return null;
-  }
-  const accountId = typeof binding.match?.accountId === "string" ? binding.match.accountId : "";
+  const accountId = typeof match?.accountId === "string" ? match.accountId : "";
   if (!accountId.trim() || accountId.trim() === "*") {
     return null;
   }

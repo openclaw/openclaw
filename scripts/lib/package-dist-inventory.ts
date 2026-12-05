@@ -141,7 +141,7 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
   const orderedFiles = files.toSorted((left, right) => left.path.localeCompare(right.path));
   await writeJson(inventoryPath, orderedFiles, { mode: 0o644, trailingNewline: true });
   const orderedRepair = Object.fromEntries(
-    orderedFiles.map(({ path }) => [path, repair.get(path)]),
+    orderedFiles.map(({ path: file }) => [file, repair.get(file)]),
   );
   await fs.writeFile(repairPath, gzipSync(JSON.stringify(orderedRepair)));
 }
