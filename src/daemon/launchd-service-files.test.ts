@@ -10,6 +10,7 @@ import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.
 import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
 import * as exec from "../process/exec.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
+import { restartLaunchAgent } from "./launchd-lifecycle.js";
 import {
   buildLaunchAgentPlist,
   decodeLaunchdPlistMetadata,
@@ -263,7 +264,8 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     },
   );
 
-  it("starts the installed command after its unpinned Node was removed", async () => {
+  const actions = ["started", "restarted", "native restart"] as const;
+  it.each(actions)("runs the saved command after unpinned Node removal: %s", async (action) => {
     mockPlutil();
     const { env, args, plistPath, home } = fixture("removed-node", { FIXTURE: "started" });
     await seedCompletedRuntimePinMigration(env);
@@ -277,8 +279,16 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       programArguments: [oldNode, "-p", "process.env.FIXTURE"],
     });
     await fs.unlink(oldNode);
-    native.launchctl.mockResolvedValue({ code: 0, termination: "exit", stdout: "", stderr: "" });
-    await recoverInstalledLaunchAgent({ result: "started", env });
+    native.launchctl.mockImplementation(async ([command]) =>
+      command === "print" || command === "bootout"
+        ? { code: 113, termination: "exit", stdout: "", stderr: "Could not find service" }
+        : { code: 0, termination: "exit", stdout: "", stderr: "" },
+    );
+    if (action === "native restart") {
+      await restartLaunchAgent({ env, stdout: args.stdout });
+    } else {
+      await recoverInstalledLaunchAgent({ result: action, env });
+    }
     const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
     const [exe = "", ...argv] = readLaunchAgentCommandFields(job).args;
     expect(spawnSync(exe, argv, { encoding: "utf8" })).toMatchObject({
