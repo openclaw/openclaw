@@ -15981,7 +15981,10 @@ promote_windows_release_assets
     expect(bootstrapDownload.run).toContain("clawhub-bootstrap-artifact.mjs download");
     expect(bootstrapDownload.run).toContain('--target-sha "${TARGET_SHA}"');
     expect(bootstrapDownload.run).toContain('--workflow-sha "${WORKFLOW_SHA}"');
-    expect(bootstrapTag.run).toContain('rev-parse "${RELEASE_TAG}^{commit}"');
+    expect(bootstrapTag.run).toContain("fetch --force --depth=1 --no-tags origin");
+    expect(bootstrapTag.run).toContain('"+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"');
+    expect(bootstrapTag.run).toContain('rev-parse "refs/tags/${RELEASE_TAG}^{commit}"');
+    expect(bootstrapTag.run).toContain('[[ "${tag_sha}" == "${TARGET_SHA}" ]]');
     expect(bootstrapSteps.indexOf(bootstrapDownload)).toBeLessThan(
       bootstrapSteps.indexOf(bootstrapRehash),
     );

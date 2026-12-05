@@ -15,12 +15,14 @@ import {
   type SessionCostUsageRollupRow,
 } from "./session-cost-usage-cache.kernel.js";
 import {
+  hasUsageCountedTranscriptFiles,
   listUsageCountedTranscriptSources,
   readUsageCostTranscriptSourceStats,
   resolveUsageCostTranscriptFiles,
   resolveUsageCostTranscriptPaths,
   resolveUsageCostTranscriptSourcePath,
 } from "./session-cost-usage-collection.js";
+import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.worker.js";
 import {
   partitionUsageCostRollup,
   type UsageCostPartition,
@@ -276,6 +278,19 @@ export async function executeUsageCostWorker(
         }
       }),
     );
+  if (operation.kind === "overview-sql") {
+    return readUsageOverviewSqlInWorker({
+      operation,
+      agentId: location.agentId,
+      hasFileSources: () =>
+        hasUsageCountedTranscriptFiles(location.agentId, {
+          ...access,
+          storePath: location.storePath,
+          minMtimeMs: operation.startMs,
+        }),
+      readCache: readCacheOrEmpty,
+    });
+  }
   if (operation.kind === "summary" || operation.kind === "overview") {
     return projectUsageCostQuartersInWorker({
       operation,

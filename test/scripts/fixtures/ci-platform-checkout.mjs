@@ -672,6 +672,30 @@ async function command() {
       }
       process.exit(0);
     }
+    if (mode === "gh" && options.pluginRelease) {
+      const endpoint = args[5] ?? "";
+      const prefix = "repos/" + process.env.GITHUB_REPOSITORY + "/compare/";
+      const query = "?per_page=1&page=2";
+      if (
+        args.length !== 6 ||
+        args.slice(0, 5).join(" ") !== "api -H Cache-Control: no-cache --jq .status" ||
+        !endpoint.startsWith(prefix) ||
+        !endpoint.endsWith(query)
+      ) {
+        throw new Error("Unexpected plugin release GitHub request: " + JSON.stringify(args));
+      }
+      const comparison = endpoint.slice(prefix.length, -query.length);
+      const response = options.pluginComparisons?.[comparison];
+      if (!response) {
+        throw new Error("Unconfigured plugin release comparison: " + comparison);
+      }
+      if ("error" in response) {
+        fs.writeSync(2, response.error + "\n");
+        process.exit(1);
+      }
+      fs.writeSync(1, response.status + "\n");
+      process.exit(0);
+    }
     if (mode === "gh") {
       fs.writeSync(
         1,

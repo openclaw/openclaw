@@ -1746,6 +1746,10 @@ describe("image compression policy", () => {
             ...(route === "override" ? { model: `${provider}/entry` } : {}),
           }),
         );
+        expect(result.content).toContainEqual({
+          type: "text",
+          text: expect.stringContaining(`${provider}/${expected}`),
+        });
         expect.soft(result.details).toMatchObject({ model: `${provider}/${expected}` });
         expect
           .soft(observed.map(({ model }) => model))
