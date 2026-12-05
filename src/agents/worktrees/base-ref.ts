@@ -107,10 +107,17 @@ export async function resolveWorktreeCreationBase(
       localDefault: "fast-forward",
       waitBudget: params.waitBudget,
     });
-    // A renamed remote default no longer matches the requested branch, which then resolves as named.
-    if (!defaultRef || base.recordRef === defaultRef) {
+    if (!params.baseRef || !defaultRef) {
       return base;
     }
+    return await selectNamedDefault(
+      repoRoot,
+      base,
+      params.baseRef,
+      defaultRef,
+      params.signal,
+      params.commitGuard,
+    );
   }
   return await resolveWorktreeBase(
     repoRoot,
@@ -183,10 +190,31 @@ export async function resolveWorktreeBase(
   const base = await withWorktreeBasePreparation({ repoRoot: checkout, commonDir }, (resolve) =>
     resolve({ signal, assertCurrent, localDefault, idleIoPriority }),
   );
-  // A renamed remote default no longer matches the requested branch, which then resolves as named.
-  return !baseRef || base.recordRef === defaultRef
+  return !baseRef || !defaultRef
     ? base
-    : await resolveNamedBase(repoRoot, baseRef, signal, assertCurrent);
+    : await selectNamedDefault(repoRoot, base, baseRef, defaultRef, signal, assertCurrent);
+}
+
+/**
+ * An explicit default-branch base reads origin's tracking ref, which the default path just
+ * refreshed or a later explicit fetch moved. After a remote default rename the default path
+ * lands on another branch, so the requested ref resolves as named.
+ */
+async function selectNamedDefault(
+  repoRoot: string,
+  base: ResolvedWorktreeBase,
+  baseRef: string,
+  defaultRef: string,
+  signal?: AbortSignal,
+  assertCurrent?: () => void,
+): Promise<ResolvedWorktreeBase> {
+  if (base.recordRef !== defaultRef) {
+    return await resolveNamedBase(repoRoot, baseRef, signal, assertCurrent);
+  }
+  const named = await resolveNamedBase(repoRoot, defaultRef, signal, assertCurrent);
+  return named.commit === base.commit
+    ? base
+    : { ...named, fetchSucceeded: base.fetchSucceeded, warning: base.warning };
 }
 
 async function resolveNamedBase(

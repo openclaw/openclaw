@@ -229,9 +229,10 @@ describe("worktree default-base preparation", () => {
     vi.stubEnv("GIT_TRACE_PACKET", undefined);
     expect(network).toEqual(["ls-remote", "fetch", "ls-remote", "ls-remote", "ls-remote", "fetch"]);
 
-    // An explicit fetch bypasses preparation reuse, including a force-pushed rewind.
+    // An explicit fetch/ref bypasses preparation reuse, including a force-pushed rewind.
     await git(remote, "update-ref", "refs/heads/next", head);
     await git(repo, "fetch", "origin", "+refs/heads/next:refs/remotes/origin/next");
+    await expect(resolveWorktreeBase(repo, "origin/next")).resolves.toMatchObject({ commit: head });
     await expect(resolveAt(120_000)).resolves.toMatchObject({ commit: head, fetchSucceeded: true });
     expect(network.slice(-1)).toEqual(["ls-remote"]);
     await git(remote, "update-ref", "refs/heads/next", advanced);
