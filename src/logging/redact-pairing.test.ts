@@ -24,6 +24,37 @@ describe("pairing credential log egress", () => {
     expect(output).toContain("&gatewayUrl=ws%3A%2F%2Flocalhost after");
     expect(output).toContain(innocent);
     expect(redactSensitiveText("https://example.test/j/docs")).toBe("https://example.test/j/docs");
+    const reordered = Buffer.from(
+      JSON.stringify({ bootstrapToken: "synthetic-reordered-bootstrap", url: "ws://localhost" }),
+    ).toString("base64url");
+    expect(redactSensitiveText(reordered)).toBe("***");
+    for (const payload of [
+      { url: "https://example.test", bootstrapToken: "ordinary-data" },
+      { url: "ws://localhost", bootstrapToken: "" },
+      { url: "ws://localhost", bootstrapToken: 123 },
+    ]) {
+      const ordinary = Buffer.from(JSON.stringify(payload)).toString("base64url");
+      expect(redactSensitiveText(ordinary)).toBe(ordinary);
+    }
+  });
+
+  it("redacts retained join links surrounded by prose punctuation", () => {
+    const url = `https://gateway.example.test/proxy/j/${joinCode}`;
+    const text = `(${url}). ${url}, ${url}! ${url}?view=qr ${url}#help`;
+    const record = serializeFileLogRecord({ "0": text }, [{ key: "0", json: false }]);
+    const output = redactSensitiveLines([record], resolveRedactOptions()).join("\n");
+    expect(output).not.toContain(joinCode);
+    expect(JSON.parse(output)["0"]).toBe(
+      "(https://gateway.example.test/proxy/j/***). https://gateway.example.test/proxy/j/***, https://gateway.example.test/proxy/j/***! https://gateway.example.test/proxy/j/***?view=qr https://gateway.example.test/proxy/j/***#help",
+    );
+    for (const path of ["docs", `${joinCode}x`, `${joinCode}/child`, `${joinCode}.json`]) {
+      const ordinary = `https://example.test/j/${path}`;
+      expect(redactSensitiveText(ordinary)).toBe(ordinary);
+    }
+    expect(redactSensitiveText(`http:///j/${joinCode}`)).toBe(`http:///j/${joinCode}`);
+    expect(redactSensitiveText(`https://example.test/j/context/j/${joinCode}).`)).toBe(
+      "https://example.test/j/context/j/***).",
+    );
   });
 
   it("removes retained QR blocks and their truncated display copies", async () => {
@@ -38,6 +69,7 @@ describe("pairing credential log egress", () => {
     const output = redactSensitiveLines([record], resolveRedactOptions()).join("\n");
     expect(output).not.toContain(longCode);
     expect(output).not.toMatch(/[▀▄█]/u);
+    expect(output).toContain("[redacted pairing QR]");
     expect(JSON.parse(output)).toBeTypeOf("object");
   });
 });

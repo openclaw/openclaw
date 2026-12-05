@@ -28,9 +28,11 @@ vi.mock("../config/config.js", async () => {
   const { createTestConfigReadMocks } = await import("../commands/test-runtime-config-helpers.js");
   return createTestConfigReadMocks(mocks, "loadConfig");
 });
+// mock-isolation: Synthetic issuance keeps real bootstrap credentials and state outside the log fixture.
 vi.mock("../infra/device-bootstrap.js", () => ({
   issueDevicePairSetupBootstrapToken: mocks.issueDevicePairSetupBootstrapToken,
 }));
+// mock-isolation: Return synthetic join credentials without contacting an operator Gateway.
 vi.mock("./gateway-rpc.js", () => ({ callGatewayFromCliWithTransport: mocks.callGateway }));
 
 const { registerQrCli } = await import("./qr-cli.js");
