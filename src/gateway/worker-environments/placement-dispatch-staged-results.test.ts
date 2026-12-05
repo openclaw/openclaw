@@ -124,7 +124,8 @@ describe("worker placement result recovery", () => {
     await gitInit(workspacePath);
     await fs.writeFile(path.join(workspacePath, "result.txt"), "base\n");
     await fs.writeFile(path.join(payload, "result.txt"), "worker\n");
-    const baseRaw = serializeWorkerWorkspaceManifest(workspaceManifest({ "result.txt": "base\n" }));
+    const base = workspaceManifest({ "result.txt": "base\n" });
+    const baseRaw = serializeWorkerWorkspaceManifest(base);
     const current = workspaceManifest({ "result.txt": "worker\n" });
     const currentRaw = serializeWorkerWorkspaceManifest(current);
     const currentManifestRef = `sha256:${sha256(currentRaw)}`;
@@ -150,6 +151,7 @@ describe("worker placement result recovery", () => {
       let verifications = 0;
       return prepare({
         stagingRoot: payload,
+        base,
         current,
         baseRaw,
         currentRaw,
