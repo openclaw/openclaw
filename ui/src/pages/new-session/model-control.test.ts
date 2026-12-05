@@ -453,7 +453,7 @@ it.each([true, false])(
         : undefined,
     });
     expect(control.devicePlacementUnsupportedReason()).toBe(
-      supported ? undefined : "This runtime doesn’t support paired devices",
+      supported ? undefined : "This harness doesn’t support paired devices.",
     );
   },
 );

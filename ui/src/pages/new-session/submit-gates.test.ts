@@ -595,7 +595,7 @@ describe("DraftSubmissionFlow submit gates", () => {
     await vi.waitFor(() => expect(fixture.place.devices()).toHaveLength(1));
     fixture.place.selectDevice("build-mac");
 
-    expectGate(fixture.flow, "device-runtime", "This runtime doesn’t support paired devices");
+    expectGate(fixture.flow, "device-runtime", "This harness doesn’t support paired devices.");
     expect(fixture.request).not.toHaveBeenCalledWith("node.list", expect.anything());
   });
 

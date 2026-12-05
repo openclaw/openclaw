@@ -34,7 +34,7 @@ const enNewSessionSetup = {
     cloudRuntimeUnsupported: "The {runtime} runtime doesn’t support cloud devices.",
     cloudProfileRuntimeUnsupported:
       "The {runtime} runtime can’t use this cloud device. Choose a compatible cloud device or run on this computer.",
-    deviceRuntimeUnsupported: "This runtime doesn’t support paired devices",
+    deviceRuntimeUnsupported: "This harness doesn’t support paired devices.",
     placementStartFailed: runtime.placementStartFailed,
     placementCreateFailed:
       "OpenClaw couldn’t prepare to start this session on a device. Your draft is still available.",
