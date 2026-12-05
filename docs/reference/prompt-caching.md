@@ -196,7 +196,7 @@ turn instead of rebuilding the system suffix. Routes that retain runtime context
 replay earlier snapshots unchanged. The watch registry and existing read-access
 gates still determine what the model may see; a watch never grants send access.
 
-Embedded turns also carry producer-marked conversation and delivery instructions
+Embedded and CLI-backend turns also carry producer-marked conversation and delivery instructions
 beside the current turn, along with the current exec and elevated state, so channel,
 heartbeat, and inter-session turns in one session share the system prompt. Exec
 authorization still comes from the current turn's execution gates. Subagent role,
@@ -209,8 +209,9 @@ system prompt. Skill, tool, memory, and configuration refreshes retain their
 existing update behavior.
 
 Returned `sessions_send` results carry their success, truncation, and failure
-guidance beside the receiving turn, including recovered deliveries. These
-instructions keep their wording without changing the earlier system prefix.
+guidance beside the receiving turn, including recovered deliveries, on embedded
+and CLI backends alike. These instructions keep their wording without changing
+the earlier system prefix.
 Unrelated caller-supplied system instructions retain their existing placement.
 
 Background results accepted during an active run remain immediately visible and
