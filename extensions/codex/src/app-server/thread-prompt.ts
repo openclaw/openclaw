@@ -142,6 +142,7 @@ function buildCodexBaseInstructions(
         (options.nativeModelProvider
           ? buildAgentRuntimePlan({
               config: params.config,
+              agentId: params.agentId,
               workspaceDir: params.workspaceDir,
               provider: options.nativeModelProvider,
               modelId: params.modelId,

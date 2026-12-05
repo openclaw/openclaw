@@ -129,25 +129,27 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
         provider: params.provider,
         runtimeHandle: providerRuntimeHandleForPlugins,
       });
-  // Native startup may defer its prompt profile; the original selected transport
-  // still needs its own defaults before native prompt selection can change owners.
-  const transportProfile =
-    !params.preparedModelProfile && params.modelProfile
-      ? params.modelProfile
-      : prepareCandidateModelProfile({
-          config,
-          agentId: params.agentId,
-          provider: params.provider,
-          modelId: params.modelId,
-          wireModelId: params.model?.id,
-          modelParams: params.model?.params,
-          runtime: harness,
-          policy: profilePolicy,
-          previous: params.preparedModelProfile,
-        }).modelProfile;
+  // An explicit prompt profile can defer selection until native identity is known.
+  // Transport defaults still resolve once when used for the original selected route.
+  let transportProfile: BuildAgentRuntimePlanParams["modelProfile"];
+  const resolveTransportProfile = () =>
+    (transportProfile ??=
+      !params.preparedModelProfile && params.modelProfile
+        ? params.modelProfile
+        : prepareCandidateModelProfile({
+            config,
+            agentId: params.agentId,
+            provider: params.provider,
+            modelId: params.modelId,
+            wireModelId: params.model?.id,
+            modelParams: params.model?.params,
+            runtime: harness,
+            policy: profilePolicy,
+            previous: params.preparedModelProfile,
+          }).modelProfile);
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
-    : transportProfile;
+    : resolveTransportProfile();
   const auth =
     params.preparedAuthPlan ??
     buildAgentRuntimeAuthPlan({
@@ -219,7 +221,7 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       model: asProviderRuntimeModel(overrides.model) ?? model,
       resolvedTransport: overrides.resolvedTransport ?? transport,
       providerRuntimeHandle: providerRuntimeHandleForPlugins,
-      modelProfile: transportProfile,
+      modelProfile: resolveTransportProfile(),
       profilePolicy,
       auth: auth.selectedAuthMode
         ? { mode: auth.selectedAuthMode, authFlow: auth.selectedAuthFlow }
