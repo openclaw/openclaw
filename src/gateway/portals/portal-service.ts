@@ -9,6 +9,7 @@ import { createServer as createHttpsServer } from "node:https";
 import type { Duplex } from "node:stream";
 import type { TlsOptions } from "node:tls";
 import type {
+  ClosedPermanentPortal,
   PortalOpenResult,
   PortalSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
@@ -750,6 +751,21 @@ export function createGatewayPortalService(params: {
       });
     },
     list: () => summarizeEntries(entries.values()),
+    /** Permanent portals an operator closed; the Control UI offers to reopen them. */
+    listClosedPermanent: (): ClosedPermanentPortal[] =>
+      [...closedPermanentPorts].flatMap((port) => {
+        const entry = permanent.get(port);
+        return entry
+          ? [
+              {
+                name: entry.name,
+                title: entry.title ?? `Port ${port}`,
+                port,
+                ...(entry.description ? { description: entry.description } : {}),
+              },
+            ]
+          : [];
+      }),
     listWorkerPortals: (environmentId: string, ownerEpoch: number, resourceOwnerKey?: string) =>
       summarizeEntries(
         [...entries.values()].filter(

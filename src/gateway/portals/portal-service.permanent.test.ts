@@ -112,17 +112,24 @@ describe("permanent portals", () => {
 
   it("closes until restart or an explicit reopen", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { service } = makeService({ permanent: { app: { port: target.port, title: "App" } } });
+    const permanent = { app: { port: target.port, title: "App", description: "Notes" } };
+    const { service } = makeService({ permanent });
     startPermanent(service);
     await vi.waitFor(() => expect(service.list()).toHaveLength(1));
+    expect(service.listClosedPermanent()).toEqual([]);
     const { url } = service.list()[0]!;
     await service.close(`p${target.port}`);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(service.list()).toEqual([]);
+    // The Control UI lists it as closed so a person can reopen it without a restart.
+    expect(service.listClosedPermanent()).toEqual([
+      { name: "app", title: "App", port: target.port, description: "Notes" },
+    ]);
     // The direct listener is gone, so the copied link no longer reaches the app.
     await expect(requestText(url!)).rejects.toThrow("ECONNREFUSED");
     const reopened = await service.open({ targetPort: target.port });
     expect(reopened).toMatchObject({ title: "App", permanent: { name: "app" } });
+    expect(service.listClosedPermanent()).toEqual([]);
   });
 
   it("does not mark agent-opened portals on other ports", async () => {
