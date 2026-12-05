@@ -69,11 +69,13 @@ compatible databases stay in place. Writes made only to a raised-floor database
 during the failed trial are discarded when its image is restored.
 
 Startup does not copy databases for a new build ID, compatible data repairs,
-or config repairs. Config files keep their small recovery images. Old database
-images are pruned before a new image is copied; pending trial images remain
-protected. If an optional data repair fails, earlier owners' committed changes
-stay in place and the next start plans the remaining work again. An owner whose
-output an older build cannot read must raise that store's reader floor.
+or config repairs. Config files keep their recovery images. The Gateway prunes
+obsolete images before migrating schemas or copying a new image. A same-schema
+startup with no new image can remove obsolete SQLite images after the Gateway's
+core runtime is ready. Pending trial images remain protected. If an optional data
+repair fails, earlier owners' committed changes stay in place and the next start
+plans the remaining work again. An owner whose output an older build cannot read
+must raise that store's reader floor.
 
 See [PostgreSQL update recovery](/gateway/postgresql#updates-and-schema-migrations)
 for server-backed storage requirements.

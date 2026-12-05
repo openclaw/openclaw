@@ -164,7 +164,8 @@ function matchesFor(content: BlockText, pattern: RegExp): NodeMatches[] {
         entry = {
           node,
           matches: [],
-          clip: node.parentElement?.closest(".code-block-viewport") ?? null,
+          clip:
+            node.parentElement?.closest(".code-block-viewport, .markdown-table__viewport") ?? null,
         };
         matched.set(node, entry);
       }
