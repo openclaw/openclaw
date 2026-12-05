@@ -186,8 +186,8 @@ async function createDirectProjectParent() {
   return { ...created, project };
 }
 
-async function createManagedProjectParent(required = false) {
-  const created = await createSession({ ...parentCreateParams, cwd: repository });
+async function createManagedProjectParent(required = false, projectId?: string) {
+  const created = await createSession({ ...parentCreateParams, cwd: repository, projectId });
   if (required) {
     writeEntry(parentKey, { ...created.entry, sandbox: "required" });
   }
@@ -254,7 +254,9 @@ test.each([
   "required visible spawn selects %s project (requested worktree: %s)",
   async (source, worktree) => {
     const managedWorktree = worktree || source === "github";
-    const { entry: parent } = await createManagedProjectParent(true);
+    const sourceProject =
+      source === "inherited" ? await registerProjectRegistry({ path: repository }) : undefined;
+    const { entry: parent } = await createManagedProjectParent(true, sourceProject?.id);
     const projectName = worktree ? "tool-selected-project" : "sandbox-external-project";
     const otherRepository = await createRepository(state.root, projectName);
     const project = await registerProjectRegistry({ path: otherRepository });
@@ -317,9 +319,7 @@ test.each([
       });
       expect(childKey).toEqual(expect.any(String));
       expect(child).toMatchObject({ parentSessionId: parent.sessionId, sandbox: "required" });
-      if (source !== "inherited") {
-        expect(child?.projectId).toBe(project.id);
-      }
+      expect(child?.projectId).toBe(sourceProject?.id ?? project.id);
       expect(child?.worktree?.repoRoot).toBe(source === "inherited" ? repository : otherRepository);
       expect(await readReadme(child!.spawnedCwd!)).toBe(
         source === "inherited" ? "selected-project\n" : `${projectName}\n`,
