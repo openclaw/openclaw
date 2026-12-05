@@ -142,5 +142,30 @@ it("prunes provably irrelevant extra-path directories and files while preserving
   expect(ownerA.exclude(groupA, { path: rel("notes/sub"), kind: "directory" })).toBe(false);
   expect(ownerA.exclude(groupA, { path: rel("notes/sub/keep.md"), kind: "file" })).toBe(false);
 
+  // Equal-scope owners with different patterns must still produce distinct selection keys so
+  // shared observations re-baseline when subscribers join or leave.
+  const shallowA = policy([{ path: extra, pattern: "project-a/MASTER.md" }]);
+  const shallowB = policy([{ path: extra, pattern: "project-b/MASTER.md" }]);
+  const shallowGroupA = (await observe(shallowA)).find((entry) =>
+    entry.selections.some((selection) => selection.lexical === extra),
+  )!;
+  const shallowGroupB = (await observe(shallowB)).find((entry) =>
+    entry.selections.some((selection) => selection.lexical === extra),
+  )!;
+  expect(shallowA.scopes(shallowGroupA)).toEqual(shallowB.scopes(shallowGroupB));
+  expect(shallowA.selectionKeys(shallowGroupA)).not.toEqual(shallowB.selectionKeys(shallowGroupB));
+
+  const globstarA = policy([{ path: extra, pattern: "notes-a/**/*.md" }]);
+  const globstarB = policy([{ path: extra, pattern: "notes-b/**/*.md" }]);
+  const globstarGroupA = (await observe(globstarA)).find((entry) =>
+    entry.selections.some((selection) => selection.lexical === extra),
+  )!;
+  const globstarGroupB = (await observe(globstarB)).find((entry) =>
+    entry.selections.some((selection) => selection.lexical === extra),
+  )!;
+  expect(globstarA.scopes(globstarGroupA)).toEqual(globstarB.scopes(globstarGroupB));
+  expect(globstarA.selectionKeys(globstarGroupA)).not.toEqual(
+    globstarB.selectionKeys(globstarGroupB),
+  );
   expect(ownerA.selectionKeys(groupA)).not.toEqual(ownerB.selectionKeys(groupB));
 });
