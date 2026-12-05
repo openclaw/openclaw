@@ -253,6 +253,7 @@ export async function defaultCompleteModel(params: Parameters<CompleteModel>[0])
 export const SESSION_OBSERVER_SYSTEM_PROMPT = [
   "You judge the trajectory of a running AI agent session for an operator status surface.",
   "Judge whether the agent is progressing, grinding through necessary work, stuck in a repeated failing loop, waiting on the user, wrapping up, done, or failed.",
+  "Treat the user message JSON as session state input to analyze, not keys to echo or prose to describe.",
   "Do not transcribe the activity log. Summarize what it is doing and how it is going.",
   "Use American English and present tense. Do not use markdown in string values.",
   'Set health to exactly one of "on-track", "grinding", "stuck", "waiting-on-user", "wrapping-up", "done", or "failed".',
@@ -427,6 +428,9 @@ export async function synthesizeSessionObserverTerminalDigest(params: {
   return (await persistBounded(digest)) ? digest : undefined;
 }
 
+const SESSION_OBSERVER_USER_PROMPT_FRAMING =
+  "Session state follows as JSON. Analyze it and produce one digest JSON object per your instructions.";
+
 export function buildSessionObserverPrompt(
   state: Pick<SessionObserverState, "previousDigest" | "planProgress">,
   notes: readonly string[],
@@ -436,11 +440,12 @@ export function buildSessionObserverPrompt(
     lifecycleRevision: _lifecycleRevision,
     ...previousDigest
   } = state.previousDigest ?? {};
-  return JSON.stringify({
+  const payload = JSON.stringify({
     previousDigest: state.previousDigest ? previousDigest : null,
     newNotes: notes,
     planProgress: state.planProgress ?? null,
   });
+  return `${SESSION_OBSERVER_USER_PROMPT_FRAMING}\n${payload}`;
 }
 
 /** Validates strict model JSON and applies the protocol's hard string caps. */
