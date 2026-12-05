@@ -110,7 +110,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
    */
   async compact(customInstructions?: string): Promise<CompactionResult> {
     return await this.runWithSessionWriteSettlement(async () => {
-      const outcome = await this.compactWithSessionWriteSettlement(customInstructions);
+      // A manual checkpoint replaces history for the next request, so it fits the model window too.
+      const outcome = await this.compactWithSessionWriteSettlement(customInstructions, undefined, {
+        requestBudget: this.modelWindowRequestBudget(),
+      });
       if (outcome.status === "skipped") {
         throw new Error(outcome.reason);
       }
@@ -478,7 +481,6 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     hooksHandled?: boolean;
   }): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
-    const contextWindow = this.model?.contextWindow;
     const hooksHandled: { hooksHandled?: true } = warm.hooksHandled ? { hooksHandled: true } : {};
 
     const itemId = generateSessionEntryId();
@@ -490,15 +492,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       const outcome = await this.runCompactionWork({
         itemId,
         mode: "auto",
-        requestBudget:
-          typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
-            ? createCompactionRequestBudget({
-                contextWindow,
-                reserveTokens: settings.reserveTokens,
-                systemPrompt: this.agent.state.systemPrompt,
-                tools: this.agent.state.tools,
-              })
-            : undefined,
+        requestBudget: this.modelWindowRequestBudget(),
         settings,
         signal: abortController.signal,
         summaryTimeoutMs: warm.timeoutMs,
@@ -541,6 +535,19 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         this.autoCompactionAbortController = undefined;
       }
     }
+  }
+
+  /** The next request's budget in the model's catalog window, when the model declares one. */
+  private modelWindowRequestBudget(): CompactionRequestBudget | undefined {
+    const contextWindow = this.model?.contextWindow;
+    return typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
+      ? createCompactionRequestBudget({
+          contextWindow,
+          reserveTokens: this.settingsManager.getCompactionSettings().reserveTokens,
+          systemPrompt: this.agent.state.systemPrompt,
+          tools: this.agent.state.tools,
+        })
+      : undefined;
   }
 
   get autoCompactionEnabled(): boolean {
