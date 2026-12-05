@@ -41,9 +41,11 @@ targets the **main** session by default and waits behind existing work. The
 legacy default mode, `next-heartbeat`, attaches the event to a suitable scheduled
 automation for that session; it reports an error if no eligible job exists.
 A one-shot reminder can receive the event even if it must wait for its active
-hours. A reminder with an empty window (equal start and end) cannot. An exact cron
-reminder using the same time zone as its active hours is skipped as a receiver
-if none of its scheduled hours and minutes fall inside that window.
+hours. If another reminder is due before that window opens and can run then, it
+can receive the notice instead. A reminder with an empty window (equal start and
+end) cannot. An exact cron reminder using the same time zone as its active hours
+is skipped as a receiver if none of its scheduled hours and minutes fall inside
+that window.
 For example, a reminder that repeats every 24 hours at 20:00 UTC skips a
 09:00–17:00 UTC window. It does not take the notice away from a later reminder.
 If a cron reminder’s next run is outside its active hours, another reminder can
