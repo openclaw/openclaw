@@ -39,7 +39,10 @@ export async function hasPendingQaRolloutWait(
       return false;
     }
     const item = row.payload;
-    if (row.type === "turn_context" || (row.type === "event_msg" && item.type === "task_started")) {
+    if (
+      (row.type === "turn_context" && typeof item.turn_id === "string") ||
+      (row.type === "event_msg" && (item.type === "task_started" || item.type === "turn_started"))
+    ) {
       current = item.turn_id === turnId;
       if (!current) {
         messages.length = 0;
@@ -47,7 +50,9 @@ export async function hasPendingQaRolloutWait(
     } else if (
       row.type === "compacted" ||
       (row.type === "event_msg" &&
-        ["task_complete", "turn_aborted", "thread_rolled_back"].includes(String(item.type)))
+        ["task_complete", "turn_complete", "turn_aborted", "thread_rolled_back"].includes(
+          String(item.type),
+        ))
     ) {
       current = false;
       messages.length = 0;

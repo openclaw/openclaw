@@ -632,15 +632,16 @@ describe("qa suite runtime agent session helpers", () => {
       });
       await item({ type: "function_call_output", call_id: "poll", output: running });
     };
-    await append("turn_context", { turn_id: "first" });
+    await append("event_msg", { type: "task_started", turn_id: "first" });
     await execCell();
     await poll();
-    await append("turn_context", { turn_id: "second" });
+    await append("event_msg", { type: "turn_started", turn_id: "second" });
+    await append("turn_context", { cwd: dir });
     await execCell();
     expect(await pending()).toBe(false);
     await poll();
     expect(await pending()).toBe(true);
-    await append("event_msg", { type: "task_complete", turn_id: "second" });
+    await append("event_msg", { type: "turn_complete", turn_id: "second" });
     expect(await pending()).toBe(false);
   });
 
