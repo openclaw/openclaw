@@ -181,7 +181,8 @@ it("uses canonical classification identity in exact, batch, and context resoluti
     }
     expect((await classify("optional")).sandboxed).toBe(false);
     expect(await classify(optional, required)).toMatchObject(requiredStatus);
-    expect(await classify(required, optional)).toMatchObject(optionalStatus);
+    // A policy key never relaxes the run session's own required sandbox.
+    expect(await classify(required, optional)).toMatchObject(requiredStatus);
     const [persisted] = await resolveSandboxRuntimeStatusesForPersistedSessions([
       { cfg, agentId: "main", env: state.env, sessionKeys: [optional, required] },
     ]);

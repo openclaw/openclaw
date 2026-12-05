@@ -19,8 +19,9 @@ import {
   resolveCliRuntimeOwnerFingerprint,
 } from "../cli-auth-epoch.js";
 import { resolveCliExecutableIdentity } from "../cli-executable-identity.js";
+import { openingCliForks, type LiveCliForkRequester } from "../cli-fork-requester.js";
 import { hashCliImageTurnEntryId } from "../cli-image-turn-correlation.js";
-import type { CliOutput } from "../cli-output-contracts.js";
+import type { CliNativeReplyCallbacks, CliOutput } from "../cli-output-contracts.js";
 import {
   detectImageReferences,
   hasHydratableMediaImages,
@@ -51,6 +52,7 @@ import {
   resolvePromptInput,
   resolveSessionIdToSend,
   resolveSystemPromptUsage,
+  selectCliForkImages,
   writeCliSystemPromptFile,
 } from "./helpers.js";
 import { cliBackendLog, CLI_BACKEND_LOG_OUTPUT_ENV } from "./log.js";
@@ -79,9 +81,10 @@ function exactToolAvailabilityError(params: {
   });
 }
 
-type ExecutePreparedCliRunOptions = {
+type ExecutePreparedCliRunOptions = CliNativeReplyCallbacks & {
   /** Exact current-turn image snapshot approved by before_agent_run, reused on recovery. */
   promptImages?: ImageContent[];
+  forkImages?: ImageContent[];
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
   /** Receives the exact composed prompt sent to the CLI, once per attempt. */
   onPromptPrepared?: (prompt: string) => void;
@@ -129,13 +132,16 @@ export async function executePreparedCliRun(
   const attemptPrompt = cliSessionIdToUse
     ? params.prompt
     : (context.openClawHistoryPrompt ?? params.prompt);
-  // Recovery reuses preparation. Only the same native resume receives this handoff.
-  const resumeContext =
+  // Recovery reuses preparation. A timeout fork must not receive a handoff for a plain resume.
+  const preparedResume =
     useResume &&
     cliSessionIdToUse === resolveCliSessionId(context.reusableCliSession) &&
-    !params.forkCliSessionOnResume
-      ? context.resumeContext
-      : undefined;
+    (params.forkCliSessionOnResume
+      ? params.cliSessionBinding?.forkNextResume &&
+        params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
+      : !params.cliSessionBinding?.forkNextResume);
+  const preparedFresh = !cliSessionIdToUse && !resolveCliSessionId(context.reusableCliSession);
+  const resumeContext = preparedResume || preparedFresh ? context.resumeContext : undefined;
   const turnContext = [context.contextEngineSystemPromptAddition, resumeContext]
     .filter(Boolean)
     .join("\n\n");
@@ -182,6 +188,10 @@ export async function executePreparedCliRun(
     prompt = request.prompt;
     promptContext = readCliPromptContext(request);
   }
+  // Task text (including quoted history) cannot stand in for a handoff removed by a hook.
+  const sentForkHandoff =
+    resumeContext &&
+    (usePluginOwnedExecution ? promptContext?.prependContext : prompt)?.includes(resumeContext);
   if (
     nodePlacement &&
     ((params.images?.length ?? 0) > 0 ||
@@ -195,7 +205,26 @@ export async function executePreparedCliRun(
   const imageTurnEntryId = isClaudeCliBackendId(context.backendResolved.id)
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
-  const imagePayload = nodePlacement
+  let freshImages: LiveCliForkRequester["freshImages"];
+  if (sentForkHandoff && options?.forkImages) {
+    const current = options.promptImages ?? [];
+    const inherited = selectCliForkImages(prompt, current, options.forkImages);
+    promptContext ??= {};
+    if (inherited.length < (context.forkImages?.length ?? 0)) {
+      const notice = "[Some requester images exceeded the fork image budget.]";
+      promptContext.appendContext = [promptContext.appendContext, notice]
+        .filter(Boolean)
+        .join("\n\n");
+    }
+    if (inherited.length) {
+      promptContext.forkInputImages = [...inherited, ...current];
+      if (preparedFresh && context.freshImageSources) {
+        freshImages = inherited.flatMap((image) => context.freshImageSources?.get(image) ?? []);
+      }
+    }
+  }
+  const skipFileImages = nodePlacement || promptContext?.forkInputImages;
+  const imagePayload = skipFileImages
     ? { prompt, imagePaths: [] as string[] }
     : await prepareCliPromptImagePayload({
         backend,
@@ -264,6 +293,8 @@ export async function executePreparedCliRun(
   let outerCleanupError: Error | undefined;
   let forkResumeClaimed = false;
   let forkSuccessorObserved = false;
+  let openingFork: LiveCliForkRequester["opening"];
+  const run = params.admittedRunContext.operationalRunInstance;
   let forkSuccessorPersistence: Promise<void> | undefined;
   const observeForkSuccessor = (sessionId: string) => {
     if (
@@ -275,6 +306,9 @@ export async function executePreparedCliRun(
       return;
     }
     forkSuccessorObserved = true;
+    if (openingFork) {
+      openingFork.successorSessionId = sessionId;
+    }
     forkSuccessorPersistence = params.persistCliSessionForkSuccessor?.(sessionId);
     void forkSuccessorPersistence?.catch(() => undefined);
   };
@@ -522,7 +556,8 @@ export async function executePreparedCliRun(
         recordCliTrajectoryEvent(context.trajectoryRecorder, "prompt.submitted", {
           prompt: sentPrompt,
           ...(systemPromptArg ? { systemPrompt: systemPromptArg } : {}),
-          imagesCount: imagePayload.imagePaths?.length ?? 0,
+          imagesCount:
+            promptContext?.forkInputImages?.length ?? imagePayload.imagePaths?.length ?? 0,
         });
       }
       runOutput = await executeCliProcess({
@@ -633,6 +668,17 @@ export async function executePreparedCliRun(
             // The fork argument only applies at process startup; a cached warm child
             // would run inside the source session. Force a fresh spawn.
             await restartCliLiveSession(context);
+            if (preparedResume && context.forkReplay && resolvedSessionId) {
+              openingFork = {
+                ...context.forkReplay,
+                sourceSessionId: resolvedSessionId,
+                // A request hook can remove or replace the prepared handoff.
+                userEntryIds: sentForkHandoff ? context.forkReplay.userEntryIds : new Set(),
+              };
+              openingCliForks.set(run, { opening: openingFork });
+            }
+          } else if (freshImages?.length) {
+            openingCliForks.set(run, { freshImages });
           }
           return await executeAttempt();
         };
@@ -648,8 +694,6 @@ export async function executePreparedCliRun(
     }
     await finishForkSuccessorPersistence();
     if (forkResumeClaimed && !forkSuccessorObserved) {
-      await params.restoreCliSessionFork?.();
-      forkResumeClaimed = false;
       throw new Error("forked CLI session did not report a successor session id");
     }
   } catch (error) {
@@ -665,18 +709,11 @@ export async function executePreparedCliRun(
         { cause: error },
       );
     }
-    if (forkResumeClaimed && !forkSuccessorObserved) {
-      try {
-        await params.restoreCliSessionFork?.();
-      } catch (restoreError) {
-        // A stale restoration must not erase the turn's terminal or persistence failure.
-        failure = new AggregateError([failure, restoreError], formatErrorMessage(failure), {
-          cause: failure,
-        });
-      }
-    }
     throw failure;
   } finally {
+    if (openingFork || freshImages?.length) {
+      openingCliForks.delete(run);
+    }
     try {
       await runCliCleanup(params, "cli-outer-resource", async () => {
         await systemPromptFile?.cleanup();

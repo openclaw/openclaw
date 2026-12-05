@@ -6,6 +6,7 @@ import {
   errorShape,
   validateTemplatesAddApplyParams,
   validateTemplatesAddPlanParams,
+  validateTemplatesAddStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type {
   TemplateLifecyclePlanResult,
@@ -67,8 +68,9 @@ import {
 } from "./agents-onboarding.js";
 import { captureCronCreatorSession } from "./cron-input-validation.js";
 import { publishTemplateInstallEvent } from "./templates-add-conversation.js";
+import { captureTemplateAddReceipt, readTemplateAddReceipt } from "./templates-add-receipt.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
-import { assertValidParams } from "./validation.js";
+import { assertValidParams, defineValidatedGatewayMethod } from "./validation.js";
 
 const log = createSubsystemLogger("gateway/templates-add");
 
@@ -238,6 +240,7 @@ export async function planTemplateAddForRequest(
 export async function applyTemplateAddForRequest(
   options: GatewayRequestHandlerOptions & {
     params: TemplatesAddApplyParams;
+    onAdmitted?: (agentId: string) => void;
     onStage?: TemplateAddStageHook;
   },
 ): Promise<GatewayTemplateAddApplyResult> {
@@ -325,6 +328,7 @@ export async function applyTemplateAddForRequest(
           ? {
               mode: params.mode,
               source: params.source,
+              onSetupResumed: options.onAdmitted,
               ...(params.resume ? { resume: true as const } : {}),
               readSetupAutomationKeys: async ({ agentId, sessionKey }) => {
                 assertCurrent();
@@ -447,6 +451,7 @@ export async function applyTemplateAddForRequest(
         },
         onAgentAdmitted: async (agent) => {
           assertCurrent();
+          options.onAdmitted?.(agent.agentId);
           publishProgress("agent-admitted", agent);
         },
         waitForAgentRuntime: async (retainedAgent) => {
@@ -600,6 +605,11 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
       );
     }
   },
+  "templates.add.status": defineValidatedGatewayMethod(
+    "templates.add.status",
+    validateTemplatesAddStatusParams,
+    (options) => options.respond(true, readTemplateAddReceipt(options)),
+  ),
   "templates.add.apply": async (options) => {
     const { params, respond } = options;
     const diagnostic = templateAddDiagnostic("apply");
@@ -610,10 +620,12 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
       diagnostic("params", "invalid_params");
       return;
     }
+    using receipt = "mode" in params ? captureTemplateAddReceipt(options) : undefined;
     try {
       const result = await applyTemplateAddForRequest({
         ...options,
         params,
+        onAdmitted: receipt?.bind,
         onStage: (next) => {
           stage = next;
         },
@@ -623,6 +635,7 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
         result.status === "complete" ? "success" : "partial",
         "kind" in params.source ? params.source.kind : "clawhub",
       );
+      receipt?.settle({ status: "settled", result });
       respond(true, result);
     } catch (error) {
       const message = reportTemplateAddFailure(
@@ -648,31 +661,29 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
         code === ErrorCodes.FORBIDDEN ? "forbidden" : "failed",
         "kind" in params.source ? params.source.kind : "clawhub",
       );
-      respond(
-        false,
-        undefined,
-        errorShape(
-          code,
-          message,
-          error instanceof ClawHubSourceError &&
-            error.code === "clawhub_risk_acknowledgement_required"
+      const wireError = errorShape(
+        code,
+        message,
+        error instanceof ClawHubSourceError &&
+          error.code === "clawhub_risk_acknowledgement_required"
+          ? {
+              details: {
+                code: GatewayErrorDetailCodes.CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED,
+                warning: error.warning?.trim() || error.message,
+              },
+            }
+          : error instanceof TemplateGatewayConsentError ||
+              error instanceof TemplateSkillConsentError
             ? {
                 details: {
-                  code: GatewayErrorDetailCodes.CLAWHUB_RISK_ACKNOWLEDGEMENT_REQUIRED,
-                  warning: error.warning?.trim() || error.message,
+                  code: GatewayErrorDetailCodes.TEMPLATE_REVIEW_REQUIRED,
+                  kind: error instanceof TemplateGatewayConsentError ? "plugin" : "skill",
                 },
               }
-            : error instanceof TemplateGatewayConsentError ||
-                error instanceof TemplateSkillConsentError
-              ? {
-                  details: {
-                    code: GatewayErrorDetailCodes.TEMPLATE_REVIEW_REQUIRED,
-                    kind: error instanceof TemplateGatewayConsentError ? "plugin" : "skill",
-                  },
-                }
-              : undefined,
-        ),
+            : undefined,
       );
+      receipt?.settle({ status: "rejected", error: wireError });
+      respond(false, undefined, wireError);
     }
   },
 };

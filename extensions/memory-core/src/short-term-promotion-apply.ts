@@ -74,7 +74,7 @@ type ApplyShortTermPromotionsOptions = PromotionThresholdOptions & {
    * oldest auto-promotion sections may be compacted out, within
    * `maxPriorEntryLossFraction`, so the file stays bounded and bootstrap
    * injection keeps reaching new sessions. Pass `0` to disable compaction. Defaults to
-   * `DEFAULT_MEMORY_FILE_MAX_CHARS`. See #73691.
+   * `DEFAULT_MEMORY_FILE_MAX_CHARS`.
    */
   memoryFileMaxChars?: number;
   /**

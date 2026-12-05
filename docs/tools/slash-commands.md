@@ -176,7 +176,8 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
 
 <ParamField path="commands.bash" type="boolean" default="false">
   Enables `! <cmd>` to run host shell commands (`/bash <cmd>` alias). Requires
-  `tools.elevated` allowlists.
+  `tools.elevated` allowlists. Sessions that require a sandbox refuse every bash
+  command, including `!poll` and `!stop`.
 </ParamField>
 
 <ParamField path="commands.bashForegroundMs" type="number" default="2000">
@@ -205,6 +206,15 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
 </ParamField>
 
 <ParamField path="commands.ownerAllowFrom" type="string[]">
+  Use `account:<channelId>:<accountId>:<senderId>` to grant ownership through one
+  configured channel account, for example
+  `account:nextcloud-talk:personal:users/alice`. Bare sender IDs and existing
+  channel-prefixed entries intentionally apply across accounts. Account IDs use
+  their normalized config keys; the channel still normalizes the sender ID.
+  A matching listed owner keeps owner authority even when linked to a narrower
+  user profile. A sender excluded by the account selector keeps its linked
+  profile's permissions. Doctor warns about global grants on multi-account
+  server-local channels and leaves the choice of account to the operator.
   Explicit owner allowlist for owner-only command surfaces. Separate from
   `commands.allowFrom` and DM pairing access. CLI pairing approval records the
   first owner. Control UI pairing has an explicit owner checkbox. Authorized
@@ -292,7 +302,7 @@ plugins, and installed skills.
   <Accordion title="Sessions and runs">
     | Command | Description |
     | --- | --- |
-    | `/new [model]` | Archive the current session and start a fresh one |
+    | `/new [model\|default]` | Archive the current session and start a fresh one; `default` clears a pinned model |
     | `/reset [soft [message]]` | Reset the current session in place. `soft` keeps the transcript, drops reused CLI backend session ids, and reruns startup |
     | `/name <title>` | Name or rename the current session. Omit the title to see the current name and a suggestion |
     | `/fork [title]` | Copy the current conversation into an independent session; supported channel threads create a sibling thread |
@@ -360,7 +370,7 @@ plugins, and installed skills.
 
         **Scope in one line:** `-s` changes only this session, `-a` also updates the agent default, and `-g` also updates the shared global default. Without a flag, `agents.defaults.modelSelectionScope` applies when set. Omission changes only this session.
 
-        Configured `/<alias>` shorthands recognize aliases from `agents.defaults.models` and the current agent's `agents.entries.<id>.models`. They accept the same trailing scope and `--runtime` options as `/model <alias>`; another agent's aliases do not apply.
+        Configured `/<alias>` shorthands recognize aliases from `agents.defaults.models` and the current agent's `agents.entries.<id>.models`. They accept the same trailing scope and `--runtime` options as `/model <alias>`; another agent's aliases do not apply. `/default` is a built-in shorthand for `/model default`: it clears a pinned session model and works without configured aliases.
 
         | Goal | Command | Effect |
         | --- | --- | --- |
@@ -746,7 +756,7 @@ See [BTW side questions](/tools/btw) for the full behavior.
   </Accordion>
   <Accordion title="Argument notes">
     - Commands accept an optional `:` between the command and args (`/think: high`, `/send: on`).
-    - `/new <model>` accepts a model alias, `provider/model`, or a provider name (fuzzy match). If no match, the text is treated as the message body.
+    - `/new <model>` accepts a model alias, `provider/model`, or a provider name (fuzzy match). If no match, the text is treated as the message body. `/new default` clears a pinned session model and starts on the configured default, like `/model default`.
     - `/allowlist add|remove` requires `commands.config: true` and honors channel `configWrites`.
 
   </Accordion>

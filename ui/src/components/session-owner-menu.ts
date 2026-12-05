@@ -20,6 +20,7 @@ export function createSessionOwnerMenu(presented: () => boolean = () => true) {
     : undefined;
   const connection = useGatewayPage({ getGateway: () => context?.gateway });
   const [searchGeneration, setSearchGeneration] = createSignal(0);
+  const [showAssignmentRow, setShowAssignmentRow] = createSignal(false);
   let opened = false;
   const load = () => {
     if (opened) {
@@ -77,5 +78,14 @@ export function createSessionOwnerMenu(presented: () => boolean = () => true) {
   const rows = createProjection(snapshot, null, {
     key: (row: { type?: string; id?: string }) => `${row.type}:${row.id}`,
   });
-  return { load, snapshot: () => rows, multipleOwners: () => rows.owners.length > 1 };
+  const open = () => {
+    const directory = profiles?.read();
+    const retry = Boolean(directory?.error);
+    load();
+    // Keep the root row in its original slot until the next open, even if the choices change.
+    setShowAssignmentRow(
+      rows.owners.length > 1 || retry || Boolean(directory?.loading && !directory.result),
+    );
+  };
+  return { open, load, showAssignmentRow, snapshot: () => rows };
 }

@@ -1,6 +1,15 @@
 #!/bin/bash
 # Shared by both installer profiles; only function definitions belong here.
 
+can_refresh_stopped_gateway() {
+    # Check mode parses the private install option without running the service installer.
+    if "$1" gateway install --stage-only --update-executor check </dev/null >/dev/null 2>&1; then
+        return 0
+    fi
+    printf "Leaving the stopped Gateway's service files unchanged. Check them with: %q gateway status --deep\n" "$1" >&2
+    return 1
+}
+
 validate_git_checkout() {
     local repo_dir="$1"
     if [[ ! -e "$repo_dir/.git" ]]; then

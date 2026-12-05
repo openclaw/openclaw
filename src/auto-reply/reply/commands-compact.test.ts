@@ -1,3 +1,4 @@
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -158,6 +159,9 @@ describe("handleCompactCommand", () => {
   });
 
   it("targets the persisted native CLI session for manual compaction", async () => {
+    const cwd = path.resolve("task-repo");
+    const workspaceDir = path.resolve("agent-workspace");
+    const cfg = { ...compactCommandConfig, agents: { defaults: { cwd, workspace: workspaceDir } } };
     cliBackendsTesting.setDepsForTest({
       resolveRuntimeCliBackends: () => [cliBackend()] as never,
     });
@@ -175,6 +179,8 @@ describe("handleCompactCommand", () => {
 
     const result = await handleCompactCommand(
       compactParams({
+        cfg,
+        workspaceDir,
         provider: "anthropic",
         sessionEntry: {
           sessionId: "cli-session",
@@ -192,10 +198,12 @@ describe("handleCompactCommand", () => {
     expect(requireCompactEmbeddedAgentSessionCall()).toMatchObject({
       agentHarnessId: "claude-cli",
       cliSessionId: "native-claude-session",
+      cwd,
+      workspaceDir,
       trigger: "manual",
     });
     expect(requireResolveSessionAgentIdCall().sessionKey).toBe("agent:main:main");
-    expect(requireResolveAgentDirCall()).toEqual([compactCommandConfig, "main"]);
+    expect(requireResolveAgentDirCall()).toEqual([cfg, "main"]);
     expect(incrementCompactionCount).toHaveBeenCalledOnce();
     expect(requireIncrementCompactionCountCall().compactionKind).toBe("native-harness");
     expect(requireIncrementCompactionCountCall().tokensAfter).toBeUndefined();

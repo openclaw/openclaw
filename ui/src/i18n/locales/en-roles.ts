@@ -39,7 +39,6 @@ const enRoles = {
     adminBadge: "Admin",
     peopleCount: "{count} people",
     peopleCountOne: "1 person",
-    mappedCount: "{count} mapped",
     back: "Roles",
     duplicate: "Duplicate",
     assignPeople: "Assign people",
@@ -60,12 +59,13 @@ const enRoles = {
     summaryInvitedAccess: "Each invitation can give them up to {access}",
     summaryInvitedTurns: "Their turns run with {permission} permission and {count} tools",
     summaryView: "Read every session, never send",
+    summaryReadAll: "Read every session",
+    summaryInvitationsUpTo: "Invitations up to {access}",
     summarySuggest: "Read every session and suggest messages",
     summaryWrite: "Work in anyone’s session, like its owner",
     summaryPrivate: "Drafts and incognito sessions stay private",
     peopleHeading: "People with this role",
     peopleEmpty: "Nobody has this role.",
-    openPerson: "Open in People",
     sourceAssigned: "Assigned",
     sourceGithubLogin: "GitHub mapping",
     sourceDefault: "Default role",
@@ -81,7 +81,11 @@ const enRoles = {
     invitedHeading: "When invited to a session",
     invitedDescription:
       "Applies only in sessions someone invites them to. The session’s own mode and sandbox still apply.",
-    invitedUnused: "These settings apply when Other people’s sessions is “Only when invited”.",
+    invitedUnused:
+      "These settings apply when Other people’s sessions is “Only when invited”, “Read all” or “Suggest in all”.",
+    invitations: "Invitations can raise their access",
+    invitationsDescription:
+      "In sessions someone invites them to, they get the invitation’s level instead of their usual access.",
     maxInvitedAccess: "Most an invitation can give them",
     maxInvitedAccessDescription: "Each invitation picks a level up to this one.",
     invitedPermission: "Agent permission on their turns",
@@ -242,7 +246,7 @@ const enRoles = {
       },
       view: {
         label: "Read all",
-        description: "Can read every session, but never send or change one.",
+        description: "Can read every session, but can’t send or change one unless invited.",
       },
       suggest: {
         label: "Suggest in all",

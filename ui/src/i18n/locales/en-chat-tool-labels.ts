@@ -14,11 +14,13 @@ const enChatToolLabels = {
       agentsTimedOut: "{names} timed out",
       agentsFailed: "{names} failed",
       agentsStopped: "{names} stopped",
+      agentsTrackingInterrupted: "Tracking interrupted for {names}",
       completionAgent: "An agent",
       completionAgents: "{count} agents",
       summary: "Summary",
       toolInput: "Tool input",
       toolOutput: "Tool output",
+      operationPreview: "Preview: {action}",
       rawDetails: "Raw details",
       executionDetails: "Execution details",
       launch: {

@@ -54,7 +54,7 @@ export function getToolResultProjectionKeys(
     if (!message || message.role !== "toolResult") {
       return undefined;
     }
-    // Stable identities keep ambiguous tool ids from rewriting cache-tail projections (#99495).
+    // Stable identities keep ambiguous tool ids from rewriting cache-tail projections.
     // SAFETY: Imported transcript messages may carry an entry id; only a string id is accepted below.
     const messageId = (message as { id?: unknown }).id;
     const sourceIdentity =

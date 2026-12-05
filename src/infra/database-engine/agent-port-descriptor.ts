@@ -29,11 +29,7 @@ import {
   AGENT_VECTOR_SEARCH_SCHEMA_VERSION,
   OPENCLAW_AGENT_SCHEMA_VERSION,
 } from "../../state/openclaw-agent-db-contract.js";
-import {
-  agentEngineSchema,
-  openAgentEngineStore,
-  withoutAgentPostgresArchiveUndo,
-} from "../../state/openclaw-agent-db-engine.js";
+import { agentEngineSchema, openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
 import { runWithAgentDatabaseMaintenanceAuthority } from "../../state/openclaw-agent-db-lease.js";
 import { AGENT_SCHEMA_COMPATIBILITY } from "../../state/openclaw-agent-db-schema-compatibility.js";
 import {
@@ -60,6 +56,7 @@ import {
   AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
   withoutAgentPostgresPendingInputEndings,
 } from "../../state/openclaw-agent-pending-input-endings-schema.js";
+import { withoutAgentPostgresArchiveUndo } from "../../state/openclaw-agent-postgres-migrations.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
 import {
@@ -87,6 +84,7 @@ import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../sqlite-schem
 import { normalizeSchemaSql, normalizeSqlWhitespace, readSqlToken } from "../sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../sqlite-transaction.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
+import { readAgentPortMinReader, writeAgentSqliteMinReader } from "./agent-port-floor.js";
 import {
   AGENT_PORT_PROJECTION_TABLES,
   rebuildAgentPortProjections,
@@ -316,6 +314,11 @@ export async function loadAgentPortDescriptor(
         .replace(/;$/, ""),
     })),
     preData: agentPostgresRuntime.sql.slice(...metadata.preData) + agentSearchPostgresRuntime.sql,
+    // The floor travels in engine metadata (PostgreSQL) or `schema_meta.min_reader` (SQLite), never
+    // as a copied column. `check:schema-reader-floor` requires exactly these two owner functions.
+    sqliteSourceOnlyColumns: { schema_meta: ["min_reader"] },
+    readMinReader: readAgentPortMinReader,
+    writeSqliteMinReader: writeAgentSqliteMinReader,
     omittedSqliteTriggers: AGENT_SCHEMA_COMPATIBILITY.optionalCanonicalTriggerGroups.flatMap(
       (group) =>
         group.triggers.map((trigger) => ({
@@ -424,7 +427,7 @@ export async function loadAgentPortDescriptor(
       const version = assertSupportedAgentSchemaVersion(db, "agent port source");
       if (owner.schemaVersion !== version) {
         throw new DatabasePortDataError(
-          "Agent schema markers disagree; run openclaw doctor --fix before porting",
+          "Agent schema markers disagree; stop the Gateway and preserve the state directory. Restore a verified backup into a fresh directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>, or see https://docs.openclaw.ai/cli/update/repair-and-recovery#agent-schema-markers-disagree.",
         );
       }
       const needsIndexRepair = assertOpenClawAgentSchemaContains(

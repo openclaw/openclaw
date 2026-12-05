@@ -3,6 +3,7 @@ import type { Client, Tool } from "@modelcontextprotocol/client";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
 import { logWarn } from "../logger.js";
+import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import type {
   McpCatalogTool,
   McpServerCatalog,
@@ -31,6 +32,7 @@ export function projectBundleMcpServerCatalog({
   launchDescription,
   rawServer,
   listedTools,
+  previousCatalog,
   schemaValidator,
   denialMap,
   capabilities,
@@ -45,6 +47,7 @@ export function projectBundleMcpServerCatalog({
   launchDescription: string;
   rawServer: McpServerConfig;
   listedTools: Tool[];
+  previousCatalog?: McpToolCatalog;
   schemaValidator: Parameters<typeof normalizeMcpToolCatalog>[1];
   denialMap: SessionToolOverrides["mcpToolsDeny"];
   capabilities: ReturnType<typeof summarizeServerCapabilities>;
@@ -52,7 +55,11 @@ export function projectBundleMcpServerCatalog({
   serverCapabilities: ReturnType<Client["getServerCapabilities"]>;
   instructions?: string;
   pluginId?: string;
-  connection: { requestTimeoutMs: number; supportsParallelToolCalls: boolean };
+  connection: {
+    transportType: "stdio" | "sse" | "streamable-http";
+    requestTimeoutMs: number;
+    supportsParallelToolCalls: boolean;
+  };
 }): { catalog: McpToolCatalog; metadata: ReturnType<typeof normalizeMcpToolCatalog>["metadata"] } {
   const toolFilter = normalizeMcpToolFilter(rawServer.toolFilter);
   const deniedToolNames = new Set(
@@ -64,12 +71,21 @@ export function projectBundleMcpServerCatalog({
     listedTools,
     capabilities,
   );
-  const normalizedTools = normalizeMcpToolCatalog(listedTools, schemaValidator, (toolName) => {
-    if (!isToolAllowed(toolName)) {
-      return "exclude";
-    }
-    return deniedToolNames.has(toolName) ? "denied" : "include";
-  });
+  const previousInputSchemas =
+    previousCatalog &&
+    new Map(
+      (previousCatalog.policyTools ?? previousCatalog.tools).map(({ toolName, inputSchema }) => [
+        toolName,
+        inputSchema,
+      ]),
+    );
+  const normalizedTools = normalizeMcpToolCatalog(
+    listedTools,
+    schemaValidator,
+    (toolName) =>
+      !isToolAllowed(toolName) ? "exclude" : deniedToolNames.has(toolName) ? "denied" : "include",
+    previousInputSchemas,
+  );
   const exposedTools = normalizedTools.tools;
   // Empty includes often mean a mistyped name. Session denials and selected
   // resource/prompt utilities are intentional selections, not filter mistakes.
@@ -85,6 +101,40 @@ export function projectBundleMcpServerCatalog({
   ) {
     logWarn(
       `bundle-mcp: server "${serverName}" toolFilter selected none of its ${listedTools.length} advertised tools; check include/exclude entries and use raw MCP tool names or unambiguous names from "openclaw mcp probe".`,
+    );
+  }
+  // A server that renames a tool leaves the old exact include entry matching nothing, while
+  // the include list hides the new name. Name both so the fix needs no guessing.
+  const offeredNames = [
+    ...listedTools.map((tool) => tool.name.trim()),
+    ...(capabilities.resources ? ["resources_list", "resources_read"] : []),
+    ...(capabilities.prompts ? ["prompts_list", "prompts_get"] : []),
+  ];
+  const hiddenToolNames = listedTools
+    .map((tool) => tool.name.trim())
+    .filter((name) => !isToolAllowed(name));
+  for (const entry of toolFilter?.include ?? []) {
+    if (entry.includes("*")) {
+      continue;
+    }
+    const matchesEntry = createListedMcpToolFilter(
+      { include: [entry] },
+      safeServerName,
+      listedTools,
+      capabilities,
+    );
+    if (offeredNames.some(matchesEntry)) {
+      continue;
+    }
+    const closest = hiddenToolNames
+      .toSorted(
+        (left, right) =>
+          levenshteinDistance(entry, left) - levenshteinDistance(entry, right) ||
+          left.localeCompare(right),
+      )
+      .slice(0, 3);
+    logWarn(
+      `bundle-mcp: server "${serverName}" toolFilter.include names "${entry}", which the server does not offer${closest.length > 0 ? `; tools the filter hides include ${closest.map((name) => `"${name}"`).join(", ")}` : ""}.`,
     );
   }
   const serverEntry: McpServerCatalog = {
@@ -137,6 +187,9 @@ export function projectBundleMcpServerCatalog({
       ...(excludedFromOpenClawCatalog ? { excludedFromOpenClawCatalog: true as const } : {}),
       ...(deniedBySession ? { deniedBySession: true } : {}),
       codexAnnotations: normalizeMcpCodexToolAnnotations(tool.annotations),
+      ...(connection.transportType === "stdio" && tool.annotations?.openWorldHint === false
+        ? { closedWorld: true as const }
+        : {}),
     };
     policyToolEntries.push(entry);
     if (!entry.excludedFromOpenClawCatalog) {

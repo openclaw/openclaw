@@ -12,7 +12,12 @@ import type { BrowserPanelStateWriter } from "./browser-panel-state.ts";
 import { loadBrowserPanelImage } from "./browser-panel-surface.ts";
 import { browserRouteKey } from "./browser-target.ts";
 
-type BrowserScreencastMeta = { url: string; title: string };
+type BrowserScreencastMeta = {
+  url: string;
+  title: string;
+  passkeyPending?: boolean;
+  navigated?: boolean;
+};
 type BrowserScreencastFrame = {
   blob: Blob;
   url: string;
@@ -86,9 +91,15 @@ class BrowserScreencastClient {
             targetId: message.targetId,
             url: message.url,
             title: message.title,
+            ...(message.passkeyPending === true && { passkeyPending: true }),
           });
         } else if (message.type === "meta") {
-          this.options.onMeta({ url: message.url, title: message.title });
+          this.options.onMeta({
+            ...(message.navigated === true && { navigated: true }),
+            url: message.url,
+            title: message.title,
+            ...(message.passkeyPending === true && { passkeyPending: true }),
+          });
         } else {
           throw new Error("Invalid screencast message");
         }
@@ -132,7 +143,7 @@ const RETRY_DELAY_MS = 10_000;
 const RESIZE_RESTART_DEBOUNCE_MS = 500;
 
 interface BrowserPanelStreamHost extends BrowserPanelStateWriter<
-  "activeTargetId" | "view" | "tabs" | "loading"
+  "activeTargetId" | "view" | "tabs" | "loading" | "passkeyPending" | "selectMenu"
 > {
   readonly host: BrowserPanelHost;
   readonly mode: "interact" | "annotate" | "inspect";
@@ -275,7 +286,7 @@ export class BrowserPanelStream {
       attempt.connection = new BrowserScreencastClient({
         gatewayUrl: this.host.host.client!.gatewayUrl,
         wsPath,
-        onReady: ({ url, title }) => this.updateMetadata(attempt, { url, title }),
+        onReady: (meta) => this.updateMetadata(attempt, meta),
         onMeta: (meta) => this.updateMetadata(attempt, meta),
         onFrame: (frame) => {
           if (!this.current(attempt)) {
@@ -376,12 +387,16 @@ export class BrowserPanelStream {
     if (!this.current(attempt)) {
       return;
     }
+    if (metadata.navigated) {
+      this.host.selectMenu?.dismiss();
+    }
     attempt.metadata = metadata;
+    this.host.setState("passkeyPending", metadata.passkeyPending === true);
     this.host.setState(
       "tabs",
       this.host.tabs.map((tab) =>
         tab.id === attempt.targetId
-          ? { ...tab, ...metadata, urlUnavailableReason: undefined }
+          ? { ...tab, url: metadata.url, title: metadata.title, urlUnavailableReason: undefined }
           : tab,
       ),
     );
@@ -531,6 +546,7 @@ export class BrowserPanelStream {
     this.resizeTimer = undefined;
     const attempt = this.attempt;
     this.attempt = undefined;
+    this.host.setState("passkeyPending", false);
     attempt?.controller.abort();
     attempt?.settle(false);
     attempt?.connection?.close();

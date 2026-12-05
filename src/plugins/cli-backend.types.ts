@@ -247,6 +247,8 @@ export type CliBackendTurnInterrupt = {
 export type CliBackendPromptContext = {
   prependContext?: string;
   appendContext?: string;
+  /** Native image blocks for the opening fork input; never render them as hook text. */
+  forkInputImages?: readonly CliBackendInputImage[];
 };
 
 /** Exact prepared local process facts consumed by a plugin-owned execution transport. */
@@ -416,6 +418,10 @@ export type CliBackendRuntimeArtifactPolicy = Readonly<{
   nativeExecutableNames?: readonly string[];
 }>;
 
+type CliCompactionValidation =
+  | { ok: true; compacted?: boolean; resumeCheckpointId?: string | null; reason?: string }
+  | { ok: false; reason: string };
+
 /** Complete backend-owned contract for in-place native session compaction. */
 type CliBackendManualCompaction = Readonly<{
   /** Builds the exact backend command for the resumed native session. */
@@ -427,8 +433,13 @@ type CliBackendManualCompaction = Readonly<{
    * the prompt through another transport, so the control request keeps the turns' prefix.
    */
   systemPromptFileArg?: string;
-  /** Positively confirms that a successful process exit performed compaction. */
-  validateOutput: (rawOutput: string) => { ok: true } | { ok: false; reason: string };
+  /** Confirm compaction. Omitting the checkpoint preserves it. Returning null invalidates it. */
+  validateOutput: (rawOutput: string) => CliCompactionValidation;
+  /** Observe complete JSONL records when the raw stdout capture can truncate the summary. */
+  createJsonlValidator?: () => {
+    observeLine: (line: string) => void;
+    finish: () => CliCompactionValidation;
+  };
 }>;
 
 /** Plugin-owned CLI backend defaults used by the text-only CLI runner. */

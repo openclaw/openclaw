@@ -223,6 +223,7 @@ type ManagedPluginSourceInstallParams = {
   request: ManagedPluginSourceInstallRequest;
   snapshot: ConfigSnapshotForInstallPersist;
   enable?: boolean;
+  replaceUninstallMarker?: boolean;
   env?: NodeJS.ProcessEnv;
   logger?: PluginInstallLogger & { terminalLinks?: boolean };
   safetyOverrides?: InstallSafetyOverrides;
@@ -245,7 +246,12 @@ type ManagedPluginSourceInstallParams = {
 
 export type ManagedPluginInstallOptions = Omit<
   ManagedPluginSourceInstallParams,
-  "request" | "snapshot" | "acknowledgeCapabilities" | "enable" | "requireClawHubTrust"
+  | "request"
+  | "snapshot"
+  | "acknowledgeCapabilities"
+  | "enable"
+  | "replaceUninstallMarker"
+  | "requireClawHubTrust"
 > & {
   /** The enclosing Template coordinator owns its package lease and adoption record. */
   templateManaged?: boolean;

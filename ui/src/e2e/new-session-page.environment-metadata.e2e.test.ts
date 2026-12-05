@@ -105,7 +105,7 @@ suite.define(() => {
         await modelSelect.click();
         await selectChatModelOption(page, id);
         if (label) {
-          await pollText(modelSelect).toContain(label);
+          await pollText(modelSelect.locator(".chat-controls__inline-select-label")).toBe(label);
         }
         await whereTrigger.click();
       };
@@ -117,14 +117,14 @@ suite.define(() => {
       );
       expect(await restrictedDevice.isEnabled()).toBe(true);
       await captureDeviceRuntimeUiProof(suite, page, "01-embedded-device-capacity-gated.png");
-      await selectModel("openai/gpt-5.6-sol", "GPT-5.6 Sol");
+      await selectModel("openai/gpt-5.6-sol", "5.6 Sol");
       await pollEnabled(device).toBe(true);
       await pollDisabled(restrictedDevice).toBe(true);
       await expect
         .poll(async () =>
           (await gateway.getRequests("environments.list")).map((request) => request.params),
         )
-        .toContainEqual({ runtimeId: "codex" });
+        .toContainEqual({ runtimeId: "codex", includeProfiles: false });
       await expect
         .poll(() => tooltipTitleText(restrictedDevice))
         .toBe("Ask an admin to allow the required command on this device, or pick another device.");
@@ -133,7 +133,7 @@ suite.define(() => {
         page,
         "02-codex-zero-slot-enabled-denied-command-disabled.png",
       );
-      await selectModel("anthropic/claude-opus-4-6", "Claude Opus 4.6");
+      await selectModel("anthropic/claude-opus-4-6", "Opus 4.6");
       await pollDisabled(device).toBe(true);
       expect(await device.locator(".session-menu__description").count()).toBe(0);
       await expect
@@ -239,14 +239,15 @@ suite.define(() => {
       expect(await selectedRow.locator(".session-menu__check svg").isVisible()).toBe(true);
       expect(await selectionLayout()).toEqual(beforeSelection);
       expect(await gateway.getRequests("node.list")).toHaveLength(0);
-      const beforeRefresh = (await gateway.getRequests("environments.list")).length;
+      const inventory = { includeProfiles: false };
+      const beforeRefresh = (await gateway.getRequests("environments.list", inventory)).length;
       await gateway.emitGatewayEvent("presence", {
         presence: [{ instanceId: "other-browser", mode: "webchat", roles: ["operator"] }],
       });
       await page.locator("openclaw-new-session-page").evaluate(async (element) => {
         await (element as HTMLElement & { updateComplete: Promise<unknown> }).updateComplete;
       });
-      expect(await gateway.getRequests("environments.list")).toHaveLength(beforeRefresh);
+      expect(await gateway.getRequests("environments.list", inventory)).toHaveLength(beforeRefresh);
       expect(await selectedRow.isEnabled()).toBe(true);
       const catalog = (
         status: "available" | "unavailable",
@@ -274,11 +275,13 @@ suite.define(() => {
           });
         }
       };
-      await gateway.deferNext("environments.list");
+      await gateway.deferNext("environments.list", inventory);
       await emitInventory();
-      await gateway.waitForRequest("environments.list", { after: beforeRefresh });
+      await gateway.waitForRequest("environments.list", { after: beforeRefresh, match: inventory });
       await emitInventory(31);
-      expect(await gateway.getRequests("environments.list")).toHaveLength(beforeRefresh + 1);
+      expect(await gateway.getRequests("environments.list", inventory)).toHaveLength(
+        beforeRefresh + 1,
+      );
       await pollDisabled(selectedRow).toBe(true);
       await captureDeviceRuntimeUiProof(suite, page, "04-device-refresh-focus.png");
       expect(
@@ -292,14 +295,18 @@ suite.define(() => {
       expect(await place.evaluate((element) => element.matches(":popover-open"))).toBe(true);
       expect(await selectedRow.getAttribute("aria-pressed")).toBe("true");
       for (let cycle = 1; cycle <= 4; cycle += 1) {
-        await gateway.deferNext("environments.list");
+        await gateway.deferNext("environments.list", inventory);
         await gateway.resolveDeferred(
           "environments.list",
           catalog("available", 2, `Build runner ${cycle}`),
+          { match: inventory },
         );
-        await gateway.waitForRequest("environments.list", { after: beforeRefresh + cycle });
+        await gateway.waitForRequest("environments.list", {
+          after: beforeRefresh + cycle,
+          match: inventory,
+        });
         await pollText(selectedRow).toContain(`Build runner ${cycle}`);
-        expect(await gateway.getRequests("environments.list")).toHaveLength(
+        expect(await gateway.getRequests("environments.list", inventory)).toHaveLength(
           beforeRefresh + cycle + 1,
         );
         expect(await selectedRow.isDisabled()).toBe(true);
@@ -307,7 +314,9 @@ suite.define(() => {
           await emitInventory(8);
         }
       }
-      await gateway.resolveDeferred("environments.list", catalog("available", 0));
+      await gateway.resolveDeferred("environments.list", catalog("available", 0), {
+        match: inventory,
+      });
       await selectedRow.hover();
       await pollText(details("alpha-device")).toContain("No session slots are available");
       expect(await selectedRow.getAttribute("aria-pressed")).toBe("true");
@@ -315,7 +324,8 @@ suite.define(() => {
       await selectedControl.dispose();
       for (const source of ["presence", "hosting"]) {
         for (const enabled of [false, true]) {
-          const previousRequests = (await gateway.getRequests("environments.list")).length;
+          const previousRequests = (await gateway.getRequests("environments.list", inventory))
+            .length;
           const next = catalog(source === "presence" && !enabled ? "unavailable" : "available", 4);
           next.environments[0]!.sessionHost = source === "presence" || enabled;
           await gateway.setMethodResponse("environments.list", next);
@@ -333,7 +343,10 @@ suite.define(() => {
               ],
             });
           }
-          await gateway.waitForRequest("environments.list", { after: previousRequests });
+          await gateway.waitForRequest("environments.list", {
+            after: previousRequests,
+            match: inventory,
+          });
           await pollEnabled(selectedRow).toBe(enabled);
         }
       }

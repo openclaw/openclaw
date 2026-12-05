@@ -64,7 +64,8 @@ suite.define(() => {
             ),
           },
         });
-        await page.goto(`${suite.server.baseUrl}settings/channels`);
+        const profileLink = `${suite.server.baseUrl}settings/channels?channel=nostr#plugin.nostr.profile.`;
+        await page.goto(`${profileLink}name`);
         await waitForControlUiRoute(page, { routeId: "channels" });
         const open = async (name = "Nostr") => {
           await page
@@ -73,10 +74,31 @@ suite.define(() => {
             .click();
           await expect(page.locator(".channels-detail")).toBeVisible();
         };
-        await open();
         const detail = page.locator(".channels-detail");
         await expect(detail.getByRole("heading", { name: "Nostr", exact: true })).toBeVisible();
-        await detail.getByRole("button", { name: "Edit profile", exact: true }).waitFor();
+        const linkedRow = (field: string) => detail.locator(`[id="plugin.nostr.profile.${field}"]`);
+        await expect(linkedRow("name")).toHaveAttribute("data-settings-arrival", "");
+        await expect(detail.locator("#nostr-profile-name")).toHaveValue("Alice");
+        await expect(detail.locator("#nostr-profile-website")).toHaveCount(0);
+        await page.goto(`${profileLink}website`);
+        await expect(linkedRow("website")).toHaveAttribute("data-settings-arrival", "");
+        await expect(detail.getByRole("button", { name: "Save and publish" })).toBeDisabled();
+        await detail.getByRole("button", { name: "Cancel", exact: true }).click();
+        const checkConnection = detail.getByRole("button", {
+          name: "Check connection",
+          exact: true,
+        });
+        await checkConnection.click();
+        await gateway.waitForRequest("channels.status", { match: { probe: true } });
+        await expect(checkConnection).toBeEnabled();
+        await expect(
+          detail.getByRole("button", { name: "Edit profile", exact: true }),
+        ).toBeVisible();
+        await expect(linkedRow("website")).toHaveCount(0);
+        expect(writes).toEqual([]);
+        for (const method of ["config.patch", "config.set", "config.apply"]) {
+          expect(await gateway.getRequests(method)).toHaveLength(0);
+        }
         expect(assets.some((asset) => asset.url.endsWith(".js"))).toBe(true);
         expect(assets.every((asset) => asset.status === 200)).toBe(true);
         await expect(detail.locator(".settings-row").first()).toHaveCSS("display", "flex");
@@ -141,10 +163,7 @@ suite.define(() => {
         await gateway.emitGatewayEvent("config.changed", {});
         await gateway.waitForRequest("config.get", { after: beforeChange });
         await expect(enabled).toBeChecked();
-        await refreshAfter(
-          () => detail.getByRole("button", { name: "Check connection", exact: true }).click(),
-          true,
-        );
+        await refreshAfter(() => checkConnection.click(), true);
         expect(await gateway.getRequests("plugins.controlUi.report")).toHaveLength(0);
         expect(errors).toEqual([]);
       },

@@ -137,6 +137,8 @@ it("retains accepted pool content through refresh failure and clears the alert d
   expect(f.request).toHaveBeenCalledTimes(2);
   expect(f.summary()).toBe(content);
   expect(f.button.disabled).toBe(true);
+  expect(f.button.textContent).toBe("Refreshing");
+  expect(f.container.textContent).not.toContain("Loading pool status");
   failed.reject(new Error("fixture-private is unavailable"));
   await vi.waitFor(() =>
     expect(f.alert()?.textContent).toBe(

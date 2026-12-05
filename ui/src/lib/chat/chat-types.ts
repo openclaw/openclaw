@@ -126,7 +126,8 @@ export type ChatGoalDraft = { sessionId?: string } & (
   | { action: "edit"; goalId: string; objective: string }
 );
 
-export type ChatGoalAction = "pause" | "resume" | "clear";
+type ChatGoalAction = "pause" | "resume" | "clear";
+export type ChatGoalActionHandler = (goalId: string, action: ChatGoalAction, note?: string) => void;
 
 export type ChatGoalRecovery = {
   pending: boolean;
@@ -193,6 +194,8 @@ export type ChatQueueItem = {
   replyToId?: string;
   localCommandArgs?: string;
   localCommandName?: string;
+  /** Text came from an agent-authored widget prompt; commands are never interpreted. */
+  widgetPrompt?: true;
   pendingRunId?: string;
   sendAttempts?: number;
   sendError?: string;
@@ -253,6 +256,7 @@ export type ChatItem =
       icon?: IconName;
       label?: string;
       modelChange?: { from: string; to: string };
+      sentenceCase?: true;
       startsTurn?: true;
       boundaryId?: string;
       tone?: "danger";
@@ -544,6 +548,8 @@ export type ToolCard = {
   resultMessageId?: string;
   /** agents_wait per-ID errors recorded before the output cap; they have no completion row. */
   subagentCollectionErrors?: number;
+  /** Name from a matching stop notice folded into this chat row. */
+  recordedStopName?: string;
   /** Gateway display projection omitted content; the durable result may still be complete. */
   outputTruncated?: boolean;
   /** Bounded external preview; does not authorize full-message recovery. */
@@ -584,7 +590,8 @@ export type ToolCardOutcome =
   | "unknown";
 
 export type ChatGoalMutationAction = { goalId: string } & (
-  | { action: ChatGoalAction }
+  | { action: Exclude<ChatGoalAction, "resume"> }
+  | { action: "resume"; note?: string }
   | { action: "edit"; objective: string }
   | { action: "replace"; objective: string; expectedRunId: string; expectedGoalUpdatedAt: number }
 );

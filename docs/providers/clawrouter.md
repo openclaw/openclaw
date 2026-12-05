@@ -249,6 +249,26 @@ vectors of any other size. Omit it for the model's native size. A forbidden or
 unknown model fails with the router's HTTP error; `fallback: "none"` prevents
 cross-provider recovery. These settings do not add image or audio embeddings.
 
+For native Bedrock text embeddings, select the exact `bedrock/<upstream-model>`
+catalog identity, such as `bedrock/amazon.titan-embed-text-v2:0`. The bridge
+requires a recent proxy-key catalog with the `aws-bedrock` provider, `embed_text`
+endpoint, POST `/model/${model}/invoke` route and matching `aws_bedrock.invoke`
+formats. The selected model must have only the embedding capability and match
+its declared upstream identity. Native and manifest calls use that same model;
+manifest calls include it as `pathParams.model`.
+
+Only the nine qualified Titan text, Cohere, Nova and Marengo identities are
+accepted. Profile prefixes are exact: the qualified Marengo 2.7 identity includes
+`us.`, while an undeclared regional profile, custom alias or Titan image model
+does not inherit permission. A simultaneous OpenAI-format offer cannot replace
+the Bedrock contract. These restrictions apply to routed memory embeddings;
+direct Amazon Bedrock configuration keeps its existing behavior.
+
+The router key remains the only credential sent. Missing keys do not fall back
+to AWS credentials or signing. The bridge rejects stale or foreign catalog scope,
+oversized requests, malformed vectors and partial batches without replaying a
+paid request. It forwards observed usage without inventing token counts or prices.
+
 See [Memory search](/concepts/memory-search) and
 [embedding dimensions](/reference/memory-config#provider-specific-config).
 
@@ -552,6 +572,35 @@ ClawRouter's upstream-dollar hard-budget guard and explicit policy-fixed billing
 remain distinct. Client support does not activate the source-owned declaration
 or certify Worker integration; those require the matching runtime and snapshot.
 
+### Native MiniMax H3 images
+
+The exact `minimax/MiniMax-H3-Image` and `minimax/MiniMax-H3-Image-Highspeed`
+identities require a fresh, same-key catalog offer from `minimax` with
+`image.generate`, response `minimax.h3_images`, and a matching POST route:
+
+- Generation uses `images_generations` at `/v1/images/generations` with request
+  `minimax.h3_images_generations` (native
+  `/v1/native/minimax/v1/images/generations` or manifest
+  `/v1/proxy/minimax/images_generations` with `{ body }`).
+- Editing uses `images_edits` at `/v1/images/edits` with request
+  `minimax.h3_images_edits` (native `/v1/native/minimax/v1/images/edits` or
+  manifest `/v1/proxy/minimax/images_edits` with `{ body }`).
+
+Generation and editing are advertised independently from the live catalog; a
+generation offer does not enable editing. Requests support 1 to 10 images,
+`png`/`jpeg`/`webp` output formats, `1K`/`2K`/`4K` resolution (`area`),
+bounded `X:Y` aspect ratios (1..300, up to 3:1), or explicit `WxH` sizes
+(655,360 to 20,000,000 pixels, up to 3:1, mutually exclusive with aspect ratio
+and resolution). Editing accepts up to 16 inline PNG, JPEG, or WebP references
+(4 MiB decoded each, 8 MiB total edit JSON) and defaults to a 610 s timeout for
+high-resolution renders.
+
+Only inline `b64_json` image responses are accepted; remote result `url`
+entries, redirects, non-200 responses, and non-zero `base_resp.status_code`
+values fail closed without retrying. Only the selected ClawRouter key is used;
+upstream `MINIMAX_API_KEY` or `minimax-portal` credentials and credential-header
+overrides are never used.
+
 ## Native Gradium speech
 
 ClawRouter speech can consume a qualified, model-less Gradium offer for
@@ -601,6 +650,22 @@ closed. Only HTTP 200 with WAV/`audio/wav` or Opus/`audio/ogg` is accepted.
 Synthesis redirects are rejected, and complete binary reads retain the caller's
 deadline and the smaller of its configured audio cap and 16 MiB. No streaming, WebSocket, or live billing
 qualification is implied.
+
+## Explicit Google continuation
+
+For a qualified native Google stream, a completed `CONTINUATION` response can
+return an opaque `providerReplay` receipt. Typed transport callers can pass it as
+`GoogleContinuationOptions.googleContinuation` on a separate call with the
+original input and generation settings. The client checks the model, endpoint,
+session, profile and dispatched credential before sending the token. It does not
+start a continuation automatically or retry with an upstream key.
+
+The receipt is available only after the complete HTTP body, including when an
+SSE `DONE` marker arrives earlier. Interrupted, malformed or canceled responses
+do not supply replay evidence. The router must independently verify the original
+principal and grant and admit and settle each hop. This client support does not
+activate an unavailable model or supply a tariff. Direct Google behavior is
+unchanged.
 
 ## Quotas and usage
 
@@ -707,3 +772,59 @@ exception above applies only to that specific upstream message.
     OpenClaw usage and status surfaces.
   </Card>
 </CardGroup>
+
+## OpenCode proxy session identity
+
+For OpenCode Console and Go, the current key's catalog must grant an exact
+HTTP POST offer for the selected model and paired Chat, Responses, or Messages
+format. Provider-wide compatibility flags or a route declaration alone do not
+make a model executable. The selected native or unified URL stays bound to its
+model and proxy origin; unsupported or ambiguous offers remain unavailable.
+
+OpenClaw carries conversation identity in `x-clawrouter-session-id`. An explicit
+`x-opencode-session` overrides the automatic conversation ID. Header names are
+case-insensitive; conflicting caller, model, router, or legacy session values
+fail before dispatch. Explicit identities must contain 1–256 characters from
+`A-Z`, `a-z`, digits, `. _ ~ : / + @ = -`. Automatic conversation IDs outside
+that format use a stable, bounded hash, preserving distinct identities.
+
+Native session overrides are removed from both SDK header carriers. Static
+router and legacy session headers cannot create a shared standalone identity.
+Console calls without an identity leave it absent; the Worker creates a distinct
+standalone nonce. Go retains the native hook's host-provided turn ID fallback
+when that hook runs. Conversations never receive a random per-turn replacement.
+
+This header is attribution, not authorization. The Worker derives the upstream
+session handle from the authenticated caller, selected provider, original grant
+and credential lineage. Reusing the conversation identity with another caller
+or grant cannot authorize that grant or reuse its upstream session. The client
+continues to send only its selected proxy credential, without borrowing an
+OpenCode or Anthropic key or impersonating the OpenCode client.
+
+The bridge uses the existing transport-turn and streaming hooks, including
+simple completions. Qualified Console Responses routes use the native tool-schema
+and `web_search` alias policy, restoring tool names and dynamic-record arguments
+in stream events, final results, and replay. Qualified Go Chat routes for
+`kimi-k2.5`, `kimi-k2.6`, and `kimi-k2.7-code` remove unsupported reasoning
+from outbound replay using the native Go policy. K3 retains its reasoning replay.
+Stored messages are unchanged. Qualified Go Chat routes for
+`deepseek-v4-pro` use the native thinking and replay policy: per-call reasoning
+overrides the configured level, off/none disables thinking, and xhigh/max uses
+max effort while other enabled levels use high effort. The two Flash IDs,
+`deepseek-v4-flash` and `deepseek-v4.1-flash`, share their native policy: low maps
+to low, max to max, and other enabled levels to high. Off/none disables thinking.
+Other Go models and APIs keep their existing behavior; the bridge does not copy
+native Messages headers or first-event timers.
+
+Assistant history from the exact selected catalog model is projected to its wire
+model for that request only. Stored messages, opaque reasoning signatures, and
+foreign provider/API/model history are unchanged. Native transcript checks still
+own replay admission. After a valid offer is selected, an exact bundled model's
+reasoning boolean supplies missing reasoning support, including Qwen's Messages
+route. Explicit catalog effort metadata wins; a native false remains false.
+Unknown IDs and different APIs inherit no such fact.
+
+It adds no model families, prices, limits, or provider
+activation. Google/Gemini and WebSocket OpenCode session transports remain
+unqualified. Actual client-plus-Worker qualification is required before enabling
+new native offers; SDK fixtures alone do not establish grant binding.

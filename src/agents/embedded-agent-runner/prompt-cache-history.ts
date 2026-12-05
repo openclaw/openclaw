@@ -124,18 +124,24 @@ function fingerprintRecord(
   return fingerprint;
 }
 
+export function sameHistoryFingerprint(
+  a: PromptHistoryFingerprint,
+  b: PromptHistoryFingerprint,
+): boolean {
+  return (
+    a === b ||
+    (a.identityLength === b.identityLength &&
+      a.packed.startsWith(b.packed.slice(0, b.identityLength)))
+  );
+}
+
 export function fingerprintMessage(
   message: Message,
   previous?: PromptHistoryFingerprint,
 ): PromptHistoryFingerprint {
   const cached = messageFingerprints.get(message);
   if (cached) {
-    if (
-      previous &&
-      previous !== cached &&
-      previous.identityLength === cached.identityLength &&
-      previous.packed.startsWith(cached.packed.slice(0, cached.identityLength))
-    ) {
+    if (previous && previous !== cached && sameHistoryFingerprint(previous, cached)) {
       messageFingerprints.set(message, previous);
       return previous;
     }

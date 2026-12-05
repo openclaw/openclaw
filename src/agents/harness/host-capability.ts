@@ -19,8 +19,10 @@ import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { loadSkillLibrarySelection } from "../../skills/library/selection.js";
-import { resolveSkillResourceCandidates } from "../../skills/runtime/resource-candidates.js";
-import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
+import {
+  prepareSkillReadIndex,
+  prepareSkillReadResources,
+} from "../../skills/runtime/skill-read-index.js";
 import type { SkillEntry } from "../../skills/types.js";
 import {
   getAdmittedRunDelegatedAuthority,
@@ -70,7 +72,10 @@ import {
   resolveAgentQuestionAnswerAuthority,
   withAgentQuestionAnswerAuthority,
 } from "./host-private-capabilities.js";
-import { buildHarnessHostRequester } from "./host-requester.js";
+import {
+  buildHarnessHostRequester,
+  captureHarnessToolConstructionFacts,
+} from "./host-requester.js";
 import { bindBoundedSeed } from "./host-seed.js";
 import { bindHostSkillCatalog, prepareHostSkillLibraryResources } from "./host-skills.js";
 import { cloneHostSnapshot as cloneSnapshot } from "./host-snapshot.js";
@@ -100,7 +105,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         toolNames: Object.freeze([...attempt.runtimePluginToolGrant.toolNames]),
       })
     : undefined;
-  const githubPublicationAvailable = attempt.githubPublicationAvailable;
+  const toolConstructionFacts = captureHarnessToolConstructionFacts(attempt);
   const workSignal = getAsyncWorkSignal();
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
@@ -401,8 +406,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         ...effectiveOptions,
         readDelegationConfig,
         // Availability belongs to this prepared host, not mutable plugin inputs.
-        githubPublicationAvailable,
-        sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
+        ...toolConstructionFacts,
         // Native harnesses own creation-time listings and have no embedded prompt pin.
         githubPublicationConfigurationAware: undefined,
         // One host owns selection and launch. A plugin's mutable config or exec
@@ -425,7 +429,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         // Tool creation cannot certify the harness's additional execution gates.
         unverifiedExecutionPolicy: true as const,
       },
-      skillReadResources: resolveSkillResourceCandidates(resourceSnapshot, libraryEntries),
+      skillReadResources: prepareSkillReadResources(resourceSnapshot, libraryEntries),
     };
   };
   const bindCreatedTools = (

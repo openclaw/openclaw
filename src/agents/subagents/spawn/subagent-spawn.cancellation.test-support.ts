@@ -177,12 +177,14 @@ export function registerNativeCancellationCases(
         });
         return { handled: true };
       });
-      const requesterContext = expectDefined(
+      // Another session takes control of the ancestor: a plugin run is controlled by its requester.
+      const takeover = "agent:main:main";
+      const takeoverContext = expectDefined(
         createPluginSubagentRequesterContext({
-          sessionKey: requester,
-          origin: { channel: "telegram", to: "telegram:native-cancellation" },
+          sessionKey: takeover,
+          origin: { channel: "telegram", to: "telegram:native-cancellation-takeover" },
         }),
-        "native cancellation requester",
+        "native cancellation takeover requester",
       );
       const hookRunner = createHookRunner(plugins.registry, { catchErrors: false });
       vi.useFakeTimers({ toFake: ["setTimeout"] });
@@ -217,7 +219,7 @@ export function registerNativeCancellationCases(
           startSessionControllerInterruption({
             scope: bound.storePath,
             identities: [targetKey, getRpcSourceIdentity(target).sessionId],
-            reason: createAgentRunDirectAbortError(),
+            reason: createAgentRunDirectAbortError("rpc"),
           });
         }
         const nativeKillSpy = vi
@@ -267,15 +269,15 @@ export function registerNativeCancellationCases(
           await wait(
             hookRunner.runBeforeDispatch(
               { content: "Change ancestor control" },
-              { sessionKey: requester },
-              requesterContext,
+              { sessionKey: takeover },
+              takeoverContext,
             ),
           );
           const replacement = expectDefined(subagentRuns.get(nextRunId), "new ancestor");
           expect(replacement.generation).toBeGreaterThan(ancestor.generation!);
           expect(replacement).toMatchObject({
-            controllerSessionKey: "agent:main:main",
-            requesterSessionKey: requester,
+            controllerSessionKey: takeover,
+            requesterSessionKey: takeover,
           });
         }
         const interrupted = transition !== "before interruption";

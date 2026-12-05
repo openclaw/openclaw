@@ -147,6 +147,16 @@ Your authenticated Gateway profile is separate from `USER.md`. Open **Settings �
 
 Authenticated users can read their own profile with `operator.read`, `operator.sessions.read`, or their implied write/admin scopes, even when the shared People roster is unavailable. Refresh and reconnect read the current authenticated profile. Those same grants allow members to edit their own display name, avatar, and Git co-author credit preference without general write or administrator access. Session-only users can load avatar images by exact profile ID, so people shown in shared sessions and owner filters do not require broader directory access. This does not grant the People roster, emails, roles, or account metadata. The server checks the authenticated profile on every edit; selecting another profile ID does not grant access. Server-wide upload restrictions still apply.
 
+In authenticated Control UI chat, the agent receives the current requester’s
+verified primary GitHub login and profile URL in `requester_profile.github` when
+available, including the host for Enterprise accounts. This works for guests
+without access to the People directory. The per-message context contains only
+that requester’s public identity, not emails, credentials, roles, or other
+people’s profiles. It does not grant GitHub or Gateway permissions; publication
+still checks current authority separately. Unlinked or unverified requesters
+receive no GitHub identity, and names or profile IDs pasted into a message cannot
+establish one.
+
 ### Member and administrator controls
 
 | Members control for themselves                                   | Administrator or verified-provider controls                                |
@@ -198,7 +208,7 @@ On GitHub rate limits, the Gateway shares a cooldown across requests using the a
 
 Without operator roles, identity lookup runs after WebSocket sign-in, so connection status and other identity-independent reads remain available. Profile and session work waits for the lookup. The same verified bindings keep working during a retryable GitHub outage. Otherwise, a Cloudflare or GitHub rate limit, or a network failure, returns retryable unavailability; a GitHub rate limit names its cause and carries GitHub's reset deadline. It does not expose a mutable alias or remove a previously verified account. A later request, connection, or Profile refresh retries the lookup. GitHub login renames are reconciled by numeric account id so profile history and preferences stay attached to one person.
 
-An administrator can explicitly link profiles belonging to the same person through `users.linkEmail` or `users.merge`. A completed profile merge retains all verified GitHub accounts and their sign-in aliases. Either account resolves the same person, avatar, preferences, and mention Inbox. The target profile keeps its primary GitHub account for public identity and Git credit; an unverified target inherits the source primary. Signing in through a secondary account does not change that choice or its credit preference. People are never merged automatically by matching names.
+An administrator can explicitly link profiles belonging to the same person through `users.linkEmail` or `users.merge`. A completed profile merge retains all verified GitHub accounts and their sign-in aliases. Either account resolves the same person, avatar, preferences, and mentions. The target profile keeps its primary GitHub account for public identity and Git credit; an unverified target inherits the source primary. Signing in through a secondary account does not change that choice or its credit preference. People are never merged automatically by matching names.
 
 The primary account uses a nullable field in the existing profile table without advancing the database schema version. **Downgrade risk:** no schema-version bump blocks older builds from using this state. Their single-account writers can discard secondary account links or split the person again. Re-upgrading does not reconstruct discarded links; an administrator must explicitly relink the profiles. Keep a backup before downgrading.
 
@@ -344,6 +354,19 @@ All three Gateway methods require `operator.admin`:
 | `users.listChannelIdentities` | `profileId`             | `links` for that profile                  |
 | `users.unlinkChannelIdentity` | `profileId`, `identity` | `removed`                                 |
 
+Administrators can also create these links without calling the methods directly:
+
+- Approving a DM access request in **Settings → Channels → DM access requests**
+  with **Link to person** set to **This is me** or another person. The sender
+  proved control of the account by sending the DM. See
+  [Approve from the Control UI](/channels/pairing#approve-from-the-control-ui).
+- Choosing **Set up my operator account** during Control UI channel setup while
+  signed in with an administrator profile, then confirming the link to that
+  profile. See
+  [Set up an owner without DM pairing](/channels/pairing#set-up-an-owner-without-dm-pairing).
+
+DM allowlists never create links.
+
 For example, the `identity` object for a Discord user is:
 
 ```json
@@ -355,6 +378,8 @@ For example, the `identity` object for a Discord user is:
 ```
 
 Use the exact configured account ID and immutable sender ID. An identical sender ID on another account is a different binding. Repeating the same link is safe. A link already owned by another profile must first be explicitly unlinked from that profile. Unlinking also checks the expected profile, so a stale request cannot remove someone else's binding. The shared **Owner** profile is not a person and cannot receive these links.
+
+A linked person can opt in to receive Control UI notifications as direct messages on that account. Each account stays off until they turn it on under **Settings → Notifications → Chat apps**, and every message rechecks the link, the person's current role, and their session access first. See [chat app notifications](/web/notifications#receive-notifications-in-chat-apps).
 
 Links follow explicit profile merges and the surviving profile's current role. Linking does not rename or merge people, rewrite transcript attribution, assign session ownership, or change session visibility. Permission resolution separately checks the trusted incoming sender and the linked person's current authority.
 
@@ -383,6 +408,39 @@ or renewed invitation does not authorize a new request on the original grant.
 See [Restart handoff](/cli/update/how-updates-run#restart-handoff).
 
 Channel policies and explicit command allowlists still apply, including to native commands. Cosmetic profile changes do not cancel an authorized request; changing its identity link or role requires a fresh request.
+
+### Connect your own channel account
+
+A signed-in person can link their own channel account from **Profile → Channel accounts** in the Control UI, without an administrator. The list shows every configured channel account and any accounts already linked to you.
+
+1. Click **Connect** next to the channel account. The Gateway issues a single-use code, such as `ABCD-EFGH`, bound to your profile and that exact channel account.
+2. In a direct message to the bot on that account, send `link ABCD-EFGH` as the whole message. The hyphen and letter case are optional.
+3. The bot confirms the link. The message does not start an agent turn, and the new link appears in your profile.
+
+Click **Remove** to delete your own link on an account.
+
+The proof is the sender's ability to send the code from the account itself:
+
+- Codes expire after 10 minutes and work once. Issuing a new code for the same account replaces the previous one. Each profile can request five codes per 15 minutes.
+- Codes live in Gateway memory. Restarting the Gateway invalidates every outstanding code.
+- Only direct messages redeem a code. A code posted in a group or channel conversation is spent without linking anything; the message is handled normally.
+- The code is accepted only from senders the channel's existing access policy already admits, such as `dmPolicy` allowlists or approved pairing. A sender the policy blocks never reaches the code check. With an open direct-message policy, anyone who obtains the code can redeem it, so don't share it.
+- The channel must verify the sender's immutable native ID at ingress. Otherwise the bot replies that it can't verify the account and links nothing.
+- The link uses the native sender ID on the account that received the message, never a display name or a pasted ID.
+- A sender already linked to a profile is refused; the link is never moved. Remove the existing link first.
+- The shared **Owner** profile can't issue or redeem codes.
+
+A linked account acts with your permissions. If your role includes `operator.admin`, the linked account also receives channel-owner authority, as described above. The Control UI states this next to the list.
+
+These operations use the `users.channelIdentity` method, which requires `operator.sessions.read` on your own authenticated profile and never accepts a target profile:
+
+| `action`     | Parameters               | Result                                                           |
+| ------------ | ------------------------ | ---------------------------------------------------------------- |
+| `status`     | optional `channelId`     | `accounts` with `channelId`, `label`, `accountId` and your links |
+| `code`       | `channelId`, `accountId` | `status: "pending"`, `code`, `expiresAt` (epoch milliseconds)    |
+| `disconnect` | `channelId`, `accountId` | Removes your links and any outstanding code on that account      |
+
+Without `channelId`, `status` covers every configured channel. Discord can also use its browser sign-in actions (`start`, `poll`, `cancel`) when that sign-in is configured.
 
 These records use the existing shared-state identity table without changing its schema version. Older builds ignore the channel binding namespace; downgrading disables this recognition without converting the links into login accounts. Upgrading does not guess or backfill channel identities. Administrators can inspect and remove the links through the same methods after upgrading again.
 
@@ -478,6 +536,8 @@ The requesting turn retains its original permission ceiling and current-access c
 The composer shows either unpublished branch changes or PR rows. New changes replace earlier PR history, including changes made after merging on the same branch. The account arrow appears only while publication is idle and the account selection is unlocked. Publication recovery stays inside an unpublished branch row. When PR rows are visible, recovery appears separately because a session publication attempt does not necessarily belong to any listed PR. Failed attempts use a collapsed **Publication attempt failed** disclosure; expand it to inspect the original account, error, and recovery actions. When OpenClaw verifies that a failed shared attempt’s accepted changes are already published in the matching PR, it stops offering that obsolete failure as recovery—even after reloading or starting later work. The historical receipt remains unchanged and can still be read explicitly. Unpublished or unverified changes retain their failure; refreshing a receipt never retries publication. Pending status and confirmation details remain expanded. Successful publication shows a compact PR link until GitHub metadata supplies the normal PR row; it does not add a separate publication card.
 
 If the Gateway rejects the selected account before accepting the first publication request, choose **Refresh publication**, review the current account, then explicitly publish again. An unknown outcome keeps the original account and request locked. For shared publication, **Refresh publication** looks up the receipt using the original invocation key; finding no receipt does not prove that the request never ran. **Retry publication** replays that same request without duplicating its effects. It does not switch accounts or start a new publication.
+
+When Git rejects a push and OpenClaw verifies that the remote branch stayed unchanged, the receipt explains recognized reasons, such as a missing release note or a protected branch. If a remote hook rejects a push for an unknown reason, the receipt directs you to the repository’s push requirements. For transport failures, the receipt can include a recognized cause such as an HTTP status or a certificate error. OpenClaw does not copy raw Git output or hook messages into these receipts.
 
 Publication state survives navigation between chats, including when an inactive chat pane is unloaded. Split panes showing the same chat share its publication progress and retry. The page retains up to 32 publication attempts within the current authenticated Gateway connection. At capacity, existing retries remain available. Dismiss a completed PR row, or select **Choose a new publication** after a failed attempt, before starting another. Read-only operators can dismiss an observed completed result without publishing or confirming anything.
 

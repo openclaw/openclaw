@@ -912,7 +912,11 @@ export async function ensureOnboardingPluginInstalled(
       );
     }
     await notePluginInstallFailure(params, installedSource.spec, result.error);
-    if (localPath && isUnavailablePluginSource(installedSource.source, result)) {
+    if (
+      localPath &&
+      params.promptLocalFallback !== false &&
+      isUnavailablePluginSource(installedSource.source, result)
+    ) {
       const fallback = await prompter.confirm({
         message: t("wizard.plugins.useLocalPluginPathInstead", {
           path: sanitizeTerminalText(localPath),
@@ -934,4 +938,3 @@ export async function ensureOnboardingPluginInstalled(
     );
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

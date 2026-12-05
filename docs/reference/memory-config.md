@@ -28,7 +28,7 @@ This page lists every configuration knob for OpenClaw memory search. For concept
   </Card>
 </CardGroup>
 
-All shared memory settings live under top-level `memory` in `openclaw.json`. Search defaults use `memory.search`; per-agent search overrides use `agents.entries.*.memory.search`.
+In `openclaw.json`, `memory` holds shared settings. `agents.entries.*.memory.search` overrides `memory.search`; switching providers uses the new provider's model defaults.
 
 <Note>
 For the recommended personal-agent workflow, use
@@ -106,16 +106,16 @@ does not open the memory index, download a local model, or re-index your files.
 Ollama and LM Studio use their running servers and already-downloaded embedding
 models; see [interactive memory setup](/cli/configure#memory-section).
 
-| Key        | Type      | Default          | Description                                                                                                                                                                                                                                                                                         |
-| ---------- | --------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`  | `boolean` | `true`           | Enable or disable memory search                                                                                                                                                                                                                                                                     |
-| `provider` | `string`  | `"openai"`       | Embedding adapter ID such as `bedrock`, `deepinfra`, `gemini`, `github-copilot`, `local`, `mistral`, `ollama`, `omlx`, `openai`, `openai-compatible`, or `voyage`; may also be a configured `models.providers.<id>` whose `api` points at a memory embedding adapter or OpenAI-compatible model API |
-| `model`    | `string`  | provider default | Embedding model name                                                                                                                                                                                                                                                                                |
-| `fallback` | `string`  | `"none"`         | Fallback adapter ID when the primary fails                                                                                                                                                                                                                                                          |
+| Key        | Type      | Default          | Description                                                                                                                                                                                                                                                     |
+| ---------- | --------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`  | `boolean` | `true`           | Enable or disable memory search                                                                                                                                                                                                                                 |
+| `provider` | `string`  | `"openai"`       | Embedding adapter ID from [Supported embedding providers](/concepts/memory-builtin#supported-embedding-providers), `openai-compatible`, or a configured `models.providers.<id>` whose `api` points at a memory embedding adapter or OpenAI-compatible model API |
+| `model`    | `string`  | provider default | Embedding model name                                                                                                                                                                                                                                            |
+| `fallback` | `string`  | `"none"`         | Fallback adapter ID when the primary fails                                                                                                                                                                                                                      |
 
 When `provider` is not set, OpenClaw uses OpenAI embeddings. Set `provider`
-explicitly to use Bedrock, DeepInfra, Gemini, GitHub Copilot, Mistral, Ollama,
-Voyage, a local GGUF model, or an OpenAI-compatible `/v1/embeddings` endpoint.
+explicitly to select another [embedding provider](/concepts/memory-builtin#supported-embedding-providers)
+or an OpenAI-compatible `/v1/embeddings` endpoint.
 Legacy configs that still say `provider: "auto"` resolve to `openai`.
 The provider sentinels `none` and `auto`, and fallback `none`, are case-insensitive.
 Custom provider IDs retain their spelling; config writes keep authored casing and environment references.
@@ -355,6 +355,11 @@ server does not expose tags or a digest, as with some embedding-only proxies,
 OpenClaw retains the configured model and endpoint identity. Run
 `openclaw memory reset` after retargeting an alias on those servers, then index
 again to avoid reusing vectors from the previous model.
+Connection failures, timeouts, and server errors from `/api/tags` instead report
+Ollama as unavailable; they do not change the index identity. Only HTTP 404/405
+or a successful response without a matching model digest use the digest-less identity.
+A proxy returning HTTP 501 for an unsupported route is reported as unavailable.
+The error shows the server origin and `/api/tags`, not credentials or private proxy paths.
 
 ## Provider-specific config
 
@@ -380,7 +385,7 @@ again to avoid reusing vectors from the previous model.
     `gemini-embedding-2` can trigger the same pause even when you do not edit the
     configuration. Before 2026.8.1, the stable model's dimension was
     omitted from index identity whether `outputDimensionality` was absent or
-    explicitly set. From 2026.8.1 ([#128716](https://github.com/openclaw/openclaw/pull/128716)),
+    explicitly set. From 2026.8.1,
     an absent setting resolves to 3072, while an
     explicit setting between 128 and 3072 becomes part of the identity. The
     default `gemini-embedding-001` keeps its existing identity when this setting
@@ -440,9 +445,9 @@ again to avoid reusing vectors from the previous model.
     }
     ```
 
-    OpenClaw checks every returned vector against the requested size. When an endpoint returns a different size, the request fails with `expected <requested> dimensions, got <returned>` instead of storing those vectors under the requested size. The failure is not retried or split into smaller batches. Some servers ignore `dimensions` and always return the model's native size; for those, remove `outputDimensionality` or use a runtime that honors it. The managed `local` provider instead truncates the native vector to the requested size and L2-normalizes it locally. Use a model that supports this projection; requesting more dimensions than the model returns fails.
+    These endpoints must return vectors of the requested size. Otherwise OpenClaw fails with `expected <requested> dimensions, got <returned>` without storing them, retrying, or splitting the batch. If the server ignores `dimensions`, omit the setting for native vectors or use a runtime that honors it. The `local` and `ollama` providers truncate and L2-normalize native vectors instead. Use a model that supports this projection; requests above its native size fail.
 
-    `outputDimensionality` is part of the index identity. After changing or removing it, rebuild with `openclaw memory index --force --agent <id>`. Also rebuild existing managed-local indexes if they were created with `outputDimensionality` but still contain native-size vectors.
+    The `lmstudio` provider warns at initialization and keeps native vectors; changing or removing the setting needs no rebuild. For providers that apply `outputDimensionality`, it changes index identity: rebuild with `openclaw memory index --force --agent <id>` after changing or removing it. Also rebuild managed-local indexes that kept native vectors despite this setting.
 
   </Accordion>
   <Accordion title="Bedrock">

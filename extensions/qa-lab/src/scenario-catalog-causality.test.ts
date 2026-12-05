@@ -248,9 +248,10 @@ describe("qa scenario catalog causality", () => {
     "asserts the complete memory tool chain before %s delivery",
     (scenarioId, immediate, durable) => {
       const { actions } = flowFixture(scenarioId);
+      const threaded = scenarioId === "thread-memory-isolation";
       const outboundIndex = durable
         ? callIndex(actions, "waitForCondition", "durableChannelLifecycle")
-        : callIndex(actions, "waitForOutboundMessage");
+        : callIndex(actions, threaded ? "waitForCompletedQaReply" : "waitForOutboundMessage");
       const requestCollectionIndex = !immediate
         ? callIndex(actions, "waitForCondition", "scenarioRequests")
         : actions.findIndex((action) => matchesAction(action, { set: "scenarioRequests" }));
@@ -283,6 +284,29 @@ describe("qa scenario catalog causality", () => {
       }
     },
   );
+
+  it("rejects a repeated memory_search that appears at thread reply completion", async () => {
+    const { scenario, actions } = flowFixture("thread-memory-isolation");
+    const afterAnswer = actions.slice(assertionIndex(actions, "finalRequest.toolOutputCallId") + 1);
+    const finalRequest = { cursor: 3, sessionId: "thread" };
+    const replay = {
+      cursor: 4,
+      sessionId: finalRequest.sessionId,
+      plannedToolName: "memory_search",
+    };
+    let completed = false;
+    const result = runActions(scenario.id, afterAnswer, {
+      env: { mock: { baseUrl: "http://mock.invalid" } },
+      finalRequest,
+      outboundStartIndex: 0,
+      fetchJson: () => (completed ? [replay] : []),
+      waitForCompletedQaReply: () => {
+        completed = true;
+        return { text: scenario.execution.config?.expectedNeedle };
+      },
+    });
+    await expect(result).rejects.toThrow(/unexpected provider work .*memory_search/);
+  });
 
   it.each(["memory-tools-channel-context", "agent-progress-evidence"])(
     "isolates %s durable lifecycle evidence by account",

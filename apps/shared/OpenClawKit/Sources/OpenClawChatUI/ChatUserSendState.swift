@@ -38,7 +38,8 @@ struct ChatUserSendPresentation {
         case .queued:
             self.phase = viewModel.healthOK ? pending : .queued
         case .sending:
-            self.phase = message.content.contains(where: \.isInlineAttachment) ? .uploading : pending
+            self.phase = viewModel.healthOK && message.content.contains(where: \.isInlineAttachment)
+                ? .uploading : pending
         case .confirming:
             self.phase = pending
         case let .failed(reason):

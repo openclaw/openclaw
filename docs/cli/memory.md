@@ -96,6 +96,10 @@ configured, falls back to the default agent.
 | `--json`    | Print JSON.                                                                                                                                                                                                                                                                       |
 | `--verbose` | Emit detailed per-phase logs.                                                                                                                                                                                                                                                     |
 
+With `--index`, the embedding probe runs before indexing. In JSON, `embeddingProbe`
+records that check; `status.vector.semanticAvailable` reports readiness after indexing
+when known.
+
 With local llama.cpp embeddings, `--deep` and `--index` also show available
 server, model, capability, and endpoint diagnostics.
 
@@ -154,6 +158,14 @@ command reports the resolved workspace path and that nothing was indexed, and
 leaves the missing `memory/` directory for the first memory write to create.
 An index request that joins an active pass also processes newly observed
 memory-file changes before reporting completion.
+
+`memory index` and `memory status --index` report indexing failures and exit with
+code 1, including local embedding failures recorded during the sync. When a
+configured embedding fallback takes over, explicit indexing finishes rebuilding
+with that provider before reporting success. Keyword-only indexing still succeeds.
+If vectors are enabled but unavailable, `memory index` warns that vector recall
+is degraded. Background keyword-search fallback is unchanged.
+
 Internal Active Memory recall, dreaming-narrative, cron, and heartbeat session transcripts are
 excluded from indexing, including retained compressed narrative archives whose
 original sessions are no longer active. Sessions previously selected by
@@ -610,10 +622,21 @@ cleared.
 keeping each bounded batch in its own transaction. Human and JSON output report
 per-batch progress plus total batches, candidates, and staged entries. A
 successful apply followed immediately by preview therefore reports zero new
-candidates. It writes only the session corpus under `memory/.dreams/`, short-term
+candidates. A retry reuses corpus lines that were written before an interruption
+and finishes importing the remaining messages. It writes only the session corpus under `memory/.dreams/`, short-term
 staging state, and reversible diary entries in `DREAMS.md`. It never writes
 `MEMORY.md` or `USER.md`; durable promotion remains a separate `memory promote`
 or dreaming decision. `--rem` and `--apply` are mutually exclusive.
+
+Backfill groups eligible lines from a SQLite session and its retained archives
+by session, entry ID, and rendered content. Distinct turns can have the same
+text and timestamp. An edit to a staged turn can contribute its corrected text.
+
+Imports from 2026.11.12 recorded transcript positions and text hashes without
+entry IDs. If a turn matches an older import and its identity is uncertain,
+backfill leaves it in the transcript and reports that it was left out. New
+messages can still be imported. Use `--json` to see the source and first
+matching line.
 
 Both writing modes record diary origins before publishing text, so a later
 apply failure does not leave untraceable diary quotations. REM keeps only the

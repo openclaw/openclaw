@@ -295,7 +295,12 @@ describe("browser control server", () => {
         ok: true,
         ...result,
       });
-      expect(pw(mock)).toHaveBeenCalledWith({ cdpUrl: state.cdpBaseUrl, targetId, ...options });
+      expect(pw(mock)).toHaveBeenCalledWith({
+        cdpUrl: state.cdpBaseUrl,
+        cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
+        targetId,
+        ...options,
+      });
     }
   });
 
@@ -322,6 +327,7 @@ describe("browser control server", () => {
       expect(cdpMocks.snapshotAria).toHaveBeenCalledWith({
         wsUrl: "ws://127.0.0.1/devtools/page/abcd1234",
         limit: 25,
+        lookup: expect.any(Function),
       });
     },
   );

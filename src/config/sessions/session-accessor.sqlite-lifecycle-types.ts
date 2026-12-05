@@ -68,6 +68,7 @@ export type SessionEntryDeletionPlanResult =
         current: SqliteLifecycleTargetSnapshot[number];
         entryPlans: SessionStateDeletePlan[];
         historicalGenerationIds: string[];
+        admissionSessionIds: string[];
         targetSnapshot: SqliteLifecycleTargetSnapshot;
       };
     };
@@ -268,6 +269,7 @@ export type SqliteSessionReclamationPlan =
       kind: "archive-publish-prepare";
       archiveDirectory: string;
       requested: readonly Pick<TranscriptArchivePublishPlan, "sessionId" | "generation">[];
+      recoverySessionKeys?: readonly string[];
     })
   | (SessionReclamationPlanBase & {
       kind: "archive-publish-record";
@@ -372,7 +374,7 @@ export type SessionEntryMaintenancePlan = SessionEntryMaintenanceCounts & {
   /** An exhaustive over-cap scan found only durable protection, without runtime/recent guards. */
   durableNoCandidates?: true;
   /** Exact rows written by planning; parent publication must not rescan the store. */
-  archivedEntries: Array<{ sessionKey: string; sessionId?: string }>;
+  archivedEntries: Array<{ sessionKey: string; sessionId?: string; hasWorktree?: true }>;
   entryRemovals: SessionEntryRemovalPlan[];
   stateDeletePlans: SessionStateDeletePlan[];
 };

@@ -1,19 +1,13 @@
-import { wrapExternalContent } from "openclaw/plugin-sdk/security-runtime";
-
 export function renderDirectoryText<T>(params: {
   entries: readonly T[];
   project: (entry: T) => Record<string, unknown>;
-  render: (visible: readonly string[]) => { manifest: string; text: string };
+  render: (visible: readonly string[]) => string;
   fallback: string;
 }): string {
   const visible: string[] = [];
   const render = () => {
-    const { manifest, text } = params.render(visible);
-    const wrapped = wrapExternalContent(text, { source: "unknown" });
-    // Keep complete paths unchanged by sanitization and count the wrapper in the budget.
-    return wrapped.includes(manifest) && Buffer.byteLength(wrapped, "utf8") <= 8192
-      ? wrapped
-      : undefined;
+    const text = params.render(visible);
+    return Buffer.byteLength(text, "utf8") <= 8192 ? text : undefined;
   };
   let text = render();
   for (const entry of params.entries) {
@@ -24,5 +18,5 @@ export function renderDirectoryText<T>(params: {
     }
     text = candidate;
   }
-  return text ?? wrapExternalContent(params.fallback, { source: "unknown" });
+  return text ?? params.fallback;
 }

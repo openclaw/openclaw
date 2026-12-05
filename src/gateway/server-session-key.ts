@@ -1,13 +1,13 @@
-import { AgentSelectionRequiredError, resolveDefaultAgentId } from "../agents/agent-scope.js";
+import { AgentSelectionRequiredError, resolveSoleAgentId } from "../agents/agent-scope.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.types.js";
-import { resolvePersistedSessionStoreOwner } from "../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../sessions/session-id-resolution.js";
 import { resolveChatRunOwnerAgentId } from "./chat-run-owner.js";
+import { tryResolveRunLookupAgentId } from "./session-request-agent.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
 
@@ -53,10 +53,8 @@ export function resolveSessionForRun(
     }
   }
   const cfg = getRuntimeConfig();
-  const storeOwner = explicitAgentId ? undefined : resolvePersistedSessionStoreOwner(cfg);
   const requestedAgentId =
-    explicitAgentId ??
-    (storeOwner?.kind === "configured" ? storeOwner.agentId : resolveDefaultAgentId(cfg));
+    explicitAgentId ?? tryResolveRunLookupAgentId(cfg) ?? resolveSoleAgentId(cfg);
   if (
     cached &&
     (!context?.agentId?.trim() || cachedAgentId === requestedAgentId) &&

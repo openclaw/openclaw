@@ -40,7 +40,11 @@ struct ChatDictationActivityRow: View {
                                 .frame(minWidth: 44, minHeight: 44)
                         }
                         .buttonStyle(.plain)
+                        #if os(iOS)
+                        .foregroundStyle(.primary)
+                        #else
                         .foregroundStyle(OpenClawChatTheme.accent)
+                        #endif
                         .accessibilityLabel("Finish dictation")
                     }
                 }

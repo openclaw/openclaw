@@ -85,7 +85,8 @@ vi.mock("../process/supervisor/index.js", async () => {
     getProcessSupervisor: () => ({
       spawn: async (input: SpawnInput) => {
         localSpawn(input);
-        const command = "argv" in input ? input.argv.join(" ") : "";
+        const command =
+          input.env?.OPENCLAW_EXEC_SCRIPT ?? ("argv" in input ? input.argv.join(" ") : "");
         const inlineOutput = ["delayed-ok", "approval-one", "approval-two", "allow-always"].find(
           (value) => command.includes(value),
         );
@@ -289,7 +290,7 @@ it.each([
     });
   if (route === "conflict") {
     await expect(run()).rejects.toThrow(
-      `exec node="node-1" conflicts with host="${host}"; omit host or use host="node" to run on this node.`,
+      `exec node="node-1" conflicts with host="${host}"; omit node to run on the configured host, or omit host or use host="node" to run on this node.`,
     );
     expect(localSpawn).not.toHaveBeenCalled();
     expect(callGatewayTool).not.toHaveBeenCalled();

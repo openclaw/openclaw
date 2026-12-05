@@ -4,7 +4,7 @@ import type { AssistantTextSnapshot } from "../gateway/agent-event-assistant-tex
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { settlesWithin } from "../shared/settle-within.js";
-import { buildCollectPrompt, previewQueueSummaryPrompt } from "../utils/queue-helpers.js";
+import { buildCollectPrompt } from "../utils/queue-helpers.js";
 import { resolveLocalRunShutdownGraceMs } from "./local-run-shutdown.js";
 
 export type LocalRunState = {
@@ -32,8 +32,8 @@ export type LocalRunState = {
     debounceMs: number;
     lastEnqueuedAt: number;
     dropPolicy: NonNullable<QueueSettings["dropPolicy"]>;
-    droppedCount: number;
-    summaryLines: string[];
+    /** Messages moved here by `drop: "summarize"`; they still reach the model whole. */
+    overflowMessages: string[];
   };
   queuedAfter?: QueuedSessionRun;
   promise?: Promise<void>;
@@ -88,16 +88,14 @@ export function timeoutSecondsFromMs(timeoutMs?: number): string | undefined {
 }
 
 export function buildLocalQueuedPrompt(queue: NonNullable<LocalRunState["pendingQueue"]>): string {
-  const summary = previewQueueSummaryPrompt(queue);
-  const prompt =
-    queue.mode === "collect" && queue.messages.length > 1
-      ? buildCollectPrompt({
-          title: "[Queued messages while agent was busy]",
-          items: queue.messages,
-          renderItem: (message, index) => `---\nQueued #${index + 1}\n${message}`,
-        })
-      : (queue.messages[0] ?? "");
-  return [summary, prompt].filter(Boolean).join("\n\n");
+  const messages = [...queue.overflowMessages, ...queue.messages];
+  return messages.length > 1
+    ? buildCollectPrompt({
+        title: "[Queued messages while agent was busy]",
+        items: messages,
+        renderItem: (message, index) => `---\nQueued #${index + 1}\n${message}`,
+      })
+    : (messages[0] ?? "");
 }
 
 export async function waitForLocalRunShutdown(promises: Promise<void>[]): Promise<boolean> {

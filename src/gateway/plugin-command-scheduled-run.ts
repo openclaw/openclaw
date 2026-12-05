@@ -319,6 +319,9 @@ export async function runPluginCommandScheduledTurn(params: {
           cfg,
           agentDir: resolveAgentDir(cfg, schedule.parent.agentId),
         });
+        if (!inference) {
+          throw new Error("Scheduled plugin command inference route or account changed.");
+        }
         assertCurrent();
         await inference.revalidate();
         assertCurrent();

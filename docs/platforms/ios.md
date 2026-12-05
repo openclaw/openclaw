@@ -23,24 +23,28 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 - Exposes node capabilities: Screen snapshot, Camera capture, Location, Talk mode, Voice wake, and opt-in Health summaries.
 - Receives `node.invoke` commands and reports node status events.
 - Browses the selected agent's workspace read-only from the Agents surface (Files): directory drill-down, syntax-highlighted text previews, image previews, and share-sheet export. No write operations; previews are size-capped by the Gateway.
-- Keeps a small read-only offline cache of recent chat sessions and transcripts per paired Gateway: cold opens paint the last known transcript immediately and refresh once the Gateway responds, recent chats stay browsable while disconnected, and reset/forget purges the protected local cache.
-- Queues text messages sent while disconnected in a durable per-gateway outbox (up to 50): queued bubbles show in the transcript, flush in order on reconnect without duplicating sends on retries, remain durable until saved history confirms the send, retry with backoff before surfacing a retry/delete action, and expire instead of sending after 48 hours offline; reset/forget clears the queue with the cache.
+- Keeps a read-only offline cache of recent chat sessions and transcripts per paired Gateway. On cold launch, the last known transcript opens immediately, and the sidebar shows the last confirmed list for the same Gateway, agent, and account: up to 50 recent sessions plus any older pinned sessions. Pins keep the Gateway's saved order. The app refreshes when the Gateway responds, and recent chats stay browsable while disconnected. **Clear Cache**, **Forget**, and **Reset Onboarding** remove the corresponding cached sessions, transcripts, and pin order.
+- Queues text messages sent while disconnected in a durable per-gateway outbox (up to 50): queued bubbles show in the transcript, flush in order on reconnect without duplicating sends on retries, remain durable until the Gateway confirms delivery or cancellation, retry with backoff before surfacing a retry/delete action, and expire instead of sending after 48 hours offline; reset/forget clears the queue with the cache.
+- If the connection drops while a message in the outbox is sending, the app can try once more after reconnecting. It uses the same message ID and attachments so the Gateway can recognize a message it already received. This automatic retry requires a Gateway that saves chat input before acknowledging it, and a message less than five minutes old. If delivery is still uncertain, the message shows **May not have sent** and offers **Try again**.
 - Long-press a queued or **Not sent** message and choose **Edit** to move its text and attachments back into the composer, below anything you already typed. Edit is unavailable while the message is sending or confirming, or when delivery is unknown, because the Gateway may already have it. If the Gateway rejects a message on its final attempt, or it expires before it was ever sent, and chat history loaded afterward on the same connection does not contain it, the message returns to an empty, visible composer automatically with a **Not sent: … Your message is back in the composer.** note; otherwise it stays **Not sent** with Edit.
 - Send text while a reply is running: tapping Send uses the Gateway's configured queue mode, and `/steer` works as a normal slash command. Touch and hold Send to use the opposite action for that message: **Steer now** when the default is Queue, or **Queue next** when it is Steer. Both choices appear if the Gateway uses another mode or does not report its default. The follow-up appears immediately with its delivery status while the current reply keeps streaming. A menu choice survives reconnect and does not change the session default. Attachments and local session reset/compact commands still wait for the current reply to finish.
 - Chat is the single text-and-voice surface. Chat actions can open the full Sessions screen without leaving Chat. In **Settings → Chat**, choose whether to show assistant reasoning and tool activity. Tap the microphone for draft dictation, open its menu to record a voice note, or use the inline Talk control for realtime voice; the Talk control animates from live microphone or playback level while listening or speaking.
 - Assistant reasoning is visible only with `/reasoning on` and the local **Show reasoning & tool activity** setting enabled. `/reasoning off` hides it after history reload and relaunch. Tool activity follows the local setting independently.
-- Sessions has **Active**, **Snoozed**, **Automations**, and **Archived** scopes. **All Sessions** includes the current agent’s existing main conversation alongside other chats; **Home** remains its permanent sidebar shortcut. Snoozed sessions stay out of the active sidebar and Overview until they wake.
+- Sessions has **Active**, **Snoozed**, **Automations**, and **Archived** scopes. **All Sessions** includes the current agent’s existing main conversation alongside other chats; **Home** remains its permanent sidebar shortcut. Snoozed sessions stay out of the active sidebar and Overview until they wake. To archive the open chat, choose **Chat actions** (•••) → **Archive**. The app returns to the main chat. Find the archived chat in **Sessions → Archived**.
 - Agent narration appears inline as each segment finishes, including after reconnect. Narration, tool activity, and the reply stay grouped in one response. Compact-width layouts hide the assistant avatar to leave more room for text; regular-width layouts keep a single top-aligned avatar. Completed standalone bubbles use sender-side tails where the avatar is hidden, and accessible reply containers retain the assistant’s name. Completed chat turns keep all assistant text and media visible in place on iPhone and iPad. Contiguous tool activity and reasoning fold into separate **Worked** disclosures between the visible parts. Collapsed headings list operation kinds and failed, blocked, skipped, or unknown outcomes; expanding a section also shows its total tool-call count. Tap one to inspect that stretch of work; loading older history keeps expanded sections open. Active or unanswered work stays expanded.
 - Chat accepts images from the photo picker, camera, Files, paste, and the iOS share sheet. Assistant-generated images render inline from short-lived Gateway artifact URLs, open in a full-screen preview, and remain available after reconnect or history reload without storing image bytes in the transcript cache. Each image's space is reserved at its final size before it loads, so the transcript does not move when it arrives, and an image already shown since the app launched draws again at once from memory. On iPhone, attachments you send sit above your message bubble, aligned to the right, as in the Control UI: one image at its own size, several as square tiles, other files as cards. Photos you sent show from the phone's copy while sending and from the Gateway's thumbnail afterward, including after a relaunch; opened full screen, each one sharpens to the original you sent. The full-screen bar shows a sent photo's file name only when it has one you chose, not a name the app made up when you picked it. A message with only attachments has no bubble. While a message is on its way it is dimmed and shows no time, and an attachment that is uploading shows a ring; when the Gateway confirms it, the time appears in the space kept for it. A message waiting behind a reply or for the connection says **Queued**; one that could not be sent says **Not sent** (tap to try again; touch and hold for Edit or Delete). The composer shows no sending line.
 - Choose **+ → File** to attach audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP archives, and Office documents from Files. Removable chips show filenames and sizes. Files use the Gateway’s advertised attachment size limits and preserve their original bytes through the durable outbox. The file limit also caps the total attachment bytes per message, counting images after resizing; attachments already in an oversized draft stay in the composer when Send rejects their combined size. For older Gateways that do not advertise limits, native chat caps non-image files and the combined attachment budget at 19,464,192 bytes (the decoded budget for a 25 MiB frame), and processed images at 5 MB after resizing. Image source reads have a separate 64 MiB cap to bound resize-input memory; a larger source photo within that cap can be sent when its resized JPEG fits the image and batch budgets. Empty or unreadable files show **Could not attach**; oversized files show **Too large to send**. Sent uploads remain visible after history refresh; sent photos load as thumbnails, while downloading other inbound uploads from native history is not supported yet. Recorded voice notes keep their separate recording flow.
-- If a file or video selected in native chat shows **Too large to send** while loading, it has not been attached. Check for its filename chip or thumbnail before sending any accompanying text; a later Send can send the text without the rejected selection. Reduce the file size or choose a smaller file, then select it again. Draft preservation on Send applies to attachments that were successfully added to the composer.
+- When you pick a video from Photos, the app sends the original if it fits. Otherwise it tries a compressed copy of the whole video, first at up to 1080p and then at up to 720p. If neither fits, the app shows the original size and the space left for attachments in the message. Files from **+ → File** keep their original bytes. A rejected selection has not been attached. Check for its filename chip or thumbnail before sending any accompanying text; a later Send can send the text without the rejected selection. Remove other attachments and select the video again, or choose a smaller one. Draft preservation on Send applies to attachments that were successfully added to the composer.
 - Assistant file attachments have a **Download file** action. Tap it to fetch the managed file and open the system share sheet, where you can choose **Save to Files** or another app. Downloads use the current Gateway connection and its scoped artifact access; an expired or removed file must be sent again. Documents are limited to 100 MB.
 - Dictation shows when it is starting and listening, a live microphone waveform, and the words recognized so far. Tap **Done** to add the transcript to your draft or **Cancel** to discard it. Attachments show **Preparing attachments…** while loading and **Sending attachments…** during delivery; failed photo loads show an error so you can select them again.
 - Preserves Markdown paragraph breaks, including before lists and while responses are streaming.
 - Renders completed Mermaid code fences as inline diagrams, with source/copy controls and a full-screen zoomable preview. Diagram rendering uses bundled assets and works offline.
 - Press and hold any message for its actions: **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen** (assistant replies), and **Open Full Message** for a shortened reply. A held reply shows its opening lines above the menu, not a shrunken copy of the whole reply. **Select Text** opens the message in a native text view to select any span. Under a reply there is only its time, and its reactions when it has some. Code fences show a copy button that copies the raw code.
+- Press and hold an earlier message you sent and choose **Rewind to Here** to edit and resend it. Rewind restores that message’s text and images together. If you edit the text while waiting, the conversation still rewinds, but your draft stays in the composer. Adding an image without editing the text does not cancel the restore.
 - **Settings** in the sidebar opens native app settings. **Advanced** opens the Dashboard settings with full Gateway access.
 - Speaks assistant messages on demand: press and hold a reply and choose **Listen**. The app plays supported Gateway `tts.speak` clips with the configured TTS provider and falls back to on-device speech when Gateway audio is unavailable or unplayable. Playback stops on session switch or backgrounding.
+
+Open **Automations** in the sidebar to schedule a task for the selected agent. When the agent has none yet, the list offers a few examples, such as a morning briefing or a weekly review; tapping one opens **New automation** already filled in, and examples that need a tool the agent lacks are hidden. Describe what the agent should do, choose when it runs and the chat to run in, then tap **Create**; the Gateway names the automation from its prompt. Open an existing automation from this list, the agent profile, chat details, or an automation link in a chat to edit it, pause it, run it now, see its run history, or delete it. **Open in Dashboard** opens advanced settings for options such as delivery and event triggers.
 
 ## Chat text size
 
@@ -58,15 +62,18 @@ Icon glyphs stay within their controls while chat text continues to scale.
 
 ## Model sign-in
 
-Open the model menu in the chat composer and choose **Model sign-in**. The menu
-remains available during a response, while session settings are saving, and when
-no models are listed. Model choices still respect their existing permission and
-busy-state restrictions; opening sign-in does not grant permission to change them.
+Open the model picker in the chat composer. Choose a provider's **Sign in** or
+**Sign in again** action, or choose **Provider accounts** to manage connections.
+The picker remains available during a response, while session settings are saving,
+and when no models are listed. Model choices still respect their existing permission
+and busy-state restrictions; opening sign-in does not grant permission to change them.
 
-When the selected model cannot send because its credentials are missing or invalid,
-a **Model sign-in** link also appears beside the composer. The link stays available
-when camera or voice-note capture replaces the model menu. Provider authentication
-and Gateway permissions are unchanged.
+When the selected model's credentials block an online send, the warning remains visible
+and Send stays disabled. Tapping the model chip then opens **Provider accounts**
+directly; **Back** returns to the model list. While Talk or a voice-note recording
+hides the model chip, a **Sign in** or **Sign in again** link under the composer opens
+the same page. Drafts routed through the durable queue are not blocked by this
+model-availability check. Provider authentication and Gateway permissions are unchanged.
 
 ## Settings
 
@@ -96,8 +103,9 @@ before using the quick picker. It does not move drafts to another Gateway.
 **Needs approval** marks sessions with an approval waiting. A dot on the
 sidebar button signals that another session needs approval. Open that session
 to review the card above the composer. Requests without a known session are
-available in **Settings → Approvals**. Gateway administration approvals still
-open their Dashboard review page.
+available in **Settings → Approvals**. For a change proposed by the system agent,
+tap **Review approval** to read the proposal on iPhone. You can allow it once,
+deny it, or tap **Done** to leave it pending.
 
 A question icon opens a preview without switching chats. The agent and section
 headings summarize questions from their sessions, including those outside the
@@ -152,7 +160,6 @@ navigation chrome:
 | Instances           | `/settings/devices`       |
 | Dreaming            | `/settings/memory/dreams` |
 | Usage               | `/usage`                  |
-| Automations         | `/automations`            |
 
 These pages require the same connected `operator.admin` session as Settings.
 Without that access, they show the native Gateway connection guidance. Instances
@@ -226,6 +233,14 @@ request for agent dispatch, not after the agent finishes. Rejected messages and
 attachments leave the draft in the sheet with an error so you can correct it.
 The Gateway limits share message text to 20,000 UTF-16 code units.
 
+A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to
+`agent.request` by default. Sessions bound to a device folder still accept images
+only. The Gateway applies both the chat upload limit (`agents.defaults.mediaMaxMb`)
+and the document limits (`gateway.http.endpoints.responses.files`). It returns
+`unsupported_attachment_type` for an unsupported document and `attachment_too_large`
+for one over the size limit. The OpenClaw iOS share extension does not offer
+documents yet.
+
 Older Gateways return an acknowledgement without confirming admission. The
 extension keeps the draft and asks you to check OpenClaw before retrying and
 update the Gateway. That request might already have been accepted: retries are
@@ -249,8 +264,8 @@ Tomorrow. Each preset shows its local wake time.
 The **Snoozed** scope shows **Wakes** and the scheduled time. Long-press a
 snoozed row and choose **Wake session** to bring it back early. A session also
 wakes when its deadline arrives, a real inbound message arrives, or an agent
-run completes. Pinning or archiving clears its snooze. Protected main sessions,
-child/subagent sessions, and archived sessions cannot be snoozed.
+run completes. Pinning or archiving clears its snooze. Child sessions can be snoozed independently of their parent.
+Protected main sessions and archived sessions cannot be snoozed.
 
 Cached snoozed sessions remain browsable offline under the **Snoozed** scope.
 

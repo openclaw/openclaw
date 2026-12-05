@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import path from "node:path";
 import { Check } from "typebox/value";
 import { annotationEvidence, annotationProblems } from "./annotations.js";
+import { isOccurrencePeriod, readClaimOccurrence } from "./claim-occurrence.js";
 import {
   EvidenceInspector,
   fileStamp,
@@ -10,7 +11,7 @@ import {
 } from "./evidence-files.js";
 import { readText, parseYaml, safeRoot } from "./files.js";
 import { RECORD_MAX_BYTES, AUXILIARY_MAX_BYTES } from "./limits.js";
-import { carryLinkExtraction, resolveLinks } from "./markdown-links.js";
+import { carryLinkExtraction } from "./markdown-links.js";
 import { linkTargets, mergeProblem } from "./merge.js";
 import {
   approvedRecall,
@@ -20,6 +21,7 @@ import {
   type Recall,
   type Scope,
 } from "./model.js";
+import { occurrenceEvidence, occurrenceExcerptDigest } from "./occurrence-evidence.js";
 import {
   bundledOntology,
   parseOntology,
@@ -27,7 +29,9 @@ import {
   inferType,
   type OntologySource,
 } from "./ontology.js";
+import { documentLinkReader } from "./page-citations.js";
 import { sampleVaultRoot } from "./plugin-files.js";
+import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { eligible } from "./retrieval.js";
 import { digest, MAX_ENTRIES } from "./scan-primitives.js";
 import type { ScanResult } from "./scan-result.js";
@@ -95,11 +99,9 @@ export class VaultScanner {
     private readonly cache?: ScanCache,
   ) {}
   private read(relative: string) {
-    return readText(
-      this.root,
-      relative,
-      relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES,
-    );
+    return readText(this.root, relative, {
+      maxBytes: relative.endsWith(".md") ? RECORD_MAX_BYTES : AUXILIARY_MAX_BYTES,
+    });
   }
   /** Current catalog. Reuses the cached scan when no record, ontology or cited
    * file changed; otherwise scans, observes and caches a frozen result. Overlay
@@ -205,6 +207,7 @@ export class VaultScanner {
       seen = new Set<string>();
     const directory = this.empty ? null : await safeRoot(this.root);
     const records: LoadedRecord[] = [];
+    const verifiedOccurrenceExcerpts = new Map<string, string>();
     const sources: OntologySource[] = [await bundledOntology(issues)];
     let visited = 0;
     const add = (file: string, code: string, message: string) =>
@@ -538,6 +541,14 @@ export class VaultScanner {
           problem("invalid-temporal", message);
         }
       }
+      const occurrence = readClaimOccurrence(m);
+      if (occurrence === null) {
+        add(
+          r.path,
+          "invalid-claim-occurrence",
+          "Repair or remove the malformed claim_occurrence block. Use YYYY or YYYY-MM for periods. An originalPeriod requires both citation and excerptSha256 as lowercase SHA-256 digests.",
+        );
+      }
       for (const message of annotationProblems(m, (id) => byId.get(id) ?? [])) {
         problem("invalid-annotation", message);
       }
@@ -564,6 +575,12 @@ export class VaultScanner {
       for (const reference of m.dependencies ?? []) {
         resolve(reference);
       }
+      const needsPassage =
+        occurrence?.originalPeriod ||
+        occurrence?.period ||
+        (m.kind === "claim" && isOccurrencePeriod(m.fields?.occurred_at));
+      const bound = needsPassage ? occurrenceEvidence(m, occurrence?.citation) : undefined;
+      let passageDigest: string | undefined;
       for (const e of [...(m.evidence ?? []), ...annotationEvidence(m)]) {
         try {
           if (!e.path.startsWith("artifacts/")) {
@@ -583,15 +600,17 @@ export class VaultScanner {
             ) {
               throw new Error("Invalid evidence line range");
             }
-            if (
-              e.quote &&
-              !lines
-                .slice(e.start_line - 1, e.end_line)
-                .join("\n")
-                .includes(e.quote)
-            ) {
-              throw new Error("Quote not found at evidence locator");
+            if (e.quote || e === bound) {
+              const passage = lines.slice(e.start_line - 1, e.end_line).join("\n");
+              if (e.quote && !passage.includes(e.quote)) {
+                throw new Error("Quote not found at evidence locator");
+              }
+              if (e === bound) {
+                passageDigest = occurrenceExcerptDigest(passage);
+              }
             }
+          } else if (e === bound) {
+            passageDigest = evidence.passageDigest(e, REMEMBER_EXCERPT_MAX_BYTES);
           } else {
             evidence.inspect(e);
           }
@@ -602,18 +621,38 @@ export class VaultScanner {
           );
         }
       }
+      if (
+        passageDigest &&
+        (!occurrence?.originalPeriod || passageDigest === occurrence.excerptSha256)
+      ) {
+        verifiedOccurrenceExcerpts.set(r.path, passageDigest);
+      } else if (occurrence?.originalPeriod) {
+        add(
+          r.path,
+          "invalid-claim-occurrence",
+          "The original period does not match its retained passage and excerpt digest.",
+        );
+      }
     }
     if (!overlay) {
       this.observe?.(records, this.scope, evidence);
     }
-    const navigable = eligible(
-      { records, recall, ontology, sources, issues, checkedAt: "" },
-      undefined,
-      false,
+    const data = {
+      records,
+      recall,
+      ontology,
+      sources,
+      issues,
+      verifiedOccurrenceExcerpts,
+      checkedAt: "",
+    };
+    const navigable = eligible(data, undefined, false);
+    const readLinks = documentLinkReader(
+      linkTargets(records, navigable),
+      overlay ? undefined : data,
     );
-    const targets = linkTargets(records, navigable);
     for (const r of navigable) {
-      for (const link of resolveLinks(r, targets.candidates, targets.canonical)) {
+      for (const link of readLinks(r)) {
         if (link.status !== "resolved") {
           add(r.path, `${link.status}-link`, `Document link is ${link.status}: ${link.href}`);
         }
@@ -628,7 +667,7 @@ export class VaultScanner {
       }
     }
     return {
-      data: { records, recall, ontology, sources, issues, checkedAt: new Date().toISOString() },
+      data: { ...data, checkedAt: new Date().toISOString() },
       evidence,
     };
   }

@@ -12,7 +12,7 @@ import * as routedReplies from "../auto-reply/reply/route-reply.js";
 import { resetConfigRuntimeState } from "../config/config.js";
 import type * as CronDelivery from "../cron/delivery.js";
 import { readCronRunRecordsForTests } from "../cron/run-history.test-support.js";
-import { loadCronStore, saveCronStore } from "../cron/store.js";
+import { loadCronStore } from "../cron/store.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import type { CronJobCreate } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
@@ -132,7 +132,6 @@ async function setupCronTestRun() {
   testState.sessionConfig = undefined;
   testState.cronEnabled = false;
   testState.cronTriggersEnabled = undefined;
-  await saveCronStore(storePath, { version: 1, jobs: [] });
   caseDir = dir;
 }
 

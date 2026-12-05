@@ -7,6 +7,7 @@ import {
   hasGatewayServiceStopUnsafeError,
 } from "../daemon/service-inspection-error.js";
 import { GatewayServiceAuthorityError } from "../daemon/service-update-authority.js";
+import { resolveDoctorMode } from "../flows/doctor-health-contribution-utils.js";
 import { acquireWithWait } from "../infra/acquire-with-wait.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatGatewayLockFailure } from "../infra/gateway-lock-diagnostics.js";
@@ -185,6 +186,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         // Custody consent restores our own stop; it does not authorize starting
         // a service the operator had already stopped. Explicit repair retains recovery.
         leaveStopped:
+          resolveDoctorMode(cfg) === "remote" ||
           (params.interactiveRepair &&
             params.options.repair !== true &&
             params.options.yes !== true) ||
@@ -209,11 +211,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         import("../cli/update-cli/update-command-service-plan.js"),
         import("../cli/daemon-cli/restart-health.js"),
       ]);
-      const {
-        service,
-        state,
-        cfg: restoredConfig,
-      } = await restoreDoctorGatewayService({
+      const restored = await restoreDoctorGatewayService({
         before,
         serviceEnv,
         root,
@@ -229,11 +227,12 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         assertRestoreAdmission,
         assertInstallationAdmission: assertUpdateAdmissionCurrent,
       });
-      if (!state) {
+      if (!restored.state) {
         return;
       }
+      const { state, service, assertAdmission } = restored;
       const port = await resolveUpdatedGatewayRestartPort({
-        config: restoredConfig,
+        config: restored.cfg,
         serviceEnv: state.env,
         serviceCommand: state.command,
       });
@@ -251,6 +250,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
             : {}),
         }),
       );
+      assertAdmission?.();
       if (
         health.outcome === "starting" ||
         (health.outcome !== "ready" && health.runtime.status === "running")
@@ -471,7 +471,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
         // replaces the live tree after its stop, outside the service operation lock.
         if (inspection.serviceUpdateVerdict?.kind !== "absent") {
           assertAuthority(() => {
-            const admitted = resolveDoctorUpdateAdmission(env);
+            const admitted = resolveDoctorUpdateAdmission(env, undefined, params.legacyPostCore);
             // Storage guards can run inside a transaction; receipts belong to service admission.
             assertUpdateAdmissionReadCurrent = () => assertAuthority(admitted.assertCurrent);
             const checkAndRecord = () => assertAuthority(admitted.recordContinuation);
@@ -579,10 +579,10 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
                         await assertStaleDoctorGatewayStopped({
                           stale: staleReplacement,
                           env: stopped.serviceEnv,
-                          // A skipped stop is reported as skipped, with the observed liveness.
-                          skipped: stopped.stopped
-                            ? undefined
-                            : (stopped.serviceMutationSkipMessage ?? stopped.blockMessage),
+                          stopped,
+                          stopDeadline,
+                          remainingServiceInspectionMs,
+                          signal: exit.signal,
                           assertCurrent: assertUpdateAdmissionCurrent,
                         });
                       }

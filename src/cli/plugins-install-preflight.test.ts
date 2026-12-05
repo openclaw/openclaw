@@ -172,6 +172,11 @@ describe("plugin install mutation-free preflight", () => {
     [["demo", "--marketplace", ""], "--marketplace requires a non-empty source."],
     [["demo", "--marketplace", "\t"], "--marketplace requires a non-empty source."],
     [
+      ["demo", "--bundled", "--marketplace", "local/repo"],
+      "Choose either --bundled or --marketplace.",
+    ],
+    [["unknown-bundled-fixture", "--bundled"], "Unknown bundled plugin: unknown-bundled-fixture"],
+    [
       ["demo", "--marketplace", "local/repo", "--link"],
       "--link is not supported with --marketplace.",
     ],

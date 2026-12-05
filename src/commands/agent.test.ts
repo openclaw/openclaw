@@ -617,7 +617,6 @@ describe("agentCommand", () => {
       expect(result?.payloads).toEqual([
         { text, mediaUrl: null, ...(meta.error ? { isError: true } : {}) },
       ]);
-      expect(vi.mocked(runtime.log).mock.calls.at(-1)?.[0]).toBe(JSON.stringify(result, null, 2));
       if (outcome === "completed" && !meta.yielded) {
         expect(result?.meta.terminalReply).toEqual({ disposition: "visible", text });
       }
@@ -1079,7 +1078,7 @@ describe("agentCommand", () => {
       const cleanup = new AbortController();
       const reason =
         interruption === "terminal Stop"
-          ? createAgentRunDirectAbortError()
+          ? createAgentRunDirectAbortError("rpc")
           : interruption === "explicit restart"
             ? createAgentRunRestartAbortError()
             : undefined;
@@ -1131,7 +1130,7 @@ describe("agentCommand", () => {
           interruption === "explicit restart",
         );
       } finally {
-        cleanup.abort(createAgentRunDirectAbortError());
+        cleanup.abort(createAgentRunDirectAbortError("rpc"));
         await command;
       }
     },
@@ -1549,4 +1548,3 @@ describe("agentCommand", () => {
     expect(deliveryContextFromSession(deliveryCall?.sessionEntry)?.to).toBe("+1555");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

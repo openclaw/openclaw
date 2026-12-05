@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import type * as ChannelInbound from "openclaw/plugin-sdk/channel-inbound";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig, PluginRuntime } from "openclaw/plugin-sdk/core";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
@@ -90,28 +91,36 @@ vi.mock("./runtime-api.js", () => ({
   sendHttpRequestRejection: vi.fn(async () => undefined),
 }));
 
-vi.mock("../runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof MattermostRuntime>()),
-  getMattermostRuntime: () => ({
-    channel: {
-      commands: { shouldHandleTextCommands: () => true },
-      text: {
-        hasControlCommand: () => false,
-        resolveTextChunkLimit: () => 4000,
-        resolveMarkdownTableMode: () => "off",
+vi.mock("../runtime.js", async (importOriginal) => {
+  const actualInbound = await vi.importActual<typeof ChannelInbound>(
+    "openclaw/plugin-sdk/channel-inbound",
+  );
+  return {
+    ...(await importOriginal<typeof MattermostRuntime>()),
+    getMattermostRuntime: () => ({
+      channel: {
+        commands: { shouldHandleTextCommands: () => true },
+        text: {
+          hasControlCommand: () => false,
+          resolveTextChunkLimit: () => 4000,
+          resolveMarkdownTableMode: () => "off",
+        },
+        inbound: {
+          dispatch: mockState.dispatchInbound,
+          buildContext: actualInbound.buildChannelInboundEventContext,
+        },
+        pairing: { readAllowFromStore: vi.fn(async () => []) },
+        routing: {
+          resolveAgentRoute: vi.fn(() => ({
+            agentId: "agent-1",
+            sessionKey: "agent:agent-1:mattermost:session:1",
+            accountId: "default",
+          })),
+        },
       },
-      inbound: { dispatch: mockState.dispatchInbound },
-      pairing: { readAllowFromStore: vi.fn(async () => []) },
-      routing: {
-        resolveAgentRoute: vi.fn(() => ({
-          agentId: "agent-1",
-          sessionKey: "agent:agent-1:mattermost:session:1",
-          accountId: "default",
-        })),
-      },
-    },
-  }),
-}));
+    }),
+  };
+});
 
 vi.mock("./client.js", async () => {
   const actual = await vi.importActual<typeof import("./client.js")>("./client.js");
@@ -130,7 +139,8 @@ vi.mock("./model-picker.js", async (importOriginal) => ({
   resolveMattermostModelPickerEntry: mockState.resolveMattermostModelPickerEntry,
 }));
 
-vi.mock("./monitor-auth.js", () => ({
+vi.mock("./monitor-auth.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./monitor-auth.js")>()),
   authorizeMattermostCommandInvocation: mockState.authorizeMattermostCommandInvocation,
   normalizeMattermostAllowList: mockState.normalizeMattermostAllowList,
 }));
@@ -360,6 +370,12 @@ describe("slash-http cfg threading", () => {
       ...fixtures.command,
       id: "cmd-status",
       trigger: "oc_status",
+    });
+    mockState.fetchMattermostChannel.mockResolvedValueOnce({
+      id: "dm-1",
+      type: "D",
+      name: "alice",
+      display_name: "Alice",
     });
     mockState.authorizeMattermostCommandInvocation.mockReturnValueOnce({
       ok: true,

@@ -48,6 +48,23 @@ struct ChatReadingPositionTests {
         #expect(policy.mode == nil)
     }
 
+    @Test func `a growing answer leaves the paragraph still until it is replaced or rewraps`() {
+        for final in [false, true] {
+            var policy = ChatReadingPolicy()
+            let key = ChatReadingRowKey.answerBlock(run: "run", block: "heading")
+            var block = Self.row(key, y: 1100)
+            block.answerTop = 900
+            block.liveAnswerWidth = 390
+            policy.readerSettled(Self.geometry(offset: 1000, content: 3000), topRow: block)
+            block.frame.origin.y += 10
+            let geometry = Self.geometry(offset: 1000, content: 3100)
+            #expect(Self.layout(&policy, geometry, rows: [block]) == nil)
+            // The final cell or a changed column width can genuinely rewrap the preceding text.
+            block.liveAnswerWidth = final ? nil : 320
+            #expect(Self.layout(&policy, geometry, rows: [block]) == ChatReadingWrite(y: 1010, reason: .anchor))
+        }
+    }
+
     @Test func `following never fights the reader's finger or fling`() {
         var policy = ChatReadingPolicy()
         #expect(Self.layout(&policy, Self.geometry(offset: 100, content: 1100), interacting: true) == nil)

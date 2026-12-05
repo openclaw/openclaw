@@ -311,7 +311,7 @@ defineDiscordVoiceTests(
       try {
         await receiveVoiceUtterance(manager, "u-guest");
         // Playback owns the reply file until its releaseAudio finally completes.
-        await withinTest(getSessionEntry(manager).playbackQueue, signal);
+        await withinTest(Promise.resolve(getSessionEntry(manager).playbackQueue), signal);
         const exists = await fs.access(audioPath).then(
           () => true,
           () => false,
