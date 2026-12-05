@@ -65,20 +65,14 @@ export async function prepareSessionsSendFollowup(params: {
   try {
     const cfg = getRuntimeConfig();
     const client = captured.run(() => getPluginRuntimeGatewayRequestScope()?.client);
+    // Admission already decided this turn. Only an operator or system source carries a role
+    // to apply to the retained result; a turn admitted without one has nothing to re-apply.
     const actor = resolveGatewayOperatorRoleActor(client ?? null);
-    if (!client || !actor) {
-      throw new Error("Followup has no retained original caller policy.");
-    }
-    const policyClient = {
-      ...client,
-      connect: { ...client.connect, scopes: [...(client.connect.scopes ?? [])] },
-      internal: { ...client.internal, operatorRoleActor: { ...actor } },
-    };
     const profile =
-      actor.kind === "operator"
+      actor?.kind === "operator"
         ? await prepareUserProfileRoleAuthority(actor.profileId)
         : undefined;
-    if (actor.kind === "operator" && (!profile || profile.profileId !== actor.profileId)) {
+    if (actor?.kind === "operator" && (!profile || profile.profileId !== actor.profileId)) {
       throw new FollowupAccessChangedError("Followup requester profile is unavailable.");
     }
     for (const target of [
@@ -106,7 +100,12 @@ export async function prepareSessionsSendFollowup(params: {
         }
       }
     };
-    const admitTargets = () => {
+    if (client && actor) {
+      const policyClient = {
+        ...client,
+        connect: { ...client.connect, scopes: [...(client.connect.scopes ?? [])] },
+        internal: { ...client.internal, operatorRoleActor: { ...actor } },
+      };
       const currentConfig = getRuntimeConfig();
       for (const read of facts) {
         const currentFacts = read.readCurrent(currentConfig);
@@ -131,8 +130,7 @@ export async function prepareSessionsSendFollowup(params: {
           throw new FollowupAccessChangedError("Followup session access was revoked.");
         }
       }
-    };
-    admitTargets();
+    }
     assertCurrent();
     const requesterSessionId = facts[0]!.readCurrent(getRuntimeConfig()).target.entry.sessionId;
     if (params.requesterTurnRunId && params.withRequesterAuthority) {

@@ -24,6 +24,7 @@ import {
 import { runAnnounceAgentCall } from "../subagents/announce/subagent-announce-completion-delivery.js";
 import { loadRequesterSessionEntry } from "../subagents/announce/subagent-announce-delivery.runtime.js";
 import { testing } from "../subagents/announce/subagent-announce-delivery.test-support.js";
+import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
 import { revokeRequesterCronAuthority } from "../subagents/requester-cron-authority.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { prepareSessionsSendFollowup } from "./sessions-send-followup-custody.js";
@@ -217,6 +218,53 @@ it.each([
       runs.releaseAgentRunDelegatedAuthority(approvalAuthority);
       runs.clearAgentRunContext("parent");
       source.release();
+    }
+  });
+});
+
+it("retains an own-session result for a turn admitted without an operator", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = {};
+    setRuntimeConfigSnapshot(cfg);
+    // A channel sender's turn: admitted by its channel, with no operator role or profile.
+    const sessionKey = "agent:main:main";
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey },
+      { sessionId: "own", lifecycleRevision: "own", updatedAt: 1 },
+    );
+    const context = createContext([], () => cfg);
+    context.resolveGatewayContext = () => context;
+    const { operationalRunInstance } = createTestAdmittedRunContext("channel-turn");
+    const approvalAuthority = runs.claimAgentRunDelegatedAuthority(operationalRunInstance);
+    runs.registerAgentRunContext("channel-turn", { agentId: "main", sessionKey, sessionId: "own" });
+    let request: FollowupRequest | undefined;
+    try {
+      request = await withPluginRuntimeGatewayRequestScope(
+        {
+          client: { connect: { ...createOperatorClient({ profileId: "x", scopes: [] }).connect } },
+          context,
+          resolveGatewayContext: context.resolveGatewayContext,
+          isWebchatConnect: () => false,
+        },
+        () =>
+          withGatewayToolCallerIdentity(
+            { agentId: "main", sessionKey, operationalRunInstance, approvalAuthority },
+            () =>
+              prepareSessionsSendFollowup({
+                runId: "self-send",
+                requesterAgentId: "main",
+                requesterSessionKey: sessionKey,
+                targetAgentId: "main",
+                targetSessionKey: sessionKey,
+              }),
+          ),
+      );
+      expect(request).toMatchObject({ requesterSessionKey: sessionKey, requesterSessionId: "own" });
+      expect(() => request!.custody.assertCurrent()).not.toThrow();
+    } finally {
+      request?.custody.release();
+      runs.releaseAgentRunDelegatedAuthority(approvalAuthority);
+      runs.clearAgentRunContext("channel-turn");
     }
   });
 });
