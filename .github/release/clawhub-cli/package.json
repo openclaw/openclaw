@@ -4,5 +4,8 @@
   "version": "1.0.0",
   "dependencies": {
     "clawhub": "0.27.0"
+  },
+  "overrides": {
+    "undici@7.30.2": "7.30.4"
   }
 }
