@@ -48,7 +48,7 @@ registerAgentSessionLoopTestLifecycle();
 
 afterEach(() => clearEmbeddedSessionPromptStates([sessionId]));
 
-it("keeps the request prefix when bounded reload omits an existing compaction", async () => {
+it("keeps the request prefix when bounded reload retains an existing compaction", async () => {
   const env = { OPENCLAW_STATE_DIR: "/synthetic/prompt-prefix-bounded-reload" };
   const scope = {
     agentId: "main",
@@ -97,6 +97,7 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       maxBytes: 8_192,
       maxEvents: 100,
     });
+    expect(sessionManager.getBoundaryCount()).toBe(1);
     expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
     const { session } = await createTestSession({
       sessionManager,
@@ -105,7 +106,7 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
         {
           ...createStubTool("read"),
           execute: async () => ({
-            content: [{ type: "text", text: "x".repeat(5_000) }],
+            content: [{ type: "text", text: "x".repeat(1_000) }],
             details: {},
           }),
         },
@@ -137,7 +138,7 @@ it("keeps the request prefix when bounded reload omits an existing compaction", 
       reloaded = true;
       await sessionManager.reloadPersistedTranscriptAsync();
       expect(sessionManager.getBoundaryCount()).toBe(1);
-      expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
+      expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(true);
     });
     const requests: string[] = [];
     streamMocks.streamSimple.mockImplementation((model, context) => {

@@ -112,22 +112,22 @@ async function openSession(sessionId: string) {
   return { run, open: () => SessionManager.openAsync(scope) };
 }
 
-/** A session whose one compaction summary (about 5 KB) fits an 8 KB window until a large turn follows. */
+/** A session whose ~10 KB compaction boundary fits a 16 KB window, but not an 8 KB window. */
 async function openCompactedSession(sessionId: string) {
   const session = await openSession(sessionId);
   const source = await session.open();
   const kept = await source.appendMessageAsync(makeUserMessage("Earlier turn", 1));
-  await source.appendCompactionAsync("Summary. ".repeat(550), kept!, 10_000);
+  await source.appendCompactionAsync("Summary. ".repeat(1_100), kept!, 10_000);
   const pushOut = async () =>
     await (await session.open()).appendMessageAsync(makeUserMessage("x".repeat(5_000), 2));
   return { ...session, pushOut };
 }
 
-it("keeps the series across runs when the bounded window drops an old compaction", async () => {
+it("keeps the series when the bounded window cannot fit an old compaction", async () => {
   const session = await openCompactedSession("history-boundary-window");
-  const first = await session.run();
+  const first = await session.run(undefined, 16_384);
   expect(hasCompaction(first.manager)).toBe(true);
-  // A later large turn pushes the compaction summary out of the next run's byte window.
+  // The boundary is larger than the 8 KB window, so the next run omits it.
   await session.pushOut();
   const second = await session.run();
   expect(second.manager.getBoundaryCount()).toBe(1);
@@ -180,14 +180,14 @@ it("keeps an unknown history when its checkpoint and the boundary return to the 
     await (await session.open()).appendMessageAsync(makeUserMessage("y".repeat(4_000), turn));
   }
   const runs = [];
-  for (const maxBytes of [8_192, 16_384, 8_192]) {
+  for (const maxBytes of [8_192, 32_768, 8_192]) {
     const { prepared, manager } = await session.run("P1", maxBytes);
     runs.push({ prepared, compaction: hasCompaction(manager) });
   }
   expect(runs).toMatchObject([
     // Nothing in the window names the history: the series restarts once as unknown:1.
     { prepared: { restart: true }, compaction: false },
-    // The boundary fits again beside the unknown:1 checkpoint of the same count.
+    // The boundary and unknown:1 checkpoint fit together again in the larger window.
     { prepared: { restart: false, seriesStatus: "pinned" }, compaction: true },
     { prepared: { restart: false, seriesStatus: "pinned" }, compaction: false },
   ]);
@@ -204,8 +204,8 @@ it("records the boundary count on a legacy checkpoint that names the visible bou
   const { boundaryCount: _count, ...data } = checkpoint.data as Record<string, unknown>;
   await (await session.open()).appendCustomEntryAsync(checkpoint.customType, data);
   const statuses = [];
-  for (const maxBytes of [65_536, 8_192, 65_536]) {
-    if (maxBytes === 8_192) {
+  for (const maxBytes of [65_536, 32_768, 65_536]) {
+    if (maxBytes === 32_768) {
       await session.pushOut();
     }
     statuses.push((await session.run("P1", maxBytes)).prepared);
@@ -220,7 +220,7 @@ it("records the boundary count on a legacy checkpoint that names the visible bou
 it("keeps the first history's series after a rewind past a later compaction", async () => {
   const session = await openCompactedSession("history-boundary-rewind");
   await session.pushOut();
-  // Count 1 with the compaction outside the window: the series is named unknown:1.
+  // Count 1 with a boundary too large for this window: the series is named unknown:1.
   const first = await session.run("P1");
   expect(hasCompaction(first.manager)).toBe(false);
   const checkpoint = first.manager.getBranch().findLast(isCheckpoint);
