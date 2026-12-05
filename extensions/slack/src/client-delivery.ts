@@ -52,7 +52,7 @@ const SLACK_DNS_RETRY_ATTEMPTS = 2;
 const SLACK_DNS_RETRY_BASE_DELAY_MS = 250;
 
 // Slack reports provider verdicts as `slack_webapi_platform_error` with the code in
-// `data.error`; these two mean no recipient can ever see the message, so durable
+// `data.error`; these errors mean no recipient can ever see the message, so durable
 // recovery must stop retrying. Everything else rethrows by identity — the
 // `invalid_blocks` and custom-identity fallbacks match on the original value.
 // Pre-dispatch calls only: PlatformMessageNotDispatchedError asserts no send began,
@@ -62,7 +62,10 @@ export function rethrowSlackPermanentOutboundApiRejection(err: unknown): never {
     isRecord(err) && err.code === "slack_webapi_platform_error" ? err.data : undefined;
   const data = isRecord(rawData) ? rawData : undefined;
   const code = data?.error;
-  if (data?.ok === false && (code === "messages_tab_disabled" || code === "account_inactive")) {
+  if (
+    data?.ok === false &&
+    (code === "messages_tab_disabled" || code === "account_inactive" || code === "not_in_channel")
+  ) {
     throw new PlatformMessageNotDispatchedError(`Slack outbound delivery rejected: ${code}`, {
       cause: err,
       retryable: false,
