@@ -339,6 +339,14 @@ it("explains the ranked search display limit when another page exists", async ()
   );
 });
 
+it("names the current-store action when a link names a different store", async () => {
+  mount([], [], { agent: "main", vault: "other-vault", record: "synthetic_reference" });
+  await shows("This link belongs to a different knowledge store");
+  expect($(".knowledge-content .knowledge-empty p")?.textContent).toBe(
+    "Nothing from the linked store was opened. Select Open current store to go to this agent’s store.",
+  );
+});
+
 it("points to Recent or Browse when the selected record is unavailable", async () => {
   mount(
     [],

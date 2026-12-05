@@ -55,7 +55,7 @@ export default {
       viewing: "Viewing {agent}’s knowledge.",
       otherStoreTitle: "This link belongs to a different knowledge store",
       otherStoreBody:
-        "The selected agent no longer uses the store named in this link. No page from another store has been opened.",
+        "Nothing from the linked store was opened. Select Open current store to go to this agent’s store.",
       openCurrentStore: "Open current store",
       refreshFailed: "Couldn’t refresh Knowledge.",
       reconnecting: "Reconnecting…",
