@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { performance } from "node:perf_hooks";
 import { Duplex } from "node:stream";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -12,6 +14,7 @@ import {
 } from "./owned-stdio.js";
 import * as relaySpawn from "./spawn-broker/relay-integration.js";
 import { createChildAdapter } from "./supervisor/adapters/child.js";
+import { runWithProcessCleanupBudget } from "./supervisor/cleanup-budget.js";
 import { readLines } from "./supervisor/service-child-group-anchor.preparation.test-support.js";
 
 const nodeScript = (source: string) => [process.execPath, "-e", source];
@@ -101,6 +104,39 @@ it.skipIf(windows)(
     expect(shutdownErrors).toEqual([]);
     await expect(child.wait()).resolves.toEqual({ code: 0, signal: null });
     await expect(child.waitForExtinction!()).resolves.toBeUndefined();
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "kills a stopped native anchor before the shutdown deadline",
+  async () => {
+    // Claude CLI live sessions use this owner directly, without retained custody.
+    const { child, output, line } = await spawnScript(
+      // Outlive the anchor's pipes, so only the group kill can end the command.
+      "setInterval(() => {}, 1_000); console.log(process.ppid, process.pid);",
+    );
+    await line;
+    const [anchor, command] = output.stdout.trim().split(" ").map(Number) as [number, number];
+    expect(existsSync(`/proc/${anchor}/cmdline`)).toBe(true);
+    try {
+      // A stopped anchor can read neither cancellation nor its escalation.
+      process.kill(anchor, "SIGSTOP");
+      const cleanup = runWithProcessCleanupBudget(
+        { deadline: performance.now() + 4_000, warn() {} },
+        () => closeOwnedStdioProcess(child, { force: true }),
+      );
+      // Not "hard deadline": the host retired the anchor before the budget ran out.
+      await expect(cleanup).rejects.toThrow("did not answer forced cancellation");
+      await expect.poll(() => existsSync(`/proc/${anchor}`)).toBe(false);
+      await expect.poll(() => existsSync(`/proc/${command}`)).toBe(false);
+    } finally {
+      if (existsSync(`/proc/${anchor}`)) {
+        process.kill(anchor, "SIGCONT");
+      }
+      if (existsSync(`/proc/${command}`)) {
+        process.kill(command, "SIGKILL");
+      }
+    }
   },
 );
 

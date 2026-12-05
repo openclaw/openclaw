@@ -15,6 +15,7 @@ import type {
   ServiceChildControlMessage,
 } from "./service-child-protocol.js";
 import { createServiceChildRelayAdapter } from "./service-child-relay-host.js";
+import { retireAnchor } from "./service-child-relay-retirement.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -159,3 +160,16 @@ it.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
     }
   },
 );
+
+it("retires an unanswering anchor group but never a retained custodian", () => {
+  const groupKill = vi.spyOn(process, "kill").mockImplementation(() => true);
+  const child = { pid: 4242, exitCode: null, signalCode: null, kill: vi.fn() };
+  const loseIdentity = vi.fn();
+  // Before its inner anchor reports, a custody run's anchorPid still names the custodian.
+  retireAnchor(child as never, 4242, "starting", loseIdentity, {});
+  expect(groupKill).not.toHaveBeenCalled();
+  expect(loseIdentity).not.toHaveBeenCalled();
+  retireAnchor(child as never, 4242, "starting", loseIdentity, undefined);
+  expect(groupKill).toHaveBeenCalledWith(-4242, "SIGKILL");
+  expect(loseIdentity).toHaveBeenCalledOnce();
+});
