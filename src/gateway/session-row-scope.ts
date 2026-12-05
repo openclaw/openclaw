@@ -464,27 +464,31 @@ export function createSessionRowEntrySelector(owner: {
   }
   /** Read clean singleton keys directly; dirty rows and collisions keep selection's acquisition rules. */
   function withExactEntrySelection<T>(
-    consume: (select: (key: string) => records.SelectionRow | undefined) => T,
+    consume: (
+      select: (key: string, agentQualified?: boolean) => records.SelectionRow | undefined,
+    ) => T,
   ) {
     const task = getMainThreadTaskName();
     const state = withSelection((current) => current);
     const scope = state.scope.select({});
     let selected = 0;
-    const result = consume((key) => {
+    const result = consume((key, agentQualified) => {
       const ids = state.byKey.get(`key:${key}`);
       if (!ids) {
         return undefined;
       }
-      if (ids.size === 1) {
-        const id = expectDefined(ids.values().next().value, "indexed row");
-        const row = state.rows.get(id);
-        if (!state.dirty.has(id) && row?.unresolvedDatabaseFacts !== "category") {
-          if (!records.hasEntry(row)) {
-            return undefined;
-          }
-          selected++;
-          return isSelectionRowInScope(state.cfg, scope, row) ? row : undefined;
+      const id = expectDefined(ids.values().next().value, "indexed row");
+      const row = state.rows.get(id);
+      // Every row in an exact-key bucket shares the key's parsed namespace.
+      if (agentQualified && row?.selection.parsedKey === null) {
+        return undefined;
+      }
+      if (ids.size === 1 && !state.dirty.has(id) && row?.unresolvedDatabaseFacts !== "category") {
+        if (!records.hasEntry(row)) {
+          return undefined;
         }
+        selected++;
+        return isSelectionRowInScope(state.cfg, scope, row) ? row : undefined;
       }
       const rows = withSelection((current) =>
         selectSessionRowEntries(current, { key, sortBy: null }, current.dirty),
