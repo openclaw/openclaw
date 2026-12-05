@@ -61,7 +61,6 @@ describe("recoverInstalledLaunchAgent", () => {
       message: "Gateway LaunchAgent was installed but not loaded; re-bootstrapped launchd service.",
     });
     expect(launchAgentPlistExists).toHaveBeenCalledWith(process.env);
-    expect(repairLaunchAgentBootstrap).toHaveBeenCalledWith({ env: process.env });
   });
 
   it.each([

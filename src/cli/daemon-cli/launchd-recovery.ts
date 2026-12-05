@@ -19,6 +19,7 @@ const LAUNCH_AGENT_RECOVERY_MESSAGE =
 /** Re-bootstrap an installed but unloaded LaunchAgent after a daemon start/restart command. */
 export async function recoverInstalledLaunchAgent<TResult extends "started" | "restarted">(params: {
   result: TResult;
+  repairMissingNode?: boolean;
   deadline?: GatewayServiceControlArgs["deadline"];
   env?: Record<string, string | undefined>;
 }): Promise<{
@@ -42,7 +43,7 @@ export async function recoverInstalledLaunchAgent<TResult extends "started" | "r
     const result = await repairLaunchAgentBootstrap({
       env,
       deadline: params.deadline,
-      ...(params.result === "started" && { repairMissingNode: true }),
+      repairMissingNode: params.repairMissingNode ?? true,
     }).catch(() => ({ ok: false as const, status: "bootstrap-failed" as const }));
     if (result.ok) {
       const { clearLaunchAgentOperatorDisable } =
