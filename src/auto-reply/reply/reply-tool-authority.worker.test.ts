@@ -791,12 +791,22 @@ it("keeps the run session's required sandbox when a direct-message peer key clas
     const narrow = vi.fn((input: typeof run) => input);
     const snapshot = prepareReplyToolAuthority(run, narrow);
     try {
-      await snapshot.fingerprintAsync(run.run);
+      const fingerprint = await snapshot.fingerprintAsync(run.run);
       expect(narrow.mock.calls.at(-1)?.[1]).toMatchObject({
         sandboxed: true,
         sandboxRequired: true,
         isolationSubject: { kind: "profile", profileId: "guest" },
       });
+      // A continuation caller validates against the same classification.
+      await expect(
+        prepareReplyToolAuthorityCallerRead(
+          snapshot.projectAsync,
+          undefined,
+          fingerprint,
+          run.run,
+          () => {},
+        ),
+      ).resolves.toBeDefined();
     } finally {
       snapshot.close();
     }

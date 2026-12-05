@@ -497,9 +497,9 @@ export function prepareReplyToolAuthority(
     }
     return prepareEntry(input, route, entry);
   };
-  const prepare = async (input: ReplyToolAuthorityInput, route?: ReplyToolAuthorityRoute) => {
-    // The peer policy key classifies the mode; the run session's own row keeps its required sandbox.
-    grantRead ??= {
+  // The peer policy key classifies the mode; the run session's own row keeps its required sandbox.
+  const readGrant = async () =>
+    (grantRead ??= {
       grant: await resolveRunSessionSandboxGrant(
         {
           cfg: snapshot.run.config,
@@ -509,7 +509,9 @@ export function prepareReplyToolAuthority(
         },
         { env, cwd: process.cwd(), assertCurrent: assertOpen },
       ),
-    };
+    }).grant;
+  const prepare = async (input: ReplyToolAuthorityInput, route?: ReplyToolAuthorityRoute) => {
+    await readGrant();
     return memory
       ? prepareFresh(input, route)
       : withReplyToolAuthorityCohort({
@@ -623,6 +625,7 @@ export function prepareReplyToolAuthority(
             assertIssuedOperatorAuthority(participant.operatorAuthority);
           }
         };
+        const grant = await readGrant();
         assertCallerCurrent();
         if (readMemoryEntry) {
           const policy = await prepareSessionCapabilityRead(() => {
@@ -636,6 +639,7 @@ export function prepareReplyToolAuthority(
                     readMemoryEntry(),
                     undefined,
                     memoryCapabilities,
+                    grant,
                   ) === expected,
               )
             ) {
@@ -683,7 +687,14 @@ export function prepareReplyToolAuthority(
           }
           for (const input of policyInputs) {
             if (
-              resolvePreparedReplyToolAuthorityFingerprint(input, route, entry, narrow) !== expected
+              resolvePreparedReplyToolAuthorityFingerprint(
+                input,
+                route,
+                entry,
+                narrow,
+                undefined,
+                grant,
+              ) !== expected
             ) {
               throw new MessageInjectionPolicyMismatchError("tool_authority_mismatch");
             }
