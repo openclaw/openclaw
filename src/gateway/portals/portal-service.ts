@@ -16,7 +16,10 @@ import {
   isValidPortalIngressDomain,
   portalIngressConflictsWithOrigin,
 } from "../../config/gateway-portal-ingress.js";
-import type { GatewayPortalIngressConfig } from "../../config/types.gateway.js";
+import type {
+  GatewayPortalIngressConfig,
+  GatewayPortalPinnedConfig,
+} from "../../config/types.gateway.js";
 import { resolveAdvertisedLanHostCore } from "../../infra/advertised-lan-host.js";
 import { sha256HexPrefixCore } from "../../infra/crypto-digest.js";
 import { closeHttpServers } from "../../infra/http-server-lifecycle.js";
@@ -39,6 +42,8 @@ type PortalEntry = {
   description?: string;
   path?: string;
   origin?: string;
+  /** Config name when `gateway.portals.pinned` declares this local portal. */
+  pinned?: string;
   target: PortalTarget;
   resourceOwnerKey?: string;
   token: string;
@@ -89,7 +94,7 @@ type GatewayPortalOpenParams = {
 
 export type GatewayPortalService = Omit<
   ReturnType<typeof createGatewayPortalService>,
-  "startIngress"
+  "startIngress" | "startPinned"
 >;
 
 type PortalOperationOwner = {
@@ -297,8 +302,22 @@ export function createGatewayPortalService(params: {
   ingress?: GatewayPortalIngressConfig;
   managedTailscale?: boolean;
   gatewayOrigins?: readonly string[];
+  pinned?: GatewayPortalPinnedConfig;
 }) {
   const entries = new Map<string, PortalRuntimeEntry>();
+  // Config owns pinned metadata by app port; an explicit close holds it shut until restart or reopen.
+  const pinned = new Map(
+    Object.entries(params.pinned ?? {}).map(([name, entry]) => [entry.port, { name, ...entry }]),
+  );
+  const closedPinnedPorts = new Set<number>();
+  const pinnedRetry = {
+    timer: undefined as ReturnType<typeof setTimeout> | undefined,
+    delayMs: 0,
+    started: false,
+    failing: false,
+    onChanged: (): void => {},
+    warn: (_message: string): void => {},
+  };
   const operations = new Map<string, Promise<void>>();
   let closed = false;
   const isAvailable = (runtime: PortalRuntimeEntry) =>
@@ -365,6 +384,7 @@ export function createGatewayPortalService(params: {
       ...(portal.path ? { path: portal.path } : {}),
       ...(portal.description ? { description: portal.description } : {}),
       ...(portal.origin ? { origin: portal.origin } : {}),
+      ...(portal.pinned ? { pinned: { name: portal.pinned } } : {}),
       createdAtMs: portal.createdAtMs,
     };
   };
@@ -409,9 +429,59 @@ export function createGatewayPortalService(params: {
         (left, right) => left.createdAtMs - right.createdAtMs || left.id.localeCompare(right.id),
       );
 
-  return {
+  const ensurePinned = async () => {
+    pinnedRetry.timer = undefined;
+    let changed = false;
+    let failure: unknown;
+    for (const port of pinned.keys()) {
+      const runtime = entries.get(`p${port}`);
+      if (closed || closedPinnedPorts.has(port) || (runtime && isAvailable(runtime))) {
+        continue;
+      }
+      try {
+        await service.open({ targetPort: port });
+        changed = true;
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    if (changed) {
+      pinnedRetry.onChanged();
+    }
+    if (failure === undefined || closed) {
+      pinnedRetry.delayMs = 0;
+      pinnedRetry.failing = false;
+      return;
+    }
+    // Ingress can start after the Gateway listener (managed Serve); retry without blocking startup.
+    if (!pinnedRetry.failing) {
+      pinnedRetry.warn(
+        `pinned portal unavailable, retrying: ${failure instanceof Error ? failure.message : String(failure)}`,
+      );
+    }
+    pinnedRetry.failing = true;
+    pinnedRetry.delayMs = Math.min(Math.max(pinnedRetry.delayMs * 2, 1_000), 30_000);
+    schedulePinned(pinnedRetry.delayMs);
+  };
+  function schedulePinned(delayMs: number) {
+    if (!pinnedRetry.started || closed || pinnedRetry.timer) {
+      return;
+    }
+    pinnedRetry.timer = setTimeout(() => void ensurePinned(), delayMs);
+    pinnedRetry.timer.unref?.();
+  }
+
+  const service = {
     startIngress: async () => {
       await ingress?.start();
+    },
+    /** Opens config-pinned portals after the Gateway listener starts; never blocks startup. */
+    startPinned: (options: { onChanged: () => void; warn: (message: string) => void }) => {
+      if (pinned.size === 0 || pinnedRetry.started) {
+        return;
+      }
+      Object.assign(pinnedRetry, options, { started: true });
+      schedulePinned(0);
     },
     open: async (input: GatewayPortalOpenParams) => {
       const target: PortalTarget = input.target ?? { kind: "local", port: input.targetPort };
@@ -441,6 +511,14 @@ export function createGatewayPortalService(params: {
               throw new Error("portals unavailable");
             }
             existing = undefined;
+          }
+          const pinnedEntry = target.kind === "local" ? pinned.get(targetPort) : undefined;
+          if (pinnedEntry) {
+            closedPinnedPorts.delete(targetPort);
+          }
+          if (existing?.portal.pinned) {
+            // Config owns a pinned portal's metadata; callers reuse its link.
+            return summarize(existing.portal);
           }
           if (existing) {
             existing.portal.title = input.title?.trim() || existing.portal.title;
@@ -477,9 +555,18 @@ export function createGatewayPortalService(params: {
             ...(input.resourceOwnerKey !== undefined
               ? { resourceOwnerKey: input.resourceOwnerKey }
               : {}),
-            title: input.title?.trim() || `Port ${targetPort}`,
-            ...(input.description ? { description: input.description } : {}),
-            ...(input.path ? { path: input.path } : {}),
+            ...(pinnedEntry
+              ? {
+                  title: pinnedEntry.title ?? `Port ${targetPort}`,
+                  pinned: pinnedEntry.name,
+                  ...(pinnedEntry.description ? { description: pinnedEntry.description } : {}),
+                  ...(pinnedEntry.path ? { path: pinnedEntry.path } : {}),
+                }
+              : {
+                  title: input.title?.trim() || `Port ${targetPort}`,
+                  ...(input.description ? { description: input.description } : {}),
+                  ...(input.path ? { path: input.path } : {}),
+                }),
             ...(input.origin ? { origin: input.origin } : {}),
             target,
             token: randomBytes(32).toString("hex"),
@@ -632,7 +719,14 @@ export function createGatewayPortalService(params: {
                   if (entries.get(id) === runtime) {
                     await closeEntry(id);
                   }
-                }).catch(() => undefined);
+                })
+                  .catch(() => undefined)
+                  .finally(() => {
+                    if (portal.pinned) {
+                      // A lost route is not an operator close; bring the pinned portal back.
+                      schedulePinned(0);
+                    }
+                  });
               }
             };
             for (const signal of ownerSignals) {
@@ -668,6 +762,11 @@ export function createGatewayPortalService(params: {
     close: (id: string, assertCurrent?: () => void) =>
       serialize(id, () => {
         assertCurrent?.();
+        const portal = entries.get(id)?.portal;
+        if (portal?.pinned && portal.target.kind === "local") {
+          // Closing withdraws the link now; the pinned portal returns on restart or reopen.
+          closedPinnedPorts.add(portal.target.port);
+        }
         return closeEntry(id);
       }),
     closeWorkerPortals: async (environmentId: string, ownerEpoch?: number) => {
@@ -685,6 +784,7 @@ export function createGatewayPortalService(params: {
     },
     closeAll: async () => {
       closed = true;
+      clearTimeout(pinnedRetry.timer);
       const ids = new Set([...entries.keys(), ...operations.keys()]);
       try {
         await Promise.all([...ids].map((id) => serialize(id, () => closeEntry(id))));
@@ -693,4 +793,5 @@ export function createGatewayPortalService(params: {
       }
     },
   };
+  return service;
 }

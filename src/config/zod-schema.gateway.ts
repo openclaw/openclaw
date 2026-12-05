@@ -143,6 +143,23 @@ export const GatewayConfigSchema = z
             port: z.number().int().min(1).max(65_535),
           })
           .optional(),
+        /** Gateway-host apps the Gateway keeps open as portals across restarts, keyed by stable name. */
+        pinned: z
+          .record(
+            z
+              .string()
+              .regex(
+                /^[a-z0-9][a-z0-9_-]{0,62}$/u,
+                "Pinned portal names use lowercase letters, digits, - and _",
+              ),
+            z.strictObject({
+              port: z.number().int().min(1).max(65_535),
+              title: z.string().trim().min(1).max(120).optional(),
+              description: z.string().max(1_000).optional(),
+              path: z.string().startsWith("/", "Pinned portal path must begin with /").optional(),
+            }),
+          )
+          .optional(),
       })
       .optional(),
     /** Experimental OpenClaw ID remote access (Labs); inert unless enabled. */
@@ -643,6 +660,25 @@ export const GatewayConfigSchema = z
       .optional(),
   })
   .superRefine((gateway, ctx) => {
+    const gatewayPort = gateway.port ?? 18789;
+    const pinnedPorts = new Map<number, string>();
+    for (const [name, entry] of Object.entries(gateway.portals?.pinned ?? {})) {
+      const conflict =
+        pinnedPorts.get(entry.port) ??
+        (entry.port === gatewayPort
+          ? "the Gateway port"
+          : entry.port === gateway.portals?.ingress?.port
+            ? "the portal ingress port"
+            : undefined);
+      if (conflict) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["portals", "pinned", name, "port"],
+          message: `Pinned portal port is already used by ${conflict}`,
+        });
+      }
+      pinnedPorts.set(entry.port, `pinned portal "${name}"`);
+    }
     const ingress = gateway.portals?.ingress;
     if (!ingress) {
       return;
@@ -657,7 +693,7 @@ export const GatewayConfigSchema = z
         message: "Portal ingress must use a separate domain from Gateway and web app origins",
       });
     }
-    if (ingress.port === (gateway.port ?? 18789)) {
+    if (ingress.port === gatewayPort) {
       ctx.addIssue({
         code: "custom",
         path: ["portals", "ingress", "port"],

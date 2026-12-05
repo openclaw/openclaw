@@ -760,6 +760,26 @@ describe("full screen", () => {
     expect(frameOf(page)).toBeNull();
   });
 
+  it("marks pinned portals and opens them full screen by config name", async () => {
+    const pinned = { ...other, pinned: { name: "notes" } };
+    const source = fullScreenSource([portal, pinned]);
+    const { page } = await mountPage(source.context, undefined, undefined, {
+      routePortalId: "notes",
+      fullScreen: true,
+    });
+    await waitForTitle(page, other.title);
+    expect(shown).toHaveBeenCalledWith(section(page));
+    expect(page.querySelector(".portals-rail__pinned")?.getAttribute("title")).toBe(
+      "Kept open by Gateway config. Closing it lasts until the Gateway restarts.",
+    );
+    expect(page.querySelectorAll(".portals-rail__pinned")).toHaveLength(1);
+    buttonOf(page, "Close Other app until the Gateway restarts")?.click();
+    await waitForRequest(source, "portal.close", { id: pinned.id });
+    buttonOf(page, "Exit full screen")?.click();
+    // Leaving keeps the stable config name in the URL rather than the port-derived id.
+    expect(source.replace).toHaveBeenLastCalledWith("portals", { search: "?portal=notes" });
+  });
+
   it("reads deep links", () => {
     expect(readPortalsRoute({ search: "?portal=%20p3000%20&view=full" })).toEqual({
       portalId: "p3000",

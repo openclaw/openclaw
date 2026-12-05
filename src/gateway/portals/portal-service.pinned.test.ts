@@ -1,0 +1,128 @@
+import { createServer, type AddressInfo } from "node:net";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { requestText, usePortalHarness } from "./portal.test-support.js";
+
+const { target, makeService } = usePortalHarness();
+
+function startPinned(service: ReturnType<typeof makeService>["service"]) {
+  const onChanged = vi.fn();
+  const warn = vi.fn();
+  service.startPinned({ onChanged, warn });
+  return { onChanged, warn };
+}
+
+async function closedPort() {
+  const server = createServer();
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = server.address() as AddressInfo;
+  await new Promise((resolve) => {
+    server.close(resolve);
+  });
+  return port;
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe("pinned portals", () => {
+  it("opens declared apps at start with config metadata and a fresh link per lifetime", async () => {
+    const pinned = { app: { port: target.port, title: "App", description: "Notes", path: "/x" } };
+    const first = makeService({ pinned }).service;
+    const { onChanged, warn } = startPinned(first);
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
+    const [portal] = first.list();
+    expect(portal).toMatchObject({
+      id: `p${target.port}`,
+      title: "App",
+      description: "Notes",
+      path: "/x",
+      pinned: { name: "app" },
+    });
+    expect((await requestText(portal!.url!)).body).toBe("target");
+    expect(warn).not.toHaveBeenCalled();
+    await first.closeAll();
+
+    // A restarted Gateway reopens the same entry with a new bearer link.
+    const second = makeService({ pinned }).service;
+    startPinned(second);
+    await vi.waitFor(() => expect(second.list()).toHaveLength(1));
+    expect(second.list()[0]).toMatchObject({ id: portal!.id, pinned: { name: "app" } });
+    expect(second.list()[0]!.tokenQuery).not.toBe(portal!.tokenQuery);
+  });
+
+  it("keeps a random ingress hostname per lifetime", async () => {
+    const pinned = { app: { port: target.port } };
+    const ingress = { domain: "previews.example.net", port: 0 };
+    const hostnames: string[] = [];
+    while (hostnames.length < 2) {
+      const { service } = makeService({ pinned, ingress });
+      await service.startIngress();
+      startPinned(service);
+      await vi.waitFor(() => expect(service.list()).toHaveLength(1));
+      hostnames.push(new URL(service.list()[0]!.publicUrl).hostname);
+      await service.closeAll();
+    }
+    expect(hostnames[0]).toMatch(/^[0-9a-f]{32}\.previews\.example\.net$/u);
+    expect(hostnames[1]).not.toBe(hostnames[0]);
+  });
+
+  it("publishes a waiting page while the app is not listening yet", async () => {
+    const port = await closedPort();
+    const { service } = makeService({ pinned: { app: { port } } });
+    const { warn } = startPinned(service);
+    await vi.waitFor(() => expect(service.list()).toHaveLength(1));
+    const response = await requestText(service.list()[0]!.url!);
+    expect(response.status).toBe(502);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("retries until the transport is available and warns once", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const httpBindHosts: string[] = [];
+    const { service } = makeService({ httpBindHosts, pinned: { app: { port: target.port } } });
+    const { onChanged, warn } = startPinned(service);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0]?.[0]).toContain("listener must start");
+    expect(service.list()).toEqual([]);
+    httpBindHosts.push("127.0.0.1");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(service.list()).toHaveLength(1);
+    expect(onChanged).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it("lets callers reuse it without changing config metadata", async () => {
+    const { service } = makeService({ pinned: { app: { port: target.port, title: "App" } } });
+    startPinned(service);
+    await vi.waitFor(() => expect(service.list()).toHaveLength(1));
+    const reused = await service.open({ targetPort: target.port, title: "Other", path: "/y" });
+    expect(reused).toMatchObject({ id: `p${target.port}`, title: "App", pinned: { name: "app" } });
+    expect(reused.path).toBeUndefined();
+    expect(service.list()).toHaveLength(1);
+  });
+
+  it("closes until restart or an explicit reopen", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { service } = makeService({ pinned: { app: { port: target.port, title: "App" } } });
+    startPinned(service);
+    await vi.waitFor(() => expect(service.list()).toHaveLength(1));
+    const { url } = service.list()[0]!;
+    await service.close(`p${target.port}`);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(service.list()).toEqual([]);
+    // The direct listener is gone, so the copied link no longer reaches the app.
+    await expect(requestText(url!)).rejects.toThrow("ECONNREFUSED");
+    const reopened = await service.open({ targetPort: target.port });
+    expect(reopened).toMatchObject({ title: "App", pinned: { name: "app" } });
+  });
+
+  it("does not mark agent-opened portals on other ports", async () => {
+    const other = await closedPort();
+    const { service } = makeService({ pinned: { app: { port: target.port } } });
+    const opened = await service.open({ targetPort: other, title: "Scratch" });
+    expect(opened.pinned).toBeUndefined();
+  });
+});

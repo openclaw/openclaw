@@ -21,6 +21,8 @@ const PortalSummaryMetadataFields = {
   path: Type.Optional(Type.String({ pattern: "^/" })),
   description: Type.Optional(Type.String()),
   origin: Type.Optional(Type.String()),
+  /** Present when `gateway.portals.pinned` declares this portal; `name` is its config key. */
+  pinned: Type.Optional(closedObject({ name: NonEmptyString })),
   createdAtMs: Type.Integer({ minimum: 0 }),
 };
 

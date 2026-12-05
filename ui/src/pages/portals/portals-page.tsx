@@ -308,7 +308,11 @@ function PortalPreview(props: {
                 },
                 {
                   id: "close",
-                  label: t("portalsPage.embeddedClose"),
+                  label: t(
+                    props.portal.pinned
+                      ? "portalsPage.embeddedClosePinned"
+                      : "portalsPage.embeddedClose",
+                  ),
                   icon: <Icon name="x" class="portals-embedded__menu-icon" />,
                   disabled: closeDisabled(),
                 },
@@ -390,7 +394,10 @@ function PortalPreview(props: {
             <IconButton
               class="portals-preview__close"
               icon="x"
-              label={t("portalsPage.closePortal", { title: props.portal.title })}
+              label={t(
+                props.portal.pinned ? "portalsPage.closePinnedPortal" : "portalsPage.closePortal",
+                { title: props.portal.title },
+              )}
               tooltip={false}
               disabled={closeDisabled()}
               onClick={() => void props.model.closePortal(props.portal)}
@@ -612,6 +619,15 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                             </span>
                             <span class="portals-rail__port">
                               {t("portalsPage.portLabel", { port: String(portal().port) })}
+                              <Show when={portal().pinned}>
+                                <span
+                                  class="portals-rail__pinned"
+                                  title={t("portalsPage.pinnedHint")}
+                                >
+                                  <Icon name="lock" />
+                                  {t("portalsPage.pinnedLabel")}
+                                </span>
+                              </Show>
                             </span>
                             <Show when={portal().description}>
                               <span class="portals-rail__description">{portal().description}</span>

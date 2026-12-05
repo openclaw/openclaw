@@ -104,6 +104,25 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   line-height: 1.35;
 }
 
+.portals-rail__port {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.portals-rail__pinned {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text);
+}
+
+.portals-rail__pinned svg {
+  width: 12px;
+  height: 12px;
+}
+
 .portals-rail__description {
   display: -webkit-box;
   overflow: hidden;

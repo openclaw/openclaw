@@ -37,7 +37,10 @@ export function findRoutePortal(
   portals: readonly PortalSummary[],
   routePortalId: string | null,
 ): PortalSummary | undefined {
-  return routePortalId ? portals.find((portal) => portal.id === routePortalId) : undefined;
+  // Pinned names stay stable when config moves an app to another port.
+  return routePortalId
+    ? portals.find((portal) => portal.id === routePortalId || portal.pinned?.name === routePortalId)
+    : undefined;
 }
 
 export function createPortals(
