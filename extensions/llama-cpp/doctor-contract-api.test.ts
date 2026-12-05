@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { expect, it, vi } from "vitest";
-import { legacyConfigRules, normalizeCompatibilityConfig } from "./doctor-contract-api.js";
+import { normalizeCompatibilityConfig } from "./doctor-contract-api.js";
 import { LLAMA_SERVER_RELEASE, selectLlamaServerAsset } from "./src/llama-server-assets.js";
 
 // mock-isolation: Resource ownership comes from the host; no real state is inspected or written.
@@ -34,29 +34,9 @@ const config = (command: string): OpenClawConfig => ({
   },
 });
 
-it("migrates the shipped runtime without changing model choices or service settings", () => {
+it("keeps the installed 300M runtime when the legacy model is explicitly selected", () => {
   const cfg = config(oldCommand);
-  expect(legacyConfigRules[0]!.match(oldCommand)).toBe(true);
-  const result = normalizeCompatibilityConfig({ cfg });
-  expect(result.config).toEqual(config(currentCommand));
-  expect(cfg).toEqual(config(oldCommand));
-  expect(result.changes).toHaveLength(1);
-  expect(normalizeCompatibilityConfig({ cfg: result.config })).toEqual({
-    config: result.config,
-    changes: [],
-  });
-});
-
-it.each([
-  path.join(root, "b1", installation, asset.executable),
-  path.join(root, "b10809", "another-host", asset.executable),
-  path.join(root, "b10809", installation, "custom-server"),
-  path.join(root, "custom", asset.executable),
-  path.join(root, "..", "other-state", "b10809", installation, asset.executable),
-  currentCommand,
-])("preserves a command not owned by this migration: %s", (command) => {
-  const cfg = config(command);
-  expect(legacyConfigRules[0]!.match(command)).toBe(false);
+  cfg.memory = { search: { provider: "local", local: { modelPath: legacyModel } } };
   expect(normalizeCompatibilityConfig({ cfg })).toEqual({ config: cfg, changes: [] });
 });
 
@@ -72,6 +52,7 @@ it.each([oldCommand, currentCommand, "/custom/llama-server"])(
       },
     };
     const result = normalizeCompatibilityConfig({ cfg });
+    expect(result.config.models).toEqual(cfg.models);
     expect(result.config.memory?.search).toEqual({
       provider: "local",
       query: { maxResults: 3 },

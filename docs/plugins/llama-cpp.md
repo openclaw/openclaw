@@ -638,12 +638,10 @@ This preservation does not depend on the runtime executable path.
 For a newly hand-written router configuration, set the EmbeddingGemma 2 URI
 explicitly; an implicit selection is conservatively treated as an existing setup.
 
-Doctor also moves the exact previous managed `b10809` executable path to the
-current verified runtime. Direct package/source upgrades must run
-`openclaw doctor --fix` before restarting. The existing managed
-installer verifies and prepares the replacement runtime; no additional service is
-created. Custom executable paths are not changed; their operator must ensure they
-support the selected model before opting into EmbeddingGemma 2.
+Doctor keeps the configured executable. An existing 300M index can keep using
+its installed `b10809` runtime offline. Direct package/source upgrades should run
+`openclaw doctor --fix` before restarting to pin the existing model. Managed
+setup verifies a replacement runtime before saving its command.
 
 Services started with a direct `--model` argument instead of a managed
 `--models-preset` must set `memory.search.local.modelPath` to the model they
@@ -654,8 +652,9 @@ does not replace a model selected by custom service arguments.
 
 An explicit `memory.search.local.modelPath`, including the previous 300M model
 or its cache path, remains authoritative. To opt into the new model, select the
-URI above, update any affected per-agent overrides, and rerun managed setup.
-Existing preset context, batch, and slot overrides are retained: the historical
+URI above and update any affected per-agent overrides. For an OpenClaw-managed
+runtime, rerun managed setup. If you manage the executable yourself, install a
+compatible build at your configured path instead. In the existing preset, the historical
 `embeddinggemma-300m-qat-q8_0` section name is a stable router address, not the
 embedding index's model identity.
 
@@ -664,8 +663,9 @@ Old vectors are never relabeled or reused for the new model. After switching,
 rebuild each affected agent with `openclaw memory index --force --agent <id>`,
 following the [memory CLI's offline maintenance procedure](/cli/memory), then
 verify with `openclaw memory status --deep --agent <id>`. A model mismatch pauses
-all memory search, including keyword results, until rebuilding finishes. Source
-notes remain intact.
+all memory search, including keyword results, until rebuilding finishes. To undo
+a switch before rebuilding, restore the previous model. After rebuilding,
+restore the previous model and rebuild again. Source notes remain intact.
 
 ## Download access and offline hosts
 
