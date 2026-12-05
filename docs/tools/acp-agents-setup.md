@@ -263,7 +263,6 @@ Core ACP baseline:
     backend: "acpx",
     defaultAgent: "codex",
     allowedAgents: [
-      "antigravity",
       "claude",
       "codex",
       "copilot",
