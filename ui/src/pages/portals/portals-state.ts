@@ -15,6 +15,7 @@ import { isLocalPortalHostname } from "../../lib/gateway-locality.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { rememberSectionLocation, sectionLocation } from "../../lib/section-navigation.ts";
 import { probePortalReachable, type PortalReachability } from "./portal-reachability.ts";
 
 export type PortalsPresentation = {
@@ -153,10 +154,65 @@ export function createPortals(
     lifecycle.dispose();
     resetGatewayState();
   });
+  const pageMatch = () =>
+    presentation().embedded ? undefined : context.router.getState().matches[0];
+  const addressed = () => {
+    const match = pageMatch();
+    return match?.routeId === "portals"
+      ? new URLSearchParams(match.location.search).get("portal")
+      : null;
+  };
+  function rememberSelection() {
+    if (pageMatch()?.routeId !== "portals") {
+      return;
+    }
+    const id = state.selectedPortalId;
+    const search = id ? `?portal=${encodeURIComponent(id)}` : "";
+    rememberSectionLocation(
+      context.gateway,
+      "portals",
+      id ? { route: "portals", options: { search } } : null,
+    );
+    // Only repair an address whose portal disappeared; a later choice survives the close.
+    const named = addressed();
+    if (named && !state.portals.some((portal) => portal.id === named)) {
+      context.replace("portals", { search });
+    }
+  }
+  function selectPortal(portal: PortalSummary) {
+    if (portal.id === state.selectedPortalId) {
+      return;
+    }
+    state.selectedPortalId = portal.id;
+    ensurePortalProbe(portal, true);
+    rememberSelection();
+  }
   onSettled(() => {
+    let stop: (() => void) | undefined;
+    if (!presentation().embedded) {
+      const syncAddress = () => {
+        const id = addressed();
+        if (!id) {
+          return;
+        }
+        const portal = state.portals.find((entry) => entry.id === id);
+        if (portal) {
+          selectPortal(portal);
+        } else if (!state.loaded) {
+          state.selectedPortalId = id;
+        }
+      };
+      stop = context.router.subscribe(syncAddress);
+      const remembered = sectionLocation(context.gateway, "portals");
+      if (!addressed() && remembered) {
+        context.replace(remembered.route, remembered.options);
+      }
+      syncAddress();
+    }
     if (state.connected) {
       void loadPresentation();
     }
+    return stop;
   });
   function pollEnvironment(enabled: boolean) {
     if (enabled) {
@@ -338,6 +394,7 @@ export function createPortals(
     state.selectedPortalId = selectedPortalId;
     state.loaded = true;
     state.error = null;
+    rememberSelection();
     for (const id of state.closeFailures.keys()) {
       if (!portals.some((portal) => portal.id === id)) {
         state.closeFailures.delete(id);
@@ -509,11 +566,10 @@ export function createPortals(
       });
     },
     selectPortal(portal: PortalSummary) {
-      if (portal.id === state.selectedPortalId) {
-        return;
+      selectPortal(portal);
+      if (pageMatch()?.routeId === "portals" && addressed() !== portal.id) {
+        context.navigate("portals", { search: `?portal=${encodeURIComponent(portal.id)}` });
       }
-      state.selectedPortalId = portal.id;
-      ensurePortalProbe(portal, true);
     },
     async closePortal(portal: PortalSummary) {
       if (!state.canClosePortal || state.closingPortalIds.has(portal.id)) {
