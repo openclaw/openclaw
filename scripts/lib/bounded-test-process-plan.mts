@@ -37,7 +37,9 @@ function autoReplyProcess(include: readonly string[]): BoundedTestProcess {
     // 64-file bounds peaked at 7.62 GiB; 48 was no faster, and 80 peaked at 8.23 GiB.
     fileLimit: 64,
     isTarget: (file) => {
-      unitFastTests ??= new Set(getUnitFastTestFilesForIncludePatterns([...include], { dir: root }));
+      unitFastTests ??= new Set(
+        getUnitFastTestFilesForIncludePatterns([...include], { dir: root }),
+      );
       return (
         file.endsWith(".test.ts") &&
         !isSharedVitestExcludedPath(file) &&

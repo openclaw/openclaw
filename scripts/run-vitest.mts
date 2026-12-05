@@ -15,11 +15,11 @@ import {
 } from "../test/vitest/vitest.ui-paths.mjs";
 import { boundaryTestFiles } from "../test/vitest/vitest.unit-paths.mjs";
 import { parsePermissiveBooleanToken } from "./lib/arg-utils.mts";
-import { resolveExtensionTestConfig } from "./lib/extension-test-plan.mts";
 import {
   boundedTestProcessConfigs,
   createBoundedTestTargetChunks,
 } from "./lib/bounded-test-process-plan.mts";
+import { resolveExtensionTestConfig } from "./lib/extension-test-plan.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,

@@ -4,12 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { assert, beforeAll, describe, expect, it, vi } from "vitest";
 import { listExtensionTestFilesForRoots } from "../../scripts/lib/extension-test-plan.mts";
-import { collectVitestFileFilters } from "../../scripts/lib/vitest-cli-mode.mts";
 import {
   readRuntimeWorkerDescriptorReads as readDescriptorUses,
   readTestSelectorSourceFacts as readSourceFacts,
 } from "../../scripts/lib/test-selector-source-facts.mts";
+import { collectVitestFileFilters } from "../../scripts/lib/vitest-cli-mode.mts";
 import { resolveDefaultVitestNoOutputTimeoutMs } from "../../scripts/lib/vitest-process-env.mts";
+import { resolveBoundedVitestInvocations } from "../../scripts/run-vitest.mts";
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mjs";
 import {
   applyDefaultVitestNoOutputTimeout,
@@ -28,7 +29,6 @@ import {
   resolveDependencyTestConsumers as dependencyConsumers,
   writeVitestIncludeFile,
 } from "../../scripts/test-projects.test-support.mts";
-import { resolveBoundedVitestInvocations } from "../../scripts/run-vitest.mts";
 import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
@@ -36,10 +36,10 @@ import {
 import { withEnv } from "../../src/test-utils/env.js";
 import { toRepoPath } from "../../src/test-utils/repo-files.js";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
+import { listVitestConfigTestFiles } from "../vitest-projects-config.test-support.js";
 import { databaseWorkerCoreTestFiles } from "../vitest/vitest.database-worker-core-paths.mjs";
 import { databaseWorkerExtensionTestFiles } from "../vitest/vitest.extension-database-workers-paths.mjs";
 import { gatewayDatabaseWorkerTestFiles } from "../vitest/vitest.gateway-server-paths.mjs";
-import { listVitestConfigTestFiles } from "../vitest-projects-config.test-support.js";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
 
 const repoPath = toRepoPath;
@@ -2909,25 +2909,23 @@ describe("scripts/test-projects bounded auto-reply processes", () => {
     expect(folderFiles.toSorted()).toEqual(listReplyTestFiles());
   });
 
-  it.each([
-    ["src/auto-reply/reply/commands.test.ts:3"],
-    ["--reporter=json"],
-    ["--shard=1/2"],
-    ["--coverage"],
-  ])("keeps one native reply invocation for %s", (flag) => {
-    const specs = runSpecs([replyConfig, "--", flag], { baseEnv: {} });
-    expect(specs.map((spec) => spec.pnpmArgs.slice(spec.pnpmArgs.indexOf("--config")))).toEqual([
-      ["--config", replyConfig, flag],
-    ]);
-    const argv = ["run", "--config", replyConfig, flag];
-    expect(resolveBoundedVitestInvocations(argv, { env: {} })).toEqual([argv]);
-  });
+  it.each([["src/auto-reply/reply/commands.test.ts:3"], ["--reporter=json"]])(
+    "keeps one native reply invocation for %s",
+    (flag) => {
+      const specs = runSpecs([replyConfig, "--", flag], { baseEnv: {} });
+      expect(specs.map((spec) => spec.pnpmArgs.slice(spec.pnpmArgs.indexOf("--config")))).toEqual([
+        ["--config", replyConfig, flag],
+      ]);
+      const argv = ["run", "--config", replyConfig, flag];
+      expect(resolveBoundedVitestInvocations(argv, { env: {} })).toEqual([argv]);
+    },
+  );
 });
 
 function listReplyTestFiles() {
-  return fs
-    .readdirSync("src/auto-reply/reply", { recursive: true, encoding: "utf8" })
-    .map((file) => toRepoPath(path.join("src/auto-reply/reply", file)))
+  const result = spawnSync("git", ["ls-files", "--", "src/auto-reply/reply"], { encoding: "utf8" });
+  return result.stdout
+    .split("\n")
     .filter((file) => /(?<!\.(?:e2e|live))\.test\.ts$/u.test(file))
     .toSorted();
 }

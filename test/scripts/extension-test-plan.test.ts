@@ -1,6 +1,7 @@
 import fs, { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createBoundedTestTargetChunks } from "../../scripts/lib/bounded-test-process-plan.mts";
 import {
   detectChangedExtensionIds,
   listAvailableExtensionIds,
@@ -13,7 +14,6 @@ import {
   resolveExtensionTestPlan as resolvePlan,
   splitExtensionTestJobTargets as splitTargets,
 } from "../../scripts/lib/extension-test-plan.mts";
-import { createBoundedTestTargetChunks } from "../../scripts/lib/bounded-test-process-plan.mts";
 import { resolveBoundedVitestInvocations } from "../../scripts/run-vitest.mts";
 import {
   buildFullSuiteVitestRunPlans,
@@ -32,7 +32,9 @@ it("keeps Gateway and plugin file bounds balanced at the owner boundary", () => 
     (_, index) => `src/gateway/server.balance-${String(index).padStart(2, "0")}.test.ts`,
   );
   gateway.forEach((file) => writeFixture(cwd, file));
-  expect(createBoundedTestTargetChunks("test/vitest/vitest.gateway-server.config.ts", cwd)).toEqual([gateway.slice(0, 9), gateway.slice(9)]);
+  expect(createBoundedTestTargetChunks("test/vitest/vitest.gateway-server.config.ts", cwd)).toEqual(
+    [gateway.slice(0, 9), gateway.slice(9)],
+  );
   const matrix = Array.from(
     { length: 41 },
     (_, index) => `extensions/matrix/src/balance-${String(index).padStart(2, "0")}.test.ts`,
