@@ -551,6 +551,32 @@ it("shows invalid background file feedback and clears it when a valid upload sta
   });
 });
 
+it("toasts the personal profile requirement before sending a background mutation", async () => {
+  const showToast = vi.mocked(toasts.showToast).mockReturnValue(true);
+  const request = vi.fn((method: string, _params?: unknown, options?: { signal?: AbortSignal }) => {
+    if (method === "users.background.get" && !options?.signal) {
+      return Promise.resolve({ status: "no_durable_identity" });
+    }
+    return Promise.resolve({ status: "ok", asset: null, preference: null });
+  });
+  const { element } = await mount({}, createTestGatewayClient(request));
+  chooseBackgroundFile(element.querySelector<HTMLInputElement>("[data-background-file]")!);
+  await waitForSolid(() => {
+    expect(showToast).toHaveBeenCalledExactlyOnceWith({
+      severity: "error",
+      message: "Couldn’t save your background. Check your connection and try again.",
+      description:
+        "Connect with a personal profile to add, replace, or remove a custom background image.",
+      signal: expect.any(AbortSignal),
+    });
+    expect(element.querySelector('[role="alert"]')).toBeNull();
+    expect(element.querySelector<HTMLButtonElement>("[data-background-upload]")?.disabled).toBe(
+      false,
+    );
+  });
+  expect(request.mock.calls.every(([method]) => method === "users.background.get")).toBe(true);
+});
+
 it("dismisses metadata errors on a local choice and retires reads across profiles", async () => {
   const first = createDeferred<UsersBackgroundResult>();
   const abandoned = createDeferred<UsersBackgroundResult>();
