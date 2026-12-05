@@ -399,6 +399,11 @@ describe("personal navigation rail", () => {
       });
       const navigate = vi.fn();
       sidebar.onNavigate = navigate;
+      // Portal links load lazily, off the boot path; their directory then follows portal events.
+      await vi.dynamicImportSettled();
+      await waitForSolid(() =>
+        expect(rail(sidebar, "portal:notes")?.querySelector("a")).not.toBeNull(),
+      );
       gateway.publishEvent("portal.changed", { portals: [notesPortal] });
       await sidebar.updateComplete;
       await waitForSolid(() =>
@@ -434,6 +439,7 @@ describe("personal navigation rail", () => {
     const { sidebar, gateway } = await fixture({
       sidebarEntries: ["route:cron", "route:plugins", "route:usage", "portal:notes"],
     });
+    await vi.dynamicImportSettled();
     gateway.publishEvent("portal.changed", { portals: [notesPortal] });
     await sidebar.updateComplete;
     expect(railOrder(sidebar)).toEqual([
@@ -518,7 +524,8 @@ describe("personal navigation rail", () => {
   it("keeps a pin whose portal is closed and pins open portals from More", async () => {
     const { sidebar, gateway, dom } = await fixture({ sidebarEntries: ["portal:gone"] });
     // A closed portal's pin stays reachable for unpinning and names its key.
-    expect(link(sidebar, "portal:gone").textContent).toContain("gone");
+    await vi.dynamicImportSettled();
+    await waitForSolid(() => expect(link(sidebar, "portal:gone").textContent).toContain("gone"));
     gateway.publishEvent("portal.changed", {
       portals: [{ ...notesPortal, id: "p3000", title: "Scratch app", permanent: undefined }],
     });

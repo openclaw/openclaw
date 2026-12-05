@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, lazy, Loading, Show } from "solid-js";
 import {
   parseSidebarEntry,
   serializeSidebarEntry,
@@ -7,24 +7,24 @@ import {
   titleForRoute,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
-import {
-  portalDirectory,
-  portalPinKey,
-  portalSidebarEntry,
-} from "../lib/portals/portal-directory.ts";
-import { useApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { projectOwner } from "../lib/reactive/projection.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import {
   type NavigationDestination,
   navigationSectionChildren,
   navigationSectionForPage,
 } from "../plugins/navigation-sections.ts";
-import { renderSidebarPortalEntry, usePortalTitle } from "./app-sidebar-portal-entry.tsx";
 import { renderAppSidebarPluginEntry, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import type { SidebarPluginTab } from "./sidebar-snapshot-model.ts";
 import { Icon } from "./solid/icon.tsx";
+
+// Portal support loads with the first portal pin or Pages menu, off the boot path.
+const PortalPinLink = lazy(() => import("./app-sidebar-portal-entry.tsx"), {
+  export: "PortalPinLink",
+});
+const PortalPagesGroup = lazy(() => import("./app-sidebar-portal-entry.tsx"), {
+  export: "PortalPagesGroup",
+});
 
 function PinToggle(props: { host: AppSidebarRenderHost; entry: string }) {
   const pinned = () => props.host.sidebarEntries.includes(props.entry);
@@ -83,15 +83,6 @@ export function SidebarPagesMenu(props: {
       .filter((key) => !hidden.has(key))
       .map((key) => serializeSidebarEntry({ type: "plugin", key }));
   });
-  const openPortals = projectOwner(portalDirectory(useApplication().gateway), (directory) =>
-    directory.portals.slice(),
-  );
-  const portals = createMemo(() =>
-    openPortals
-      .read()
-      .toSorted((left, right) => left.title.localeCompare(right.title))
-      .map((portal) => portalSidebarEntry(portalPinKey(portal))),
-  );
   // The list owns each keyed row; its link reads the current section reactively.
   const renderEntry = (key: string) =>
     renderAppSidebarPageEntry(
@@ -113,10 +104,9 @@ export function SidebarPagesMenu(props: {
         <span class="sidebar-pages-menu__separator" aria-hidden="true" />
         <For each={plugins()}>{renderEntry}</For>
       </Show>
-      <Show when={portals().length > 0}>
-        <span class="sidebar-pages-menu__separator" aria-hidden="true" />
-        <For each={portals()}>{renderEntry}</For>
-      </Show>
+      <Loading>
+        <PortalPagesGroup renderEntry={renderEntry} />
+      </Loading>
     </nav>
   );
 }
@@ -159,19 +149,21 @@ function renderAppSidebarPageEntry(
     return undefined;
   }
   const content =
-    entry.type === "route"
-      ? host.sidebarMenus.renderRoute(entry.route, host)
-      : entry.type === "portal"
-        ? renderSidebarPortalEntry(host, entry.key, usePortalTitle(entry.key), () =>
-            current(serialized, false),
-          )
-        : renderAppSidebarPluginEntry(
-            host,
-            entry.key,
-            () => pluginTabs().get(entry.key),
-            representsSection,
-            current,
-          );
+    entry.type === "route" ? (
+      host.sidebarMenus.renderRoute(entry.route, host)
+    ) : entry.type === "portal" ? (
+      <Loading>
+        <PortalPinLink host={host} portalKey={entry.key} current={current(serialized, false)} />
+      </Loading>
+    ) : (
+      renderAppSidebarPluginEntry(
+        host,
+        entry.key,
+        () => pluginTabs().get(entry.key),
+        representsSection,
+        current,
+      )
+    );
   return (
     <div class="sidebar-pages__entry">
       <div

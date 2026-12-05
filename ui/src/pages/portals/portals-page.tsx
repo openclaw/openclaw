@@ -33,7 +33,7 @@ import { listen } from "../../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { showToast } from "../../lib/toast.ts";
 import { PendingEnvironment, PortalProbeLoading } from "./portals-read-states.tsx";
-import { portalsRouteSearch, type PortalsRouteData } from "./portals-route-search.ts";
+import { portalsRouteSearch, readPortalsRoute } from "./portals-route-search.ts";
 import { createPortals, type PortalsModel, type PortalsPresentation } from "./portals-state.ts";
 import sessionPanelRailStyles from "../../styles/session-panel-rail.css?inline";
 import portalStyles from "./portals.css?inline";
@@ -752,13 +752,9 @@ export const PortalsPage = defineSolidBridge<PortalsPageProps, PortalsPageMethod
 );
 
 /** The Portals route passes its URL selection to the standalone page. */
-export function PortalsRoutePage(props: { routeData: PortalsRouteData | undefined }) {
-  return (
-    <PortalsPage
-      routePortalId={props.routeData?.portalId ?? null}
-      expanded={props.routeData?.expanded ?? false}
-    />
-  );
+export function PortalsRoutePage(props: { routeData: string | undefined }) {
+  const route = createMemo(() => readPortalsRoute({ search: props.routeData ?? "" }));
+  return <PortalsPage routePortalId={route().portalId} expanded={route().expanded} />;
 }
 
 declare global {

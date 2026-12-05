@@ -1,17 +1,12 @@
 import type { RouteLocation } from "@openclaw/uirouter";
 import { defineSolidPage } from "../../app-route-types.tsx";
-import {
-  portalsRouteSearch,
-  readPortalsRoute,
-  type PortalsRouteData,
-} from "./portals-route-search.ts";
 
-export const page = defineSolidPage<"portals", unknown, PortalsRouteData>(
+// The lazy page parses `?portal=&view=`; the boot route only forwards the query string.
+export const page = defineSolidPage<"portals", unknown, string>(
   "portals",
   () => import("./portals-page.tsx").then((module) => module.PortalsRoutePage),
   {
-    loaderDeps: (_context: unknown, location: RouteLocation) =>
-      portalsRouteSearch(readPortalsRoute(location)),
-    loader: (_context: unknown, { location }): PortalsRouteData => readPortalsRoute(location),
+    loaderDeps: (_context: unknown, location: RouteLocation) => location.search,
+    loader: (_context: unknown, { location }): string => location.search,
   },
 );

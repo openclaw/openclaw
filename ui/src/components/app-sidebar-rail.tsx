@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Show, onSettled } from "solid-js";
+import { createMemo, createSignal, For, lazy, Loading, Show, onSettled } from "solid-js";
 import {
   isPluginsHubRoute,
   isRailSectionPin,
@@ -25,11 +25,6 @@ import { navigationItemCurrent } from "../plugins/navigation-sections.ts";
 import { isSidebarRouteActive } from "./app-sidebar-nav-menus.tsx";
 import { SidebarPagesMenu, sidebarNavigationClick } from "./app-sidebar-pages.tsx";
 import {
-  isPortalPinCurrent,
-  renderSidebarPortalEntry,
-  usePortalTitle,
-} from "./app-sidebar-portal-entry.tsx";
-import {
   sidebarCollapsedByChoice,
   renderSidebarAgentCard,
   renderAppSidebarFooterBar,
@@ -47,6 +42,11 @@ import {
   SessionIcon,
   renderSessionUnreadBadge,
 } from "./solid/session-presentation.tsx";
+
+// Portal pin links load with the first portal pin, off the boot path.
+const PortalPinLink = lazy(() => import("./app-sidebar-portal-entry.tsx"), {
+  export: "PortalPinLink",
+});
 
 type SidebarZone = ReturnType<AppSidebarRenderHost["reconciledSidebarZone"]>;
 type RailPinTouchPress = {
@@ -262,7 +262,11 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
   const current = (key: string, section: boolean) => {
     if (key.startsWith("portal:")) {
       opened();
-      return isPortalPinCurrent(host, key.slice("portal:".length));
+      // A pinned portal is current while the Portals page shows it, expanded or in the list.
+      return (
+        host.activeRouteId === "portals" &&
+        new URLSearchParams(window.location.search).get("portal") === key.slice(7)
+      );
     }
     const items = destinations();
     const item = items.find((candidate) => candidate.key === key);
@@ -423,10 +427,9 @@ function renderRailPin(
       ? host.pluginNavigation().find((candidate) => candidate.key === entry.key)
       : undefined;
   const tab = () => (entry.type === "plugin" ? zone().pluginTabs.get(entry.key) : undefined);
-  const portalTitle = entry.type === "portal" ? usePortalTitle(entry.key) : undefined;
   const label = () =>
-    portalTitle
-      ? portalTitle()
+    entry.type === "portal"
+      ? entry.key
       : entry.type === "route"
         ? titleForRoute(entry.route)
         : entry.type === "person"
@@ -471,13 +474,14 @@ function renderRailPin(
     ) : entry.type === "route" ? (
       host.sidebarMenus.renderRoute(entry.route, host, triggerRef, { rail: true })
     ) : entry.type === "portal" ? (
-      renderSidebarPortalEntry(
-        host,
-        entry.key,
-        label,
-        () => isCurrent(serialized, false),
-        triggerRef,
-      )
+      <Loading>
+        <PortalPinLink
+          host={host}
+          portalKey={entry.key}
+          current={isCurrent(serialized, false)}
+          triggerRef={triggerRef}
+        />
+      </Loading>
     ) : entry.type === "plugin" ? (
       renderAppSidebarPluginEntry(
         host,
@@ -565,7 +569,8 @@ function renderRailPin(
         ]}
         data-sidebar-entry={serialized}
         tabindex={-1}
-        title={host.sidebarMenus.railPinMenuPosition ? "" : label()}
+        // A portal link carries its own title once its portal is known.
+        title={host.sidebarMenus.railPinMenuPosition || entry.type === "portal" ? "" : label()}
         draggable={!host.sidebarSnapshot ? "true" : "false"}
         onContextMenu={openMenu}
         onKeyDown={openMenu}
