@@ -332,7 +332,25 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(newChat.waitForExistence(timeout: 5), file: file, line: line)
         XCTAssertTrue(newChat.isEnabled, file: file, line: line)
         self.waitForHittable(true, of: newChat)
+        // The tap only asks for a new chat; the app applies it asynchronously after the tap. Wait for that,
+        // so the steps after this one use the new chat and not the one it replaces.
+        let marker = app.otherElements["RootTabs.NewChatPending"]
+        let before = marker.exists ? marker.value as? String : nil
+        let tappedAt = Date()
         newChat.tap()
+        let landed = NSPredicate { element, _ in
+            guard let value = (element as? XCUIElementAttributes)?.value as? String else { return false }
+            return value.hasPrefix("applied:") && value != before
+        }
+        let applied = self.expectation(for: landed, evaluatedWith: marker)
+        let result = XCTWaiter().wait(for: [applied], timeout: 30)
+        XCTAssertEqual(result, .completed, "New Chat não foi aplicado em 30 s", file: file, line: line)
+        let seconds = Date().timeIntervalSince(tappedAt)
+        let note = XCTAttachment(string: String(format: "New Chat applied after %.2f s", seconds))
+        note.name = "new-chat-latency"
+        note.lifetime = .keepAlways
+        self.add(note)
+        print(String(format: "PK209149 new-chat-latency %.2f", seconds))
 
         self.waitForHittable(false, of: hideSidebar)
         XCTAssertTrue(app.buttons["RootTabs.Sidebar.Show"].waitForExistence(timeout: 5), file: file, line: line)
