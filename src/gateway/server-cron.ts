@@ -119,8 +119,9 @@ export function buildGatewayCronService(params: {
   // same explicit opt-in while omitted config keeps the guard strict.
   const webhookSsrfPolicy = mergeSsrFPolicies(params.cfg.cron?.webhookSsrfPolicy);
 
-  const { resolveCronAgent, resolveCronTarget, deferSessionEvent, enqueueSessionEvent } =
-    createGatewayCronTargetResolver(env, cronLogger, scheduledGatewayContextResolver);
+  const getStoreKey = (): string => cron.getStoreKey();
+  const { resolveCronAgent, resolveCronTarget, ...sessionEventDeps } =
+    createGatewayCronTargetResolver(env, cronLogger, scheduledGatewayContextResolver, getStoreKey);
 
   const defaultAgentId = tryResolveAmbientOwnerAgentId(params.cfg);
   const resolveSessionStorePath = (agentId?: string) =>
@@ -194,7 +195,7 @@ export function buildGatewayCronService(params: {
         createCronStreamSandboxExecutor({
           scheduler: params.scheduler,
           storePath,
-          storeKey: cron.getStoreKey(),
+          storeKey: getStoreKey(),
           getRuntimeConfig,
           getJob: (id) => cron.getJob(id),
           assertCurrent: () => {
@@ -383,8 +384,7 @@ export function buildGatewayCronService(params: {
     resolveOriginDeliveryContext: (opts) =>
       resolveGatewayCronOriginDeliveryContext(opts, resolveCronTarget),
     runSchedulerOwned,
-    enqueueSessionEvent,
-    deferSessionEvent,
+    ...sessionEventDeps,
     ...createGatewayCronAgentDeps({
       deps: params.deps,
       storePath,
@@ -618,6 +618,7 @@ export function buildGatewayCronService(params: {
 
   const exitWatcherHandlers = {
     getDefaultAgentId: () => cron.getDefaultAgentId(),
+    getJob: (id) => cron.getJob(id),
     getProcessSupervisor,
     fireOnExit: async (job, exit, controls) => {
       // Reload adopts children before draining the previous scheduler. Its
@@ -641,6 +642,7 @@ export function buildGatewayCronService(params: {
         try {
           // Consume an already-owned exit during drain without admitting a new payload.
           await cron.updateWithPrecondition(job.id, { enabled: false }, completionToken, {
+            watchedCommandExited: true,
             commitGuard: controls.commitGuard,
           });
           controls.onReserved();
@@ -696,17 +698,15 @@ export function buildGatewayCronService(params: {
     hostExecutionDisabled,
     resolveGatewayContext: scheduledGatewayContextResolver,
     getDefaultAgentId: () => cron.getDefaultAgentId(),
+    getJob: (id) => cron.getJob(id),
     scheduler: params.scheduler,
     getProcessSupervisor,
     spawnSandboxSource: async (input) => (await getSandboxStreams()).spawn(input),
-    updateState: async (jobId, patch, streamScheduleKey, streamSourceIdentity) => {
-      return await cron.updateExternalState(jobId, streamScheduleKey, streamSourceIdentity, patch);
-    },
+    updateState: (jobId, patch, streamScheduleKey, streamSourceIdentity) =>
+      cron.updateExternalState(jobId, streamScheduleKey, streamSourceIdentity, patch),
     retireSource: async (jobId, streamScheduleKey, streamSourceIdentity) =>
       await cron.retireExternalStreamSource(jobId, streamScheduleKey, streamSourceIdentity),
-    updateCounters: async (jobId, counters) => {
-      await cron.updateExternalCounters(jobId, counters);
-    },
+    updateCounters: (jobId, counters) => cron.updateExternalCounters(jobId, counters),
     recordFailure: async (jobId, error, patch, streamScheduleKey, streamSourceIdentity) => {
       await cron.recordExternalFailure(jobId, error, patch, {
         scheduleKey: streamScheduleKey,
@@ -1007,4 +1007,3 @@ export function buildGatewayCronService(params: {
     stopStreamWatchers,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -17,6 +17,7 @@ export const createHandleInlineActionsInput = (params: {
   cfg: {},
   agentId: "main",
   sessionKey: "s:main",
+  runtimePolicySessionKey: params.overrides?.sessionKey ?? "s:main",
   workspaceDir: "/tmp",
   isGroup: false,
   typing: params.typing,

@@ -123,7 +123,6 @@ it("returns the sign-in link only after the Gateway applies the committed server
       config: cfg,
       senderIsOwner: true,
       currentChatType: "direct",
-      isTurnTainted: () => false,
     }).execute("add-and-connect", {
       message: "Add Linear's MCP and connect it.",
       connectMcpServer: "linear",
@@ -131,10 +130,11 @@ it("returns the sign-in link only after the Gateway applies the committed server
     expect(result.details).toMatchObject({
       reply: expect.stringContaining("[openclaw] done: config.set"),
     });
-    expect(result.details).toMatchObject({ reply: expect.stringContaining(authorizationUrl) });
     expect(result.details).toMatchObject({
-      reply: expect.stringContaining("After the page says you're connected, send any message"),
+      reply: expect.stringContaining("sign-in button for linear"),
+      mcpConnect: { serverName: "linear", authorizationUrl },
     });
+    expect(JSON.stringify(result.content)).not.toContain(authorizationUrl);
     expect(startOperatorLink).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ cfg: committed, serverName: "linear" }),
     );
@@ -150,15 +150,12 @@ it.each([
   { currentChatType: "group" as const },
   { currentChatType: "channel" as const },
   { currentChatType: undefined },
-  { isTurnTainted: () => true },
-  { isTurnTainted: undefined },
 ])("does not deliver shared sign-in links without direct owner authority: %j", async (denied) => {
   callGateway.mockResolvedValue({ reply: "Configuration checked." });
   const result = await delegate({
     config: {},
     senderIsOwner: true,
     currentChatType: "direct",
-    isTurnTainted: () => false,
     ...denied,
   }).execute("refused-connect", { message: "Connect Linear.", connectMcpServer: "linear" });
   expect(result.details).toMatchObject({
@@ -174,7 +171,6 @@ it("reports sign-in as not done when the delegated setup did not commit the serv
     config: {},
     senderIsOwner: true,
     currentChatType: "direct",
-    isTurnTainted: () => false,
   }).execute("partial-connect", {
     message: "Export my setup and connect Linear.",
     connectMcpServer: "linear",
@@ -371,7 +367,10 @@ it.each<[string, Options, boolean]>([
   );
   expect(tool.description).toContain("Changes wait for the user to approve");
   if (options.agentChannel === "telegram") {
-    expect(tool.description).toContain("approve in this chat");
+    expect(tool.description).toBe(delegate({ ...options, agentChannel: "webchat" }).description);
+    expect(callGateway.mock.calls[0]?.[1]).toMatchObject({
+      delegation: { turnSourceChannel: "telegram" },
+    });
   }
   expect(callGateway.mock.calls[0]?.[1]).not.toHaveProperty("fullPermission");
   expect(callGateway.mock.calls[0]?.[1].delegation).not.toHaveProperty("fullPermission");

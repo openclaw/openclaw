@@ -158,6 +158,8 @@ enum SessionStatusScope: String, CaseIterable {
 }
 
 struct CommandSessionsScreen: View {
+    private static let interGroupSpacing: CGFloat = 20
+
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -165,21 +167,25 @@ struct CommandSessionsScreen: View {
     let sidebarModel: RootSidebarModel
     let headerSidebarAction: OpenClawSidebarHeaderAction?
     let openChat: () -> Void
+    let openSearch: () -> Void
 
     /// Archived rows are not in the live roster; this screen reads them when that filter is on.
     @State private var archived: [OpenClawChatSessionEntry] = []
     @State private var isLoadingArchived = false
     @State private var archiveLoadFailed = false
     /// Notice for a partially loaded archive; rendered alongside the retained rows, never instead of them.
-    @State private var actionErrorText: String?
     @State private var partialLoadText: String?
     /// Bumped by the partial-load retry button; part of `refreshID` so `.task(id:)` refetches.
     @State private var refreshNonce = 0
     @State private var statusScope: SessionStatusScope = .active
-    @State private var now: Date = .now
     @State private var scrollAnchor = RootSidebarScrollAnchor()
     /// Where each row stood when a finger landed on the list; moves wait until it lifts.
     @State private var heldPlacement: [String: SessionListSection.ID]?
+    /// Parents whose children are closed, and how many children each opened parent lists.
+    @State private var collapsedParents: Set<String> = []
+    @State private var shownChildren: [String: Int] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var approvalIndex = SessionListApprovalIndex()
     @AppStorage(SessionListGroup.needsYou.collapsedStorageKey) private var needsYouCollapsed = false
     @AppStorage(SessionListGroup.working.collapsedStorageKey) private var workingCollapsed = false
     @AppStorage(SessionListGroup.pinned.collapsedStorageKey) private var pinnedCollapsed = false
@@ -189,7 +195,23 @@ struct CommandSessionsScreen: View {
     @ScaledMetric(relativeTo: .body) private var firstLineCenterToBaseline: CGFloat = 6
 
     var body: some View {
-        let sections = self.sections
+        let mainSessionKey = self.resolvedMainSessionKey
+        let categories = self.sessionCategories
+        let visible = self.visibleSessions(mainSessionKey: mainSessionKey)
+        let requests = self.appModel.pendingApprovalAttentionRequests
+        let approvals = self.approvalIndex.resolve(
+            requests,
+            sessions: visible,
+            mainSessionKey: self.appModel.mainSessionKey,
+            defaultAgentID: self.appModel.chatAgentId,
+            routingContract: self.appModel.chatSessionRoutingContract)
+        let sections = SessionListGrouping.sections(
+            visible,
+            knownCategories: categories,
+            needsApproval: { approvals[$0] != nil },
+            held: self.heldPlacement,
+            personalPins: self.appModel.displayedSidebarPins,
+            homeKeys: [mainSessionKey, self.appModel.mainSessionKey])
         ScrollView {
             // A plain stack, like the card it replaces: rows move between groups live, and a lazy stack
             // drew group headers over the wrong rows when groups came and went.
@@ -197,7 +219,7 @@ struct CommandSessionsScreen: View {
                 self.notices
                 if self.loadFailed {
                     self.loadFailure
-                } else if self.isLoading, self.visibleSessions.isEmpty {
+                } else if self.isLoading, visible.isEmpty {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: 88)
                 } else if sections.isEmpty {
@@ -211,7 +233,19 @@ struct CommandSessionsScreen: View {
                             : String(localized: "Connect to OpenClaw.")))
                 } else {
                     ForEach(sections) { section in
-                        self.sectionView(section)
+                        self.sectionView(
+                            section,
+                            topPadding: section.id == sections.first?.id ? 8 : Self.interGroupSpacing,
+                            needsApproval: { approvals[$0] != nil },
+                            row: { row in
+                                self.familyRow(row) { node in
+                                    self.sessionRow(
+                                        node.session,
+                                        mainSessionKey: mainSessionKey,
+                                        categories: categories,
+                                        approval: approvals[node.session])
+                                }
+                            })
                     }
                 }
             }
@@ -225,11 +259,11 @@ struct CommandSessionsScreen: View {
         .onScrollPhaseChange { _, _ in
             self.updateHeldPlacement(sections)
         }
-        .onChange(of: self.visibleSessions) { _, _ in
+        .onChange(of: visible) { _, _ in
             self.updateHeldPlacement(sections)
         }
         .safeAreaBar(edge: .top, spacing: 0) {
-            self.topBar
+            self.topBar(sections: sections, requests: requests)
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             self.bottomBar
@@ -249,25 +283,13 @@ struct CommandSessionsScreen: View {
                 self.statusScope = .active
             }
         }
-        .task(id: self.visibleSessions) {
-            self.now = .now
-            while let wake = OpenClawChatSessionSnooze.nextWake(in: self.visibleSessions, now: self.now) {
-                do {
-                    try await Task.sleep(for: .seconds(max(0, wake.timeIntervalSinceNow) + 0.001))
-                    try Task.checkCancellation()
-                } catch {
-                    return
-                }
-                self.now = .now
-            }
-        }
     }
 
     // MARK: Bars
 
-    private var topBar: some View {
+    private func topBar(sections: [SessionListSection], requests: [OpenClawChatAttentionRequest]) -> some View {
         HStack(spacing: 8) {
-            if let action = self.sidebarAction {
+            if let action = self.sidebarAction(sections: sections, requests: requests) {
                 OpenClawSidebarControlButton(action: action)
             }
             Spacer(minLength: 8)
@@ -285,12 +307,15 @@ struct CommandSessionsScreen: View {
     }
 
     /// The header's approval dot, minus the approvals the Needs you section already lists.
-    private var sidebarAction: OpenClawSidebarHeaderAction? {
+    private func sidebarAction(
+        sections: [SessionListSection],
+        requests: [OpenClawChatAttentionRequest]) -> OpenClawSidebarHeaderAction?
+    {
         guard var action = self.headerSidebarAction,
               action.hasApprovalAttention else { return self.headerSidebarAction }
         action.hasApprovalAttention = SessionListGrouping.hasApprovalOutsideNeedsYou(
-            self.appModel.pendingApprovalAttentionRequests,
-            sections: self.sections,
+            requests,
+            sections: sections,
             targets: self.approval(_:targets:))
         return action
     }
@@ -329,6 +354,18 @@ struct CommandSessionsScreen: View {
     private var bottomBar: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
+                Button(action: self.openSearch) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(OpenClawBrand.textStrong)
+                        .frame(width: 48, height: 48)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .accessibilityLabel(String(localized: "Search"))
+                .accessibilityIdentifier("Sessions.Search")
+
                 Spacer(minLength: 8)
 
                 Button {
@@ -402,50 +439,56 @@ struct CommandSessionsScreen: View {
     }
 
     @ViewBuilder
-    private func sectionView(_ section: SessionListSection) -> some View {
+    private func sectionView(
+        _ section: SessionListSection,
+        topPadding: CGFloat,
+        needsApproval: (OpenClawChatSessionEntry) -> Bool,
+        row: @escaping (SessionFamilyRow) -> some View) -> some View
+    {
+        let rows = self.familyRows(section, needsApproval: needsApproval)
         switch section.id {
         case let .group(group):
             let collapsed = self.collapsedBinding(group)
             Section {
                 if !collapsed.wrappedValue {
-                    ForEach(section.sessions) { session in
-                        self.sessionRow(session)
-                    }
+                    ForEach(rows, content: row)
                 }
             } header: {
                 SessionSectionHeader(
                     title: group.title,
                     isCollapsed: collapsed,
                     id: "Sessions.Group.\(group.rawValue)")
-                    .padding(.top, 8)
+                    .padding(.top, topPadding)
             }
         case let .category(name):
             Section {
                 if !self.appModel.sessionGroups.collapsed.contains(name) {
-                    ForEach(section.sessions) { session in
-                        self.sessionRow(session)
-                    }
+                    ForEach(rows, content: row)
                 }
             } header: {
                 CommandSessionGroupHeader(
                     name: name,
                     sessions: self.sourceSessions,
                     refresh: self.refreshSessions,
-                    openSession: self.openSessionKey,
+                    openSession: { self.openSessionKey($0) },
                     accessory: { EmptyView() })
-                    .padding(.top, 8)
+                    .padding(.top, topPadding)
             }
         }
     }
 
-    private func sessionRow(_ session: OpenClawChatSessionEntry) -> some View {
-        let stateLine = SessionListGrouping.stateLine(session, approval: self.approval(for: session))
+    private func sessionRow(
+        _ session: OpenClawChatSessionEntry,
+        mainSessionKey: String,
+        categories: [String],
+        approval: OpenClawChatAttentionRequest?) -> some View
+    {
+        let stateLine = SessionListGrouping.stateLine(session, approval: approval)
         let title = SessionPresentation.title(session)
         let mark = SessionRowActivityMark(session: session)
         let isUnread = session.unread == true
-        let mainSessionKey = self.resolvedMainSessionKey
         return Button {
-            self.openSessionKey(session.key)
+            self.openSessionKey(session.key, preview: session)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 RootSidebarIcon.listMark(systemName: RootSidebarIcon.sessionSymbol)
@@ -490,7 +533,7 @@ struct CommandSessionsScreen: View {
         .commandSessionActions(
             session: session,
             mainSessionKey: mainSessionKey,
-            categories: self.sessionCategories,
+            categories: categories,
             isArchived: session.archived == true,
             isEnabled: self.sessionControlsAvailable,
             canArchive: ChatSessionSidebarModel.canArchiveSession(session, mainSessionKey: mainSessionKey),
@@ -544,24 +587,17 @@ struct CommandSessionsScreen: View {
         self.statusScope == .archived ? self.archived : self.sidebarModel.sessions
     }
 
-    private var visibleSessions: [OpenClawChatSessionEntry] {
-        let mainKey = self.resolvedMainSessionKey
+    private func visibleSessions(mainSessionKey: String) -> [OpenClawChatSessionEntry] {
         let currentKey = self.resolvedCurrentSessionKey
+        // The live roster already advances its clock when a snooze expires.
+        let now = self.statusScope == .archived || self.statusScope == .automations
+            ? Date.distantPast : self.sidebarModel.now
         return self.sourceSessions
             .filter { CommandCenterTab.isListedChatSession(
                 $0.key,
-                mainSessionKey: mainKey,
+                mainSessionKey: mainSessionKey,
                 defaultSessionKey: self.appModel.mainSessionKey) }
-            .filter { self.statusScope.includes($0, at: self.now, currentSessionKey: currentKey) }
-    }
-
-    private var sections: [SessionListSection] {
-        SessionListGrouping.sections(
-            self.visibleSessions,
-            knownCategories: self.sessionCategories,
-            needsApproval: { self.approval(for: $0) != nil },
-            held: self.heldPlacement,
-            personalPins: self.appModel.displayedSidebarPins)
+            .filter { self.statusScope.includes($0, at: now, currentSessionKey: currentKey) }
     }
 
     private func updateHeldPlacement(_ shown: [SessionListSection]) {
@@ -577,11 +613,72 @@ struct CommandSessionsScreen: View {
     static func placements(_ sections: [SessionListSection]) -> [String: SessionListSection.ID] {
         var placement: [String: SessionListSection.ID] = [:]
         for section in sections {
-            for session in section.sessions {
-                placement[session.key] = section.id
+            for node in section.nodes {
+                placement[node.id] = section.id
             }
         }
         return placement
+    }
+
+    // MARK: Families
+
+    /// Child rows line up under the parent's title, so each level moves in by the icon and its gap.
+    static let familyIndent: CGFloat = 32
+
+    private func familyRows(
+        _ section: SessionListSection,
+        needsApproval: (OpenClawChatSessionEntry) -> Bool) -> [SessionFamilyRow]
+    {
+        SessionFamilyRows.rows(
+            section.nodes,
+            collapsed: self.collapsedParents,
+            shownChildren: self.shownChildren)
+        { node in
+            needsApproval(node.session) || SessionListGrouping.isUnseenFailure(node.session)
+        }
+    }
+
+    @ViewBuilder
+    private func familyRow(
+        _ row: SessionFamilyRow,
+        session: (ChatSessionSidebarModel.Node) -> some View) -> some View
+    {
+        switch row {
+        case let .session(node, depth):
+            HStack(spacing: 0) {
+                session(node)
+                if !node.children.isEmpty {
+                    SessionFamilyDisclosure(
+                        parentID: node.id,
+                        childCount: node.children.count,
+                        isExpanded: !self.collapsedParents.contains(node.id),
+                        chevronFont: .system(size: 12, weight: .semibold))
+                    {
+                        self.toggleFamily(node.id)
+                    }
+                    .font(OpenClawType.footnote)
+                }
+            }
+            .padding(.leading, CGFloat(depth) * Self.familyIndent)
+        case let .showMore(parentID, depth, _, nextLimit):
+            SessionFamilyShowMoreButton(
+                leading: CGFloat(depth) * Self.familyIndent + Self.familyIndent + 10)
+            {
+                withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
+                    self.shownChildren[parentID] = nextLimit
+                }
+            }
+            .font(OpenClawType.subheadMedium)
+            .accessibilityIdentifier("SessionDashboard.ShowMore.\(parentID)")
+        }
+    }
+
+    private func toggleFamily(_ id: String) {
+        withAnimation(self.reduceMotion ? nil : .snappy(duration: 0.24)) {
+            if !self.collapsedParents.insert(id).inserted {
+                self.collapsedParents.remove(id)
+            }
+        }
     }
 
     private func collapsedBinding(_ group: SessionListGroup) -> Binding<Bool> {
@@ -591,11 +688,6 @@ struct CommandSessionsScreen: View {
         case .pinned: self.$pinnedCollapsed
         case .recent: self.$recentCollapsed
         }
-    }
-
-    /// The pending approval this row asks for; the oldest to expire when there are several.
-    private func approval(for session: OpenClawChatSessionEntry) -> OpenClawChatAttentionRequest? {
-        self.appModel.pendingApprovalAttentionRequests.first { self.approval($0, targets: session) }
     }
 
     private func approval(_ request: OpenClawChatAttentionRequest, targets session: OpenClawChatSessionEntry) -> Bool {
@@ -718,8 +810,8 @@ struct CommandSessionsScreen: View {
         "\(self.appModel.chatViewModelIdentityID):\(self.statusScope.rawValue):\(self.refreshNonce)"
     }
 
-    private func openSessionKey(_ key: String) {
-        self.appModel.openChat(sessionKey: key)
+    private func openSessionKey(_ key: String, preview: OpenClawChatSessionEntry? = nil) {
+        self.appModel.openChat(sessionKey: key, preview: preview)
         self.dismiss()
         self.openChat()
     }
@@ -733,7 +825,11 @@ struct CommandSessionsScreen: View {
                 await self.refreshSessions()
                 self.openSessionKey(key)
             } catch {
-                self.actionErrorText = error.localizedDescription
+                self.appModel.toasts.post(.failure(
+                    String(
+                        format: String(localized: "Couldn’t fork “%@”."),
+                        SessionPresentation.title(session)),
+                    retry: { self.forkSession(session) }))
             }
         }
     }
@@ -750,7 +846,7 @@ struct CommandSessionsScreen: View {
                 }
                 await self.refreshSessions()
             } catch {
-                self.actionErrorText = error.localizedDescription
+                // The row's action already said what failed, in a toast with Try again.
             }
         }
     }

@@ -300,6 +300,8 @@ public enum OpenClawChatGatewayPayloadCodec {
 
     private struct PreferencesChangedPayload: Decodable { let keys: [String] }
 
+    private struct ApprovalPhase: Decodable { let phase: String }
+
     private struct MetadataChangedPayload: Decodable {
         let modelSelectionChanged: Bool?
         let modelCatalogChanged: Bool?
@@ -322,10 +324,16 @@ public enum OpenClawChatGatewayPayloadCodec {
         case health
         case chat
         case sessionMessage = "session.message"
+        case sessionTool = "session.tool"
         case agent
         case progressCardChanged = "progressCard.changed"
+        case sessionPullRequestsChanged = "controlUi.sessionPullRequests.changed"
         case questionRequested = "question.requested"
         case questionResolved = "question.resolved"
+        case presence
+        case sessionTyping = "session.typing"
+        case sessionApproval = "session.approval"
+        case sessionSuggestion = "session.suggestion"
     }
 
     /// Checks only the name, before a transport buffers or decodes the payload.
@@ -372,36 +380,65 @@ public enum OpenClawChatGatewayPayloadCodec {
         case .chat:
             return decode(OpenClawChatEventPayload.self).map(OpenClawChatTransportEvent.chat)
         case .sessionMessage:
-            guard let message = decode(OpenClawSessionMessageEventPayload.self)
-            else { return nil }
-            if var canonicalMessage = message.message,
-               canonicalMessage.transcriptMessageID?
-                   .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false,
-                   let messageID = message.messageId?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !messageID.isEmpty
-            {
-                // Live events carry durable transcript identity on their envelope.
-                // Preserve it on the row so history cannot replay the same message.
-                canonicalMessage.transcriptMessageID = messageID
-                return .sessionMessage(OpenClawSessionMessageEventPayload(
-                    sessionKey: message.sessionKey,
-                    agentId: message.agentId,
-                    message: canonicalMessage,
-                    messageId: message.messageId,
-                    messageSeq: message.messageSeq,
-                    hasActiveRun: message.hasActiveRun,
-                    activeRunIds: message.activeRunIds,
-                    activeRunIdsPresent: message.activeRunIdsPresent))
-            }
-            return .sessionMessage(message)
-        case .agent:
+            return decode(OpenClawSessionMessageEventPayload.self).map { .sessionMessage(self.canonicalized($0)) }
+        // The Gateway mirrors the same tool payload under session.tool for attached viewers.
+        case .agent, .sessionTool:
             return decode(OpenClawAgentEventPayload.self).map(OpenClawChatTransportEvent.agent)
         case .progressCardChanged:
             return decode(ProgressCardChangedEvent.self).map(OpenClawChatTransportEvent.progressCardChanged)
+        case .sessionPullRequestsChanged:
+            return decode(OpenClawSessionPullRequestsChangedEvent.self)
+                .map(OpenClawChatTransportEvent.sessionPullRequestsChanged)
         case .questionRequested:
             return decode(QuestionRecord.self).map(OpenClawChatTransportEvent.questionRequested)
         case .questionResolved:
             return decode(OpenClawQuestionResolvedEvent.self).map(OpenClawChatTransportEvent.questionResolved)
+        case .presence, .sessionTyping, .sessionApproval, .sessionSuggestion:
+            return self.peopleEvent(kind, frame)
         }
+    }
+
+    /// Presence, typing, approvals, and suggestions for shared chats.
+    private static func peopleEvent(_ kind: EventKind, _ frame: EventFrame) -> OpenClawChatTransportEvent? {
+        guard let payload = frame.payload else { return nil }
+        func decode<T: Decodable>(_ type: T.Type) -> T? {
+            try? GatewayPayloadDecoding.decode(payload, as: type)
+        }
+        switch kind {
+        case .sessionTyping:
+            return decode(OpenClawSessionTypingEvent.self).map(OpenClawChatTransportEvent.sessionTyping)
+        case .sessionApproval:
+            // Only your own turn's waiting status; the creator's review keeps its own events.
+            guard decode(ApprovalPhase.self)?.phase == "participant" else { return nil }
+            return decode(OpenClawSessionParticipantApproval.self)
+                .map(OpenClawChatTransportEvent.sessionParticipantApproval)
+        case .sessionSuggestion:
+            return decode(OpenClawSessionSuggestionEvent.self).map(OpenClawChatTransportEvent.sessionSuggestion)
+        default:
+            return (try? JSONEncoder().encode(payload)).map(OpenClawChatTransportEvent.presence)
+        }
+    }
+
+    /// Live events carry durable transcript identity on their envelope. Preserve it on the row so history
+    /// cannot replay the same message.
+    private static func canonicalized(
+        _ message: OpenClawSessionMessageEventPayload) -> OpenClawSessionMessageEventPayload
+    {
+        guard var canonicalMessage = message.message,
+              canonicalMessage.transcriptMessageID?
+                  .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false,
+                  let messageID = message.messageId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !messageID.isEmpty
+        else { return message }
+        canonicalMessage.transcriptMessageID = messageID
+        return OpenClawSessionMessageEventPayload(
+            sessionKey: message.sessionKey,
+            agentId: message.agentId,
+            message: canonicalMessage,
+            messageId: message.messageId,
+            messageSeq: message.messageSeq,
+            hasActiveRun: message.hasActiveRun,
+            activeRunIds: message.activeRunIds,
+            activeRunIdsPresent: message.activeRunIdsPresent)
     }
 }

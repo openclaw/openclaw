@@ -275,11 +275,17 @@ const workerBuildTargets = [
   ],
   ["code-mode-node", "worker/code-mode-node.worker", "src/agents/code-mode-node.worker.ts"],
   [
+    "code-mode-quickjs",
+    "worker/code-mode-quickjs.worker",
+    "extensions/code-mode-quickjs/src/code-mode.worker.ts",
+  ],
+  [
     "file-tool-planning",
     "worker/file-tool-planning.worker",
     "src/worker/worker-deploy-file-tool-planning.ts",
   ],
   ["file-tool-read", "worker/file-tool-read.worker", "src/worker/worker-deploy-file-tool-read.ts"],
+  ["fs-safe-copy", "worker/fs-safe-copy.worker", "src/infra/fs-safe-copy.worker.ts"],
   [
     "gateway-state-owner-heartbeat",
     "worker/gateway-state-owner-heartbeat.worker",
@@ -952,6 +958,37 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
     }
   });
 
+  it("keeps the database preflight out of the retained Voice Call file check", async () => {
+    const selected = configs.find(
+      (config) =>
+        config.outDir === "dist/state-retention" &&
+        hasWorkerEntry(config, "voice-call", "extensions/voice-call/state-retention-api.ts"),
+    );
+    if (!selected) {
+      throw new Error("Missing retained Voice Call build config");
+    }
+    const { bundles } = await build({
+      ...selected,
+      config: false,
+      outDir: createTempDir("openclaw-retained-voice-call-"),
+      logLevel: "silent",
+    });
+    try {
+      const chunks = bundles.flatMap((bundle) =>
+        bundle.chunks.filter((file) => file.type === "chunk"),
+      );
+      expect(chunks.map((chunk) => chunk.fileName)).toEqual(["voice-call.js"]);
+      const preflight = Object.entries(chunks[0]!.modules).find(
+        ([id]) => path.normalize(id) === path.resolve("src/state/openclaw-database-preflight.ts"),
+      );
+      expect(preflight?.[1].renderedLength ?? 0).toBe(0);
+    } finally {
+      for (const bundle of bundles) {
+        await bundle[Symbol.asyncDispose]();
+      }
+    }
+  });
+
   it("builds retained config repairs without plugin runtime or state migration closures", async () => {
     const selected = configs.find((config) => config.outDir === "dist/config-doctor");
     expect(selected?.name).toBe(TSDOWN_UNIFIED_CONFIG_GROUP);
@@ -1216,12 +1253,6 @@ console.log("relocated Bash parser works without native grammar package");
       fs.writeFileSync(path.join(installed, "package.json"), JSON.stringify({ type: "module" }));
       fs.renameSync(outDir, path.join(installed, "dist"));
       const require = createRequire(import.meta.url);
-      // Install only the entity decoder the highlighter keeps external.
-      fs.cpSync(
-        fs.realpathSync(path.resolve("node_modules/entities")),
-        path.join(installed, "node_modules/entities"),
-        { recursive: true },
-      );
       expect(fs.readFileSync(path.join(installed, "dist/highlight.js.LICENSE"))).toEqual(
         fs.readFileSync(
           path.join(path.dirname(require.resolve("highlight.js/package.json")), "LICENSE"),

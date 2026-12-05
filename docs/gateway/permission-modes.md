@@ -133,12 +133,18 @@ handoffs still need a direct operator session. See
 
 Choose a mode from the chat composer's **Permissions** menu. On wider web composers, the picker shows the current mode beside its icon, including the resolved mode when using Default. Compact composers keep the icon-only control. The picker immediately shows the selected mode while the change settles, and temporarily blocks another selection for that session. Other clients see the mode after the Gateway publishes the updated session. If the change fails, the picker reconciles with the authoritative session state and shows an error; if that state cannot be refreshed yet, it keeps the optimistic selection until a fresh permission read or update for that session confirms the saved mode.
 
-- **Codex:** OpenClaw interrupts the active native turn and stops its background terminals, then continues in the same conversation with the new permissions and an internal **Permission change** notice. It does not reset the conversation or replay the original request.
+- **Codex:** The running turn finishes under its old permissions. The next turn starts with the new permissions. OpenClaw does not interrupt or restart the running turn.
 - **OpenClaw native runtime:** OpenClaw refreshes the active tool policy without restarting the conversation. Subsequent tool calls use the updated permissions.
 
-Pending approvals from the old permissions are canceled, not granted. Changing permissions does not undo completed writes or other side effects. Commands and background processes that have already started are not rolled back.
+For the OpenClaw native runtime, pending approvals from the old permissions are canceled, not granted. Changing permissions does not undo completed writes or other side effects. Commands and background processes that have already started are not rolled back.
 
-Active CLI-backed runs and runs whose entire agent executes on a worker (`worker-turn`) do not support live permission changes. OpenClaw rejects the change before saving it. Stop the task, change permissions, then continue in the same session. Worker placements that run only remote commands (`remote-exec`) follow the behavior of their locally running agent runtime.
+Active CLI-backed runs also keep their old permissions until they finish. OpenClaw saves the change, and the next turn uses it. Runs whose entire agent executes on a worker (`worker-turn`) do not support permission changes while active: OpenClaw rejects the change before saving it. Stop the task, change permissions, then continue in the same session. Worker placements that run only remote commands (`remote-exec`) follow the behavior of their locally running agent runtime.
+
+`/codex permissions default` and `/codex permissions yolo` use the same session
+permission-change owner as the Control UI. The reply says that the change applies
+from the next turn. `/codex permissions yolo` needs `operator.admin` in the
+requester's admitted grant: an admin Control UI or CLI client, or a command owner on
+a channel that verifies the sender (for example Discord or Telegram).
 
 ## Policy precedence and clamping
 

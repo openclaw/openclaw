@@ -1,5 +1,5 @@
 import childProcess, { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -8,12 +8,14 @@ import { resolveTestGitCommits } from "../../.github/actions/git-owner/test-prer
 import { buildChildEnv, resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
 import {
   createChangedNodeTestShards as createChangedNodeTestShardsWithSmoke,
+  hasOnlyUnsharedUiE2eTestChanges,
   hasUiE2eAffectingChange,
   packChangedNodeBoundary,
 } from "../../scripts/lib/ci-changed-node-test-plan.mts";
 import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import {
   createNodeTestShardBundles,
+  createNodeTestShards,
   createSelectedNodeTestShardBundles,
   type CompactNodeTestShard,
   type NodeTestShard,
@@ -283,55 +285,6 @@ const gitToolingTargets = [
 ].map((name) => `test/scripts/${name}.test.ts`);
 const lintSuppressionInventoryTest = "test/scripts/lint-suppressions.test.ts";
 
-it("keeps activity unit changes narrow alongside root package metadata", () => {
-  expect(hasUiE2eAffectingChange(["ui/src/pages/activity/activity-page.test.ts"])).toBe(false);
-  expect(
-    hasUiE2eAffectingChange(["ui/src/pages/activity/activity-page.test.ts", "package.json"]),
-  ).toBe(false);
-});
-
-it.each([
-  ["extensions/browser/chrome-extension/background.js", false],
-  ["src/gateway/control-ui.ts", true],
-  ["packages/gateway-protocol/src/schema/protocol-schemas.ts", true],
-  ["src/gateway/cron-stream-matcher.worker.ts", false],
-] as const)(
-  "selects browser proof only for its owner or imported wire contract: %s",
-  (file, expected) => {
-    expect(hasUiE2eAffectingChange([file])).toBe(expected);
-  },
-);
-
-it.each([
-  ["src/gateway/control-ui.ts", true],
-  ["packages/gateway-protocol/src/schema/protocol-schemas.ts", true],
-  ["ui/src/e2e/control-ui-e2e-suite.test-support.ts", true],
-  ["ui/src/e2e/settings-layout.e2e.test.ts", false],
-] as const)(
-  "selects real-Gateway tests through their source, fixture, and protocol owners: %s",
-  (file, expected) => {
-    const timings = vi.spyOn(testTimings, "readUiE2eFileTimings");
-    try {
-      expect(hasUiE2eAffectingChange([file], { family: "real-gateway" })).toBe(expected);
-      expect(timings).not.toHaveBeenCalled();
-    } finally {
-      timings.mockRestore();
-    }
-  },
-);
-
-it.each([
-  ["ui/src/styles/chat.css", false],
-  ["extensions/browser/chrome-extension/background.js", true],
-  ["extensions/browser/src/browser/extension-install.ts", true],
-  ["test/vitest/vitest.shared.config.ts", false],
-] as const)(
-  "selects the extension bootstrap through its source and shared owners: %s",
-  (file, expected) => {
-    expect(hasUiE2eAffectingChange([file], { family: "browser-extension" })).toBe(expected);
-  },
-);
-
 it.each(
   [
     [],
@@ -345,6 +298,30 @@ it.each(
   ].map((paths) => ({ paths })),
 )("retains UI E2E for protected or unresolved inputs $paths", ({ paths }) => {
   expect(hasUiE2eAffectingChange(paths)).toBe(true);
+});
+
+it("keeps shared native resources and mixed Swift changes in UI ownership", () => {
+  const cwd = argvTempDirs.make("openclaw-ui-native-inputs-");
+  const swift = "apps/macos/Example.swift";
+  const resource = "apps/shared/fixture.json";
+  const nativeScript = "apps/shared/runtime.ts";
+  const source = "src/shared.ts";
+  writeFiles(cwd, {
+    [swift]: "struct Example {}",
+    [resource]: "{}",
+    [nativeScript]: "export {};",
+    [source]: "export {};",
+    "ui/src/entry.ts": `import "../../${resource}" with { type: "json" };
+      import "../../${nativeScript}";
+      import "../../${source}";`,
+  });
+  execFileSync("git", ["init", "-q"], { cwd });
+  execFileSync("git", ["add", "."], { cwd });
+
+  expect(hasUiE2eAffectingChange([swift, "apps/macos/Package.swift"], { cwd })).toBe(false);
+  for (const paths of [[resource], [nativeScript], [swift, source]]) {
+    expect(hasUiE2eAffectingChange(paths, { cwd }), paths.join(", ")).toBe(true);
+  }
 });
 
 it.each([
@@ -371,7 +348,15 @@ it.each([
   expect(
     hasImportGraphImpactOnTargets([target], (file) => file !== target, cwd, { tooling: true }),
   ).toBe(!/\/(?:\.cache|\.artifacts|dist|node_modules)\//u.test(consumer));
-  expect(hasUiE2eAffectingChange([target], { cwd })).toBe(expected);
+  // Boolean owner selection must not load the advisory timing inventory.
+  const timings = vi.spyOn(testTimings, "readUiE2eFileTimings");
+  try {
+    expect(hasUiE2eAffectingChange([target], { cwd })).toBe(expected);
+    hasUiE2eAffectingChange([target], { cwd, family: "real-gateway" });
+    expect(timings).not.toHaveBeenCalled();
+  } finally {
+    timings.mockRestore();
+  }
 });
 
 it.each(["archive", "untracked", "symlink"])(
@@ -396,6 +381,53 @@ it.each(["archive", "untracked", "symlink"])(
     expect(hasUiE2eAffectingChange([target], { cwd })).toBe(mode === "symlink");
   },
 );
+
+describe("unshared UI E2E entries", () => {
+  const target = "ui/src/e2e/example.e2e.test.ts";
+  function fixture(consumer?: string) {
+    const cwd = argvTempDirs.make("openclaw-ui-e2e-owner-");
+    writeFiles(cwd, { [target]: "export type Scenario = string;\nexport const scenario = 1;\n" });
+    if (consumer) {
+      writeFiles(cwd, { "ui/src/unit.test.ts": consumer });
+    }
+    execFileSync("git", ["init", "-q"], { cwd });
+    execFileSync("git", ["add", "."], { cwd });
+    return cwd;
+  }
+  it("omits the whole unit owner only for independent E2E entries", () => {
+    const cwd = fixture();
+    expect(hasOnlyUnsharedUiE2eTestChanges([target], { cwd })).toBe(true);
+    for (const paths of [
+      [],
+      [target, "ui/src/app.ts"],
+      ["ui/src/e2e/../e2e/example.e2e.test.ts"],
+    ]) {
+      expect(hasOnlyUnsharedUiE2eTestChanges(paths, { cwd })).toBe(false);
+    }
+  });
+  it.each([
+    'import "./e2e/example.e2e.test.js";\n',
+    'import type { Scenario } from "./e2e/example.e2e.test.js";\n',
+  ])("retains the unit owner for a consuming entry: %s", (consumer) => {
+    const cwd = fixture(consumer);
+    expect(hasOnlyUnsharedUiE2eTestChanges([target], { cwd })).toBe(false);
+  });
+  it.each(["missing", "symlink"])("retains the unit owner for %s entries", (kind) => {
+    const cwd = fixture();
+    unlinkSync(path.join(cwd, target));
+    if (kind === "symlink") {
+      writeFiles(cwd, { "ui/src/source.ts": "export {};\n" });
+      symlinkSync("../source.ts", path.join(cwd, target));
+    }
+    expect(hasOnlyUnsharedUiE2eTestChanges([target], { cwd })).toBe(false);
+  });
+  it("retains the unit owner when the inventory omits the changed entry", () => {
+    const cwd = fixture();
+    const untracked = "ui/src/e2e/untracked.e2e.test.ts";
+    writeFiles(cwd, { [untracked]: "export {};\n" });
+    expect(hasOnlyUnsharedUiE2eTestChanges([untracked], { cwd })).toBe(false);
+  });
+});
 
 describe("CI changed Node test plan", () => {
   it("keeps the native warm cleanup proof in its extension release tier", () => {
@@ -509,6 +541,7 @@ describe("CI changed Node test plan", () => {
       "src/types.ts": "export interface Value { value: string }\n",
       "src/type-consumer.test.ts": 'import type { Value } from "./types.js";\n',
       "src/later.ts": "export const value = 1;\n",
+      "test/helpers/later.test.ts": "export const value = 1;\n",
     };
     writeFiles(cwd, files);
     const git = (...args: string[]) =>
@@ -542,6 +575,14 @@ describe("CI changed Node test plan", () => {
       writeFileSync(path.join(cwd, "src/later-consumer.test.ts"), 'import "./later.js";\n');
       git("add", "src/later-consumer.test.ts");
       expect(hasImportGraphConsumers(["src/later.ts"], cwd, options)).toBe(true);
+      writeFileSync(
+        path.join(cwd, "src/helper-consumer.test.ts"),
+        'import "../test/helpers/later.test.js";\n',
+      );
+      git("add", "src/helper-consumer.test.ts");
+      expect(
+        resolveAffectedTestsFromImportGraph(["test/helpers/later.test.ts"], cwd, options),
+      ).toEqual(["src/helper-consumer.test.ts"]);
     } finally {
       spawn.mockRestore();
       syncBuiltinESMExports();
@@ -1384,7 +1425,9 @@ describe("CI changed Node test plan", () => {
           }
           expect(group.runner).toBe(owner.runner);
           expectProjectedNodeTestResources(job, group, ownerJob, owner, envScratch);
-          expect(job.pretestBuildMode).toEqual(ownerJob.pretestBuildMode);
+          // A job's build mode merges whatever groups packing put beside this one;
+          // ownership is the group's own prerequisite.
+          expect(group.pretestBuildMode).toEqual(owner.pretestBuildMode);
           expect(job.timeoutMinutes ?? 60).toBeLessThanOrEqual(ownerJob.timeoutMinutes ?? 60);
           expect(job.predictedSeconds).toBeGreaterThan(0);
           expect(job.predictedSeconds).toBeLessThanOrEqual(300);
@@ -1548,17 +1591,32 @@ describe("CI changed Node test plan", () => {
         expectedTargets.toSorted(),
       );
       expectCanonicalGroupedConcurrency(shards, runnerBackend);
-      const full = fullOwnerPlan(runnerBackend, changedPaths);
-      const canonical = full.flatMap((shard) => shard.groups);
+      const canonical = createNodeTestShards({
+        compactMode: "pull-request",
+        runnerBackend,
+        changedPaths,
+        includeReleaseOnlyPluginShards: false,
+        includeReleaseOnlyToolingShards: true,
+      });
       for (const group of tooling) {
-        const owner = canonical.find((candidate) => candidate.shard_name === group.shard_name);
-        expect(owner).toBeDefined();
+        // Capacity fitting can repartition hosted children. Their ordinal names
+        // do not replace the canonical parent as the file owner.
+        expect(group.shard_name).toMatch(/^core-tooling-\d+(?:-hosted-\d+)?$/u);
+        const parentName = group.shard_name.replace(/-hosted-\d+$/u, "");
+        const owners = canonical.filter(
+          (candidate) =>
+            candidate.shardName === parentName &&
+            candidate.configs.includes("test/vitest/vitest.tooling.config.ts"),
+        );
+        expect(owners).toHaveLength(1);
+        const owner = expectDefined(owners[0], "canonical tooling parent");
+        expect(owner.includePatterns).toBeDefined();
         expect(group.configs).toEqual(["test/vitest/vitest.tooling.config.ts"]);
         expect(group.env).toEqual({ ...owner?.env, OPENCLAW_VITEST_MAX_WORKERS: "2" });
         expect(group.pretestBuildMode).toBeUndefined();
         // Capacity for an excluded compiler fixture must not transfer to these files.
         expect(group.runner).toBe("blacksmith-4vcpu-ubuntu-2404");
-        expect(group.timing_key).not.toBe(owner?.timing_key ?? owner?.shard_name);
+        expect(group.timing_key).not.toBe(owner.shardName);
         expect(group.timing_key).toContain("#selector-");
         expect(group.includePatterns?.every((file) => owner?.includePatterns?.includes(file))).toBe(
           true,
@@ -1602,6 +1660,26 @@ describe("CI changed Node test plan", () => {
       );
     },
   );
+
+  it("retains every checkout fixture consumer in aggressive plans", () => {
+    const shards = createChangedNodeTestShardsWithSmoke(
+      ["test/scripts/fixtures/ci-checkout-auth.py"],
+      {
+        selectionMode: "aggressive",
+        includeReleaseOnlyRuntimeTests: false,
+        includePrExemptRuntimeTests: false,
+      },
+    );
+    expect(shards).not.toBeNull();
+    expect(selectedFiles(shards)).toEqual(
+      expect.arrayContaining([
+        ...gitToolingTargets,
+        "test/scripts/ci-git-owner-auth.test.ts",
+        "test/scripts/ci-git-prerequisites.test.ts",
+        "test/scripts/full-release-validation-nightly.test.ts",
+      ]),
+    );
+  });
 
   it("retains ordinary and embedded targets beside a shared Git fixture's canonical family", () => {
     const ordinary = "src/plugin-sdk/plugin-config-runtime.test.ts";

@@ -463,6 +463,12 @@ function scrollTo(pane: { handleTranscriptScroll: (event: Event) => void }, thre
   };
 }
 
+it("loads earlier messages with Shift+Space when already at the top", async () => {
+  const { pane, state } = historyPane();
+  pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: " ", shiftKey: true }));
+  await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+});
+
 it("starts exactly one load per upward reader intent on a short page", () => {
   const { pane, state } = historyPane();
   state.handleChatScroll = vi.fn();
@@ -819,7 +825,6 @@ it("keeps a cursor reset across failed hydration until authoritative retry commi
   request.mockResolvedValueOnce({ messages: [], windowReset: true });
   request.mockRejectedValueOnce(new Error("gateway unavailable"));
   request.mockResolvedValueOnce(historyPage([3, 4], { sessionId: "current" }));
-  Object.assign(state.settings, { compactSessionOpening: true });
   state.currentSessionId = "current";
   state.chatMessages = [1, 2, 3, 4].map((seq) => nativeHistoryMessage(seq));
   state.chatHistoryPagination = pagination(4, 2);

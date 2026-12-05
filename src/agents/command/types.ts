@@ -80,7 +80,11 @@ export type AgentCommandOpts = {
   thinkingOnce?: string;
   /** Host-owned: treat the thinking request as a machine preference resolved per model, not a command. */
   normalizeThinkingLevelOverride?: boolean;
+  /** With `thinkingOnce`: run an unsupported level at the closest supported one instead of failing. */
+  thinkingOnceClosest?: boolean;
   verbose?: string;
+  /** Verbose level for this run only; unlike `verbose`, never saved to the session. */
+  verboseOnce?: string;
   json?: boolean;
   timeout?: string;
   deliver?: boolean;
@@ -211,6 +215,8 @@ export type AgentCommandOpts = {
   cleanupCliLiveSessionOnRunEnd?: boolean;
   /** Mark explicit one-shot local CLI runs so plugin tools can release resources promptly. */
   oneShotCliRun?: boolean;
+  /** The explicit agent --local CLI route. */
+  local?: boolean;
   /** Record a root session this run creates as a direct chat with its local operator. */
   operatorDirectRoot?: boolean;
   /** Gateway-owned runs can late-bind plugin subagent and node runtime helpers. */
@@ -302,7 +308,7 @@ export type AgentCommandIngressOpts = Omit<
   AgentCommandOpts,
   AgentCommandGatewayOnlyKey | "senderIsOwner" | "allowModelOverride"
 > & {
-  /** @deprecated Ignored; the host decides owner from `runContext.senderId`. */
+  /** @deprecated Public and named-channel ingress ignore this claim; trusted channel-less plugins may use it. */
   senderIsOwner?: boolean;
   /** Ingress callsites must always pass explicit model-override authorization state. */
   allowModelOverride: boolean;

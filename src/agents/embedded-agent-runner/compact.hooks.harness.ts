@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { vi, type Mock } from "vitest";
 import type { ContextEngine } from "../../context-engine/types.js";
+import * as agentToolAvailability from "../agent-tool-availability.js";
 import type { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { clearAgentHarnesses } from "../harness/registry.js";
@@ -108,7 +109,7 @@ export const attemptServerEndpointCompactionMock: Mock<
   (params: Parameters<typeof attemptServerEndpointCompaction>[0]) => Promise<unknown>
 > = vi.fn(async () => undefined);
 export const triggerInternalHookMock: Mock<(event?: unknown) => void> = vi.fn();
-const sanitizeSessionHistoryMock = vi.fn(
+export const sanitizeSessionHistoryMock = vi.fn(
   async (params: { messages: unknown[] }) => params.messages,
 );
 const validateReplayTurnsMock = vi.fn(async ({ messages }: { messages: unknown[] }) => messages);
@@ -492,6 +493,8 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   onInternalSessionTranscriptUpdate: typeof import("../../sessions/transcript-events.js").onInternalSessionTranscriptUpdate;
 }> {
   vi.resetModules();
+  // mock-isolation: Keep the real availability owner that fixture tools share across the module reset.
+  vi.doMock("../agent-tool-availability.js", () => agentToolAvailability);
   if (options.durableSession) {
     vi.doUnmock("./server-endpoint-compaction.js");
     vi.doUnmock("../sessions/model-registry-runtime.js");
@@ -919,4 +922,3 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     onInternalSessionTranscriptUpdate: transcriptEvents.onInternalSessionTranscriptUpdate,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

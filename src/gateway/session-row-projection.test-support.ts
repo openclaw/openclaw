@@ -164,7 +164,7 @@ export function createSessionRowProjectionFixture(params: {
   titleFieldsBySessionKey?: ReadonlyMap<string, SessionTitleFields>;
 }) {
   const { cfg, modelCatalog } = params;
-  const storePath = params.storePath ?? "";
+  const storePath = params.storePath ?? "/synthetic/session-row-projection.sqlite";
   const rowContext = params.rowContext ?? buildSessionListRowMetadataContext({ now: Date.now() });
   const rows = new Map<string, Row>();
   const childActivity = createSessionRowChildActivity((link) =>
@@ -320,6 +320,10 @@ export function createSessionRowProjectionFixture(params: {
     async readLookup() {
       throw new Error("Indexed lookup requires a real session row projection");
     },
+    readLinkedWorkParents: (row) =>
+      Array.from(row.parents, (ref) => matching({ key: ref })[0]).filter(
+        (parent) => parent !== undefined,
+      ),
     onSelectionChange: revisions.onSelectionChange,
     onMembershipChange() {},
     onFactsChange: revisions.onFactsChange,

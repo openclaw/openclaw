@@ -1,11 +1,71 @@
 import Foundation
 
+/// The host resolves the agent's Home conversation; a suggestion is never a raw routing instruction.
+public struct ShareAgentContact: Codable, Sendable, Equatable {
+    public let sessionKey: String
+    public let name: String
+    public let avatar: Data?
+
+    public init(sessionKey: String, name: String, avatar: Data?) {
+        self.sessionKey = sessionKey
+        self.name = name
+        self.avatar = avatar
+    }
+}
+
+/// A recent conversation the share sheet can offer next to the agent's main chat.
+public struct ShareRecentSession: Codable, Sendable, Equatable {
+    public let sessionKey: String
+    public let title: String
+    public let updatedAtMs: Double?
+
+    public init(sessionKey: String, title: String, updatedAtMs: Double?) {
+        self.sessionKey = sessionKey
+        self.title = title
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+/// What the app last saw of the selected agent and its sessions. The extension cannot
+/// list sessions from the Gateway, so it offers only this.
+public struct ShareRecentDestinations: Codable, Sendable, Equatable {
+    public let gatewayStableID: String?
+    /// The route's main chat key as the relay stores it; a bare "main" means this agent's main chat.
+    public let homeSessionKey: String?
+    public let agentID: String?
+    public let agentName: String?
+    public let agentAvatar: Data?
+    /// The emoji or initials the app draws when the agent has no avatar image; nil until the
+    /// app knows the image is missing, so the sheet never shows initials for an agent with a portrait.
+    public let agentBadge: String?
+    public let sessions: [ShareRecentSession]
+
+    public init(
+        gatewayStableID: String?,
+        homeSessionKey: String?,
+        agentID: String?,
+        agentName: String?,
+        agentAvatar: Data?,
+        agentBadge: String? = nil,
+        sessions: [ShareRecentSession])
+    {
+        self.gatewayStableID = gatewayStableID
+        self.homeSessionKey = homeSessionKey
+        self.agentID = agentID
+        self.agentName = agentName
+        self.agentAvatar = agentAvatar
+        self.agentBadge = agentBadge
+        self.sessions = sessions
+    }
+}
+
 public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
     public let gatewayURLString: String
     public let gatewayStableID: String?
     public let token: String?
     public let password: String?
     public let sessionKey: String
+    public let contact: ShareAgentContact?
     public let deliveryChannel: String?
     public let deliveryTo: String?
     public let requiresForegroundSignIn: Bool?
@@ -18,6 +78,7 @@ public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
         token: String?,
         password: String?,
         sessionKey: String,
+        contact: ShareAgentContact? = nil,
         deliveryChannel: String? = nil,
         deliveryTo: String? = nil,
         requiresForegroundSignIn: Bool? = nil,
@@ -29,6 +90,7 @@ public struct ShareGatewayRelayConfig: Codable, Sendable, Equatable {
         self.token = token
         self.password = password
         self.sessionKey = sessionKey
+        self.contact = contact
         self.deliveryChannel = deliveryChannel
         self.deliveryTo = deliveryTo
         self.requiresForegroundSignIn = requiresForegroundSignIn
@@ -55,6 +117,7 @@ public enum ShareGatewayRelaySettings {
     private static let relayCredentialService = "ai.openclawfoundation.app.share-gateway-relay"
     private static let relayCredentialAccount = "credentials.v1"
     private static let lastEventKey = "share.gatewayRelay.event.v1"
+    private static let legacyRecentDestinationsKey = "share.gatewayRelay.recentDestinations.v1"
 
     private static var defaults: UserDefaults {
         UserDefaults(suiteName: OpenClawAppGroup.identifier) ?? .standard
@@ -91,6 +154,7 @@ public enum ShareGatewayRelaySettings {
             token: credentials?.token,
             password: credentials?.password,
             sessionKey: config.sessionKey,
+            contact: config.contact,
             deliveryChannel: config.deliveryChannel,
             deliveryTo: config.deliveryTo,
             requiresForegroundSignIn: config.requiresForegroundSignIn,
@@ -141,8 +205,32 @@ public enum ShareGatewayRelaySettings {
         return true
     }
 
+    /// Pass nil to forget the list, for example when the route no longer has an agent.
+    public static func saveRecentDestinations(
+        _ destinations: ShareRecentDestinations?,
+        store: ShareDestinationStore? = ShareDestinationStore.shared)
+    {
+        self.removeLegacyRecentDestinations()
+        store?.save(destinations)
+    }
+
+    /// Only a list saved for the same Gateway is offered; another Gateway's sessions are not reachable.
+    public static func loadRecentDestinations(
+        gatewayStableID: String?,
+        store: ShareDestinationStore? = ShareDestinationStore.shared) -> ShareRecentDestinations?
+    {
+        store?.load(gatewayStableID: gatewayStableID)
+    }
+
+    /// Earlier builds kept this list as JSON in the App Group defaults; the SQLite cache replaces it.
+    private static func removeLegacyRecentDestinations() {
+        self.defaults.removeObject(forKey: self.legacyRecentDestinationsKey)
+    }
+
     public static func clearConfig() {
         self.defaults.removeObject(forKey: self.relayConfigKey)
+        self.removeLegacyRecentDestinations()
+        ShareDestinationStore.shared?.clear()
         _ = self.deleteCredentials()
     }
 
@@ -163,6 +251,7 @@ public enum ShareGatewayRelaySettings {
             token: nil,
             password: nil,
             sessionKey: config.sessionKey,
+            contact: config.contact,
             deliveryChannel: config.deliveryChannel,
             deliveryTo: config.deliveryTo,
             requiresForegroundSignIn: config.requiresForegroundSignIn)

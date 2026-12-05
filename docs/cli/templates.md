@@ -23,7 +23,7 @@ by the earlier installed-Template lifecycle can be
 [released to ordinary agents](#agents-from-the-earlier-lifecycle).
 
 Templates are available by default, with no Labs or replacement settings switch.
-Open **Customize → Templates** to browse and review them. The historical
+Open **ClawHub → Templates** to browse and review them. The historical
 `gateway.controlUi.experimental.templates` setting remains an advanced opt-out:
 an explicit `false` stays off on upgrade; unset or `true` permits discovery and Add.
 Set it to `true` or remove an existing `false` to enable Templates again.
@@ -41,7 +41,7 @@ path whose filename is `CLAW.md`, such as `CLAW.md` or `nested/CLAW.md`. Local
 If inspection reports an encoding error, re-encode the source file as UTF-8 and retry;
 Add refuses it before creating an agent or workspace.
 Publishing and searching Templates through ClawHub use the separate registry
-surface. The Control UI can browse official and community Templates from **Customize → Templates** at `/templates`
+surface. The Control UI can browse official and community Templates from **ClawHub → Templates** at `/templates`
 without a Labs opt-in.
 
 ## Add an unpublished local project to a running Gateway
@@ -73,7 +73,7 @@ apply. Paths refer to directories on the Gateway host, not the caller's machine.
 
 ## Import a Template archive in the Control UI
 
-With Templates enabled, open **Customize → Templates**, click **+ Import** (the Import
+With Templates enabled, open **ClawHub → Templates**, click **+ Import** (the Import
 icon in the header on mobile), and select a `.tgz` built with
 `openclaw templates build`. The file is read from your
 browser's computer, not from a path on the Gateway. Uploads are limited to 1 MiB
@@ -194,7 +194,7 @@ its result into later helper turns; users do not need to paste the review JSON.
 The host uses the requesting session's existing setup-change approval policy;
 an agent-supplied `approved: true` does not authorize installation. Trust warnings require exact human approval even under Full Access. Review and
 installation retain the original administrator connection, cancellation, and
-revocation checks and use the same installer as **Customize → Templates**. Templates
+revocation checks and use the same installer as **ClawHub → Templates**. Templates
 must already be enabled in **Settings → Labs**. The helper does not enable Labs,
 install local paths, publish Templates, or gain shell access.
 
@@ -393,7 +393,8 @@ Check their scratch and enabled state before retrying; Add does not overwrite
 concurrent edits to make the import succeed.
 
 Native settings under `agent` include `groupChat`, `sandbox`, `tools`,
-`memory`, `heartbeat`, and `humanDelay`. The native `tools.profile` field
+`memory`, `heartbeat`, and `humanDelay`. Omit `agent.tools` to inherit the
+host's tool settings. The native `tools.profile` field
 selects a built-in tool policy; its grants are bounded and frozen when Add
 creates the agent. Host policy still constrains every grant. A Template cannot
 configure a provider, credentials, or named delegate agents.
@@ -417,10 +418,6 @@ Template-managed model selection; users can change the agent's model normally.
 ```yaml
 agent:
   id: incident-triage
-  tools:
-    profile: coding
-    allow: [read, write]
-    fs: { workspaceOnly: true }
   sandbox: { mode: all, workspaceAccess: ro }
   memory: { search: { enabled: false } }
 ```
@@ -597,9 +594,20 @@ exception is a pending setup from an older Gateway that did not record the
 declared automation IDs: it reverifies the exact release once to recover them.
 The ordinary session retains the creation report until the turn completes; a retry
 cannot start a second setup while the first still owns the agent's setup lease.
-Retry explicitly targets the admitted agent. If setup completed while the client
-was disconnected, Retry reconciles that existing chat without adding another copy.
+After a disconnect, the Control UI checks the original Add request for the agent
+the Gateway admitted. It follows setup to completion in that chat without adding
+another copy or starting another turn. If the Gateway no longer has the result,
+**Check setup status** only checks again; it does not retry setup. **Retry setup**
+is for a confirmed failure and targets the same agent.
 The CLI Add flow and its no-tools opening are unchanged.
+
+For chat-mode API clients, `templates.add.status({ requestId, agentId })` is a
+read-only `operator.admin` method. Use the original apply frame ID and the
+agent ID from admission, not the requested name. The same Gateway and operator
+recovery scope can observe `running`, `settled` with the original Add result
+(including partial results), or `rejected` with the original RPC error. The
+receipt is temporary: a restart, expiry, or missing match returns `unknown`,
+not permission to repeat Add.
 
 If the Gateway cannot fetch the Template or write its workspace files, it removes
 the new agent and chat, and the catalog shows the error on that Template's card.

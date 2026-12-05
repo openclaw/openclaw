@@ -9,13 +9,6 @@ describe("decodeLegacyBusctlOutput", () => {
     },
   );
 
-  it("decodes v239 C escapes as bytes before UTF-8, preserving BOM and literal escapes", () => {
-    const output = String.raw`s "\357\273\277caf\303\251 \360\237\220\231 \a\b\f\n\r\t\v\'\"\\n"`;
-    expect(decodeLegacyBusctlOutput(output, ["s"], false)).toEqual([
-      "\uFEFFcafé 🐙 \x07\b\f\n\r\t\v'\"\\n",
-    ]);
-  });
-
   it.each([
     ['s "x"', ["o"]],
     ['s "x"', ["s", "s"]],

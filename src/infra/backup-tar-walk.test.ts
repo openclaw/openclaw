@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -124,16 +123,14 @@ it("archives a source whose exact file ID exceeds Number precision", async () =>
   });
   const chunks: Buffer[] = [];
   await collectArchive(source, chunks);
-  const entries: Array<Promise<{ path: string; body: string }>> = [];
-  const parser = new tar.Parser({
-    onReadEntry(entry) {
-      entries.push(entry.concat().then((body) => ({ path: entry.path, body: body.toString() })));
+  const entries: Array<{ path: string; body: string }> = [];
+  await tar.list({
+    input: Buffer.concat(chunks),
+    async onEntry(entry) {
+      entries.push({ path: entry.path, body: Buffer.from(await entry.bytes()).toString() });
     },
   });
-  const done = once(parser, "end");
-  parser.end(Buffer.concat(chunks));
-  await done;
-  expect(await Promise.all(entries)).toEqual([{ path: "payload", body: payload }]);
+  expect(entries).toEqual([{ path: "payload", body: payload }]);
 });
 
 it.each([
@@ -174,19 +171,16 @@ it.each([
       "--input-type=module",
       "-e",
       `
-    import { Parser } from "tar/raw";
+    import { list } from "tar/raw";
     const links = [];
-    const parser = new Parser({ onReadEntry(entry) {
+    await list({ input: process.stdin, platform: "win32", async onEntry(entry) {
       links.push({ entryPath: entry.path, linkpath: entry.linkpath });
-      entry.resume();
     }});
-    parser.on("end", () => process.stdout.write(JSON.stringify(links)));
-    process.stdin.pipe(parser);
+    process.stdout.write(JSON.stringify(links));
   `,
     ],
     {
       input: Buffer.concat(chunks),
-      env: { ...process.env, TESTING_TAR_FAKE_PLATFORM: "win32" },
       encoding: "utf8",
     },
   );

@@ -101,6 +101,71 @@ it("disables a retained one-shot after success and does not replay it when re-en
   expect(f.deps.runSessionEvent).toHaveBeenCalledOnce();
 });
 
+it("runs a failed one-shot once more when explicitly re-enabled", async () => {
+  let now = atMs;
+  const run = vi
+    .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+    .mockResolvedValueOnce({ status: "error", error: "command failed" })
+    .mockResolvedValue({ status: "ok" });
+  await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+  const { job } = await f.run(isolatedJob({ deleteAfterRun: false, delivery: { mode: "none" } }));
+  await f.cron.update(job.id, { enabled: true });
+  await f.restart();
+  await f.tick(++now);
+  expect(f.history(job.id).map((entry) => entry.status)).toEqual(["ok", "error"]);
+  expect(f.cron.getJob(job.id)?.enabled).toBe(false);
+});
+
+it("does not replay a stopped retry on enable, even after an earlier failure", async () => {
+  let now = atMs;
+  const run = vi
+    .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+    .mockResolvedValueOnce({ status: "error", error: "429 rate limited" })
+    .mockResolvedValue({ status: "error", errorClassification: { kind: "aborted" } });
+  await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+  const { job } = await f.run(isolatedJob({ delivery: { mode: "none" } }));
+  now = f.cron.getJob(job.id)!.state.nextRunAtMs!;
+  await f.tick(now);
+  expect(f.cron.getJob(job.id)?.enabled).toBe(false);
+  expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBeUndefined();
+});
+
+it.each(["before pause", "while paused", "after deadline"] as const)(
+  "runs only the unconsumed retry after a manual success %s",
+  async (when) => {
+    let now = atMs;
+    const retry = now + 120_000;
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({
+        status: "error",
+        error: "429 rate limited",
+        rateLimitResetAt: retry,
+      })
+      .mockResolvedValue({ status: "ok" });
+    await using f = await fixture({ nowMs: () => now, runIsolatedAgentJob: run });
+    const { job } = await f.run(isolatedJob({ deleteAfterRun: false, delivery: { mode: "none" } }));
+    expect(f.cron.getJob(job.id)?.state.nextRunAtMs).toBe(retry);
+    now += 1_000;
+    if (when === "before pause") {
+      await f.cron.run(job.id, "force");
+    }
+    const paused = await f.cron.update(job.id, { enabled: false });
+    expect(paused.state.nextRunAtMs).toBeUndefined();
+    await f.restart();
+    if (when !== "before pause") {
+      now = when === "after deadline" ? retry + 1 : now;
+      await f.cron.run(job.id, "force");
+    }
+    expect(f.cron.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+    const resumed = await f.cron.update(job.id, { enabled: true });
+    expect(resumed.state.nextRunAtMs).toBe(when === "after deadline" ? undefined : retry);
+    now = retry + 2;
+    await f.tick(now);
+    expect(run).toHaveBeenCalledTimes(when === "after deadline" ? 2 : 3);
+  },
+);
+
 it.each([
   ["default delivery failure", undefined, false, undefined, "failed"],
   ["best-effort delivery failure", true, false, undefined, "succeeded"],

@@ -40,6 +40,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
     enum HistoryDividerKind: Hashable {
         case compaction
         case reset
+        case projectMove(String)
     }
 
     struct HistoryDivider: Hashable {
@@ -54,6 +55,8 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                 String(localized: "Compacted history")
             case .reset:
                 String(localized: "Session reset")
+            case let .projectMove(project):
+                String(format: String(localized: "Moved to the %@ project"), project)
             }
         }
 
@@ -66,7 +69,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
 
         var description: String? {
             switch self.kind {
-            case .compaction:
+            case .compaction, .projectMove:
                 nil
             case .reset:
                 String(localized: "The earlier conversation was cleared.")
@@ -79,7 +82,14 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                 "rectangle.compress.vertical"
             case .reset:
                 "arrow.counterclockwise"
+            case .projectMove:
+                "folder"
             }
+        }
+
+        var keepsCase: Bool {
+            if case .projectMove = self.kind { return true }
+            return false
         }
     }
 
@@ -140,6 +150,17 @@ enum ChatTranscriptRow: Hashable, Identifiable {
             default:
                 return nil
             }
+            return
+        }
+
+        if role == "custom", message.customType == "openclaw.project-move",
+           let project = message.details?.dictionaryValue?["projectName"]?.value as? String
+        {
+            self = .historyDivider(HistoryDivider(
+                id: message.id,
+                kind: .projectMove(project),
+                savedTokens: nil,
+                timestamp: message.timestamp))
             return
         }
 
@@ -254,6 +275,39 @@ extension ChatTranscriptRow {
         }
 
         return result
+    }
+}
+
+extension ChatTranscriptRow {
+    /// Tool search records each call twice: the dispatcher's own call (with its result) and a nested
+    /// row whose call names it as `parentToolCallId`. Both are one invocation with one outcome, so the
+    /// nested row presents it and the envelope leaves the transcript (web chat-message.tools.test.tsx:532-534).
+    /// Other containers (a code-mode `exec`) keep their row: their own outcome can differ from a child's.
+    static func retiringDispatchEnvelopes(in messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
+        let parents = Set(messages.lazy.filter(\.isNestedToolActivity).flatMap(\.content)
+            .compactMap(\.parentToolCallId))
+        guard !parents.isEmpty else { return messages }
+        return messages.compactMap { message in
+            if message.isToolResult {
+                let retired = message.toolCallId.map(parents.contains) == true &&
+                    ChatToolActivity.isDispatcher(message.toolName)
+                return retired ? nil : message
+            }
+            guard message.role.lowercased() == "assistant" else { return message }
+            let retired = Set(message.content.compactMap { block -> String? in
+                guard block.isToolCall, ChatToolActivity.isDispatcher(block.name),
+                      let id = block.id, parents.contains(id) else { return nil }
+                return id
+            })
+            guard !retired.isEmpty else { return message }
+            var kept = message
+            kept.content = message.content.filter { block in
+                !(block.isToolCall || block.isToolResult) || block.id.map(retired.contains) != true
+            }
+            kept.activity = message.activity?.filter { $0.toolCallId.map(retired.contains) != true }
+            // A message that carried only envelopes would otherwise split the activity around it.
+            return kept.content.isEmpty ? nil : kept
+        }
     }
 }
 

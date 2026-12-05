@@ -166,8 +166,8 @@ export async function prepareDirectCompactionAttempt(
     err?: unknown,
     explicitReasonClass?: "compaction_model_unresolved",
   ): EmbeddedAgentCompactResult => {
-    const failureReason = explicitReasonClass ?? classifyCompactionReason(reason);
     const failure = err ? describeCompactionFailure(err) : undefined;
+    const failureReason = explicitReasonClass ?? classifyCompactionReason(reason, failure?.status);
     log.warn(
       `[compaction-diag] end runId=${runId} sessionKey=${params.sessionKey ?? params.sessionId} ` +
         `diagId=${diagId} trigger=${trigger} provider=${provider}/${modelId} ` +

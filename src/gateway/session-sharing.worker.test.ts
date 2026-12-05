@@ -423,7 +423,7 @@ it.each([
             target,
             kind: "reset",
             policy: "preempt",
-            preempt: { activeRun: "abort", waitingInputs: "cancel" },
+            preempt: { cause: "reset", activeRun: "abort", waitingInputs: "cancel" },
             run: async () => {
               replaceSessionEntrySync(scope, { ...reset.sessionEntry, sessionId: "replacement" });
             },

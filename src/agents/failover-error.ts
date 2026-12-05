@@ -4,7 +4,6 @@ import {
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { isChannelRunAuthorizationError } from "../channels/message-access/run-authorization-error.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { isSqliteTranscriptMutationConflict } from "../config/sessions/session-mutation-conflict-error.js";
@@ -40,8 +39,10 @@ import {
   AgentHarnessSessionSupersededError,
   isAgentHarnessPreflightError,
 } from "./harness/errors.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
+import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   isSessionPlacementSettlementClosedError,
   isAgentRunSupersededAbortReason,
@@ -72,6 +73,8 @@ const RUNTIME_COORDINATION_ERROR_NAMES = new Set([
   "SessionEntryChangedDuringReadError",
   "SessionTranscriptReadFenceError",
   "SqliteWorkerError",
+  "SqliteSessionMutationConflictError",
+  "SessionEntryLifecycleUpsertConflictError",
   "SessionCapabilityMetadataChangedError",
   "SessionDeliveryGenerationUnavailableError",
   "SessionDeliveryGenerationRevokedError",
@@ -186,7 +189,6 @@ function normalizeFailoverStatus(status: number | undefined, code?: string): num
 const FAILOVER_STATUS = new Map<FailoverReason, number>([
   ["billing", 402],
   ["server_error", 500],
-  ["route_unavailable", 503],
   ["rate_limit", 429],
   ["overloaded", 503],
   ["auth", 401],
@@ -349,6 +351,10 @@ function normalizeErrorSignal(
   providerHint?: string,
   scope: "direct" | "nested" = "nested",
 ): FailoverSignal {
+  // The wrapper code (e.g. "output-rejected") describes the completion, not the provider.
+  if (scope === "nested" && err instanceof IsolatedCompletionError && err.cause) {
+    return { ...err.cause, message: err.cause.message ?? err.message };
+  }
   const read = <T>(reader: (candidate: unknown) => T | undefined) =>
     scope === "direct" ? reader(err) : findErrorProperty(err, reader);
   const message = read(readDirectErrorMessage);
@@ -538,29 +544,12 @@ export function buildFailoverRemediationHint(err: unknown): string | undefined {
   return command ? `Re-authenticate with: ${command}` : undefined;
 }
 
-function quotePosixShellArg(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
-export function buildProviderReauthCommand(
-  provider: string,
-  env: Record<string, string | undefined> = process.env as Record<string, string | undefined>,
-): string | undefined {
-  const trimmed = provider.trim();
-  if (!trimmed || containsAsciiControlCharacter(trimmed)) {
-    return undefined;
-  }
-  return formatCliCommand(
-    `openclaw models auth login --provider ${quotePosixShellArg(trimmed)} --force`,
-    env,
-  );
-}
-
 export function describeFailoverError(err: unknown): {
   message: string;
   rawError?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
+  rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   reason?: FailoverReason;
   status?: number;
   code?: string;
@@ -584,6 +573,7 @@ export function describeFailoverError(err: unknown): {
       rawError: err.rawError,
       rateLimitRetriesExhausted: err.rateLimitRetriesExhausted,
       rateLimitResetAt: err.rateLimitResetAt,
+      rateLimitAccounts: err.rateLimitAccounts,
       reason: err.reason,
       status: normalizeFailoverStatus(err.status, err.code),
       code: err.code,
@@ -607,6 +597,7 @@ export function describeFailoverError(err: unknown): {
 }
 
 type FailoverErrorContext = {
+  rateLimitAccounts?: FailoverError["rateLimitAccounts"];
   rateLimitRetriesExhausted?: number;
   provider?: string;
   model?: string;
@@ -637,6 +628,7 @@ export function coerceToFailoverError(
       !Object.is(status, err.status) ||
       (context?.authMode && !err.authMode) ||
       (context?.timeout && !err.timeout) ||
+      context?.rateLimitAccounts ||
       context?.rateLimitRetriesExhausted !== undefined
     ) {
       const message = typeof err.message === "string" ? err.message : String(err);
@@ -651,6 +643,7 @@ export function coerceToFailoverError(
           status,
           code: err.code,
           userMessage: err.userMessage,
+          providerAuthoredUserMessage: err.providerAuthoredUserMessage,
           rawError:
             err.rawError ??
             (context?.rateLimitRetriesExhausted !== undefined ? message : undefined),
@@ -664,8 +657,10 @@ export function coerceToFailoverError(
           cliTimeout: err.cliTimeout,
           timeout: err.timeout ?? context?.timeout,
           attempts: err.attempts,
+          requested: err.requested,
           soonestCooldownExpiry: err.soonestCooldownExpiry,
           rateLimitResetAt: err.rateLimitResetAt,
+          rateLimitAccounts: context?.rateLimitAccounts ?? err.rateLimitAccounts,
         },
       );
       copyErrorDiagnostic(err, enriched);
@@ -726,7 +721,7 @@ export function resolveModelFallbackError(
     return { kind: "coordination", error: err };
   }
   // Prepared-owner publication is an OpenClaw runtime fact, not a provider
-  // failure. Changing models cannot republish the current owner (#156975).
+  // failure. Changing models cannot republish the current owner.
   if (hasPreparedModelRuntimeOwnerNotPublished(err)) {
     return { kind: "coordination", error: err };
   }

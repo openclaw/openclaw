@@ -141,7 +141,7 @@ export async function prepareModelsListResult({
   if (source.kind === "gateway" && refresh && !params.preloadedOnly) {
     await loadDeferredCatalog(source.context, initialAgentId, {
       readOnly: false,
-      refreshFullCatalog: true,
+      refreshFullCatalog: params.waitForCatalogRefresh ? "wait" : true,
       ...(params.params.provider ? { providerDiscoveryProviderIds: [params.params.provider] } : {}),
     });
     await withCurrentReadAuthority(authority, () => {});
@@ -217,7 +217,6 @@ export async function prepareModelsListResult({
       isCurrent,
       observationConfig: preparedProjectionOwner?.observationConfig,
     });
-    const { defaultModel } = preparedCatalog;
     // Capture authority again after acquisition and before hydrating a personal projection.
     draft?.assertCurrent();
     const decisionOwner = () => ({
@@ -244,6 +243,9 @@ export async function prepareModelsListResult({
         },
         get refreshFailed() {
           return snapshot.refreshFailed;
+        },
+        get refreshFailures() {
+          return snapshot.refreshFailures;
         },
       },
       // A complete catalog and its synthetic-auth probes cross the worker boundary together.
@@ -289,6 +291,7 @@ export async function prepareModelsListResult({
       config: cfg,
       metadataSnapshot,
       catalog,
+      pluginRegistry: preparedPluginRegistry,
       provider: params.params.provider,
     });
     const decisionModels = availableDecisionModels.filter(matchesProvider);
@@ -298,7 +301,7 @@ export async function prepareModelsListResult({
       // The policy needs typed-only rows to tell them from refs no catalog knows.
       catalog: allRows,
       defaultProvider: DEFAULT_PROVIDER,
-      defaultModel,
+      defaultModel: preparedCatalog.defaultModel,
       agentId,
       ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
       manifestPlugins: metadataSnapshot,
@@ -369,7 +372,7 @@ export async function prepareModelsListResult({
       : undefined;
     const configuredEntriesParams = {
       cfg,
-      defaultModel,
+      defaultModel: preparedCatalog.defaultModel,
       canonicalizeRef: (ref) => ({
         ...ref,
         model:
@@ -400,7 +403,6 @@ export async function prepareModelsListResult({
       decisions: ReturnType<typeof createModelCatalogDecisions>,
       modelCatalog: ModelCatalogEntry[],
     ) => {
-      const projectionSnapshot = decisions.snapshot;
       const accountCatalog = preparedProjectionOwner?.accountCatalog;
       const includeDetails = params.params.includeDetails;
       const preserveUnknownAvailability = view === "provider-config" || includeDetails;
@@ -512,7 +514,7 @@ export async function prepareModelsListResult({
           config: cfg,
           agentId,
           pluginRegistry: preparedPluginRegistry,
-          snapshot: projectionSnapshot,
+          snapshot: decisions.snapshot,
           entry,
           evaluation,
           runtimeId,
@@ -548,7 +550,7 @@ export async function prepareModelsListResult({
             : projectModelCatalogAccessPrograms({
                 config: cfg,
                 agentId,
-                snapshot: projectionSnapshot,
+                snapshot: decisions.snapshot,
                 entry,
                 evaluation,
                 runtimeId,
@@ -636,7 +638,7 @@ export async function prepareModelsListResult({
         // runtime preparation here while retaining the complete catalog for policy and diagnostics.
         catalog: view === "all" && providerFilter ? catalog.filter(matchesProvider) : catalog,
         defaultProvider: DEFAULT_PROVIDER,
-        defaultModel,
+        defaultModel: preparedCatalog.defaultModel,
         agentId,
         workspaceDir,
         view,

@@ -42,10 +42,7 @@ their existing source-bound `message` grant. When that restricted surface needs
 its own Claude CLI session, the requester's next resumed turn receives the
 completion prompt and reply as bounded quoted context for that same native session; see [CLI backends](/gateway/cli-backends#sessions).
 
-Hidden sub-agents always lose `gateway`, `agents_list`, `session_status`, `progress_card`, `cron`,
-`message`, `sessions_send`, and the `conversations_*` tools regardless of
-depth or role (system-level/interactive tools, parent-owned progress cards, direct delivery surfaces, or
-tools the main agent should coordinate). This hard-deny layer is derived from
+Hidden sub-agents lose `gateway`, `agents_list`, `session_status`, `progress_card`, `message`, `sessions_send`, and `conversations_*` at every depth. They also lose `cron` unless a personal grant allows creating and editing the requester’s own automations. This hard-deny layer is derived from
 the persisted sub-agent session envelope on every turn, including resumed
 sessions; ordinary `allow`/`alsoAllow` entries cannot override it. Hidden
 launches disable `message` before tool construction as defense in depth.
@@ -57,7 +54,11 @@ Visible spawned sessions (`visible: true`) are interactive sessions and do not
 get these built-in denies at any depth. Configured `tools.subagents.tools`
 entries, inherited sender restrictions, sandbox, and channel policies still
 apply to them, and their own `sessions_spawn` calls remain subject to the spawn
-depth and child limits.
+depth and child limits. A cron job or event-triggered run passes any Telegram
+posting limits to its visible children and their visible descendants, including
+which chats and topics they can use on another agent’s bot. Later binding
+edits apply to new scheduled runs. Existing children keep the permissions
+they inherited when they were created.
 
 `sessions_history` remains a bounded recall view without secret masking here too — it
 is neither a raw transcript dump nor a prose-only rendering.

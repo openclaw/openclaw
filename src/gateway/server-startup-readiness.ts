@@ -68,8 +68,7 @@ export function createGatewayReadyAnnouncer(
       prepared.publish().ready
     ) {
       readyAnnounced = true;
-      params.startupTrace.mark("ready");
-      params.log.info("gateway ready");
+      await logGatewayReady(params);
     }
   };
 }

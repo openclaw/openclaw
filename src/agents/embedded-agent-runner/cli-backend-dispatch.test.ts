@@ -58,6 +58,7 @@ vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOrig
   readSessionEntryReadOnlyInWorker,
 }));
 const transcriptRecorder = vi.hoisted(() => ({
+  noteToolResultTaint: vi.fn(),
   noteToolEvent: vi.fn(),
   noteAssistantText: vi.fn(),
   flushAssistantSnapshot: vi.fn(),

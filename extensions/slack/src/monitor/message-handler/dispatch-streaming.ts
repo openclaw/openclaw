@@ -84,9 +84,9 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       accountId: account.accountId,
       teamId: prepared.eventScope?.teamId,
       channelId: message.channel,
-      // Ingress records the conversation from the inbound message, while
-      // params.threadTs is only the outbound delivery target.
+      // A channel-root mention can be interrupted in the channel or under its progress card.
       threadTs: message.thread_ts,
+      deliveryThreadTs: params.threadTs,
       onInterveningMessage: () => {
         state.streamInterrupted = true;
       },
@@ -280,18 +280,21 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
 
   /**
    * Stops the current stream message, with the closeout chunks when given.
-   * `chunksRejected`: Slack refused the closeout with msg_too_long and the
-   * message was stopped without it, so the caller still owns that content.
+   * `landed`: Slack stopped the message with its closeout. False when there
+   * was no open stream to stop (Slack expired it, an append failure retired
+   * it, Slack's Stop cancelled it) or Slack refused the stop; the message
+   * then still shows its last streamed state. `chunksRejected`: closeout
+   * chunks did not reach the message, so the caller still owns that content.
    */
   const finishStream = async (chunks?: AnyChunk[]) => {
     state.streamBoundary?.stop();
     state.streamBoundary = null;
     const session = state.streamSession;
-    let chunksRejected = false;
+    let landed = false;
     if (session && !session.stopped) {
       try {
         try {
-          await stopStream(session, chunks);
+          landed = !(await stopStream(session, chunks)).rejected;
           state.observedReplyDelivery ||= session.delivered;
         } catch (error) {
           if (error instanceof SlackStreamMessageTooLongError && chunks?.length) {
@@ -302,7 +305,6 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
                 "slack-stream: Slack rejected the closeout with msg_too_long; stopping without it",
               ),
             );
-            chunksRejected = true;
             markSlackStreamFallbackDelivered(session);
             await stopStream(session);
             state.observedReplyDelivery ||= session.delivered;
@@ -317,7 +319,8 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
         runtime.error?.(danger(`slack-stream: failed to stop stream: ${formatSlackError(error)}`));
       }
     }
-    return { chunksRejected };
+    landed &&= !session?.stoppedBySlack;
+    return { landed, chunksRejected: Boolean(chunks?.length) && !landed };
   };
 
   /**

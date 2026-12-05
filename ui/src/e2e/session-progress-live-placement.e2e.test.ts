@@ -287,6 +287,12 @@ suite.define(() => {
         const expectVisibleLastActivity = async (placement: "details") => {
           const card = visiblePane.locator(`[data-progress-card-placement="${placement}"]`);
           const options = card.getByRole("button", { name: "Task progress options", exact: true });
+          const triggerWithinHeader = await options.evaluate((button) => {
+            const header = button.closest("summary")!.getBoundingClientRect();
+            const trigger = button.getBoundingClientRect();
+            return trigger.left >= header.left && trigger.right <= header.right;
+          });
+          expect(triggerWithinHeader).toBe(true);
           await options.click();
           const timestamp = card.locator(".session-progress-card__refresh time");
           await expect

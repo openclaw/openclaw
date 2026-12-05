@@ -52,9 +52,12 @@ import type { ChatState } from "./chat-state-contract.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
-import { readTranscriptViewport } from "./components/chat-transcript-scroll-events.ts";
+import {
+  captureChatSessionScrollPosition,
+  readTranscriptViewport,
+} from "./components/chat-transcript-scroll-events.ts";
 import { persistChatComposerState } from "./composer-draft-storage.ts";
-import { captureChatSessionScrollPosition, saveChatSessionScrollPosition } from "./scroll.ts";
+import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
@@ -178,7 +181,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
 
   protected reconcileHistoryAfterRender(): void {
     this.evaluateHistoryEdge();
-    if (this.conversationPresented && this.state?.settings.compactSessionOpening) {
+    if (this.conversationPresented) {
       // A query can precede the first history page, a reconnect, or a pane reveal.
       void getTranscriptState(this.presentationId).search.resumeEarlierHistory?.();
     }
@@ -228,7 +231,6 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         root.clientHeight <= 0 ||
         root.scrollHeight > root.clientHeight ||
         (!catalogSession &&
-          this.state.settings?.compactSessionOpening &&
           chatHistoryRequests(this.state).compactOpeningSessionKey === this.state.sessionKey &&
           this.transcript.hasMessageRows)
       ) {

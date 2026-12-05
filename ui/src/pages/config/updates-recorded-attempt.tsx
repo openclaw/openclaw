@@ -46,7 +46,7 @@ export function RecordedAttempt(
           classifyUpdateOutcome(props.update.recordedUpdateAttempt) !== "noop";
   };
   const retryDisabledReason = () => {
-    if (!props.canUpdate) {
+    if (!props.connected || !props.canAdmin || !props.canUpdate) {
       return !props.canAdmin
         ? t("updates.adminRequiredTooltip")
         : t(props.connected ? "updates.page.statusUnavailable" : "updates.dialog.reconnecting");
@@ -73,18 +73,25 @@ export function RecordedAttempt(
               }
             >
               <SettingsRow
+                info
                 title={t("updates.page.failedStep")}
                 description={props.update.updateStatusBanner?.text}
               />
             </Show>
           }
         >
-          <div class="settings-row settings-row--stacked">
-            <UpdateRunView run={run()} connected={props.connected} serving={serving()} />
+          <div class="settings-row settings-row--stacked" data-settings-info>
+            <UpdateRunView
+              run={run()}
+              connected={props.connected}
+              serving={serving()}
+              nowMs={props.nowMs}
+            />
           </div>
         </Show>
         <Show when={failed() || props.update.updateStatusBanner?.source === "read"}>
           <SettingsRow
+            info
             title={t("updates.page.recoveryActions")}
             stackedOnNarrow
             control={
@@ -167,6 +174,7 @@ export function RecordedAttempt(
             }
           >
             <SettingsRow
+              info
               title={t("updates.page.cliFallback")}
               description={t("updates.triage.hostHint")}
               stacked
@@ -218,6 +226,7 @@ function UpdateFailureReportNoticeView(props: { notice: UpdateFailureReportNotic
   };
   return (
     <SettingsRow
+      info
       title={t("updates.page.reportResult")}
       stacked
       control={

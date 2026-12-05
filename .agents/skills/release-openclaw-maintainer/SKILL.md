@@ -42,7 +42,7 @@ Read only the references needed for the selected phase:
   snapshot): [retrospective](references/retrospective.md), including
   [in-flight fix tracking](references/retrospective.md#track-in-flight-fixes-per-agent).
 - Release notes: `$openclaw-changelog-update`, including its separate approved post-release docs-mirror route. Initial release generation keeps its existing format; docs publication does not run automatically during release. Requested announcements: `$release-openclaw-announcement` for Discord, `$release-tweets` for X. Announcements never gate publication and require explicit posting authorization.
-- Published artifact verification: `$verify-release`. GHSA operations: `$openclaw-ghsa-maintainer` only with explicit security-workflow authorization.
+- Published artifact verification: `$verify-release`. GHSA operations: install and read [`openclaw-ghsa-maintainer`](https://github.com/openclaw/maintainers/blob/main/.agents/skills/openclaw-ghsa-maintainer/SKILL.md) from the maintainer repository; explicit security-workflow authorization is required.
 
 ## Backports and new fixes
 
@@ -76,8 +76,10 @@ Reuse candidates, add discoveries from main/sibling releases, and update each
 release's assessments immediately after every backport adaptation, including
 new validation failures and their resolution. Parallel release owners may need
 the same fix or adaptation before this release finishes. If access is
-unavailable, keep each pending update in local evidence and sync later. This is
-recommended bookkeeping, not another release gate.
+unavailable, keep each pending update in local evidence and sync later. The
+[scoped ledger review](references/hotfix-ledger-management.md#scoped-ledger-review)
+is required: decide the fixes from the last two same-line releases, the pinned
+main intake window before freeze.
 
 ## Fast-track publication uses GitHub approval
 

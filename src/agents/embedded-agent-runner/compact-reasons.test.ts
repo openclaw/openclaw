@@ -54,8 +54,15 @@ it.each([
   ['Authentication failed for "anthropic". Credentials may have expired.', "auth_failed"],
   ["Provider API error (429): too many requests", "provider_error_4xx"],
   ["OpenAI API error (500): upstream failed", "provider_error_5xx"],
+  ["Compaction safeguard could not resolve a summarization model.", "guard_blocked"],
 ])("classifies compaction failure %s", (reason, expected) => {
   expect(classifyCompactionReason(reason)).toBe(expected);
+});
+
+it("labels a summarizer 429 wrapped in safeguard text as a provider error", () => {
+  const reason =
+    "Compaction safeguard could not summarize the session: Summarization failed: rate limit exceeded";
+  expect(classifyCompactionReason(reason, 429)).toBe("provider_error_4xx");
 });
 
 it("requires an explicit successful-result opt-in for empty transcripts", () => {

@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionGitHubActionResult } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { jsonResult, textResult } from "./common.js";
 
 /** The github_publish definition: a short summary and one line per offered action. */
@@ -12,10 +13,10 @@ export function describeGitHubPublishTool(options: {
   // One line per action; each result's `next` carries the procedure that applies at that point.
   const lines = [
     "GitHub issues and PRs via Gateway credentials. Each call checks identity, eligibility and write access. Follow next.",
-    "- readiness: observe publication state and an existing requestId; never resubmit it.",
+    "- readiness: observe (optional fields only: publishingSessionKey, existing requestId); never resubmit.",
     "- inspect_pr: read a PR by pullRequestUrl.",
     "- create_issue: title and optional body.",
-    "- create_comment: issueNumber/body; approval unless session PR.",
+    "- create_comment: issueNumber/body in the current project.",
   ];
   if (options.publicationAvailable) {
     lines.push(
@@ -38,7 +39,7 @@ export function describeGitHubPublishTool(options: {
     );
   }
   lines.push(
-    "- inspect, merge, close: full operator write access; merge only on an explicit landing request after review and required checks.",
+    "- inspect, add_assignee, merge, close: full operator write. Merge only on request after review and checks.",
   );
   return lines.join("\n");
 }
@@ -56,7 +57,7 @@ export const githubActionGuidance = {
   refresh_base:
     "Resolve returned conflicts, then repeat with conflictsResolved: true and the returned baseCommit. Tests and Auto Review use the returned review base (mode local). Refresh never publishes or imports a newer PR head; use prepare_pr for that.",
   editRead:
-    "To change title or body, send this headCommit as expectedHeadCommit, any publication requestId, the new value, and the value you read as expectedTitle/expectedBody. Keep attribution, marker and footer unchanged in the full body; omitted fields stay unchanged. Edit never pushes files or changes PR state.",
+    "To change title or body, send this headCommit as expectedHeadCommit, the new value, and the value you read as expectedTitle/expectedBody. Keep attribution, marker and footer unchanged in the full body; omitted fields stay unchanged. Edit never pushes files or changes PR state.",
   edit: "After an uncertain response, read again with edit (same pullRequestUrl when explicit) before retrying.",
   ready: "This does not merge. After an uncertain response, read with edit before retrying.",
   request_review:
@@ -64,13 +65,29 @@ export const githubActionGuidance = {
   upload_evidence:
     "Associate the uploaded URL in the PR body with edit, then verify reviewer access; uploaded does not prove public access. Never repeat an unconfirmed upload blindly.",
   inspect:
-    "Land only on an explicit request from a person with full operator write access, after review and required checks pass: ready, then merge with this expectedHeadCommit, any publication requestId and mergeMethod. Actions never enable auto-merge. Inspect again after an uncertain response before retrying.",
+    "Add one GitHub login with add_assignee, assignee, this expectedHeadCommit and the same PR selector. Land only on an explicit request from a person with full operator write access, after review and required checks pass: ready, then merge with this expectedHeadCommit and mergeMethod. Actions never enable auto-merge. Inspect again after an uncertain response before retrying.",
   merge: "Inspect again after an uncertain response before retrying.",
   close:
     "Closing keeps saved work and does not merge. Inspect again after an uncertain response before retrying.",
   publish:
     'requested or publishing means accepted, not finished: retain requestId, finish the turn and await its result here; do not submit another publication to recover it. The receipt does not resume you. If authorized review, CI or landing remains, continue before ending the turn, or schedule a continuation with automations when it offers add (at + agentTurn + sessionTarget "session:<this session key from Runtime>"; rearm a waiting one with next_check, not a new job); otherwise explain the remaining work. Publishing this checkout again updates the same PR.',
 } as const;
+
+export function guidedPrReadResult(
+  action: "editRead" | "inspect",
+  target: { pullRequestUrl?: string; publishingSessionKey?: string },
+  result: SessionGitHubActionResult,
+) {
+  const selector = target.pullRequestUrl
+    ? "Reuse the same pullRequestUrl without requestId."
+    : "publication" in result
+      ? "Use the returned publication.requestId as requestId."
+      : "Use the workspace PR without requestId.";
+  const sessionSelector = target.publishingSessionKey
+    ? " Reuse the same publishingSessionKey."
+    : "";
+  return guidedResult(`${githubActionGuidance[action]} ${selector}${sessionSelector}`, result);
+}
 
 /** The model reads the guidance in the result text; details keep the Gateway's payload. */
 export function guidedResult<T>(next: string | undefined, payload: T) {

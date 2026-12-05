@@ -10,6 +10,7 @@ import type {
   EmbeddedAgentRunPayload,
 } from "../../agents/embedded-agent-runner/result.types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
+import type { ModelRef } from "../../agents/model-ref-shared.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -117,7 +118,8 @@ export type SessionEventOptions = {
     // A yielded tool's result resuming its own conversation; hidden from chat display.
     | "tool_handoff"
     | "cron"
-    // The scheduler's repair request for a failing job; hidden from chat display.
+    // The scheduler's repair request for a failing job, or the repair turn of a job notice
+    // already posted to the chat; hidden from chat display.
     | "cron_failure_repair";
   contextKey?: string;
   /** Stable identity for durable host producers across restart handoffs. */
@@ -211,6 +213,10 @@ export type ScheduledSessionAutomation = {
 
 /** Producer callbacks stay bound to the queued occurrence, not a later dispatcher. */
 export type SessionEventExecution = {
+  /** Live completion originated in a scheduled run; never confers its authority. */
+  scheduledOrigin?: true;
+  /** The producing run's model; replaces only the agent default for this turn. */
+  producingRunModel?: ModelRef;
   /** Admitted restart continuations can pin without an inline renderer. */
   pinnedWidgetAuthoring?: true;
   /** Admit the prepared input to the occurrence's durable custody before queueing. */
@@ -219,6 +225,11 @@ export type SessionEventExecution = {
   execRequestOwners?: readonly ExecRequestOwner[];
   /** Background producers inherit this turn's automatic-delivery restriction. */
   deliver?: false;
+  /**
+   * Set only on a restart continuation admitted on the interrupted requester's saved route,
+   * with that request's reply anchor; its shell calls may keep the route for a later restart.
+   */
+  restartRequester?: { replyToId?: string };
   /** Captured producer and current session policy remain authoritative at final tool I/O. */
   assertCurrent?: () => void;
   /** Bind the original absent target to the normal session writer before its first commit. */

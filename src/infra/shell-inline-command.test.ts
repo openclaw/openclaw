@@ -1,6 +1,7 @@
 // Covers shell inline command flag parsing.
 import { describe, expect, it } from "vitest";
 import {
+  advancePosixInlineOptionScan,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
   resolvePowerShellInlineCommandMatch,
@@ -17,6 +18,24 @@ describe("resolveInlineCommandMatch", () => {
     [["zsh", "-Oc", "echo hi", "arg0"], { allowCombinedC: true }, "echo hi", 2],
     [["zsh", "-O", "-c", "echo hi"], { allowCombinedC: true }, "echo hi", 3],
     [["bash", "-Oc", "extglob", "echo hi"], { allowCombinedC: true }, "echo hi", 3],
+    [["bash", "-norc", "-ec", "echo hi"], { allowCombinedC: true }, "echo hi", 3],
+    [["bash", "-init-file", "rc", "-c", "echo hi"], { allowCombinedC: true }, "echo hi", 4],
+    [["bash", "-rcfile", "rc", "-c", "echo hi"], { allowCombinedC: true }, "echo hi", 4],
+    [["bash", "-e", "-rcfile", "echo hi", "-c", "true"], { allowCombinedC: true }, "echo hi", 3],
+    [["bash", "-norc", "script.sh", "true"], { allowCombinedC: true }, null, null],
+    [["sh", "-norc", "script.sh", "true"], { allowCombinedC: true }, null, null],
+    [["bash", "-verbose", "script.sh", "-c", "true"], { allowCombinedC: true }, null, null],
+    [["bash", "-init-file", "-c", "true"], { allowCombinedC: true }, null, null],
+    [["bash", "-rcfile", "-c", "true"], { allowCombinedC: true }, null, null],
+    [["zsh", "-obadpattern", "-c", "echo hi"], { allowCombinedC: true }, "echo hi", 3],
+    [["mksh", "+oerrexit", "-c", "echo hi"], { allowCombinedC: true }, "echo hi", 3],
+    [["zsh", "-o", "badpattern", "-c", "echo hi"], { allowCombinedC: true }, "echo hi", 4],
+    [["zsh", "-oxtrace", "true"], { allowCombinedC: true }, null, null],
+    [["mksh", "-oxtrace", "true"], { allowCombinedC: true }, null, null],
+    [["ksh", "-oxtrace", "true"], { allowCombinedC: true }, null, null],
+    [["yash", "-oxtrace", "true"], { allowCombinedC: true }, null, null],
+    [["zsh", "-xoxtrace", "-c", "echo hi"], { allowCombinedC: true }, "echo hi", 3],
+    [["zsh", "-cobadpattern", "echo hi"], { allowCombinedC: true }, "echo hi", 2],
     [["sh", "-cecho hi"], { allowCombinedC: false }, null, null],
     [["bash", "-lc", "   "], {}, null, 2],
     [["bash", "-lc"], {}, null, null],
@@ -29,6 +48,28 @@ describe("resolveInlineCommandMatch", () => {
       });
     },
   );
+
+  it.each([
+    ["zsh", "-obadpattern", 1],
+    ["zsh", "+obadpattern", 1],
+    ["zsh", "-xobadpattern", 1],
+    ["zsh", "-o", 2],
+    ["zsh", "-xo", 2],
+    ["zsh", "-O", 1],
+    ["zsh", "-Oo", 2],
+    ["mksh", "+oerrexit", 1],
+    ["mksh", "-eoerrexit", 1],
+    ["mksh", "+o", 2],
+    ["ksh", "-onoglob", 1],
+    ["yash", "+onoglob", 1],
+    ["bash", "-o", 2],
+    ["bash", "-eo", 2],
+    ["bash", "-O", 2],
+    ["bash", "-Oextglob", 3],
+    ["sh", "-o", 2],
+  ] as const)("advances %s %s by %i argv tokens", (shell, token, expected) => {
+    expect(advancePosixInlineOptionScan(token, shell)).toBe(expected);
+  });
 
   it("stops parsing after --", () => {
     expect(

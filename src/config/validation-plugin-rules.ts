@@ -456,6 +456,11 @@ export function validatePreparedConfigWithPlugins(
     }
     const seen = new Set<string>();
     for (const ref of configuredRefs) {
+      // Catalog suppressions hide chat model rows; image, video and music generation selections
+      // name generation models, which the chat catalog does not list.
+      if (ref.capability === "media") {
+        continue;
+      }
       const slashIndex = ref.value.indexOf("/");
       if (slashIndex <= 0 || slashIndex >= ref.value.length - 1) {
         continue;
@@ -567,7 +572,7 @@ export function validatePreparedConfigWithPlugins(
           cacheKey: `channel:${trimmed}`,
           value: config.channels[trimmed],
           applyDefaults: true, // Always apply defaults for plugin schema validation;
-          // writeConfigFile persists persistCandidate, not validated.config (#61841)
+          // writeConfigFile persists persistCandidate, not validated.config
         },
         ensureSchemaValidations(),
       );

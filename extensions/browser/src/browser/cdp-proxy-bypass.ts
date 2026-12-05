@@ -4,8 +4,6 @@
  * When HTTP_PROXY / HTTPS_PROXY / ALL_PROXY environment variables are set,
  * CDP connections to localhost/127.0.0.1 can be incorrectly routed through
  * the proxy, causing browser control to fail.
- *
- * @see https://github.com/nicepkg/openclaw/issues/31219
  */
 import http from "node:http";
 import https from "node:https";
@@ -41,7 +39,11 @@ function noProxyValueCoversLocalhost(value: string | undefined): boolean {
       .map((entry) => entry.trim().toLowerCase())
       .filter(Boolean),
   );
-  return entries.has("localhost") && entries.has("127.0.0.1") && entries.has("[::1]");
+  return (
+    entries.has("localhost") &&
+    entries.has("127.0.0.1") &&
+    (entries.has("[::1]") || entries.has("::1"))
+  );
 }
 
 function appendLoopbackEntries(value: string | undefined): string {

@@ -129,6 +129,7 @@ import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearReplyText
 import ai.openclaw.wear.shared.WearReplyTextPage
 import ai.openclaw.wear.shared.WearReplyTextStatus
+import ai.openclaw.wear.shared.wearSha256Hex
 import android.Manifest
 import android.content.Context
 import android.os.SystemClock
@@ -269,9 +270,6 @@ private fun execApprovalLoadDetailsFailureMessage(): String = nativeText("Could 
 private fun execApprovalLoadFailureMessage(): String = nativeText("Could not load approvals.").source
 
 private fun execApprovalResolveFailureMessage(): String = nativeText("Could not resolve approval. Refresh and try again.").source
-
-internal typealias GatewayDataRequestOverride =
-  suspend (stableId: String, method: String, paramsJson: String?) -> String
 
 internal suspend fun startWearRealtimeTalkWhileCurrent(
   owner: WearRealtimeAttemptOwner,
@@ -758,6 +756,7 @@ class NodeRuntime internal constructor(
   initialForeground: Boolean = true,
   initialReconnectSuppressed: Boolean = false,
   private val externalTranscriptCache: ChatTranscriptCache? = null,
+  private val screenshotSessionList: () -> String? = { null },
 ) {
   private val clientDatabases =
     when (mode) {
@@ -784,6 +783,7 @@ class NodeRuntime internal constructor(
   private val screenshotRequester by lazy {
     AndroidScreenshotFixture.createRequester(
       branchesEnabled = screenshotBranchesEnabled,
+      sessionListOverride = screenshotSessionList,
       onEvent = { event, payload -> chat.handleGatewayEvent(event, payload) },
     )
   }
@@ -1325,14 +1325,6 @@ class NodeRuntime internal constructor(
   private val gatewayMethodsEpoch = MutableStateFlow(0L)
   internal val gatewayCatalogRevision: StateFlow<Long> = gatewayMethodsEpoch.asStateFlow()
 
-  @Volatile internal var gatewayDataRequestOverrideForTests: GatewayDataRequestOverride? = null
-
-  @Volatile internal var gatewayDataRequestTimeoutObserverForTests: ((method: String, timeoutMs: Long) -> Unit)? = null
-
-  @Volatile internal var clawHubSkillInstallBeforeClaimObserverForTests: (() -> Unit)? = null
-
-  @Volatile internal var usageIncompleteRetryDelayMsForTests: Long? = null
-
   private val channelsSummary = GatewaySummaryOwner<GatewayChannelsSummary>()
   val channelsState: StateFlow<GatewaySummaryState<GatewayChannelsSummary>> = channelsSummary.state
   private val dreamingSummary = GatewaySummaryOwner<GatewayDreamingSummary>()
@@ -1583,9 +1575,11 @@ class NodeRuntime internal constructor(
 
   private val secondaryOperatorSessions = ConcurrentHashMap<String, SecondaryOperatorRuntime>()
 
-  private val wearProxyController by lazy {
+  private fun wearProxyController(lease: GatewaySession.RequestLease?): WearProxyController =
     WearProxyController(
-      requestGateway = ::requestWearGateway,
+      // The roster identifies its physical connection without exposing the endpoint address.
+      gatewayRoute = lease?.endpointStableId?.let(::wearSha256Hex),
+      requestGateway = { method, params, sendRoute -> requestWearGateway(lease, method, params, sendRoute) },
       isGatewayConnected = operatorSession::isReady,
       gatewayStatusText = { synchronized(gatewayStatusLock) { operatorStatusText } },
       gatewayProblemCode = { synchronized(gatewayStatusLock) { operatorConnectionProblem?.code } },
@@ -1620,7 +1614,6 @@ class NodeRuntime internal constructor(
         if (stopWearRealtimeTalk(nodeId, attemptId)) wearRealtimeTalkSnapshot.value else null
       },
     )
-  }
 
   private suspend fun readWearChatReply(
     sessionKey: String,
@@ -1722,21 +1715,35 @@ class NodeRuntime internal constructor(
   internal suspend fun handleWearProxyRequest(
     sourceNodeId: String,
     request: WearMessage.Request,
-  ): WearMessage.Response = wearProxyController.handle(request, sourceNodeId)
+  ): WearMessage.Response = wearProxyController(operatorSession.captureRequestLease()).handle(request, sourceNodeId)
 
   private suspend fun requestWearGateway(
+    focused: GatewaySession.RequestLease?,
     method: String,
     params: JsonObject,
+    sendRoute: String?,
   ): JsonElement {
     val lease =
-      operatorSession.captureRequestLease()
-        ?: throw WearProxyGatewayException("unavailable", "Phone gateway is offline")
+      if (sendRoute == null || focused?.endpointStableId?.let(::wearSha256Hex) == sendRoute) {
+        focused
+      } else {
+        // The existing fleet owns secondary sockets, their grants, and when they reconnect.
+        secondaryOperatorSessions.entries
+          .firstOrNull { (id, runtime) -> runtime.endpoint != null && wearSha256Hex(id) == sendRoute }
+          ?.let { (id, runtime) -> runtime.session.captureRequestLease(id) }
+      }
     val response =
       try {
+        if (lease == null) throw GatewayRequestNotEnqueued("No connected Gateway")
         lease.request(method, params.toString())
       } catch (err: GatewayRequestRejected) {
-        throw WearProxyGatewayException(err.gatewayError.code, err.gatewayError.message)
+        val error = err.gatewayError
+        val reason = error.details?.reason
+        val code = if (method == "chat.send" && error.code == "INVALID_REQUEST" && reason == "chat-input-cancelled") reason else error.code
+        throw WearProxyGatewayException(code, error.message)
       } catch (_: GatewayRequestNotEnqueued) {
+        // Only a definite pre-enqueue failure releases the watch's text for editing.
+        if (sendRoute != null) throw WearProxyGatewayException("gateway_changed", "Chat's Gateway is offline")
         throw WearProxyGatewayException("unavailable", "Phone gateway is offline")
       } catch (_: GatewayRequestOutcomeUnknown) {
         throw WearProxyGatewayException("unavailable", "Phone gateway request outcome is unknown")
@@ -3607,6 +3614,14 @@ class NodeRuntime internal constructor(
     val normalized = packages.map(String::trim).filter(String::isNotEmpty).toSet()
     if (prefs.notificationForwardingPackages.value == normalized) return
     notificationOutbox.updatePolicy { prefs.setNotificationForwardingPackages(normalized.toList()) }
+  }
+
+  fun notificationForwardingSessionKey(): String? = prefs.notificationForwardingSessionKey()
+
+  fun setNotificationForwardingSessionKey(value: String?) {
+    val normalized = value?.trim()?.takeIf(String::isNotEmpty)
+    if (prefs.notificationForwardingSessionKey() == normalized) return
+    notificationOutbox.updatePolicy { prefs.setNotificationForwardingSessionKey(normalized) }
   }
 
   fun setNotificationForwardingQuietHours(
@@ -5855,10 +5870,8 @@ class NodeRuntime internal constructor(
     paramsJson: String?,
     timeoutMs: Long = 15_000,
   ): String {
-    gatewayDataRequestTimeoutObserverForTests?.invoke(method, timeoutMs)
     val response =
-      gatewayDataRequestOverrideForTests?.invoke(gatewayScope.stableId, method, paramsJson)
-        ?: (if (mode == NodeRuntimeMode.ScreenshotFixture) screenshotRequester(method, paramsJson) else null)
+      (if (mode == NodeRuntimeMode.ScreenshotFixture) screenshotRequester(method, paramsJson) else null)
         ?: operatorSession.requestForEndpoint(gatewayScope.stableId, method, paramsJson, timeoutMs)
     if (!isGatewayDataScopeCurrent(gatewayScope)) throw CancellationException("gateway scope changed")
     return response
@@ -7288,7 +7301,7 @@ class NodeRuntime internal constructor(
       usageIncompleteRetryJob =
         scope.launch {
           repeat(USAGE_INCOMPLETE_RETRY_LIMIT) {
-            delay(usageIncompleteRetryDelayMsForTests ?: USAGE_INCOMPLETE_RETRY_DELAY_MS)
+            delay(USAGE_INCOMPLETE_RETRY_DELAY_MS)
             if (!refreshUsageOnceFromGateway(gatewayScope)) return@launch
             if (usageState.value.summary?.refreshing != true) return@launch
           }
@@ -7480,7 +7493,6 @@ class NodeRuntime internal constructor(
       }
       return
     }
-    clawHubSkillInstallBeforeClaimObserverForTests?.invoke()
     val claimed =
       clawHubSkillInstallMutex.withLock {
         // Gateway switches reset this shared UI state while installs can wait
