@@ -28,7 +28,8 @@ export function gateEmbeddedAttemptToolsAllow<T extends AnyAgentTool>(
       tool,
       `${tool.name} is outside the tools this run allows. Do not retry ${tool.name}.`,
     );
-    // Plugin and MCP ownership keep the catalog id; copying it also copies availability, so re-mark.
-    return markAgentToolExecutionUnavailable(copyAgentToolMetadata(tool, gated));
+    // Plugin and MCP ownership keep the catalog id; copying it also copies availability, so
+    // re-mark as a run-policy refusal: an allowlist that names nothing callable stays an error.
+    return markAgentToolExecutionUnavailable(copyAgentToolMetadata(tool, gated), true);
   });
 }
