@@ -72,7 +72,7 @@ function readGitMetadataFile(filePath: string, limit = 1024 * 1024, flags = 0): 
   }
 }
 
-function readGitDirectoryPointerTarget(filePath: string, prefix = "", flags = 0): string {
+export function readGitDirectoryPointerTarget(filePath: string, prefix = "", flags = 0): string {
   const bytes = readGitMetadataFile(filePath, undefined, flags);
   // Git's setup.c strips CR/LF, not path whitespace, and caps gitfiles at 1 MiB.
   const raw = bytes.toString("utf8").replace(/[\r\n]+$/u, "");
@@ -277,6 +277,26 @@ export type GitWorktreeAdministration = {
   physicalAdminPath: string;
 };
 
+/** Native worktree backlinks trim ASCII whitespace and end in a literal /.git. */
+function readGitWorktreeBacklinkValue(adminPath: string): string {
+  const bytes = readGitMetadataFile(path.join(adminPath, "gitdir"));
+  const backlink = bytes
+    .toString("utf8")
+    .replace(/[\t-\r ]+$/u, "")
+    .replace(/\/\.git$/u, "");
+  if (!backlink || !isUtf8(bytes) || backlink.includes("\0")) {
+    throw new Error("Git worktree backlink is incomplete or malformed");
+  }
+  return backlink;
+}
+
+export function readGitWorktreeBacklink(adminPath: string): string | undefined {
+  const backlink = readGitWorktreeBacklinkValue(adminPath);
+  return path.isAbsolute(backlink)
+    ? backlink
+    : resolveRelativeWorktreePath(fs.realpathSync.native(adminPath), backlink, () => {});
+}
+
 function resolveRelativeWorktreePath(base: string, relative: string, assertBudget: () => void) {
   let resolved = base;
   const components = relative.split(process.platform === "win32" ? /[\\/]/u : /\//u);
@@ -347,16 +367,7 @@ export function readGitWorktreeAdministrations(
         if (!fs.lstatSync(marker, { throwIfNoEntry: false })) {
           continue;
         }
-        const bytes = readGitMetadataFile(marker);
-        // worktree.c rtrims ASCII whitespace, then strips the literal /.git suffix.
-        backlink = bytes
-          .toString("utf8")
-          .replace(/[\t-\r ]+$/u, "")
-          .replace(/\/\.git$/u, "");
-        if (!backlink || !isUtf8(bytes) || backlink.includes("\0")) {
-          complete = false;
-          continue;
-        }
+        backlink = readGitWorktreeBacklinkValue(adminPath);
         // An absolute backlink is independent of its physical admin directory.
         // Reuse the exact directory just inspected in this pass, but still read
         // every backlink and resolve links/relative registrations natively.

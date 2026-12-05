@@ -90,6 +90,7 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     fs.symlinkSync(path.relative(prefix, root("selected")), path.join(prefix, "openclaw"));
     fs.mkdirSync(path.join(root("old"), "node_modules"));
     fs.writeFileSync(path.join(root("old"), "node_modules", "fixture"), "ignored build dependency");
+    fs.writeFileSync(path.join(root("old"), "untracked-build-output"), "existing release artifact");
     git("worktree", "lock", root("locked"));
 
     const outside = path.join(dir, "outside");
@@ -104,8 +105,17 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     fs.writeFileSync(path.join(broken, ".git"), "gitdir: missing\n");
     fs.mkdirSync(releasePrefix("broken-alias"));
     fs.symlinkSync(broken, root("broken-alias"));
+    fs.mkdirSync(root("forged"), { recursive: true });
+    fs.copyFileSync(path.join(outside, ".git"), path.join(root("forged"), ".git"));
+    const interrupted = path.join(prefix, "releases", ".collecting-interrupted-deadbeef");
+    const retired = path.join(prefix, "releases", ".collecting-retired-deadbeef");
+    for (const [id, hidden] of [["interrupted", interrupted], ["retired", retired]] as const) {
+      git("worktree", "add", "--quiet", "--detach", root(id), "HEAD");
+      fs.renameSync(releasePrefix(id), hidden);
+    }
+    git("worktree", "remove", "--", root("retired"));
     const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
-    for (const id of ["old", "selected", "locked", "alias", "broken-alias"]) {
+    for (const id of ["old", "selected", "locked", "alias", "broken-alias", "forged"]) {
       fs.utimesSync(releasePrefix(id), past, past);
     }
 
@@ -123,17 +133,28 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
       .filter((field) => field.startsWith("worktree "))
       .map((field) => field.slice("worktree ".length));
     expect(registrations).not.toContain(root("old"));
+    expect(registrations).not.toContain(root("interrupted"));
+    expect(registrations).not.toContain(root("retired"));
+    expect(fs.existsSync(interrupted)).toBe(false);
+    expect(fs.existsSync(retired)).toBe(false);
     expect(fs.existsSync(root("old"))).toBe(false);
     for (const kept of [root("selected"), root("young"), root("locked"), outside]) {
       expect(registrations).toContain(kept);
       expect(fs.existsSync(path.join(kept, "package.json"))).toBe(true);
     }
     expect(registrations).toContain(missing);
+    expect(fs.existsSync(root("forged"))).toBe(true);
     expect(fs.readFileSync(path.join(broken, ".git"), "utf8")).toBe("gitdir: missing\n");
     expect(outcome.removed.toSorted()).toEqual(
       [releasePrefix("alias"), releasePrefix("broken-alias"), releasePrefix("old")].toSorted(),
     );
-    expect(outcome.warnings).toEqual([expect.stringContaining(releasePrefix("locked"))]);
+    expect(outcome.warnings).toHaveLength(2);
+    expect(outcome.warnings).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(releasePrefix("forged")),
+        expect.stringContaining(releasePrefix("locked")),
+      ]),
+    );
   });
 
   it("removes only releases deselected more than a day ago that nothing names", async () => {

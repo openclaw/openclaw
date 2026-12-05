@@ -1,11 +1,17 @@
 import { randomBytes } from "node:crypto";
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import { gitCommandArgv } from "./git-exec.js";
-import { readGitMetadataDirectories } from "./git-root.js";
+import {
+  readGitDirectoryPointerTarget,
+  readGitMetadataDirectories,
+  readGitWorktreeBacklink,
+} from "./git-root.js";
 import { readPackageReleaseLeases, packageReleaseLeaseDir } from "./package-release-lease.js";
 import {
   PACKAGE_RELEASES_DIR,
@@ -41,6 +47,89 @@ function packageRootsIn(releasePrefix: string, selected: PackageReleaseSlot): st
       path.join(releasePrefix, "node_modules", path.basename(selected.slot)),
     ]),
   ];
+}
+
+/** Quarantine keeps interrupted deletion out of the release inventory. */
+async function removeReleaseContainer(
+  releasePrefix: string,
+  originalPrefix: string,
+  doomed: string,
+  selected: PackageReleaseSlot,
+): Promise<void> {
+  const physicalPrefix = await fs.realpath(releasePrefix);
+  const owner = (await fs.stat(selected.prefix)).uid;
+  const worktrees: { originalRoot: string; commonDir: string }[] = [];
+  for (const root of packageRootsIn(releasePrefix, selected)) {
+    const physicalRoot = await fs.realpath(root).catch(ignoreMissingPath);
+    // Package aliases only own their link, never an outside checkout.
+    if (!physicalRoot || !isPathStrictlyInside(physicalPrefix, physicalRoot)) {
+      continue;
+    }
+    const marker = path.join(physicalRoot, ".git");
+    const markerStat = await fs.lstat(marker).catch(ignoreMissingPath);
+    if (!markerStat) {
+      continue;
+    }
+    const metadata = readGitMetadataDirectories(physicalRoot);
+    if (!metadata) {
+      // A completed registration removal may precede an interrupted container deletion.
+      if (releasePrefix !== originalPrefix && markerStat.isFile()) {
+        const admin = readGitDirectoryPointerTarget(marker, "gitdir: ", constants.O_NOFOLLOW ?? 0);
+        if (!(await fs.lstat(admin).catch(ignoreMissingPath))) {
+          continue;
+        }
+      }
+      throw new Error(`Could not resolve Git metadata for release ${root}.`);
+    }
+    if (metadata.gitDir === metadata.commonDir) {
+      continue;
+    }
+    const originalRoot = path.join(originalPrefix, path.relative(releasePrefix, physicalRoot));
+    if (
+      path.dirname(metadata.gitDir) !== path.join(metadata.commonDir, "worktrees") ||
+      readGitWorktreeBacklink(metadata.gitDir) !== originalRoot
+    ) {
+      throw new Error(`Git registration does not name release ${originalRoot}.`);
+    }
+    for (const owned of [physicalPrefix, physicalRoot, marker, metadata.gitDir, metadata.commonDir]) {
+      if ((await fs.lstat(owned)).uid !== owner) {
+        throw new Error(`Git release ownership differs from its prefix: ${root}.`);
+      }
+    }
+    if (await fs.lstat(path.join(metadata.gitDir, "locked")).catch(ignoreMissingPath)) {
+      throw new Error(`Git release worktree is locked: ${originalRoot}.`);
+    }
+    worktrees.push({ originalRoot, commonDir: metadata.commonDir });
+  }
+  if (releasePrefix !== doomed) {
+    await fs.rename(releasePrefix, doomed);
+  }
+  for (const { originalRoot, commonDir } of worktrees) {
+    // Git must retire administration only; a replacement checkout is never ours to delete.
+    if (await fs.lstat(originalRoot).catch(ignoreMissingPath)) {
+      throw new Error(`Git release path was recreated during collection: ${originalRoot}.`);
+    }
+    const removal = await runCommandWithTimeout(
+      gitCommandArgv(
+        commonDir,
+        ["--git-dir", commonDir, "worktree", "remove", "--", originalRoot],
+        ["core.fsmonitor=false", `core.hooksPath=${os.devNull}`],
+      ),
+      {
+        cwd: selected.prefix,
+        // Ambient Git selectors must not redirect cleanup to the caller's repository.
+        baseEnv: Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)),
+        ),
+        timeoutMs: 30_000,
+        killProcessTree: true,
+      },
+    );
+    if (removal.code !== 0 || removal.killed || removal.signal) {
+      throw new Error(removal.stderr || `Git could not retire release worktree ${originalRoot}.`);
+    }
+  }
+  await fs.rm(doomed, { recursive: true, force: true });
 }
 
 /** Releases under the prefix, newest first, with what keeps each one. */
@@ -124,7 +213,16 @@ export async function collectPackageReleases(params: {
   const releasesDir = releasesDirOf(selected.prefix);
   const ids = await fs.readdir(releasesDir);
   for (const leftover of ids.filter((id) => id.startsWith(".collecting-"))) {
-    await fs.rm(path.join(releasesDir, leftover), { recursive: true, force: true });
+    const releasePrefix = path.join(releasesDir, leftover);
+    const id = /^\.collecting-(.+)-[a-f0-9]+$/u.exec(leftover)?.[1];
+    try {
+      if (!id || id.startsWith(".")) {
+        throw new Error("Unrecognized interrupted release collection directory.");
+      }
+      await removeReleaseContainer(releasePrefix, path.join(releasesDir, id), releasePrefix, selected);
+    } catch (error) {
+      warnings.push(`Could not remove release ${releasePrefix}: ${formatErrorMessage(error)}`);
+    }
   }
   for (const id of ids) {
     if (id.startsWith(".") || id === selected.releaseId) {
@@ -144,49 +242,7 @@ export async function collectPackageReleases(params: {
     // Move the remaining container out of the release namespace before deleting it.
     const doomed = path.join(releasesDir, `.collecting-${id}-${randomBytes(4).toString("hex")}`);
     try {
-      const physicalPrefix = await fs.realpath(releasePrefix);
-      // Git owns a linked release's registration and must approve removal before its files go.
-      for (const root of packageRootsIn(releasePrefix, selected)) {
-        const physicalRoot = await fs.realpath(root).catch(ignoreMissingPath);
-        // Removing a package alias must not inspect or remove its outside checkout.
-        if (!physicalRoot || !isPathStrictlyInside(physicalPrefix, physicalRoot)) {
-          continue;
-        }
-        if (!(await fs.lstat(path.join(root, ".git")).catch(ignoreMissingPath))) {
-          continue;
-        }
-        const metadata = readGitMetadataDirectories(root);
-        if (!metadata) {
-          throw new Error(`Could not resolve Git metadata for release ${root}.`);
-        }
-        if (metadata.gitDir === metadata.commonDir) {
-          continue;
-        }
-        const removal = await runCommandWithTimeout(
-          gitCommandArgv(metadata.commonDir, [
-            "--git-dir",
-            metadata.commonDir,
-            "worktree",
-            "remove",
-            "--",
-            metadata.physicalRoot,
-          ]),
-          {
-            cwd: params.prefix,
-            // Ambient Git selectors must not redirect cleanup to the caller's repository.
-            baseEnv: Object.fromEntries(
-              Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)),
-            ),
-            timeoutMs: 30_000,
-            killProcessTree: true,
-          },
-        );
-        if (removal.code !== 0 || removal.killed || removal.signal) {
-          throw new Error(removal.stderr || `Git could not remove release worktree ${root}.`);
-        }
-      }
-      await fs.rename(releasePrefix, doomed);
-      await fs.rm(doomed, { recursive: true, force: true });
+      await removeReleaseContainer(releasePrefix, releasePrefix, doomed, selected);
       for (const lease of leases.stale) {
         await fs.rm(lease, { force: true });
       }
