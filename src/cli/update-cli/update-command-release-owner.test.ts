@@ -262,12 +262,18 @@ it.each(["1.2.3", "beta", "./openclaw.tgz", "npm:openclaw@1.2.3"])(
   },
 );
 
-it("does not redirect an implicit Git update because a package channel was saved", async () => {
-  facts.kind = "git";
-  await updateCommand(options());
-  expect(release).toHaveBeenCalledOnce();
-  expect(legacy).not.toHaveBeenCalled();
-});
+it.each([undefined, "a".repeat(40)])(
+  "keeps the Git update target %s with a saved package channel",
+  async (sha) => {
+    facts.kind = "git";
+    await updateCommand({ ...options(), sha });
+    expect(release).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledWith(
+      expect.objectContaining({ sha, storedChannel: "stable", channel: undefined }),
+    );
+    expect(legacy).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["service", "foreground"])(
   "refuses a second root before first conversion (%s)",

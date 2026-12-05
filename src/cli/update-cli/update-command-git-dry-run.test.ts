@@ -3,17 +3,25 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { readConfigFileSnapshot } from "../../config/config.js";
+import * as databaseEngine from "../../infra/database-engine/context.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
+import * as updateRuns from "../../infra/update-run-ledger.js";
+import { createUpdateRunRecordFixture } from "../../infra/update-run-record.test-support.js";
 import * as processExec from "../../process/exec.js";
+import { defaultRuntime } from "../../runtime.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
+import { resolvePrefix, switchLink } from "../../update/store.js";
+import { VERSION } from "../../version.js";
 import * as databaseContexts from "./update-command-database-context.js";
 import { inspectGitDryRunTargetSchemaVersions } from "./update-command-git.js";
-import { preflightUpdateCommandSchemas } from "./update-command-schema.js";
+import { preflightUpdateCommandSchemas, previewUpdateCommand } from "./update-command-schema.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 function git(root: string, ...args: string[]): string {
@@ -130,10 +138,46 @@ it("explains when a dry-run cannot hydrate a promised target manifest", async ()
   expect(git(checkout, "rev-parse", "origin/main")).toBe(targetBefore);
 });
 
+it.each(["stable", "beta"] as const)(
+  "previews the %s release from the updater's selected remote",
+  async (channel) => {
+    const base = tempDirs.make("git-release-preview-");
+    const { checkout, source } = createGitFixture(base);
+    for (const [tag, engine] of [
+      ["v2026.9.2", ">=24.0.0"],
+      ["v2026.9.3-beta.1", ">=26.0.0"],
+    ] as const) {
+      commitFile(source, "package.json", JSON.stringify({ engines: { node: engine } }));
+      git(source, "tag", "-a", tag, "-m", "release");
+    }
+    git(source, "push", "origin", "main", "--tags");
+    git(checkout, "fetch", "origin", "--tags");
+    git(checkout, "remote", "rename", "origin", "upstream");
+    const unrelated = path.join(base, "unrelated.git");
+    git(base, "init", "--bare", "--initial-branch=main", unrelated);
+    commitFile(source, "package.json", '{"engines":{"node":">=999.0.0"}}');
+    git(source, "tag", "v2099.1.1");
+    git(source, "push", unrelated, "HEAD:refs/heads/main", "refs/tags/v2099.1.1");
+    git(checkout, "remote", "add", "origin", unrelated);
+    git(checkout, "fetch", "origin");
+    const refs = git(checkout, "show-ref");
+    const head = git(checkout, "rev-parse", "HEAD");
+    const config = fs.readFileSync(path.join(checkout, ".git", "config"), "utf8");
+
+    expect(
+      await inspectGitDryRunTargetSchemaVersions({ root: checkout, channel, timeoutMs: 5000 }),
+    ).toMatchObject({ nodeEngine: channel === "stable" ? ">=24.0.0" : ">=26.0.0" });
+    expect(git(checkout, "show-ref")).toBe(refs);
+    expect(git(checkout, "rev-parse", "HEAD")).toBe(head);
+    expect(fs.readFileSync(path.join(checkout, ".git", "config"), "utf8")).toBe(config);
+  },
+);
+
 it.each(["incompatible", "compatible", "uncached"] as const)(
   "reports the %s Git target Node requirement without updating the checkout",
   async (scenario) => {
     const { checkout, source } = createGitFixture(tempDirs.make("git-node-preview-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(path.dirname(checkout), "state"));
     const engine = scenario === "compatible" ? ">=24.0.0" : ">=999.0.0";
     commitFile(
       source,
@@ -175,5 +219,203 @@ it.each(["incompatible", "compatible", "uncached"] as const)(
     }
     expect(git(checkout, "show-ref")).toBe(refs);
     expect(fs.readFileSync(path.join(checkout, "package.json"), "utf8")).toBe(manifest);
+  },
+);
+
+it.each([
+  { channel: "stable", target: "implicit", tracked: true, selected: true },
+  { channel: "beta", target: "implicit", tracked: true, selected: true },
+  { channel: "stable", target: "ignored-tag", tracked: true, selected: true },
+  { channel: "stable", target: "sha", tracked: true, selected: true },
+  { channel: "stable", target: "sha", tracked: false, selected: true },
+  { channel: "stable", target: "tag-sha", tracked: false, selected: true },
+  { channel: "dev", target: "implicit", tracked: true, selected: true },
+  { channel: "stable", target: "implicit", tracked: true, selected: false },
+] as const)(
+  "previews $channel/$target (tracked=$tracked, selected=$selected) against the serving release",
+  async (scenario) => {
+    const { channel, target: intent, tracked, selected } = scenario;
+    const base = tempDirs.make("git-selected-preview-");
+    const { checkout, source } = createGitFixture(base);
+    const releasedSha = git(source, "rev-parse", "HEAD");
+    git(source, "tag", "-a", "v2026.9.1", "-m", "release");
+    const tagSha = git(source, "rev-parse", "v2026.9.1");
+    commitFile(source, "package.json", '{"name":"openclaw","version":"2026.9.3"}');
+    const servingSha = git(source, "rev-parse", "HEAD");
+    git(source, "push", "origin", "main", "--tags");
+    git(checkout, "fetch", "origin", "--tags");
+    if (channel === "dev") {
+      git(checkout, "config", "user.name", "OpenClaw Test");
+      git(checkout, "config", "user.email", "test@openclaw.invalid");
+      git(checkout, "merge", "--ff-only", "origin/main");
+      commitFile(checkout, "package.json", '{"name":"openclaw","version":"2026.9.4"}');
+    }
+    if (!tracked) {
+      git(checkout, "remote", "remove", "origin");
+    }
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(base, "state"));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(base, "state", "openclaw.json"));
+    const prefix = resolvePrefix();
+    fs.mkdirSync(prefix, { recursive: true });
+    if (selected) {
+      const serving = path.join(prefix, "releases", "selected", "openclaw");
+      fs.mkdirSync(path.dirname(serving), { recursive: true });
+      git(checkout, "worktree", "add", "--detach", serving, servingSha);
+      await switchLink(path.relative(prefix, serving));
+    }
+    const refs = git(checkout, "show-ref");
+    const head = git(checkout, "rev-parse", "HEAD");
+    const config = fs.readFileSync(path.join(checkout, ".git", "config"), "utf8");
+    const stateEntries = fs.readdirSync(prefix);
+    const historicalRun = createUpdateRunRecordFixture("historical-run", {
+      phase: "finished",
+      status: "ok",
+      before: { version: "2026.8.1" },
+    });
+    vi.spyOn(databaseEngine, "getScopedDatabaseEngineSelection").mockReturnValue({
+      effectiveEngines: {
+        state: "sqlite",
+        agent: "sqlite",
+        workboard: "sqlite",
+        logbook: "sqlite",
+        "team-reports": "sqlite",
+        quarantine: "sqlite",
+        "managed-update": "sqlite",
+        "package-activation": "sqlite",
+      },
+    });
+    vi.spyOn(updateRuns, "getUpdateRun").mockReturnValue(historicalRun);
+    vi.spyOn(databaseContexts, "inspectUpdateDatabaseContexts").mockResolvedValue({
+      service: undefined,
+      services: new Map(),
+      managedEnv: undefined,
+      contexts: [],
+    });
+    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => undefined);
+    const refuseUpdate = vi.fn();
+    const opts = {
+      dryRun: true,
+      json: true,
+      ...(intent === "sha" || intent === "tag-sha"
+        ? { sha: intent === "tag-sha" ? tagSha : releasedSha }
+        : {}),
+      ...(intent === "ignored-tag" ? { tag: "v2026.9.3" } : {}),
+    };
+    const target: Parameters<typeof previewUpdateCommand>[0]["target"] = {
+      root: checkout,
+      mode: "git",
+      updateInstallKind: "git",
+      refuseUpdate,
+      configSnapshot: await readConfigFileSnapshot(),
+      configReadFailure: undefined,
+      legacyConfigPlan: undefined,
+      storedChannel: channel,
+      requestedChannel: null,
+      channel,
+      explicitTag: opts.tag ?? null,
+      switchToGit: false,
+      switchToPackage: false,
+      tag: "latest",
+      currentVersion: "2026.9.1",
+      targetVersion: null,
+      downgradeRisk: false,
+      fallbackToLatest: false,
+      packageInstallSpec: null,
+      packageInstallEnv: undefined,
+      packageInstallTarget: undefined,
+      packageAlreadyCurrent: false,
+      packageTargetSchemaVersions: undefined,
+      packageRuntimeTarget: undefined,
+      managedServiceRootRedirect: null,
+      managedServiceRoot: undefined,
+      managedServiceNodeRunner: undefined,
+      packageUpdateNodeRunner: undefined,
+      devTarget: undefined,
+    };
+    const preflight = await preflightUpdateCommandSchemas({
+      ...target,
+      shouldRestart: false,
+      updateStepTimeoutMs: 5_000,
+      opts,
+    });
+    expect(preflight?.gitTarget).toMatchObject({
+      version: channel === "dev" ? "2026.9.3" : "2026.9.1",
+      sha: channel === "dev" ? servingSha : releasedSha,
+    });
+    await previewUpdateCommand({
+      target,
+      prepared: {
+        shouldRestart: false,
+        installKind: "git",
+        discoveredRoot: checkout,
+        requestedChannel: null,
+        controlPlaneUpdateSentinelMeta: null,
+      },
+      opts,
+      preflight,
+      runId: historicalRun.runId,
+      updateStepTimeoutMs: 5_000,
+    });
+    const refused = channel !== "dev" && !opts.sha;
+    expect(output).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        currentVersion: selected ? "2026.9.3" : VERSION,
+        targetVersion: channel === "dev" ? null : "2026.9.1",
+        downgradeRisk: refused,
+        run: historicalRun,
+        ...(refused
+          ? {
+              actions: ["Keep the serving Git release; select an explicit commit to downgrade"],
+              failures: [
+                expect.objectContaining({
+                  reason: "downgrade-confirmation-required",
+                  message: expect.stringContaining(`openclaw update --sha ${releasedSha}`),
+                }),
+              ],
+            }
+          : {}),
+      }),
+    );
+    if (!refused) {
+      expect(output.mock.calls[0]?.[0]).not.toHaveProperty("failures");
+    }
+    expect(refuseUpdate).not.toHaveBeenCalled();
+    expect(git(checkout, "show-ref")).toBe(refs);
+    expect(git(checkout, "rev-parse", "HEAD")).toBe(head);
+    expect(fs.readFileSync(path.join(checkout, ".git", "config"), "utf8")).toBe(config);
+    expect(fs.readdirSync(prefix)).toEqual(stateEntries);
+  },
+);
+
+it.each(["empty", "tree-tag", "tree-sha", "uncached", "unreachable"] as const)(
+  "leaves a %s Git preview unresolved without changing refs",
+  async (scenario) => {
+    const { checkout, source } = createGitFixture(tempDirs.make("git-unresolved-preview-"));
+    const tree = git(source, "rev-parse", "HEAD^{tree}");
+    if (scenario === "tree-tag") {
+      git(source, "tag", "v2026.9.1", tree);
+    } else if (scenario === "uncached") {
+      commitFile(source, "package.json", '{"name":"openclaw","version":"2026.9.2"}');
+      git(source, "tag", "v2026.9.2");
+    }
+    git(source, "push", "origin", "main", "--tags");
+    if (scenario === "unreachable") {
+      git(checkout, "remote", "set-url", "origin", path.join(checkout, "missing.git"));
+    }
+    const refs = git(checkout, "show-ref");
+    const result = await inspectGitDryRunTargetSchemaVersions({
+      root: checkout,
+      channel: "stable",
+      timeoutMs: 5_000,
+      ...(scenario === "tree-sha" ? { devTarget: { mode: "detached", ref: tree } as const } : {}),
+    });
+    expect(result.metadataUnreadable).toBeTruthy();
+    expect(result.sha).toBeUndefined();
+    if (scenario.startsWith("tree")) {
+      expect(result.metadataUnreadable).toContain("does not point to a commit");
+    } else if (scenario === "uncached") {
+      expect(result.failureCode).toBe("target-git-cache-stale");
+    }
+    expect(git(checkout, "show-ref")).toBe(refs);
   },
 );

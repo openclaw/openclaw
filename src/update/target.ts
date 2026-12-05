@@ -2,6 +2,11 @@ import path from "node:path";
 import { readArchiveEntry } from "../infra/archive.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
+import {
+  retryableGitNetworkOperation,
+  UPDATE_GIT_RETRY_DELAYS_MS,
+  withGitNetworkRetry,
+} from "../infra/git-network-retry.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
@@ -23,9 +28,13 @@ import {
   LOCAL_REPLAY_CONFLICT_REASON,
   replayLocalCommits,
 } from "../infra/update-runner-git-replay.js";
-import { fetchGitUpdateTarget, selectChannelTag } from "../infra/update-runner-git-target.js";
+import {
+  fetchGitUpdateTarget,
+  readGitRemoteChannelTarget,
+} from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
+import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import {
   parsePackageOpenClawSchemaVersions,
@@ -209,12 +218,23 @@ export async function resolveTarget(params: {
   }
   const checkout = params.checkout;
   const deadline = Date.now() + timeoutMs;
-  const runCommand: RunStepOptions["runCommand"] = (argv, options) =>
-    runCommandWithTimeout(argv, {
-      ...options,
-      timeoutMs: Math.min(options.timeoutMs ?? timeoutMs, Math.max(1, deadline - Date.now())),
-      killProcessTree: true,
-    });
+  const runCommand: RunStepOptions["runCommand"] = (argv, options) => {
+    const operation = retryableGitNetworkOperation(argv.slice(1));
+    return withGitNetworkRetry(
+      operation,
+      {
+        timeoutMs: Math.min(options.timeoutMs ?? timeoutMs, Math.max(1, deadline - Date.now())),
+        retryDelaysMs: operation === "fetch" ? UPDATE_GIT_RETRY_DELAYS_MS : undefined,
+        signal: resolveCommandProcessSignal(options.signal),
+      },
+      (attemptTimeoutMs) =>
+        runCommandWithTimeout(argv, {
+          ...options,
+          timeoutMs: attemptTimeoutMs,
+          killProcessTree: true,
+        }),
+    );
+  };
   const git = async (args: string[], allowMissing = false) => {
     const result = await runCommand(gitCommandArgv(checkout, args), {});
     if (result.termination === "exit" && !result.killed && !result.signal) {
@@ -251,15 +271,27 @@ export async function resolveTarget(params: {
   if (!fetched.ok) {
     throw new Error(steps.at(-1)?.stderrTail || fetched.reason || "Git target fetch failed.");
   }
+  const release =
+    !explicit && params.channel !== "dev" && fetched.releaseRemote
+      ? await readGitRemoteChannelTarget({
+          root: checkout,
+          remote: fetched.releaseRemote,
+          channel: params.channel,
+          runCommand,
+          timeoutMs: Math.max(1, deadline - Date.now()),
+        })
+      : undefined;
   const ref =
     explicit ??
     (params.channel === "dev"
       ? (fetched.devSource?.revision ?? fetched.devSource?.mergeRef)
-      : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
+      : release?.sha);
   if (!ref) {
-    throw new Error("No Git release is available for this channel.");
+    throw new Error(
+      "No Git release is available for this channel. Check that the configured release remote publishes a matching release tag, or select a known commit with openclaw update --sha.",
+    );
   }
-  const upstream = await git(["rev-parse", "--verify", `${ref}^{commit}`]);
+  const upstream = release?.sha ?? (await git(["rev-parse", "--verify", `${ref}^{commit}`]));
   const resolveLocalDevRevision = async (): Promise<{ sha: string; replayedRoot?: string }> => {
     // A linked or private checkout's HEAD is not the operator's dev branch.
     const main = await git(

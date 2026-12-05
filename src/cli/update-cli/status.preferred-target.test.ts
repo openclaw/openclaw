@@ -91,8 +91,11 @@ it("reports fresh native release preferences without changing the source checkou
     await expectTarget(channel, "v2026.9.2", nextSha);
   }
   await git(root, "tag", "v2026.9.3", sha);
-  await expectNoTarget();
+  await expectTarget("stable", "v2026.9.2", nextSha);
   await git(root, "tag", "-d", "v2026.9.3");
+  await git(source, "tag", "v2099.1.1", `${nextSha}^{tree}`);
+  await expectNoTarget();
+  await git(source, "tag", "-d", "v2099.1.1");
   await fs.writeFile(path.join(root, "dirty"), "uncommitted");
   await expectNoTarget();
   await fs.rm(path.join(root, "dirty"));

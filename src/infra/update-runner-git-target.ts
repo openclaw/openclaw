@@ -2,7 +2,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
-import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import {
+  hasCommandProcessCleanupError,
+  ignoreNonCleanupCommandError,
+} from "../process/exec-result.js";
 import { ignoreMissingPath } from "./errno.js";
 import {
   executeGitCommand,
@@ -10,14 +13,9 @@ import {
   normalizeGitPathForFilesystem,
   quoteGitConfig,
 } from "./git-exec.js";
-import { compareSemverStrings } from "./npm-registry-spec.js";
-import {
-  DEV_BRANCH,
-  isBetaTag,
-  isStableTag,
-  selectNpmChannelVersion,
-  type UpdateChannel,
-} from "./update-channels.js";
+import { compareSemverStrings, isExactSemverVersion } from "./npm-registry-spec.js";
+import { normalizeLegacyDotBetaVersion } from "./semver.js";
+import { DEV_BRANCH, isBetaTag, isStableTag, type UpdateChannel } from "./update-channels.js";
 import { isFullGitObjectId, type DevUpdateTarget } from "./update-dev-target.js";
 import {
   readGitRefFetchTarget,
@@ -25,6 +23,7 @@ import {
   type GitFetchTarget,
 } from "./update-git-metadata.js";
 import { cleanupUpdateTemporaryDirectory } from "./update-maintenance.js";
+import { UpdatePreMutationError } from "./update-pre-mutation-error.js";
 import { isFailedUpdateStep } from "./update-run-step.js";
 import { runStep } from "./update-runner-command.js";
 import {
@@ -331,21 +330,23 @@ export async function prepareGitMutation(params: {
 export async function selectGitInspectionTarget(
   params: Parameters<typeof runGitCandidatePreflight>[0] & {
     channel: UpdateChannel;
+    releaseRemote?: string;
   },
 ) {
-  const tag =
-    params.channel === "dev"
-      ? undefined
-      : await resolveChannelTag(
-          params.runCommand,
-          params.gitRoot,
-          params.timeoutMs,
-          params.channel,
-        );
-  if (params.channel !== "dev" && !tag) {
+  const target =
+    (params.channel === "stable" || params.channel === "beta") && params.releaseRemote
+      ? await readGitRemoteChannelTarget({
+          root: params.gitRoot,
+          remote: params.releaseRemote,
+          channel: params.channel,
+          runCommand: params.runCommand,
+          timeoutMs: params.timeoutMs,
+        })
+      : undefined;
+  if (params.channel !== "dev" && !target) {
     return { status: "error" as const, reason: "no-release-tag" };
   }
-  return runGitCandidatePreflight({ ...params, targetRevision: tag ?? undefined });
+  return runGitCandidatePreflight({ ...params, targetRevision: target?.sha });
 }
 
 export async function readBranchName(
@@ -359,17 +360,15 @@ export async function readBranchName(
   return result?.code === 0 ? result.stdout.trim() || null : null;
 }
 
-async function resolveChannelTag(
-  runCommand: CommandRunner,
-  root: string,
-  timeoutMs: number,
-  channel: Exclude<UpdateChannel, "dev">,
-): Promise<string | null> {
-  const result = await runCommand(["git", "-C", root, "tag", "--list", "v*", "--sort=-v:refname"], {
-    timeoutMs,
-  }).catch(() => null);
-  const tags = result?.code === 0 ? result.stdout.split("\n") : [];
-  return selectChannelTag(tags, channel);
+/** Retained main tracking chooses the release authority before conventional remote names. */
+export function selectGitReleaseRemote(remotes: readonly string[], trackedRemote?: string) {
+  return trackedRemote && remotes.includes(trackedRemote)
+    ? trackedRemote
+    : remotes.includes("origin")
+      ? "origin"
+      : remotes.length === 1
+        ? remotes[0]
+        : undefined;
 }
 
 export async function fetchGitUpdateTarget(params: {
@@ -457,14 +456,7 @@ export async function fetchGitUpdateTarget(params: {
     : undefined;
   // Detached release checkouts retain tracking config; a fork's origin can be tag-less.
   // Otherwise prefer origin, then the sole remote; multiple remotes need explicit tracking.
-  const tagRemote =
-    trackedRemote && remotes.includes(trackedRemote)
-      ? trackedRemote
-      : remotes.includes("origin")
-        ? "origin"
-        : remotes.length === 1
-          ? remotes[0]
-          : undefined;
+  const tagRemote = selectGitReleaseRemote(remotes, trackedRemote);
   const readGit = async (...args: string[]) => {
     const options = step("git-config-update-upstream", ...args);
     const probe = await (args[0] === "config" ? runGitConfigReadStep(options) : runStep(options));
@@ -594,6 +586,121 @@ type PreferredGitChannelTarget = {
   sha: string;
 };
 
+/** Selection and preview share the same rule; explicit pins keep their existing behavior. */
+export function getImplicitGitDowngrade(params: {
+  channel: UpdateChannel;
+  explicit: boolean;
+  currentVersion?: string | null;
+  target: { version: string; sha: string };
+}): UpdatePreMutationError | undefined {
+  if (
+    params.explicit ||
+    (params.channel !== "stable" && params.channel !== "beta") ||
+    (compareSemverStrings(params.currentVersion ?? null, params.target.version) ?? 0) <= 0
+  ) {
+    return undefined;
+  }
+  return new UpdatePreMutationError(
+    "downgrade-confirmation-required",
+    `The advertised Git release ${params.target.version} is older than the running ${params.currentVersion}. Nothing was prepared. To select it explicitly, run: openclaw update --sha ${params.target.sha}`,
+  );
+}
+
+function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
+  const direct = new Map<string, string>();
+  const peeled = new Map<string, string>();
+  for (const line of stdout.split(/\r?\n/u)) {
+    if (!line) {
+      continue;
+    }
+    // Git uses tabs between fields; Unicode spaces can belong to a tag name.
+    const [sha = "", ref = "", extra] = line.split("\t");
+    if (extra !== undefined || !/^[0-9a-f]{40,64}$/iu.test(sha)) {
+      return null;
+    }
+    const match = /^refs\/tags\/(v.*?)(\^\{\})?$/su.exec(ref);
+    if (!match) {
+      return null;
+    }
+    (match[2] ? peeled : direct).set(match[1]!, sha);
+  }
+  return new Map([...direct, ...peeled]);
+}
+
+/** Resolve pins and advertised tags to one commit identity before reading their manifests. */
+export async function readGitTargetCommit(params: {
+  root: string;
+  sha: string;
+  runCommand: CommandRunner;
+  timeoutMs: number;
+}): Promise<string> {
+  const result = await params
+    .runCommand(
+      ["git", "-C", params.root, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+      { timeoutMs: params.timeoutMs, terminateOnOutputLimit: true, input: `${params.sha}^{}\n` },
+    )
+    .catch(ignoreNonCleanupCommandError);
+  const object = /^([0-9a-f]{40,64}) (commit|tree|blob|tag)\r?\n?$/u.exec(result?.stdout ?? "");
+  if (
+    !result ||
+    result.code !== 0 ||
+    result.killed ||
+    result.signal ||
+    result.outputLimitExceeded ||
+    (result.termination && result.termination !== "exit") ||
+    !object
+  ) {
+    throw new UpdatePreMutationError(
+      "target-git-cache-stale",
+      "The selected Git target could not be read from the checkout. Check Git remote access and retry openclaw update; a dry-run does not fetch missing objects.",
+    );
+  }
+  if (object[2] !== "commit") {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "The selected Git target does not point to a commit. Check the release tag or select a known commit with openclaw update --sha.",
+    );
+  }
+  return object[1]!;
+}
+
+/** Local tags are preserved operator state, not the release remote's advertised candidates. */
+export async function readGitRemoteChannelTarget(params: {
+  root: string;
+  remote: string;
+  channel: PreferredGitChannelTarget["channel"];
+  runCommand: CommandRunner;
+  timeoutMs: number;
+}): Promise<PreferredGitChannelTarget | undefined> {
+  const result = await params
+    .runCommand(
+      ["git", "-C", params.root, "ls-remote", "--tags", "--", params.remote, "refs/tags/v*"],
+      { timeoutMs: params.timeoutMs, terminateOnOutputLimit: true },
+    )
+    .catch(ignoreNonCleanupCommandError);
+  const revisions =
+    result &&
+    result.code === 0 &&
+    !result.killed &&
+    !result.signal &&
+    !result.outputLimitExceeded &&
+    (!result.termination || result.termination === "exit")
+      ? readRemoteTagRevisions(result.stdout)
+      : null;
+  if (!revisions) {
+    throw new UpdatePreMutationError(
+      "git-target-lookup-failed",
+      "Git could not inspect the advertised release commits. Check access to the release remote and retry the update.",
+    );
+  }
+  const tag = selectChannelTag([...revisions.keys()], params.channel);
+  const sha = tag ? revisions.get(tag) : undefined;
+  if (!tag || !sha) {
+    return undefined;
+  }
+  return { channel: params.channel, tag, sha: await readGitTargetCommit({ ...params, sha }) };
+}
+
 /** Observe the preferred release without entering candidate admission or changing installed refs. */
 export async function readPreferredGitChannelTarget(params: {
   root: string;
@@ -651,41 +758,13 @@ export async function readPreferredGitChannelTarget(params: {
       if (!fetched.ok || !fetched.releaseRemote) {
         return undefined;
       }
-      const tag = await resolveChannelTag(runCommand, root, params.timeoutMs, params.channel);
-      if (!tag) {
-        return undefined;
-      }
-      const ref = `refs/tags/${tag}`;
-      const resolved = await runCommand(
-        ["git", "-C", root, "rev-parse", "--verify", `${ref}^{commit}`],
-        {
-          timeoutMs: params.timeoutMs,
-        },
-      );
-      const sha = resolved.code === 0 ? resolved.stdout.trim() : "";
-      if (!isFullGitObjectId(sha)) {
-        return undefined;
-      }
-      // Fetch preserves operator-only tags. A selected cached tag is not a fresh remote fact.
-      const advertised = await runCommand(
-        ["git", "-C", root, "ls-remote", "--tags", "--", fetched.releaseRemote, ref, `${ref}^{}`],
-        { timeoutMs: params.timeoutMs },
-      );
-      if (advertised.code !== 0) {
-        return undefined;
-      }
-      const refs = new Map(
-        advertised.stdout
-          .trim()
-          .split("\n")
-          .map((line) => {
-            const [oid, name] = line.split("\t");
-            return [name, oid];
-          }),
-      );
-      return (refs.get(`${ref}^{}`) ?? refs.get(ref)) === sha
-        ? { channel: params.channel, tag, sha }
-        : undefined;
+      return readGitRemoteChannelTarget({
+        root,
+        remote: fetched.releaseRemote,
+        channel: params.channel,
+        runCommand,
+        timeoutMs: params.timeoutMs,
+      });
     },
   );
   if (!target || cleanupFailed) {
@@ -709,15 +788,14 @@ export function selectChannelTag(
   tags: readonly string[],
   channel: Exclude<UpdateChannel, "dev">,
 ): string | null {
-  const orderedTags = normalizeStringEntries(tags).toSorted((left, right) => {
-    const comparison = compareSemverStrings(left, right);
+  const releases = tags.filter(
+    (tag) => tag === tag.trim() && isExactSemverVersion(normalizeLegacyDotBetaVersion(tag)),
+  );
+  const orderedTags = normalizeStringEntries(releases).toSorted((left, right) => {
+    const comparison = compareSemverStrings(left.replace(/^v/u, ""), right.replace(/^v/u, ""));
     return comparison == null ? right.localeCompare(left) : -comparison;
   });
-  if (channel === "beta") {
-    return selectNpmChannelVersion(
-      { version: orderedTags.find(isBetaTag) ?? null },
-      { version: orderedTags.find(isStableTag) ?? null },
-    ).version;
-  }
-  return orderedTags.find(isStableTag) ?? null;
+  return (
+    orderedTags.find((tag) => isStableTag(tag) || (channel === "beta" && isBetaTag(tag))) ?? null
+  );
 }

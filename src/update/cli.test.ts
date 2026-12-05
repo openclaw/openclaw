@@ -51,7 +51,7 @@ beforeEach(async () => {
 
 const sent = vi.hoisted(() => [] as unknown[]);
 const missingCredentials = vi.hoisted(() => ({ enabled: false }));
-const install = vi.hoisted(() => ({ kind: "git" }));
+const install = vi.hoisted(() => ({ kind: "git", upstream: "origin/main" as string | undefined }));
 const localRun = vi.hoisted((): Pick<UpdateRunRecord, "status" | "phase" | "origin"> => ({
   status: "skipped",
   phase: "finished",
@@ -93,7 +93,7 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
       root: "/tmp/openclaw-checkout",
       installKind: install.kind,
       packageManager: "pnpm",
-      git: { upstream: "origin/main", tag: "v2026.11.6", branch: null },
+      git: { upstream: install.upstream, tag: "v2026.11.6", branch: null },
     },
     installReceipt: null,
   }),
@@ -193,6 +193,7 @@ afterEach(async () => {
   await home.restore();
   capabilities.length = 0;
   install.kind = "git";
+  install.upstream = "origin/main";
   missingCredentials.enabled = false;
   localRun.status = "skipped";
   localRun.phase = "finished";
@@ -233,6 +234,59 @@ it("sends a pinned commit and the --timeout budget that the Gateway protocol acc
   expect(timeoutMs).toBeGreaterThan(0);
   expect(timeoutMs).toBeLessThanOrEqual(5_000);
   expect(validateUpdateRunParams(sent[0])).toBe(true);
+});
+
+it("prepares a tracked SHA-256 pin locally without changing the Gateway protocol", async () => {
+  const sha = "a".repeat(64);
+  expect(
+    validateUpdateRunParams({
+      target: { kind: "git", upstreamRef: install.upstream, upstreamSha: sha },
+    }),
+  ).toBe(false);
+  prepareReply.mockResolvedValueOnce({
+    status: "current",
+    version: VERSION,
+    pluginsChanged: false,
+  });
+  await runReleaseUpdateCli({
+    json: true,
+    restart: true,
+    runningRoot: root,
+    storedChannel: "stable",
+    sha,
+  });
+  expect(prepared).toEqual([
+    expect.objectContaining({ sha, channel: "stable", runningRoot: root }),
+  ]);
+  expect(sent).toEqual([]);
+  expect(mutateConfig).not.toHaveBeenCalled();
+});
+
+it.each([
+  { restart: false, pluginsChanged: true },
+  { restart: true, pluginsChanged: false },
+  { restart: true, pluginsChanged: true },
+])("finishes a local Git pin without an upstream (%j)", async ({ restart, pluginsChanged }) => {
+  install.upstream = undefined;
+  const sha = "a".repeat(40);
+  prepareReply.mockResolvedValueOnce({ status: "current", version: VERSION, pluginsChanged });
+  await runReleaseUpdateCli({
+    json: true,
+    restart,
+    runningRoot: root,
+    storedChannel: "stable",
+    sha,
+  });
+  expect(prepared).toEqual([
+    expect.objectContaining({ sha, channel: "stable", runningRoot: root }),
+  ]);
+  expect(sent).toEqual(
+    restart && pluginsChanged
+      ? [expect.objectContaining({ method: "gateway.restart.request" })]
+      : [],
+  );
+  expect(mutateConfig).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(0);
 });
 
 it("retires shared-state custody before dispatching an update to the Gateway", async () => {

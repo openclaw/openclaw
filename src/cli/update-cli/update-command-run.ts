@@ -24,7 +24,7 @@ import {
   readControlPlaneUpdateSentinelMeta,
   UPDATE_RUN_ID_ENV,
 } from "../../infra/update-control-plane-sentinel.js";
-import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
+import { isFullGitObjectId, readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import { createUpdatePreflightDiagnostics } from "../../infra/update-failure-facts.js";
 import { normalizeUpdateFailureResult } from "../../infra/update-failure-result.js";
 import {
@@ -556,6 +556,9 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   const timeoutMs = parseUpdateTimeoutMs(opts.timeout);
   const shouldRestart = opts.restart !== false;
   const requestedChannel = parseUpdateChannel(opts.channel);
+  if (opts.sha !== undefined && !isFullGitObjectId(opts.sha)) {
+    throw new Error("--sha requires a full 40- or 64-character hexadecimal Git object ID.");
+  }
   const devTarget = requestedChannel === "dev" ? readDevUpdateTarget() : undefined;
 
   // The shim can move during preparation; the loaded module owns the executing generation.

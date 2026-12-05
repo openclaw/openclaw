@@ -18,6 +18,10 @@ prepare beside the serving version, check with the new code, maintain plugins,
 then start a trial under a resident launcher. A candidate that cannot start rolls
 back automatically. See [Updating](/install/updating).
 
+Git checkouts also accept `openclaw update --sha <full-commit>` with a full
+40- or 64-character hexadecimal commit ID. This selects one commit without changing
+the stored update channel, including checkouts without a configured upstream.
+
 PostgreSQL stores whose copy-time estimate exceeds the update window keep
 in-place migration, with a recorded warning and without automatic data rollback.
 See the [database protection policy](/install/updating).
@@ -522,8 +526,9 @@ them after the updater exits. They do not probe the current process or grant
 activation authority. A retained `activation` remains pending recovery even when
 `lastActivation` records restored availability or an older accepted update.
 
-Immutable preparation does not switch stored channels and rejects package targets such as `--tag`. `--sha` is available only
-for adopted immutable installations. Gateway `update.run` still requires the
+Immutable preparation does not switch stored channels and rejects package targets such as `--tag`.
+Its `--sha` support requires an adopted installation and an exact official commit.
+Gateway `update.run` still requires the
 root installation owner to run the CLI outside the Gateway service cgroup; it
 does not elevate chat requests. `update repair` directs immutable recovery to
 `update recover`.

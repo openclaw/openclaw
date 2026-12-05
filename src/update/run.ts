@@ -46,6 +46,7 @@ import {
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
+import { getImplicitGitDowngrade } from "../infra/update-runner-git-target.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
@@ -61,8 +62,8 @@ import { checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
+  assertServingReleaseSettled,
   captureServingRelease,
-  ServingReleaseError,
   verifyServingRelease,
   type ServingRelease,
 } from "./serving-release.js";
@@ -168,12 +169,7 @@ export async function prepareUpdate(params: {
     }
     try {
       const trial = await readTrial(prefix);
-      if (trial?.phase === "trial" || trial?.phase === "restoring") {
-        return await fail(
-          "update-running",
-          "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
-        );
-      }
+      assertServingReleaseSettled(trial);
       // No Gateway has started a pending trial; publishing this update supersedes it and its run.
       const superseded = trial?.phase === "pending" ? trial.runId : undefined;
       await checkUpdateInstallationSlot(params.runningRoot, env);
@@ -356,6 +352,18 @@ export async function prepareUpdate(params: {
         (await gitTargetIsCurrent(target, serving.sha, remainingMs()))
       ) {
         return await current(target.version);
+      }
+      const downgrade =
+        target.kind === "git"
+          ? getImplicitGitDowngrade({
+              channel: params.channel,
+              explicit: Boolean(params.tag || params.sha),
+              currentVersion: serving.version,
+              target,
+            })
+          : undefined;
+      if (downgrade) {
+        return await fail(downgrade.reason, downgrade.message);
       }
       // Keep the final check: access can change after campaign admission.
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
@@ -654,9 +662,6 @@ export async function prepareUpdate(params: {
       await lock.release().catch(() => undefined);
     }
   } catch (error) {
-    if (error instanceof ServingReleaseError) {
-      return await fail(error.reason, error.message);
-    }
     return await fail(
       "update-failed",
       "The update failed before anything changed. The current version is still running.",

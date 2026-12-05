@@ -87,6 +87,56 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
+it("keeps the serving Git release when its published tag is withdrawn", async () => {
+  const fixture = await selectedRelease();
+  await fixture.git("tag", `v${servingVersion}`, fixture.servingSha);
+  await fixture.git("tag", `v${targetVersion}`, fixture.targetSha);
+  await fixture.git("push", "origin", "--tags");
+  await fixture.git("push", "origin", `:refs/tags/v${targetVersion}`);
+  await switchLink(path.relative(fixture.prefix, fixture.updater));
+  const build = vi.spyOn(prepareGitModule, "prepareGit").mockResolvedValue({
+    ok: false,
+    reason: "fixture-build-stopped",
+    stderrTail: "Explicit target reached preparation",
+  });
+  for (const channel of ["stable", "beta"] as const) {
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    const outcome = await prepareUpdate({
+      runId,
+      runningRoot: fixture.updater,
+      runningVersion: targetVersion,
+      channel,
+      node,
+    });
+    expect(outcome).toMatchObject({ status: "failed", reason: "downgrade-confirmation-required" });
+    expect(await getUpdateRunAsync(runId)).toMatchObject({
+      origin: {
+        nextAction: expect.stringContaining(`openclaw update --sha ${fixture.servingSha}`),
+      },
+    });
+    expect(await fs.realpath(path.join(fixture.prefix, "openclaw"))).toBe(fixture.updater);
+    expect(await readTrial(fixture.prefix)).toBeNull();
+    expect(build).not.toHaveBeenCalled();
+  }
+  for (const explicit of [{ tag: `v${servingVersion}` }, { sha: fixture.servingSha }]) {
+    const { runId } = await createUpdateRunAsync({ trigger: "cli" });
+    expect(
+      await prepareUpdate({
+        runId,
+        runningRoot: fixture.updater,
+        runningVersion: targetVersion,
+        channel: "stable",
+        node,
+        ...explicit,
+      }),
+    ).toMatchObject({ status: "failed", reason: "fixture-build-stopped" });
+  }
+  expect(build).toHaveBeenCalledTimes(2);
+  expect((await fixture.git("rev-parse", `v${targetVersion}^{commit}`)).stdout.trim()).toBe(
+    fixture.targetSha,
+  );
+});
+
 it.each([
   "admitted",
   "refused",

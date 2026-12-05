@@ -13,7 +13,11 @@ import {
   resolveEffectiveUpdateChannel,
 } from "../../infra/update-channels.js";
 import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
-import { resolveExtendedStablePackage, resolveNpmChannelTag } from "../../infra/update-check.js";
+import {
+  resolveUpdateInstallIdentity,
+  resolveExtendedStablePackage,
+  resolveNpmChannelTag,
+} from "../../infra/update-check.js";
 import { readDevUpdateTarget } from "../../infra/update-dev-target.js";
 import {
   canResolveRegistryVersionForPackageTarget,
@@ -251,12 +255,19 @@ export async function resolveUpdateCommandTarget(
       const channel =
         (opts.sourceUpdate ? DEFAULT_GIT_CHANNEL : requestedChannel) ??
         storedChannel ??
-        (installKind === "git"
-          ? DEFAULT_GIT_CHANNEL
-          : resolveEffectiveUpdateChannel({
-              currentVersion: VERSION,
-              installKind,
-            }).channel);
+        resolveEffectiveUpdateChannel({
+          currentVersion: VERSION,
+          installKind,
+          git:
+            installKind === "git"
+              ? (
+                  await resolveUpdateInstallIdentity({
+                    root: discoveredRoot,
+                    timeoutMs: updateStepTimeoutMs,
+                  })
+                ).git
+              : undefined,
+        }).channel;
       if (channel === "extended-stable" && installKind === "git") {
         await refuseUpdate("unsupported_git_channel");
         return undefined;

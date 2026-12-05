@@ -21,7 +21,10 @@ export const UPDATE_OPTION_SPECS: readonly [
   ],
   ["--timeout <seconds>", "Set an overall update budget in seconds"],
   ["--drain-timeout <seconds>", "Set the immutable activation drain budget before interruption"],
-  ["--sha <commit>", "Prepare an exact official commit for an adopted immutable installation"],
+  [
+    "--sha <commit>",
+    "Prepare an exact commit from a Git checkout or adopted immutable installation",
+  ],
   ["--yes", "Skip confirmation prompts (non-interactive)", false],
   [
     "--reapply-local-overrides",

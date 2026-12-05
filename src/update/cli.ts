@@ -338,7 +338,16 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     opts.channel !== undefined &&
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
-  const prepareLocally = Boolean(opts.tag || opts.firstDevSwitch || switchingToPackage);
+  // The Gateway pin schema requires an upstream and a SHA-1; other pins prepare locally.
+  const upstreamRef = opts.sha
+    ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
+    : undefined;
+  const prepareLocally = Boolean(
+    opts.tag ||
+    opts.firstDevSwitch ||
+    switchingToPackage ||
+    (opts.sha && (!upstreamRef || opts.sha.length !== 40)),
+  );
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
@@ -388,15 +397,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         }
       }
     }
-  }
-  // The protocol names the tracked upstream with the commit; the install status already reads it.
-  const upstreamRef = opts.sha
-    ? (await resolveStartupInstallStatus(false, new AbortController().signal)).status.git?.upstream
-    : undefined;
-  if (opts.sha && !upstreamRef) {
-    throw new Error(
-      "--sha needs a checkout that tracks an upstream branch (git branch --set-upstream-to).",
-    );
   }
   const target =
     opts.sha && upstreamRef
@@ -776,7 +776,12 @@ async function updateWithoutGateway(
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
   }
-  if (opts.tag && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
+  if (
+    (opts.tag || opts.sha) &&
+    opts.restart &&
+    outcome.status === "current" &&
+    outcome.pluginsChanged
+  ) {
     await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
       if (error === deadline.expired) {
         throw new Error(

@@ -27,6 +27,7 @@ import type { UpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { canResolveRegistryVersionForPackageTarget } from "../../infra/update-global.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
 import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
+import { getImplicitGitDowngrade } from "../../infra/update-runner-git-target.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateRecoveryStep } from "../../shared/update-outcome.js";
 import { UPDATE_GLOBAL_PERMISSION_REASON } from "../../shared/update-outcome.js";
@@ -36,6 +37,12 @@ import {
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import {
+  assertServingReleaseSettled,
+  captureServingRelease,
+} from "../../update/serving-release.js";
+import { readTrial, resolvePrefix } from "../../update/store.js";
+import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import { printResult } from "./progress.js";
@@ -76,6 +83,7 @@ export async function previewUpdateCommand(params: {
     Awaited<ReturnType<typeof prepareUpdateCommand>>,
     | "shouldRestart"
     | "installKind"
+    | "discoveredRoot"
     | "requestedChannel"
     | "controlPlaneUpdateSentinelMeta"
     | "packageActivationNotes"
@@ -93,6 +101,7 @@ export async function previewUpdateCommand(params: {
     params.preflight ??
     (await preflightUpdateCommandSchemas({
       ...target,
+      runningRoot: prepared.discoveredRoot,
       shouldRestart: prepared.shouldRestart,
       updateStepTimeoutMs: params.updateStepTimeoutMs,
       invocationCwd: params.invocationCwd,
@@ -103,6 +112,32 @@ export async function previewUpdateCommand(params: {
         prepared.controlPlaneUpdateSentinelMeta?.completionOwner === "gateway-restart" || undefined,
     }));
   if (preflight) {
+    const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
+    const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
+    const currentVersion =
+      preflight.gitServingVersion ?? run?.before?.version ?? target.currentVersion;
+    const gitTarget = preflight.gitTarget;
+    const gitDowngrade =
+      target.updateInstallKind === "git" && gitTarget?.version
+        ? getImplicitGitDowngrade({
+            channel: target.channel,
+            explicit: Boolean(opts.sha),
+            currentVersion,
+            target: { version: gitTarget.version, sha: gitTarget.sha },
+          })
+        : undefined;
+    if (gitDowngrade) {
+      preflight.preflightFailures.push({
+        reason: gitDowngrade.reason,
+        message: gitDowngrade.message,
+      });
+      preflight.preflightNotes.push(`Would refuse update: ${gitDowngrade.message}`);
+    }
+    // Implicit dev may replay local commits or choose another candidate after build validation.
+    const targetVersion =
+      target.updateInstallKind === "git" && target.channel === "dev" && !opts.sha
+        ? null
+        : (gitTarget?.version ?? target.targetVersion);
     preflight.preflightNotes.push(...(prepared.packageActivationNotes ?? []));
     if (prepared.nodeSecurityWarning) {
       preflight.preflightNotes.push(`SECURITY WARNING: ${prepared.nodeSecurityWarning}`);
@@ -147,7 +182,11 @@ export async function previewUpdateCommand(params: {
         `Switch from Git to a separate package release (${target.packageInstallSpec ?? target.tag})`,
       );
     } else if (target.updateInstallKind === "git") {
-      actions.push(`Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`);
+      actions.push(
+        gitDowngrade
+          ? "Keep the serving Git release; select an explicit commit to downgrade"
+          : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
+      );
     } else if (currentRelease) {
       actions.push(
         `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
@@ -165,18 +204,20 @@ export async function previewUpdateCommand(params: {
         `Run global package manager update with spec ${target.packageInstallSpec ?? target.tag}`,
       );
     }
-    if (!currentRelease) {
+    if (!currentRelease && !gitDowngrade) {
       actions.push(
         "Run plugin update sync after core update",
         "Refresh shell completion cache (if needed)",
       );
     }
-    const restartAction = currentRelease
-      ? "Restart the running Gateway only if plugins change"
-      : "Restart gateway service and run doctor checks";
-    actions.push(
-      prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
-    );
+    if (!gitDowngrade) {
+      const restartAction = currentRelease
+        ? "Restart the running Gateway only if plugins change"
+        : "Restart gateway service and run doctor checks";
+      actions.push(
+        prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
+      );
+    }
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];
     if (opts.tag && target.updateInstallKind === "git") {
@@ -185,7 +226,7 @@ export async function previewUpdateCommand(params: {
     if (target.fallbackToLatest) {
       notes.push("Beta channel resolves to latest for this run (fallback).");
     }
-    if (target.managedServiceRoot) {
+    if (target.managedServiceRoot && !gitDowngrade) {
       actions.push(
         `Rebind the managed Gateway from ${target.managedServiceRoot} to ${target.root} after verification.`,
       );
@@ -205,9 +246,7 @@ export async function previewUpdateCommand(params: {
       );
     }
 
-    const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
-    const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
-    const targetVersionReason = target.targetVersion
+    const targetVersionReason = targetVersion
       ? undefined
       : target.updateInstallKind === "git"
         ? "Git dry-runs do not select a build-tested target version."
@@ -229,10 +268,10 @@ export async function previewUpdateCommand(params: {
       storedChannel: target.storedChannel,
       effectiveChannel: target.channel,
       tag: target.packageInstallSpec ?? target.tag,
-      currentVersion: run?.before?.version ?? target.currentVersion,
-      targetVersion: target.targetVersion,
+      currentVersion,
+      targetVersion,
       ...(targetVersionReason ? { targetVersionReason } : {}),
-      downgradeRisk: target.downgradeRisk,
+      downgradeRisk: Boolean(gitDowngrade) || target.downgradeRisk,
       actions,
       notes,
       ...(preflight.preflightFailures?.length ? { failures: preflight.preflightFailures } : {}),
@@ -257,7 +296,13 @@ export async function previewUpdateCommand(params: {
         defaultRuntime.log(`  Target version: unresolved (${preview.targetVersionReason})`);
       }
       if (preview.downgradeRisk) {
-        defaultRuntime.log(theme.warn("  Downgrade confirmation would be required in a real run."));
+        defaultRuntime.log(
+          theme.warn(
+            gitDowngrade
+              ? "  An explicit Git commit would be required in a real run."
+              : "  Downgrade confirmation would be required in a real run.",
+          ),
+        );
       }
 
       const printSection = (heading: string, lines: string[], format = (line: string) => line) => {
@@ -293,6 +338,7 @@ export async function previewUpdateCommand(params: {
 /** Record validation, then inspect package admission or Git previews before mutation. */
 export async function preflightUpdateCommandSchemas(params: {
   root: string;
+  runningRoot?: string;
   updateInstallKind: "git" | "package" | "unknown";
   switchToGit: boolean;
   shouldRestart: boolean;
@@ -314,13 +360,15 @@ export async function preflightUpdateCommandSchemas(params: {
   expectedForeground?: true;
   candidateAdmissionChecks?: readonly string[];
   malformedConfig?: ConfigFileSnapshot;
-  opts: Pick<UpdateCommandOptions, "dryRun" | "json" | "run" | "runtimeRecoveryEnv">;
+  opts: Pick<UpdateCommandOptions, "dryRun" | "json" | "run" | "runtimeRecoveryEnv" | "sha">;
   refuseUpdate: RefuseUpdate;
 }): Promise<
   | {
       packageSchemaPreflight: OpenClawDatabaseSchemaPreflight;
       preflightNotes: string[];
       preflightFailures: UpdateDryRunFailure[];
+      gitServingVersion?: string;
+      gitTarget?: { version?: string; sha: string };
       service?: PreManagedServiceStop;
     }
   | undefined
@@ -339,6 +387,20 @@ export async function preflightUpdateCommandSchemas(params: {
     opts,
     refuseUpdate,
   } = params;
+  let gitServingVersion: string | undefined;
+  if (opts.dryRun && updateInstallKind === "git") {
+    const prefix = resolvePrefix();
+    const trial = await readTrial(prefix);
+    assertServingReleaseSettled(trial);
+    const serving = await captureServingRelease({
+      runningRoot: params.runningRoot ?? root,
+      runningVersion: VERSION,
+      prefix,
+      trial: trial?.phase === "pending" ? null : trial,
+      env: process.env,
+    });
+    gitServingVersion = serving.version;
+  }
   const run = opts.run;
   const candidateAdmissionChecks =
     updateInstallKind === "package" && !opts.dryRun
@@ -353,6 +415,7 @@ export async function preflightUpdateCommandSchemas(params: {
   };
   const preflightNotes: string[] = [];
   const preflightFailures: UpdateDryRunFailure[] = [];
+  let gitTarget: { version?: string; sha: string } | undefined;
   let service: PreManagedServiceStop | undefined;
   if ((opts.dryRun || updateInstallKind === "package") && updateInstallKind !== "unknown") {
     try {
@@ -395,20 +458,22 @@ export async function preflightUpdateCommandSchemas(params: {
           );
         }
       }
-      const target =
+      const gitMetadata =
         updateInstallKind === "git"
           ? await inspectGitDryRunTargetSchemaVersions({
               root: switchToGit ? resolveGitInstallDir() : root,
               timeoutMs: updateStepTimeoutMs,
               channel,
-              devTarget,
+              devTarget: opts.sha ? { mode: "detached", ref: opts.sha } : devTarget,
             })
-          : {
-              // A no-op keeps the installed runtime, even if registry metadata describes an older build.
-              schemaVersions: params.packageAlreadyCurrent
-                ? undefined
-                : packageTargetSchemaVersions,
-            };
+          : undefined;
+      const target = gitMetadata ?? {
+        // A no-op keeps the installed runtime, even if registry metadata describes an older build.
+        schemaVersions: params.packageAlreadyCurrent ? undefined : packageTargetSchemaVersions,
+      };
+      if (gitMetadata?.sha) {
+        gitTarget = { version: gitMetadata.version, sha: gitMetadata.sha };
+      }
       if ("metadataUnreadable" in target && target.metadataUnreadable) {
         preflightNotes.push(
           "Node compatibility was not checked because the Git target metadata is unavailable.",
@@ -540,7 +605,14 @@ export async function preflightUpdateCommandSchemas(params: {
     );
     return undefined;
   }
-  return { packageSchemaPreflight, preflightNotes, preflightFailures, service };
+  return {
+    packageSchemaPreflight,
+    preflightNotes,
+    preflightFailures,
+    service,
+    gitTarget,
+    gitServingVersion,
+  };
 }
 
 export async function captureUpdateActivationSchemas(params: {

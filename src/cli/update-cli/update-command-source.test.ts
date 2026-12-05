@@ -60,3 +60,80 @@ it("keeps Doctor's source update on dev while preserving saved extended-stable p
   expect(fs.readFileSync(configPath, "utf8")).toBe(config);
   expect(fs.existsSync(path.join(home, "state"))).toBe(false);
 });
+
+it.each(["stable", "beta", "dev"] as const)(
+  "infers configless %s from the admitted Git checkout",
+  async (channel) => {
+    const home = dirs.make("git-channel-target-");
+    const root = path.join(home, "source");
+    const runGit = (...args: string[]) => execFileSync("git", ["-C", root, ...args]);
+    fs.mkdirSync(root);
+    runGit("init", "--quiet", "--initial-branch=main");
+    runGit("config", "user.name", "OpenClaw Test");
+    runGit("config", "user.email", "test@openclaw.invalid");
+    fs.writeFileSync(path.join(root, "package.json"), '{"name":"openclaw","version":"2026.9.1"}');
+    runGit("add", "package.json");
+    runGit("-c", "commit.gpgsign=false", "commit", "-m", "fixture");
+    if (channel !== "dev") {
+      runGit("tag", channel === "beta" ? "v2026.9.2-beta.1" : "v2026.9.1");
+      runGit("checkout", "--detach");
+    }
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(home, "openclaw.json"));
+    vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", undefined);
+    vi.stubEnv("OPENCLAW_UPDATE_RUN_HANDOFF", undefined);
+    vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", undefined);
+    vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", undefined);
+    vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
+    const opts = { dryRun: true };
+    const prepared = await prepareUpdateCommand(opts);
+    const indexPath = path.join(root, ".git", "index");
+    const index = fs.readFileSync(indexPath);
+    const stale = new Date(1_234_567_890_000);
+    fs.utimesSync(path.join(root, "package.json"), stale, stale);
+    const target = await resolveUpdateCommandTarget(
+      opts,
+      { triageTarget: { env: process.env } },
+      undefined,
+      prepared,
+      {
+        enter: async () => {
+          throw new Error("Preview cannot enter mutable execution");
+        },
+      },
+      5_000,
+    );
+    expect(target).toMatchObject({ root, channel, storedChannel: null, updateInstallKind: "git" });
+    expect(fs.readFileSync(indexPath)).toEqual(index);
+    expect(fs.existsSync(path.join(home, "state"))).toBe(false);
+  },
+);
+
+it.each(["main", "a".repeat(7), "a".repeat(41), "a".repeat(65)])(
+  "refuses non-exact --sha %s before installation admission",
+  async (sha) => {
+    const discover = vi
+      .spyOn(shared, "resolveUpdateRoot")
+      .mockRejectedValue(new Error("installation admission"));
+    for (const dryRun of [false, true]) {
+      await expect(prepareUpdateCommand({ sha, dryRun, restart: false })).rejects.toThrow(
+        "--sha requires a full 40- or 64-character",
+      );
+    }
+    expect(discover).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["a".repeat(40), "A".repeat(64)])(
+  "admits full --sha %s before inspecting its installation",
+  async (sha) => {
+    const discover = vi
+      .spyOn(shared, "resolveUpdateRoot")
+      .mockRejectedValue(new Error("installation admission"));
+    await expect(prepareUpdateCommand({ sha, dryRun: true })).rejects.toThrow(
+      "installation admission",
+    );
+    expect(discover).toHaveBeenCalledOnce();
+  },
+);
