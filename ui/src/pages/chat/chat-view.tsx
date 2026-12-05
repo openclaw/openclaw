@@ -22,7 +22,7 @@ import { PluginSurface } from "../../plugins/control-ui-view.solid.tsx";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { hasTerminalRunStatus, isChatRunWorking } from "./chat-run-working.ts";
 import { forwardChatWheelToTranscript } from "./chat-scroll-input.ts";
-import { listSubagents, projectProgressCardRuntime } from "./chat-subagent-wait.ts";
+import { listSubagents } from "./chat-subagent-wait.ts";
 import { createChatViewFrame, type ChatProps } from "./chat-view-frame.ts";
 import {
   renderChatComposerNotices as ChatComposerNoticesView,
@@ -187,16 +187,8 @@ function ChatComposerView(input: ChatViewInput) {
         card && destinations?.onOpenProgress
           ? {
               card,
-              sessionStatus: input.props.selectedSession?.status,
-              startedAt: input.props.selectedSession?.startedAt,
-              endedAt: input.props.selectedSession?.endedAt,
+              pane: input.props,
               hasActiveRun: isChatRunWorking(input.props),
-              runtime: projectProgressCardRuntime(
-                input.props.selectedSession,
-                input.props,
-                card.updatedAt,
-                input.props.connected,
-              ),
               refresh: input.props.progressCardRefresh?.state,
               onOpen: destinations.onOpenProgress,
             }

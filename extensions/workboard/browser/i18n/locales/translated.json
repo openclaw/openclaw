@@ -536,7 +536,9 @@
       "viewAllBoards": "查看所有看板",
       "linkedSession": "已关联的会话",
       "untitledSession": "未命名会话",
-      "archivedSessionOption": "{name}（已归档）"
+      "archivedSessionOption": "{name}（已归档）",
+      "waitingForParent": "正在等待 {parent}",
+      "waitingForParentAndMore": "正在等待 {parent} 和另外 {count} 项"
     }
   },
   "zh-TW": {
@@ -1076,7 +1078,9 @@
       "viewAllBoards": "查看所有看板",
       "linkedSession": "已連結的工作階段",
       "untitledSession": "未命名的工作階段",
-      "archivedSessionOption": "{name}（已封存）"
+      "archivedSessionOption": "{name}（已封存）",
+      "waitingForParent": "正在等待 {parent}",
+      "waitingForParentAndMore": "正在等待 {parent} 及其他 {count} 項"
     }
   },
   "pt-BR": {
@@ -1616,7 +1620,9 @@
       "viewAllBoards": "Ver todos os quadros",
       "linkedSession": "Sessão vinculada",
       "untitledSession": "Sessão sem título",
-      "archivedSessionOption": "{name} (arquivada)"
+      "archivedSessionOption": "{name} (arquivada)",
+      "waitingForParent": "Aguardando {parent}",
+      "waitingForParentAndMore": "Aguardando {parent} e mais {count}"
     }
   },
   "de": {
@@ -2156,7 +2162,9 @@
       "viewAllBoards": "Alle Boards anzeigen",
       "linkedSession": "Verknüpfte Sitzung",
       "untitledSession": "Unbenannte Sitzung",
-      "archivedSessionOption": "{name} (archiviert)"
+      "archivedSessionOption": "{name} (archiviert)",
+      "waitingForParent": "Warten auf {parent}",
+      "waitingForParentAndMore": "Warten auf {parent} und {count} weitere"
     }
   },
   "es": {
@@ -2696,7 +2704,9 @@
       "viewAllBoards": "Ver todos los tableros",
       "linkedSession": "Sesión vinculada",
       "untitledSession": "Sesión sin título",
-      "archivedSessionOption": "{name} (archivada)"
+      "archivedSessionOption": "{name} (archivada)",
+      "waitingForParent": "Esperando a {parent}",
+      "waitingForParentAndMore": "Esperando a {parent} y {count} más"
     }
   },
   "ja-JP": {
@@ -3236,7 +3246,9 @@
       "viewAllBoards": "すべてのボードを表示",
       "linkedSession": "リンクされたセッション",
       "untitledSession": "無題のセッション",
-      "archivedSessionOption": "{name}（アーカイブ済み）"
+      "archivedSessionOption": "{name}（アーカイブ済み）",
+      "waitingForParent": "{parent}を待機中",
+      "waitingForParentAndMore": "{parent}と他{count}件を待機中"
     }
   },
   "ko": {
@@ -3776,7 +3788,9 @@
       "viewAllBoards": "모든 보드 보기",
       "linkedSession": "연결된 세션",
       "untitledSession": "제목 없는 세션",
-      "archivedSessionOption": "{name} (보관됨)"
+      "archivedSessionOption": "{name} (보관됨)",
+      "waitingForParent": "{parent} 대기 중",
+      "waitingForParentAndMore": "{parent} 외 {count}개 대기 중"
     }
   },
   "fr": {
@@ -4316,7 +4330,9 @@
       "viewAllBoards": "Voir tous les tableaux",
       "linkedSession": "Session associée",
       "untitledSession": "Session sans titre",
-      "archivedSessionOption": "{name} (archivée)"
+      "archivedSessionOption": "{name} (archivée)",
+      "waitingForParent": "En attente de {parent}",
+      "waitingForParentAndMore": "En attente de {parent} et de {count} autres"
     }
   },
   "hi": {
@@ -4856,7 +4872,9 @@
       "viewAllBoards": "सभी बोर्ड देखें",
       "linkedSession": "लिंक किया गया सत्र",
       "untitledSession": "बिना शीर्षक वाला सत्र",
-      "archivedSessionOption": "{name} (संग्रहीत)"
+      "archivedSessionOption": "{name} (संग्रहीत)",
+      "waitingForParent": "{parent} की प्रतीक्षा है",
+      "waitingForParentAndMore": "{parent} और {count} अन्य की प्रतीक्षा है"
     }
   },
   "ar": {
@@ -5396,7 +5414,9 @@
       "viewAllBoards": "عرض جميع اللوحات",
       "linkedSession": "الجلسة المرتبطة",
       "untitledSession": "جلسة بلا عنوان",
-      "archivedSessionOption": "{name} (مؤرشفة)"
+      "archivedSessionOption": "{name} (مؤرشفة)",
+      "waitingForParent": "في انتظار {parent}",
+      "waitingForParentAndMore": "في انتظار {parent} و{count} أخرى"
     }
   },
   "it": {
@@ -5936,7 +5956,9 @@
       "viewAllBoards": "Visualizza tutte le bacheche",
       "linkedSession": "Sessione collegata",
       "untitledSession": "Sessione senza titolo",
-      "archivedSessionOption": "{name} (archiviata)"
+      "archivedSessionOption": "{name} (archiviata)",
+      "waitingForParent": "In attesa di {parent}",
+      "waitingForParentAndMore": "In attesa di {parent} e altri {count}"
     }
   },
   "tr": {
@@ -6476,7 +6498,9 @@
       "viewAllBoards": "Tüm panoları görüntüle",
       "linkedSession": "Bağlı oturum",
       "untitledSession": "Başlıksız oturum",
-      "archivedSessionOption": "{name} (arşivlenmiş)"
+      "archivedSessionOption": "{name} (arşivlenmiş)",
+      "waitingForParent": "{parent} bekleniyor",
+      "waitingForParentAndMore": "{parent} ve {count} öğe daha bekleniyor"
     }
   },
   "uk": {
@@ -7016,7 +7040,9 @@
       "viewAllBoards": "Переглянути всі дошки",
       "linkedSession": "Пов’язаний сеанс",
       "untitledSession": "Сеанс без назви",
-      "archivedSessionOption": "{name} (в архіві)"
+      "archivedSessionOption": "{name} (в архіві)",
+      "waitingForParent": "Очікування на {parent}",
+      "waitingForParentAndMore": "Очікування на {parent} і ще {count}"
     }
   },
   "id": {
@@ -7556,7 +7582,9 @@
       "viewAllBoards": "Lihat semua papan",
       "linkedSession": "Sesi tertaut",
       "untitledSession": "Sesi tanpa judul",
-      "archivedSessionOption": "{name} (diarsipkan)"
+      "archivedSessionOption": "{name} (diarsipkan)",
+      "waitingForParent": "Menunggu {parent}",
+      "waitingForParentAndMore": "Menunggu {parent} dan {count} lainnya"
     }
   },
   "pl": {
@@ -8096,7 +8124,9 @@
       "viewAllBoards": "Wyświetl wszystkie tablice",
       "linkedSession": "Powiązana sesja",
       "untitledSession": "Sesja bez tytułu",
-      "archivedSessionOption": "{name} (zarchiwizowana)"
+      "archivedSessionOption": "{name} (zarchiwizowana)",
+      "waitingForParent": "Oczekiwanie na {parent}",
+      "waitingForParentAndMore": "Oczekiwanie na {parent} i jeszcze {count}"
     }
   },
   "th": {
@@ -8636,7 +8666,9 @@
       "viewAllBoards": "ดูบอร์ดทั้งหมด",
       "linkedSession": "เซสชันที่เชื่อมโยง",
       "untitledSession": "เซสชันที่ไม่มีชื่อ",
-      "archivedSessionOption": "{name} (เก็บถาวรแล้ว)"
+      "archivedSessionOption": "{name} (เก็บถาวรแล้ว)",
+      "waitingForParent": "กำลังรอ {parent}",
+      "waitingForParentAndMore": "กำลังรอ {parent} และอีก {count} รายการ"
     }
   },
   "vi": {
@@ -9176,7 +9208,9 @@
       "viewAllBoards": "Xem tất cả bảng",
       "linkedSession": "Phiên được liên kết",
       "untitledSession": "Phiên chưa có tiêu đề",
-      "archivedSessionOption": "{name} (đã lưu trữ)"
+      "archivedSessionOption": "{name} (đã lưu trữ)",
+      "waitingForParent": "Đang chờ {parent}",
+      "waitingForParentAndMore": "Đang chờ {parent} và {count} mục khác"
     }
   },
   "nl": {
@@ -9716,7 +9750,9 @@
       "viewAllBoards": "Alle borden bekijken",
       "linkedSession": "Gekoppelde sessie",
       "untitledSession": "Naamloze sessie",
-      "archivedSessionOption": "{name} (gearchiveerd)"
+      "archivedSessionOption": "{name} (gearchiveerd)",
+      "waitingForParent": "Wachten op {parent}",
+      "waitingForParentAndMore": "Wachten op {parent} en nog {count} andere"
     }
   },
   "fa": {
@@ -10256,7 +10292,9 @@
       "viewAllBoards": "مشاهدهٔ همهٔ بردها",
       "linkedSession": "نشست مرتبط",
       "untitledSession": "نشست بدون عنوان",
-      "archivedSessionOption": "{name} (بایگانی‌شده)"
+      "archivedSessionOption": "{name} (بایگانی‌شده)",
+      "waitingForParent": "در انتظار {parent}",
+      "waitingForParentAndMore": "در انتظار {parent} و {count} مورد دیگر"
     }
   },
   "ru": {
@@ -10796,7 +10834,9 @@
       "viewAllBoards": "Посмотреть все доски",
       "linkedSession": "Связанный сеанс",
       "untitledSession": "Сеанс без названия",
-      "archivedSessionOption": "{name} (в архиве)"
+      "archivedSessionOption": "{name} (в архиве)",
+      "waitingForParent": "Ожидание {parent}",
+      "waitingForParentAndMore": "Ожидание {parent} и ещё {count}"
     }
   },
   "sv": {
@@ -11277,7 +11317,9 @@
       "viewAllBoards": "Visa alla tavlor",
       "linkedSession": "Session länkad",
       "untitledSession": "Namnlös session",
-      "archivedSessionOption": "{name} (arkiverad)"
+      "archivedSessionOption": "{name} (arkiverad)",
+      "waitingForParent": "Väntar på {parent}",
+      "waitingForParentAndMore": "Väntar på {parent} och {count} till"
     }
   },
   "ca": {
@@ -11758,7 +11800,9 @@
       "viewAllBoards": "Mostra tots els taulers",
       "linkedSession": "Sessió vinculada",
       "untitledSession": "Sessió sense títol",
-      "archivedSessionOption": "{name} (arxivada)"
+      "archivedSessionOption": "{name} (arxivada)",
+      "waitingForParent": "Esperant {parent}",
+      "waitingForParentAndMore": "Esperant {parent} i {count} més"
     }
   }
 }
