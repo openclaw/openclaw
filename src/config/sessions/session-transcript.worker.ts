@@ -17,7 +17,7 @@ import { isSessionHistoryReadOperation } from "./session-history-read-operation-
 import { encodeSessionTranscriptRequestError } from "./session-history-worker-errors.js";
 import { withSessionTranscriptProjectionReceipt } from "./session-transcript-projection-facts-scope.js";
 import {
-  closeHistoryDatabaseScopes,
+  closeIdleHistoryDatabaseScopes,
   withHistoryDatabase,
   pruneClosedHistoryDatabaseScopes,
 } from "./session-transcript-worker-scopes.js";
@@ -706,6 +706,6 @@ export const startHostedWorker = serveOwnedWorkerTasks(
       );
       pruneClosedHistoryDatabaseScopes();
     },
-    releaseRetainedResources: closeHistoryDatabaseScopes,
+    releaseRetainedResources: closeIdleHistoryDatabaseScopes,
   },
 );
