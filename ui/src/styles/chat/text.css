@@ -166,20 +166,29 @@
   &:not(:is(strong, b) *) {
     font-weight: 500;
   }
+
+  > img {
+    width: 0.85em;
+    margin-inline-end: 0.3em;
+    vertical-align: -0.05em;
+    border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+    border-radius: 3px;
+    pointer-events: none;
+    user-select: none;
+  }
 }
 
-.markdown-hex-color__swatch {
-  display: inline-block;
-  width: 0.85em;
-  height: 0.85em;
-  margin-inline-end: 0.3em;
-  vertical-align: -0.05em;
-  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
-  border-radius: 3px;
-  background: repeating-conic-gradient(var(--bg-elevated) 0% 25%, var(--border) 0% 50%) 50% / 8px
-    8px;
-  pointer-events: none;
-  user-select: none;
+.chat-text:not(:has(.hex-palette)),
+.chat-thinking:not(:has(.hex-palette)) {
+  --hex-palette: none;
+
+  .hex-pending {
+    all: unset;
+
+    > img {
+      display: none;
+    }
+  }
 }
 
 .chat-text :where(p, ul, ol, pre, blockquote, table, details, .markdown-table) {
@@ -222,24 +231,28 @@
 }
 
 .markdown-table__viewport {
+  --table-fade: 28px;
+
   max-width: 100%;
   overflow-x: auto;
 }
 
 .markdown-table--can-scroll-right .markdown-table__viewport {
-  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+  scroll-padding-right: var(--table-fade);
+  mask-image: linear-gradient(to right, black calc(100% - var(--table-fade)), transparent);
 }
 
 .markdown-table--can-scroll-left .markdown-table__viewport {
-  mask-image: linear-gradient(to right, transparent, black 28px);
+  scroll-padding-left: var(--table-fade);
+  mask-image: linear-gradient(to right, transparent, black var(--table-fade));
 }
 
 .markdown-table--can-scroll-left.markdown-table--can-scroll-right .markdown-table__viewport {
   --markdown-table-scroll-mask: linear-gradient(
     to right,
     transparent,
-    black 28px,
-    black calc(100% - 28px),
+    black var(--table-fade),
+    black calc(100% - var(--table-fade)),
     transparent
   );
   mask-image: var(--markdown-table-scroll-mask);

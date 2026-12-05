@@ -825,8 +825,11 @@ export type AgentHarnessV2 = AgentHarnessContract<
   AgentHarnessSideQuestionParamsV2
 >;
 
+/** Accepted implementations; each version retains its own public input contract. */
+export type AgentHarnessImplementation = AgentHarness | AgentHarnessV2;
+
 export type RegisteredAgentHarness = {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
   ownerPluginId?: string;
 };
 
