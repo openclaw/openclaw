@@ -8,7 +8,7 @@ import {
   readCorrespondingLaunchAgentCommand,
   readLoadedLaunchAgentState,
 } from "../daemon/launchd-runtime.js";
-import { refuseNewerDoctorDatabaseWithGatewayCli } from "./run-main-doctor-gateway-cli.js";
+import { describeCompatibleGatewayCli } from "./doctor-maintenance-gateway-cli.js";
 
 vi.mock("../daemon/launchd-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof LaunchdRuntime>()),
@@ -16,11 +16,11 @@ vi.mock("../daemon/launchd-runtime.js", async (importOriginal) => ({
   readCorrespondingLaunchAgentCommand: vi.fn(),
 }));
 
-describe("doctor --fix on a state database newer than this CLI", () => {
+const originalArgv = process.argv;
+
+describe("Doctor's newer-schema refusal on macOS", () => {
   let root: string;
   let stateDir: string;
-  let database: string;
-  let before: Buffer;
   let programArguments: string[];
 
   beforeEach(async () => {
@@ -28,13 +28,12 @@ describe("doctor --fix on a state database newer than this CLI", () => {
       await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-doctor-gateway-cli-")),
     );
     stateDir = path.join(root, "profile");
-    database = path.join(stateDir, "state", "openclaw.sqlite");
+    const database = path.join(stateDir, "state", "openclaw.sqlite");
     await fs.mkdir(path.dirname(database), { recursive: true });
     {
       using db = new DatabaseSync(database);
-      db.exec("PRAGMA user_version=999");
+      db.exec("PRAGMA user_version=42");
     }
-    before = await fs.readFile(database);
     programArguments = [
       "/opt/gateway/bin/node",
       "--max-old-space-size=4096",
@@ -42,6 +41,8 @@ describe("doctor --fix on a state database newer than this CLI", () => {
       "gateway",
       "run",
     ];
+    // CLI entry has already moved root `--profile` into the env.
+    process.argv = ["node", "openclaw.mjs", "--log-level", "debug", "doctor", "--fix", "--yes"];
     vi.stubEnv("OPENCLAW_HOME", root);
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
@@ -73,45 +74,27 @@ describe("doctor --fix on a state database newer than this CLI", () => {
   });
 
   afterEach(async () => {
+    process.argv = originalArgv;
     vi.unstubAllEnvs();
     vi.resetAllMocks();
     await fs.rm(root, { force: true, recursive: true });
   });
 
-  const run = () =>
-    refuseNewerDoctorDatabaseWithGatewayCli([
-      "node",
-      "openclaw.mjs",
-      "--log-level",
-      "debug",
-      "doctor",
-      "--fix",
-      "--yes",
-    ]);
-
-  it("names the running Gateway's CLI with the same Doctor arguments", async () => {
-    const refusal = await run().then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    expect(refusal).toBeInstanceOf(Error);
-    const lines = (refusal as Error).message.split("\n");
-    expect(lines[0]).toContain("uses schema 999");
-    expect(lines.at(-1)).toBe(
+  it("names the running Gateway's CLI with the user's arguments", async () => {
+    await expect(describeCompatibleGatewayCli(process.env)).resolves.toBe(
       "The local Gateway's CLI supports this database. Run: /opt/gateway/bin/node --max-old-space-size=4096 '/opt/gateway/My Install/openclaw.mjs' --profile test-cli --log-level debug doctor --fix --yes",
     );
-    expect(await fs.readFile(database)).toEqual(before);
   });
 
-  it("keeps the normal refusal when the Gateway uses another profile", async () => {
+  it("names nothing when the Gateway uses another profile", async () => {
     vi.mocked(readCorrespondingLaunchAgentCommand).mockResolvedValue({
       programArguments,
       environment: { OPENCLAW_PROFILE: "other-profile" },
     });
-    await expect(run()).resolves.toBeUndefined();
+    await expect(describeCompatibleGatewayCli(process.env)).resolves.toBeUndefined();
   });
 
-  it("keeps the normal refusal when no Gateway LaunchAgent is loaded", async () => {
+  it("names nothing when no Gateway LaunchAgent is loaded", async () => {
     vi.mocked(readLoadedLaunchAgentState).mockResolvedValue({
       installed: false,
       loadState: { status: "not-loaded" },
@@ -119,7 +102,7 @@ describe("doctor --fix on a state database newer than this CLI", () => {
       env: {},
       command: null,
     });
-    await expect(run()).resolves.toBeUndefined();
+    await expect(describeCompatibleGatewayCli(process.env)).resolves.toBeUndefined();
     expect(readCorrespondingLaunchAgentCommand).not.toHaveBeenCalled();
   });
 });

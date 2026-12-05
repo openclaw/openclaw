@@ -404,6 +404,14 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
               ...(error instanceof UpdateDoctorError ? { failureFacts: error.failureFacts } : {}),
             },
           );
+    if (newerSchema && process.platform === "darwin") {
+      // Lazy: launchd readers load only for this macOS refusal.
+      const { describeCompatibleGatewayCli } = await import("./doctor-maintenance-gateway-cli.js");
+      const gatewayCli = await describeCompatibleGatewayCli(env).catch(() => undefined);
+      if (gatewayCli) {
+        refusal.message += `\n${gatewayCli}`;
+      }
+    }
     const recovery =
       inspectingActivation && !newerSchema
         ? await resolveUpdateDoctorGitRecovery({ root: params.root })
