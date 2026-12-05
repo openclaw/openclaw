@@ -1,4 +1,4 @@
-import { For, Loading, Show, createMemo, lazy, onSettled } from "solid-js";
+import { Errored, For, Loading, Show, createMemo, lazy, onSettled } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
@@ -183,9 +183,11 @@ export function ChatPositionRailView(props: PositionRailViewParams) {
         </div>
         <Show when={props.previewMarker}>
           {(marker) => (
-            <Loading>
-              <Preview marker={marker()} markerLabel={markerLabel(marker())} rail={props} />
-            </Loading>
+            <Errored fallback={() => null}>
+              <Loading>
+                <Preview marker={marker()} markerLabel={markerLabel(marker())} rail={props} />
+              </Loading>
+            </Errored>
           )}
         </Show>
       </div>
