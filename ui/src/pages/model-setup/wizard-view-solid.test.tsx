@@ -203,7 +203,7 @@ it("presents browser sign-in as a provider badge with quiet recovery and corner 
   vi.advanceTimersByTime(45_000);
   flush();
   expect(container.querySelector(".wizard-sign-in__callout")?.textContent).toContain(
-    "another browser or profile",
+    "OpenClaw is still waiting for sign-in to finish. If you haven’t approved access, select Try again to reopen the sign-in page.",
   );
   expect([link.textContent, link.classList.contains("primary")]).toEqual(["Try again", true]);
 });

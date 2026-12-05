@@ -163,7 +163,7 @@ const enModelSetup = {
       tabDidNotOpen: "Tab didn’t open?",
       copySignInLink: "Copy sign-in link",
       stillWaiting:
-        "Still waiting. If you already approved, the tab may have opened in another browser or profile. Try again from here.",
+        "OpenClaw is still waiting for sign-in to finish. If you haven’t approved access, select Try again to reopen the sign-in page.",
       deviceCodeExpired:
         "This code expired. No account was added. Close this window and sign in again.",
       cancelSignIn: "Cancel sign-in",
