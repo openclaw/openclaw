@@ -1,4 +1,4 @@
-import { parseAgentProfileV2Yaml } from "agentprofiles";
+import { parseAgentProfileV2Yaml, type AgentProfileV2Resource } from "agentprofiles";
 import { assert, describe, expect, it, vi } from "vitest";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -804,11 +804,33 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
       const modelId = "qwen3.8-max";
       const physicalModelId = "proxy/selected-qwen";
       const profileId = "openclaw/qwen-3-8-max";
-      const profile = structuredClone(QWEN_38_MAX_MODEL_PROFILE);
-      const reasoning = profile.spec.common?.behavior?.chat?.defaults?.reasoning;
+      const profileSpec = QWEN_38_MAX_MODEL_PROFILE.spec;
+      const profileCommon = profileSpec.common;
+      const profileBehavior = profileCommon?.behavior;
+      const profileChat = profileBehavior?.chat;
+      const profileDefaults = profileChat?.defaults;
+      const reasoning = profileDefaults?.reasoning;
       assert(reasoning, "Missing authored Qwen Max reasoning default");
       expect(reasoning.level).toBe("xhigh");
-      reasoning.level = "low";
+      const profile: AgentProfileV2Resource = {
+        ...QWEN_38_MAX_MODEL_PROFILE,
+        spec: {
+          ...profileSpec,
+          common: {
+            ...profileCommon,
+            behavior: {
+              ...profileBehavior,
+              chat: {
+                ...profileChat,
+                defaults: {
+                  ...profileDefaults,
+                  reasoning: { ...reasoning, level: "low" },
+                },
+              },
+            },
+          },
+        },
+      };
       const resolveProfile = prepareOpenClawModelProfiles(
         {
           schemaVersion: 2,
