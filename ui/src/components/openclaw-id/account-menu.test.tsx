@@ -562,6 +562,37 @@ describe("approved OpenClaw ID account menu", () => {
     }
   });
 
+  it("offers another sign-in when OpenClaw ID sign-in does not finish", async () => {
+    vi.stubGlobal("webkit", {
+      messageHandlers: {
+        openclawIdSignIn: {
+          postMessage: vi.fn(async () => ({ state: "fixture", code: null, error: null })),
+        },
+      },
+    });
+    const request = vi.fn(async () => ({
+      authorizationUrl: "https://issuer.example.test/authorize",
+      state: "fixture",
+    }));
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    try {
+      selectOpenClawIdMenuValue("openclaw-id:sign-in", {
+        status: status(),
+        client: createTestGatewayClient(request),
+        basePath: "",
+      });
+      await waitForSolid(() =>
+        expect(
+          toast.querySelector('[role="alert"] .app-toast__message > div > div')?.textContent,
+        ).toBe("Sign-in with OpenClaw ID didn’t finish. You can start sign-in again."),
+      );
+      expect(toast.querySelector('[role="alert"] details')?.hasAttribute("open")).toBe(false);
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      toast.remove();
+    }
+  });
+
   it("only offers Make reachable after sign-in, without trusting browser profile storage", async () => {
     const current = status();
     const request = await signIn(current);

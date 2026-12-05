@@ -59,7 +59,7 @@ const enOpenClawId = {
     errorUnavailable: "Could not finish remote access setup. Try again shortly.",
     error_setup:
       "Could not confirm that setup finished. Check remote access in the account menu before trying again.",
-    error_signIn: "Sign-in did not finish. Try again.",
+    error_signIn: "Sign-in with OpenClaw ID didn’t finish. You can start sign-in again.",
     error_linkCode:
       "Could not prepare setup automatically. Get a link code from Add a claw and paste it below.",
     error_devices: "Could not load your devices. Close this dialog and try again.",
