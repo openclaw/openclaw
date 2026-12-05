@@ -1226,7 +1226,7 @@ const enSettings = {
       missing: "Not signed in",
       apiKey: registerModelProviderAuthEnglish.catalog.modelProviders.status.apiKey,
       denied: "Credentials rejected",
-      signInExpired: "Sign-in expired",
+      signInExpired: "Access unconfirmed",
       refreshing: "Refreshing",
       managedExternally: "Managed externally",
       configured: "Account added",
