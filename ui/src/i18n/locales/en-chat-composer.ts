@@ -162,8 +162,7 @@ const catalog = {
       dictationBrowserAudioUnsupported: "This browser can’t record the needed audio format.",
       dictationDisconnected: "Dictation stopped because the Gateway disconnected.",
       dictationFailed: "Couldn’t transcribe your voice.",
-      dictationInterruptedRecovery:
-        "Captured text was inserted. Check your connection and try again.",
+      dictationInterruptedRecovery: "Text kept in your draft.",
       dictationStartRecovery: "Check microphone access and transcription settings, then try again.",
       dictationFinalizing: "Transcribing…",
       dictationListening: "Listening…",
