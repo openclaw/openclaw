@@ -21,8 +21,11 @@ it("finishes resizing without jumping when the dialog opens at a scale", async (
   await Promise.resolve();
   dialog.style.scale = "none";
   const [animation] = body.getAnimations();
+  if (!animation?.effect) {
+    throw new Error("Expected the body height animation to be active");
+  }
   animation.pause();
-  animation.currentTime = Number(animation.effect!.getComputedTiming().endTime) - 1;
+  animation.currentTime = Number(animation.effect.getComputedTiming().endTime) - 1;
   const beforeFinish = body.offsetHeight;
   animation.finish();
   expect(body.offsetHeight).toBe(beforeFinish);
