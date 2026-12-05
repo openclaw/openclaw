@@ -1,3 +1,4 @@
+import { bucketRelativeTimeMs } from "@openclaw/normalization-core";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -36,9 +37,17 @@ export function formatContextEngineHealthLine(summary: HealthSummary): string | 
 export function formatTlsRenewalHealthLine(
   summary: Pick<HealthSummary, "tlsRenewalValidFrom">,
 ): string | null {
-  return summary.tlsRenewalValidFrom
-    ? `Gateway certificate: a renewed certificate is waiting. It becomes valid at ${sanitizeTerminalText(summary.tlsRenewalValidFrom)}.`
-    : null;
+  if (!summary.tlsRenewalValidFrom) {
+    return null;
+  }
+  const validFrom = new Date(summary.tlsRenewalValidFrom);
+  if (!Number.isFinite(validFrom.getTime())) {
+    return null;
+  }
+  const time = validFrom.toLocaleTimeString(undefined, { timeStyle: "short" });
+  const { value, unit } = bucketRelativeTimeMs(Math.max(0, validFrom.getTime() - Date.now()));
+  const remaining = new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(value, unit);
+  return `Gateway: A renewed certificate takes effect at ${time} (${remaining}).`;
 }
 
 export function formatConfigReloadHealthLine(summary: HealthSummary): string | null {

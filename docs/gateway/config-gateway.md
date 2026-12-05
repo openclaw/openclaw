@@ -346,8 +346,9 @@ listeners without disconnecting existing connections. The complete material is
 validated first; a missing, unreadable, or mismatched pair keeps the previous
 certificate serving and logs the failure. If the renewed certificate chain is not
 yet valid, the Gateway keeps serving the current certificate. `openclaw doctor`
-and `openclaw health` show when the renewed chain becomes valid. The Gateway
-retries automatically at that time. Renewal never generates missing files.
+and `openclaw health` show the local time when the new certificate takes effect
+and how long remains. The Gateway retries automatically at that time. Renewal
+never generates missing files.
 Background observation follows atomic symlink and projected-directory replacements too.
 Changing TLS configuration or file paths still requires a Gateway restart.
 
