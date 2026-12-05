@@ -60,6 +60,8 @@ export async function loadUsageOverviewSqlAgents(params: {
   dayBucket?: UsageDailyBucket;
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
+  /** Stored session keys whose rows the population keeps (a creator filter). */
+  rows?: ReadonlySet<string>;
 }): Promise<AgentOverview[] | undefined> {
   return readWithSessionStoreTopology(async () => {
     const agentIds = params.agentId
@@ -70,7 +72,12 @@ export async function loadUsageOverviewSqlAgents(params: {
     const loaded = await runUsageAgentTasks(
       agentIds.map((agentId) => async () => ({
         agentId,
-        result: await loadUsageOverviewSqlFromCache({ ...params, agentId }),
+        result: await loadUsageOverviewSqlFromCache({
+          ...params,
+          agentId,
+          rows:
+            params.rows && [...params.rows].filter((key) => key.startsWith(`agent:${agentId}:`)),
+        }),
       })),
     );
     const agents: AgentOverview[] = [];
@@ -242,9 +249,19 @@ export function summarizeUsageOverviewSql(params: {
       }
       return found;
     };
+    // Creator options count every row, also under a creator filter.
+    for (const group of report.creatorPopulation ?? []) {
+      creatorGroups.push({
+        latest: group.latest,
+        creator: creatorOf(group),
+        sessions: group.sessions,
+      });
+    }
     for (const group of report.creators) {
       const creator = creatorOf(group);
-      creatorGroups.push({ latest: group.latest, creator, sessions: group.sessions });
+      if (!report.creatorPopulation) {
+        creatorGroups.push({ latest: group.latest, creator, sessions: group.sessions });
+      }
       if (group.totals) {
         const aggregate = creatorAggregate(creator);
         aggregate.sessionCount += group.counted;

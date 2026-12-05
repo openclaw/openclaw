@@ -459,6 +459,8 @@ export async function loadUsageOverviewSqlFromCache(params: {
   dayBucket?: UsageDailyBucket;
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
+  /** Stored session keys whose rows the population keeps (a creator filter). */
+  rows?: string[];
 }): Promise<Extract<UsageCostWorkerResult, { kind: "overview-sql" }>> {
   const prepared = prepareUsageCostWorker(params);
   if (prepared.memory) {
@@ -476,6 +478,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
     dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
     grouping: params.grouping,
     page: params.page,
+    ...(params.rows ? { rows: params.rows } : {}),
   });
   if (result.kind !== "overview-sql") {
     throw new Error("Usage worker returned an invalid overview");

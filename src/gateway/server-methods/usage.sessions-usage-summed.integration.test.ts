@@ -254,6 +254,9 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           },
           // The retained owner of main-4's history sorts off the page; main-4 is selected.
           { sort: "tokens", selectedSessions: ["agent:main:dashboard:summed-main-4"] },
+          // A creator filter narrows the population; creator options still list every creator.
+          { creatorKey: JSON.stringify(["profile", ada.id]), sort: "cost" },
+          { creatorKey: JSON.stringify(["agent", "main"]), sort: "tokens", offset: 5 },
         ]) {
           const params = { ...request, groupBy, ...order };
           const worker = vi.spyOn(usageWorkerRuntime, "runUsageCostWorker");

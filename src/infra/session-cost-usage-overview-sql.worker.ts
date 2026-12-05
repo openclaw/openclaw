@@ -109,6 +109,8 @@ type UsageOverviewSqlReport = {
    * to none: the page selection sees only page keys and cannot decide that itself.
    */
   pageHistoryElsewhere: Array<{ sessionKey: string; sessionId: string }>;
+  /** Under a creator filter: rows per stored creator over the unfiltered population. */
+  creatorPopulation?: Array<UsageOverviewSqlCreator & { sessions: number; latest: number }>;
 };
 
 /** Why a store keeps the per-session overview path. */
@@ -169,6 +171,8 @@ function readUsageOverviewSqlInDatabase(
     includeUntimestamped: boolean;
     grouping: "instance" | "family";
     page: UsageOverviewSqlPageOrder;
+    /** Stored session keys whose rows the population keeps; undefined keeps every row. */
+    rows?: ReadonlySet<string>;
   },
 ): { report: UsageOverviewSqlReport; members: string[] } | UsageOverviewSqlRefusal {
   if (
@@ -256,6 +260,8 @@ function readUsageOverviewSqlInDatabase(
     }
     return id;
   };
+  // A creator filter keeps only its rows; creator options still count every row.
+  const everyRow = params.rows && new Set<string>();
   for (const { session_id } of run<{ session_id: string }>(
     sql`SELECT w.session_id FROM ${windows}`,
   )) {
@@ -264,6 +270,10 @@ function readUsageOverviewSqlInDatabase(
       // Unowned history is its own instance row with recorded attribution.
       return "orphan-windows";
     }
+    everyRow?.add(owner.key);
+    if (params.rows && !params.rows.has(owner.key)) {
+      continue;
+    }
     memberRows.set(session_id, rowOf(owner.key));
   }
   if (params.grouping === "family") {
@@ -271,6 +281,28 @@ function readUsageOverviewSqlInDatabase(
     for (const key of rowKeys) {
       memberRows.set(store[key]!.sessionId, rowIds.get(key)!);
     }
+  }
+  const storedCreator = (entry: SessionEntry): UsageOverviewSqlCreator => ({
+    actor: entry.createdActor ? JSON.stringify(entry.createdActor) : null,
+    channel: sessionDeliveryChannel(entry) ?? null,
+    accountId: sessionDeliveryOrigin(entry)?.accountId ?? null,
+  });
+  let creatorPopulation: UsageOverviewSqlReport["creatorPopulation"];
+  if (everyRow) {
+    const groups = new Map<
+      string,
+      UsageOverviewSqlCreator & { sessions: number; latest: number }
+    >();
+    for (const key of everyRow) {
+      const entry = store[key]!;
+      const creator = storedCreator(entry);
+      const id = JSON.stringify([creator.actor, creator.channel, creator.accountId]);
+      const group = groups.get(id) ?? { ...creator, sessions: 0, latest: 0 };
+      group.sessions += 1;
+      group.latest = Math.max(group.latest, entry.updatedAt ?? 0);
+      groups.set(id, group);
+    }
+    creatorPopulation = [...groups.values()];
   }
   const channelIds = new Map<string, number>();
   const creators: UsageOverviewSqlCreator[] = [];
@@ -288,11 +320,7 @@ function readUsageOverviewSqlInDatabase(
       channelId = channelIds.get(channel) ?? channelIds.size;
       channelIds.set(channel, channelId);
     }
-    const creator = {
-      actor: entry.createdActor ? JSON.stringify(entry.createdActor) : null,
-      channel: channel ?? null,
-      accountId: origin?.accountId ?? null,
-    };
+    const creator = storedCreator(entry);
     const creatorKey = JSON.stringify([creator.actor, creator.channel, creator.accountId]);
     let creatorId = creatorIds.get(creatorKey);
     if (creatorId === undefined) {
@@ -644,6 +672,7 @@ UNION ALL SELECT ${columns({
       mtimeMs: Number(row.num),
     })),
     pageHistoryElsewhere: [],
+    ...(creatorPopulation ? { creatorPopulation } : {}),
   };
   if (params.grouping === "family") {
     for (const sessionKey of new Set(report.page.map((row) => row.sessionKey))) {
@@ -720,6 +749,8 @@ export type UsageOverviewSqlOperation = {
   /** One row per current session, or per session family with its recorded history. */
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
+  /** Stored session keys whose rows the population keeps (a creator filter). */
+  rows?: string[];
 };
 
 export type UsageOverviewSqlResult =
@@ -771,6 +802,7 @@ export async function readUsageOverviewSqlInWorker(params: {
           includeUntimestamped: operation.includeUntimestamped === true,
           grouping: operation.grouping,
           page: operation.page,
+          ...(operation.rows ? { rows: new Set(operation.rows) } : {}),
         });
         if (typeof overview === "string") {
           return overview;

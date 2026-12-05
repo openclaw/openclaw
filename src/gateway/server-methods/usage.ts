@@ -82,6 +82,7 @@ import {
   hasIncognitoUsageSessions,
   loadUsageSessionContext,
   projectUsageCreator,
+  selectUsageCreatorKeys,
   selectUsageSessions,
   UsageSessionInvalidRequestError,
   type UsageGroupingMode,
@@ -206,12 +207,12 @@ export const usageHandlers: GatewayRequestHandlers = {
         );
     const groupingMode: UsageGroupingMode =
       p.groupBy === "family" || p.includeHistorical === true ? "family" : "instance";
-    // The overview of everything the operator may see sums its population in SQL and reads
-    // rows only for the table page and the selected sessions; filters keep per-session rows.
+    // The overview of everything the operator may see, or of one creator's sessions, sums
+    // its population in SQL and reads rows only for the table page and the selected
+    // sessions; the other filters keep per-session rows.
     const sqlOverview: UsageOverviewSqlPageOrder | undefined =
       p.projection === "overview" &&
       !specificKey &&
-      !creatorKey &&
       !visibilityFilter &&
       !p.query?.trim() &&
       !p.selectedDays?.length &&
@@ -250,7 +251,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           const summedAgents =
             sqlOverview && !hasIncognitoUsageSessions(effectiveAgentId)
               ? await budget.read(
-                  () =>
+                  async () =>
                     loadUsageOverviewSqlAgents({
                       config,
                       agentId: effectiveAgentId,
@@ -260,6 +261,16 @@ export const usageHandlers: GatewayRequestHandlers = {
                       dayBucket,
                       grouping: groupingMode,
                       page: sqlOverview,
+                      ...(creatorKey
+                        ? {
+                            rows: await selectUsageCreatorKeys({
+                              config,
+                              projection: requireSessionRowProjection(context),
+                              agentId: effectiveAgentId,
+                              creatorKey,
+                            }),
+                          }
+                        : {}),
                     }),
                   () => undefined,
                 )

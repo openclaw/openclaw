@@ -180,6 +180,42 @@ export function hasIncognitoUsageSessions(agentId?: string): boolean {
   );
 }
 
+/** Stored session keys of the resident roster whose creator projects to `creatorKey`. */
+export async function selectUsageCreatorKeys(params: {
+  config: OpenClawConfig;
+  projection: SessionRowProjection;
+  agentId?: string;
+  creatorKey: string;
+}): Promise<Set<string>> {
+  await params.projection.prepareSelection({ metadataOnly: true });
+  const selection = prepareSessionRowSelection(
+    params.projection,
+    params.agentId ? { agentId: params.agentId } : {},
+    { metadataPrepared: true },
+  );
+  const profiles: Parameters<typeof projectSessionActor>[1] = new Map();
+  const keys = new Set<string>();
+  for (const [key, entry] of selection.entries("all")) {
+    const creator = projectUsageCreator(
+      {
+        key,
+        agentId: selection.getTarget(key)!.agentId,
+        sessionId: entry.sessionId,
+        sessionFile: "",
+        instances: [],
+        updatedAt: entry.updatedAt,
+        storeEntry: entry,
+      },
+      profiles,
+      params.config,
+    );
+    if (creator.key === params.creatorKey) {
+      keys.add(key);
+    }
+  }
+  return keys;
+}
+
 export async function selectUsageSessions(params: {
   config: OpenClawConfig;
   projection: SessionRowProjection;
