@@ -204,7 +204,7 @@ For multi-account setups, prefer setting `profile` on each account in config so 
 - Message reaction action `react` is supported for `zalouser` in channel actions.
   - Use `remove: true` to remove a specific reaction emoji from a message.
   - Reaction semantics: [Reactions](/tools/reactions)
-- For inbound messages that include event metadata, OpenClaw sends delivered + seen acknowledgements (best-effort).
+- For inbound messages that include event metadata and that the agent will handle, OpenClaw sends delivered + seen acknowledgements (best-effort). Messages dropped by DM/group policy, allowlists, or mention gating are not acknowledged, so they stay unread on your Zalo account.
 
 ## Troubleshooting
 
