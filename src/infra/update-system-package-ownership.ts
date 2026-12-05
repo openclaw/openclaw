@@ -328,7 +328,7 @@ export function createSystemPackageOwnershipInspection(
     const matches = (candidate: string, file: string) =>
       entryOnly ? candidate === file : isPathInside(candidate, file);
     let owned = false;
-    let pathError: unknown;
+    let pathError: SystemPackageOwnershipError | undefined;
     let rootEntry: string | undefined;
     let canonicalRoot: string | undefined;
     const visit = async (rows: string[]) => {
@@ -354,6 +354,9 @@ export function createSystemPackageOwnershipInspection(
           }
         }
       } catch (error) {
+        if (!(error instanceof SystemPackageOwnershipError)) {
+          throw error;
+        }
         // A lexical owner in a later batch still takes precedence over an inaccessible directory.
         pathError = error;
       }
