@@ -20,6 +20,7 @@ import {
   SESSION_CORPUS_RELATIVE_DIR,
   type SessionIngestionCandidate,
 } from "./session-ingestion.js";
+import { readShortTermRecallEntries } from "./short-term-promotion.js";
 
 // Batch keys are SHA-256 hex digests, so this colon-delimited marker cannot collide.
 const SESSION_BACKFILL_BASELINE_KEY_PREFIX = "complete-baseline:";
@@ -221,6 +222,14 @@ async function readBackfillHistory(workspaceDir: string) {
   };
 }
 
+async function readStagedCorpusLines(workspaceDir: string): Promise<Set<string>> {
+  return new Set(
+    (await readShortTermRecallEntries({ workspaceDir })).map(
+      (entry) => `${path.join(workspaceDir, entry.path)}:${entry.startLine}`,
+    ),
+  );
+}
+
 function isReleasedHash(hash: string) {
   return /^[0-9a-f]{40}$/u.test(hash);
 }
@@ -260,6 +269,8 @@ export function openSessionBackfillJournal(
   const oldSeen = (scope: string) =>
     getOrCreate(releasedSeen, scope, () => new Set(seenMessages[scope]?.filter(isReleasedHash)));
   let history: ReturnType<typeof readBackfillHistory> | undefined;
+  const reused = new Set<string>();
+  let stagedLines: Promise<Set<string>> | undefined;
 
   async function matchesRelease(
     candidate: SessionIngestionCandidate,
@@ -388,7 +399,30 @@ export function openSessionBackfillJournal(
           disputed = true;
         }
       }
-      return disputed || (await matchesRelease(candidate, prior)) ? "unresolved" : undefined;
+      if (disputed || (await matchesRelease(candidate, prior))) {
+        return "unresolved";
+      }
+      // Live Dreaming, and applies whose receipts a rollback reset, leave the quotation in the
+      // corpus without a receipt. Reuse an unowned copy instead of appending a duplicate.
+      // An unreadable corpus falls through to the append, which reports the failure.
+      const corpus = await corpusDay(candidate.day).catch(() => undefined);
+      for (
+        let occurrence = 0;
+        occurrence < (corpus?.count(candidate.rendered) ?? 0);
+        occurrence++
+      ) {
+        const output = corpusOutput(candidate.day, candidate.rendered, occurrence);
+        if (!prior.written.has(output) && !prior.owners.has(output) && !reused.has(output)) {
+          reused.add(output);
+          const line = corpus!.findOutput(output)!;
+          // Rollback removes backfill's own staging, so a staged copy belongs to another importer.
+          const staged = await (stagedLines ??= readStagedCorpusLines(workspaceDir));
+          return staged.has(`${path.join(corpusDir, candidate.day)}.txt:${line}`)
+            ? "applied"
+            : { day: candidate.day, output, line };
+        }
+      }
+      return undefined;
     },
     recordCopies: (copies: SessionIngestionCandidate[]) =>
       write(

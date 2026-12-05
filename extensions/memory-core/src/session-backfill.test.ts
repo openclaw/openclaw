@@ -18,6 +18,7 @@ import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
 import { writeSessionIngestionState } from "./dreaming-ingestion-state.js";
+import { ingestDreamingPhaseSignals } from "./dreaming-phases.js";
 import {
   clearMemoryCoreWorkspaceNamespace,
   SESSION_BACKFILL_REWIND_NAMESPACE,
@@ -586,6 +587,71 @@ describe("runSessionBackfill", () => {
     const afterReapply = await readShortTermRecallEntries({ workspaceDir });
     expect(reapplied.candidateCount).toBe(3);
     expect(hashStagedContent(afterReapply)).toBe(firstContentHash);
+  });
+
+  it.each([
+    ["the first rollback, before any rewind baseline", "first"],
+    ["a workspace whose earlier applies left no journal", "unjournaled"],
+    ["a journaled rollback", "baseline"],
+  ] as const)("re-applies after %s without duplicating corpus lines", async (_label, mode) => {
+    const workspaceDir = await createIsolatedWorkspace(`rollback-corpus-${mode}-`);
+    await seedOwner(
+      "old",
+      "Keep offline router backups for twelve months.",
+      "2026-10-05T12:00:00.000Z",
+    );
+    if (mode === "baseline") {
+      await markSessionBackfillRewindBaseline({ workspaceDir, agentId: "main" });
+    }
+    const applied = await runBackfill(workspaceDir, { apply: true });
+    expect(applied.stagedEntries).toBe(1);
+    // Live Dreaming then imports a newer chat on its own; it leaves no backfill receipt.
+    await seedOwner(
+      "swept",
+      "Review the router backup report tomorrow.",
+      "2026-12-04T12:00:00.000Z",
+    );
+    await ingestDreamingPhaseSignals({
+      workspaceDir,
+      nowMs: Date.parse("2026-12-04T18:00:00.000Z"),
+      cfg: { agents: { defaults: { workspace: workspaceDir, userTimezone: "UTC" } } },
+      config: { enabled: true, lookbackDays: 7, limit: 20, timezone: "UTC" },
+    } as unknown as Parameters<typeof ingestDreamingPhaseSignals>[0]);
+    const corpusDir = path.join(workspaceDir, "memory", ".dreams", "session-corpus");
+    const readCorpus = async () =>
+      Object.fromEntries(
+        await Promise.all(
+          (await fs.readdir(corpusDir))
+            .toSorted()
+            .map(async (file) => [file, await fs.readFile(path.join(corpusDir, file), "utf-8")]),
+        ),
+      );
+    const corpus = await readCorpus();
+    expect(Object.keys(corpus)).toEqual(["2026-10-05.txt", "2026-12-04.txt"]);
+    if (mode === "unjournaled") {
+      await clearMemoryCoreWorkspaceNamespace({
+        namespace: SESSION_BACKFILL_REWIND_NAMESPACE,
+        workspaceDir,
+      });
+    }
+
+    const rollback = await runBackfill(workspaceDir, { rollback: true });
+    expect(rollback.rollback).toEqual({ removedDiaryEntries: 1, removedStagedEntries: 1 });
+    // Only backfill's own import reopens; the message Dreaming imported stays imported.
+    const preview = await runBackfill(workspaceDir);
+    expect(preview.days.map((day) => day.day)).toEqual(["2026-10-05"]);
+    const reapplied = await runBackfill(workspaceDir, { apply: true });
+    expect(reapplied.stagedEntries).toBe(1);
+    expect((await runBackfill(workspaceDir, { apply: true })).candidateCount).toBe(0);
+
+    expect(await readCorpus()).toEqual(corpus);
+    const staged = (await readShortTermRecallEntries({ workspaceDir })).map(
+      (entry) => `${entry.path}:${entry.startLine}`,
+    );
+    expect(staged.toSorted()).toEqual([
+      "memory/.dreams/session-corpus/2026-10-05.txt:1",
+      "memory/.dreams/session-corpus/2026-12-04.txt:1",
+    ]);
   });
 
   it("resets agent ingestion state when legacy staged entries have no rewind journal", async () => {

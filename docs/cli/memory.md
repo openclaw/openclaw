@@ -637,6 +637,9 @@ commands use the same grounded-only staging class and diary markers. Run
 grounded backfill artifacts from that workspace. Rollback also removes the
 tracked hashes added by session backfill and rewinds the affected transcript
 cursors, so surviving eligible candidates can be previewed and applied again.
+A re-apply reuses a corpus line that already quotes the message instead of
+appending a second copy, and it skips messages whose corpus line is still staged
+by live Dreaming.
 Rollback does not remove forgotten-session records or readmit purged sessions.
 
 ## Dreaming
