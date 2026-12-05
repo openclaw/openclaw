@@ -19,7 +19,7 @@ const SOURCE = `SELECT s.applied_seq,
         'missing', sum(missing_cost_entries))
       FROM session_usage_quarters q WHERE q.source_id = s.source_id) AS totals,
     (SELECT json_group_array(json_array(quarter_time, first_offset_ms, last_offset_ms,
-        latency_min, latency_max, latency_p95))
+        latency_min, latency_max))
       FROM (SELECT * FROM session_usage_quarters q WHERE q.source_id = s.source_id
         ORDER BY quarter_time)) AS quarters,
     (SELECT json_group_array(json_array(quarter_time, provider, model, calls, missing_cost_entries, round(total_cost, 9)))

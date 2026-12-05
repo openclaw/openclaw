@@ -106,7 +106,6 @@ const QUARTER_COLUMNS = [
   "last_offset_ms",
   "latency_min",
   "latency_max",
-  "latency_p95",
   ...SUM_COLUMNS,
 ] as const satisfies ReadonlyArray<keyof SessionUsageQuarterRow>;
 const MODEL_COLUMNS = [
@@ -124,7 +123,9 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
     quarter: prepareSqliteQuerySync<Owned<SessionUsageQuarterRow>>(db, (parameter) =>
       kysely
         .insertInto("session_usage_quarters")
-        .values(boundRow(parameter, QUARTER_COLUMNS))
+        // latency_p95 is not additive, so appends never fold it: a row first written here
+        // stores 0 (the column is NOT NULL) and a row a recount wrote keeps its value.
+        .values({ ...boundRow(parameter, QUARTER_COLUMNS), latency_p95: 0 })
         .onConflict((conflict) =>
           conflict.columns(["source_id", "quarter_time"]).doUpdateSet((eb) => {
             const stored = (column: keyof SessionUsageQuarterRow) =>
@@ -155,8 +156,6 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
               ]),
               latency_min: extreme("latency_min", "min"),
               latency_max: extreme("latency_max", "max"),
-              // Not a mergeable statistic: the slowest p95 of either side, as overview reads it.
-              latency_p95: eb.fn<number>("max", [stored("latency_p95"), added("latency_p95")]),
             };
           }),
         ),
