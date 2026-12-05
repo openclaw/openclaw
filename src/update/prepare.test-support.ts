@@ -69,7 +69,7 @@ export async function repository(
   releaseAware: boolean | CheckReleaseResult = false,
   schemaVersions?: OpenClawSchemaVersions,
   pluginCommand = "console.log(JSON.stringify({status:'ok',changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{outcomes:[]}}));",
-  version = "2026.11.21",
+  version: string | null = "2026.11.21",
 ) {
   const source = path.join(root, "source");
   const bare = path.join(root, "remote.git");
@@ -83,7 +83,7 @@ export async function repository(
     path.join(source, "package.json"),
     JSON.stringify({
       name: "openclaw",
-      version,
+      version: version ?? undefined,
       engines: { node: engine },
       scripts: { build: "node build.cjs", "ui:build": "node ui.cjs" },
       ...(schemaVersions ? { openclaw: { schemaVersions } } : {}),

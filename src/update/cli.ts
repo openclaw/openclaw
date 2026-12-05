@@ -1,5 +1,6 @@
 // `openclaw update`, after the update command's refusals: a client of the
 // running Gateway's `update.run`, or the same steps in-process when no Gateway answers.
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
@@ -109,8 +110,12 @@ export type ReleaseUpdateOptions = {
   restart: boolean;
   /** The installation the update command admitted. */
   runningRoot: string;
-  /** An admitted package-to-dev switch must prepare this exact revision. */
-  firstDevSwitch?: Parameters<typeof prepareUpdate>[0]["firstDevSwitch"];
+  firstDevSwitch?: Omit<
+    NonNullable<Parameters<typeof prepareUpdate>[0]["firstDevSwitch"]>,
+    "start"
+  > & {
+    assertOptions: () => void;
+  };
   /** Requested with --channel; persisted before the update. */
   channel?: UpdateChannel;
   /** The saved `update.channel`, used when nothing was requested. */
@@ -292,10 +297,10 @@ export async function tryRunSystemServicePackageUpdate(
   return true;
 }
 
-export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
+export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions) {
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
-    return;
+    return undefined;
   }
   const deadline: ReleaseUpdateDeadline = {
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
@@ -331,7 +336,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         tag: opts.tag,
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       });
-      if ((compareSemverStrings(VERSION, selected.version) ?? 0) > 0) {
+      if (selected.version && (compareSemverStrings(VERSION, selected.version) ?? 0) > 0) {
         const decision = await requestUpdateDowngradeConfirmation({
           json: opts.json,
           currentVersion: VERSION,
@@ -350,7 +355,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
             );
           }
           process.exitCode = decision === "cancelled" ? 0 : 1;
-          return;
+          return undefined;
         }
       }
     }
@@ -369,7 +374,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       ? { kind: "git" as const, upstreamRef, upstreamSha: opts.sha }
       : undefined;
   requireUpdateBudget(deadline);
-  if (channel) {
+  if (channel && !opts.firstDevSwitch) {
     await writeUpdateChannel(channel);
   }
   // --no-restart prepares in this process; the release starts at the Gateway's next start.
@@ -379,9 +384,16 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
   try {
-    record = request
+    const result = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
       : await updateWithoutGateway(opts, deadline);
+    if (result?.status === "in-place") {
+      return {
+        sha: result.sha,
+        timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
+      };
+    }
+    record = result;
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
       const connection = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
@@ -453,6 +465,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     record?.status === "succeeded" || record?.status === "skipped" || isPendingActivation(record)
       ? 0
       : 1;
+  return undefined;
 }
 
 function writeUpdateChannel(channel: UpdateChannel | undefined) {
@@ -628,34 +641,47 @@ async function followRun(
   return record;
 }
 
-async function updateWithoutGateway(
-  opts: ReleaseUpdateOptions,
-  deadline: ReleaseUpdateDeadline,
-): Promise<UpdateRunRecord | undefined> {
-  const remaining = requireUpdateBudget(deadline);
-  const run = await createUpdateRunAsync({ trigger: "cli", before: { version: VERSION } });
-  if (!opts.json) {
-    defaultRuntime.log(`Update run: ${run.runId}`);
+async function updateWithoutGateway(opts: ReleaseUpdateOptions, deadline: ReleaseUpdateDeadline) {
+  requireUpdateBudget(deadline);
+  const { firstDevSwitch } = opts;
+  const start = async (runId?: string) => {
+    if (firstDevSwitch) {
+      firstDevSwitch.assertOptions();
+      requireUpdateBudget(deadline);
+      if (opts.channel) {
+        await writeUpdateChannel(opts.channel);
+      }
+    }
+    const run = await createUpdateRunAsync({ runId, trigger: "cli", before: { version: VERSION } });
+    if (!opts.json) {
+      defaultRuntime.log(`Update run: ${run.runId}`);
+    }
+    return run.runId;
+  };
+  const runId = firstDevSwitch ? randomUUID() : await start();
+  let channel = opts.channel ?? opts.storedChannel;
+  if (!channel) {
+    const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
+    channel = resolveEffectiveUpdateChannel({
+      currentVersion: VERSION,
+      installKind: status.installKind,
+      git: status.git,
+    }).channel;
   }
-  // The checkout's tag and branch facts, as the Gateway route passes: a stable tag stays stable.
-  const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
-  const channel = resolveEffectiveUpdateChannel({
-    configChannel: opts.channel ?? opts.storedChannel,
-    currentVersion: VERSION,
-    installKind: status.installKind,
-    git: status.git,
-  }).channel;
   const outcome = await prepareUpdate({
-    runId: run.runId,
+    runId,
     runningRoot: opts.runningRoot,
-    firstDevSwitch: opts.firstDevSwitch,
+    firstDevSwitch: firstDevSwitch && { ...firstDevSwitch, start },
     runningVersion: VERSION,
     channel,
     sha: opts.sha,
     tag: opts.tag,
-    timeoutMs: opts.timeoutMs === undefined ? undefined : remaining,
+    timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
   });
+  if (outcome.status === "in-place") {
+    return outcome;
+  }
   if (outcome.status === "failed") {
     return outcome.record;
   }
@@ -669,7 +695,7 @@ async function updateWithoutGateway(
       throw error;
     });
   }
-  return await getUpdateRunAsync(run.runId);
+  return await getUpdateRunAsync(runId);
 }
 
 function isPendingActivation(record: UpdateRunRecord | undefined) {

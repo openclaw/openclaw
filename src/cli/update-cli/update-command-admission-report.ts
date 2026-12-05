@@ -148,35 +148,31 @@ export async function tryRunReleaseUpdateCommand(
       controlPlaneUpdateSentinelMeta: prepared.controlPlaneUpdateSentinelMeta,
     });
     await assertUpdateRecoveryAdmission();
-    await using resources = new AsyncDisposableStack();
-    let firstDevSwitch;
-    if (switching) {
-      const { resolveFirstDevSwitch } = await import("../../update/run.js");
-      const devTarget = prepared.devTarget ?? readDevUpdateTarget();
-      firstDevSwitch = await resolveFirstDevSwitch(prepared, devTarget, trial, resources);
-      if (!firstDevSwitch.forward) {
-        prepared.devTarget =
-          devTarget?.mode === "tracked"
-            ? { ...devTarget, upstreamSha: firstDevSwitch.target.sha }
-            : { mode: "detached", ref: firstDevSwitch.target.sha };
-        return legacyRoute(owned || (await hasReleaseUpdateOwner(env)));
-      }
+    const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
+    if (!switching) {
+      assertReleaseUpdateOptions(opts);
     }
-    assertReleaseUpdateOptions(opts);
     const { runReleaseUpdateCli } = await import("../../update/cli.js");
     let tag: string | undefined;
-    if (prepared.installKind === "package" && !firstDevSwitch) {
+    if (prepared.installKind === "package" && !switching) {
       tag = tagOverride ?? undefined;
       const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: tag ?? "" });
       if (spec !== `openclaw@${tag ?? ""}`) {
         tag = spec;
       }
     }
-    await runReleaseUpdateCli({
+    const legacy = await runReleaseUpdateCli({
       json: Boolean(opts.json),
       restart: prepared.shouldRestart,
       runningRoot: prepared.discoveredRoot,
-      firstDevSwitch,
+      firstDevSwitch: switching
+        ? {
+            devTarget,
+            previousRunId: trial?.runId,
+            pkgOwnership: prepared.pkgOwnership,
+            assertOptions: () => assertReleaseUpdateOptions(opts),
+          }
+        : undefined,
       channel: prepared.requestedChannel ?? undefined,
       storedChannel: channelConfig.storedChannel ?? undefined,
       sha: opts.sha,
@@ -185,6 +181,14 @@ export async function tryRunReleaseUpdateCommand(
       timeoutMs: prepared.timeoutMs,
       acceptCapabilities: Boolean(opts.acceptCapabilities),
     });
+    if (legacy) {
+      prepared.devTarget =
+        devTarget?.mode === "tracked"
+          ? { ...devTarget, upstreamSha: legacy.sha }
+          : { mode: "detached", ref: legacy.sha };
+      prepared.timeoutMs = legacy.timeoutMs;
+      return legacyRoute(owned || (await hasReleaseUpdateOwner(env)));
+    }
     return true;
   });
 }

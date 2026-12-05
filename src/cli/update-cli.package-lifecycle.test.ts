@@ -43,7 +43,6 @@ describe("update-cli", () => {
     mockNpmGlobalCommands,
     mockPackageInstallAtCaseDir,
     mockPackageInstallStatus,
-    mockSelectedDevTarget,
     setupInstalledPackageAtNodeModules,
     tempDirs,
   } = createUpdateCliFixture();
@@ -79,10 +78,9 @@ describe("update-cli", () => {
   );
 
   it.each([true, false])(
-    "routes a forward dev target to release preparation (explicit channel: %s)",
+    "routes a first dev switch to the preparation owner (explicit channel: %s)",
     async (explicit) => {
       await mockPackageInstallAtCaseDir();
-      const target = await mockSelectedDevTarget("9999.0.0");
       const config = await channelConfig.readUpdateChannelConfig(false);
       vi.spyOn(channelConfig, "readUpdateChannelConfig").mockResolvedValue({
         ...config,
@@ -93,7 +91,7 @@ describe("update-cli", () => {
       await updateCommand({ yes: true, channel: explicit ? "dev" : undefined });
 
       expect(runRelease.mock.calls[0]?.[0]).toMatchObject({
-        firstDevSwitch: { target: { sha: target.sha } },
+        firstDevSwitch: expect.anything(),
         channel: explicit ? "dev" : undefined,
         storedChannel: explicit ? undefined : "dev",
       });

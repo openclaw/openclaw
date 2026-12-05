@@ -3,7 +3,6 @@
 // switch and its trial) and to the new build (migration at boot, `ready`).
 import fs from "node:fs/promises";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
@@ -51,7 +50,6 @@ import {
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
-import { VERSION } from "../version.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import { checkRelease } from "./check-release.js";
 import {
@@ -78,103 +76,15 @@ import {
   publishStaging,
   readTrial,
   resolvePrefix,
-  type Trial,
 } from "./store.js";
 import {
   gitTargetIsCurrent,
   gitTargetSupportsReleaseUpdates,
   isForwardDevSwitch,
   resolveTarget,
+  type GitUpdateTarget,
   type UpdateTarget,
 } from "./target.js";
-
-const gitTargetLookupFailure = {
-  reason: "git-target-lookup-failed",
-  message:
-    "Git could not read the selected version to check whether it supports updates. The current version is still running. Check that your checkout is complete, then retry the update.",
-};
-
-/** Both installers consume the chosen revision, never a second resolution of a moving branch. */
-export async function resolveFirstDevSwitch(
-  params: {
-    discoveredRoot: string;
-    pkgOwnership: SystemPackageOwnershipInspection;
-    timeoutMs?: number;
-  },
-  devTarget: DevUpdateTarget | undefined,
-  trial: Trial | null,
-  resources: AsyncDisposableStack,
-) {
-  const deadline = Date.now() + (params.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS);
-  const remaining = () => {
-    const ms = deadline - Date.now();
-    if (ms <= 0) {
-      throw new Error(
-        "The update timed out while selecting the Git target. The installation was not switched.",
-      );
-    }
-    return ms;
-  };
-  await checkUpdateInstallationSlot(params.discoveredRoot);
-  const serving = await captureServingRelease({
-    runningRoot: params.discoveredRoot,
-    runningVersion: VERSION,
-    prefix: resolvePrefix(),
-    trial,
-    env: process.env,
-  });
-  const dir = resolveGitInstallDir();
-  await params.pkgOwnership.assertUnowned(dir);
-  const unsupported = await describeUnsupportedGit(runCommandWithTimeout, {
-    cwd: params.discoveredRoot,
-    timeoutMs: remaining(),
-  });
-  if (unsupported) {
-    throw new UpdatePreMutationError("git-version-unsupported", unsupported);
-  }
-  const { checkoutDir, step } = await ensureGitCheckout({ dir, timeoutMs: remaining() });
-  if (step && step.exitCode !== 0) {
-    throw new UpdatePreMutationError(
-      "git-clone-failed",
-      step.stderrTail ||
-        "Could not clone the OpenClaw checkout. The current version is still running.",
-    );
-  }
-  const staging = await allocateStaging({ kind: "git" });
-  resources.defer(() => discardCandidate(staging.releaseRoot, checkoutDir));
-  const target = await resolveTarget({
-    kind: "git",
-    checkout: checkoutDir,
-    channel: "dev",
-    devTarget,
-    staging: staging.path,
-    timeoutMs: remaining(),
-    onReplaySkipped: async (detail) => defaultRuntime.error(detail),
-  });
-  if (target.kind !== "git") {
-    throw new Error("Expected a Git update target.");
-  }
-  const forward =
-    (await isForwardDevSwitch(target, serving, remaining())) &&
-    (await gitTargetSupportsReleaseUpdates(checkoutDir, target.sha, remaining()).catch(
-      (cause: unknown) => {
-        throw new UpdatePreMutationError(
-          gitTargetLookupFailure.reason,
-          gitTargetLookupFailure.message,
-          {
-            cause,
-          },
-        );
-      },
-    ));
-  if (!forward) {
-    await resources.disposeAsync();
-  }
-  if (params.timeoutMs !== undefined) {
-    params.timeoutMs = remaining();
-  }
-  return { target, serving, staging, forward };
-}
 
 /** Only retire Git's registration at the exact abandoned path; published worktrees have moved. */
 async function discardCandidate(root: string, checkout?: string) {
@@ -210,7 +120,12 @@ export type UpdateRunOutcome =
 export async function prepareUpdate(params: {
   runId: string;
   runningRoot: string;
-  firstDevSwitch?: Awaited<ReturnType<typeof resolveFirstDevSwitch>>;
+  firstDevSwitch?: {
+    devTarget?: DevUpdateTarget;
+    previousRunId?: string;
+    pkgOwnership: SystemPackageOwnershipInspection;
+    start: (runId: string) => Promise<string>;
+  };
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
@@ -221,10 +136,19 @@ export async function prepareUpdate(params: {
   timeoutMs?: number;
   /** `--accept-capabilities`: plugin maintenance may accept widened plugin capabilities. */
   acceptCapabilities?: boolean;
-}): Promise<UpdateRunOutcome> {
+}): Promise<UpdateRunOutcome | { status: "in-place"; sha: string }> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
-  const remainingMs = () => Math.max(1, deadline - Date.now());
+  const selectionDeadline = Date.now() + (params.timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS);
+  let started = !params.firstDevSwitch;
+  const remainingMs = () => {
+    if (!started && Date.now() >= selectionDeadline) {
+      throw new Error(
+        "The update timed out while selecting the Git target. The installation was not switched.",
+      );
+    }
+    return Math.max(1, (started ? deadline : selectionDeadline) - Date.now());
+  };
   const env = params.env ?? process.env;
   const prefix = resolvePrefix(env);
   const node = params.node ?? process.execPath;
@@ -259,6 +183,9 @@ export async function prepareUpdate(params: {
     message: string,
     output?: string,
   ): Promise<UpdateRunOutcome> => {
+    if (!started) {
+      throw new UpdatePreMutationError(reason, message);
+    }
     // The ledger bounds detail from the head; preserve the command's final error first.
     const detail = output
       ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
@@ -297,37 +224,42 @@ export async function prepareUpdate(params: {
         env,
       });
       const runningRoot = serving.root;
-      if (serving.selection) {
-        await recordPhase("requested", {
-          before: {
-            version: serving.version,
-            sha: serving.sha,
-            buildId: serving.selection.capture.release.build,
-          },
-        });
-      }
-      // Settle the recorded outcome before another update can replace its only receipt.
-      await settleTrialHistory(trial, undefined, env);
-      for (;;) {
-        const unfinished = await listUpdateRunsAsync(
-          {
-            active: true,
-            limit: 100,
-            excludeRunIds: [params.runId],
-          },
-          { env },
-          { current: true },
-        );
-        if (unfinished.length === 0) {
-          break;
+      const settlePreviousRuns = async () => {
+        if (serving.selection) {
+          await recordPhase("requested", {
+            before: {
+              version: serving.version,
+              sha: serving.sha,
+              buildId: serving.selection.capture.release.build,
+            },
+          });
         }
-        for (const run of unfinished) {
-          await finishUpdateRunAsync(
-            run.runId,
-            { status: "failed", reason: "interrupted" },
+        // Settle the recorded outcome before another update can replace its only receipt.
+        await settleTrialHistory(trial, undefined, env);
+        for (;;) {
+          const unfinished = await listUpdateRunsAsync(
+            {
+              active: true,
+              limit: 100,
+              excludeRunIds: [params.runId],
+            },
             { env },
+            { current: true },
           );
+          if (unfinished.length === 0) {
+            break;
+          }
+          for (const run of unfinished) {
+            await finishUpdateRunAsync(
+              run.runId,
+              { status: "failed", reason: "interrupted" },
+              { env },
+            );
+          }
         }
+      };
+      if (started) {
+        await settlePreviousRuns();
       }
       const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
         timeoutMs: Math.min(10_000, remainingMs()),
@@ -364,21 +296,43 @@ export async function prepareUpdate(params: {
         }
         throw error;
       }
-      if (
-        params.firstDevSwitch &&
-        (install.kind !== "package" || !isDeepStrictEqual(serving, params.firstDevSwitch.serving))
-      ) {
-        return await fail(
-          "installation-mismatch",
-          "The serving installation changed during target selection. Run the update again.",
-        );
+      let destination = install;
+      if (params.firstDevSwitch) {
+        if (
+          install.kind !== "package" ||
+          trial?.runId !== params.firstDevSwitch.previousRunId ||
+          (serving.selection && trial?.phase !== "rolled-back")
+        ) {
+          return await fail(
+            "installation-mismatch",
+            "The serving installation changed before target selection. Run the update again.",
+          );
+        }
+        const dir = resolveGitInstallDir();
+        await params.firstDevSwitch.pkgOwnership.assertUnowned(dir);
+        const unsupported = await describeUnsupportedGit(runCommandWithTimeout, {
+          cwd: runningRoot,
+          timeoutMs: remainingMs(),
+        });
+        if (unsupported) {
+          throw new UpdatePreMutationError("git-version-unsupported", unsupported);
+        }
+        const { checkoutDir, step } = await ensureGitCheckout({ dir, timeoutMs: remainingMs() });
+        if (step && step.exitCode !== 0) {
+          throw new UpdatePreMutationError(
+            "git-clone-failed",
+            step.stderrTail ||
+              "Could not clone the OpenClaw checkout. The current version is still running.",
+          );
+        }
+        destination = { kind: "git", checkout: checkoutDir };
       }
-      const destination = params.firstDevSwitch?.target ?? install;
       gitCheckout = destination.kind === "git" ? destination.checkout : undefined;
-      staging = params.firstDevSwitch?.staging ?? (await allocateStaging(destination, prefix));
-      let target: UpdateTarget | undefined = params.firstDevSwitch?.target;
+      staging = await allocateStaging(destination, prefix);
+      let target: UpdateTarget;
       try {
-        target ??= await resolveTarget({
+        target = await resolveTarget({
+          devTarget: params.firstDevSwitch?.devTarget,
           kind: destination.kind,
           channel: params.channel,
           checkout: gitCheckout,
@@ -387,13 +341,39 @@ export async function prepareUpdate(params: {
           timeoutMs: remainingMs(),
           staging: staging.path,
           onReplaySkipped: async (detail) => {
-            await recordStep({ step: "prepare:local-replay", status: "completed", detail });
+            if (started) {
+              await recordStep({ step: "prepare:local-replay", status: "completed", detail });
+            } else {
+              defaultRuntime.error(detail);
+            }
           },
         });
       } catch (error) {
         return error instanceof UpdatePreMutationError
           ? await fail(error.reason, error.message)
           : await fail("no-target", `No update target: ${formatErrorMessage(error)}`);
+      }
+      const supportsRelease = (git: GitUpdateTarget) =>
+        gitTargetSupportsReleaseUpdates(git.checkout, git.sha, remainingMs()).catch(
+          (cause: unknown) => {
+            throw new UpdatePreMutationError(
+              "git-target-lookup-failed",
+              "Git could not read the selected version to check whether it supports updates. The current version is still running. Check that your checkout is complete, then retry the update.",
+              { cause },
+            );
+          },
+        );
+      if (params.firstDevSwitch && target.kind === "git") {
+        const forward =
+          (await isForwardDevSwitch(target, serving, remainingMs())) &&
+          (await supportsRelease(target));
+        remainingMs();
+        if (!forward) {
+          return { status: "in-place", sha: target.sha };
+        }
+        await params.firstDevSwitch.start(params.runId);
+        started = true;
+        await settlePreviousRuns();
       }
       const frontend = params.tag?.startsWith("file:")
         ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
@@ -422,7 +402,7 @@ export async function prepareUpdate(params: {
         target.kind === "git" &&
         (await gitTargetIsCurrent(target, serving.sha, remainingMs()))
       ) {
-        return await current(target.version);
+        return await current(target.version ?? serving.version);
       }
       const releases = path.join(prefix, "releases");
       const globalPackage =
@@ -437,7 +417,7 @@ export async function prepareUpdate(params: {
       const checked = await preflight({
         target,
         runningRoot,
-        gitWorktree: params.firstDevSwitch?.target.checkout,
+        gitWorktree: params.firstDevSwitch ? gitCheckout : undefined,
         prefix,
         node,
         env,
@@ -445,23 +425,11 @@ export async function prepareUpdate(params: {
       if (!checked.ok) {
         return await fail(checked.reason, checked.message);
       }
-      if (target.kind === "git" && !params.firstDevSwitch) {
-        let supported: boolean;
-        try {
-          supported = await gitTargetSupportsReleaseUpdates(
-            target.checkout,
-            target.sha,
-            remainingMs(),
-          );
-        } catch {
-          return await fail(gitTargetLookupFailure.reason, gitTargetLookupFailure.message);
-        }
-        if (!supported) {
-          return await fail(
-            "release-updates-unsupported",
-            `This commit predates release updates. In your OpenClaw Git checkout, run: git checkout ${target.sha} && pnpm install --frozen-lockfile && pnpm build && pnpm ui:build. The current version is still running.`,
-          );
-        }
+      if (target.kind === "git" && !params.firstDevSwitch && !(await supportsRelease(target))) {
+        return await fail(
+          "release-updates-unsupported",
+          `This commit predates release updates. In your OpenClaw Git checkout, run: git checkout ${target.sha} && pnpm install --frozen-lockfile && pnpm build && pnpm ui:build. The current version is still running.`,
+        );
       }
       const onStep = async (name: string, status: "in_progress" | "completed") => {
         await recordStep({
@@ -650,7 +618,6 @@ export async function prepareUpdate(params: {
       // Trial publication can succeed before its directory sync reports an error.
       if (
         abandonedRoot &&
-        !(staging && params.firstDevSwitch) &&
         (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
       ) {
         await discardCandidate(abandonedRoot, gitCheckout).catch(() => undefined);
@@ -658,7 +625,10 @@ export async function prepareUpdate(params: {
       await lock.release().catch(() => undefined);
     }
   } catch (error) {
-    if (error instanceof ServingReleaseError) {
+    if (!started) {
+      throw error;
+    }
+    if (error instanceof ServingReleaseError || error instanceof UpdatePreMutationError) {
       return await fail(error.reason, error.message);
     }
     return await fail(

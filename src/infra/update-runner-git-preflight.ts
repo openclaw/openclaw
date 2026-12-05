@@ -1,12 +1,11 @@
 import path from "node:path";
-import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { resolveControlUiAssetHealth } from "./control-ui-assets.js";
 import { hasErrnoCode } from "./errno.js";
 import { readPackageManagerSpec } from "./package-json.js";
 import { DEV_BRANCH } from "./update-channels.js";
-import { resolveDevUpdateTargetRevision, type DevUpdateTarget } from "./update-dev-target.js";
+import type { DevUpdateTarget } from "./update-dev-target.js";
 import { resolveGitUpdateTrackingRef, type GitFetchTarget } from "./update-git-metadata.js";
 import { warnOnUpdateCleanupFailure } from "./update-maintenance.js";
 import {
@@ -334,9 +333,6 @@ export async function runGitCandidatePreflight(params: {
       }
     }
   }
-  const devTargetRef = params.devTarget
-    ? normalizeNullableString(resolveDevUpdateTargetRevision(params.devTarget))
-    : null;
   let candidates: string[];
   let localDevBranchExists: boolean | null = null;
   let localDevBranchSha: string | undefined;
@@ -352,26 +348,12 @@ export async function runGitCandidatePreflight(params: {
       return { status: "error", reason: "no-target-sha" };
     }
     candidates = [result.stdout.trim()];
-  } else if (devTargetRef) {
-    const targetSha = await resolveExplicitGitPreflightTarget({ ...params, devTargetRef });
-    if (!targetSha) {
-      return { status: "error", reason: "no-target-sha" };
+  } else if (params.devTarget) {
+    const pin = await resolveExplicitGitPreflightTarget({ ...params, devTarget: params.devTarget });
+    if (pin.status === "error") {
+      return pin;
     }
-    candidates = [targetSha];
-    if (params.devTarget?.mode === "tracked") {
-      const ancestryStep = await runStep(
-        step(
-          "tracked-target-ancestry",
-          "merge-base",
-          "--is-ancestor",
-          targetSha,
-          `${params.devSource?.revision ?? params.devTarget.upstreamRef}^{commit}`,
-        ),
-      );
-      if (isFailedUpdateStep(ancestryStep)) {
-        return { status: "error", reason: "tracked-upstream-invalid" };
-      }
-    }
+    candidates = [pin.sha];
   } else {
     if (params.needsCheckoutMain) {
       const localMainStep = await runStep(

@@ -6,11 +6,7 @@ import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-sou
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
-import {
-  isFullGitObjectId,
-  resolveDevUpdateTargetRevision,
-  type DevUpdateTarget,
-} from "../infra/update-dev-target.js";
+import type { DevUpdateTarget } from "../infra/update-dev-target.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   resolveGlobalInstallSpec,
@@ -28,6 +24,7 @@ import {
   LOCAL_REPLAY_CONFLICT_REASON,
   replayLocalCommits,
 } from "../infra/update-runner-git-replay.js";
+import { readGitTargetSchemaVersions } from "../infra/update-runner-git-schema.js";
 import { resolveExplicitGitPreflightTarget } from "../infra/update-runner-git-steps.js";
 import { fetchGitUpdateTarget, selectChannelTag } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
@@ -42,7 +39,7 @@ export type GitUpdateTarget = {
   kind: "git";
   checkout: string;
   sha: string;
-  version: string;
+  version?: string;
   replayedRoot?: string;
   schemaVersions?: OpenClawSchemaVersions;
   engines: { node?: string };
@@ -94,10 +91,7 @@ export async function isForwardDevSwitch(
   serving: { version: string; sha: string | null; schemas?: OpenClawSchemaVersions },
   timeoutMs: number,
 ): Promise<boolean> {
-  const order = compareSemverStrings(
-    typeof target.version === "string" ? target.version : null,
-    serving.version,
-  );
+  const order = compareSemverStrings(target.version ?? null, serving.version);
   const next = target.schemaVersions;
   const before = serving.schemas;
   if (
@@ -284,7 +278,6 @@ export async function resolveTarget(params: {
     results: steps,
   });
   const devTarget = params.sha ? { mode: "detached" as const, ref: params.sha } : params.devTarget;
-  const explicit = devTarget ? resolveDevUpdateTargetRevision(devTarget) : params.tag;
   const fetched = await fetchGitUpdateTarget({
     root: checkout,
     channel: params.sha ? "dev" : params.tag ? "stable" : params.channel,
@@ -295,37 +288,42 @@ export async function resolveTarget(params: {
     steps,
   });
   if (!fetched.ok) {
-    throw new Error(steps.at(-1)?.stderrTail || fetched.reason || "Git target fetch failed.");
+    if (fetched.reason) {
+      throw new UpdatePreMutationError(
+        fetched.reason,
+        "The tracked upstream is no longer available. Refresh the update target and retry.",
+      );
+    }
+    throw new Error(steps.findLast(isFailedUpdateStep)?.stderrTail || "Git target fetch failed.");
+  }
+  const pin =
+    devTarget &&
+    (await resolveExplicitGitPreflightTarget({
+      gitRoot: checkout,
+      devTarget,
+      devSource: fetched.devSource,
+      refreshedRemotes: fetched.refreshedRemotes,
+      step,
+      workStep: step,
+    }));
+  if (pin?.status === "error") {
+    throw new UpdatePreMutationError(
+      pin.reason,
+      pin.reason === "tracked-upstream-invalid"
+        ? "The selected commit is no longer on the tracked upstream. Refresh the update target and retry."
+        : "No Git release is available for this channel.",
+    );
   }
   const ref =
-    devTarget?.mode === "detached" && !isFullGitObjectId(devTarget.ref)
-      ? await resolveExplicitGitPreflightTarget({
-          gitRoot: checkout,
-          devTargetRef: devTarget.ref,
-          refreshedRemotes: fetched.refreshedRemotes,
-          step,
-          workStep: step,
-        })
-      : (explicit ??
-        (params.channel === "dev"
-          ? (fetched.devSource?.revision ?? fetched.devSource?.mergeRef)
-          : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel)));
+    pin?.sha ??
+    params.tag ??
+    (params.channel === "dev"
+      ? (fetched.devSource?.revision ?? fetched.devSource?.mergeRef)
+      : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
   if (!ref) {
     throw new Error("No Git release is available for this channel.");
   }
-  const upstream = await git(["rev-parse", "--verify", `${ref}^{commit}`]);
-  if (devTarget?.mode === "tracked") {
-    const source = fetched.devSource?.revision ?? devTarget.upstreamRef;
-    await git(["merge-base", "--is-ancestor", upstream, `${source}^{commit}`]).catch(
-      (cause: unknown) => {
-        throw new UpdatePreMutationError(
-          "tracked-upstream-invalid",
-          "The selected commit is no longer on the tracked upstream. Refresh the update target and retry.",
-          { cause },
-        );
-      },
-    );
-  }
+  const upstream = pin?.sha ?? (await git(["rev-parse", "--verify", `${ref}^{commit}`]));
   const resolveLocalDevRevision = async (): Promise<{ sha: string; replayedRoot?: string }> => {
     // A linked or private checkout's HEAD is not the operator's dev branch.
     const main = await git(
@@ -429,16 +427,24 @@ export async function resolveTarget(params: {
     throw failure ?? new Error("No Git update candidate could be replayed.");
   };
   const revision =
-    !explicit && params.channel === "dev" ? await resolveLocalDevRevision() : { sha: upstream };
-  const manifest: { version: string; engines?: { node?: string } } = JSON.parse(
-    await git(["show", `${revision.sha}:package.json`]),
-  );
+    !pin && !params.tag && params.channel === "dev"
+      ? await resolveLocalDevRevision()
+      : { sha: upstream };
+  const manifest = await readGitTargetSchemaVersions({
+    runCommand,
+    root: checkout,
+    revision: revision.sha,
+    timeoutMs,
+  });
+  if (manifest.status === "unreadable") {
+    throw new Error(manifest.reason);
+  }
   return {
     kind: "git",
     checkout,
     ...revision,
     version: manifest.version,
-    engines: manifest.engines ?? {},
-    schemaVersions: parsePackageOpenClawSchemaVersions(manifest),
+    engines: { node: manifest.nodeEngine ?? undefined },
+    schemaVersions: manifest.schemaVersions,
   };
 }

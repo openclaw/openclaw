@@ -23,6 +23,7 @@ import {
 } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
+import * as commands from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import {
@@ -57,7 +58,7 @@ import {
   root,
 } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
-import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
+import { readTrial, readUpdateLock, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as targets from "./target.js";
 import { resolveTarget } from "./target.js";
 
@@ -150,35 +151,70 @@ describe("release preparation", () => {
     expect(await forward(await commit(stable, "successor"), 41, 43)).toBe(true);
   });
 
-  it("leaves a lower-version first dev switch to the in-place installer even with newer schemas", async () => {
-    const { checkout, sha } = await repository(false, ">=1", true, {
-      state: OPENCLAW_STATE_SCHEMA_VERSION + 1,
-      agent: OPENCLAW_AGENT_SCHEMA_VERSION + 1,
-    });
-    const pkg = path.join(root, "package");
-    await fs.mkdir(pkg);
-    await fs.writeFile(
-      path.join(pkg, "package.json"),
-      JSON.stringify({ name: "openclaw", version: VERSION }),
-    );
-    vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
-    vi.spyOn(updateShared, "resolveUpdateRoot").mockResolvedValue(pkg);
-    const opts = { channel: "dev", yes: true, restart: false };
-    const prepared = await prepareUpdateCommand(opts);
-    try {
-      openOpenClawStateDatabase({ env: process.env });
-      expect(await tryRunReleaseUpdateCommand(opts, prepared)).toBe(false);
-      expect(prepared.devTarget).toEqual({ mode: "detached", ref: sha });
-      expect(await readTrial()).toBeNull();
-      expect((await readUpdateChannelConfig(false)).storedChannel).not.toBe("dev");
-    } finally {
-      process.exitCode = undefined;
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-    }
-  });
+  it.each(["1.0.0", null])(
+    "leaves a lower-version or unversioned dev switch (%s) to the in-place installer",
+    async (version) => {
+      const { checkout, sha, source } = await repository(
+        false,
+        ">=1",
+        true,
+        {
+          state: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+          agent: OPENCLAW_AGENT_SCHEMA_VERSION + 1,
+        },
+        undefined,
+        version,
+      );
+      const pkg = path.join(root, "package");
+      await fs.mkdir(pkg);
+      await fs.writeFile(
+        path.join(pkg, "package.json"),
+        JSON.stringify({ name: "openclaw", version: VERSION }),
+      );
+      vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+      vi.spyOn(updateShared, "resolveUpdateRoot").mockResolvedValue(pkg);
+      const opts = { channel: "dev", yes: true, restart: false };
+      const prepared = await prepareUpdateCommand(opts);
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        await exec("git", ["-C", source, "commit", "--allow-empty", "-m", "unrelated branch"]);
+        await exec("git", ["-C", source, "push", path.join(root, "remote.git"), "HEAD:other"]);
+        // The selected branch need not have a remote-tracking ref.
+        await exec("git", [
+          "-C",
+          checkout,
+          "config",
+          "remote.origin.fetch",
+          "+refs/heads/other:refs/remotes/origin/other",
+        ]);
+        await exec("git", ["-C", checkout, "update-ref", "-d", "refs/remotes/origin/main"]);
+        const run = commands.runCommandWithTimeout;
+        vi.spyOn(commands, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+          const result = await run(argv, options);
+          if (argv.includes("fetch") && argv.includes("--no-recurse-submodules")) {
+            expect(await readUpdateLock()).not.toBeNull();
+            await exec("git", ["-C", checkout, "fetch", "origin", "refs/heads/other"]);
+          }
+          return result;
+        });
+        expect(await tryRunReleaseUpdateCommand(opts, prepared)).toBe(false);
+        expect(prepared.devTarget).toEqual({ mode: "detached", ref: sha });
+        expect(await readTrial()).toBeNull();
+        expect(await listUpdateRunsAsync()).toEqual([]);
+        expect(
+          (await exec("git", ["-C", checkout, "for-each-ref", "refs/openclaw/update/"])).stdout,
+        ).toBe("");
+        expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
+        expect((await readUpdateChannelConfig(false)).storedChannel).not.toBe("dev");
+      } finally {
+        process.exitCode = undefined;
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    },
+  );
 
   it("prepares the first dev switch with the serving package as its rollback target", async () => {
     const schemas = { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION };
