@@ -5,11 +5,13 @@ import { engineUnboundedRowLimit } from "../../infra/database-engine/row-limit.j
 import { engineStringPosition } from "../../infra/database-engine/scalar.js";
 import { hasFullTextWordTokens } from "../../infra/database-engine/text-tokens.worker.js";
 import {
+  encodeSqliteStringSet,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
+  sqliteStringSetEntries,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
@@ -26,7 +28,7 @@ import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-s
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import {
-  transcriptCjkIndexCaughtUp,
+  unindexedTranscriptRows,
   transcriptCjkCandidates,
   TRANSCRIPT_CJK_POSTINGS,
   type CjkDatabase,
@@ -233,7 +235,10 @@ function* readSessionTranscriptSearch(
   const useCjkIndex =
     sqliteCjk &&
     tableExists(connection, TRANSCRIPT_CJK_POSTINGS) &&
-    transcriptCjkIndexCaughtUp(connection);
+    !executeSqliteQueryTakeFirstSync(
+      connection,
+      unindexedTranscriptRows(db).select(sql.lit(1).as("pending")).limit(1),
+    );
   let substringTerms: string[] = [];
   type Candidate = { hit: SessionTranscriptSearchResult["hits"][number]; rowId: string };
   let wordHits: Candidate[] = [];
@@ -282,7 +287,20 @@ function* readSessionTranscriptSearch(
       ...(wordMatch ? [wordMatch] : []),
       ...(indexedSubstring && verify.length > 1
         ? [
-            /* kysely-allow-raw: keep arbitrary mixed/long terms in one bound set, not an unbounded SQL expression tree. */ sql<boolean>`NOT EXISTS (SELECT 1 FROM json_each(${JSON.stringify(verify)}) AS needle WHERE instr(${foldedText}, needle.value) = 0)`,
+            expression.not(
+              expression.exists(
+                expression
+                  .selectFrom(sqliteStringSetEntries(encodeSqliteStringSet(verify)).as("needle"))
+                  .select("needle.value")
+                  .where((eb) =>
+                    eb(
+                      engineStringPosition(connection, foldedText, eb.ref("needle.value")),
+                      "=",
+                      0,
+                    ),
+                  ),
+              ),
+            ),
           ]
         : verify.map((needle) => expression(substringPosition(needle), ">", 0))),
     ]);
@@ -328,8 +346,8 @@ function* readSessionTranscriptSearch(
       .$if(indexedSubstring, (builder) =>
         builder.where((eb) =>
           scopedPostings
-            ? eb.exists(transcriptCjkCandidates(db, substringTerms, eb.ref("mapped.id")))
-            : eb("mapped.id", "in", transcriptCjkCandidates(db, substringTerms)),
+            ? eb.exists(transcriptCjkCandidates(connection, substringTerms, eb.ref("mapped.id")))
+            : eb("mapped.id", "in", transcriptCjkCandidates(connection, substringTerms)),
         ),
       )
       // Depend on the scoped window so SQLite cannot read role before excluding sessions.

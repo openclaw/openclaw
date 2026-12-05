@@ -259,6 +259,12 @@ describe("searchSessionTranscripts", () => {
         truncated: false,
       });
     }
+    // A foreground append after upgrade must not checkpoint past the historical gap.
+    await appendUserMessage("live", "agent:main:live", "大阪駅に集合");
+    expect(searchSessionTranscriptsReadOnlySync(request)).toMatchObject({
+      hits: [{ sessionId: "word" }],
+      cjkPending: true,
+    });
     runOpenClawAgentWriteTransaction(({ db }) => maintainTranscriptCjkIndex(db, false), request);
     const result = await searchSessionTranscriptsAsync(request);
     expect(result.hits.map((hit) => hit.sessionId)).toEqual(["word", "sentence"]);
@@ -303,6 +309,7 @@ describe("searchSessionTranscripts", () => {
     for (const [query, expected] of [
       ["𠀀東人人人한", "keep"],
       ["人人人", "keep"],
+      ["人人人 𠀀東人", "keep"],
       ["𠀀東人/人", "decoy"],
       ["É東京", "keep"],
     ] as const) {

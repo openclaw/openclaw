@@ -8,6 +8,18 @@ import {
 } from "../infra/sqlite-schema-sql.js";
 import { readTableColumns } from "./openclaw-state-db-schema-helpers.js";
 
+/** Create the same physical layout for new projections and for table rebuilds. */
+export function createSqliteTableWithoutRowid(
+  db: DatabaseSync,
+  table: string,
+  definition: string,
+  options: string,
+): void {
+  db.exec(
+    `CREATE TABLE ${quoteSqliteIdentifier(table)} ${definition} ${options ? `${options}, ` : ""}WITHOUT ROWID;`,
+  );
+}
+
 /** The schema owner holds the migration transaction with foreign keys disabled. */
 export function migrateSqliteTableWithoutRowid(db: DatabaseSync, table: string): boolean {
   const schema = getAdmittedSqliteSchemaFacts(db) ?? captureSqliteSchemaFacts(db);
@@ -26,12 +38,12 @@ export function migrateSqliteTableWithoutRowid(db: DatabaseSync, table: string):
     return false;
   }
   const name = quoteSqliteIdentifier(table);
-  const temporary = quoteSqliteIdentifier(`${table}_without_rowid_migration`);
+  const temporaryTable = `${table}_without_rowid_migration`;
+  const temporary = quoteSqliteIdentifier(temporaryTable);
   const columns = [...readTableColumns(db, table)].map(quoteSqliteIdentifier).join(", ");
   // Retain the admitted constraints and compatible local columns, indexes, and triggers.
-  db.exec(`CREATE TABLE ${temporary} ${create.slice(open, close + 1)}
-      ${options ? `${options}, ` : ""}WITHOUT ROWID;
-    INSERT INTO ${temporary} (${columns}) SELECT ${columns} FROM ${name};
+  createSqliteTableWithoutRowid(db, temporaryTable, create.slice(open, close + 1), options);
+  db.exec(`INSERT INTO ${temporary} (${columns}) SELECT ${columns} FROM ${name};
     DROP TABLE ${name};
     ALTER TABLE ${temporary} RENAME TO ${name};`);
   for (const object of [...schema.indexDefinitions.values(), ...schema.triggers.values()]) {

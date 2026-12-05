@@ -17,7 +17,6 @@ import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-s
 import {
   ensureTranscriptCjkIndex,
   indexTranscriptCjkRows,
-  transcriptCjkIndexCaughtUp,
 } from "./session-transcript-cjk-index.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
 
@@ -276,7 +275,6 @@ export function createSessionTranscriptFtsInserter(
         indexTranscriptCjkRows(
           db,
           entries.map(({ text }, i) => ({ id: first + BigInt(i), text })),
-          transcriptCjkIndexCaughtUp(db, first),
         );
       }
     };

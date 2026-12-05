@@ -1,15 +1,16 @@
 import type { DatabaseSync } from "node:sqlite";
 import { sql, type Kysely, type ColumnType, type Expression } from "kysely";
+import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
   prepareSqliteQuerySync,
-  executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import { createSqliteTableWithoutRowid } from "../../state/sqlite-table-layout-migration.js";
 import { TRANSCRIPT_CJK_RUN } from "./session-transcript-search-policy.js";
 
 export type CjkDatabase = DB & {
@@ -27,11 +28,16 @@ export function ensureTranscriptCjkIndex(db: DatabaseSync): void {
   if (!tableExists(db, TRANSCRIPT_CJK_POSTINGS)) {
     // Git snapshots omit the word FTS family and rebuild it from transcripts.
     // Keep this projection in that family, with no standalone trigger or index.
-    db.exec(`CREATE TABLE session_transcript_fts_cjk_postings (
+    createSqliteTableWithoutRowid(
+      db,
+      TRANSCRIPT_CJK_POSTINGS,
+      `(
       gram INTEGER NOT NULL,
       id INTEGER NOT NULL REFERENCES session_transcript_fts_rows(id) ON DELETE CASCADE,
       PRIMARY KEY (gram, id), UNIQUE (id, gram)
-    ) STRICT, WITHOUT ROWID`);
+    )`,
+      "STRICT",
+    );
   }
 }
 
@@ -54,12 +60,13 @@ function cjkGrams(text: string, forQuery: boolean): Set<number> {
 }
 
 export function transcriptCjkCandidates(
-  db: Kysely<CjkDatabase>,
+  db: EngineConnection,
   terms: string[],
   scopedId?: Expression<number>,
 ) {
   const grams = [...cjkGrams(terms.join(" "), true)];
-  const postings = db.selectFrom(TRANSCRIPT_CJK_POSTINGS).select("id");
+  const q = getNodeSqliteKysely<CjkDatabase>(db);
+  const postings = q.selectFrom(TRANSCRIPT_CJK_POSTINGS).select("id");
   // A selected window or generation probes its own mapped IDs rather than
   // grouping every occurrence of a common pair across unrelated sessions.
   const matches = scopedId ? postings.where("id", "=", scopedId) : postings;
@@ -69,73 +76,67 @@ export function transcriptCjkCandidates(
   return grams.length === 1
     ? matches.where("gram", "=", grams[0]!)
     : matches
-        .where(
-          "gram",
-          "in",
-          /* kysely-allow-raw: expand the bounded numeric gram set with one SQLite parameter. */ sql<number>`(SELECT value FROM json_each(${JSON.stringify(grams)}))`,
-        )
+        .where("gram", "in", selectGrams(db, sql.val(JSON.stringify(grams))))
         .groupBy("id")
         .having((eb) => eb.fn.countAll(), "=", grams.length);
 }
 
-// Both MAXs are indexed endpoint seeks. Checkpoints point to live allocation IDs, not
-// a historical maximum: cascading a tail deletion also rewinds the covered prefix.
-function checkpoint(db: DatabaseSync) {
-  return getNodeSqliteKysely<CjkDatabase>(db)
+// Seek past the last live checkpoint. A cascading tail delete rewinds coverage;
+// the empty-prefix bound is strictly below every signed 64-bit SQLite identity.
+export function unindexedTranscriptRows(q: Kysely<CjkDatabase>) {
+  const checkpoint = q
     .selectFrom(TRANSCRIPT_CJK_POSTINGS)
-    .select((eb) => eb.fn.max<bigint | null>("id").as("id"))
+    .select((eb) => eb.fn.max<number | null>("id").as("id"))
     .where("gram", "=", sql.lit(CHECKPOINT));
+  return q
+    .selectFrom("session_transcript_fts_rows as mapped")
+    .where((eb) => eb("mapped.id", ">", eb.fn.coalesce(checkpoint, eb.lit(-1e20))));
 }
 
-export function transcriptCjkIndexCaughtUp(db: DatabaseSync, before?: bigint): boolean {
-  const q = getNodeSqliteKysely<CjkDatabase>(db);
-  const end = q
-    .selectFrom("session_transcript_fts_rows")
-    .select((eb) => eb.fn.max("id").as("id"))
-    .$if(before !== undefined, (b) => b.where("id", "<", sql<number>`${before}`));
-  return Boolean(
-    executeSqliteQueryTakeFirstSync(
-      db,
-      q.selectNoFrom(
-        /* kysely-allow-raw: SQLite IS compares both integer endpoints exactly, including two empty tables. */
-        sql<number>`(${end}) IS (${checkpoint(db)})`.as("ready"),
-      ),
-    )?.ready,
-  );
+function selectGrams(db: EngineConnection, encoded: Expression<string>) {
+  return getNodeSqliteKysely<CjkDatabase>(db)
+    .selectFrom(jsonArrayElements(db, encoded).as("grams"))
+    .select((eb) => eb.cast<number>("value", "bigint").as("gram"));
 }
 
 const insertGrams = createSqliteQueryCache((db: DatabaseSync) => {
   const q = getNodeSqliteKysely<CjkDatabase>(db);
-  return prepareSqliteQuerySync<{ id: bigint; grams: string }>(db, (param) =>
-    q
+  return prepareSqliteQuerySync<{ id: bigint; grams: string; first: bigint }>(db, (param) => {
+    const grams = selectGrams(
+      db,
+      param((row) => row.grams),
+    );
+    const first = param((row) => row.first);
+    const gap = unindexedTranscriptRows(q)
+      .select("mapped.id")
+      .where((eb) => eb("mapped.id", "<", eb.cast<number>(first, "integer")));
+    return q
       .insertInto(TRANSCRIPT_CJK_POSTINGS)
-      .orIgnore()
       .columns(["gram", "id"])
       .expression(
         q
-          .selectFrom(
-            /* kysely-allow-raw: SQLite expands one message's distinct integers with one binding, regardless of message length. */
-            sql<{ value: number }>`json_each(${param((row) => row.grams)})`.as("grams"),
-          )
-          .select(["value as gram", param((row) => row.id).as("id")]),
-      ),
-  );
+          .selectFrom(grams.as("postings"))
+          .select(["gram", param((row) => row.id).as("id")])
+          // An append ahead of the backfill writes its grams but not the checkpoint.
+          .where((eb) => eb.or([eb("gram", "!=", sql.lit(CHECKPOINT)), eb.not(eb.exists(gap))])),
+      )
+      .onConflict((conflict) => conflict.columns(["gram", "id"]).doNothing());
+  });
 });
 
 export function indexTranscriptCjkRows(
   db: DatabaseSync,
   rows: readonly { id: bigint; text: string | null }[],
-  contiguous: boolean,
 ): void {
   const insert = insertGrams(db);
-  const last = contiguous ? rows.at(-1)?.id : undefined;
+  const last = rows.at(-1)?.id;
   for (const { id, text } of rows) {
     const grams = cjkGrams(text ?? "", false);
     if (id === last) {
       grams.add(CHECKPOINT);
     }
     if (grams.size) {
-      insert({ id, grams: JSON.stringify([...grams]) });
+      insert({ id, grams: JSON.stringify([...grams]), first: rows[0]!.id });
     }
   }
 }
@@ -146,32 +147,26 @@ export function maintainTranscriptCjkIndex(db: EngineConnection, readinessOnly: 
     return false;
   }
   ensureTranscriptCjkIndex(db);
-  if (readinessOnly) {
-    return !transcriptCjkIndexCaughtUp(db);
-  }
-  const q = getNodeSqliteKysely<CjkDatabase>(db);
-  const through = executeSqliteQueryTakeFirstSync(
-    db,
-    q.selectNoFrom((eb) => eb.cast<string | null>(checkpoint(db), "text").as("id")),
-  )?.id;
-  // Stream at most one large message beyond the byte budget. Keep identities in their
-  // exact 64-bit representation across the JS boundary, including older imported stores.
-  const page = q
-    .selectFrom("session_transcript_fts_rows as mapped")
-    .leftJoin("session_transcript_fts as f", "f.rowid", "mapped.id")
-    .$if(through != null, (b) => b.where("mapped.id", ">", sql<number>`${through}`))
-    .select((eb) => [eb.cast<string>("mapped.id", "text").as("id"), "f.text"])
+  // Preflight needs only the first pending identity, never its potentially large FTS text.
+  const page = unindexedTranscriptRows(getNodeSqliteKysely<CjkDatabase>(db))
+    .select((eb) => eb.cast<string>("mapped.id", "text").as("id"))
+    .$if(!readinessOnly, (b) =>
+      b.leftJoin("session_transcript_fts as f", "f.rowid", "mapped.id").select("f.text"),
+    )
     .orderBy("mapped.id")
-    .limit(128);
+    .limit(readinessOnly ? 1 : 128);
   const rows = [];
   let chars = 0;
   for (const row of iterateSqliteQuerySync(db, page)) {
-    rows.push({ id: BigInt(row.id), text: row.text });
+    if (readinessOnly) {
+      return true;
+    }
+    rows.push({ id: BigInt(row.id), text: row.text ?? null });
     chars += row.text?.length ?? 0;
     if (chars >= 128 * 1024) {
       break;
     }
   }
-  indexTranscriptCjkRows(db, rows, true);
+  indexTranscriptCjkRows(db, rows);
   return rows.length === 128 || chars >= 128 * 1024;
 }
