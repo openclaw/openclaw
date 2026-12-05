@@ -88,7 +88,7 @@ describe("session observer settings patches", () => {
       "false",
       "true",
     ]);
-    expect(container.textContent).toContain("Explicit model catalog unavailable");
+    expect(container.textContent).toContain("OpenClaw can’t show the list of individual models.");
   });
 
   it.each([

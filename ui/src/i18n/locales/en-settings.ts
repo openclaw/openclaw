@@ -2246,7 +2246,7 @@ const enSettings = {
       modelNotLoaded: "Utility model status not loaded",
       modelPicker: "Small model",
       modelPickerHint: "Used for observer digests and other short utility tasks.",
-      modelCatalogUnavailable: "Explicit model catalog unavailable",
+      modelCatalogUnavailable: "OpenClaw can’t show the list of individual models.",
       auto: "Auto (provider default)",
       disabled: "Disabled",
       toggleNote: "Update the session observer",
