@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { convertMessages } from "../../../../packages/ai/src/openai-completions-messages.js";
 import { buildAnthropicRequest } from "../../../../packages/ai/src/transports/anthropic-messages.js";
 import { resolveOpenAICompletionsCompat } from "../../../../packages/ai/src/transports/openai-completions-compat.js";
+import { convertResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-internal.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { applyInputProvenanceToUserMessage } from "../../../sessions/input-provenance.js";
 import { buildCopilotDynamicHeaders } from "../../copilot-dynamic-headers.js";
@@ -125,6 +126,25 @@ it("appends a live fork question after the complete Chat Completions parent requ
         { type: "text", text: question.content },
       ],
     },
+  ]);
+});
+
+it("preserves the provider's call ID in both full-history Responses tool items", () => {
+  const activeModel = { ...model, api: "openai-responses" };
+  const id = "call_demo|" + "X".repeat(424);
+  const context = sanitize(activeModel, [
+    current,
+    makeAgentAssistantMessage({
+      provider: activeModel.provider,
+      model: activeModel.id,
+      content: [{ type: "toolCall", id, name: "lookup", arguments: {} }],
+      stopReason: "toolUse",
+    }),
+    makeTextToolResult(id, "lookup", "found", false, 2),
+  ]);
+  expect(convertResponsesMessages(activeModel, context, new Set()).slice(-2)).toMatchObject([
+    { type: "function_call", call_id: "call_demo" },
+    { type: "function_call_output", call_id: "call_demo", output: "found" },
   ]);
 });
 
