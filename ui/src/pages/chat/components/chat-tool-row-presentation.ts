@@ -16,7 +16,6 @@ import {
   readSubagentCancellation,
   resolveSessionLaunchPresentation,
 } from "../chat-spawned-subagent.ts";
-import type { catalogToolOperation } from "./chat-tool-operation-copy.ts";
 
 registerChatToolLabelsEnglish();
 
@@ -87,7 +86,11 @@ export function formatSessionLaunchLimit(
 
 /** Recorded child actions replace containers; a standalone code operation keeps its purpose. */
 export function toolOperationLabel(
-  catalogOperation: typeof catalogToolOperation,
+  catalogOperation: (
+    card: ToolCard,
+    outcome: ToolCardOutcome,
+    addressed?: { name?: string },
+  ) => { label: string; hasTarget?: boolean } | undefined,
   card: ToolCard,
   outcome: ToolCardOutcome,
   addressed?: { name?: string; names?: string[] },
