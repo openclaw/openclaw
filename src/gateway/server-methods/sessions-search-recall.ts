@@ -2,10 +2,7 @@ import type {
   SessionsSearchParams,
   SessionsSearchResult,
 } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  createSessionVisibilityRowChecker,
-  resolveSessionToolContext,
-} from "../../agents/tools/sessions-helpers.js";
+import { resolveSessionToolContext } from "../../agents/tools/sessions-helpers.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import { compareSessionTranscriptSearchHits } from "../../config/sessions/session-transcript-search-policy.js";
 import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
@@ -13,7 +10,14 @@ import {
   resolveConfiguredSessionStoreTargets,
   type SessionStoreTarget,
 } from "../../config/sessions/targets.js";
-import { createAgentToAgentPolicy } from "../../plugin-sdk/session-visibility.js";
+import {
+  createSessionVisibilityDecisionChecker,
+  isPrivateSessionAudience,
+} from "../../plugin-sdk/session-visibility-internal.js";
+import {
+  createAgentToAgentPolicy,
+  resolveSessionToolsVisibility,
+} from "../../plugin-sdk/session-visibility.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   toProjectedSessionSharingTarget,
@@ -70,28 +74,6 @@ export async function searchRecallSessionTranscripts(params: {
       sandboxed: recall.sandboxed,
     });
     const restrictToSpawned = context.restrictToSpawned || recall.restrictToSpawned;
-    const checker = (
-      visibility: typeof context.sessionVisibility,
-      mainSessionKey: string | undefined,
-      a2aPolicy: typeof context.a2aPolicy,
-    ) =>
-      createSessionVisibilityRowChecker({
-        action: "history",
-        defaultAgentId: recall.requesterAgentId,
-        requesterAgentId: recall.requesterAgentId,
-        requesterSessionKey: context.effectiveRequesterKey,
-        mainSessionKey,
-        visibility,
-        a2aPolicy,
-      });
-    const current = checker(context.sessionVisibility, context.mainSessionKey, context.a2aPolicy);
-    const requested = recall.visibility
-      ? checker(
-          recall.visibility,
-          recall.mainSessionKey,
-          createAgentToAgentPolicy({ tools: { agentToAgent: recall.agentToAgent } }),
-        )
-      : undefined;
     const now = Date.now();
     const subagentRuns = rowContext.subagentRuns.atTime(now);
     const sharing =
@@ -103,6 +85,38 @@ export async function searchRecallSessionTranscripts(params: {
             isMember: ({ agentId, storePath, storeKey }, id) =>
               read.hasMembership(storePath, storeKey, id, agentId),
           });
+    // Creator reads land in the requester's transcript: only a private one may receive them.
+    const requesterRow = select(context.effectiveRequesterKey);
+    const creatorReads =
+      context.restrictToSpawned &&
+      sharing?.identity &&
+      requesterRow?.entry &&
+      isPrivateSessionAudience(requesterRow.entry)
+        ? { visibility: resolveSessionToolsVisibility(cfg), privateAudience: true }
+        : undefined;
+    const checker = (
+      visibility: typeof context.sessionVisibility,
+      mainSessionKey: string | undefined,
+      a2aPolicy: typeof context.a2aPolicy,
+    ) =>
+      createSessionVisibilityDecisionChecker({
+        action: "history",
+        defaultAgentId: recall.requesterAgentId,
+        requesterAgentId: recall.requesterAgentId,
+        requesterSessionKey: context.effectiveRequesterKey,
+        mainSessionKey,
+        visibility,
+        a2aPolicy,
+        creatorReads,
+      });
+    const current = checker(context.sessionVisibility, context.mainSessionKey, context.a2aPolicy);
+    const requested = recall.visibility
+      ? checker(
+          recall.visibility,
+          recall.mainSessionKey,
+          createAgentToAgentPolicy({ tools: { agentToAgent: recall.agentToAgent } }),
+        )
+      : undefined;
     return keys.map((key) => {
       if (isIncognitoSessionKey(key) || key === "unknown") {
         return false;
@@ -138,14 +152,26 @@ export async function searchRecallSessionTranscripts(params: {
         now,
         subagentRuns,
       });
+      const facts = {
+        key,
+        agentId: row.agentId,
+        childOwnerSessionKeys,
+        // Same Gateway decision as the row's projected sharingRole that the agent tools read.
+        requesterCreated:
+          creatorReads !== undefined &&
+          sharing?.roleForTarget(toProjectedSessionSharingTarget(row)) === "owner",
+        visibility: row.entry.visibility,
+        chatType: row.entry.chatType,
+      };
+      // Rows the requester created reach the owner's creator check instead of the spawn-tree filter.
       if (
         restrictToSpawned &&
+        !facts.requesterCreated &&
         key !== context.effectiveRequesterKey &&
         !childOwnerSessionKeys.includes(context.effectiveRequesterKey)
       ) {
         return false;
       }
-      const facts = { key, agentId: row.agentId, childOwnerSessionKeys };
       return current.check(facts).allowed && requested?.check(facts).allowed !== false;
     });
   };

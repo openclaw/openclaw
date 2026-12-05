@@ -1,7 +1,10 @@
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
-import { noteSlackDraftConversationMessage } from "./draft-message-boundaries.js";
+import {
+  noteSlackDraftConversationMessage,
+  noteSlackDraftReply,
+} from "./draft-message-boundaries.js";
 import { createSlackDraftStream } from "./draft-stream.js";
 
 type DraftStreamParams = Parameters<typeof createSlackDraftStream>[0];
@@ -96,6 +99,28 @@ function rotatingSend() {
 }
 
 describe("createSlackDraftStream", () => {
+  it("preserves the replied-to preview without overriding its thread session", async () => {
+    const accountId = "preview-file";
+    const { stream, remove } = createDraftStreamHarness({ accountId, send: rotatingSend() });
+    await publish(stream, "Preparing the file.");
+    expect(
+      noteSlackDraftReply(
+        { accountId, botUserId: "B1" },
+        {
+          type: "message",
+          channel: "C123",
+          user: "U1",
+          ts: "100.400",
+          thread_ts: "100.100",
+        },
+      ),
+    ).toBeUndefined();
+    stream.forceNewMessage();
+    await publish(stream, "Uploading the file.");
+    await stream.clear();
+    expect(remove.mock.calls.map(([, ts]) => ts)).toEqual(["100.300"]);
+  });
+
   it("waits for a complete preamble when a human reply rotates the draft", async () => {
     const { stream, send, edit } = createDraftStreamHarness({ threadTs: "100.000" });
     await publish(stream, "_I’ll check the report._");
