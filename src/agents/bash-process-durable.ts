@@ -415,6 +415,7 @@ function bind(
         throw error;
       }
     });
+    session.logPath = file ? record.logPath : undefined;
     if (file) {
       try {
         const size = (await file.stat()).size,
@@ -533,6 +534,7 @@ function bind(
       void cancel("manual-cancel", assertSource).catch(warn);
     },
     remove: () => {
+      delete session.logPath;
       void enqueue(async () => {
         await release();
         await persistence.remove(record.id);
