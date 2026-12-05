@@ -274,12 +274,14 @@ export async function loadGatewayTlsServerRuntime(
       throw new Error("server certificate bundle contains no certificates");
     }
     const x509 = new X509Certificate(leaf);
+    let validToMs = x509.validToDate.getTime();
     let child = x509;
     for (const pem of issuers) {
       const issuer = new X509Certificate(pem);
       if (!issuer.ca || !child.checkIssued(issuer) || !child.verify(issuer.publicKey)) {
         throw new Error("server certificate chain: next certificate is not the issuing CA");
       }
+      validToMs = Math.min(validToMs, issuer.validToDate.getTime());
       child = issuer;
     }
     const fingerprintSha256 = normalizeTlsFingerprint(x509.fingerprint256 ?? "");
@@ -301,7 +303,7 @@ export async function loadGatewayTlsServerRuntime(
       caPath,
       fingerprintSha256,
       validFrom: x509.validFromDate,
-      validTo: x509.validToDate,
+      validTo: new Date(validToMs),
       tlsOptions,
     };
   } catch (error) {
