@@ -309,7 +309,7 @@ const catalog = {
       untracked: "untracked",
       previewUnavailable: "There’s no change preview for this file.",
       truncatedFile: "Diff truncated.",
-      truncatedResult: "Some changes could not be displayed.",
+      truncatedResult: "This view doesn’t show all changes.",
       statusAdded: "Added",
       statusDeleted: "Deleted",
       statusRenamed: "Renamed",
