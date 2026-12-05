@@ -387,9 +387,10 @@ export function htmlToMarkdown(
 }
 
 function normalizeWhitespace(value: string): string {
+  // Start the trailing-whitespace scan once per run, even when no newline follows it.
   return value
     .replace(/\r/g, "")
-    .replace(/[ \t]+\n/g, "\n")
+    .replace(/(?<![ \t])[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
@@ -466,8 +467,9 @@ export function markdownToText(markdown: string): string {
   text = stripInlineLinks(text, { images: "omit" });
   text = text.replace(/`([^`]+)`/g, "$1");
   text = text.replace(/^#{1,6}\s+/gm, "");
-  text = text.replace(/^[^\S\n]*[-*+]\s+/gm, "");
-  text = text.replace(/^[^\S\n]*\d+\.\s+/gm, "");
+  // Multiline anchors also match after CR, LS, and PS; indentation must stay on its line.
+  text = text.replace(/^[^\S\r\n\u2028\u2029]*[-*+]\s+/gm, "");
+  text = text.replace(/^[^\S\r\n\u2028\u2029]*\d+\.\s+/gm, "");
   // Resolve CommonMark backslash escapes only after the structure strips: the
   // strips above must see the escapes so literal punctuation is not
   // reinterpreted as headings, lists, or links; hidden code content stays raw

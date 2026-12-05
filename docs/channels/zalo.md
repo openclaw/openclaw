@@ -90,7 +90,7 @@ Group chats are supported by the plugin (`chatTypes: ["direct", "group"]`) and g
 
 ## Long-polling vs webhook
 
-- Default: long-polling (no public URL required).
+- Default: long-polling (no public URL required). Ordinary messages are processed in order. An authorized sender can use `/stop` to interrupt a running turn without waiting for earlier messages to finish.
 - Webhook mode: set `channels.zalo.webhookUrl` and `channels.zalo.webhookSecret`.
   - Webhook URL must use HTTPS.
   - Webhook secret must be 8-256 characters.

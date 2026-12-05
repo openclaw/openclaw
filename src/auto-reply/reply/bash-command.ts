@@ -9,8 +9,10 @@ import {
 } from "../../agents/bash-process-registry.js";
 import { renderExecExitLabel } from "../../agents/bash-tools.exec-output.js";
 import { createExecTool } from "../../agents/bash-tools.js";
+import { createBashSandboxConfig } from "../../agents/bash-tools.shared.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { isCommandFlagEnabled } from "../../config/commands.flags.js";
+import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -39,7 +41,8 @@ type ActiveBashJob =
       sessionId: string;
     };
 
-let activeJob: ActiveBashJob | null = null;
+// One job slot per scope: host jobs share the Gateway-wide scope, a required session's jobs its own.
+const activeJobs = new Map<string, ActiveBashJob>();
 
 function formatSessionSnippet(sessionId: string) {
   const trimmed = sessionId.trim();
@@ -87,13 +90,13 @@ function parseBashRequest(trimmed: string): BashRequest | null {
   return { action: "run", command: rest };
 }
 
-function getScopedSession(sessionId: string) {
+function getScopedSession(scopeKey: string, sessionId: string) {
   const running = getSession(sessionId);
-  if (running && running.scopeKey === CHAT_BASH_SCOPE_KEY) {
+  if (running && running.scopeKey === scopeKey) {
     return { running };
   }
   const finished = getFinishedSession(sessionId);
-  if (finished && finished.scopeKey === CHAT_BASH_SCOPE_KEY) {
+  if (finished && finished.scopeKey === scopeKey) {
     return { finished };
   }
   return {};
@@ -104,7 +107,9 @@ export async function handleBashChatCommand(params: {
   cfg: OpenClawConfig;
   agentId?: string;
   sessionKey: string;
+  sessionEntry?: SessionEntry;
   runtimePolicySessionKey: string;
+  workspaceDir: string;
   isGroup: boolean;
   elevated: ReturnType<typeof resolveElevatedPermissions>;
 }): Promise<ReplyPayload> {
@@ -129,11 +134,10 @@ export async function handleBashChatCommand(params: {
     sessionKey: params.sessionKey,
     classificationSessionKey: params.runtimePolicySessionKey,
   });
-  // The chat bash command runs on the Gateway host, which a required sandbox never falls back to.
-  // Refuse every action, including poll and stop of the process-wide host job.
-  if (runtime.sandboxRequired) {
-    return { text: "⚠️ bash is unavailable because this session requires a sandbox." };
-  }
+  // A required session runs bash in its own sandbox and never reaches the Gateway-wide host job.
+  const scopeKey = runtime.sandboxRequired
+    ? `${CHAT_BASH_SCOPE_KEY}:${params.sessionKey}`
+    : CHAT_BASH_SCOPE_KEY;
   if (!params.elevated.enabled || !params.elevated.allowed) {
     return {
       text: formatElevatedUnavailableMessage({
@@ -153,10 +157,11 @@ export async function handleBashChatCommand(params: {
     return { text: "⚠️ Unrecognized bash request." };
   }
 
-  if (activeJob?.state === "running" && !getScopedSession(activeJob.sessionId).running) {
-    activeJob = null;
+  let liveJob = activeJobs.get(scopeKey);
+  if (liveJob?.state === "running" && !getScopedSession(scopeKey, liveJob.sessionId).running) {
+    activeJobs.delete(scopeKey);
+    liveJob = undefined;
   }
-  const liveJob = activeJob;
 
   if (request.action === "help") {
     return {
@@ -175,9 +180,9 @@ export async function handleBashChatCommand(params: {
     if (!sessionId) {
       return { text: "⚙️ No active bash job." };
     }
-    const { running, finished } = getScopedSession(sessionId);
-    if (!running && activeJob?.state === "running" && activeJob.sessionId === sessionId) {
-      activeJob = null;
+    const { running, finished } = getScopedSession(scopeKey, sessionId);
+    if (!running && liveJob?.state === "running" && liveJob.sessionId === sessionId) {
+      activeJobs.delete(scopeKey);
     }
     if (request.action === "poll") {
       if (running) {
@@ -240,9 +245,7 @@ export async function handleBashChatCommand(params: {
 
   const commandText = request.command;
 
-  activeJob = {
-    state: "starting",
-  };
+  activeJobs.set(scopeKey, { state: "starting" });
 
   try {
     const foregroundMs = params.cfg.commands?.bashForegroundMs ?? DEFAULT_FOREGROUND_MS;
@@ -250,12 +253,50 @@ export async function handleBashChatCommand(params: {
     const timeoutSec = params.cfg.tools?.exec?.timeoutSeconds;
     const notifyOnExit = params.cfg.tools?.exec?.notifyOnExit;
     const notifyOnExitEmptySuccess = params.cfg.tools?.exec?.notifyOnExitEmptySuccess;
+    const entrySessionId = params.sessionEntry?.sessionId;
+    // Loaded on demand: sandbox placement and provisioning pull a large runtime graph that host
+    // bash never needs.
+    using placement =
+      runtime.sandboxRequired && entrySessionId
+        ? await (
+            await import("../../agents/session-placement-admission.js")
+          ).prepareSessionPlacementSandbox({
+            agentId,
+            config: params.cfg,
+            sessionId: entrySessionId,
+            sessionKey: params.sessionKey,
+            workspaceDir: params.workspaceDir,
+          })
+        : undefined;
+    const sandbox = runtime.sandboxRequired
+      ? (placement?.sandbox ??
+        (await (
+          await import("../../agents/sandbox/context.js")
+        ).resolveSandboxContext({
+          config: params.cfg,
+          agentId,
+          sessionKey: params.sessionKey,
+          workspaceDir: params.workspaceDir,
+          preparedRuntimeStatus: runtime,
+        })))
+      : null;
+    // A started background job keeps its sandbox through the backend's process cleanup.
+    using sandboxLifetime = {
+      [Symbol.dispose]: () => {
+        if (!placement?.sandbox) {
+          sandbox?.[Symbol.dispose]?.();
+        }
+      },
+    };
+    void sandboxLifetime;
     const execTool = createExecTool({
-      scopeKey: CHAT_BASH_SCOPE_KEY,
+      scopeKey,
       agentId,
       allowBackground: true,
       timeoutSec,
       sessionKey: params.sessionKey,
+      ...(runtime.sandboxRequired ? { sandboxRequired: true } : {}),
+      sandbox: sandbox ? createBashSandboxConfig(sandbox) : undefined,
       eventRouting: {
         mainKey: params.cfg.session?.mainKey,
         sessionScope: params.cfg.session?.scope,
@@ -273,22 +314,22 @@ export async function handleBashChatCommand(params: {
       background: shouldBackgroundImmediately,
       yieldMs: shouldBackgroundImmediately ? undefined : foregroundMs,
       timeoutSeconds: timeoutSec,
-      elevated: true,
+      elevated: !runtime.sandboxRequired,
     });
 
     if (result.details?.status === "running") {
       const sessionId = result.details.sessionId;
-      activeJob = {
+      activeJobs.set(scopeKey, {
         state: "running",
         sessionId,
-      };
+      });
       logVerbose(`Started bash session ${formatSessionSnippet(sessionId)}`);
       return {
         text: `⚙️ bash started (session ${sessionId}). Still running; use !poll / !stop (or /bash poll / /bash stop).`,
       };
     }
 
-    activeJob = null;
+    activeJobs.delete(scopeKey);
     const exitDetails =
       result.details?.status === "completed" || result.details?.status === "failed"
         ? result.details
@@ -307,7 +348,7 @@ export async function handleBashChatCommand(params: {
       ].join("\n"),
     };
   } catch (err) {
-    activeJob = null;
+    activeJobs.delete(scopeKey);
     const message = formatErrorMessage(err);
     return {
       text: [`⚠️ bash failed: ${commandText}`, formatOutputBlock(message)].join("\n"),
