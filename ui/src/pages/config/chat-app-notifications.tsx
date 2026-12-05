@@ -4,6 +4,7 @@ import { SettingsRow, SettingsToggleRow } from "../../components/solid/settings-
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { showToast } from "../../lib/toast.ts";
 import {
   CHAT_APP_CATEGORIES,
   ChatAppNotificationsState,
@@ -25,7 +26,13 @@ function detailLevel(value: string): WebPushDetailLevel {
 export function ChatAppNotifications() {
   const context = useOptionalApplication();
   const { owner: state, view } = projectCallbackOwner(
-    (publish) => new ChatAppNotificationsState(publish),
+    (publish) =>
+      new ChatAppNotificationsState(publish, (message) => {
+        showToast({
+          severity: "error",
+          message: message || t("configView.notifications.updateFailed"),
+        });
+      }),
     (owner) => owner,
   );
   if (context) {
@@ -38,7 +45,7 @@ export function ChatAppNotifications() {
       };
     });
   }
-  const disabled = () => view.read().busy || view.read().loading;
+  const disabled = () => view.read().disabled;
   const AccountRows = (props: { account: ChatAppAccount }) => {
     const settings = () => view.read().settingsFor(props.account);
     const item = () =>
@@ -131,7 +138,7 @@ export function ChatAppNotifications() {
     );
   };
   return (
-    <Show when={view.read().available}>
+    <Show when={view.read().visible}>
       <section class="settings-section">
         <SettingsSectionHeader title={t("configView.notifications.chatApps")} />
         <p class="settings-row__desc">{t("configView.notifications.chatAppsHint")}</p>
@@ -169,7 +176,7 @@ export function ChatAppNotifications() {
           <Show
             when={view.read().accounts.length > 0}
             fallback={
-              <Show when={!view.read().loading && !view.read().prompt}>
+              <Show when={!view.read().loading && !view.read().prompt && !view.read().readError}>
                 <SettingsRow
                   info
                   title={t("configView.notifications.chatAppsNone")}
@@ -182,7 +189,7 @@ export function ChatAppNotifications() {
               {(account) => <AccountRows account={account()} />}
             </For>
           </Show>
-          <Show when={view.read().error}>
+          <Show when={view.read().readError}>
             {(error) => <SettingsRow info title={error()} role="alert" />}
           </Show>
         </div>
