@@ -33,7 +33,7 @@ const enMcp = {
     disabledSuccess: "Disabled MCP server {name}.",
     removedSuccess: "Removed MCP server {name}.",
     configUnavailable: mcpRuntimeCopy.mcpServers.configUnavailable,
-    connectRequired: "Reconnect to change MCP servers.",
+    connectRequired: "Reconnect to the Gateway to change MCP servers.",
     adminRequired: "You need admin access to change MCP servers.",
     removeNamed: "Remove {name}",
     removeConfirmTitle: "Remove {name}?",
