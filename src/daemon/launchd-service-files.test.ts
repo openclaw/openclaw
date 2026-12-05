@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.js";
+import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
 import * as exec from "../process/exec.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
 import {
@@ -18,6 +20,7 @@ import {
 import { decodeLaunchAgentPlistFixture } from "./launchd-plist.test-support.js";
 import { readLaunchAgentProgramArguments } from "./launchd-runtime.js";
 import * as serviceFiles from "./launchd-service-files.js";
+import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
 const native = vi.hoisted(() => ({
   ownership: vi.fn<typeof import("./launchd-system.js").assertNoSystemLaunchDaemonOwnership>(),
@@ -89,7 +92,11 @@ const buildPlist = (overrides: Partial<Parameters<typeof buildLaunchAgentPlist>[
 const writePlist = (file: string, overrides: Parameters<typeof buildPlist>[0]) =>
   writeFile(file, buildPlist(overrides), 0o644);
 function mockPlutil() {
+  const runExec = exec.runExec;
   vi.spyOn(exec, "runExec").mockImplementation(async (file, args, options) => {
+    if (file === process.execPath) {
+      return runExec(file, args, options);
+    }
     if (file !== "/usr/bin/plutil" || typeof options !== "object" || !options.input) {
       throw new Error(`Unexpected native command: ${file}`);
     }
@@ -255,6 +262,30 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       }
     },
   );
+
+  it("starts the installed command after its unpinned Node was removed", async () => {
+    mockPlutil();
+    const { env, args, plistPath, home } = fixture("removed-node", { FIXTURE: "started" });
+    await seedCompletedRuntimePinMigration(env);
+    const { execPath } = stubNodeRuntime();
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const oldNode = path.join(home, "node");
+    await fs.symlink(execPath, oldNode);
+    await stageLaunchAgent({
+      ...args,
+      environment: { ...args.environment, ...env },
+      programArguments: [oldNode, "-p", "process.env.FIXTURE"],
+    });
+    await fs.unlink(oldNode);
+    native.launchctl.mockResolvedValue({ code: 0, termination: "exit", stdout: "", stderr: "" });
+    await recoverInstalledLaunchAgent({ result: "started", env });
+    const job = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath));
+    const [exe = "", ...argv] = readLaunchAgentCommandFields(job).args;
+    expect(spawnSync(exe, argv, { encoding: "utf8" })).toMatchObject({
+      status: 0,
+      stdout: "started\n",
+    });
+  });
 
   it("preserves the private environment when Program runs the generated wrapper", async () => {
     mockPlutil();
