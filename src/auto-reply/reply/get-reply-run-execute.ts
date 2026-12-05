@@ -629,7 +629,7 @@ export async function executePreparedReplyRun(
       blockReplyBreak: resolvedBlockStreamingBreak,
       ownerNumbers: resolveReplyOwnerPromptNumbers(cfg, command, replyRoute, {
         sessionEntry: preparedSessionState.sessionEntry,
-        isSessionEvent: (ctx.InternalTurnSource ?? sessionCtx.InternalTurnSource) === "event",
+        isInternalTurn: (ctx.InternalTurnSource ?? sessionCtx.InternalTurnSource) !== undefined,
       }),
       inputProvenance,
       ...(opts?.suppressNextUserMessagePersistence

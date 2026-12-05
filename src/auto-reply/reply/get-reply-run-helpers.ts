@@ -16,17 +16,17 @@ import type { ReplyExecOverrides } from "./get-reply-exec-overrides.js";
 import type { TypingController } from "./typing.js";
 
 /**
- * Owners the turn's prompt names. A session event has no sender: it names the session's owners,
- * as agent turns do, not those of the route the event arrived on (an exec started in a parent's
+ * Owners the turn's prompt names. An internal turn has no sender: it names the session's owners,
+ * as agent turns do, not those of the route the turn arrived on (an exec started in a parent's
  * sessions_send turn completes on WebChat). Display only; the turn's authority is unchanged.
  */
 export function resolveReplyOwnerPromptNumbers(
   cfg: OpenClawConfig,
   command: Pick<CommandContext, "ownerList" | "senderId" | "senderIsOwner">,
   route: { channel?: string; accountId?: string },
-  session: { sessionEntry?: SessionEntry; isSessionEvent: boolean },
+  session: { sessionEntry?: SessionEntry; isInternalTurn: boolean },
 ): string[] | undefined {
-  if (session.isSessionEvent) {
+  if (session.isInternalTurn) {
     return resolveSessionOwnerPromptNumbers(cfg, session.sessionEntry?.delivery, route);
   }
   return resolveOwnerPromptNumbers({

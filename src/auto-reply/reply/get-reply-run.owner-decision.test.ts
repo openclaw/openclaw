@@ -41,9 +41,14 @@ describe("runPreparedReply owner decision", () => {
 
   it.each([
     { kind: "session event", turnSource: "event", expectedOwners: ["1001"] },
+    {
+      kind: "progress card refresh",
+      turnSource: "progress-card-refresh",
+      expectedOwners: ["1001"],
+    },
     { kind: "WebChat message", turnSource: undefined, expectedOwners: undefined },
   ] as const)(
-    "takes the owner line from the session route only for a session event ($kind)",
+    "takes the owner line from the session route only for an internal turn ($kind)",
     async ({ turnSource, expectedOwners }) => {
       // An exec started in a parent's sessions_send turn completes on that turn's WebChat route,
       // whose owner list holds no telegram owner; the prompt keeps the session's owners.
