@@ -1337,6 +1337,16 @@ final class ChatReadingPosition {
         collection.addSubview(sentinel)
         self.sentinel = sentinel
         self.observations = [
+            // A reused List can adjust its offset after laying out the new session, without
+            // changing its size or insets. Keep the initial live edge pinned, not a reader's swipe.
+            collection.observe(\.contentOffset) { [weak self] collection, _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.reconciling, self.policy.mode == .latest,
+                          self.policy.sentTurn == nil, self.policy.jump == nil, !self.readerOwnsScroll(collection),
+                          let geometry = self.geometry(collection), !geometry.isAtBottom else { return }
+                    self.sentinel?.setNeedsLayout()
+                }
+            },
             collection.observe(\.contentSize, options: [.old, .new]) { [weak self] _, change in
                 guard change.oldValue != change.newValue else { return }
                 MainActor.assumeIsolated { self?.sentinel?.setNeedsLayout() }
