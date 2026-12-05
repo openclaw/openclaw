@@ -10,6 +10,16 @@ import { waitForQaTransportCondition } from "./qa-transport.js";
 import type { QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
 
 const candidateIdentity = z.object({ version: z.string().min(1), buildId: z.string().min(1) });
+const runResponse = z.object({
+  run: z
+    .object({
+      runId: z.string(),
+      phase: z.string(),
+      status: z.string(),
+      reason: z.string().nullish(),
+    })
+    .nullable(),
+});
 const trialRecord = z.object({
   runId: z.string().min(1),
   buildId: z.string().optional(),
@@ -18,7 +28,10 @@ const trialRecord = z.object({
 });
 
 export async function observeQaGatewayUpdate(
-  gateway: Pick<QaSuiteRuntimeEnv["gateway"], "runtimeEnv" | "call" | "evidenceIdentity">,
+  gateway: Pick<
+    QaSuiteRuntimeEnv["gateway"],
+    "runtimeEnv" | "call" | "evidenceIdentity" | "acceptedUpdateRunIds"
+  >,
 ) {
   const stateDir = gateway.runtimeEnv.OPENCLAW_STATE_DIR;
   assert(stateDir, "No isolated Gateway state directory for update verification");
@@ -35,27 +48,78 @@ export async function observeQaGatewayUpdate(
   };
   const before = await readTrial();
   const previous = gateway.evidenceIdentity;
-  return async (options: { deadlineMs: number; expected?: "rollback" | "preparation" }) => {
-    let trial = await readTrial();
-    if (!trial || (trial.runId === before?.runId && trial.phase === before.phase)) {
+  const start = gateway.acceptedUpdateRunIds?.length ?? 0;
+  return async (options: {
+    deadlineMs: number;
+    expected?: "activation" | "rollback" | "preparation";
+  }) => {
+    const readFreshTrial = async () => {
+      const trial = await readTrial();
+      return trial?.runId === before?.runId && trial?.phase === before?.phase ? null : trial;
+    };
+    const first = await readFreshTrial();
+    const accepted = gateway.acceptedUpdateRunIds?.slice(start) ?? [];
+    if (!first && !accepted.length) {
       assert(!options.expected, "No new release trial for the expected update outcome");
       return;
     }
-    const runId = trial.runId;
-    if (options.expected !== "preparation" && !["committed", "rolled-back"].includes(trial.phase)) {
-      trial = await waitForQaTransportCondition(
-        async () => {
-          const next = await readTrial();
-          assert.equal(next?.runId, runId, "Launcher replaced the observed update trial");
-          return next && ["committed", "rolled-back"].includes(next.phase) ? next : null;
-        },
-        options.deadlineMs - Date.now(),
-        250,
-        () => "Update trial did not settle",
-      );
-    }
+    const { trial } = await waitForQaTransportCondition(
+      async () => {
+        let current = await readFreshTrial();
+        for (const id of accepted) {
+          if (
+            current?.runId === id &&
+            (options.expected === "preparation" || current.phase === "rolled-back")
+          ) {
+            continue;
+          }
+          // update.run acknowledges admission before staging. Only follow requests in this attempt.
+          const { run } = runResponse.parse(
+            await gateway.call(
+              "update.runs.get",
+              { runId: id },
+              { deadlineMs: options.deadlineMs },
+            ),
+          );
+          if (!run || run.phase !== "finished") {
+            return null;
+          }
+          assert.equal(run.runId, id, "Gateway returned a different update run");
+          // The launcher can finish between our first filesystem read and the terminal RPC response.
+          current = await readFreshTrial();
+          if (run.status === "skipped" && run.reason === "already-current") {
+            assert.notEqual(current?.runId, id, "Already-current update started a release trial");
+            continue;
+          }
+          assert(
+            current?.runId === id,
+            `Update ${id} ${run.status} without a matching launcher trial`,
+          );
+          if (current.phase !== "rolled-back") {
+            assert.equal(run.status, "succeeded", `Update ${id} did not succeed`);
+          }
+        }
+        if (first) {
+          assert.equal(current?.runId, first.runId, "Launcher replaced the observed update trial");
+        }
+        if (!current) {
+          assert(!options.expected, "No new release trial for the expected update outcome");
+        }
+        if (
+          !current ||
+          options.expected === "preparation" ||
+          ["committed", "rolled-back"].includes(current.phase)
+        ) {
+          return { trial: current };
+        }
+        return null;
+      },
+      options.deadlineMs - Date.now(),
+      250,
+      () => "Update did not settle",
+    );
     if (options.expected !== "rollback") {
-      assert.notEqual(trial.phase, "rolled-back", "Update trial rolled back");
+      assert.notEqual(trial?.phase, "rolled-back", "Update trial rolled back");
     }
     const archive = gateway.runtimeEnv.OPENCLAW_CURRENT_PACKAGE_TGZ;
     assert(archive, "Cannot verify this update without the selected candidate package");
@@ -66,6 +130,7 @@ export async function observeQaGatewayUpdate(
     );
     const candidate = candidateIdentity.parse(JSON.parse(stdout));
     if (options.expected === "rollback") {
+      assert(trial, "Missing expected rollback trial");
       assert.equal(trial.buildId, candidate.buildId, "Launcher rolled back a different candidate");
       assert.equal(trial.phase, "rolled-back", "Expected an update rollback");
       assert.equal(trial.outcome?.status, "rolled-back", "Missing expected rollback outcome");
@@ -84,12 +149,13 @@ export async function observeQaGatewayUpdate(
       return;
     }
     if (options.expected === "preparation") {
+      assert(trial, "Missing expected preparation trial");
       assert.equal(trial.phase, "pending", "Expected a prepared release, not an activated update");
       assert.equal(trial.buildId, candidate.buildId, "Updater prepared a different build");
       return;
     }
     await gateway.call("health", {}, { deadlineMs: options.deadlineMs });
-    assertServingUpdate(candidate.buildId, gateway.evidenceIdentity?.buildId, trial);
+    assertServingUpdate(candidate.buildId, gateway.evidenceIdentity?.buildId, trial ?? undefined);
     assert.equal(
       gateway.evidenceIdentity?.version,
       candidate.version,

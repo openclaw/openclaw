@@ -15,21 +15,37 @@ it("does not accept a launcher and Gateway that agree on the wrong same-version 
     );
     const archive = path.join(state, "selected.tgz");
     execFileSync("tar", ["-czf", archive, "-C", state, "package"]);
-    const verify = await observeQaGatewayUpdate({
+    const acceptedUpdateRunIds: string[] = [];
+    let record = { runId: "accepted", phase: "finished", status: "succeeded", reason: "" };
+    const gateway = {
       runtimeEnv: { OPENCLAW_STATE_DIR: state, OPENCLAW_CURRENT_PACKAGE_TGZ: archive },
       evidenceIdentity: { version: "fixture", protocol: 3, buildId: "other" },
-      call: async () => ({}),
-    });
+      acceptedUpdateRunIds,
+      call: async (method: string) => (method === "update.runs.get" ? { run: record } : {}),
+    };
+    const verify = await observeQaGatewayUpdate(gateway);
     const deadlineMs = Date.now() + 15_000;
     await expect(verify({ deadlineMs, expected: "rollback" })).rejects.toThrow(
       "No new release trial",
     );
+    acceptedUpdateRunIds.push("accepted");
+    await expect(verify({ deadlineMs })).rejects.toThrow(
+      "succeeded without a matching launcher trial",
+    );
+    record = { ...record, status: "skipped", reason: "already-current" };
+    await expect(verify({ deadlineMs })).rejects.toThrow(
+      "Gateway is not serving the candidate build",
+    );
+    gateway.evidenceIdentity.buildId = "selected";
+    await verify({ deadlineMs });
+    gateway.evidenceIdentity.buildId = "other";
+    record = { ...record, status: "succeeded", reason: "" };
     const releases = path.join(state, "git-install/releases");
     await fs.mkdir(releases, { recursive: true });
     await fs.writeFile(
       path.join(releases, ".trial"),
       JSON.stringify({
-        runId: "fresh",
+        runId: "accepted",
         phase: "committed",
         buildId: "other",
         outcome: { status: "succeeded" },
