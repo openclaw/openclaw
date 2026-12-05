@@ -3,6 +3,7 @@ import { stableStringify } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMcpStructuredContentMirrorMatcher } from "./mcp-structured-mirror.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { isToolResultError } from "./tool-result-error.js";
 import { toToolSearchJsonSafe } from "./tool-search-json.js";
 
@@ -24,7 +25,7 @@ export function setMcpCodeModeGuestResultFromAgentResult(
 ): AgentToolResult<unknown> {
   return setMcpCodeModeGuestResult(result, {
     content: result.content,
-    isError: isToolResultError(result),
+    isError: readToolExecutionRefusal(result) !== undefined || isToolResultError(result),
   });
 }
 
