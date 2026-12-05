@@ -26,8 +26,13 @@ import {
   readSessionEntriesFromStoreInWorker,
   withSessionEntryReadOnlyInWorker,
   withSessionEntriesFromStoreInWorker,
+  withSessionEntriesFromStoresInWorker,
 } from "../../config/sessions/session-entry-read-runtime.js";
-import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
+import type {
+  PreparedSessionEntryWorkerRead,
+  SessionEntryCohortReader,
+  SessionEntryWorkerRead,
+} from "../../config/sessions/session-entry-read-runtime.types.js";
 import { assertCapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import {
@@ -351,6 +356,79 @@ export async function withSandboxRuntimeStatusInWorker<T>(
       return result;
     },
   );
+}
+
+/** Read the run and policy rows for one collect decision after all its stores are admitted. */
+export function readSandboxRuntimeStatusesForDelivery(
+  requests: readonly Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">[],
+  env: NodeJS.ProcessEnv,
+  assertCurrent: () => void,
+) {
+  assertCurrent();
+  const inputs: Array<SessionEntryWorkerRead & { sessionKeys: string[] }> = [];
+  const selectRow = (classification: ReturnType<typeof resolveSandboxClassification>) => {
+    const { cfg, classificationAgentId: agentId, comparableSessionKey } = classification;
+    const sessionKey = resolveSqliteSessionKey(comparableSessionKey, agentId);
+    const storePath = resolveSessionStorePathCore(cfg?.session?.store, { agentId, env });
+    const memory = captureSessionActorStorageOwner(
+      { agentId, sessionKey, storePath, env },
+      { assertCurrent, authorize() {} },
+    );
+    if (memory) {
+      return () => readCapturedSessionActorEntry(memory, sessionKey);
+    }
+    let index = inputs.findIndex(
+      (input) => input.agentId === agentId && input.storePath === storePath,
+    );
+    if (index === -1) {
+      index =
+        inputs.push({
+          agentId,
+          storePath,
+          env,
+          sessionKeys: [],
+          projection: "exact",
+          snapshotFields: [],
+        }) - 1;
+    }
+    inputs[index]!.sessionKeys.push(
+      normalizeStoreSessionKey(sessionKey),
+      ...collectSessionEntryLookupKeys(sessionKey),
+    );
+    return (reads: readonly PreparedSessionEntryWorkerRead[]) =>
+      resolveSessionEntryCandidates({
+        entries: reads[index]!.result.entries,
+        sessionKey,
+        canonicalKeys: true,
+      }).existing?.entry;
+  };
+  const project = requests.map((params) => {
+    const classification = resolveSandboxClassification(params);
+    const { cfg, agentId, sessionKey, classificationSessionKey } = classification;
+    const own =
+      !params.grant && sessionKey && sessionKey !== classificationSessionKey
+        ? selectRow(resolveSandboxClassification({ cfg, agentId, sessionKey }))
+        : undefined;
+    const policy = classificationSessionKey ? selectRow(classification) : undefined;
+    return (reads: readonly PreparedSessionEntryWorkerRead[]) =>
+      resolveSandboxRuntimeStatusForClassification(
+        {
+          ...params,
+          grant: own
+            ? resolveSessionSandboxGrant({ cfg, agentId, sessionKey, entry: own(reads) })
+            : params.grant,
+          preparedSessionEntry: policy?.(reads) ?? null,
+        },
+        classification,
+      );
+  });
+  const classify = (reads: readonly PreparedSessionEntryWorkerRead[]) => {
+    assertCurrent();
+    return project.map((select) => select(reads));
+  };
+  return inputs.length
+    ? withSessionEntriesFromStoresInWorker(inputs, classify, { ordered: true })
+    : Promise.resolve(classify([]));
 }
 
 /** Classifies durable canonical keys without admitting the same store once per session. */
