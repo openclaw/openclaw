@@ -117,18 +117,18 @@ export type AiTransformTransportMessages = (
   },
 ) => Context["messages"];
 
-/** Strict-tool policy inputs for OpenAI-compatible routes. */
-export interface OpenAIStrictToolSettingOptions {
-  transport?: "stream" | "websocket";
-  supportsStrictMode?: boolean;
-}
-
 export type AiInlineTextBlock = { type: "text"; text: string };
 export type AiInlineImageBlock = { type: "image"; data: string; mimeType: string };
 export type AiInlineContentBlock = AiInlineTextBlock | AiInlineImageBlock;
 type AnthropicInlineContentNormalizer = (
   content: readonly AiInlineContentBlock[],
 ) => Promise<AiInlineContentBlock[]>;
+
+export type ModelFetchOptions = {
+  sanitizeSse?: boolean;
+  onSseComment?: () => void;
+  formatJsonSseData?: (data: string) => string;
+};
 
 /** Narrow host ports consumed by the built-in provider adapters. */
 export interface AiTransportHost {
@@ -143,7 +143,7 @@ export interface AiTransportHost {
   buildModelFetch(
     model: Model,
     timeoutMs?: number,
-    options?: { sanitizeSse?: boolean; onSseComment?: () => void },
+    options?: ModelFetchOptions,
   ): typeof fetch | undefined;
   /** Resolves host-owned process-local secret sentinel substrings immediately before egress. */
   resolveSecretSentinel(value: string): string;
@@ -153,14 +153,6 @@ export interface AiTransportHost {
   redactToolPayloadText(text: string): string;
   /** Normalizes Anthropic inline image blocks before provider payload construction. */
   normalizeAnthropicInlineContentBlocks?: AnthropicInlineContentNormalizer;
-  /**
-   * Resolves the host strict-tool default for OpenAI-compatible routes.
-   * undefined lets the request omit the strict flag entirely.
-   */
-  resolveOpenAIStrictToolSetting(
-    model: Pick<Model, "provider" | "api" | "baseUrl" | "id"> & { compat?: unknown },
-    options?: OpenAIStrictToolSettingOptions,
-  ): boolean | undefined;
   /** Provider-plugin operations required by the generic package transports. */
   plugin: AiTransportPluginHost;
   /** Builds provider-owned Copilot compatibility headers for one message turn. */
@@ -179,6 +171,8 @@ export interface AiTransportHost {
     precedence?: "caller-wins" | "defaults-win";
     model?: object;
   }): ModelRequestHeaders | undefined;
+  /** Whether this resolved route runs a self-hosted model on a local endpoint. */
+  isLocalGenerationModel?(model: Model, responseModel?: string): boolean;
   /** Returns the host-configured request timeout attached to a model. */
   resolveModelRequestTimeoutMs(model: Model): number | undefined;
   /** With scope "fetch", requires guarded fetch dispatch; native WebSockets must also exclude it. */
@@ -244,8 +238,6 @@ const inertAiTransportHost: ActiveAiTransportHost = {
   resolveSecretSentinel: (value) => value,
   redactToolPayloadText: (text) => text,
   normalizeAnthropicInlineContentBlocks: async (content) => [...content],
-  resolveOpenAIStrictToolSetting: (_model, options) =>
-    options?.supportsStrictMode ? false : undefined,
   plugin: {
     resolveProviderStream: () => undefined,
     resolveTransportTurnState: () => undefined,

@@ -1,18 +1,13 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { stripInboundMetadata } from "../../../../src/auto-reply/reply/strip-inbound-meta.js";
 import { resolveToolUseId } from "../../../../src/chat/tool-content.js";
-import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
-import { markdownVisibleText } from "../../components/markdown-visible-text.ts";
 import type { ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractTextCached, readTranscriptMediaEntries } from "../../lib/chat/message-extract.ts";
 import {
   canvasPreviewsMatch,
   readCanvasContentPreview,
   normalizeRoleForGrouping,
-  normalizeMessage,
 } from "../../lib/chat/message-normalizer.ts";
 import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import {
@@ -20,14 +15,6 @@ import {
   extractToolPreview,
   type CanvasToolPreview,
 } from "../../lib/chat/tool-cards.ts";
-import { stripThinkingTags } from "../../lib/strip-thinking-tags.ts";
-import { phraseQueryPattern } from "../../lib/text-match.ts";
-import {
-  messageRecoveryKey,
-  resolveFullMessageRecovery,
-  type ChatMessageRecovery,
-} from "./chat-message-recovery.ts";
-import { subagentCompletionText } from "./chat-spawned-subagent.ts";
 import { chatItemStartsUserTurn, safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { copyLiveTerminalIdentity } from "./terminal-message-identity.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -75,66 +62,6 @@ export function appendCanvasBlockToAssistantMessage(
   };
   copyLiveTerminalIdentity(message, projection);
   return projection;
-}
-
-export function createChatSearchMatcher(
-  query: string,
-  recovery?: ChatMessageRecovery,
-): (message: unknown) => boolean {
-  const normalizedQuery = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
-  if (!normalizedQuery) {
-    return () => true;
-  }
-  const phrase = phraseQueryPattern(query);
-  const sourceMatches = (markdown: string | null) =>
-    normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);
-  return (message) => {
-    const completions = messageSubagentCompletions(message);
-    if (
-      completions.length &&
-      (sourceMatches(completions.map((entry) => entry.label ?? "").join("\n")) ||
-        sourceMatches(subagentCompletionText(completions)))
-    ) {
-      return true;
-    }
-    const role = recovery ? normalizeRoleForGrouping(normalizeMessage(message).role) : "";
-    const expansion = recovery
-      ? resolveFullMessageRecovery(message, role, {
-          displayFacts: recovery.displayFacts,
-          canFetchFullMessage: recovery.canFetchFullMessage ?? true,
-          getAssistantMessageExpansion: (id) =>
-            recovery.messages.get(messageRecoveryKey(recovery.agentId, id)),
-        })?.state
-      : undefined;
-    // Keep source syntax and link destinations searchable, then compare the same
-    // display preparation used by message rendering.
-    if (expansion?.status === "loaded") {
-      const markdown =
-        role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;
-      const recovered = expansion.message ? prepareChatMessageRender(expansion.message) : undefined;
-      return (
-        sourceMatches(markdown) ||
-        (phrase !== null &&
-          markdownVisibleText(expansion, markdown, {
-            mode: "document",
-            humanMentions:
-              recovered?.displayMarkdown === markdown ? recovered.humanMentions : undefined,
-            assistantTranscriptRoleHeaders: role === "assistant",
-          }).search(phrase) >= 0)
-      );
-    }
-    if (sourceMatches(extractTextCached(message))) {
-      return true;
-    }
-    const prepared = prepareChatMessageRender(message);
-    return (
-      phrase !== null &&
-      markdownVisibleText(message, prepared.displayMarkdown, {
-        humanMentions: prepared.humanMentions,
-        assistantTranscriptRoleHeaders: prepared.normalizedMessage.role === "assistant",
-      }).search(phrase) >= 0
-    );
-  };
 }
 
 type ChatMessagePreview = NonNullable<ReturnType<typeof readChatMessagePreview>>;
@@ -419,11 +346,22 @@ export function rawMessageTimestamp(message: unknown): number | null {
   return asFiniteNumber(asRecord(message)?.timestamp) ?? null;
 }
 
+export function buildActivityBoundary(item: Extract<ChatItem, { kind: "message" }>): ChatItem {
+  return {
+    kind: "notice",
+    key: `activity-boundary:${item.key}`,
+    text: "",
+    timestamp: rawMessageTimestamp(item.message) ?? 0,
+    activityBoundary: true,
+  };
+}
+
 function chatItemTimestamp(item: ChatItem): number | null {
   switch (item.kind) {
     case "message":
       return rawMessageTimestamp(item.message);
     case "divider":
+    case "compaction":
     case "notice":
       return item.timestamp;
     case "stream":
@@ -450,7 +388,7 @@ export function timestampAfterVisibleItems(items: ChatItem[], desiredTimestamp: 
 // (history, queued sends, canvas previews, etc.) by visible timestamp. Stable
 // rows keep their relative order; only tool cards and stream segments are
 // repositioned. This avoids reordering optimistic user bubbles or final
-// assistant replies when their timestamps come from different clocks (#112943).
+// assistant replies when their timestamps come from different clocks.
 export type TurnInsertionBounds = { afterKey?: string; beforeKey?: string };
 
 export type ChatProjection<Item extends ChatItem = ChatItem> = {

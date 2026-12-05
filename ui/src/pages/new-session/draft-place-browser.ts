@@ -173,7 +173,7 @@ export class DraftPlaceBrowser {
       canCallGatewayMethod(
         this.read().context?.gateway.snapshot,
         "projects.searchRemote",
-        "operator.read",
+        "operator.write",
       ),
       this.#projectSearchTimer ? this.#debouncedProjectQuery : this.#projectQueryValue.trim(),
       this.gateway.connectionEpoch,
@@ -492,7 +492,7 @@ export class DraftPlaceBrowser {
       !this.gateway.connected ||
       !this.gateway.client ||
       !context ||
-      (!canCallGatewayMethod(context.gateway.snapshot, "projects.searchRemote", "operator.read") &&
+      (!canCallGatewayMethod(context.gateway.snapshot, "projects.searchRemote", "operator.write") &&
         this.repositorySources.length === 0)
     ) {
       this.callbacks.changed();
@@ -506,13 +506,7 @@ export class DraftPlaceBrowser {
         return;
       }
       this.#debouncedProjectQuery = normalized;
-      this.#searchProjects([
-        client,
-        canCallGatewayMethod(context.gateway.snapshot, "projects.searchRemote", "operator.read"),
-        normalized,
-        connectionEpoch,
-        JSON.stringify(this.repositorySources),
-      ]);
+      this.#searchProjects();
       this.callbacks.changed();
     }, PICKER_INPUT_DEBOUNCE_MS);
     this.callbacks.changed();

@@ -57,6 +57,7 @@ export async function finalizeCompletedCronRunOutcomes(
           nowMs: state.deps.nowMs(),
           defaultAgentId: state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
           cronConfig: state.deps.cronConfig,
+          userTimezone: state.deps.resolveUserTimezone?.(),
           outcomes: outcomes.map(
             ({
               activeJobMarker,

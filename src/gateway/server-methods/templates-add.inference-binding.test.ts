@@ -318,10 +318,10 @@ it.each([false, true])(
           agentDir: resolveAgentDir(fixture.getConfig(), agentId),
         });
         try {
-          await authority.revalidate();
-          authority.assertCurrent();
+          await authority?.revalidate();
+          expect(authority?.assertCurrent).not.toThrow();
         } finally {
-          authority.dispose();
+          authority?.dispose();
         }
       });
     });

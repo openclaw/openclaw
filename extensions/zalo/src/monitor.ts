@@ -11,6 +11,7 @@ import type {
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pairing";
+import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
@@ -43,7 +44,7 @@ import {
   type ZaloMessage,
   type ZaloUpdate,
 } from "./api.js";
-import { normalizeZaloAllowEntry, resolveZaloRuntimeGroupPolicy } from "./group-access.js";
+import { resolveZaloRuntimeGroupPolicy, zaloIngressIdentity } from "./group-access.js";
 import type { ZaloRuntimeEnv, ZaloStatusSink } from "./monitor.types.js";
 import {
   prepareHostedZaloMediaUrl,
@@ -269,12 +270,7 @@ async function authorizeZaloMessage(
     await core.channel.inbound.ingress.resolveStable({
       channelId: "zalo",
       accountId: account.accountId,
-      identity: {
-        key: "zalo-user-id",
-        normalize: normalizeZaloAllowEntry,
-        sensitivity: "pii",
-        entryIdPrefix: "zalo-entry",
-      },
+      identity: zaloIngressIdentity,
       cfg: config,
       readStoreAllowFrom: async () => await pairing.readAllowFromStore(),
       subject: { stableId: senderId },
@@ -724,12 +720,29 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
       stopHandlers.push(unregisterHostedMediaRoute);
     }
 
+    const startIngress = async () => {
+      const { createZaloWebhookIngress } = (await import("./webhook-spool.js"))
+        .zaloWebhookIngressRuntime;
+      const ingress = createZaloWebhookIngress({
+        accountId: account.accountId,
+        mode,
+        runtime,
+        deliver: async (update, turnAdoptionLifecycle) => {
+          if (useWebhook) {
+            statusSink?.({ lastInboundAt: Date.now() });
+          }
+          await processUpdate({ ...processingContext, update, turnAdoptionLifecycle });
+        },
+      });
+      ingress.start();
+      stopIngress = ingress.stop;
+      return ingress;
+    };
+
     if (useWebhook) {
       const { registerZaloWebhookTarget, handleZaloWebhookRequest } = (
         await import("./monitor.webhook.js")
       ).zaloWebhookRuntime;
-      const { createZaloWebhookIngress } = (await import("./webhook-spool.js"))
-        .zaloWebhookIngressRuntime;
       if (!effectiveWebhookUrl || !webhookSecret) {
         throw new Error("Zalo webhookUrl and webhookSecret are required for webhook mode");
       }
@@ -748,20 +761,7 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
       runtime.log?.(
         `[${account.accountId}] Zalo configuring webhook path=${path} target=${describeWebhookTarget(effectiveWebhookUrl)}`,
       );
-      const ingress = createZaloWebhookIngress({
-        accountId: account.accountId,
-        runtime,
-        deliver: async (update, turnAdoptionLifecycle) => {
-          statusSink?.({ lastInboundAt: Date.now() });
-          await processUpdate({
-            ...processingContext,
-            update,
-            turnAdoptionLifecycle,
-          });
-        },
-      });
-      ingress.start();
-      stopIngress = ingress.stop;
+      const ingress = await startIngress();
       const unregister = registerZaloWebhookTarget(
         {
           account,
@@ -836,6 +836,8 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
       }
     }
 
+    const ingress = await startIngress();
+    let lastReceipt = 0;
     const pollTimeout = 30;
 
     runtime.log?.(
@@ -861,10 +863,19 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
         }
         if (response.ok && response.result) {
           statusSink?.({ lastInboundAt: Date.now() });
-          await processUpdate({
-            update: response.result,
-            ...processingContext,
-          });
+          const update = response.result;
+          const isText =
+            update.event_name === "message.text.received" ||
+            update.event_name === "message.unsupported.received";
+          // Stop is only meaningful now; never replay it against a later turn.
+          // Dispatch still owns sender and command authorization.
+          if (isText && isAbortRequestText(update.message?.text)) {
+            await ingress.dispatchDirect(() => processUpdate({ ...processingContext, update }));
+          } else if (update.message) {
+            // The queue breaks equal receipt times by message ID, not poll order.
+            lastReceipt = Math.max(Date.now(), lastReceipt + 1);
+            await ingress.accept(JSON.stringify(update), lastReceipt);
+          }
         }
       } catch (err) {
         if (err instanceof ZaloApiError && err.isPollingTimeout) {
@@ -903,5 +914,3 @@ export async function monitorZaloProvider(options: ZaloMonitorOptions): Promise<
     runtime.log?.(`[${account.accountId}] Zalo provider stopped mode=${mode}`);
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

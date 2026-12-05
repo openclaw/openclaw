@@ -47,7 +47,7 @@ export async function ensureLoadedForRead(state: CronServiceState) {
   if (!state.store || state.schedulerStarted) {
     return;
   }
-  // Read repair is row-owned and never advances a past-due slot (#16156).
+  // Read repair is row-owned and never advances a past-due slot.
   await recomputeUnownedCronSchedules(state);
 }
 

@@ -245,7 +245,7 @@ async function inspectJob(
   const rawPath = field("path");
   const plistPath = rawPath?.startsWith("/") ? rawPath : undefined;
   const args = job.arguments ?? [];
-  const environment = job.environment;
+  const environment = job.environment ?? "";
   // launchd also injects the `inherited environment` and `default environment`
   // blocks into the process; a shell reads BASH_ENV/SHELLOPTS from any of them.
   const environmentBlocks = job.environmentBlocks;

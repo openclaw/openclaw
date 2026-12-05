@@ -34,7 +34,7 @@ export type ClawHubDetailReceipt = {
   completion: ReturnType<typeof loadClawHubDetail>;
 };
 
-export type SkillsStatusFilter = "all" | "ready" | "needs-setup" | "disabled";
+export type SkillsStatusFilter = "all" | "ready" | "needs-setup" | "disabled" | "missing-files";
 
 export type SkillsPresentation = {
   skillsFilter: string;
@@ -57,7 +57,7 @@ export type SkillsProps = {
   readCategories: () => SkillCategoryDirectory | null;
   onRetryCategories: () => void;
   onCategoryChange: (category: SkillsPresentation["clawhubCategory"]) => void;
-  hasNextPage: boolean;
+  nextPage: { cursor: string; initial: boolean } | null;
   onLoadMore: () => void;
   clawhubSearchEpoch: number;
   surface?: "discovery" | "settings";
@@ -90,6 +90,8 @@ export type SkillsProps = {
   onInstall: (skillKey: string, name: string, installId: string) => void;
   /** Where a skill page's first crumb leads: the list it was opened from. */
   listHref: string;
+  installedHref: (skillKey: string) => string;
+  clawHubHref: (ref: string) => string;
   /** Opens an installed skill's page. */
   onDetailOpen: (skillKey: string) => void;
   /** Leaves a skill page for the list it was opened from. */

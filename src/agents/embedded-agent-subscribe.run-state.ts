@@ -208,8 +208,7 @@ export class EmbeddedAgentSubscribeState {
   pendingEventChain: Promise<void> | null = null;
 
   messagingToolSentTexts: string[] = [];
-  messagingToolSentTextsNormalized: string[] = [];
-  currentSourceMessagingToolSentTextsNormalized: string[] = [];
+  currentSourceMessagingToolSentTexts: Array<{ text: string; normalized: string }> = [];
   currentSourceMessagingToolHeldPartial?: string = undefined;
   messagingToolSentTargets: MessagingToolSend[] = [];
   messagingToolSentMediaUrls: string[] = [];
@@ -217,10 +216,6 @@ export class EmbeddedAgentSubscribeState {
   messageToolOnlySourceReplyDelivered = false;
   declare sourceReplyDelivered?: true;
   sourceReplyDeliveryState?: ReplyDeliveryState = "missing";
-  /** Whether the current provider turn's finished tools were only complete source progress. */
-  declare turnToolsOnlySourceProgress?: boolean;
-  /** The same fact for the latest provider turn that finished any tool. */
-  declare lastToolTurnOnlySourceProgress?: boolean;
   successfulCronAdds = 0;
   pendingToolMediaUrls: string[];
   pendingToolMediaAttachments?: ReplyMediaAttachment[];

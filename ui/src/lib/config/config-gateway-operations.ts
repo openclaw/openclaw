@@ -152,8 +152,10 @@ export type ConfigWriteCoordinatorContext = {
   resetLoads: () => void;
   resetConfigLoad: () => void;
   refreshConnectionState: (
-    beforeApplySnapshot?: () => void,
-    preservePendingChanges?: boolean,
+    options?: Pick<
+      ConfigLoadOptions,
+      "background" | "beforeApplySnapshot" | "preservePendingChanges"
+    >,
   ) => Promise<boolean>;
   canCallConfigMethod: (method: ConfigMethod) => boolean;
   appliedRefresh: AppliedConfigRefresh;

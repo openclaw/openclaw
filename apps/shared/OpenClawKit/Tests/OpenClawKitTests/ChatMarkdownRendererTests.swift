@@ -3,6 +3,19 @@ import Testing
 @testable import OpenClawChatUI
 
 struct ChatMarkdownRendererTests {
+    @Test @MainActor func `drawn streaming reveal keeps linked prose on the attributed path`() {
+        let mixed = ChatMarkdownProse(markdown: "Plain **bold** שלום é مرحبًا", isComplete: false, preparesReveal: true)
+        #expect(mixed.supportsDrawnReveal)
+        #expect(mixed.tail.compactMap(\.wordRange) == chatStreamingWordRanges(in: mixed.plainText))
+
+        // A link in the already revealed prefix still needs its interaction and style.
+        let linked = ChatMarkdownProse(
+            markdown: "[Guide](https://example.com) " + String(repeating: "more ", count: 25) + "end",
+            isComplete: false,
+            preparesReveal: true)
+        #expect(!linked.supportsDrawnReveal)
+    }
+
     @Test @MainActor func `retained preparation follows completion and late reference definitions`() throws {
         let preparation = ChatMarkdownPreparation()
         let fence = "```swift\nlet value = 1"

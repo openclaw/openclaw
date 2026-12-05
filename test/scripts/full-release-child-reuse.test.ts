@@ -259,6 +259,28 @@ async function fixture(
 }
 
 describe("independent release child reuse", () => {
+  it("does not reuse a successful stable client workflow without its required gate", async () => {
+    const data = await fixture("stableClientCompatibility", { target_sha: TARGET });
+    expect(await discoverReusableReleaseChild(data.request, data.deps)).toBeNull();
+    data.jobs[1]!.name = "Verify stable client compatibility";
+    data.receipt.jobs.find((job) => job.name === "resolve target")!.name =
+      "Verify stable client compatibility";
+    data.receipt.jobs.sort(compareReleaseJobsByName);
+    data.receipt.compositeJobsSha256 = jsonDigest({
+      effectiveRunAttempt: data.receipt.effectiveRunAttempt,
+      plannedRunAttempt: data.receipt.plannedRunAttempt,
+      jobs: data.receipt.jobs,
+    });
+    await data.seal();
+    expect(await discoverReusableReleaseChild(data.request, data.deps)).toMatchObject({
+      role: "stableClientCompatibility",
+      inputs: { target_sha: TARGET },
+    });
+    await expect(
+      discoverReusableReleaseChild({ ...data.request, inputs: { target_ref: TARGET } }, data.deps),
+    ).rejects.toThrow(/target_sha/);
+  });
+
   it("reuses authenticated child evidence across changes to the child workflow and test harness", async () => {
     const data = await fixture();
     const request = {
@@ -1153,4 +1175,53 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(archivePath)}));
       clock?.mockRestore();
     }
   });
+});
+
+it("refuses fresh dispatch when a waiver expects reusable evidence that is unavailable", () => {
+  const directory = tempDirs.make("waived-reuse-miss-");
+  writeFileSync(
+    join(directory, "ci.yml"),
+    "on:\n  workflow_dispatch:\n    inputs:\n      target_ref:\n        type: string\n",
+  );
+  // Every GitHub read fails, as when evidence lookup breaks mid-release.
+  writeFileSync(join(directory, "gh"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+  const waivers = join(directory, "waivers.json");
+  const run = (entries: unknown[]) => {
+    writeFileSync(
+      waivers,
+      JSON.stringify({ schema: "openclaw.release-validation-waivers/v1", waivers: entries }),
+    );
+    return spawnSync(
+      testNodeExecPath,
+      ["scripts/find-reusable-release-child.mjs", "ci.yml", "-f", "target_ref=" + TARGET],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: directory + delimiter + process.env.PATH,
+          CHILD_WORKFLOW_KIND: "ci",
+          CHILD_WORKFLOW_DIRECTORY: directory,
+          OPENCLAW_RELEASE_WAIVERS_PATH: waivers,
+          GITHUB_REPOSITORY: REPOSITORY,
+          TARGET_SHA: TARGET,
+          TARGET_VERSION: "2026.9.23",
+          PARENT_WORKFLOW_SHA: TOOLING,
+          GITHUB_RUN_ID: "900",
+          GITHUB_OUTPUT: join(directory, "output"),
+        },
+      },
+    );
+  };
+  expect(run([]).status).toBe(3);
+  const waived = run([
+    {
+      targetVersion: "2026.9.23",
+      targetSha: TARGET,
+      childRole: "normalCi",
+      jobName: "a synthetic failing test",
+      reason: "Synthetic operator approval",
+    },
+  ]);
+  expect(waived.status, waived.stderr).toBe(4);
+  expect(waived.stderr).toContain("refusing fresh dispatch");
 });

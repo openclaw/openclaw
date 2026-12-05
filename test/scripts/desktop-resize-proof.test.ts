@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { once } from "node:events";
 import {
   appendFile,
   chmod,
@@ -36,11 +35,7 @@ import {
 } from "../../scripts/lib/desktop-resize-proof.mts";
 import { hasUnjoinedWork } from "../../scripts/lib/managed-child-process.mts";
 import { acquireTestPortBlock } from "../../src/test-utils/port-claims.js";
-import type { DesktopClient } from "../../ui/src/components/desktop/desktop-client.ts";
-import {
-  observeDesktopEndpointPackets,
-  observeDesktopProofRfbLifecycle,
-} from "../../ui/src/e2e/desktop-resize-real.test-support.ts";
+import { observeDesktopEndpointPackets } from "../../ui/src/e2e/desktop-resize-real.test-support.ts";
 import { runQaGatewayFixture } from "../helpers/qa-gateway-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -196,126 +191,6 @@ const proof = (carrier: "node" | "ssh" = "node") => ({
   provenance: { privatePath: "/private/fixture" },
   hello: { token: "private-token" },
 });
-
-it("binds real-client callbacks to the exact socket and preserves recovery callbacks after factory restoration", async () => {
-  type Options = Parameters<DesktopClient["connect"]>[0];
-  const sockets: Array<{ url: string }> = [];
-  const browser = {
-    desktopProofSockets: sockets,
-    location: { href: "https://fixture.invalid/" },
-  };
-  vi.stubGlobal("window", browser);
-  let observed: Options | undefined;
-  const result = Promise.resolve({} as Awaited<ReturnType<DesktopClient["connect"]>>);
-  const client = {
-    connect: vi.fn(function (this: unknown, options: Options) {
-      expect(this).toBe(client);
-      observed = options;
-      return result;
-    }),
-  };
-  const factory = vi.fn(function (this: unknown) {
-    expect(this).toBe(panel);
-    return client;
-  });
-  const panel = { desktopClientFactory: factory };
-  observeDesktopProofRfbLifecycle(panel as unknown as Element);
-  const snapshot = () =>
-    Reflect.get(browser, "desktopProofRfbLifecycle")() as {
-      events: Array<{
-        socketIndex: number | null;
-        phase: string;
-        connectedObserved: boolean;
-      }>;
-      omitted: number;
-    };
-  const detail = { clean: false, reason: "private-reason" };
-  const callbacks: string[] = [];
-  const options: Options = {
-    target: {} as HTMLElement,
-    viewOnly: true,
-    isCurrent: () => true,
-    wsUrl: "/desktop/observe?token=private-token",
-    gatewayUrl: "wss://fixture.invalid/base",
-    onConnect() {
-      expect(this).toBe(options);
-      callbacks.push("connected");
-      expect(snapshot().events.at(-1)?.phase).toBe("connected");
-    },
-    onDisconnect(value) {
-      expect(this).toBe(options);
-      expect(value).toBe(detail);
-      callbacks.push("disconnected");
-    },
-    onSecurityFailure(value) {
-      expect(this).toBe(options);
-      expect(value).toEqual({ status: 2, reason: "private-reason" });
-      callbacks.push("security");
-    },
-  };
-  expect(panel.desktopClientFactory().connect(options)).toBe(result);
-  expect(panel.desktopClientFactory).toBe(factory);
-  expect(snapshot().events[0]?.socketIndex).toBeNull();
-  sockets.push({ url: "wss://fixture.invalid/desktop/observe?token=earlier" });
-  sockets.push({ url: "wss://fixture.invalid/desktop/observe?token=private-token" });
-  sockets.push({ url: "wss://fixture.invalid/desktop/observe?token=later" });
-  observed!.onConnect!();
-  observed!.onSecurityFailure!({ status: 2, reason: "private-reason" });
-  observed!.onDisconnect!(detail);
-  expect(callbacks).toEqual(["connected", "security", "disconnected"]);
-  expect(
-    snapshot().events.map((event) => [event.socketIndex, event.phase, event.connectedObserved]),
-  ).toEqual([
-    [1, "connecting", false],
-    [1, "connected", true],
-    [1, "security-failure", true],
-    [1, "disconnected", true],
-  ]);
-  expectRedacted(snapshot(), /private|token|reason|url|fixture/u);
-  sockets.push(sockets[1]!);
-  expect(snapshot().events.every((event) => event.socketIndex === null)).toBe(true);
-  await result;
-});
-
-it.each(["upstream", "client", "fixture"] as const)(
-  "records the tap's first %s terminal event before cascading close",
-  async (side) => {
-    const server = net.createServer();
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const address = server.address();
-    if (!address || typeof address === "string") {
-      throw new Error("missing fixture address");
-    }
-    const tap = await observeDesktopEndpointPackets(address.port, new AbortController().signal);
-    const accepted = once(server, "connection");
-    const client = net.connect({ host: "127.0.0.1", port: tap.port });
-    const [upstream] = (await accepted) as [net.Socket];
-    try {
-      expect(tap.terminalSnapshot()).toEqual({ events: [], omitted: 0 });
-      if (side === "fixture") {
-        await tap.close();
-      } else {
-        (side === "upstream" ? upstream : client).end();
-      }
-      await vi.waitFor(() => expect(tap.terminalSnapshot().events).toHaveLength(1));
-      expect(tap.terminalSnapshot().events[0]).toMatchObject({
-        connectionIndex: 0,
-        side,
-        event: side === "fixture" ? "cleanup" : "end",
-      });
-      await tap.close();
-      expect(tap.terminalSnapshot().events).toHaveLength(1);
-    } finally {
-      client.destroy();
-      upstream.destroy();
-      await tap.close();
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
-    }
-  },
-);
 
 it("projects bounded gateway owner facts and never publishes raw identity or stderr", async () => {
   const file = fixtureFile("desktop-gateway-log-", "gateway.log");

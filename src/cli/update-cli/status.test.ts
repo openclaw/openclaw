@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,6 +11,7 @@ import {
   completeGatewayBootLifecycle,
   beginGatewayBootLifecycle,
 } from "../../infra/gateway-boot-lifecycle.js";
+import { resolveGatewayStateOwnerPath } from "../../infra/gateway-state-owner.js";
 import {
   createSessionSqliteMigrationRun as createMigration,
   updateMigrationManifestTarget as updateMigration,
@@ -29,6 +31,7 @@ import {
 } from "../../infra/update-run-ledger.js";
 import * as reportHealth from "../../infra/update-run-report-health.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../../infra/update-run-timeouts.js";
+import { captureRetainedNativeWorkerSource } from "../../infra/worker-native-lifecycle.js";
 import {
   closeOpenClawStateDatabaseAsync as closeState,
   closeOpenClawStateDatabaseForTest as closeStateForTest,
@@ -36,6 +39,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath as statePathFor } from "../../state/openclaw-state-db.paths.js";
 import { claimOpenClawStateOwnership } from "../../state/openclaw-state-ownership-operations.js";
+import * as packageWriteAccess from "../../update/package-write-access.js";
 import { VERSION } from "../../version.js";
 import * as restartHealthProbe from "../daemon-cli/restart-health-probe.js";
 import * as shared from "./shared.js";
@@ -121,12 +125,28 @@ async function jsonStatus() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.spyOn(packageWriteAccess, "canWriteUpdatePackage").mockResolvedValue(true);
   callGateway.mockReset().mockRejectedValue(new Error("Gateway unavailable"));
   service.readCommand.mockResolvedValue(null);
   service.audit.mockResolvedValue({ ok: true, issues: [] });
   const stateDir = tempDirs.make("openclaw-update-status-");
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
+});
+
+it("names the service-account write refusal and the selected root update command", async () => {
+  vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
+    update: { channel: "beta", auto: { enabled: true } },
+  });
+  vi.mocked(packageWriteAccess.canWriteUpdatePackage).mockResolvedValue(false);
+
+  await textStatus();
+
+  expectOutput(
+    "Automatic core updates cannot apply",
+    "package is not writable by the service account",
+    "sudo openclaw update --yes --tag beta",
+  );
 });
 
 it.each([
@@ -248,7 +268,7 @@ it.each([
       expectOutput("Last update run failed (preflight-no-good-commit)");
       expect(outputText()).not.toContain("Run openclaw update.");
     } else {
-      expectOutput("OpenClaw update failed", "Run openclaw update.");
+      expectOutput("OpenClaw couldn't finish updating", "Run openclaw update.");
     }
   },
 );
@@ -422,33 +442,20 @@ it.each([
   },
 );
 
-it.each([true, false])("shows the Gateway's recorded trust refusal (JSON: %s)", async (json) => {
-  const issue = {
-    channel: "feishu",
-    accountId: "default",
-    kind: "runtime",
-    message:
-      'Plugin "feishu" loaded from "/fixture/plugins-local/feishu/index.js"; installSource="path". Install the official npm package or ClawHub listing.',
-    fix: "resolve the reported channel error, then restart the channel",
-  };
-  callGateway.mockResolvedValue({ statusIssues: [issue] });
+it.each([true, false])(
+  "keeps update status independent of channel connectivity (JSON: %s)",
+  async (json) => {
+    await updateStatus({ json, timeout: "2" });
 
-  await updateStatus({ json, timeout: "2" });
-
-  expect(callGateway).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      method: "channels.status",
-      params: { probe: false, timeoutMs: 2_000 },
-      timeoutMs: 2_000,
-      sharedStateMode: "read-only",
-    }),
-  );
-  if (json) {
-    expect(jsonResult().channelIssues).toEqual([issue]);
-  } else {
-    expectOutput(`Channel feishu default: ${issue.message}`, issue.fix);
-  }
-});
+    expect(callGateway).not.toHaveBeenCalled();
+    if (json) {
+      expect(jsonResult().inspectionErrors ?? []).toEqual([]);
+      expect(jsonResult()).not.toHaveProperty("channelIssues");
+    } else {
+      expect(outputText()).not.toContain("channels unavailable");
+    }
+  },
+);
 
 it.each([true, false])(
   "preserves diagnostics when SQLite history is unsafe (JSON: %s)",
@@ -614,7 +621,7 @@ it.each([false, true])(
     expect(output.includes("Let the current update or repair finish")).toBe(!finished);
     if (!finished) {
       expect(output).toContain("in progress · validating");
-      expect(output.trim()).toMatch(/Check progress with openclaw update status\.$/);
+      expect(output.trim()).toMatch(/run `openclaw update status` in your terminal\.$/);
     }
     expect(await jsonStatus()).toMatchObject({
       availability: { available: true },
@@ -775,6 +782,66 @@ it.each(["none", "active"])(
     expect(getUpdateRun(legacy.runId)).toEqual(expired);
   },
 );
+
+it("reports temporarily unavailable progress during offline maintenance", async () => {
+  vi.spyOn(updateCheck, "checkUpdateStatus").mockResolvedValue({
+    root: "/fixture/openclaw",
+    installKind: "package",
+    packageManager: "npm",
+    registry: { latestVersion: "9999.0.0" },
+  });
+  const selected = path.join(process.env.OPENCLAW_STATE_DIR!, "git-install", "openclaw");
+  await fs.mkdir(selected, { recursive: true });
+  await fs.writeFile(
+    path.join(selected, "package.json"),
+    JSON.stringify({ name: "openclaw", version: "9999.0.1" }),
+  );
+  const run = createUpdateRun({ trigger: "cli" });
+  recordUpdateRunPhase(run.runId, "validating");
+  const databasePath = statePathFor();
+  expect((await jsonStatus()).activeRun).toMatchObject({ runId: run.runId, phase: "validating" });
+  await closeState();
+  const owner = await captureRetainedNativeWorkerSource({
+    runtimeGeneration: undefined,
+  }).captureIndependentResource(
+    new URL("../../state/openclaw-state-read-maintenance.test-support.ts", import.meta.url),
+    { databasePath, kind: "offline" },
+  );
+  let report;
+  let output;
+  try {
+    const ready = once(owner.port, "message");
+    owner.port.postMessage("pid", []);
+    const [pid] = await ready;
+    expect(pid).not.toBe(process.pid);
+    const ownerPath = resolveGatewayStateOwnerPath(databasePath);
+    const before = await fs.readFile(databasePath);
+    report = await jsonStatus();
+    output = await textStatus();
+    expect(report.runStatusError).toContain(`holder PID ${pid}`);
+    expect(output).toContain(`holder PID ${pid}`);
+    expect(JSON.parse(await fs.readFile(ownerPath, "utf8")).pid).toBe(pid);
+    expect((await fs.readFile(databasePath)).equals(before)).toBe(true);
+  } finally {
+    await owner.close();
+  }
+  const released = await jsonStatus();
+  expect(released.activeRun).toMatchObject({ runId: run.runId, phase: "validating" });
+  expect(released.releaseStatus.notice).toContain("update --tag");
+  expect(report).toMatchObject({
+    runStatusPending: "offline-maintenance",
+    availability: { available: true },
+  });
+  expect(report.releaseStatus.notice).toContain("not downgraded");
+  expect(output).toContain("not downgraded");
+  expect(report.releaseStatus.notice).not.toContain("update --tag");
+  expect(output).not.toContain("update --tag");
+  expect(output).not.toContain("Update available");
+  expect(report).not.toHaveProperty("activeRun");
+  expect(report).not.toHaveProperty("lastRun");
+  expect(output).toMatch(/retry after .*finishes/i);
+  expect(JSON.stringify(report) + output).not.toMatch(/stop it first|for update progress, run/i);
+});
 
 it("does not publish partial history when the latest terminal row is unreadable", async () => {
   const now = Date.now();

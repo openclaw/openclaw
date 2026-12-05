@@ -12,6 +12,7 @@ import {
   ControlUiLinkReaderMetadataSchema,
   ControlUiLinkReaderDescriptorSchema,
 } from "./control-ui-link-reader.js";
+import { McpAuthStatusResultSchema } from "./mcp-auth-status.js";
 import { PluginCatalogInstallActionSchema } from "./plugin-catalog-install.js";
 import { PluginSdkDeprecationNoticeSchema } from "./plugin-compatibility.js";
 import { PluginUiCapabilitiesSchema } from "./plugin-control-ui-catalog.js";
@@ -31,7 +32,7 @@ import {
 } from "./plugin-inspection.js";
 import { PluginJsonValueSchema } from "./plugin-json-value.js";
 import { PluginInspectRuntimeRetentionSchema } from "./plugin-retention.js";
-import { NonEmptyString } from "./primitives.js";
+import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
 import { RecommendedPromptsSchema } from "./recommended-prompts.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
@@ -234,8 +235,15 @@ export const PluginCatalogEntrySchema = closedObject({
   removable: Type.Optional(Type.Boolean()),
 });
 
-/** Empty request payload for the cold plugin catalog. */
-export const PluginsListParamsSchema = closedObject({});
+/** Omit projection for the full inventory. */
+export const PluginsListParamsSchema = closedObject({
+  projection: Type.Optional(Type.Literal("names")),
+});
+
+/** The ordered names from the same installed and curated catalog. */
+export const PluginsListNamesResultSchema = closedObject({
+  plugins: Type.Array(closedObject({ name: Type.String() })),
+});
 
 /** Installed and curated plugin catalog visible to the current gateway client. */
 export const PluginsListResultSchema = closedObject({
@@ -497,19 +505,7 @@ export const PluginsInspectResultSchema = closedObject({
     ),
   ),
   /** Stored shared OAuth state for matching plugin-owned, operator-configured HTTP servers. */
-  mcpAuth: Type.Optional(
-    Type.Array(
-      closedObject({
-        serverName: NonEmptyString,
-        state: stringLiteralUnion([
-          "authorized",
-          "requires-authorization",
-          "pending-authorization",
-          "unauthenticated",
-        ]),
-      }),
-    ),
-  ),
+  mcpAuth: Type.Optional(McpAuthStatusResultSchema.properties.servers),
   /** Live cross-session acquisition facts; emitted only for current administrators. */
   runtimeRetention: Type.Optional(Type.Union([PluginInspectRuntimeRetentionSchema, Type.Null()])),
   decisions: Type.Optional(Type.Array(PluginDecisionProviderStatusSchema)),
@@ -535,6 +531,9 @@ export const PluginsInspectResultSchema = closedObject({
 });
 
 const PluginInstallOptions = {
+  /** Chat card that requested the install; resume its conversation after activation. */
+  sessionKey: Type.Optional(ChatSendSessionKeyString),
+  agentId: Type.Optional(NonEmptyString),
   /** False preserves existing enablement policy while installing the source. */
   enable: Type.Optional(Type.Boolean()),
   mode: Type.Optional(stringLiteralUnion(["install", "update"])),

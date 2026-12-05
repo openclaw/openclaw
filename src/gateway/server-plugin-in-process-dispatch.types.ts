@@ -71,6 +71,8 @@ export type DispatchGatewayMethodInProcessOptions = {
   resolveGatewayContext?: GatewayContextResolver;
   prepareDispatchCurrent?: () => Promise<void>;
   sessionMutationCommitGuard?: () => void;
+  /** Captured physical target; refusal must never redirect this mutation to another store. */
+  expectedSessionMutationTarget?: import("./session-sharing-authorization.js").ExpectedSessionMutationTarget;
 };
 
 export type ResolvedInProcessGatewayDispatch = {
@@ -101,4 +103,9 @@ export type OperatorToolGatewayAuthority = {
   assertCurrent?: () => void;
   /** Pure input policy; applies at effects, never settled results or cleanup. */
   assertInputCommitAllowed?: () => void;
+};
+
+/** Private continuation constraints captured by the accepting host owner. */
+export type OperatorContinuationOptions = {
+  retainRequester?: true;
 };

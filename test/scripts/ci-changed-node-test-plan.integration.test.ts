@@ -10,11 +10,11 @@ import {
   createNodeTestShardBundles,
   resolveUiE2ePrTestSelection,
 } from "../../scripts/lib/ci-node-test-plan.mts";
+import { PR_PROTECTED_RUNTIME_TEST_FILES } from "../../scripts/lib/ci-proof-test-inventory.mts";
 import {
   isReleaseOnlyRuntimeTestFile,
   listPrExemptRuntimeTestFiles,
-  PR_PROTECTED_RUNTIME_TEST_FILES,
-} from "../../scripts/lib/ci-proof-test-inventory.mts";
+} from "../../scripts/lib/ci-test-tier-policy.mts";
 import { resolveAffectedTestsFromImportGraph } from "../../scripts/test-projects.test-support.mts";
 import { fallbackGroups, selectedFiles } from "./ci-changed-node-test-plan.test-support.js";
 
@@ -52,6 +52,8 @@ it("keeps the aggressive fixed smoke within two Node rows", () => {
 });
 
 it("keeps the hybrid hourly plan within the main-tier cap", () => {
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
   const workerRows = createNodeWorkerE2eTestShards();
   const hourly = [
     ...createNodeTestShardBundles({
@@ -69,6 +71,9 @@ it("keeps the hybrid hourly plan within the main-tier cap", () => {
   ];
   expect(hourly.filter((job) => !job.requiresDist).length).toBeLessThanOrEqual(77);
   expect(hourly.length).toBeLessThanOrEqual(79);
+  expect(
+    hourly.every((job) => (job.predictedSeconds ?? 0) <= (job.timeoutMinutes ?? 60) * 60),
+  ).toBe(true);
 });
 
 it.each(["test/scripts/bench-gateway-installed.test.ts", "scripts/bench-gateway-startup.ts"])(
@@ -133,8 +138,8 @@ it.each(["packages/markdown-core/src/render-aware-chunking.ts"])(
   },
 );
 
-// #170662 moved transcript layout completion to a microtask. PR selection omitted
-// these mocked-Gateway cases, so the resulting renderer freeze first failed on main.
+// Moving transcript layout completion to a microtask can freeze the renderer. PR selection omitted
+// these mocked-Gateway cases, so the regression first surfaced on main.
 it.each([
   {
     name: "the #170662 diff",
@@ -212,7 +217,7 @@ it.each(["node", "bun-all"])("keeps exact UI and core owners with %s timings", (
 });
 
 it("keeps new-plugin, core, and manifest changes within the complete PR matrix cap", () => {
-  // Minimal representatives of the #159879 diff: global, new-plugin, catalog,
+  // Representative changes for the global, new-plugin, catalog,
   // core-source, explicit-test, and generated-tooling routes.
   const changedPaths = [
     "package.json",
@@ -258,8 +263,8 @@ it("keeps new-plugin, core, and manifest changes within the complete PR matrix c
   ).toBe(true);
 });
 
-// #204111 and #204180 changed these owners with green PR CI. Their prompt-cache and compaction
-// behavior tests sit 3-10 imports away and first failed on scheduled main (#204252).
+// Prompt-cache and compaction behavior tests sit 3-10 imports from these owners.
+// Direct-import selection missed their regressions until scheduled main CI.
 it.each([
   "src/agents/embedded-agent-runner/run/request-boundary-compaction.ts",
   "src/agents/embedded-agent-runner/run/attempt-prompt-submit.ts",
@@ -302,8 +307,8 @@ it.each([
   expect(importers.filter((file) => !selected.has(file))).toEqual([]);
 });
 
-// #204265 changed src/sessions/owed.ts with green PR CI; the exec completion tests in src/agents
-// that deliver its rows first failed on scheduled main.
+// Changes to src/sessions/owed.ts must select the exec completion tests in src/agents
+// that deliver its rows.
 it("selects the exec completion tests when the owed-result owner changes", () => {
   const selected = new Set(
     resolveChangedNodeTestTargets(["src/sessions/owed.ts"], {
@@ -322,4 +327,26 @@ it("selects the exec completion tests when the owed-result owner changes", () =>
   ]) {
     expect(selected.has(test), test).toBe(true);
   }
+});
+
+it("keeps reset-fork coverage when the parent-fork transcript owner changes", () => {
+  const source = "src/config/sessions/session-accessor.sqlite-parent-fork.ts";
+  const ownerTest = "src/config/sessions/session-accessor.parent-fork.test.ts";
+  const resetFork = "src/gateway/server.sessions.create.fork-search.test.ts";
+  const options = {
+    selectionMode: "aggressive" as const,
+    includePrExemptRuntimeTests: false,
+    includeReleaseOnlyRuntimeTests: false,
+  };
+  const changedPaths = [source, ownerTest];
+  const targets = resolveChangedNodeTestTargets(changedPaths, options);
+  expect(targets).toContain(resetFork);
+  expect(
+    selectedFiles(
+      createChangedNodeTestShards(changedPaths, { ...options, selectedTestTargets: targets }),
+    ),
+  ).toContain(resetFork);
+  const testOnly = resolveChangedNodeTestTargets([ownerTest], options);
+  expect(testOnly).toContain(ownerTest);
+  expect(testOnly).not.toContain(resetFork);
 });

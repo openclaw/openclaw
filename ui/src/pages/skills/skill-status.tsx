@@ -99,6 +99,7 @@ function skillStateStatus({ skill, verdict }: SkillStateProps) {
   const available = "eligible" in skill ? isSkillAvailable(skill) : !skill.disabled;
   const flagged = verdict && (!verdict.ok || verdict.decision !== "pass");
   const blocked = flagged && verdict.securityStatus === "malicious";
+  const missingFiles = "missingFiles" in skill && skill.missingFiles;
   const tone: "danger" | "warn" | "muted" | "ok" =
     invalid || blocked
       ? "danger"
@@ -106,7 +107,7 @@ function skillStateStatus({ skill, verdict }: SkillStateProps) {
         ? "warn"
         : skill.disabled
           ? "muted"
-          : available
+          : available && !missingFiles
             ? "ok"
             : "warn";
   const label = flagged
@@ -117,9 +118,11 @@ function skillStateStatus({ skill, verdict }: SkillStateProps) {
           skill.disabled
             ? "skillsPage.tabs.disabled"
             : available
-              ? "eligible" in skill
-                ? "skillsPage.tabs.ready"
-                : "skillsPage.enabled"
+              ? missingFiles
+                ? "skillsPage.missingFiles"
+                : "eligible" in skill
+                  ? "skillsPage.tabs.ready"
+                  : "skillsPage.enabled"
               : "skillsPage.tabs.needsSetup",
         );
   const details =
@@ -156,7 +159,7 @@ export function SkillStateStatus(props: SkillStateProps & { showLabel?: boolean 
       title={status().tooltip}
     >
       <span class="settings-status__dot" aria-hidden="true" />
-      {props.showLabel ? (
+      {props.showLabel || status().tone === "warn" || status().tone === "danger" ? (
         status().label
       ) : (
         <span class="plugin-catalog-card__status-label">{status().label}</span>

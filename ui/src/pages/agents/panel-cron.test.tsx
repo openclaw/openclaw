@@ -215,6 +215,9 @@ describe("Agent Cron native reads and actions", () => {
     expect(container.querySelector<HTMLButtonElement>(".cron-load-more")?.disabled).toBe(true);
     expect(jobRow(container, "Job 00")).toBe(row);
     await waitForSolid(() => expect(container.textContent).toContain("Job 50"));
+    expect(jobRow(container, "Job 50").querySelector("a")?.getAttribute("href")).toBe(
+      "/automations?job=50&tab=settings",
+    );
     expect(jobRow(container, "Job 00")).toBe(row);
   });
 

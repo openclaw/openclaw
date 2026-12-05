@@ -122,17 +122,12 @@ export function registerAccessRequestSpawnCases(
         },
       });
       const bound = await options.createBoundParent(source.authority);
-      await upsertSessionEntryCore(
-        { storePath: bound.storePath, sessionKey: options.parentSessionKey },
-        {
-          cyberAccessProgram:
-            selection === "inherited"
-              ? program
-              : selection === "standard"
-                ? "daybreak_blue"
-                : undefined,
-        },
-      );
+      if (selection === "inherited" || selection === "standard") {
+        await upsertSessionEntryCore(
+          { storePath: bound.storePath, sessionKey: options.parentSessionKey },
+          { cyberAccessProgram: selection === "inherited" ? program : "daybreak_blue" },
+        );
+      }
       const runtimeMocks = getPreparedModelRuntimeMocks();
       Object.assign(runtimeMocks.pluginMetadataSnapshot.index, { diagnostics: [] });
       const access = [
@@ -234,6 +229,13 @@ export function registerAccessRequestSpawnCases(
       });
       runtimeMocks.buildPreparedModelCatalogSnapshot.mockResolvedValue(snapshot);
       runtimeMocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot);
+      if (outcome === "unavailable" && runtimeName === "OpenClaw") {
+        const catalog = await import("../../models-config.providers.catalog-context.js");
+        const refresh = vi
+          .spyOn(catalog, "loadSelectedProviderAccountCatalog")
+          .mockResolvedValue(snapshot.providerOutcomes);
+        onTestFinished(() => refresh.mockRestore());
+      }
       const { buildOpenAIProvider } = await loadBundledPluginFacade<{
         buildOpenAIProvider: () => ProviderPlugin;
       }>({ pluginId: "openai", artifactBasename: "api.js" });

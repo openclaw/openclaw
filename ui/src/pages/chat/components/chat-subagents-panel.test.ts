@@ -177,6 +177,90 @@ function mountRows(
     return method === "sessions.abort" ? (handlers.abort?.() ?? {}) : {};
   }, mobile);
 }
+
+const nextFrame = () =>
+  new Promise<void>((resolve) => {
+    requestAnimationFrame(() => resolve());
+  });
+
+it("leaves mobile child history with the embedded transcript", async () => {
+  const rows = Array.from({ length: 7 }, (_, i) => child(`mobile-${i}`));
+  const getHistory = vi.fn(() => history(rows.at(-1)!.sessionId));
+  const f = mountRows(() => rows, true, { history: getHistory });
+  await f.waitForCount(".chat-subagents-mobile__open", 7);
+  f.panel.querySelectorAll<HTMLButtonElement>(".chat-subagents-mobile__open")[6]!.click();
+  await waitForSolid(() =>
+    expect(f.panel.querySelector("openclaw-chat-pane")?.sessionKey).toBe(rows[6]!.key),
+  );
+  await f.panel.updateComplete;
+  await nextFrame();
+  expect(getHistory).not.toHaveBeenCalled();
+  f.panel.mobile = false;
+  await waitForSolid(() => expect(getHistory).toHaveBeenCalledTimes(1));
+  expect(f.panel.querySelector("openclaw-chat-pane")?.sessionKey).toBe(rows[6]!.key);
+});
+
+it("leaves a warm roster on mobile without re-reading a finished detail", async () => {
+  const row = {
+    ...child("finished"),
+    status: "done" as const,
+    activeRunIds: [],
+    hasActiveRun: false,
+  };
+  const read = vi.fn(() => history(row.sessionId));
+  const f = mountRows(() => [row], false, { history: read });
+  await f.waitForCount(openSelector(false), 1);
+  const warm = f.sessions.observeList(childSessionListQuery(parentKey), () => {});
+  onTestFinished(() => warm.dispose());
+  f.find(openSelector(false))!.click();
+  await waitForSolid(() => expect(read).toHaveBeenCalledTimes(1));
+  await nextFrame();
+  f.panel.mobile = true;
+  await waitForSolid(() =>
+    expect(f.panel.querySelector("openclaw-chat-pane")?.viewport?.mergedChrome).toBe(true),
+  );
+  await nextFrame();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])(
+  "files a child paused on sessions_yield as waiting on what it waits for (mobile=%s)",
+  async (mobile) => {
+    const idle = { status: undefined, hasActiveRun: false, activeRunIds: [], endedAt: 2 };
+    const rows = [
+      { ...child("background"), ...idle, subagentRunState: "paused", backgroundProcessCount: 1 },
+      { ...child("paused"), ...idle, subagentRunState: "paused" },
+      { ...child("delegating"), ...idle, subagentRunState: "paused", hasActiveSubagentRun: true },
+    ] satisfies GatewaySessionRow[];
+    const f = mountRows(() => rows, mobile);
+    await f.waitForCount(openSelector(mobile), rows.length);
+    const status = (id: string) => {
+      const row = f.panel.querySelector(`[data-session-key="${child(id).key}"]`)!;
+      return mobile
+        ? [
+            row.querySelector("[data-status]")!.getAttribute("data-status"),
+            row.querySelector("[data-status]")!.getAttribute("aria-label"),
+          ]
+        : [
+            row.getAttribute("data-group"),
+            row.querySelector(".subagents-desktop__status")!.textContent,
+          ];
+    };
+    expect([status("background"), status("paused"), status("delegating")]).toEqual(
+      mobile
+        ? [
+            ["waiting", "Running in background"],
+            ["waiting", "Paused"],
+            ["waiting", "Waiting on subagents"],
+          ]
+        : [
+            ["waiting", "Running in background"],
+            ["waiting", "Paused"],
+            ["waiting", "Waiting for subagents"],
+          ],
+    );
+  },
+);
 it("resynchronizes descendants when a retained panel switches presentation", async () => {
   const coordinator = child("coordinator");
   const reviewer = { ...child("reviewer"), spawnedBy: coordinator.key };
@@ -198,6 +282,77 @@ const openSelector = (mobile?: boolean) =>
     : mobile === false
       ? ".subagents-desktop__open"
       : ".chat-subagents__open";
+
+it.each([false, true])(
+  "shows each child's model in the %s roster without guessing",
+  async (mobile) => {
+    const rows = [
+      {
+        ...child("named"),
+        model: "model-a",
+        modelProvider: "openai",
+        activeModel: "model-a",
+        activeModelProvider: "openai",
+        modelDisplayName: "Model A",
+        runtimeMs: 18_000,
+      },
+      {
+        ...child("fallback"),
+        model: "model-b",
+        modelProvider: "openai",
+        modelDisplayName: "Model B",
+        activeModel: "model-c",
+      },
+      {
+        ...child("done"),
+        model: "model-d",
+        modelProvider: "google",
+        status: "done" as const,
+        hasActiveRun: false,
+        activeRunIds: [],
+      },
+      {
+        ...child("unknown"),
+        activeModel: " ",
+        modelDisplayName: " ",
+        model: " ",
+        runtimeMs: 12_000,
+      },
+      {
+        ...child("rerouted"),
+        model: "shared-id",
+        modelProvider: "openai",
+        modelDisplayName: "First provider's model",
+        activeModel: "shared-id",
+        activeModelProvider: "anthropic",
+      },
+    ] satisfies [GatewaySessionRow, ...GatewaySessionRow[]];
+    const [named, fallback, done, unknown, rerouted] = rows;
+    const f = mountRows(() => rows, mobile);
+    await f.waitForCount(openSelector(mobile), rows.length);
+    const text = (row: GatewaySessionRow) =>
+      f.panel.querySelector('[data-session-key="' + row.key + '"] ' + openSelector(mobile))
+        ?.textContent;
+    const icon = (row: GatewaySessionRow) =>
+      f.panel.querySelector(
+        `[data-session-key="${row.key}"] .chat-subagents__model .provider-brand-icon`,
+      );
+    expect(icon(named)?.getAttribute("data-provider-icon")).toBe("codex");
+    expect(icon(done)?.getAttribute("data-provider-icon")).toBe("gemini");
+    expect(icon(rerouted)?.getAttribute("data-provider-icon")).toBe("claude");
+    expect(icon(fallback)).toBeNull();
+    expect(icon(unknown)).toBeNull();
+    expect(text(named)).toMatch(/18s.*·.*Model A/);
+    expect(text(named)?.includes("Working for")).toBe(!mobile);
+    expect(text(unknown)).toMatch(/Working for.*12s/);
+    expect(text(fallback)).toContain("model-c");
+    expect(text(fallback)).not.toContain("Model B");
+    expect(text(done)).toContain("model-d");
+    expect(text(unknown)).not.toContain("·");
+    expect(text(rerouted)).toContain("shared-id");
+    expect(text(rerouted)).not.toContain("First provider's model");
+  },
+);
 
 it.each([undefined, false, true])(
   "retains the %s list through an observed refresh and recovers a failed read",

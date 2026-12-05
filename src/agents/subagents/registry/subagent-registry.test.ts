@@ -35,10 +35,6 @@ import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.
 import { mockRegistryRequesterWakeMutation } from "./subagent-registry-lifecycle-completion.test-support.js";
 import { publishSubagentRunChanges } from "./subagent-registry-publication.js";
 import {
-  registerSubagentResultRefreshCases,
-  updateSubagentRunFixture as updateFixtureRun,
-} from "./subagent-registry-result-refresh.test-support.js";
-import {
   loadSubagentRegistryFromSqlite,
   saveSubagentRegistryChangesToSqlite,
 } from "./subagent-registry-state.fixture.test-support.js";
@@ -59,7 +55,10 @@ import {
 } from "./subagent-registry.native-settlement.test-support.js";
 import { registerSupersededNativeTimingTest } from "./subagent-registry.native-termination.test-support.js";
 import { registerSubagentRegistrationPersistenceTests } from "./subagent-registry.persistence.test-support.js";
-import { makeCompletedCollectorRun } from "./subagent-registry.run-fixtures.test-support.js";
+import {
+  makeCompletedCollectorRun,
+  updateSubagentRunFixture as updateFixtureRun,
+} from "./subagent-registry.run-fixtures.test-support.js";
 import { resetSubagentRegistrySessionMocks } from "./subagent-registry.session-mocks.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -93,6 +92,7 @@ vi.mock("../../../infra/agent-run-registry.js", () => ({
   getAgentRunContext: mocks.getAgentRunContext,
   listAgentRunsForSession: () => [],
   hasLiveAgentRunContext: mocks.hasLiveAgentRunContext,
+  getAgentRunLifecycleGeneration: () => "test-lifecycle",
 }));
 
 vi.mock("../../../config/config.js", () => {
@@ -327,7 +327,10 @@ describe("subagent registry seam flow", () => {
     mocks.getAgentRunContext.mockReturnValue(undefined);
     mocks.resolveStorePath.mockReturnValue("/tmp/test-session-store.json");
     mocks.getRuntimeConfig.mockReturnValue({
-      agents: { defaults: { subagents: { archiveAfterMinutes: 0 } } },
+      agents: {
+        defaults: { subagents: { archiveAfterMinutes: 0 } },
+        entries: { main: {}, alt: {} },
+      },
       session: { mainKey: "main", scope: "per-sender" as const, store: mocks.resolveStorePath() },
     });
     setRuntimeConfigSnapshot(mocks.getRuntimeConfig());
@@ -462,8 +465,6 @@ describe("subagent registry seam flow", () => {
       swarmWaitOwnerSessionKeys: [parentSessionKey, "agent:main:main"],
     });
   });
-
-  registerSubagentResultRefreshCases({ getRegistry: () => mod, getLifecycleHandler, mocks });
 
   registerQueuedCollectorLaunchSettlementTest({ getRegistry: () => mod, mocks });
 
@@ -1449,4 +1450,3 @@ describe("subagent registry seam flow", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

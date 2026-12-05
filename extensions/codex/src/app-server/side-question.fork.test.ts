@@ -13,10 +13,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import {
-  recordCodexThreadForkSettings,
-  recordCodexTurnForkSettings,
-} from "./client-fork-settings.js";
+import { recordThreadSettings, recordCodexTurnForkSettings } from "./client-fork-settings.js";
 import { ensureCodexAppServerClientRuntime } from "./client-runtime.js";
 import { codexTestTurnIds } from "./codex-app-server.test-fixtures.js";
 import {
@@ -138,7 +135,7 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
           parent_context: { kind: "application", value: "Unchanged parent context" },
         },
       };
-      recordCodexThreadForkSettings(client, "parent-thread", parentThread);
+      recordThreadSettings(client, "parent-thread", parentThread);
       recordCodexTurnForkSettings(client, parentTurn);
       const baseRequest = client.request.getMockImplementation()!;
       let relayId = "";
@@ -231,7 +228,7 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
     async (change) => {
       using fixture = await createDeniedSideQuestion();
       const { client, start } = fixture;
-      recordCodexThreadForkSettings(client, "parent-thread", { model: "gpt-5.5" });
+      recordThreadSettings(client, "parent-thread", { model: "gpt-5.5" });
       recordCodexTurnForkSettings(client, { threadId: "parent-thread", input: [] });
       const binding = {
         ...readCodexAppServerBindingMock(),

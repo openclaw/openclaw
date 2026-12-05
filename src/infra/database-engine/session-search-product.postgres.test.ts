@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -12,6 +12,7 @@ import {
   setRuntimeConfigSnapshot,
   clearRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { deleteSessionEntryLifecycle } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import {
@@ -307,6 +308,8 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
   });
 
   it("folds diacritics, completes prefixes, ranks proximity and treats operators literally", async () => {
+    await append("accent", "accent-hit", "I sent the résumé yesterday.");
+    expect(await hitIds("résumé".normalize("NFD"))).toEqual(["accent-hit"]);
     const ranked = await search("cafe copper lantern");
     expect(ranked.hits.map((hit) => hit.messageId)).toEqual(["phrase-hit", "scattered-hit"]);
     expect(ranked.hits[0]!.score).toBeGreaterThan(ranked.hits[1]!.score);
@@ -323,16 +326,121 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(await hitIds("会议 missing -")).toEqual([]);
   });
 
-  it("snippets the passage holding a punctuation-joined match and keeps its punctuation", async () => {
+  it("finds punctuation-joined phrases and keeps their source punctuation in snippets", async () => {
     await append(
       "filename",
       "filename-hit",
-      `Opening notes for the deploy review. ${"Routine context keeps going here. ".repeat(80)}The fix to server.py landed after review.`,
+      `Opening notes for the deploy review. ${`server ${"a".repeat(64)}\n`.repeat(60)}The fix to server.py landed after review.`,
     );
     const { hits } = await search("server.py", { sessionId: "filename" });
     expect(hits.map((hit) => hit.messageId)).toEqual(["filename-hit"]);
     expect(hits[0]!.snippet).toContain("fix to server.py landed");
     expect(hits[0]!.snippet).not.toContain("Opening");
+
+    // The real adjacency is past the per-word position limit; the decoy's last
+    // two positions collapse into one at the document-wide limit.
+    await append("late", "late-hit", `deploy ${"status=ok ".repeat(300)}STÁTUS\nDEGRADED`);
+    await append("apart", "apart-hit", `deploy ${"x ".repeat(16_380)}status still degraded`);
+    expect(await hitIds("deploy status=degraded")).toEqual(["late-hit"]);
+    expect(await hitIds("deploy status=degra", { match: "prefix" })).toEqual(["late-hit"]);
+  });
+
+  it("shows the matching line after long digest tokens", async () => {
+    const digests = `${"a".repeat(64)}\n`.repeat(9);
+    await append("digests", "digest-hit", `${digests}status=degraded final answer`);
+    const { hits } = await search("degraded", { sessionId: "digests", includeMatchLines: true });
+    expect(hits).toMatchObject([
+      { snippet: expect.stringContaining("status=degraded"), matchLines: [9] },
+    ]);
+  });
+
+  it("shows the matching source line when the headline omits a long token", async () => {
+    await append(
+      "metadata",
+      "metadata-hit",
+      `Build metadata ${"a9".repeat(1024)}\nDeployment status degraded`,
+    );
+    const { hits } = await search("degra", {
+      sessionId: "metadata",
+      match: "prefix",
+      includeMatchLines: true,
+    });
+    expect(hits).toMatchObject([
+      { snippet: expect.stringContaining("Deployment status degraded"), matchLines: [1] },
+    ]);
+  });
+
+  it.each([false, true])(
+    "keeps the exact word on its source line (identifier on decoy line: %s)",
+    async (decoyHasId) => {
+      const reportHeader = `${"routine ".repeat(60)}Build metadata `;
+      const id = "a9".repeat(1024);
+      const decoy = `${reportHeader}${decoyHasId ? id : ""} degradedness`;
+      const exact = `${reportHeader}${id} degraded`;
+      await append("exact", "exact-hit", [decoy, "ordinary ".repeat(100), exact].join("\n"));
+      const { hits } = await search("degraded", { sessionId: "exact", includeMatchLines: true });
+      expect(hits).toMatchObject([
+        { snippet: expect.stringMatching(/ degraded$/), matchLines: [2] },
+      ]);
+      expect(exact).toContain(hits[0]!.snippet);
+    },
+  );
+
+  it("locates complete native clauses across the source lines of a selected hit", async () => {
+    const target = scope("inspection");
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    await appendTranscriptMessage(target, {
+      eventId: "inspection-hit",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "context ".repeat(80) },
+          { type: "text", text: "The TOML párser accepted the beta settings." },
+          { type: "text", text: "I found the marker beside beta.toml in 西東京市." },
+          { type: "text", text: "Unrelated commentary." },
+        ],
+      },
+    });
+    for (const [query, expected] of [
+      ["beta.toml", [2]],
+      ["beta.tom", [2]],
+      ["parser marker", [1, 2]],
+      ["parser 東京", [1, 2]],
+      // The document matches this dotted phrase, but neither line does by itself.
+      ["settings.I", undefined],
+    ] as const) {
+      const { hits } = await search(query, {
+        sessionId: target.sessionId,
+        includeMatchLines: true,
+        match: "prefix",
+      });
+      expect(hits.map((hit) => hit.messageId)).toEqual(["inspection-hit"]);
+      expect(hits[0]!.matchLines, query).toEqual(expected);
+    }
+  });
+
+  it("retains notes with many distinct identifiers and still finds the following note", async () => {
+    const target = scope("export");
+    const digest = (index: number) => createHash("md5").update(String(index)).digest("hex");
+    const text =
+      Array.from({ length: 30_000 }, (_, index) => digest(index)).join("\n") + "\ndistinctmarker";
+    const control = (digest(0) + "\n").repeat(30_000) + "searchabletail";
+    expect(control.length).toBe(text.length);
+    await append(target.sessionId, "control-id", control);
+    await append(target.sessionId, "export-id", text);
+    await append(target.sessionId, "following-id", "followingmarker");
+    expect(await loadTranscriptEvents(target)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "export-id",
+          message: expect.objectContaining({ content: text }),
+        }),
+      ]),
+    );
+    expect(await hitIds("searchabletail", { sessionId: target.sessionId })).toEqual(["control-id"]);
+    expect(await hitIds("followingmarker", { sessionId: target.sessionId })).toEqual([
+      "following-id",
+    ]);
   });
 
   it("indexes a small replacement before committing the transcript rewrite", async () => {

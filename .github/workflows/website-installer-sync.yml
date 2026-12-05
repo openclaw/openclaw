@@ -420,6 +420,21 @@ jobs:
           bash dist/installers/install.sh --no-onboard --no-prompt --version latest
           openclaw --version
 
+      - name: Repair private Node without reinstalling OpenClaw
+        run: |
+          prefix="$(mktemp -d "$RUNNER_TEMP/openclaw-cli.XXXXXX")"
+          trap 'rm -rf "$prefix"' EXIT
+          installer=dist/installers/install-cli.sh
+          bash "$installer" --runtime-only --prefix "$prefix" --version 2026.11.12 --node-version 24.22.3
+          before="$("$prefix/bin/openclaw" --version)"
+          rm "$prefix/tools/node/bin/npm"
+          bash "$installer" --node-only --prefix "$prefix" --node-version 24.22.3
+          "$prefix/tools/node/bin/node" --version
+          PATH="$prefix/tools/node/bin:$PATH" "$prefix/tools/node/bin/npm" --version
+          after="$("$prefix/bin/openclaw" --version)"
+          echo "$before -> $after"
+          test "$after" = "$before"
+
   windows-installer:
     needs: scope
     if: ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.windows == 'true' }}

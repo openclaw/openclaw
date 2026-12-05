@@ -13,6 +13,7 @@ import type { ChatSessionProgressProps } from "./chat-composer-types.ts";
 import type { ChatOutputsDesktopProps } from "./chat-outputs-data.ts";
 import type { ChatPanePlacementProps } from "./chat-pane-placement.tsx";
 import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
+import type { ChatSessionSharingState } from "./chat-session-sharing-shared.tsx";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 
 export type ChatProcessShowRequest = { instanceId: string | null; fromDetails: boolean };
@@ -45,8 +46,9 @@ export type ChatDetailsEnvironmentProps = {
 };
 
 export type ChatDetailsEnvironmentDesktopProps = ChatDetailsEnvironmentProps & {
+  observing?: boolean;
   work?: ChatPullRequestsProps;
-  /** Forward the native header's placement facts/actions; mobile has its own destination. */
+  /** The native header supplies the machine menu only when it has an action or a machine to show. */
   placement?: ChatPanePlacementProps;
 };
 
@@ -83,6 +85,7 @@ export type ChatDetailsProps = ChatSessionProgressProps &
   Pick<
     ChatThreadProps,
     | "selectedSession"
+    | "userId"
     | "subagentSessions"
     | "subagentParentKey"
     | "subagentSessionsHydrated"
@@ -92,6 +95,7 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     | "personActivity"
     | "onScrollPortRef"
   > & {
+    sharing?: ChatSessionSharingState;
     cachedDetails?: ChatDetailsSnapshot;
     /** The session observation has accepted current facts; cached rows are display only. */
     sessionFactsReady?: boolean;

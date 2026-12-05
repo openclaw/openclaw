@@ -28,6 +28,7 @@ import {
 } from "../../sessions/session-row-changes.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../embedded-agent-runner/run-state.js";
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
+import { CollectorContinuationError } from "../subagents/collector-input-contract.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
@@ -83,6 +84,8 @@ export async function prepareSessionsSendCommunication(params: {
   assertAccessCurrent?: () => void;
   /** An accepted request's result is not a fresh reverse-direction send. */
   acceptedReply?: SessionSendReplyAdmission;
+  /** Keep host-authored failure notices in the model transcript, out of visible chat/queue. */
+  hideInput?: boolean;
   callGateway: AgentToolGatewayRequestCaller;
 }) {
   const message = params.message;
@@ -246,6 +249,8 @@ export async function prepareSessionsSendCommunication(params: {
     !task.killReconciliation &&
     task.cleanupCompletedAt === undefined,
   );
+  // Retain the admitted collector fact if cleanup retires its row while access is checked.
+  const ownedCollector = ownedTask && task?.collect === true;
   // The chat key addresses the task: it continues whichever run is current.
   // Only an ended or cancelled task, or a new controller, refuses the send.
   const assertTask = () => {
@@ -271,7 +276,9 @@ export async function prepareSessionsSendCommunication(params: {
       current.killReconciliation ||
       (ownedTask && current.cleanupCompletedAt !== undefined)
     ) {
-      throw new Error("The target task ended or was cancelled; no message was sent.");
+      throw ownedCollector
+        ? new CollectorContinuationError()
+        : new Error("The target task ended or was cancelled; no message was sent.");
     }
     if (current.controllerSessionKey && current.controllerSessionKey !== params.source.sessionKey) {
       throw new SessionCommunicationDeniedError(
@@ -621,9 +628,15 @@ export async function prepareSessionsSendCommunication(params: {
               },
               sandboxed,
               message: dispatchMessage,
-              ...(request.replyExpectation === "optional" &&
-              typeof input.extraSystemPrompt === "string"
-                ? { returnedResult: { extraSystemPrompt: input.extraSystemPrompt } }
+              ...(request.replyExpectation === "optional" && params.acceptedReply
+                ? {
+                    returnedResult: {
+                      ...(typeof input.extraSystemPrompt === "string" && {
+                        extraSystemPrompt: input.extraSystemPrompt,
+                      }),
+                      ...(params.hideInput ? { hideInput: true } : {}),
+                    },
+                  }
                 : {}),
             },
           },

@@ -29,6 +29,7 @@ import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
+import { readSuggestedBy } from "../../sessions/user-turn-transcript.metadata.js";
 import type { UserTurnOriginalInputCommit } from "../../sessions/user-turn-transcript.types.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -72,6 +73,8 @@ type GatewayChatUserTurnController = {
 };
 
 export function createGatewayChatUserTurnController(params: {
+  /** The durable projection is separate from the original command execution input. */
+  commandTranscriptInput?: { text: string | undefined };
   admission: AdmittedChatSend;
   commitInitialInput?: boolean;
   isDirectExternalUser?: boolean;
@@ -110,6 +113,11 @@ export function createGatewayChatUserTurnController(params: {
   const senderProfileId = recoveredInput
     ? recoveredInput.requesterProfile?.id
     : params.client?.authenticatedUserProfile?.profileId;
+  const suggestedBy = readSuggestedBy(
+    recoveredInput
+      ? recoveredInput.target.message["__openclaw"]?.suggestedBy
+      : params.client?.internal?.suggestedBy,
+  );
   const toolCaller = params.client?.internal?.agentToolCaller;
   const requesterOrigin = captureRequesterOrigin({
     requesterOrigin: toolCaller?.requesterOrigin,
@@ -149,6 +157,7 @@ export function createGatewayChatUserTurnController(params: {
     idempotencyKey: sourceId,
     ...(request.p.replyToId ? { replyToId: request.p.replyToId } : {}),
     ...(sender ? { sender } : {}),
+    ...(suggestedBy ? { suggestedBy } : {}),
     ...(sourceClients.length ? { transport: { clients: sourceClients } } : {}),
     ...(admission.operatorAuthority?.grant.owner
       ? { senderIsOwner: admission.operatorAuthority.grant.owner }
@@ -298,11 +307,15 @@ export function createGatewayChatUserTurnController(params: {
       const originalInput = event.message.idempotencyKey === sourceId;
       const next = runAgentHarnessBeforeMessageWriteHook(event);
       if (originalInput && next?.role === "user") {
+        if (params.commandTranscriptInput?.text === undefined && params.commandTranscriptInput) {
+          return null;
+        }
         const userMessage: PersistedUserTurnMessage = next;
         const metadata = { ...asOptionalRecord(Reflect.get(next, "__openclaw")) };
         delete metadata.activeSteer;
         delete metadata.chatRequestIdentity;
         delete metadata.suppressCommandInterpretation;
+        delete metadata.widgetPrompt;
         delete metadata.chatSendDelivery;
         delete metadata.chatSendRuntime;
         delete metadata.modelSelection;
@@ -314,6 +327,13 @@ export function createGatewayChatUserTurnController(params: {
           (!userMessage.provenance || userMessage.provenance.kind === "external_user");
         return {
           ...next,
+          ...(params.commandTranscriptInput
+            ? {
+                content: [
+                  { type: "text" as const, text: params.commandTranscriptInput.text ?? "" },
+                ],
+              }
+            : {}),
           ...(contextFreeCommand ? { excludeFromContext: true } : {}),
           __openclaw: {
             ...metadata,
@@ -331,9 +351,10 @@ export function createGatewayChatUserTurnController(params: {
                 }
               : {}),
             ...(request.requestIdentity ? { chatRequestIdentity: request.requestIdentity } : {}),
-            ...(request.suppressCommandInterpretation
+            ...(request.suppressCommandInterpretation || request.participating
               ? { suppressCommandInterpretation: true }
               : {}),
+            ...(request.widgetPrompt ? { widgetPrompt: true } : {}),
             ...(request.p.deliver !== undefined || request.explicitOrigin
               ? {
                   chatSendDelivery: {
@@ -390,6 +411,7 @@ export function createGatewayChatUserTurnController(params: {
                     },
                     retained.map((mention) => ({
                       profileId: mention.profileId,
+                      access: mention.access,
                       token: text.slice(mention.start, mention.end),
                     })),
                   );

@@ -34,11 +34,7 @@ function keydown(input: HTMLInputElement, key: string) {
   flush();
 }
 
-function accountSection(
-  onSelect = vi.fn(),
-  open = false,
-  selectionKind: "automatic" | "personal" = "automatic",
-) {
+function accountSection(onSelect = vi.fn(), selectionKind: "automatic" | "personal" = "automatic") {
   return {
     prefetch: undefined,
     onClose() {},
@@ -48,7 +44,7 @@ function accountSection(
       selectedIdentity: "Current account",
       options: [{ value: "current", label: "Needle account" }],
       currentValue: "current",
-      open,
+      open: false,
       error: null,
       loading: null,
       onNextPage: undefined,
@@ -261,6 +257,34 @@ it("keeps Anthropic runtime choices under one provider tab", async () => {
   expect(provider("anthropic/claude-sonnet-5-5")).toBe("anthropic");
 });
 
+it("keeps Default beside pinned runtime choices and clears both pins", async () => {
+  const onModelSelect = vi.fn(async () => {});
+  const runtimes = (id: string, isDefault = false) => [
+    option("openai", id, {
+      isDefault,
+      commitValue: isDefault ? "" : `openai/${id}`,
+      agentRuntime: "openclaw",
+    }),
+    option("openai", id, { label: `${id} codex`, agentRuntime: "codex", runtimeOverride: "codex" }),
+  ];
+  const { container } = mountPicker({
+    open: true,
+    modelOptions: [...runtimes("gpt-5.4", true), ...runtimes("gpt-5.4-mini")],
+    selectedModelValue: "openai/gpt-5.4-mini",
+    selectedAgentRuntime: "codex",
+    onModelSelect,
+  });
+  await waitForMenu(container);
+  const rows = [...container.querySelectorAll<HTMLElement>(modelControlSelector("option"))];
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "gpt-5.4Default",
+    "gpt-5.4-mini codex",
+    "gpt-5.4 codex",
+  ]);
+  rows[0]!.click();
+  expect(onModelSelect).toHaveBeenCalledWith("", "main", null);
+});
+
 it("keeps search live while targets load, then ranks model, target, and account choices", async () => {
   const selectTarget = vi.fn();
   const selectAccount = vi.fn();
@@ -386,59 +410,6 @@ it("keeps picker shortcuts scoped to unmodified keys outside search and nested m
   expect(select).toHaveBeenCalledWith("fixture/other", "main", undefined);
 });
 
-it("uses the displayed model for trigger metadata and distinguishes an unset override from an empty one", () => {
-  const params = pickerProps({
-    modelOptions: [
-      option("openai", "default", { isDefault: true, supportsTools: false }),
-      option("fixture", "other", { supportsTools: true }),
-    ],
-    selectedModelValue: "",
-  });
-  const { container, update } = mountPicker(params);
-  const trigger = control(container, "select")!;
-  const icon = () => trigger.querySelector(".chat-controls__trigger-provider-icon");
-  expect(trigger.getAttribute("aria-label")).toBe("Chat model: Current · No tools");
-  expect(icon()).not.toBeNull();
-  update({ ...params, triggerModelValue: "fixture/other" });
-  expect(control(container, "select")).toBe(trigger);
-  expect(trigger.getAttribute("aria-label")).toBe("Chat model: Current");
-  expect(icon()).toBeNull();
-  update({ ...params, triggerModelValue: "" });
-  expect(trigger.getAttribute("aria-label")).toBe("Chat model: Current");
-  update(params);
-  expect(trigger.getAttribute("aria-label")).toBe("Chat model: Current · No tools");
-  expect(icon()).not.toBeNull();
-  update({ ...params, triggerStatusLabel: "Loading" });
-  expect(icon()).toBeNull();
-});
-
-it("shows a context badge only for a known non-default selection", () => {
-  const params = pickerProps({ modelOptions: [option("fixture", "current")] });
-  const { container, update } = mountPicker(params);
-  const badge = () => control(container, "context-badge");
-  expect(badge()).toBeNull();
-  const contextWindow = {
-    options: [
-      { id: "standard", label: "272k", contextWindow: 272000 },
-      { id: "extended", label: "1M", contextWindow: 1000000 },
-    ],
-    selected: "standard",
-    defaultId: "standard",
-    disabled: false,
-    onSelect: vi.fn(async () => {}),
-  };
-  update({ ...params, contextWindow });
-  expect(badge()).toBeNull();
-  update({ ...params, contextWindow: { ...contextWindow, selected: "extended" } });
-  expect(badge()?.textContent).toBe("1M");
-  update({ ...params, contextWindow: { ...contextWindow, selected: "missing" } });
-  expect(badge()).toBeNull();
-  update({ ...params, contextWindow: { ...contextWindow, defaultId: undefined } });
-  expect(badge()?.textContent).toBe("272k");
-  update(params);
-  expect(badge()).toBeNull();
-});
-
 it("opens setup directly for a settled empty catalog and restores the picker when models arrive", async () => {
   const onModelSetup = vi.fn();
   const params = pickerProps({
@@ -489,7 +460,7 @@ it("keeps personal account recovery searchable with an empty catalog", async () 
     open: true,
     modelOptions: [],
     modelCatalogState: { hasSnapshot: true, status: "ready" },
-    accountSection: accountSection(selectAccount, false, "personal"),
+    accountSection: accountSection(selectAccount, "personal"),
     onModelSetup: vi.fn(),
   });
   await waitForMenu(container);

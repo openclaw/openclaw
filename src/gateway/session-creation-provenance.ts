@@ -21,6 +21,8 @@ export type TrustedSessionCreation = Partial<AgentRuntimeSessionSpawnContext> & 
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
   /** Exact spawning session retained separately from the stable actor identity. */
   requesterSessionKey?: string;
+  /** Spawn label titles the child task and is stored without the agent-wide unique claim. */
+  unclaimedLabel?: true;
   /** Live host-only ingress intent; never accepted from wire arguments. */
   childSessionPublication?: import("../channels/message-access/child-session-publication.js").ChildSessionPublication;
 };
@@ -63,6 +65,7 @@ export function resolveOperatorSessionCreation(
       requesterProfileId,
       gitContributorProfileId,
       completionOwnerSessionKey,
+      createdIndependently,
       requesterSenderIsOwner,
       inheritedToolPolicy,
       inheritedPermissionMode,
@@ -77,6 +80,7 @@ export function resolveOperatorSessionCreation(
       ...(requesterProfileId ? { requesterProfileId } : {}),
       ...(gitContributorProfileId ? { gitContributorProfileId } : {}),
       ...(completionOwnerSessionKey ? { completionOwnerSessionKey } : {}),
+      ...(createdIndependently ? { createdIndependently } : {}),
       requesterSenderIsOwner,
       inheritedToolPolicy,
       ...(inheritedPermissionMode ? { inheritedPermissionMode } : {}),

@@ -14,7 +14,8 @@ import {
 import type { ProviderReviewTerminalFact } from "../../sessions/provider-review-terminal.js";
 import { buildUpdatedSessionGoalStatus } from "./goals-transitions.js";
 import {
-  createRestartResumeMarker,
+  createLiveRestartResumeMarker,
+  isRestartResumeEntryOutOfScope,
   resolveRestartResumeScope,
 } from "./session-restart-resume-scope.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
@@ -32,6 +33,8 @@ export type SessionLifecyclePatchInput = {
   lifecycleRevision?: string;
   exactCronRun: boolean;
   gatewayShutdown?: true;
+  /** Current interrupted input, captured before the lifecycle writer waits. */
+  restartOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["operatorSource"];
   providerReview?: SessionLifecycleProviderReview;
   /** When the newest visible assistant row in the transcript arrived; drives unread at run end. */
   visibleActivityAt?: number;
@@ -51,6 +54,7 @@ export type SessionLifecyclePatchEffects = {
     errorKind?: "state_contention";
     suppressErrorNotice?: boolean;
     notice?: string;
+    summaryAsTitle?: true;
     desktopNotice?: string;
     /** The run's provider error observation; the failure recorder bounds what it keeps. */
     errorObservation?: unknown;
@@ -75,6 +79,7 @@ export type LifecycleEventLike = { ts: number; sessionId?: string } & {
     suppressErrorNotice?: unknown;
     /** Host-authored failure copy the requester already saw; recorded verbatim. */
     errorNotice?: unknown;
+    summaryAsTitle?: unknown;
     /** Desktop-only presentation; shared transcript copy stays unchanged. */
     desktopErrorNotice?: unknown;
     errorObservation?: unknown;
@@ -455,7 +460,18 @@ export function projectSessionLifecyclePatch(
     !restartResumeSkipReason(params.canonicalKey, entry)
   ) {
     // A timed-out shutdown marker must not turn cancellation into a lost continuation.
-    patch.resumeAfterRestart = entry.resumeAfterRestart ?? createRestartResumeMarker({});
+    // A matching execution can supersede the earlier marker before shutdown captures its replacement.
+    const sourceRunId =
+      entry.lifecycleRunId === eventRunId &&
+      (params.event.data?.executionStarted === true ||
+        (!isRestartResumeEntryOutOfScope(entry) &&
+          entry.resumeAfterRestart?.sourceRunId === eventRunId))
+        ? eventRunId
+        : undefined;
+    patch.resumeAfterRestart = createLiveRestartResumeMarker(entry, {
+      sourceRunId,
+      operatorSource: params.restartOperatorSource,
+    });
   }
   const stopped =
     patch.status === "killed" &&
@@ -475,7 +491,7 @@ export function projectSessionLifecyclePatch(
         status: "paused",
         note: stopped
           ? "Paused after an interruption. Resume to continue."
-          : `Paused after an error. Resume to continue. ${patch.lastRunError ?? (patch.status === "timeout" ? "Run timed out." : "Run failed.")}`,
+          : `Paused after an error. ${patch.lastRunError ?? (patch.status === "timeout" ? "Run timed out." : "Run failed.")}`,
       },
       endedAt,
     );
@@ -497,6 +513,7 @@ export function projectSessionLifecyclePatch(
       ...(typeof params.event.data?.errorNotice === "string"
         ? { notice: params.event.data.errorNotice }
         : {}),
+      ...(params.event.data?.summaryAsTitle === true ? { summaryAsTitle: true } : {}),
       ...(typeof params.event.data?.desktopErrorNotice === "string"
         ? { desktopNotice: params.event.data.desktopErrorNotice }
         : {}),
