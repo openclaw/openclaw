@@ -45,6 +45,7 @@ export type ReplayImageOptions = {
   sanitizeThoughtSignatures?: {
     allowBase64Only?: boolean;
     includeCamelCase?: boolean;
+    keepEncryptedReasoningDetails?: boolean;
   };
 } & ImageSanitizationLimits;
 
@@ -170,7 +171,8 @@ export async function sanitizeSessionMessagesImages(
     1 |
     (options?.preserveSignatures ? 2 : 0) |
     (options?.sanitizeThoughtSignatures?.allowBase64Only ? 4 : 0) |
-    (options?.sanitizeThoughtSignatures?.includeCamelCase ? 8 : 0);
+    (options?.sanitizeThoughtSignatures?.includeCamelCase ? 8 : 0) |
+    (options?.sanitizeThoughtSignatures?.keepEncryptedReasoningDetails ? 32 : 0);
   const out: AgentMessage[] = [];
   for (const msg of sanitizedIds) {
     if (!msg || typeof msg !== "object") {
