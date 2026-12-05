@@ -818,7 +818,7 @@ const enSettings = {
       "Configure a provider for OpenClaw web search. External harnesses may also supply their own search tools.",
     configured: "Configured",
     pluginUnavailable: "Enable plugin to use",
-    pluginMissing: "Install plugin to use",
+    pluginMissing: "Plugin required",
     testInChat: "Test in chat",
     testInChatHint: "Open a new session with this agent and model. Nothing is sent automatically.",
     needsSetup: "Needs setup",
