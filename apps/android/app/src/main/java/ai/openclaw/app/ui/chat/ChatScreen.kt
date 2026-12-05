@@ -3357,7 +3357,7 @@ private fun ChatComposer(
 
     VoiceNoteRecorderError(voiceNoteState)
     ChatDictationError(dictationState)
-    if (recordVoiceNoteEnabled && (dictationState as? ChatDictationState.Failure)?.reason == ChatDictationFailure.Unavailable) {
+    if (recordVoiceNoteEnabled && (dictationState as? ChatDictationState.Failure)?.reason in VOICE_NOTE_FALLBACK_FAILURES) {
       TextButton(onClick = onStartVoiceNote) { Text(voiceNoteRecordLabel()) }
     }
     if (!healthOk && gatewayOffline) {
