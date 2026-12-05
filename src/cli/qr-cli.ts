@@ -285,6 +285,7 @@ export function registerQrCli(program: Command) {
             env: process.env,
             value: cfg.gateway.auth.password,
             path: "gateway.auth.password",
+            unresolvedReasonStyle: "detailed",
           });
           if (resolvedPassword) {
             cfg.gateway.auth.password = resolvedPassword;
