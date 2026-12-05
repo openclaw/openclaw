@@ -56,6 +56,30 @@ it("keeps body FTS identity aligned through row reassignment, deletion, and roll
   expect(search.all("replacement")).toEqual([]);
 });
 
+it.each([
+  "ok USING fts5(text); DROP TABLE memory_index_chunks; CREATE VIRTUAL TABLE z",
+  "aux.chunks_fts",
+  '"evil"',
+])("rejects unsafe FTS table name %s before interpolating SQL", (ftsTable) => {
+  const { db, ensure, insert } = fixture();
+  insert("c1");
+  expect(() => ensure(true, ftsTable)).toThrow(/not a safe SQL identifier/);
+  expect(db.prepare("SELECT id FROM memory_index_chunks").all()).toEqual([{ id: "c1" }]);
+});
+
+it("rejects unsafe embedding cache table names before interpolating SQL", () => {
+  const db = new DatabaseSync(":memory:");
+  onTestFinished(() => db.close());
+  expect(() =>
+    ensureMemoryIndexSchema({
+      db,
+      cacheEnabled: true,
+      ftsEnabled: false,
+      embeddingCacheTable: "cache; DROP TABLE memory_index_chunks; --",
+    }),
+  ).toThrow(/not a safe SQL identifier/);
+});
+
 it.each([undefined, "chunks_fts"])(
   "drops path FTS and source triggers with body FTS %s disabled",
   (ftsTable) => {
