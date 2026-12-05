@@ -20,6 +20,19 @@ it("names the blocked session actions for a read-only connection", () => {
       "toggle-archived"
     ],
   ).toBe("You need write access to restore this session.");
+  expect(
+    [false, true].map((archived) => {
+      const batchRows = [sessionRow(1, { archived }), sessionRow(2, { archived })] as const;
+      return sessionMenuReasons({
+        snapshot: h.scope.gateway.snapshot,
+        session: batchRows[0],
+        batchRows,
+      })["toggle-archived"];
+    }),
+  ).toEqual([
+    "You need write access to archive the selected sessions.",
+    "You need write access to restore the selected sessions.",
+  ]);
 });
 
 it("names the blocked paired-device stop action without calling it a cloud device", () => {
