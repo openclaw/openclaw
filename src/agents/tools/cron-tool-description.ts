@@ -69,7 +69,8 @@ ADD: First call {action:"plan",names:["Morning brief"]} (or ALL requested names 
 ${watcherSetup}
 
 SCHEDULE:
-- {kind:"at",at:"ISO-8601"}: one-shot; missing timezone=UTC. Auto-deletes after successful completion unless an explicit session continuation calls next_check; failed/unknown required delivery retains it disabled.
+For local reminders, use the requested zone or this turn's sender_time_zone. If null, ask for the zone; if absent, use the configured user or host zone. Count “tomorrow” from the sender's date at message arrival.
+- {kind:"at",at:"YYYY-MM-DDTHH:mm",tz:"Area/City"}: one-shot at the local date and time. Copy the clock time; do not append Z or convert to UTC. An explicit Z or offset fixes the instant; without tz or offset, at means UTC. Auto-deletes after successful completion unless an explicit session continuation calls next_check; failed/unknown required delivery retains it disabled.
 - {kind:"every",everyMs}.
 - {kind:"cron",expr,tz?:"IANA"}: wall time in tz, never UTC-convert; omitted tz=Gateway host local.${streamScheduleLine}${eventScheduleLine}
 
