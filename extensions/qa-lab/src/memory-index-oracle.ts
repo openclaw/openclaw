@@ -7,6 +7,11 @@ function assertQaMemoryIndexStatus(payload: unknown, selectedAgent?: string): vo
     throw new Error("Memory indexing reported success without an agent index status");
   }
   for (const entry of payload) {
+    if (isRecord(entry) && entry.memoryCore === "consolidation-sidecar") {
+      throw new Error(
+        "Cannot verify the Memory Core sidecar index: memory status reports the selected plugin’s health, not the published index model",
+      );
+    }
     if (
       !isRecord(entry) ||
       typeof entry.agentId !== "string" ||
@@ -68,7 +73,15 @@ export async function verifyQaMemoryIndexCommand(
   const statusArgs = ["memory", "status", "--json"];
   for (let i = 0; i < args.length; i++) {
     const token = args[i];
-    if (token === undefined || token === "--") {
+    if (token === undefined) {
+      break;
+    }
+    if (token === "--") {
+      // Commander can still dispatch literal command names, but never options after `--`.
+      const remainingNames = 2 - command.length;
+      if (remainingNames > 0) {
+        command.push(...args.slice(i + 1, i + 1 + remainingNames));
+      }
       break;
     }
     const count = consumeRootOptionToken(args, i);
