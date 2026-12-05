@@ -321,7 +321,7 @@ should_prefer_offline_pnpm_install() {
 # Use the configuration scope of the global install, including trusted user and
 # environment settings, without letting the caller's project select a registry.
 installer_npm_view() {
-    installer_npm view "$@" --global
+    installer_npm view "$@" --global --no-json
 }
 
 is_published_npm_version() {
