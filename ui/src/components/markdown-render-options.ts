@@ -2,9 +2,6 @@ import type { HumanMention } from "@openclaw/gateway-protocol";
 
 export type MarkdownHumanMentionToken = { marker: string; profileId: string; label: string };
 
-/** A confirmed palette, or the prose still close enough to describe the next value. */
-export type MarkdownColorContext = true | string;
-
 // Larger message-mode inputs use the literal-text fallback instead of Markdown parsing.
 export const MARKDOWN_PARSE_LIMIT = 40_000;
 
@@ -32,8 +29,6 @@ export type MarkdownRenderEnv = Required<MarkdownRenderOptions> & {
   streamingOpenFence?: boolean;
   /** Completed stream fragments are not the end of the whole message. */
   streamingPrefix?: boolean;
-  colorContext?: MarkdownColorContext;
-  unresolvedColor?: boolean;
   humanMentionTokens?: readonly MarkdownHumanMentionToken[];
 };
 

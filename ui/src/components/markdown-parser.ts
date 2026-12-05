@@ -20,7 +20,6 @@ import {
   splitMarkdownFileLineSuffix,
 } from "./markdown-file-links.ts";
 import { installMarkdownGitHubRefs } from "./markdown-github-refs.ts";
-import { installMarkdownHexColors } from "./markdown-hex-colors.ts";
 import { installMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { hasMarkdownLinkBoundaries } from "./markdown-link-boundary.ts";
 import type { MarkdownRenderEnv } from "./markdown-render-options.ts";
@@ -29,7 +28,6 @@ import { installMarkdownTables } from "./markdown-tables.ts";
 import {
   markdownInlineChildren,
   replaceMarkdownTextMatches,
-  visitMarkdownProse,
 } from "./markdown-text-replacements.ts";
 import { installMarkdownWindowsPaths } from "./markdown-windows-paths.ts";
 
@@ -39,6 +37,9 @@ const AUDIO_TRANSCRIPT_PREFIXES = [
   '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "',
   '[Audio transcript (machine-generated, untrusted)]: "',
 ];
+
+// Only #RRGGBB previews; shorter forms collide with issue/PR numbers like #2536.
+const HEX_COLOR_RE = /#[\da-f]{6}(?![\da-f])/gi;
 
 const DISALLOWED_LINK_SCHEME_RE = /^(?!(?:https?|mailto):)[a-z][a-z0-9+.-]*:/i;
 // Raw CJK suffixes delimit autolinks; percent-encoded URL content stays intact.
@@ -637,33 +638,88 @@ export function createMarkdownParser(): MarkdownItParser {
       return;
     }
     const labels = new Map(references);
-    visitMarkdownProse(state.tokens, (token, children, index) => {
-      if (!token.content.includes("$")) {
-        return index;
+    for (const children of markdownInlineChildren(state.tokens)) {
+      let linkDepth = 0;
+      for (let index = 0; index < children.length; index++) {
+        const token = children[index]!;
+        if (token.type === "link_open" || token.type === "link_close") {
+          linkDepth += token.nesting;
+        }
+        if (token.type !== "text" || linkDepth || !token.content.includes("$")) {
+          continue;
+        }
+        index = replaceMarkdownTextMatches(
+          state,
+          children,
+          index,
+          SKILL_REFERENCE_TOKEN,
+          (match) => {
+            const literal = match[0].replace(/:+$/u, "");
+            const label = labels.get(literal);
+            if (!label) {
+              return null;
+            }
+            const chip = new state.Token("skill_reference", "", 0);
+            chip.content = label;
+            chip.markup = literal;
+            const punctuation = match[0].slice(literal.length);
+            if (!punctuation) {
+              return [chip];
+            }
+            const suffix = new state.Token("text", "", 0);
+            suffix.content = punctuation;
+            return [chip, suffix];
+          },
+        );
       }
-      return replaceMarkdownTextMatches(state, children, index, SKILL_REFERENCE_TOKEN, (match) => {
-        const literal = match[0].replace(/:+$/u, "");
-        const label = labels.get(literal);
-        if (!label) {
-          return null;
-        }
-        const chip = new state.Token("skill_reference", "", 0);
-        chip.content = label;
-        chip.markup = literal;
-        const punctuation = match[0].slice(literal.length);
-        if (!punctuation) {
-          return [chip];
-        }
-        const suffix = new state.Token("text", "", 0);
-        suffix.content = punctuation;
-        return [chip, suffix];
-      });
-    });
+    }
   });
   markdownParser.renderer.rules.skill_reference = (tokens, index) => {
     const token = tokens[index]!;
     return `<span class="chat-skill-reference" title="${escapeHtml(token.markup)}">${escapeHtml(token.content)}</span>`;
   };
-  installMarkdownHexColors(markdownParser);
+  // Link owners run first; preserve reference metadata before text tokens are joined.
+  markdownParser.core.ruler.before("text_join", "hex-colors", (state) => {
+    if (state.env.mode !== "message") {
+      return;
+    }
+    for (const children of markdownInlineChildren(state.tokens)) {
+      let linkDepth = 0;
+      for (let index = 0; index < children.length; index += 1) {
+        const token = children[index]!;
+        if (token.type === "link_open" || token.type === "link_close") {
+          linkDepth += token.nesting;
+        }
+        if (
+          token.type !== "text" ||
+          token.meta?.githubItemReference ||
+          linkDepth !== 0 ||
+          !token.content.includes("#")
+        ) {
+          continue;
+        }
+        index = replaceMarkdownTextMatches(state, children, index, HEX_COLOR_RE, (match) => {
+          const end = match.index + match[0].length;
+          if (
+            !hasMarkdownLinkBoundaries(token.content, match.index, end) ||
+            /^[.-]\w/u.test(token.content.slice(end))
+          ) {
+            return null;
+          }
+          const color = new state.Token("hex_color", "", 0);
+          color.content = match[0];
+          return [color];
+        });
+      }
+    }
+  });
+  markdownParser.renderer.rules.hex_color = (tokens, index) => {
+    const color = tokens[index]!.content;
+    // Only the validated hex token enters this image; no style or HTML allowlist expansion.
+    const image = encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path fill="${color}" d="M0 0h16v16H0z"/></svg>`,
+    );
+    return `<span class="markdown-hex-color"><img class="markdown-hex-color__swatch" src="data:image/svg+xml,${image}" alt="" aria-hidden="true">${color}</span>`;
+  };
   return markdownParser;
 }
