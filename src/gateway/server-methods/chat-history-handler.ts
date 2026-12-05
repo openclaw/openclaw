@@ -21,6 +21,10 @@ import {
   getSubagentSessionListReadSnapshotIdentity,
   prepareOptionalSubagentSessionListReadCache,
 } from "../../agents/subagents/registry/subagent-registry-state.js";
+import {
+  captureSessionEntryView,
+  pendingSessionFailure,
+} from "../../config/sessions/session-entry-view.js";
 import type { TranscriptPreambleSource } from "../../config/sessions/transcript-tool-preamble.js";
 import { isTerminalSessionStatus } from "../../config/sessions/types.js";
 import {
@@ -183,6 +187,15 @@ export async function handleChatHistoryRequest({
     };
     const isCurrentSession = sessionId === entry?.sessionId;
     const historyEntry = isCurrentSession ? entry : undefined;
+    const currentFailure = () =>
+      pendingSessionFailure(selection.currentRecord?.facts?.pendingFailure(), sessionId);
+    const pendingFailure = currentFailure();
+    const failureView = captureSessionEntryView(selection.currentRecord?.entry, [
+      "lastRunId",
+      "lastRunError",
+    ]);
+    const failureChanged = () =>
+      currentFailure() !== pendingFailure || !failureView.matches(selection.currentRecord?.entry);
     const resolvedSessionModel = resolveSessionModelRef(cfg, entry, sessionAgentId, {
       allowPluginNormalization: false,
     });
@@ -202,7 +215,7 @@ export async function handleChatHistoryRequest({
     const readPage = (responseHistoryBytes: number) =>
       readChatHistoryRequestPage(
         {
-          encodeResponse,
+          encodeResponse: encodeResponse && !pendingFailure,
           deflateResponse,
           includePluginSteering: controlUi,
           includeCommentaryLineRanges: hasGatewayClientCap(
@@ -224,7 +237,7 @@ export async function handleChatHistoryRequest({
           messageId,
           ...(pageCursor ? { pageCursor } : {}),
         },
-        { cfg, method, respond, signal, deltaCursor, projectMentions },
+        { cfg, method, respond, signal, deltaCursor, projectMentions, pendingFailure },
       );
     const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
     const readInFlightRun = captureHistoryRunCut({
@@ -323,6 +336,9 @@ export async function handleChatHistoryRequest({
       const currentSharing = readCurrentSharing(read);
       if (!currentSharing) {
         return undefined;
+      }
+      if (failureChanged()) {
+        return "run-changed" as const;
       }
       const sessionInfo = measureDiagnosticsTimelineSpanSync(
         `gateway.${method}.session_info`,
@@ -425,7 +441,11 @@ export async function handleChatHistoryRequest({
         sessionInfo.verboseLevel = verboseLevel;
       }
       const supportsDelta =
-        sessionInfo && sessionId && storePath && !resolveClaudeCliHistoryBinding(entry);
+        sessionInfo &&
+        sessionId &&
+        storePath &&
+        !pendingFailure &&
+        !resolveClaudeCliHistoryBinding(entry);
       if (deltaCursor !== undefined) {
         return async () => {
           if (!supportsDelta) {
@@ -489,7 +509,7 @@ export async function handleChatHistoryRequest({
               return undefined;
             }
             const inFlightRun = readInFlightRun(publicationRead.physicalPaths);
-            if (inFlightRun === "run-changed") {
+            if (inFlightRun === "run-changed" || failureChanged()) {
               return "run-changed" as const;
             }
             if (
