@@ -241,6 +241,7 @@ export function bindPostgresSearch(
             if (textSearchVersion !== 2) {
               return /* kysely-allow-raw: The native headline is bounded text from the admitted field. */ sql<string>`left(ts_headline(${sql.lit(config)}::regconfig, ${column}, ${requireQuery(index, query)}, ${options}), ${chars})`;
             }
+            const lead = Math.min(32, Math.floor(chars / 4));
             const coverOptions = `StartSel='@', StopSel='', MinWords=1, MaxWords=${words}, MaxFragments=0`;
             // Replacing punctuation with spaces preserves offsets and reserves @ for marks.
             // For an oversized fragment, find the native query cover and crop around
@@ -250,12 +251,30 @@ export function bindPostgresSearch(
               WITH input AS MATERIALIZED (SELECT ${split} AS normalized, ${requireQuery(index, query)} AS q),
               headline AS MATERIALIZED (SELECT normalized, q, ts_headline(${sql.lit(config)}::regconfig,
                 normalized, q, ${options}) AS marked FROM input),
-              passage AS (SELECT normalized, q, marked, replace(marked, '@', '') AS fragment FROM headline)
-              SELECT substr(substr(${column}, strpos(normalized, fragment), length(fragment)),
-                CASE WHEN length(fragment) > ${chars} THEN greatest(1, 1 + length(replace(split_part(marked,
-                  ts_headline(${sql.lit(config)}::regconfig, fragment, q, ${coverOptions}), 1), '@', ''))
-                  - ${Math.min(32, Math.floor(chars / 4))}) ELSE 1 END,
-                ${chars}) FROM passage
+              passage AS (SELECT normalized, q, marked, replace(marked, '@', '') AS fragment FROM headline),
+              located AS MATERIALIZED (SELECT *, strpos(normalized, fragment) AS pos FROM passage),
+              focus AS MATERIALIZED (SELECT *, CASE WHEN pos = 0 OR length(fragment) > ${chars}
+                THEN length(replace(split_part(marked, ts_headline(${sql.lit(config)}::regconfig,
+                  fragment, q, ${coverOptions}), 1), '@', '')) ELSE 0 END AS before_cover FROM located)
+              SELECT CASE WHEN pos > 0 THEN substr(substr(${column}, pos, length(fragment)),
+                greatest(1, 1 + before_cover - ${lead}), ${chars})
+              ELSE (
+                -- The headline can omit a parser token. Map the cover through the text PostgreSQL kept,
+                -- rather than treating an offset in that text as an offset in the original message.
+                WITH tokens AS MATERIALIZED (
+                  SELECT n, length(token) AS width, CASE WHEN octet_length(token) <= 500 THEN token
+                    ELSE ts_headline(${sql.lit(config)}::regconfig, token, q,
+                      ${"HighlightAll=true, StartSel='', StopSel=''"}) END AS kept
+                  FROM ts_parse('pg_catalog.default', normalized) WITH ORDINALITY AS t(kind, token, n)
+                ), anchor AS (
+                  SELECT strpos(string_agg(kept, '' ORDER BY n), fragment) + before_cover AS at FROM tokens
+                ), offsets AS (
+                  SELECT n, sum(length(kept)) OVER w AS kept_end, sum(width) OVER w AS source_end
+                  FROM tokens WINDOW w AS (ORDER BY n ROWS UNBOUNDED PRECEDING)
+                ) SELECT substr(${column}, greatest(1, (at + source_end - kept_end)::int
+                    - ${lead}), ${chars})
+                  FROM offsets, anchor WHERE kept_end >= at ORDER BY n LIMIT 1
+              ) END FROM focus
             )`;
           },
           postgresLocatedSnippet(index, excerpt, lineQuery, maxLines) {

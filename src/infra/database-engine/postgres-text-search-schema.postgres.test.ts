@@ -103,16 +103,17 @@ describe.skipIf(!connection)("PostgreSQL full-text token split migration", () =>
       ]);
       const explained = /* kysely-allow-raw: EXPLAIN inspects the production snippet query. */ sql<{
         "QUERY PLAN": string;
-      }>`EXPLAIN (VERBOSE, COSTS OFF) ${snippets}`.compile(k);
+      }>`EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF) ${snippets}`.compile(k);
       const plan = executeSqliteQuerySync(reopened, { compile: () => explained })
         .rows.map((row) => row["QUERY PLAN"])
         .join("\n");
-      expect(plan.match(/ts_headline\(/g)).toHaveLength(2);
+      expect(plan.match(/ts_headline\(/g)).toHaveLength(3);
       expect(plan).toMatch(/ts_headline\([^,]+, input\.normalized,/);
-      // Only an oversized fragment gets a second headline, and only over that fragment.
+      // Only a missing or oversized passage needs its cover. A contiguous snippet never remaps tokens.
       expect(plan).toMatch(
-        /CASE WHEN \(length\((?<fragment>replace\(headline\.marked, [^)]+\))\) > 500\) THEN .*?ts_headline\([^,]+, \k<fragment>,.*? ELSE 1 END/,
+        /CASE WHEN .*located\.pos = 0.*length\(located\.fragment\) > 500.*THEN .*ts_headline\([^,]+, located\.fragment,/,
       );
+      expect(plan).toMatch(/Function Scan .*ts_parse.*\(never executed\)/);
       expect(plan.match(/'\[\[:punct:\]\]'/g)).toHaveLength(1);
     });
   });

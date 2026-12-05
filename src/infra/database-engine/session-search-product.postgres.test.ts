@@ -353,6 +353,22 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     ]);
   });
 
+  it("shows the matching source line when the headline omits a long token", async () => {
+    await append(
+      "metadata",
+      "metadata-hit",
+      `Build metadata ${"a9".repeat(1024)}\nDeployment status degraded`,
+    );
+    const { hits } = await search("degra", {
+      sessionId: "metadata",
+      match: "prefix",
+      includeMatchLines: true,
+    });
+    expect(hits).toMatchObject([
+      { snippet: expect.stringContaining("Deployment status degraded"), matchLines: [1] },
+    ]);
+  });
+
   it("locates complete native clauses across the source lines of a selected hit", async () => {
     const target = scope("inspection");
     await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
