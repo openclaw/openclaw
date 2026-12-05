@@ -30,41 +30,38 @@ export async function retryChatHistoryRead<T>(options: {
   const signal = options.signal
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
-  let lastRetryableError: unknown;
   const deadlineAt = monotonicDeadlineAfter(CHAT_HISTORY_RETRY_WINDOW_MS);
-  const timeout = setTimeout(
-    () =>
-      controller.abort(
-        isAgentDatabaseInspectionPendingError(lastRetryableError)
-          ? lastRetryableError
+  // Bound retries of explicit server replies, never a response still in flight.
+  for (let attempt = 0; ; attempt += 1) {
+    signal.throwIfAborted();
+    try {
+      return await options.request(signal);
+    } catch (error) {
+      const remaining = remainingMonotonicMs(deadlineAt);
+      if (
+        signal.aborted ||
+        remaining <= 0 ||
+        !options.isCurrent() ||
+        error instanceof GatewayProtocolRequestTimeoutError ||
+        !isRetryableChatReadError(error, method)
+      ) {
+        throw error;
+      }
+      options.onRetry?.();
+      const delay = resolveGatewayReadRetryDelayMs(error, attempt);
+      await sleepWithAbort(Math.min(delay, remaining), signal);
+      if (delay >= remaining || remainingMonotonicMs(deadlineAt) <= 0) {
+        throw isAgentDatabaseInspectionPendingError(error)
+          ? error
           : new GatewayProtocolRequestTimeoutError(
               { method, timeoutMs: CHAT_HISTORY_RETRY_WINDOW_MS, requestSent: true },
               t("chat.historyRequestTimedOut"),
-            ),
-      ),
-    CHAT_HISTORY_RETRY_WINDOW_MS,
-  );
-  const shouldRetry = () =>
-    !signal.aborted && remainingMonotonicMs(deadlineAt) > 0 && options.isCurrent();
-  try {
-    for (let attempt = 0; ; attempt += 1) {
-      signal.throwIfAborted();
-      try {
-        return await options.request(signal);
-      } catch (error) {
-        if (!shouldRetry() || !isRetryableChatReadError(error, method)) {
-          throw error;
-        }
-        lastRetryableError = error;
-        options.onRetry?.();
-        await sleepWithAbort(resolveGatewayReadRetryDelayMs(error, attempt), signal);
-        if (!shouldRetry()) {
-          throw error;
-        }
+            );
+      }
+      if (!options.isCurrent()) {
+        throw error;
       }
     }
-  } finally {
-    clearTimeout(timeout);
   }
 }
 

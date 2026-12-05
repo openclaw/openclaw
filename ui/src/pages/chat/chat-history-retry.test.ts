@@ -100,15 +100,12 @@ describe("shared chat history transient recovery", () => {
     ["shared", "retire"],
     ["shared", "clock"],
   ])("settles a %s read after %s without stale or denied replay", async (kind, outcome) => {
-    const error =
-      kind === "shared"
-        ? timeout()
-        : requestError(
-            outcome === "denied" ? "PERMISSION_DENIED" : "UNAVAILABLE",
-            "Earlier history unavailable",
-            outcome !== "denied",
-            250,
-          );
+    const error = requestError(
+      outcome === "denied" ? "PERMISSION_DENIED" : "UNAVAILABLE",
+      "Earlier history unavailable",
+      outcome !== "denied",
+      250,
+    );
     const page = { messages: [{ role: "assistant", content: "Recovered" }], hasMore: false };
     const request = vi.fn().mockRejectedValueOnce(error).mockResolvedValue(page);
     const state = makeChatHost({ requestHandlers: { "chat.history": request } });
@@ -142,7 +139,7 @@ describe("shared chat history transient recovery", () => {
     "keeps manual Retry after the recovery deadline (startup=%s)",
     async (startup) => {
       const method = startup ? "chat.startup" : "chat.history";
-      const request = vi.fn().mockRejectedValue(timeout(method));
+      const request = vi.fn().mockRejectedValue(requestError("UNAVAILABLE", "Busy", true, 120_000));
       const messages = [{ role: "assistant", content: "Cached transcript" }];
       const state = makeChatHost({
         sessionKey: "agent:main:history-timeout",
@@ -247,19 +244,19 @@ describe("shared chat history transient recovery", () => {
     expect(state.request).toHaveBeenCalledTimes(2);
   });
 
-  it("retries a missing WebSocket response through the browser client's real request deadline", async () => {
+  it("keeps one history read in flight across the former request and retry deadlines", async () => {
     const { client, socket, reads, reply } = await connectHistoryClient();
     const read = readHistory(client, "real-wire");
     const outcome = read.catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(29_000);
-    socket.emitMessage({ type: "event", event: "tick", payload: {} });
-    await vi.advanceTimersByTimeAsync(1_499);
-    const historyReads = () => reads().filter((frame) => frame.method === "chat.history");
-    expect(historyReads()).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(historyReads()).toHaveLength(2);
-    const retry = historyReads()[1]!;
-    reply(retry.id, []);
+    const joined = readHistory(client, "real-wire");
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(29_000);
+      socket.emitMessage({ type: "event", event: "tick", payload: {} });
+    }
+    const historyReads = reads().filter((frame) => frame.method === "chat.history");
+    expect(historyReads).toHaveLength(1);
+    reply(historyReads[0]!.id, []);
+    await expect(joined).resolves.toEqual({ messages: [] });
     await expect(outcome).resolves.toEqual({ messages: [] });
     expect(client.connected).toBe(true);
   });

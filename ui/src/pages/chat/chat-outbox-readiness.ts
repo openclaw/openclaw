@@ -1,7 +1,3 @@
-import {
-  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-  GatewayProtocolRequestTimeoutError,
-} from "@openclaw/gateway-client/browser";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
@@ -16,7 +12,7 @@ import {
   isUiGlobalSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
+import { retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
 import {
   clearPendingQueueItemsForRun,
   readQueuedMessageById,
@@ -102,8 +98,9 @@ export async function reconcileStoredChatOutboxHead(
           ? { agentId: outbox.agentId }
           : {}),
         limit: 1,
+        maxBytes: 8 * 1024,
       },
-      { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+      { timeoutMs: null },
     );
     if (!isCurrent()) {
       return "blocked";
@@ -186,10 +183,7 @@ export async function reconcileStoredChatOutboxHead(
     if (!current || !sameQueuedDeliveryVersion(current, item)) {
       return "continue";
     }
-    const delay =
-      error instanceof GatewayProtocolRequestTimeoutError
-        ? CHAT_OUTBOX_RETRY_DEFAULT_MS
-        : retryableGatewayDelayMs(error);
+    const delay = retryableGatewayDelayMs(error);
     if (delay !== null) {
       scheduleRetry(delay);
     } else if (error instanceof GatewayRequestError) {

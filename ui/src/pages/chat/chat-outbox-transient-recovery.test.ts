@@ -308,35 +308,28 @@ describe("transient outbox delivery recovery", () => {
     },
   );
 
-  it.each(["response", "timeout"])(
-    "retries reconnect history after a retryable %s without a socket close",
-    async (failure) => {
-      const history = vi
-        .fn(() => idleChatHistory())
-        .mockRejectedValueOnce(
-          failure === "timeout" ? requestTimeout("chat.history") : unavailable(),
-        );
-      const send = vi.fn(started);
-      const host = makeChatHost({
-        chatQueue: [waitingInput("history-retry", "retry history", "history-retry-run")],
-        requestHandlers: { "chat.history": history, "chat.send": send },
-      });
-      admitHostQueueItems(host);
-      useFakeClock();
-      await resumeStoredChatOutboxes(host);
+  it("retries reconnect history after a retryable server response without a socket close", async () => {
+    const history = vi.fn(() => idleChatHistory()).mockRejectedValueOnce(unavailable());
+    const send = vi.fn(started);
+    const host = makeChatHost({
+      chatQueue: [waitingInput("history-retry", "retry history", "history-retry-run")],
+      requestHandlers: { "chat.history": history, "chat.send": send },
+    });
+    admitHostQueueItems(host);
+    useFakeClock();
+    await resumeStoredChatOutboxes(host);
 
-      expect(history).toHaveBeenCalledTimes(1);
-      expect(send).not.toHaveBeenCalled();
-      await Promise.all(Array.from({ length: 20 }, () => resumeStoredChatOutboxes(host)));
-      expect(history).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(failure === "timeout" ? 500 : 100);
-      await waitForFast(() => {
-        expect(send).toHaveBeenCalledTimes(1);
-        expect(history.mock.calls.length).toBeGreaterThanOrEqual(2);
-        expect(listStoredChatOutboxes(host)).toStrictEqual([]);
-      });
-    },
-  );
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    await Promise.all(Array.from({ length: 20 }, () => resumeStoredChatOutboxes(host)));
+    expect(history).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(100);
+    await waitForFast(() => {
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(history.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(listStoredChatOutboxes(host)).toStrictEqual([]);
+    });
+  });
 
   it("does not apply a stale readiness rejection to an edited queued input", async () => {
     const historyStarted = Promise.withResolvers<void>();
