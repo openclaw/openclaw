@@ -39,7 +39,7 @@ const enBoard = {
       moreInfo: "More info",
       sandboxUnreachableHint:
         "The widget sandbox didn’t respond. The gateway might run behind a reverse proxy or tunnel that doesn’t route the widget sandbox port. If so, set mcp.apps.sandboxOrigin to a dedicated public origin routed to the sandbox listener.",
-      errorTitle: "Couldn’t load this widget. Try again.",
+      errorTitle: "Couldn’t load this widget.",
       errorDetail: "The problem is contained to this card.",
       actionErrorTitle: "Couldn’t save the widget change. Try again.",
       actionErrorDetail: "The dashboard kept the previous widget state.",

@@ -684,10 +684,9 @@ describe("openclaw-board-view", () => {
     });
 
     expect(view.querySelector("iframe")).toBeNull();
-    expectText(
-      testId(view, "board-widget-error"),
-      "Couldn’t open the sandbox to display this content.",
-    );
+    const error = testId(view, "board-widget-error");
+    expect(error?.querySelector("strong")?.textContent).toBe("Couldn’t load this widget.");
+    expectText(error, "Couldn’t open the sandbox to display this content.");
   });
 
   it("keeps cell focus order stable and exposes menu labels", async () => {
