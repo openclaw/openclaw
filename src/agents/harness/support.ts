@@ -30,7 +30,6 @@ import { AgentHarnessPreflightError } from "./errors.js";
 import { listRegisteredAgentHarnesses } from "./registry.js";
 import { resolveAgentHarnessSupport } from "./route-support.js";
 import type {
-  AgentHarness,
   AgentHarnessImplementation,
   AgentHarnessPreparedAuthSupport,
   AgentHarnessSupport,
