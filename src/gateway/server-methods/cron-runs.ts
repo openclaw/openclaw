@@ -1,4 +1,5 @@
 import { validateCronRunsParams } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import {
   cronRunRecordToScriptEvidence,
   cronRunRecordToRunLogEntry,
@@ -14,6 +15,7 @@ import {
   MAX_COMPARED_RUNS,
   type CronScriptComparison,
 } from "../../cron/script-offer.js";
+import { assertScriptPayloadSupport } from "../../cron/service/jobs-validation.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import {
   readCronRunHistoryCandidates,
@@ -210,6 +212,7 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
           sessionTarget: job.sessionTarget,
           message: job.payload.message,
           toolsAllow: job.payload.toolsAllow,
+          configRevision: resolveCronJobConfigRevision(job),
         },
         recent.flatMap((row) => {
           const record = byId.get(row.id);
@@ -217,6 +220,20 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
           return entry ? [{ entry, evidence: cronRunRecordToScriptEvidence(record) }] : [];
         }),
       );
+      // Offer only a switch the update path accepts, such as for a job without a condition trigger.
+      if (scriptComparison?.offer) {
+        try {
+          assertScriptPayloadSupport(
+            {
+              payload: { kind: "script", script: scriptComparison.offer.script },
+              trigger: job.trigger,
+            },
+            { cronConfig: context.getRuntimeConfig().cron, requireEnabled: true },
+          );
+        } catch {
+          scriptComparison = { runs: scriptComparison.runs };
+        }
+      }
     }
     // A concurrently removed run or revoked session can shorten this page; refresh fills it.
     respond(

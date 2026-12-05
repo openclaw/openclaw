@@ -287,7 +287,7 @@ export type CronJobExecutionResult = CronRunOutcome &
  */
 export type CronScriptEvidence = {
   definition: string;
-  reading?: { args: Record<string, unknown>; values: Record<string, number> };
+  reading?: { args: Record<string, unknown>; value: number };
 };
 
 /** One run's requested delay before the same paced job or one-shot continuation runs again. */

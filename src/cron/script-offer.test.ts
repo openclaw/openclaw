@@ -4,7 +4,6 @@ import type { CronRunLogEntry } from "./run-log-types.js";
 import {
   compareCronJobWithScript,
   createCronScriptEvidenceCollector,
-  readOutputNumbers,
   scriptEvidenceDefinition,
 } from "./script-offer.js";
 
@@ -12,6 +11,7 @@ const job = {
   name: "Disk check",
   sessionTarget: "isolated",
   message: "Run `cat disk.txt`. If usage is at or above 85, say so. Otherwise reply NO_REPLY.",
+  configRevision: "rev-1",
 };
 const definition = scriptEvidenceDefinition(job);
 
@@ -28,9 +28,7 @@ function run(index: number, usage: number | undefined) {
     usage: { total_tokens: 6_000 },
   };
   const reading =
-    usage === undefined
-      ? undefined
-      : { args: { command: "cat disk.txt" }, values: readOutputNumbers(`${usage}\n`) };
+    usage === undefined ? undefined : { args: { command: "cat disk.txt" }, value: usage };
   return { entry, evidence: { definition, ...(reading ? { reading } : {}) } };
 }
 
@@ -52,11 +50,16 @@ describe("compareCronJobWithScript", () => {
 
     expect(comparison?.runs["run-5"]).toEqual({ verdict: "same", choice: "alert" });
     expect(comparison?.runs["run-0"]).toBeUndefined();
-    expect(comparison?.offer).toMatchObject({ checkedRuns: 4, tokensPerRun: 6_000 });
+    expect(comparison?.offer).toMatchObject({
+      checkedRuns: 4,
+      tokensPerRun: 6_000,
+      configRevision: "rev-1",
+    });
     await expect(runScript(comparison!.offer!.script, "85\n")).resolves.toEqual({
       notify: "Disk usage is 85%, above the limit.",
     });
     await expect(runScript(comparison!.offer!.script, "84\n")).resolves.toEqual({});
+    await expect(runScript(comparison!.offer!.script, "96 errors: 0\n")).rejects.toThrow();
   });
 
   it("makes no offer from quiet runs, past a run it could not check, or after an edit", () => {
@@ -68,6 +71,13 @@ describe("compareCronJobWithScript", () => {
 
     const edited = { ...job, message: job.message.replace("disk.txt", "other.txt") };
     expect(compareCronJobWithScript(edited, history([62, 91, 70, 88, 55, 93]))).toBeUndefined();
+
+    const twoLimits = { ...job, message: `${job.message} Also say so below 10.` };
+    const twoLimitRuns = history([62, 91, 70, 88, 55, 93]).map(({ entry, evidence }) => ({
+      entry,
+      evidence: { ...evidence, definition: scriptEvidenceDefinition(twoLimits) },
+    }));
+    expect(compareCronJobWithScript(twoLimits, twoLimitRuns)).toBeUndefined();
   });
 });
 
@@ -91,5 +101,18 @@ describe("createCronScriptEvidenceCollector", () => {
     more.finished("a", { details: { aggregated: "91\n" } });
     more.started("b", "exec", { command: "echo checked >> audit.log" });
     expect(more.evidence()).toEqual({ definition: "d" });
+
+    const paced = createCronScriptEvidenceCollector("d");
+    paced.started("a", "exec", { command: "cat disk.txt" });
+    paced.finished("a", { details: { aggregated: "91\n" } });
+    paced.started("b", "automations", { action: "record_result", outcome: "changed" });
+    expect(paced.evidence().reading?.value).toBe(91);
+    paced.started("c", "automations", { action: "next_check", in: "5m" });
+    expect(paced.evidence()).toEqual({ definition: "d" });
+
+    const twoNumbers = createCronScriptEvidenceCollector("d");
+    twoNumbers.started("a", "exec", { command: "check-disk" });
+    twoNumbers.finished("a", { details: { aggregated: "usage 91 errors 1\n" } });
+    expect(twoNumbers.evidence()).toEqual({ definition: "d" });
   });
 });

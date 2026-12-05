@@ -290,7 +290,12 @@ export function RunHistory(
   const offer = () => {
     const job = props.job;
     const matched = props.scriptComparison?.offer;
-    return job && matched && props.onSwitchToScript && props.canManageJob?.(job) !== false
+    // An offer made for an earlier version of the job would overwrite the newer one.
+    return job &&
+      matched &&
+      matched.configRevision === job.configRevision &&
+      props.onSwitchToScript &&
+      props.canManageJob?.(job) !== false
       ? { job, offer: matched }
       : undefined;
   };

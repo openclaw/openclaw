@@ -8,7 +8,10 @@ import {
   deleteSessionEntryLifecycle,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { cronRunLogEntryToDetail } from "../../cron/run-history-detail.js";
 import type { CronRunLogEntry } from "../../cron/run-log-types.js";
+import { scriptEvidenceDefinition } from "../../cron/script-offer.js";
 import type { CronService } from "../../cron/service.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { cronStoreKey } from "../../cron/store/key.js";
@@ -492,6 +495,45 @@ describe("cron.runs session visibility", () => {
         }
       }),
   );
+
+  it("offers a script for the current job version only while the job can take one", () =>
+    withCronHistory(async ({ jobId, cron, query, rows, storePath }) => {
+      const message = "Run `cat disk.txt`. If usage is at or above 85, say so.";
+      const { payload } = await cron.update(jobId, { payload: { kind: "agentTurn", message } });
+      const definition = payload.kind === "agentTurn" ? scriptEvidenceDefinition(payload) : "";
+      const ownRun = expectDefined(rows[1], "own run");
+      persistRuns(
+        [62, 91, 70, 88, 55, 93].map((usage, index) => {
+          const entry = makeRun(jobId, `disk-${index}`, {
+            sessionKey: ownRun.sessionKey,
+            ts: ownRun.endedAt + 100 + index,
+            ...(usage >= 85 ? { summary: `Disk usage is ${usage}%.` } : {}),
+          });
+          const record = historyRecord(entry, storePath, "main", `cron:${jobId}:disk-${index}`);
+          const reading = { args: { command: "cat disk.txt" }, value: usage };
+          record.detail = cronRunLogEntryToDetail(entry, {
+            storeKey: ownRun.storeKey,
+            scriptEvidence: { definition, reading },
+          });
+          return record;
+        }),
+      );
+      const offered = await query({ id: jobId });
+      const job = expectDefined(cron.getJob(jobId), "job");
+      expectReply(
+        offered,
+        expect.objectContaining({
+          scriptComparison: expect.objectContaining({
+            offer: expect.objectContaining({ configRevision: resolveCronJobConfigRevision(job) }),
+          }),
+        }),
+      );
+
+      await cron.update(jobId, { trigger: { script: "return true" } });
+      const reply = (await query({ id: jobId })).mock.calls[0]?.[1];
+      expect(reply).toMatchObject({ scriptComparison: { runs: expect.any(Object) } });
+      expect(reply).not.toHaveProperty("scriptComparison.offer");
+    }));
 
   it("refreshes run and job visibility after session creation and deletion", () =>
     withCronHistory(async ({ jobId, query, owner, rows, recordRun }) => {

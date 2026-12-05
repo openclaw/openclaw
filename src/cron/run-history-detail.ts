@@ -269,16 +269,15 @@ export function cronRunRecordToScriptEvidence(
     return undefined;
   }
   const reading = stored.reading;
-  if (!isJsonObject(reading) || !isJsonObject(reading.args) || !isJsonObject(reading.values)) {
+  if (
+    !isJsonObject(reading) ||
+    !isJsonObject(reading.args) ||
+    typeof reading.value !== "number" ||
+    !Number.isFinite(reading.value)
+  ) {
     return { definition: stored.definition };
   }
-  const values = Object.fromEntries(
-    Object.entries(reading.values).filter(
-      (entry): entry is [string, number] =>
-        typeof entry[1] === "number" && Number.isFinite(entry[1]),
-    ),
-  );
-  return { definition: stored.definition, reading: { args: reading.args, values } };
+  return { definition: stored.definition, reading: { args: reading.args, value: reading.value } };
 }
 
 /** Preserves the released history row status vocabulary. */

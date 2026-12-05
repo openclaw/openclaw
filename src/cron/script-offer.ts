@@ -1,8 +1,8 @@
 /**
  * Compares a scheduled agent job's recorded choices with the one-command script that could
- * replace it. A run whose whole tool use was one `exec` records that call and the numbers it
- * printed; history reads check the limit the job's instructions name against them. Nothing here
- * calls a tool or the model.
+ * replace it. A run whose whole tool use was one `exec` that printed a single number records that
+ * call and the number; history reads check the one limit the job's instructions name against them.
+ * Nothing here calls a tool or the model.
  */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hashCronJobDefinition } from "./definition-hash.js";
@@ -14,22 +14,25 @@ export type CronScriptRunCheck =
   | { verdict: "unknown" };
 
 export type CronScriptComparison = {
-  offer?: { script: string; tokensPerRun?: number; checkedRuns: number };
+  /** `configRevision` is the job version the offer replaces; switching applies only to that version. */
+  offer?: { script: string; configRevision: string; tokensPerRun?: number; checkedRuns: number };
   runs: Record<string, CronScriptRunCheck>;
 };
 
 type CronScriptReading = NonNullable<CronScriptEvidence["reading"]>;
 
-const MAX_VALUES = 24;
 const MAX_COMMAND_CHARS = 500;
 const MIN_CHECKED_RUNS = 4;
 /** Newest runs a comparison reads; older ones no longer describe the job. */
 export const MAX_COMPARED_RUNS = 20;
-const NUMBER_PATTERN = /-?\d+(?:\.\d+)?/g;
+/** Output that is one number and nothing else, so no other printed fact can steer the choice. */
+const OUTPUT_PATTERN = /^\s*(-?\d+(?:\.\d+)?)\s*%?\s*$/;
 /** Exec arguments a script repeats; any other argument changes placement or approval. */
 const REPLAYED_EXEC_ARGS = new Set(["command", "workdir", "env", "timeoutSeconds"]);
 /** A display title changes nothing, and scripts always wait for the command. */
 const IGNORED_EXEC_ARGS = new Set(["title", "yieldMs"]);
+/** Recording the outcome is what a script's return value does; every other action reads or changes state. */
+const IGNORED_AUTOMATION_ACTIONS = new Set(["record_result"]);
 /** Longer phrases first, so "at or above" never reads as "above". */
 const LIMIT_PATTERN =
   /\b(at or above|at least|at or below|at most|greater than|more than|higher than|exceeds?|above|over|less than|lower than|below|under)\s+(-?\d+(?:\.\d+)?)/gi;
@@ -52,37 +55,6 @@ export function scriptEvidenceDefinition(payload: { message: string; toolsAllow?
   });
 }
 
-function collectJsonNumbers(value: unknown, path: string[], out: Record<string, number>): void {
-  if (Object.keys(out).length >= MAX_VALUES) {
-    return;
-  }
-  if (typeof value === "number" && Number.isFinite(value)) {
-    out[`json:${JSON.stringify(path)}`] = value;
-  } else if (Array.isArray(value) || isRecord(value)) {
-    for (const [key, child] of Object.entries(value)) {
-      collectJsonNumbers(child, [...path, key], out);
-    }
-  }
-}
-
-/** The same extraction the generated script repeats on its own output. */
-export function readOutputNumbers(output: string): Record<string, number> {
-  const values: Record<string, number> = {};
-  const text = output.trim();
-  if (text.startsWith("{") || text.startsWith("[")) {
-    try {
-      collectJsonNumbers(JSON.parse(text), [], values);
-      return values;
-    } catch {
-      // Not JSON after all: fall back to the numbers in the text.
-    }
-  }
-  for (const [index, match] of [...text.matchAll(NUMBER_PATTERN)].slice(0, MAX_VALUES).entries()) {
-    values[`text:${index}`] = Number(match[0]);
-  }
-  return values;
-}
-
 /** Exec output as a script sees it (`aggregated`), or the text a CLI runtime relayed. */
 function toolOutputText(result: unknown): string | undefined {
   if (typeof result === "string") {
@@ -103,7 +75,7 @@ function toolOutputText(result: unknown): string | undefined {
 
 /**
  * Records one run's evidence. A reading counts only when the run's whole tool use was a single
- * replayable `exec`; reporting the outcome through `automations` is not part of the task.
+ * replayable `exec`; recording the outcome through `automations` is not part of the task.
  */
 export function createCronScriptEvidenceCollector(definition: string) {
   let toolCalls = 0;
@@ -111,7 +83,11 @@ export function createCronScriptEvidenceCollector(definition: string) {
   let reading: CronScriptReading | undefined;
   return {
     started(toolCallId: string, name: string, args: unknown) {
-      if (name === "automations") {
+      if (
+        name === "automations" &&
+        isRecord(args) &&
+        IGNORED_AUTOMATION_ACTIONS.has(String(args.action))
+      ) {
         return;
       }
       toolCalls++;
@@ -134,10 +110,9 @@ export function createCronScriptEvidenceCollector(definition: string) {
       if (pending?.toolCallId !== toolCallId) {
         return;
       }
-      const output = toolOutputText(result);
-      const values = output === undefined ? {} : readOutputNumbers(output);
-      if (Object.keys(values).length > 0) {
-        reading = { args: pending.args, values };
+      const match = OUTPUT_PATTERN.exec(toolOutputText(result) ?? "");
+      if (match) {
+        reading = { args: pending.args, value: Number(match[1]) };
       }
     },
     evidence: (): CronScriptEvidence => ({
@@ -167,7 +142,7 @@ function runChoice(entry: CronRunLogEntry): "alert" | "quiet" | undefined {
 }
 
 type Limit = { operator: ">" | ">=" | "<" | "<="; value: number };
-type Rule = { args: Record<string, unknown>; key: string; limit: Limit };
+type Rule = { args: Record<string, unknown>; limit: Limit };
 
 /** Limits the instructions state with their comparison, such as "above 85" or "at least 3". */
 function namedLimits(message: string): Limit[] {
@@ -177,9 +152,9 @@ function namedLimits(message: string): Limit[] {
   }));
 }
 
-function readValue(run: RunFacts, rule: Pick<Rule, "args" | "key">): number | undefined {
+function readValue(run: RunFacts, rule: Pick<Rule, "args">): number | undefined {
   return run.reading && JSON.stringify(run.reading.args) === JSON.stringify(rule.args)
-    ? run.reading.values[rule.key]
+    ? run.reading.value
     : undefined;
 }
 
@@ -196,41 +171,29 @@ function decide(limit: Limit, value: number): "alert" | "quiet" {
   return alert ? "alert" : "quiet";
 }
 
-/** The reading a named limit explains over the most runs, once quiet runs and alerts both appear. */
-function fitRule(runs: RunFacts[], limits: Limit[]): Rule | undefined {
+/** The command whose reading the named limit explains over the most runs, once quiet runs and alerts both appear. */
+function fitRule(runs: RunFacts[], limit: Limit): Rule | undefined {
   let best: { rule: Rule; points: number } | undefined;
-  const candidates = new Map<string, Pick<Rule, "args" | "key">>();
+  const commands = new Map<string, Record<string, unknown>>();
   for (const { reading } of runs) {
-    for (const key of Object.keys(reading?.values ?? {})) {
-      candidates.set(JSON.stringify([reading!.args, key]), { args: reading!.args, key });
+    if (reading) {
+      commands.set(JSON.stringify(reading.args), reading.args);
     }
   }
-  for (const candidate of candidates.values()) {
+  for (const args of commands.values()) {
     const points = runs.flatMap((run) => {
-      const value = readValue(run, candidate);
+      const value = readValue(run, { args });
       return value === undefined ? [] : [{ value, choice: run.choice }];
     });
     const choices = new Set(points.map((point) => point.choice));
     if (choices.size < 2 || points.length <= (best?.points ?? 0)) {
       continue;
     }
-    const limit = limits.find((named) =>
-      points.every((point) => decide(named, point.value) === point.choice),
-    );
-    if (limit) {
-      best = { rule: { ...candidate, limit }, points: points.length };
+    if (points.every((point) => decide(limit, point.value) === point.choice)) {
+      best = { rule: { args, limit }, points: points.length };
     }
   }
   return best?.rule;
-}
-
-function extractionCode(key: string): string {
-  if (key.startsWith("json:")) {
-    const path: unknown = JSON.parse(key.slice("json:".length));
-    const segments = Array.isArray(path) ? path.map(String) : [];
-    return `JSON.parse(output)${segments.map((segment) => `[${JSON.stringify(segment)}]`).join("")}`;
-  }
-  return `Number((output.match(/${NUMBER_PATTERN.source}/g) ?? [])[${Number(key.slice("text:".length))}])`;
 }
 
 /** Reuses the agent's latest alert wording when it shows the reading as a number of its own. */
@@ -257,10 +220,11 @@ function buildScript(rule: Rule, runs: RunFacts[], jobName: string): string {
     `  throw new Error("The check command failed: " + String(result.aggregated ?? "").slice(-200));`,
     `}`,
     `const output = String(result.aggregated ?? "");`,
-    `const value = ${extractionCode(rule.key)};`,
-    `if (typeof value !== "number" || !Number.isFinite(value)) {`,
+    `const match = /${OUTPUT_PATTERN.source}/.exec(output);`,
+    `if (!match) {`,
     `  throw new Error("The check command didn’t print the number this automation compares.");`,
     `}`,
+    `const value = Number(match[1]);`,
     `return value ${rule.limit.operator} ${rule.limit.value} ? { notify: ${alertTemplate(runs, rule, jobName)} } : {};`,
   ].join("\n");
 }
@@ -277,11 +241,22 @@ function runTokens(entry: CronRunLogEntry): number | undefined {
 
 /** Newest-first history in, per-run script verdicts and an offer when every checkable run agrees. */
 export function compareCronJobWithScript(
-  job: { name: string; sessionTarget: string; message: string; toolsAllow?: string[] },
+  job: {
+    name: string;
+    sessionTarget: string;
+    message: string;
+    toolsAllow?: string[];
+    configRevision: string;
+  },
   history: Array<{ entry: CronRunLogEntry; evidence?: CronScriptEvidence }>,
 ): CronScriptComparison | undefined {
   const definition = scriptEvidenceDefinition(job);
-  const limits = namedLimits(job.message);
+  // A second limit is a second condition this one-comparison script would drop.
+  const limits = new Map(namedLimits(job.message).map((named) => [JSON.stringify(named), named]));
+  const [limit] = limits.values();
+  if (limits.size !== 1 || !limit) {
+    return undefined;
+  }
   // Runs from an earlier version of the instructions or tools describe a different task.
   const runs = history.flatMap(({ entry, evidence }): RunFacts[] => {
     const choice = runChoice(entry);
@@ -302,7 +277,7 @@ export function compareCronJobWithScript(
   const checks: Record<string, CronScriptRunCheck> = {};
   const checked: RunFacts[] = [];
   for (const [index, run] of runs.entries()) {
-    const rule = fitRule(runs.slice(index + 1), limits);
+    const rule = fitRule(runs.slice(index + 1), limit);
     if (!rule) {
       continue;
     }
@@ -316,7 +291,7 @@ export function compareCronJobWithScript(
   if (checked.length === 0) {
     return undefined;
   }
-  const rule = fitRule(runs, limits);
+  const rule = fitRule(runs, limit);
   const agrees = checked.every((run) => checks[run.key]?.verdict === "same");
   const tokens = checked.flatMap((run) => (run.tokens === undefined ? [] : [run.tokens]));
   return {
@@ -325,6 +300,7 @@ export function compareCronJobWithScript(
       ? {
           offer: {
             script: buildScript(rule, runs, job.name),
+            configRevision: job.configRevision,
             checkedRuns: checked.length,
             ...(tokens.length > 0
               ? { tokensPerRun: Math.round(tokens.reduce((a, b) => a + b, 0) / tokens.length) }
