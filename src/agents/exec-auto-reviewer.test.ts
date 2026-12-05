@@ -132,6 +132,23 @@ describe("parseExecAutoReviewResponse", () => {
 });
 
 describe("createModelExecAutoReviewer", () => {
+  it("labels host-added names separately in the request the model sees", async () => {
+    const { reviewer, complete } = createReviewerHarness();
+    await reviewer({
+      ...input,
+      envKeys: ["CUSTOM_TOKEN", "GH_TOKEN"],
+      hostAddedEnvKeys: ["GH_TOKEN"],
+    });
+    const prompt = String(complete.mock.calls[0]?.[0].context.messages[0]?.content);
+    const packet = prompt
+      .split("UNTRUSTED_EXEC_REQUEST_JSON_BEGIN\n")[1]
+      ?.split("\nUNTRUSTED_EXEC_REQUEST_JSON_END")[0];
+    expect(JSON.parse(packet ?? "null")).toMatchObject({
+      envKeys: ["CUSTOM_TOKEN"],
+      hostAddedEnvKeys: ["GH_TOKEN"],
+    });
+  });
+
   it("reviews dashboard widget capabilities as a widget request", async () => {
     const { reviewer, complete } = createReviewerHarness();
 
