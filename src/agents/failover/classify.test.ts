@@ -45,6 +45,7 @@ describe("failover classification", () => {
     const refused = { code: "ECONNREFUSED", errorType: "local_daemon_connection_refused" };
     const wrapped = { ...refused, message: `Error: ${status} upstream unavailable` };
     expect(shouldRetryFailoverSignal({ signal: wrapped, classification })).toBe(false);
+    expect(shouldRetryFailoverSignal({ signal: refused, classification })).toBe(false);
     expect(shouldRetryFailoverSignal({ signal: { code: refused.code }, classification })).toBe(
       false,
     );
