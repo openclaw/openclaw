@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect } from "vitest";
+import { createNestedGitEnv } from "../../../test/helpers/temp-repo.js";
 import type { PlacementStore } from "./placement-dispatch-test-fixtures.js";
 import type { WorkerPlacementReclaimBarriers } from "./placement-reclaim-contract.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
@@ -98,10 +99,18 @@ export async function expectWorkspaceFiles(root: string, files: WorkspaceFiles) 
 
 export async function gitInit(root: string): Promise<void> {
   const { runCommandWithTimeout } = await import("../../process/exec.js");
-  const result = await runCommandWithTimeout(["git", "-C", root, "init", "--quiet"], {
-    timeoutMs: 10_000,
-  });
-  expect(result.code).toBe(0);
+  const result = await runCommandWithTimeout(
+    ["git", "-C", root, "init", "--quiet", "--template="],
+    {
+      baseEnv: createNestedGitEnv(),
+      // This setup command is not the recovery deadline; hosted shards can stall under load.
+      timeoutMs: 30_000,
+    },
+  );
+  expect(
+    result.code,
+    `git init (${result.termination}, ${result.signal ?? "no signal"}): ${result.stderr}`,
+  ).toBe(0);
 }
 
 export async function manifestFor(root: string): Promise<WorkerWorkspaceManifest> {
