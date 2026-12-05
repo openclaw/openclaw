@@ -95,6 +95,27 @@ export function registerAcpSpawnPolicyTests(fixture: {
     );
   });
 
+  it("records an unrestricted chat's ACP helper in the tree without applying spawn caps", async () => {
+    const agents = (fixture.state.cfg.agents ??= {});
+    (agents.defaults ??= {}).subagents = { maxChildrenPerAgent: 1 };
+    fixture.countActiveRunsForSessionMock.mockReturnValue(5);
+    for (let i = 0; i < 2; i += 1) {
+      const result = await fixture.spawn(
+        { task: "inspect", agentId: "codex", mode: "run" },
+        { agentSessionKey: "agent:main:main" },
+      );
+      expect(result.status).toBe("accepted");
+    }
+    expect(fixture.upsertSessionEntryMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        spawnedBy: "agent:main:main",
+        spawnDepth: 1,
+        inheritedToolPolicyVersion: 1,
+      }),
+    );
+  });
+
   it("refuses ACP when a restricted helper's guarded root cannot be enforced", async () => {
     const result = await fixture.spawn(
       { task: "inspect", agentId: "codex" },

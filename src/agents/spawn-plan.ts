@@ -294,9 +294,6 @@ export function resolveSpawnAdmission(params: SpawnAdmissionParams): SpawnAdmiss
   if (requesterPolicyError) {
     return { ok: false, error: requesterPolicyError };
   }
-  if (params.enabled === false) {
-    return { ok: true };
-  }
   const callerDepth =
     params.callerDepth ??
     getSubagentDepthFromSessionStore(params.requesterSessionKey, {
@@ -305,13 +302,17 @@ export function resolveSpawnAdmission(params: SpawnAdmissionParams): SpawnAdmiss
     });
   const maxSpawnDepth =
     params.cfg.agents?.defaults?.subagents?.maxSpawnDepth ?? DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH;
-  const childAdmission = resolveSpawnCapacity(params, callerDepth, maxSpawnDepth);
-  if (!childAdmission.ok) {
-    return childAdmission;
-  }
-  const targetPolicy = resolveRequesterSpawnTargetPolicy(params);
-  if (!targetPolicy.ok) {
-    return targetPolicy;
+  // Disabled admission skips the caps but still records the child's place in the
+  // tree, so its completion can be verified like any other helper's.
+  if (params.enabled !== false) {
+    const childAdmission = resolveSpawnCapacity(params, callerDepth, maxSpawnDepth);
+    if (!childAdmission.ok) {
+      return childAdmission;
+    }
+    const targetPolicy = resolveRequesterSpawnTargetPolicy(params);
+    if (!targetPolicy.ok) {
+      return targetPolicy;
+    }
   }
   const capabilities = resolveSubagentCapabilities({
     depth: callerDepth + 1,
@@ -319,7 +320,8 @@ export function resolveSpawnAdmission(params: SpawnAdmissionParams): SpawnAdmiss
   });
   return {
     ok: true,
-    maxSpawnDepth,
+    // Without maxSpawnDepth, createSpawnAdmission never rechecks capacity.
+    ...(params.enabled === false ? {} : { maxSpawnDepth }),
     childSessionPatch: {
       spawnDepth: capabilities.depth,
       subagentRole: capabilities.role === "main" ? null : capabilities.role,
