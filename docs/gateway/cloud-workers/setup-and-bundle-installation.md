@@ -63,6 +63,10 @@ The worker bundle and its standalone GitHub launcher include the pinned Windows 
 
 Archives and fresh installations are verified by content digest, rather than version alone. A snapshot fork tops up an older runtime before enrollment. For `install: "bundle"`, the node bootstrap archive includes the preassembled production dependency closure for each prepared OS and CPU. Workers verify the archive size and SHA-256, reject unsafe archive paths and links, extract into private staging, check the manifest pin and target/build identity, then atomically publish the runtime. Cold bundle-mode node-bootstrap caches and cache misses never invoke npm, resolve dependencies, or run package lifecycle scripts. Missing target dependencies fail with a Gateway preparation hint. Enrollment and archive-download credentials are not passed to extraction tools or the node process.
 
+A fresh Linux runtime-only snapshot fork can reclaim space before downloading a new bundle. If usable disk space falls below the estimated installation peak, OpenClaw removes only unchanged, verified bundle installations older than 30 days. The estimate includes both downloads, the prior runtime's expanded file sizes rounded to filesystem blocks, and 10% headroom. The incoming runtime and all runtimes named by the Gateway's recorded leases, current images, and previous images are retained. Incomplete records prevent cleanup. Project forks, enrollment retries, npm installations, and package-manager caches are not cleaned.
+
+Age is measured from installation directory timestamps, not last use. An old unrecorded runtime may need to be downloaded again, and code using its private digest path without a recorded lease can lose access. The source snapshot is unchanged.
+
 Node-backed profiles using `install: "npm"` retain target-native node bootstrap,
 including exact registry pins, bundled JavaScript, package lifecycle hooks, and
 installation verification. Their worker loop still uses the pinned Gateway
