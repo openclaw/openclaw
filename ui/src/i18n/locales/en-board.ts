@@ -16,7 +16,7 @@ const enBoard = {
         "GitHub Actions query {name}: {selectors}; fields={fields} (uses the agent's credentials; shares selected private and future results with session readers)",
       granted: "Granted",
       allow: "Allow",
-      allowFailed: "Couldn’t allow widget access. Try again.",
+      allowFailed: "OpenClaw couldn’t confirm this widget approval.",
       reject: "Reject",
       rejectFailed: "Couldn’t reject widget access. Try again.",
       rejected: "Access rejected",
