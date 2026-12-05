@@ -12,7 +12,6 @@ describe("OpenClaw ID display errors", () => {
     ["issuer_invalid", "Sign-in stopped because OpenClaw ID could not be verified"],
     ["registration_mismatch", "does not match the saved ownership details"],
     ["target_mismatch", "could not be verified"],
-    ["seq_conflict", "Access changed"],
     ["invite_not_pending", "no longer waiting for approval"],
     ["expired", "This access approval expired"],
   ])("maps %s while keeping raw detail separate", (code, expected) => {
@@ -95,6 +94,15 @@ describe("OpenClaw ID display errors", () => {
     expect(openClawIdUiError(refusal("wrong_domain", diagnostic), "setup")).toEqual({
       message:
         "OpenClaw ID returned an address that doesn’t match this Claw’s setup. Ask the person who manages this Claw to check it.",
+      detail: diagnostic,
+    });
+  });
+
+  it("points a version conflict to the signed-in device list", () => {
+    const diagnostic = "the key was listed again after seq 7; sign a new revocation";
+    expect(openClawIdUiError(refusal("seq_conflict", diagnostic), "remove")).toEqual({
+      message:
+        "Access changed before OpenClaw could finish this update. Review the device list before trying again.",
       detail: diagnostic,
     });
   });

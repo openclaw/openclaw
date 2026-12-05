@@ -47,7 +47,7 @@ const enOpenClawId = {
     errorNotYetValid:
       "This access approval is not valid yet. Check the date and time on your devices.",
     errorConcurrentChange:
-      "Access changed while you were making this update. Refresh and review its status before trying again.",
+      "Access changed before OpenClaw could finish this update. Review the device list before trying again.",
     errorNotPending: "This request is no longer waiting for approval. Refresh to see its status.",
     errorNameTaken: "This claw name is taken. Choose another name.",
     errorRemoteNotReady: "Remote access is not ready yet. Try again shortly.",
