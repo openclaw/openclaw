@@ -542,6 +542,8 @@ it.each([
   expect(harness.patch.mock.calls[0]?.[0]).not.toHaveProperty("replacePaths");
   expect(card.querySelector(".mcp-server-form")).toBeNull();
 });
+const invalidTargetMessage =
+  "For Streamable HTTP or SSE, enter an HTTP or HTTPS URL. For Stdio, enter a command line with matching quotes if needed.";
 it.each([
   [
     "bad name!",
@@ -549,9 +551,9 @@ it.each([
     docsServer.url,
     "Start the name with A–Z, a–z, or 0–9. After that, you can also use dots, dashes, and underscores.",
   ],
-  ["new", "stdio", docsServer.url, "valid command line"],
-  ["new", httpTransport, "npx mcp", "valid command line"],
-  ["new", "stdio", 'npx mcp "unfinished', "valid command line"],
+  ["new", "stdio", docsServer.url, invalidTargetMessage],
+  ["new", httpTransport, "npx mcp", invalidTargetMessage],
+  ["new", "stdio", 'npx mcp "unfinished', invalidTargetMessage],
   [
     "docs",
     httpTransport,

@@ -15,7 +15,8 @@ export const mcpRuntimeCopy = {
     targetLabel: "URL or command",
     nameInvalid:
       "Start the name with A–Z, a–z, or 0–9. After that, you can also use dots, dashes, and underscores.",
-    targetInvalid: "Enter a URL for HTTP transports or a valid command line for stdio.",
+    targetInvalid:
+      "For Streamable HTTP or SSE, enter an HTTP or HTTPS URL. For Stdio, enter a command line with matching quotes if needed.",
     sessionEnableFailed:
       "The server was saved but is still disabled. Couldn’t enable it for this session. {error}",
     sessionChanged: "Couldn’t enable this server. The active session changed. Try again.",
