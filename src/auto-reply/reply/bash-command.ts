@@ -123,23 +123,26 @@ export async function handleBashChatCommand(params: {
       config: params.cfg,
     });
 
+  const runtime = await resolveSandboxRuntimeStatusAsync({
+    cfg: params.cfg,
+    agentId,
+    sessionKey: params.sessionKey,
+    classificationSessionKey: resolveRuntimePolicySessionKey({
+      agentId,
+      cfg: params.cfg,
+      ctx: params.ctx,
+      sessionKey: params.sessionKey,
+    }),
+  });
+  // The chat bash command runs on the Gateway host, which a required sandbox never falls back to.
+  // Refuse every action, including poll and stop of the process-wide host job.
+  if (runtime.sandboxRequired) {
+    return { text: "⚠️ bash is unavailable because this session requires a sandbox." };
+  }
   if (!params.elevated.enabled || !params.elevated.allowed) {
-    const runtimeSandboxed = (
-      await resolveSandboxRuntimeStatusAsync({
-        cfg: params.cfg,
-        agentId,
-        sessionKey: params.sessionKey,
-        classificationSessionKey: resolveRuntimePolicySessionKey({
-          agentId,
-          cfg: params.cfg,
-          ctx: params.ctx,
-          sessionKey: params.sessionKey,
-        }),
-      })
-    ).sandboxed;
     return {
       text: formatElevatedUnavailableMessage({
-        runtimeSandboxed,
+        runtimeSandboxed: runtime.sandboxed,
         failures: params.elevated.failures,
         sessionKey: params.sessionKey,
       }),

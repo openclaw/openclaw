@@ -166,6 +166,22 @@ describe("handleBtwCommand", () => {
     });
   });
 
+  it("classifies a direct message in the shared main session under its sender's policy key", async () => {
+    const params = activeParams();
+    params.agentId = "main";
+    params.sessionKey = "agent:main:main";
+    params.ctx.SessionKey = "agent:main:main";
+    params.ctx.ChatType = "direct";
+    params.ctx.OriginatingChannel = "whatsapp";
+    params.ctx.SenderId = "+15550002";
+    runBtwSideQuestionMock.mockResolvedValue({ text: "ok" });
+    await run(params);
+    expect(runnerArgs()).toMatchObject({
+      sessionKey: "agent:main:main",
+      sandboxSessionKey: "agent:main:whatsapp:default:direct:+15550002",
+    });
+  });
+
   it("does not mint current-turn context for Gateway chat with an explicit origin", async () => {
     const params = activeParams();
     params.ctx.Provider = "webchat";

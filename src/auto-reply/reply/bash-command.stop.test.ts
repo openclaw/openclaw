@@ -1,6 +1,8 @@
 // Tests bash command status replies and active-process cancellation.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import * as globals from "../../globals.js";
 import {
   enqueueSystemEventEntry,
@@ -313,6 +315,65 @@ describe("handleBashChatCommand", () => {
         expect(result.text).toContain(`openclaw sandbox explain --session ${sessionKey}`);
         expect(result.text).not.toContain("agent:main:telegram:slash-session");
         expect(createExecToolMock).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it.each([
+    { sandbox: "required" as const, refused: true },
+    { sandbox: undefined, refused: false },
+  ])(
+    "keeps a DM in a session stamped $sandbox off the host for every bash action",
+    async ({ sandbox, refused }) => {
+      await withStateDirEnv("bash-required-", async () => {
+        const sessionKey = "agent:main:main";
+        const cfg: OpenClawConfig = {
+          commands: { bash: true },
+          agents: { defaults: { sandbox: { mode: "all" } } },
+        };
+        setRuntimeConfigSnapshot(cfg);
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey },
+          {
+            sessionId: "main-session",
+            updatedAt: 1,
+            ...(sandbox ? { sandbox } : {}),
+            createdActor: { type: "human", source: "profile", id: "guest" },
+          },
+        );
+        getSessionMock.mockReturnValue(buildRunningSession());
+        createExecToolMock.mockReturnValue({
+          execute: vi.fn().mockResolvedValue({
+            content: [],
+            details: { status: "completed", exitCode: 0, aggregated: "uid=501" },
+          }),
+        });
+        for (const body of ["/bash id", "! id", "/bash poll session-1", "/bash stop session-1"]) {
+          const params = buildParams(body);
+          const result = await handleBashChatCommand({
+            ...params,
+            agentId: "main",
+            sessionKey,
+            cfg,
+            // A channel DM in the shared main session classifies under a peer key with no row.
+            ctx: {
+              ...params.ctx,
+              SessionKey: sessionKey,
+              ChatType: "direct",
+              OriginatingChannel: "telegram",
+              SenderId: "guest-peer",
+            } as MsgContext,
+          });
+          if (refused) {
+            expect(result.text, body).toBe(
+              "⚠️ bash is unavailable because this session requires a sandbox.",
+            );
+          } else {
+            expect(result.text, body).not.toContain("requires a sandbox");
+          }
+        }
+        expect(createExecToolMock).toHaveBeenCalledTimes(refused ? 0 : 2);
+        expect(cancelBackgroundExecSessionMock).toHaveBeenCalledTimes(refused ? 0 : 1);
       });
     },
   );
