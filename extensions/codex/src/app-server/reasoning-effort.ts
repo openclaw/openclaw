@@ -21,7 +21,11 @@ export function resolveCodexAppServerReasoningEffort(params: {
   thinkLevel: CodexRunAttemptParams["thinkLevel"];
   modelId: string;
   supportedReasoningEfforts?: readonly string[];
-}): CodexReasoningEffort | null {
+}): CodexReasoningEffort | null | undefined {
+  // Omission belongs to the native session; do not select a catalog fallback.
+  if (params.thinkLevel === undefined) {
+    return undefined;
+  }
   // Ultra is a runtime mode, not an API effort tier. Codex owns its inference
   // budget and proactive delegation; route metadata must not erase the runtime mode.
   if (params.thinkLevel === "ultra") {
