@@ -30,7 +30,8 @@ vi.mock("../../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: 
 const runEmbeddedAgentMock = vi.mocked(runEmbeddedAgent);
 
 // #177510: a background exec completion continues its requester's own work. The requester is
-// allowed only through toolsBySender (never a command owner) and the wildcard strips exec.
+// allowed only through toolsBySender (never a command owner) and the wildcard denies exec.
+// The session lists one tool set (#212963), so a turn that may not use exec is refused at call time.
 const OWNER = "100001";
 const GUEST = "100002";
 const ACCOUNT = "owner-account";
@@ -98,22 +99,22 @@ const rows: Array<{
   outcome: string;
 }> = [
   { label: "owner", requester: OWNER, outcome: "ran" },
-  { label: "guest", requester: GUEST, outcome: "absent" },
+  { label: "guest", requester: GUEST, outcome: "gated" },
   {
     label: "sender revoked before admission",
     requester: OWNER,
     revoke: "sender",
-    outcome: "absent",
+    outcome: "gated",
   },
-  { label: "DM revoked before admission", requester: OWNER, revoke: "DM", outcome: "absent" },
-  { label: "DM username entry", requester: OWNER, revoke: "DM username", outcome: "absent" },
-  { label: "DM name entry", requester: OWNER, revoke: "DM name", outcome: "absent" },
+  { label: "DM revoked before admission", requester: OWNER, revoke: "DM", outcome: "gated" },
+  { label: "DM username entry", requester: OWNER, revoke: "DM username", outcome: "gated" },
+  { label: "DM name entry", requester: OWNER, revoke: "DM name", outcome: "gated" },
   {
     label: "command owner, DM revoked before admission",
     requester: OWNER,
     revoke: "DM",
     commandOwner: true,
-    outcome: "absent",
+    outcome: "gated",
   },
   // A turn routed to another chat is not a direct turn, so it cannot carry the DM's requester.
   {
@@ -121,16 +122,16 @@ const rows: Array<{
     requester: OWNER,
     revoke: "DM",
     to: "telegram:-100200",
-    outcome: "absent",
+    outcome: "gated",
   },
   { label: "Discord guild channel", requester: OWNER, on: "guild", outcome: "ran" },
-  { label: "guild revoked", requester: OWNER, on: "guild", revoke: "guild", outcome: "absent" },
+  { label: "guild revoked", requester: OWNER, on: "guild", revoke: "guild", outcome: "gated" },
   {
     label: "guild channel revoked",
     requester: OWNER,
     on: "guild",
     revoke: "guild channel",
-    outcome: "absent",
+    outcome: "gated",
   },
   // Authority is decided once when the completion turn starts (#202513, #204105): a revocation
   // published after admission applies to the next start, so this turn keeps the tool it was given.
@@ -149,6 +150,9 @@ const rows: Array<{
     outcome: "ran",
   },
 ];
+
+const callTimeRefusal = (details: unknown) =>
+  typeof details === "object" && details !== null && Reflect.get(details, "gated") === true;
 
 it.for(rows)(
   "runs completion-side exec only under the requester's current sender and conversation policy: $label",
@@ -217,7 +221,7 @@ it.for(rows)(
         seen.outcome = await (
           exec
             ? exec.execute("completion-exec", { command: `printf ran > '${marker}'` }).then(
-                () => "ran",
+                (result) => (callTimeRefusal(result.details) ? "gated" : "ran"),
                 (error: unknown) => (error instanceof Error ? error.message : String(error)),
               )
             : Promise.resolve("absent")
