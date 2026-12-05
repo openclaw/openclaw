@@ -84,8 +84,6 @@ export function inferDeliveryQueueFailureRetention(
 
 /** Persisted queue entry fields common to all delivery queue payloads. */
 export type DeliveryQueueEntryState = {
-  /** Only native command finals checkpoint a physical-page suffix. */
-  commandPages?: import("../channels/message/command-reply-pages.types.js").CommandReplyPages;
   id: string;
   enqueuedAt: number;
   retryCount: number;

@@ -458,6 +458,7 @@ function createPluginHandler(
               {
                 ...resolveMessageCtx(overrides),
                 kind: "payload",
+                preparedText: overrides?.preparedText,
                 text: payload.text ?? "",
                 mediaUrl: payload.mediaUrl,
                 payload,

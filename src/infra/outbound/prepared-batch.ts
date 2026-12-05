@@ -12,6 +12,7 @@ type PreparedOutboundAcceptedEntry = {
   replyHookChanged: boolean;
   messageHookChanged: boolean;
   preparedMediaCount: number;
+  preparedText?: import("../../channels/message/command-reply-pages.types.js").CommandReplyPages;
 };
 
 type PreparedOutboundSuppressedEntry = Omit<
@@ -33,6 +34,11 @@ export type PreparedOutboundBatch = {
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   entries: PreparedOutboundBatchEntry[];
 };
+
+export function preparedCommandText(batch: PreparedOutboundBatch) {
+  const head = batch.entries[0];
+  return head?.status === "accepted" ? head.preparedText : undefined;
+}
 
 /** Captures already-owned content without invoking modifying policy. */
 export function createUnmodifiedPreparedOutboundBatch(

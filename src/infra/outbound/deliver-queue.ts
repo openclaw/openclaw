@@ -494,8 +494,16 @@ async function runOutboundDeliveryWithQueue(
     source && commandPayload && command
       ? command.preparePages(commandPayload, params.formatting)
       : undefined;
-  const ingress =
-    source && pages?.remaining.length ? { ...source, pages: { ...pages, accepted: 0 } } : undefined;
+  const head = preparedBatch.entries[0];
+  const preparedText =
+    source && pages?.remaining.length && head?.status === "accepted"
+      ? { ...pages, accepted: 0 }
+      : undefined;
+  if (preparedText && head?.status === "accepted") {
+    preparedBatch = { ...preparedBatch, entries: [{ ...head, preparedText }] };
+    deliveryParams.preparedBatch = preparedBatch;
+  }
+  const ingress = preparedText ? source : undefined;
   const queued =
     params.skipQueue || (preparedPayloads.length === 0 && !shouldPersistSuppressedIntent)
       ? null
@@ -529,7 +537,7 @@ async function runOutboundDeliveryWithQueue(
 
   const queueId = queued?.id ?? null;
   const commandProgress =
-    ingress && queueId ? createCommandPageProgress(ingress.pages) : params.commandProgress;
+    preparedText && queueId ? createCommandPageProgress(preparedText) : params.commandProgress;
   deliveryParams.commandProgress = commandProgress;
   const queueOwner = queueId
     ? createQueuedDeliveryOwner(

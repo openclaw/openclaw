@@ -1,9 +1,10 @@
-// Delivery queue runtime helpers persist and replay outbound plugin delivery work.
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
 import {
   drainPendingDeliveriesCore,
   type DeliverFn,
 } from "../infra/outbound/delivery-queue-recovery.js";
+// Delivery queue runtime helpers persist and replay outbound plugin delivery work.
+import { preparedCommandText } from "../infra/outbound/prepared-batch.js";
 import {
   GatewayDrainingError,
   runWithGatewayIndependentRootWorkAdmission,
@@ -42,7 +43,8 @@ export async function drainPendingDeliveries(opts: DrainPendingDeliveriesOptions
         // Conversation authority and native command page custody belong to the
         // Gateway. Neither record is a candidate for a plugin-owned reconnect drain.
         selectEntry: (entry, now) =>
-          entry.commandPages || entry.deliveryCompletion?.kind === "conversation"
+          preparedCommandText(entry.preparedBatch) ||
+          entry.deliveryCompletion?.kind === "conversation"
             ? { match: false, bypassBackoff: false }
             : opts.selectEntry(entry, now),
       },

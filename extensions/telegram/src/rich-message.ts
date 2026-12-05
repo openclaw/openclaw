@@ -1,5 +1,7 @@
+import type { TelegramInputRichMessage } from "../prepared-text-api.js";
+export type { TelegramInputRichMessage } from "../prepared-text-api.js";
 import type { Bot } from "grammy";
-import type { InputRichMessage, ReplyParameters } from "grammy/types";
+import type { ReplyParameters } from "grammy/types";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import {
   inputRichBlocksToPlainText,
@@ -12,13 +14,6 @@ import { markdownToTelegramRichBlocks } from "./rich-blocks.js";
 
 export const TELEGRAM_RICH_TEXT_LIMIT = 32_768;
 const TELEGRAM_RICH_BLOCK_LIMIT = 500;
-
-// The rich wire path is blocks-only: caller-authored HTML (formatting.parseMode
-// "HTML") stays on the legacy parse_mode HTML funnel even for rich accounts, so
-// literal-newline and chunking semantics match what HTML callers authored against.
-export type TelegramInputRichMessage = Omit<InputRichMessage, "blocks"> & {
-  blocks: InputRichBlock[];
-};
 
 type TelegramRichMessageOptions = {
   skipEntityDetection?: boolean;

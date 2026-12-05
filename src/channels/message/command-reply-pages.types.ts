@@ -1,10 +1,10 @@
-/** Core retains the transport's frozen page objects. Only their plain text is
- * needed to keep the ordinary (including older-reader) replay payload current. */
-export type CommandReplyPage = { plainText: string; fallback?: readonly CommandReplyPage[] };
+import type { TelegramTextDeliveryPage } from "../../../extensions/telegram/prepared-text-api.js";
 
+/** Only the Telegram planner creates these pages; never decoded from authored channelData. */
 export type CommandReplyPages = {
-  remaining: readonly CommandReplyPage[];
+  remaining: readonly TelegramTextDeliveryPage[];
   accepted: number;
+  skipped?: number;
   transcriptMessageId?: string;
   lastMessageId?: string;
 };

@@ -10,6 +10,7 @@ import {
   resolveChunkMode,
   type ChunkMode,
 } from "openclaw/plugin-sdk/reply-chunking";
+import type { TelegramTextDeliveryPage } from "../prepared-text-api.js";
 import {
   escapeTelegramHtml,
   markdownToTelegramChunks,
@@ -18,7 +19,7 @@ import {
   splitTelegramHtmlChunks,
   telegramHtmlToPlainTextFallback,
 } from "./format.js";
-import type { TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
+import type { InputRichBlock, TelegramRichBlocksDegradationReason } from "./rich-block-model.js";
 import {
   buildTelegramRichMarkdownPlan,
   splitTelegramRichMessageTextChunks,
@@ -31,19 +32,49 @@ import {
   warnTelegramRichBlocksDegradations,
 } from "./rich-plain-fallback.js";
 import { resolveTelegramTextChunkLimit } from "./text-chunk-limit.js";
+export type { TelegramTextDeliveryPage } from "../prepared-text-api.js";
 
-export type TelegramTextDeliveryPage = {
-  plainText: string;
-  sourceText: string;
-  sourceTextMode: "html" | "markdown";
-  fullSourceText?: string;
-  htmlText?: string;
-  /** A code-only page must remain inert even when formatted delivery is rejected. */
-  literalOnly?: true;
-  richMessage?: TelegramInputRichMessage;
-  degradationReasons?: readonly TelegramRichBlocksDegradationReason[];
-  fallback?: readonly TelegramTextDeliveryPage[];
-};
+export function freezeTelegramCommandPages(
+  pages: readonly TelegramTextDeliveryPage[],
+): TelegramTextDeliveryPage[] {
+  // Never adopt a rich media, map, or group as an ordinary text reply.
+  function textOnly(block: InputRichBlock): boolean {
+    switch (block.type) {
+      case "photo":
+      case "video":
+      case "audio":
+      case "animation":
+      case "voice_note":
+      case "map":
+      case "collage":
+      case "slideshow":
+        return false;
+      case "details":
+      case "blockquote":
+        return block.blocks.every(textOnly);
+      case "list":
+        return block.items.every((item) => item.blocks.every(textOnly));
+      default:
+        return true;
+    }
+  }
+  if (pages.some((p) => !p.plainText.trim() || p.richMessage?.blocks.some((b) => !textOnly(b))))
+    return [];
+  return pages.map(({ fullSourceText: _draftSource, ...page }) => {
+    const chunks = page.richMessage ? splitTelegramPlainTextChunks(page.plainText) : [];
+    return chunks.length <= 1
+      ? page
+      : {
+          ...page,
+          fallback: chunks.map((text): TelegramTextDeliveryPage => ({
+            plainText: text,
+            sourceText: text,
+            sourceTextMode: "markdown",
+            literalOnly: page.literalOnly,
+          })),
+        };
+  });
+}
 
 type TelegramTextPlanParams = {
   text: string;

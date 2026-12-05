@@ -213,7 +213,7 @@ export async function enqueueDelivery(
   stateDir?: string,
   mediaStageId?: string,
   context?: DeliveryQueueStateContext,
-  ingress?: IngressReplyHandoff & { pages: NonNullable<QueuedDelivery["commandPages"]> },
+  ingress?: IngressReplyHandoff,
 ): Promise<string> {
   const captured = context ?? captureDeliveryQueueStateContext(stateDir);
   const id = generateSecureUuid();
@@ -224,7 +224,7 @@ export async function enqueueDelivery(
   );
   const result = await enqueueQueuedDelivery(
     {
-      entryJson: JSON.stringify(ingress ? { ...entry, commandPages: ingress.pages } : entry),
+      entryJson: JSON.stringify(entry),
       ...(ingress
         ? { kind: "command-reply" as const, ingress: ingress.claim }
         : { kind: "random" as const, mediaStageId }),

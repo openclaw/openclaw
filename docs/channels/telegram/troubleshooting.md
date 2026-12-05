@@ -75,7 +75,10 @@ Symptom-first checks for a Telegram bot that is not behaving.
     saves the ordered pages when it retires the command input. Each confirmed
     page is removed from the saved reply before the next page is sent. After a
     restart, delivery resumes with the remaining pages instead of rerunning the
-    command or resending a page whose acknowledgment was saved.
+    command or resending a page whose acknowledgment was saved. If Telegram
+    definitively rejects one page, later pages can still arrive and the reply
+    is reported as incomplete. A crash with an unknown send outcome can trigger
+    one blind retry for the whole reply, not a fresh retry per page.
 
     Telegram does not provide an idempotency key or chat-history lookup for
     these sends. If the original reply arrived but its acknowledgment was lost,

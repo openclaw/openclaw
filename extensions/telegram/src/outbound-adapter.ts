@@ -223,9 +223,10 @@ export async function sendTelegramPayloadMessages(params: {
     telegramData?.reaction?.replyToId ?? params.baseOpts.replyToMessageId,
   );
   const promptContextSource = resolveTelegramPromptContextSource(params.payload);
-  const projectionCursor = promptContextSource
-    ? createTelegramPromptContextProjectionCursor(promptContextSource)
-    : undefined;
+  const projectionCursor =
+    promptContextSource && !params.baseOpts.preparedText
+      ? createTelegramPromptContextProjectionCursor(promptContextSource)
+      : undefined;
   const projectionOptions = projectionCursor
     ? { promptContextProjectionPlan: { cursor: projectionCursor, finalPart: true } }
     : {};
@@ -509,19 +510,15 @@ export function createTelegramOutboundAdapter(
     sendPayload: async (params) => {
       const { outboundTo, send, baseOpts } = await resolveTelegramOutboundSendContext(params);
       const { reactMessageTelegram, sendLocationTelegram } = await loadSendModule();
-      const preparedCommand = params.deliveryQueueId
-        ? (await import("./prepared-command-text.js")).readTelegramCommandText(
-            params.payload,
-            params.deliveryQueueId,
-          )
-        : undefined;
-      const cursor = preparedCommand?.transcriptMessageId
+      const { preparedText } = params;
+      const cursor = preparedText?.transcriptMessageId
         ? createTelegramPromptContextProjectionCursor({
-            transcriptMessageId: preparedCommand.transcriptMessageId,
+            transcriptMessageId: preparedText.transcriptMessageId,
           })
         : undefined;
-      if (cursor && preparedCommand) {
-        cursor.nextPartIndex = preparedCommand.accepted;
+      if (cursor && preparedText) {
+        cursor.nextPartIndex = preparedText.accepted;
+        if (preparedText.skipped) cursor.invalidate();
       }
       const result = await sendTelegramPayloadMessages({
         send,
@@ -531,7 +528,7 @@ export function createTelegramOutboundAdapter(
         payload: params.payload,
         baseOpts: {
           ...baseOpts,
-          preparedCommand,
+          preparedText,
           ...(cursor ? { promptContextProjectionPlan: { cursor, finalPart: true } } : {}),
           ...(params.mediaAccess !== undefined ? { mediaAccess: params.mediaAccess } : {}),
           mediaLocalRoots: params.mediaLocalRoots,

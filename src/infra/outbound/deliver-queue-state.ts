@@ -55,21 +55,26 @@ type QueuedDeliveryFailureRecorder = (
 export function createCommandPageProgress(plan: CommandReplyPages) {
   let pagesLeft = plan.remaining.length;
   const confirmedIds = new Set<string>();
+  let skipped = plan.skipped ?? 0;
   let failure: unknown;
   return {
     plan,
     pending: () => pagesLeft > 0,
+    incomplete: () => skipped > 0 && pagesLeft === 0,
     failure: () => failure,
     async record(
       owner: { queueId: string; stateDir?: string; claimId?: string | null },
       context: DeliveryQueueStateContext | undefined,
       result: OutboundDeliveryResult,
     ): Promise<void> {
-      const deliveredText = result.meta?.telegramDeliveredText;
+      const omit = result.outcome === "not_sent";
+      const deliveredText = omit
+        ? result.meta?.telegramSkippedText
+        : result.meta?.telegramDeliveredText;
       if (
         !owner.claimId ||
         result.channel !== "telegram" ||
-        !/^[1-9]\d*$/u.test(result.messageId) ||
+        (omit ? Boolean(result.messageId) : !/^[1-9]\d*$/u.test(result.messageId)) ||
         typeof deliveredText !== "string" ||
         confirmedIds.has(result.messageId)
       ) {
@@ -80,19 +85,20 @@ export function createCommandPageProgress(plan: CommandReplyPages) {
       const left = await executeDeliveryQueueOperation(context, owner.stateDir, {
         type: "deliveryQueue.mutateOutbound",
         input: {
-          kind: "page-accepted",
+          kind: "page-result",
           id: owner.queueId,
           expectedPlatformSendAttemptId: owner.claimId,
-          messageId: result.messageId,
+          messageId: omit ? undefined : result.messageId,
           deliveredText,
-          accepted: plan.accepted + confirmedIds.size,
+          position: plan.accepted + confirmedIds.size + skipped,
         },
       });
       if (left === undefined) {
         throw new Error("Missing command page checkpoint receipt");
       }
       pagesLeft = left;
-      confirmedIds.add(result.messageId);
+      if (omit) skipped++;
+      else confirmedIds.add(result.messageId);
     },
     rejected(error: unknown) {
       // A partial wrapper is historical only if every one of its receipts

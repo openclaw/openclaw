@@ -1,9 +1,9 @@
 import * as bindings from "openclaw/plugin-sdk/session-binding-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareTelegramConversationFork } from "./conversation-fork.js";
-import { freezeTelegramCommandPages } from "./prepared-command-text.js";
 import { sendMessageTelegram } from "./send.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
+import { freezeTelegramCommandPages } from "./telegram-text-delivery.js";
 import type { TelegramTextDeliveryPage } from "./telegram-text-delivery.js";
 
 describe("literal recap fallback over Telegram HTTP", () => {
@@ -122,6 +122,42 @@ describe("literal recap fallback over Telegram HTTP", () => {
     expect(fixture.requests[1]?.fields.text).toBe("Call at A &amp; B");
   });
 
+  it("continues a saved command after Telegram definitively rejects its middle page", async () => {
+    const remaining = ["ONE", "TWO", "THREE"].map((plainText) => ({
+      plainText,
+      sourceText: plainText,
+      sourceTextMode: "markdown" as const,
+    }));
+    fixture.handleRequest = (_method, fields, response) => {
+      if (fields.text !== "TWO") return false;
+      response.statusCode = 400;
+      response.end(
+        JSON.stringify({
+          ok: false,
+          error_code: 400,
+          description: "Bad Request: synthetic rejected chunk",
+        }),
+      );
+      return true;
+    };
+    const outcomes: string[] = [];
+    const run = sendMessageTelegram("123", "ONE TWO THREE", {
+      cfg: fixture.cfg,
+      api: fixture.bot.api,
+      preparedText: { remaining, accepted: 0 },
+      onDeliveryResult: (result) => {
+        outcomes.push(
+          result.outcome === "not_sent"
+            ? `gap:${result.meta?.telegramSkippedText}`
+            : `sent:${result.meta?.telegramDeliveredText}`,
+        );
+      },
+    });
+    await expect(run).rejects.toMatchObject({ deliveryResult: { messageIds: ["1", "3"] } });
+    expect(outcomes).toEqual(["sent:ONE", "gap:TWO", "sent:THREE"]);
+    expect(fixture.requests.map((r) => r.fields.text)).toEqual(["ONE", "TWO", "THREE"]);
+  });
+
   it("resumes only the remaining plain fallback after a rich page was partially accepted", async () => {
     const prefix = "x".repeat(4000),
       tail = "TAIL";
@@ -153,12 +189,8 @@ describe("literal recap fallback over Telegram HTTP", () => {
         deliveryQueueId: deliveryId,
         replyToId: "7",
         replyToMode: "all",
-        payload: {
-          text: body,
-          channelData: {
-            telegram: { preparedCommand: { deliveryId, remaining, accepted: ids.length } },
-          },
-        },
+        payload: { text: body },
+        preparedText: { remaining, accepted: ids.length },
         onDeliveryResult: async (result) => {
           ids.push(result.messageId);
           if (ids.length === 1) {

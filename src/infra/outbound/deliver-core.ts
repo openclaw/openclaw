@@ -1,6 +1,5 @@
 // Executes normalized outbound payloads against the selected channel transport.
 import { randomUUID } from "node:crypto";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveChunkMode, resolveTextChunkLimit } from "../../auto-reply/chunk.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
@@ -215,6 +214,10 @@ export async function deliverOutboundPayloadsCore(
     if (command && !commandSendActive) {
       throw new Error("Received a command delivery receipt outside the adapter send call");
     }
+    if (command && commandOwner) {
+      await command.record(commandOwner, params.deliveryQueueStateContext, delivery);
+      if (delivery.outcome === "not_sent") return; // A recorded gap is not a receipt.
+    }
     if (!observeDeliveryResult(delivery)) {
       return;
     }
@@ -223,9 +226,6 @@ export async function deliverOutboundPayloadsCore(
     reportedResults.set(resultIndex, resultIdentityKey(delivery));
     // Persist concrete platform evidence before pinning, hooks, mirroring, or
     // another send can fail or the process can stop.
-    if (command && commandOwner) {
-      await command.record(commandOwner, params.deliveryQueueStateContext, delivery);
-    }
     await params.onDeliveryResult?.(delivery);
   };
   let activeSourceIndex: number | undefined;
@@ -488,54 +488,17 @@ export async function deliverOutboundPayloadsCore(
       };
       const deliveryTarget = () =>
         deliveryHandler.buildTargetRef({ threadId: preparedTarget.threadId });
-      // This data exists only for this physical send. An authored channelData
-      // property cannot select pages, override post-policy text, or claim a row.
-      let transportPayload = effectivePayload;
-      const telegram = effectivePayload.channelData?.telegram;
-      if (command && commandOwner) {
-        const { remaining, accepted, transcriptMessageId } = command.plan;
-        transportPayload = {
-          ...effectivePayload,
-          text: remaining.map((page) => page.plainText).join("\n"),
-          channelData: {
-            telegram: {
-              preparedCommand: {
-                deliveryId: commandOwner.queueId,
-                remaining,
-                accepted,
-                transcriptMessageId,
-              },
-            },
-          },
-        };
-        if (!deliveryHandler.sendPayload) {
-          throw new Error("Command pages require payload delivery");
-        }
-      } else if (
-        channel === "telegram" &&
-        isRecord(telegram) &&
-        Object.hasOwn(telegram, "preparedCommand")
-      ) {
-        const { preparedCommand: _untrusted, ...authored } = telegram;
-        const channelData = { ...effectivePayload.channelData };
-        if (Object.keys(authored).length) {
-          channelData.telegram = authored;
-        } else {
-          delete channelData.telegram;
-        }
-        transportPayload = {
-          ...effectivePayload,
-          channelData: Object.keys(channelData).length ? channelData : undefined,
-        };
-      }
+      if (commandOwner && !deliveryHandler.sendPayload)
+        throw new Error("Missing prepared text transport");
       const beforeCount = results.length;
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
       let mediaMessageIds: { first?: string; last?: string } | undefined;
       if (
         deliveryHandler.sendPayload &&
-        ((deliveryHandler.supportsMediaPayload && payloadSummary.mediaUrls.length > 1) ||
-          payloadRequiresDurablePayloadTransport(transportPayload, {
+        (commandOwner ||
+          (deliveryHandler.supportsMediaPayload && payloadSummary.mediaUrls.length > 1) ||
+          payloadRequiresDurablePayloadTransport(effectivePayload, {
             sendTextOnlyErrorPayloads: deliveryHandler.sendTextOnlyErrorPayloads,
           }))
       ) {
@@ -543,13 +506,17 @@ export async function deliverOutboundPayloadsCore(
         let delivery: OutboundDeliveryResult;
         try {
           delivery = await deliveryHandler.sendPayload(
-            transportPayload,
-            withPreparedTarget(applyReplyToConsumption(sendOverrides)),
+            effectivePayload,
+            withPreparedTarget(
+              applyReplyToConsumption({ ...sendOverrides, preparedText: command?.plan }),
+            ),
           );
         } finally {
           commandSendActive = false;
         }
         await recordIdentifiedDeliveryResult(delivery);
+        if (command?.incomplete())
+          throw new Error("Telegram command delivery incomplete: a page was not sent");
         adoptSuccessfulResultsSince(beforeCount);
         if (results.length <= beforeCount) {
           finishDeliveryDiagnostics(0);

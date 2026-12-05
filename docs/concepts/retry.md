@@ -148,8 +148,8 @@ is settled and a proven unsent one is replayed. Without that proof, only an
 ordinary agent final text (no media, interactive controls, or tool-initiated
 action) is resent once, accepting a rare duplicate over a lost reply. For a
 paginated [Telegram command reply](/channels/telegram/troubleshooting), this
-limit applies to the unconfirmed page; confirmed pages are no longer in the
-saved reply.
+limit is one blind retry for the entire saved reply, not one per page. Confirmed
+pages are no longer in the saved reply.
 If that resend is also interrupted, recovery stops and the uncertainty notice is
 sent. An unreplaced owner can record a late result without authorizing another
 send.

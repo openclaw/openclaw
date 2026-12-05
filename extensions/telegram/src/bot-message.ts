@@ -34,7 +34,10 @@ import { resolveTelegramPromptContextSource } from "./prompt-context-projection.
 import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
 import { resolveSpooledUpdatePersistenceRetryDelayMs } from "./telegram-ingress-spool.js";
-import { planTelegramOutboundTextPages } from "./telegram-text-delivery.js";
+import {
+  freezeTelegramCommandPages,
+  planTelegramOutboundTextPages,
+} from "./telegram-text-delivery.js";
 
 function abortedProcessingResult(
   signal: AbortSignal,
@@ -336,32 +339,28 @@ export const createTelegramMessageProcessor = (
           options?.directUserMessage && !options.spooledReplay && primaryCtx.update
             ? getTelegramSpooledReplayLifecycle(primaryCtx.update)?.abortSignal
             : undefined;
-        const freeze = singleInput
-          ? (await import("./prepared-command-text.js")).freezeTelegramCommandPages
-          : undefined;
         const result = await runTelegramDispatch({
           admission: "exclusive",
           abortSignal: turnAbortSignal,
           // Buffered turns may represent several update_ids. Only the original,
           // unbuffered message can attach this drain's single-event identity.
-          singleReplyIngress:
-            singleInput && freeze
-              ? {
-                  signal: singleInput,
-                  preparePages: (payload, formatting) => ({
-                    remaining: freeze(
-                      planTelegramOutboundTextPages(payload.text ?? "", {
-                        cfg: turnCfg,
-                        accountId: account.accountId,
-                        accountConfig: turnTelegramCfg,
-                        formatting,
-                      }),
-                    ),
-                    transcriptMessageId:
-                      resolveTelegramPromptContextSource(payload)?.transcriptMessageId,
-                  }),
-                }
-              : undefined,
+          singleReplyIngress: singleInput
+            ? {
+                signal: singleInput,
+                preparePages: (payload, formatting) => ({
+                  remaining: freezeTelegramCommandPages(
+                    planTelegramOutboundTextPages(payload.text ?? "", {
+                      cfg: turnCfg,
+                      accountId: account.accountId,
+                      accountConfig: turnTelegramCfg,
+                      formatting,
+                    }),
+                  ),
+                  transcriptMessageId:
+                    resolveTelegramPromptContextSource(payload)?.transcriptMessageId,
+                }),
+              }
+            : undefined,
           onAdopted: async () => {
             if (adopted) {
               return;

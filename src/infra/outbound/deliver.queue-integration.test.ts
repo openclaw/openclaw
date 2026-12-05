@@ -80,8 +80,8 @@ describe("durable outbound queue delivery", () => {
             outbound: {
               deliveryMode: "direct",
               sendText: async () => ({ channel: "telegram", messageId: "text" }),
-              sendPayload: async ({ payload }) => {
-                received.push(payload.channelData?.telegram);
+              sendPayload: async ({ payload, preparedText }) => {
+                received.push([payload.text, preparedText]);
                 return { channel: "telegram", messageId: "sent" };
               },
             },
@@ -110,7 +110,7 @@ describe("durable outbound queue delivery", () => {
         },
       ],
     });
-    expect(received).toEqual([{ buttons }]);
+    expect(received).toEqual([["Approved", undefined]]);
   });
 
   it("never lets startup or reconnect impersonate a permanent live producer", async () => {

@@ -157,35 +157,28 @@ export function createTelegramTextSender(config: {
 
     const record = async (params: Omit<PendingChunk, "reportChatId">) => {
       const { messageId } = params;
-      const recordLocal = async () => {
-        if (options.beforeFirstAccepted && sender.parts.length === start + 1) {
-          await options.beforeFirstAccepted();
-        }
-        await recordSentMessage(chatId, messageId, cfg, {
-          accountId: account.accountId,
-          agentId: ownerAgentId,
+      const report = () =>
+        reportDelivery({
+          messageId,
+          acceptedReplyToMessageId: resolveAcceptedReplyToMessageId(params.acceptedParams) ?? null,
+          fallbackChatId: params.result?.chat?.id ?? chatId,
+          message: params.result,
+          meta: {
+            telegramDeliveredText: params.plainText,
+            telegramHasInlineKeyboard: params.hasInlineKeyboard,
+          },
+          kind: "text",
+          onPrepared: (delivery) => deliveryResults.push(delivery),
         });
-      };
-      if (!opts.preparedCommand) {
-        await recordLocal();
+      if (opts.preparedText) await report();
+      if (options.beforeFirstAccepted && sender.parts.length === start + 1) {
+        await options.beforeFirstAccepted();
       }
-      await reportDelivery({
-        messageId,
-        acceptedReplyToMessageId: resolveAcceptedReplyToMessageId(params.acceptedParams) ?? null,
-        fallbackChatId: params.result?.chat?.id ?? chatId,
-        message: params.result,
-        meta: {
-          telegramDeliveredText: params.plainText,
-          telegramHasInlineKeyboard: params.hasInlineKeyboard,
-        },
-        kind: "text",
-        onPrepared: (delivery) => deliveryResults.push(delivery),
+      await recordSentMessage(chatId, messageId, cfg, {
+        accountId: account.accountId,
+        agentId: ownerAgentId,
       });
-      // Core owns checkpointing on the awaited physical receipt, before even
-      // this auxiliary cache write and before initiating another page.
-      if (opts.preparedCommand) {
-        await recordLocal();
-      }
+      if (!opts.preparedText) await report();
       const previousChunk = pendingChunk;
       pendingChunk = {
         ...params,
@@ -214,8 +207,8 @@ export function createTelegramTextSender(config: {
       partialDeliveryResult,
     };
     const alreadyUsed = options.replyToAlreadyUsed === true;
-    const pages = opts.preparedCommand
-      ? opts.preparedCommand.remaining
+    const pages = opts.preparedText
+      ? opts.preparedText.remaining
       : planTelegramOutboundTextPages(rawText, {
           cfg,
           accountId: account.accountId,
@@ -234,13 +227,22 @@ export function createTelegramTextSender(config: {
         pages,
         context,
         tracking,
-        drainFallback: !opts.preparedCommand,
-        stopOnRejectedPage: Boolean(opts.preparedCommand),
+        drainFallback: true,
+        onSkipped: opts.preparedText
+          ? async (text) => {
+              await opts.onDeliveryResult?.({
+                outcome: "not_sent",
+                messageId: "",
+                chatId: String(chatId),
+                meta: { telegramSkippedText: text },
+              });
+            }
+          : undefined,
         observe: record,
         preparePage: (index) => ({
           requestParams: (fallback) => {
             const count = Math.max(
-              pages.length + (opts.preparedCommand?.accepted ?? 0),
+              pages.length + (opts.preparedText?.accepted ?? 0) + (opts.preparedText?.skipped ?? 0),
               fallback?.count ?? 0,
             );
             const includeReply = !alreadyUsed && (!singleUseReplyTo || count === 1);

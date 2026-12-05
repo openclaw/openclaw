@@ -181,23 +181,22 @@ export function createTelegramPreparedSender(config: {
     tracking: Tracking;
     /** Durable text drains definite rejected fallback parts; direct replies stop that page. */
     drainFallback?: boolean;
-    stopOnRejectedPage?: boolean;
+    onSkipped?: (text: string) => Promise<void>;
   }) => {
     const start = parts.length;
     let firstRejectedError: unknown;
     let firstSilentSkipError: unknown;
-    const reject = (error: unknown) => {
-      if (params.stopOnRejectedPage) {
-        fail(error, start, params.tracking.partialDeliveryResult?.());
-      }
+    const reject = async (error: unknown, text: string) => {
       if (isTelegramEmptyContentError(error)) {
         firstSilentSkipError ??= error;
+        await params.onSkipped?.(text);
         params.tracking.onSilentSkip?.(error);
         return;
       }
       if (!isTelegramSkippableChunkSendError(error)) {
         fail(error, start, params.tracking.partialDeliveryResult?.());
       }
+      await params.onSkipped?.(text);
       firstRejectedError ??= error;
       params.tracking.invalidate();
       params.tracking.onRejected(error);
@@ -209,7 +208,9 @@ export function createTelegramPreparedSender(config: {
         await config.beforeSend?.();
         prepared = params.preparePage(index, acceptedPages);
       } catch (error) {
-        reject(error);
+        // A local custody/prepare error is not a platform rejection.
+        if (params.onSkipped) fail(error, start, params.tracking.partialDeliveryResult?.());
+        await reject(error, page.plainText);
         continue;
       }
       const sendPlainOrHtml = async (
@@ -243,7 +244,7 @@ export function createTelegramPreparedSender(config: {
           }
           // Keep the producer alive for a definite rejected plain part. A
           // rejected next() would close its generator and lose the remaining tail.
-          reject(error);
+          await reject(error, text);
           return undefined;
         }
       };
@@ -285,7 +286,7 @@ export function createTelegramPreparedSender(config: {
           try {
             next = await iterator.next();
           } catch (error) {
-            reject(error);
+            await reject(error, page.plainText);
             break;
           }
           if (next.done) {

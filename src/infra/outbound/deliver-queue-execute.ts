@@ -400,6 +400,11 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
     }
     if (queueOwner) {
       if (failedOutcomes.length > 0) {
+        if (params.commandProgress?.incomplete()) {
+          await queueOwner.retire();
+          await finishAck(() => failedTerminals("platform_send"));
+          return results;
+        }
         const partialFailuresAreProvenNotSent = failedOutcomes.every((outcome) =>
           isProvenDeliveryNotSentError(outcome.error),
         );
@@ -543,6 +548,9 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         if (queueOwner.custody === "released") {
           // This process is now the only owner that can publish terminal observers.
           await runCommitHooksAfterAck();
+          emitFailedTerminals(platformSendFailureStage);
+        } else if (params.commandProgress?.incomplete()) {
+          await queueOwner.retire();
           emitFailedTerminals(platformSendFailureStage);
         } else if (params.abortSignal?.aborted) {
           if (params.commandProgress) {

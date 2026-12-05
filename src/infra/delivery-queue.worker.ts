@@ -75,6 +75,7 @@ import {
   type QueuedDelivery,
   type DeliveryFailureSettlement,
 } from "./outbound/delivery-queue-types.js";
+import { preparedCommandText } from "./outbound/prepared-batch.js";
 
 type OutboundDeliveryMutation = {
   id: string;
@@ -88,10 +89,10 @@ type OutboundDeliveryMutation = {
   | { kind: "start" | "dispatch"; route?: { replyToId?: string | null } }
   | { kind: "unknown" }
   | {
-      kind: "page-accepted";
+      kind: "page-result";
       expectedPlatformSendAttemptId: string;
-      accepted: number;
-      messageId: string;
+      position: number;
+      messageId?: string; // Absent only for a definite transport skip; never a receipt.
       deliveredText: string;
     }
 );
@@ -168,12 +169,12 @@ function mutateOutbound(
   const update = (entry: QueuedDelivery): QueuedDelivery => {
     const now = Date.now();
     switch (input.kind) {
-      case "page-accepted": {
-        const pages = entry.commandPages;
+      case "page-result": {
+        const pages = preparedCommandText(entry.preparedBatch);
         const head = entry.preparedBatch.entries[0];
         if (
           !pages?.remaining.length ||
-          pages.accepted !== input.accepted ||
+          pages.accepted + (pages.skipped ?? 0) !== input.position ||
           head?.status !== "accepted" ||
           entry.platformSendAttemptId !== claimId
         ) {
@@ -198,15 +199,24 @@ function mutateOutbound(
         };
         return {
           ...entry,
-          commandPages: {
-            ...pages,
-            remaining,
-            accepted: pages.accepted + 1,
-            lastMessageId: input.messageId,
-          },
           preparedBatch: {
             ...entry.preparedBatch,
-            entries: remaining.length ? [{ ...head, payload }] : [],
+            entries:
+              remaining.length || pages.skipped || !input.messageId
+                ? [
+                    {
+                      ...head,
+                      payload,
+                      preparedText: {
+                        ...pages,
+                        remaining,
+                        ...(input.messageId
+                          ? { accepted: pages.accepted + 1, lastMessageId: input.messageId }
+                          : { skipped: (pages.skipped ?? 0) + 1 }),
+                      },
+                    },
+                  ]
+                : [],
           },
           renderedBatchPlan: createRenderedMessageBatchPlan(remaining.length ? [payload] : []),
           // The current producer owns the tail, but has not dispatched its head.
@@ -214,8 +224,6 @@ function mutateOutbound(
           producerClaimId: input.expectedPlatformSendAttemptId,
           platformSendAttemptId: undefined,
           platformSendStartedAt: undefined,
-          attemptCount: 0,
-          retryCount: 0,
           ambiguousTransportError: undefined,
           lastError: undefined,
           lastAttemptAt: undefined,
@@ -227,7 +235,7 @@ function mutateOutbound(
         // Receipts for earlier pages do not make an undispatched remainder ambiguous.
         const beforeSend =
           input.kind === "fail-before-send" ||
-          (entry.commandPages && entry.recoveryState === "producer_claimed");
+          (preparedCommandText(entry.preparedBatch) && entry.recoveryState === "producer_claimed");
         return {
           ...entry,
           retryCount: entry.retryCount + 1,

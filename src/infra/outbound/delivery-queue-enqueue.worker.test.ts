@@ -23,7 +23,10 @@ import {
   OUTBOUND_DELIVERY_QUEUE_NAME,
   OUTBOUND_DELIVERY_PREPARATION_QUEUE_NAME as PREPARATION_QUEUE,
 } from "./delivery-queue-namespaces.js";
+import { canReplayAmbiguousFinalText } from "./delivery-queue-recovery-policy.js";
 import {
+  claimDeliveryPlatformSendAttempt,
+  reserveDeliveryAttempt,
   enqueueDelivery,
   enqueueDeliveryOnce,
   enqueuePreparedDeliveryOnce,
@@ -31,7 +34,11 @@ import {
 } from "./delivery-queue-storage.js";
 import type { StableDeliveryPreparation } from "./delivery-queue-storage.types.js";
 import { holdEnqueueReply } from "./delivery-queue-worker-reply.test-support.js";
-import { installDeliveryQueueTmpDirHooks, readQueuedEntry } from "./delivery-queue.test-helpers.js";
+import {
+  setQueuedEntryState,
+  installDeliveryQueueTmpDirHooks,
+  readQueuedEntry,
+} from "./delivery-queue.test-helpers.js";
 import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
 
 const payload = { channel: "matrix", to: "!synthetic:example", payloads: [{ text: "original" }] };
@@ -129,22 +136,33 @@ describe("outbound enqueue worker", () => {
     const original = (await queue.claim(id))!;
     await queue.release(original, { recordAttempt: false });
     const current = (await queue.claim(id))!;
+    const page = (plainText: string) => ({
+      plainText,
+      sourceText: plainText,
+      sourceTextMode: "markdown" as const,
+    });
     const entry = {
       id: "answer",
       channel,
       accountId,
       to: "123",
       retryAmbiguousFinalText: true,
-      preparedBatch: createUnmodifiedPreparedOutboundBatch([{ text: "First. Second. Third." }]),
-      commandPages: {
-        remaining: [
+      preparedBatch: {
+        schemaVersion: 1,
+        sourcePayloadCount: 1,
+        entries: [
           {
-            plainText: "First. Second.",
-            fallback: [{ plainText: "First. " }, { plainText: "Second." }],
+            ...createUnmodifiedPreparedOutboundBatch([{ text: "First. Second. Third." }])
+              .entries[0],
+            preparedText: {
+              remaining: [
+                { ...page("First. Second."), fallback: [page("First. "), page("Second.")] },
+                page("Third."),
+              ],
+              accepted: 0,
+            },
           },
-          { plainText: "Third." },
         ],
-        accepted: 0,
       },
       ...createInitialDeliveryProducerClaim(),
       enqueuedAt: 1,
@@ -196,46 +214,88 @@ describe("outbound enqueue worker", () => {
       entries: [{ payload: { text: "First. Second. Third." } }],
     });
 
-    await markDeliveryPlatformSendDispatched(
+    await reserveDeliveryAttempt(entry.id, 5, stateDir, entry.producerClaimId);
+    await markDeliveryPlatformSendDispatched(entry.id, stateDir, undefined, entry.producerClaimId);
+    const first = readQueuedEntry(stateDir, entry.id);
+    expect(canReplayAmbiguousFinalText(first)).toBe(true);
+    setQueuedEntryState(stateDir, entry.id, { retryCount: 0, availableAt: Date.now() - 1 });
+    const claim = (await claimDeliveryPlatformSendAttempt(
       entry.id,
       stateDir,
-      undefined,
+      first.platformSendStartedAt,
       entry.producerClaimId,
       context,
-    );
-    const checkpoint = (claimId: string, deliveredText = "First. ") =>
+      true,
+    ))!;
+    expect((await reserveDeliveryAttempt(entry.id, 2, stateDir, claim)).status).toBe("reserved");
+    await markDeliveryPlatformSendDispatched(entry.id, stateDir, undefined, claim);
+    const checkpoint = (
+      claimId: string,
+      deliveredText = "First. ",
+      position = 0,
+      messageId: string | null = "42",
+    ) =>
       executeDeliveryQueueOperation(context, stateDir, {
         type: "deliveryQueue.mutateOutbound",
         input: {
-          kind: "page-accepted",
+          kind: "page-result",
           id: entry.id,
           expectedPlatformSendAttemptId: claimId,
-          accepted: 0,
-          messageId: "42",
+          position,
           deliveredText,
+          messageId: messageId ?? undefined,
         },
       });
     await expect(checkpoint("replaced-owner")).rejects.toThrow("claim was lost");
-    await expect(checkpoint(entry.producerClaimId, "Third.")).rejects.toThrow("does not match");
-    expect(await checkpoint(entry.producerClaimId)).toBe(2);
+    await expect(checkpoint(claim, "Third.")).rejects.toThrow("does not match");
+    expect(await checkpoint(claim)).toBe(2);
     await closeOpenClawStateDatabaseAsync();
     const reopened = readQueuedEntry(stateDir, entry.id);
     expect(reopened).toMatchObject({
       recoveryState: "producer_claimed",
-      attemptCount: 0,
-      commandPages: {
-        accepted: 1,
-        lastMessageId: "42",
-        remaining: [{ plainText: "Second." }, { plainText: "Third." }],
+      attemptCount: 2,
+      preparedBatch: {
+        entries: [
+          {
+            payload: { text: "Second.\nThird." },
+            preparedText: {
+              accepted: 1,
+              lastMessageId: "42",
+              remaining: [{ plainText: "Second." }, { plainText: "Third." }],
+            },
+          },
+        ],
       },
-      preparedBatch: { entries: [{ payload: { text: "Second.\nThird." } }] },
       renderedBatchPlan: { items: [{ text: "Second.\nThird." }] },
     });
     expect(JSON.stringify(reopened)).not.toContain("First.");
-    await markDeliveryPlatformSendDispatched(entry.id, stateDir, undefined, entry.producerClaimId);
+    await markDeliveryPlatformSendDispatched(entry.id, stateDir, undefined, claim);
+    expect(canReplayAmbiguousFinalText(readQueuedEntry(stateDir, entry.id))).toBe(false);
+    expect(await checkpoint(claim, "Second.", 1, null)).toBe(1);
+    await closeOpenClawStateDatabaseAsync();
     expect(readQueuedEntry(stateDir, entry.id)).toMatchObject({
-      recoveryState: "send_attempt_started",
-      attemptCount: 1,
+      preparedBatch: {
+        entries: [
+          {
+            payload: { text: "Third." },
+            preparedText: { accepted: 1, skipped: 1, lastMessageId: "42" },
+          },
+        ],
+      },
+      renderedBatchPlan: { items: [{ text: "Third." }] },
+    });
+    await markDeliveryPlatformSendDispatched(entry.id, stateDir, undefined, claim);
+    expect(await checkpoint(claim, "Third.", 2, "44")).toBe(0);
+    expect(readQueuedEntry(stateDir, entry.id)).toMatchObject({
+      preparedBatch: {
+        entries: [
+          {
+            payload: { text: "" },
+            preparedText: { accepted: 2, skipped: 1, lastMessageId: "44", remaining: [] },
+          },
+        ],
+      },
+      renderedBatchPlan: { items: [] },
     });
   });
 

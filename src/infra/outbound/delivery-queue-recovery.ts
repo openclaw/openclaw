@@ -102,6 +102,7 @@ import {
   failedOutboundAuditTerminals,
   uniformOutboundAuditTerminals,
 } from "./outbound-audit.js";
+import { preparedCommandText } from "./prepared-batch.js";
 import { acceptedPreparedOutboundEntries, preparedOutboundPayloads } from "./prepared-batch.js";
 
 export const withActiveDeliveryClaim = recoveryCoordinator.withClaim;
@@ -518,6 +519,14 @@ async function resolveCompletedOwnerBeforeRecovery(
   return "recovered";
 }
 
+function isContinuingPreparedReply(entry: QueuedDelivery): boolean {
+  return (
+    entry.attemptCount > 0 &&
+    entry.recoveryState === "producer_claimed" &&
+    Boolean(preparedCommandText(entry.preparedBatch))
+  );
+}
+
 async function drainQueuedEntry(
   opts: EntryRecoveryOptions,
   stateContext: DeliveryQueueStateContext,
@@ -526,9 +535,8 @@ async function drainQueuedEntry(
   const { entry } = opts;
   const deliver = (params: InternalDeliverOutboundPayloadsParams) =>
     internalDeliver ? internalDeliver(params, stateContext) : opts.deliver(params);
-  const commandProgress = entry.commandPages
-    ? createCommandPageProgress(entry.commandPages)
-    : undefined;
+  const plan = preparedCommandText(entry.preparedBatch);
+  const commandProgress = plan ? createCommandPageProgress(plan) : undefined;
   const owner = createQueuedDeliveryOwner(
     {
       queueId: entry.id,
@@ -700,13 +708,18 @@ async function drainQueuedEntry(
       },
       stateContext,
     );
-  const reservation = await reserveDeliveryAttempt(
-    entry.id,
-    maxRetries,
-    opts.stateDir,
-    producerClaimId || undefined,
-    stateContext,
-  );
+  // A checkpointed suffix has never dispatched its head. Resuming it must not
+  // debit a second attempt against the one saved reply.
+  const continuing = isContinuingPreparedReply(entry);
+  const reservation = continuing
+    ? { status: "reserved" as const, attemptCount: entry.attemptCount }
+    : await reserveDeliveryAttempt(
+        entry.id,
+        maxRetries,
+        opts.stateDir,
+        producerClaimId || undefined,
+        stateContext,
+      );
   if (reservation.status === "exhausted") {
     const errMsg = `delivery retry budget exhausted (${reservation.attemptCount}/${maxRetries})`;
     opts.onFailed?.(entry, errMsg);
@@ -898,6 +911,13 @@ async function drainQueuedEntry(
     }
     const errMsg = formatErrorMessage(err);
     opts.onFailed?.(entry, errMsg);
+    if (commandProgress?.incomplete()) {
+      recordAttemptError(err);
+      return settleQueuedFailure(
+        { ...opts, error: errMsg, claimedAttemptId: owner.claimId ?? undefined },
+        stateContext,
+      );
+    }
     if (isOutboundDeliveryError(err)) {
       if (err.results.length > 0) {
         deliveredResults = [...err.results];
@@ -1030,7 +1050,7 @@ async function processQueuedRecovery(
   const { entry, log } = opts;
   // Custom reconnect senders do not own native command receipts. Leave these
   // entries for the same recovery loop with its core delivery implementation.
-  if (entry.commandPages && !internalDeliver) {
+  if (preparedCommandText(entry.preparedBatch) && !internalDeliver) {
     return "continue";
   }
   if (opts.shouldContinue?.() === false) {
@@ -1090,7 +1110,17 @@ async function processQueuedRecovery(
   }
   const maxRetries = resolveMaxRetries(entry);
   const attemptCount = resolveDeliveryQueueAttemptCount(entry);
-  if (attemptCount >= maxRetries && !needsUnknownSendReconciliation(entry)) {
+  const plan = preparedCommandText(entry.preparedBatch);
+  if (plan && !plan.remaining.length && plan.skipped) {
+    const error = `Telegram command delivery incomplete: ${plan.skipped} page(s) not sent`;
+    opts.onFailed?.(entry, error);
+    log.warn(`${label}: ${error}`);
+    const settled = await settleQueuedFailure({ ...opts, error }, stateContext);
+    if (context.kind === "startup" && settled === "moved-to-failed") context.summary.failed++;
+    return "continue";
+  }
+  const continuing = isContinuingPreparedReply(entry);
+  if (attemptCount >= maxRetries && !continuing && !needsUnknownSendReconciliation(entry)) {
     if (context.kind === "startup") {
       log.warn(`${label} exceeded max retries (${attemptCount}/${maxRetries}) — moving to failed/`);
       context.summary.skippedMaxRetries += 1;
@@ -1226,7 +1256,11 @@ export async function recoverLiveFinalDelivery(
     return outcome.value;
   }
   const pending = await loadUnfinishedDelivery(entry.id, params.stateDir, stateContext);
-  if (pending && resolveDeliveryQueueAttemptCount(pending) >= resolveMaxRetries(pending)) {
+  if (
+    pending &&
+    !isContinuingPreparedReply(pending) &&
+    resolveDeliveryQueueAttemptCount(pending) >= resolveMaxRetries(pending)
+  ) {
     const settled = await settleQueuedFailure(
       { ...params, entry: pending, error: pending.lastError ?? "delivery retry budget exhausted" },
       stateContext,
