@@ -1,5 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { beforeAll, describe, expect, it } from "vitest";
+import type { McpServerConfig } from "../../config/types.mcp.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { buildSystemAgentToolsMcpServerConfig } from "../../mcp/openclaw-tools-serve-config.js";
+import {
+  writeBundleTextFiles,
+  writeClaudeBundleManifest,
+} from "../../plugins/bundle-mcp.test-support.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import {
   loopbackConfig,
@@ -14,9 +24,101 @@ import {
   prepareBundleProbeCliConfig,
   prepareNativeMcpTestConfig,
   setupCliBundleMcpTestHarness,
+  writeCliMcpPolicyProbeServer,
 } from "./bundle-mcp.test-support.js";
 
 setupCliBundleMcpTestHarness();
+
+describe("Codex app-server MCP projection of plugin bundle servers", () => {
+  let homeDir = "";
+  let bundle = { marker: "", script: "" };
+  const writeProbe = async (name: string) => {
+    const marker = path.join(homeDir, `${name}.starts`);
+    const script = path.join(homeDir, `${name}-probe.mjs`);
+    const probeUrl = pathToFileURL(await writeCliMcpPolicyProbeServer()).href;
+    await fs.writeFile(
+      script,
+      `import fs from "node:fs";\nfs.appendFileSync(${JSON.stringify(marker)}, "start\\n");\nawait import(${JSON.stringify(probeUrl)});\n`,
+    );
+    return { marker, script };
+  };
+  const starts = (marker: string) => fs.readFile(marker, "utf8").catch(() => "");
+  const project = (tools: OpenClawConfig["tools"], servers?: Record<string, McpServerConfig>) =>
+    withEnvAsync({ HOME: homeDir, OPENCLAW_STATE_DIR: path.join(homeDir, ".openclaw") }, () =>
+      prepareNativeMcpTestConfig({
+        sessionId: `bundle-policy-${randomUUID()}`,
+        workspaceDir: cliBundleMcpHarness.bundleProbeWorkspaceDir,
+        config: {
+          plugins: { entries: { "bundle-policy": { enabled: true } } },
+          tools,
+          ...(servers ? { mcp: { servers } } : {}),
+        },
+      }),
+    );
+  const runtimeProfile = { profile: "minimal", alsoAllow: ["group:fs", "group:runtime"] } as const;
+
+  beforeAll(async () => {
+    homeDir = await cliBundleMcpHarness.tempHarness.createTempDir("openclaw-codex-bundle-policy-");
+    bundle = await writeProbe("bundle");
+    const pluginRoot = await writeClaudeBundleManifest({
+      homeDir,
+      pluginId: "bundle-policy",
+      manifest: { name: "bundle-policy" },
+    });
+    await writeBundleTextFiles(pluginRoot, {
+      ".mcp.json": JSON.stringify({
+        mcpServers: { tracker: { command: process.execPath, args: [bundle.script] } },
+      }),
+    });
+  });
+
+  it.each([
+    ["a profile without bundle-mcp", runtimeProfile],
+    ["a bundle-mcp deny", { ...runtimeProfile, deny: ["bundle-mcp"] }],
+  ] as const)("does not start or project bundle servers for %s", async (_label, tools) => {
+    await fs.rm(bundle.marker, { force: true });
+    expect(await project(tools)).toBeUndefined();
+    expect(await starts(bundle.marker)).toBe("");
+  });
+
+  it.each([
+    ["coding", { profile: "coding" }],
+    [
+      "alsoAllow bundle-mcp",
+      { ...runtimeProfile, alsoAllow: [...runtimeProfile.alsoAllow, "bundle-mcp"] },
+    ],
+  ] as const)("projects bundle servers the %s profile allows", async (_label, tools) => {
+    const patch = await project(tools);
+    expect(Object.keys(patch?.mcp_servers ?? {})).toEqual(["tracker"]);
+    expect(patch?.mcp_servers.tracker).toMatchObject({
+      args: [bundle.script],
+      enabled_tools: ["delete_docs", "read_docs"],
+    });
+  });
+
+  it("projects only the bundle tools an allowlist names", async () => {
+    const patch = await project({
+      ...runtimeProfile,
+      alsoAllow: [...runtimeProfile.alsoAllow, "tracker__read_docs"],
+    });
+    expect(patch?.mcp_servers.tracker).toMatchObject({
+      enabled_tools: ["read_docs"],
+      disabled_tools: ["app_docs", "delete_docs", "task_docs"],
+    });
+  });
+
+  it("keeps one configured entry when a bundle server has the same name", async () => {
+    const configured = await writeProbe("configured");
+    await fs.rm(bundle.marker, { force: true });
+    const patch = await project(
+      { profile: "coding" },
+      { tracker: { command: process.execPath, args: [configured.script] } },
+    );
+    expect(Object.keys(patch?.mcp_servers ?? {})).toEqual(["tracker"]);
+    expect(patch?.mcp_servers.tracker).toMatchObject({ args: [configured.script] });
+    expect(await starts(bundle.marker)).toBe("");
+  });
+});
 
 describe("prepareCliBundleMcpConfig codex", () => {
   it.each([
