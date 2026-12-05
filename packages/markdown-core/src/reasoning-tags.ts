@@ -403,6 +403,28 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
     } else {
       emitSafePrefix(source.length, output, appended);
       if (!strictMode && holdStart !== undefined && holdStart < source.length) {
+        const completedBlankBlock = endedBlankBlock;
+        const mayResolveHeldReasoning =
+          reduction.depth > 0 &&
+          !nonFinalCloseReparseUsed &&
+          (appended.includes("<") || appended.includes(">")) &&
+          scanReasoningTags(source.slice(holdStart), false).tags.some((tag) => tag.isClose);
+        const reusableCodeSpans =
+          nonFinalCodeSpansEnd === source.length ? nonFinalCodeSpans : undefined;
+        const mayCloseTopLevelBlock =
+          completedBlankBlock &&
+          !nonFinalOpenEndedCode &&
+          (appendedStartsTopLevelBlock ||
+            !MARKDOWN_CONTAINER_LINE_RE.test(source.slice(nonFinalRetainStart)));
+        if (
+          reusableCodeSpans === undefined &&
+          nonFinalFullParses >= 1 &&
+          !mayCloseTopLevelBlock &&
+          !mayResolveHeldReasoning
+        ) {
+          // No ownership parse can run. Do not rescan the growing held line for each packet.
+          return output;
+        }
         const ownershipStart = heldBacktickStart ?? holdStart;
         const heldLineStart =
           Math.max(
@@ -424,7 +446,6 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
                   ? 2
                   : 1),
             ) === -1);
-        const completedBlankBlock = endedBlankBlock;
         const heldBacktick = heldBacktickStart !== undefined;
         let openingRunEnd = ownershipStart;
         while (source.charAt(openingRunEnd) === "`") {
@@ -437,26 +458,7 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
           : reduction.depth > 0
             ? appended.includes("<")
             : !heldBacktick || (hasLaterBacktick && terminatedBacktickTail) || completedBlankBlock;
-        const mayResolveHeldReasoning =
-          reduction.depth > 0 &&
-          !nonFinalCloseReparseUsed &&
-          (appended.includes("<") || appended.includes(">")) &&
-          scanReasoningTags(source.slice(holdStart), false).tags.some((tag) => tag.isClose);
-        const reusableCodeSpans =
-          nonFinalCodeSpansEnd === source.length ? nonFinalCodeSpans : undefined;
-        const mayCloseTopLevelBlock =
-          completedBlankBlock &&
-          !nonFinalOpenEndedCode &&
-          (appendedStartsTopLevelBlock ||
-            !MARKDOWN_CONTAINER_LINE_RE.test(source.slice(nonFinalRetainStart)));
-        if (
-          (shouldTryParser || mayResolveHeldReasoning) &&
-          !tableLookaheadPending &&
-          (reusableCodeSpans !== undefined ||
-            nonFinalFullParses < 1 ||
-            mayCloseTopLevelBlock ||
-            mayResolveHeldReasoning)
-        ) {
+        if ((shouldTryParser || mayResolveHeldReasoning) && !tableLookaheadPending) {
           if (!reusableCodeSpans) {
             nonFinalFullParses += 1;
           }
