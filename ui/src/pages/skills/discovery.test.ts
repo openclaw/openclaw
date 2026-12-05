@@ -47,6 +47,49 @@ const remoteSkill = (owner = "alice", slug = "repo", displayName = "Repo") => ({
 });
 
 describe("unified skill discovery", () => {
+  it("requests and accepts an empty discovery feed for a whitespace query", async () => {
+    const feed = Promise.withResolvers<{ results: [] }>();
+    const request = vi.fn<Parameters<typeof mountSkills>[0]>(async (method) => {
+      if (method === "skills.search") {
+        return feed.promise;
+      }
+      return method === "skills.library.list" ? personalLibrary : {};
+    });
+    const { page } = mountSkills(request);
+    await waitForFast(() =>
+      expect(request).toHaveBeenCalledWith(
+        "skills.search",
+        { query: undefined, limit: 20 },
+        { signal: expect.any(AbortSignal) },
+      ),
+    );
+    request.mockClear();
+    const input = page.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
+    input.value = "   ";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitForFast(() =>
+      expect(request).toHaveBeenCalledWith(
+        "skills.search",
+        { query: undefined, category: undefined, limit: 20 },
+        { signal: expect.any(AbortSignal) },
+      ),
+    );
+    const searchCalls = request.mock.calls.filter(([method]) => method === "skills.search");
+    expect(searchCalls.at(-1)?.[2]?.signal?.aborted).toBe(false);
+    expect(
+      page.querySelector('[role="status"][aria-busy="true"]')?.getAttribute("aria-label"),
+    ).toBe("Searching…");
+    expect(page.querySelector(".settings-empty")).toBeNull();
+    feed.resolve({ results: [] });
+    await waitForFast(() =>
+      expect(page.querySelector(".settings-empty")?.textContent).toBe(
+        "No skills yet. Search ClawHub to add one.",
+      ),
+    );
+    expect(page.querySelector('[role="alert"]')).toBeNull();
+    expect(page.querySelector('[role="status"][aria-busy="true"]')).toBeNull();
+  });
+
   it("keeps discovery results when opening a skill, but adopts a changed search result", async () => {
     const summary = vi.fn(() => "Original summary");
     const row = remoteSkill();
