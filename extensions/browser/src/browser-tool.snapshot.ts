@@ -22,7 +22,7 @@ import {
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS } from "openclaw/plugin-sdk/text-utility-runtime";
-import { markExternalContentFramed, textResult } from "openclaw/plugin-sdk/tool-results";
+import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { resolveRuntimeImageSanitization } from "./browser-tool.runtime.js";
 import type { BrowserClientTarget } from "./browser/client-request.js";
 import { browserSnapshot } from "./browser/client.js";
@@ -298,26 +298,22 @@ export async function executeSnapshotAction(params: {
     format: snapshot.format,
     wrapped: true,
   };
-  // Every snapshot text block is one browser frame (warning included), so a dispatcher must not
-  // frame it again.
   const finishSnapshot = async (
     text: string,
     details: Record<string, unknown>,
   ): Promise<AgentToolResult<unknown>> => {
     const resultDetails = { ...details, text };
     if (labels && snapshot.format === "ai" && snapshot.imagePath) {
-      return markExternalContentFramed(
-        await imageResultFromFile({
-          label: "browser:snapshot",
-          path: snapshot.imagePath,
-          extraText: text,
-          // Keep model-only screenshots out of automatic channel delivery.
-          details: { ...resultDetails, media: { outbound: false } },
-          imageSanitization: resolveRuntimeImageSanitization(getConfig),
-        }),
-      );
+      return await imageResultFromFile({
+        label: "browser:snapshot",
+        path: snapshot.imagePath,
+        extraText: text,
+        // Keep model-only screenshots out of automatic channel delivery.
+        details: { ...resultDetails, media: { outbound: false } },
+        imageSanitization: resolveRuntimeImageSanitization(getConfig),
+      });
     }
-    return markExternalContentFramed(textResult(text, resultDetails));
+    return textResult(text, resultDetails);
   };
   const query = normalizeOptionalString(input.query);
   if (query && !snapshot.blockedByDialog) {
@@ -393,15 +389,13 @@ export async function executeSnapshotAction(params: {
     kind: "snapshot",
     payload: snapshot.format === "ai" ? { ...identity, ...dialogState } : snapshot,
   });
-  return markExternalContentFramed(
-    textResult(wrapped.wrappedText, {
-      ...wrapped.safeDetails,
-      ...identity,
-      ...(snapshot.format === "ai"
-        ? dialogState
-        : { nodeCount: snapshot.nodes.length, ...dialogState, externalContent }),
-    }),
-  );
+  return textResult(wrapped.wrappedText, {
+    ...wrapped.safeDetails,
+    ...identity,
+    ...(snapshot.format === "ai"
+      ? dialogState
+      : { nodeCount: snapshot.nodes.length, ...dialogState, externalContent }),
+  });
 }
 
 /**
@@ -449,9 +443,8 @@ export async function appendNavigatedPageState(params: {
       ],
     };
   }
-  // The action result and the snapshot are both browser frames; the snapshot carries the warning.
-  return markExternalContentFramed({
+  return {
     content: [...params.result.content, ...snapshot.content],
     details: { ...asRecord(params.result.details), pageState: snapshot.details },
-  });
+  };
 }

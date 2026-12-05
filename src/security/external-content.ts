@@ -319,22 +319,6 @@ export function wrapExternalContent(content: string, options: WrapExternalConten
   ].join("\n");
 }
 
-// Module-private, so neither page text nor a deserialized result can forge it; spreads copy it.
-const EXTERNAL_CONTENT_FRAMED = Symbol("openclaw.externalContentFramed");
-
-/**
- * Record that a tool result's producer already framed its external content with
- * `wrapExternalContent`, so a dispatcher shows it as a direct call would, without a second frame.
- */
-export function markExternalContentFramed<T extends object>(result: T): T {
-  Object.defineProperty(result, EXTERNAL_CONTENT_FRAMED, { value: true, enumerable: true });
-  return result;
-}
-
-export function isExternalContentFramed(result: object): boolean {
-  return Object.hasOwn(result, EXTERNAL_CONTENT_FRAMED);
-}
-
 /** Offsets of one frame in its text: `start..bodyStart` and `bodyEnd..end` are its kept ends. */
 export type ExternalContentFrame = {
   start: number;

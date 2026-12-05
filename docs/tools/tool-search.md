@@ -127,8 +127,6 @@ policy, approval, hook, logging, and result handling still apply.
 
 `dispatch_action` shows the model the target tool's own content blocks, the same
 text a direct call returns; network text blocks are framed as external content.
-A tool that already framed its own result (`web_fetch`, browser snapshots) keeps
-that one frame and warning; Tool Search does not add a second.
 A page sized for a direct call therefore fits a dispatched call. Each structured
 control call carries the network provenance of its own result or error.
 

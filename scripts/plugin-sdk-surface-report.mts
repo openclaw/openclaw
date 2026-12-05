@@ -352,8 +352,7 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +2: approved account-qualified command owner resolution and Doctor warnings.
       // +2: approved provider model-profile class and extra-parameter context types.
       // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
-      // +1: markExternalContentFramed, so a dispatcher does not frame a browser snapshot twice.
-      3959,
+      3958,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -426,8 +425,7 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: listSessionEntriesByKeyAsync for Discord, Codex, and Zalo Personal.
       // +2: resolveCommandOwnerEntries and collectAccountCommandOwnerWarnings.
       // +1: resolveSubagentCapabilities, so the Codex harness applies the subagent depth cap.
-      // +1: markExternalContentFramed, so a dispatcher does not frame a browser snapshot twice.
-      2280,
+      2279,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(

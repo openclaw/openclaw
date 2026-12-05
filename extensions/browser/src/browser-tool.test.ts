@@ -43,13 +43,6 @@ vi.mock("../register.runtime.js", () => ({
 beforeEach(resetBrowserToolMocks);
 afterEach(resetBrowserToolMocks);
 
-/** Tool Search reads this fact to show a framed result without a second frame and warning. */
-function isExternalContentFramed(result: object): boolean {
-  return Object.getOwnPropertySymbols(result).some(
-    (symbol) => symbol.description === "openclaw.externalContentFramed",
-  );
-}
-
 type ImageParams = Parameters<typeof runtime.imageResultFromFile>[0];
 const hostUnavailableMessage = "Browser control host is not reachable on 127.0.0.1:18791.";
 const existingSessionProfile = {
@@ -559,7 +552,6 @@ it("keeps navigation and its inline snapshot on the fallback host", async () => 
     type: "text",
     text: expect.stringContaining("host page"),
   });
-  expect(isExternalContentFramed(result)).toBe(true);
 });
 
 it.each(["host fallback", "failed rollback"] as const)(
@@ -876,7 +868,6 @@ it("falls back to role refs when a node snapshot cannot provide aria refs", asyn
     maxChars: "12000",
   });
 
-  expect(isExternalContentFramed(result)).toBe(true);
   expect((result?.details as { refsFallback?: string } | undefined)?.refsFallback).toBe("role");
   const tool = createBrowserTool();
   expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
