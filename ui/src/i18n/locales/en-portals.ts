@@ -8,6 +8,8 @@ const enPortals = {
     portLabel: "Port {port}",
     openNewTab: "Open in new tab",
     closePortal: "Close {title}",
+    enterFullScreen: "Full screen",
+    exitFullScreen: "Exit full screen",
     previewTitle: "{title} portal preview",
     loading: "Loading portals…",
     emptyHint: "Ask the agent to start a portal:",

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type * as Protocol from "@openclaw/gateway-protocol";
 import { lazy, Loading } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
@@ -22,6 +22,7 @@ vi.mock("./portal-reachability.ts", () => ({ probePortalReachable }));
 import { restorePropertyDescriptor } from "../../test-helpers/property-descriptor.ts";
 import "./portals-page.tsx";
 import type { PortalsPageProps } from "./portals-page.tsx";
+import { portalsRouteSearch, readPortalsRoute } from "./portals-route-search.ts";
 const portal = {
   id: "p3000",
   title: "Seeded app",
@@ -50,8 +51,12 @@ function createContext(methods: string[] | null, request: Request, scopes = ["op
     sessionKey: "main",
   });
   gateway.connection.gatewayUrl = "wss://gateway.example.test:18789/control";
+  const navigate = vi.fn();
+  const replace = vi.fn();
   return {
-    context: { gateway } as unknown as ApplicationContext,
+    context: { gateway, navigate, replace } as unknown as ApplicationContext,
+    navigate,
+    replace,
     updateSnapshot,
     emitPortals(portals: Protocol.PortalSummary[]) {
       publishEvent({ type: "event", event: "portal.changed", payload: { portals } });
@@ -102,11 +107,20 @@ const closeContext = (result: Promise<unknown> | { closed: boolean }) =>
   createContext(["portal.list", "portal.close"], async (name) =>
     name === "portal.list" ? portalResponse() : result,
   );
-async function mountPage(context: ApplicationContext, portalId?: string, environmentId?: string) {
+async function mountPage(
+  context: ApplicationContext,
+  portalId?: string,
+  environmentId?: string,
+  route: Pick<PortalsPageProps, "routePortalId" | "fullScreen"> = {
+    routePortalId: null,
+    fullScreen: false,
+  },
+) {
   const page = Object.assign(document.createElement("openclaw-portals-page"), {
     embedded: Boolean(portalId || environmentId),
     requestedPortalId: portalId ?? null,
     requestedEnvironmentId: environmentId ?? null,
+    ...route,
   });
   const provider = createApplicationContextProvider(context);
   provider.append(page);
@@ -672,4 +686,102 @@ it.each([
   toggle(page, { portalId: portal.id, requestId: "request-one" });
   await waitForSolid(() => expectReceipt(source, "request-one", status, reason));
   expect(callsTo(source, "ui.command.result")).toHaveLength(1);
+});
+describe("full screen", () => {
+  const other = { ...portal, id: "p4000", title: "Other app", port: 4000, createdAtMs: 2_000 };
+  const shown = vi.fn();
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover");
+  beforeEach(() => {
+    shown.mockReset();
+    // jsdom has no popover API; the browser suite owns top-layer geometry.
+    Object.defineProperty(HTMLElement.prototype, "showPopover", {
+      configurable: true,
+      value(this: HTMLElement) {
+        shown(this);
+      },
+    });
+  });
+  afterEach(() => restorePropertyDescriptor(HTMLElement.prototype, "showPopover", descriptor));
+  const fullScreenSource = (portals = [portal, other]) =>
+    createContext(["portal.list", "portal.close"], async () => ({ portals }));
+  const section = (page: Page) => page.querySelector<HTMLElement>(".portals-preview");
+
+  it("opens the routed portal full screen and leaves by button or Escape", async () => {
+    const source = fullScreenSource();
+    const { page } = await mountPage(source.context, undefined, undefined, {
+      routePortalId: other.id,
+      fullScreen: true,
+    });
+    await waitForTitle(page, other.title);
+    expect(section(page)?.getAttribute("popover")).toBe("manual");
+    expect(shown).toHaveBeenCalledWith(section(page));
+    const exit = buttonOf(page, "Exit full screen");
+    expect(page.querySelector(".portals-preview__title")?.textContent).toBe(other.title);
+    exit?.click();
+    expect(source.replace).toHaveBeenLastCalledWith("portals", { search: "?portal=p4000" });
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    expect(source.replace).toHaveBeenCalledTimes(2);
+    await updatePage(page, { fullScreen: false });
+    await waitForSolid(() => expect(section(page)?.hasAttribute("popover")).toBe(false));
+    // The same frame stays mounted, so leaving full screen never reloads the app.
+    expect(frameOf(page)?.title).toBe(`${other.title} portal preview`);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    expect(source.replace).toHaveBeenCalledTimes(2);
+  });
+
+  it("enters full screen with a history entry and routes rail selection", async () => {
+    const source = fullScreenSource();
+    const { page } = await mountPage(source.context);
+    await waitForTitle(page, portal.title);
+    expect(shown).not.toHaveBeenCalled();
+    buttonOf(page, "Full screen")?.click();
+    expect(source.navigate).toHaveBeenCalledWith("portals", {
+      search: "?portal=p3000&view=full",
+    });
+    const rail = [...page.querySelectorAll<HTMLButtonElement>(".portals-rail__item")];
+    rail[1]?.click();
+    expect(source.replace).toHaveBeenCalledWith("portals", { search: "?portal=p4000" });
+    await waitForTitle(page, other.title);
+  });
+
+  it("keeps the new-tab decision when full screen cannot embed", async () => {
+    const http = {
+      ...portal,
+      url: "http://preview.example.test:43123/?openclaw_portal=synthetic",
+      publicUrl: "http://preview.example.test:43123/",
+    };
+    const source = fullScreenSource([http]);
+    const { page } = await mountPage(source.context, undefined, undefined, {
+      routePortalId: http.id,
+      fullScreen: true,
+    });
+    await waitForText(page, "Open this HTTP portal in a new tab");
+    expect(section(page)?.getAttribute("popover")).toBe("manual");
+    expect(frameOf(page)).toBeNull();
+  });
+
+  it("reads deep links", () => {
+    expect(readPortalsRoute({ search: "?portal=%20p3000%20&view=full" })).toEqual({
+      portalId: "p3000",
+      fullScreen: true,
+    });
+    expect(readPortalsRoute({ search: "?view=full" })).toEqual({
+      portalId: null,
+      fullScreen: false,
+    });
+    expect(portalsRouteSearch({ portalId: "a b", fullScreen: false })).toBe("?portal=a+b");
+  });
+});
+it("opens the Portals page full screen from the desktop side panel", async () => {
+  const source = createContext(["portal.list"], async () => portalResponse());
+  const { page } = await mountPage(source.context, portal.id);
+  await waitForTitle(page, portal.title);
+  buttonOf(page, "Portal options")!.click();
+  await waitForSolid(() =>
+    expect(page.querySelector('[role="menu"]')?.getAttribute("data-state")).toBe("open"),
+  );
+  menuItem(page, "Full screen")?.click();
+  expect(source.navigate).toHaveBeenCalledWith("portals", {
+    search: "?portal=p3000&view=full",
+  });
 });

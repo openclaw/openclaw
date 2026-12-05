@@ -168,6 +168,45 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   margin: 10px;
 }
 
+.portals-preview__title {
+  min-width: 0;
+  max-width: 45%;
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: var(--control-ui-text-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Full screen promotes the same section into the top layer, so the frame keeps
+   its document. The section fills the window; only the frame scrolls. */
+.portals-preview:popover-open {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border: 0;
+  border-radius: 0;
+  overscroll-behavior: contain;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.portals-preview:popover-open .portals-preview__header {
+  padding-top: max(8px, env(safe-area-inset-top));
+}
+
+.portals-preview:popover-open .portals-preview__frame,
+.portals-preview:popover-open .portals-preview__notice {
+  min-height: 0;
+}
+
 .portals-preview__state {
   flex: 1;
   min-height: 480px;

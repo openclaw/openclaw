@@ -22,12 +22,23 @@ export type PortalsPresentation = {
   presented: boolean;
   requestedPortalId: string | null;
   requestedEnvironmentId: string | null;
+  /** Portals page route selection (`?portal=`); the side panel uses `requestedPortalId`. */
+  routePortalId: string | null;
+  /** Portals page route asks to show `routePortalId` full screen (`&view=full`). */
+  fullScreen: boolean;
 };
 type PortalProbeState = {
   key: string;
   status: "probing" | "ingress-required" | "new-tab-required" | PortalReachability;
   result: Promise<void>;
 };
+
+export function findRoutePortal(
+  portals: readonly PortalSummary[],
+  routePortalId: string | null,
+): PortalSummary | undefined {
+  return routePortalId ? portals.find((portal) => portal.id === routePortalId) : undefined;
+}
 
 export function createPortals(
   context: ApplicationContext,
@@ -48,6 +59,8 @@ export function createPortals(
       presented: current.presented,
       requestedPortalId: current.requestedPortalId,
       requestedEnvironmentId: current.requestedEnvironmentId,
+      routePortalId: current.routePortalId,
+      fullScreen: current.fullScreen,
     };
   };
   let previousPresentation = snapshotPresentation();
@@ -332,6 +345,7 @@ export function createPortals(
     const selectedPortalId = state.pendingEnvironmentId
       ? null
       : (presentation().requestedPortalId ??
+        findRoutePortal(portals, presentation().routePortalId)?.id ??
         (portals.some((portal) => portal.id === previousPortalId)
           ? state.selectedPortalId
           : (portals[0]?.id ?? null)));
@@ -499,6 +513,9 @@ export function createPortals(
           state.portalProbeState = null;
           applyPortalSet(state.portals);
           void loadPresentation();
+        } else if (previous.routePortalId !== current.routePortalId && state.loaded) {
+          // Route selection reuses the held list; an unchanged selection keeps its live frame.
+          applyPortalSet(state.portals);
         } else if (current.presented && !previous.presented) {
           void loadPresentation();
         } else if (!current.presented) {
