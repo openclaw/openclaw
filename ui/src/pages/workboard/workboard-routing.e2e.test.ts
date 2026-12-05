@@ -62,6 +62,17 @@ function agentValue(picker: Locator) {
 }
 
 suite.define(() => {
+  it("keeps the board editable when a linked card is missing", async () => {
+    await withPage(async (page) => {
+      await installWorkboard(page);
+      await page.goto(suite.server.baseUrl + "workboard/ops?p.cardId=missing");
+      await page.getByText("Card unavailable", { exact: true }).waitFor();
+      await page.locator(".workboard-page-title").hover();
+      await button(page, "Edit board").click();
+      await page.getByRole("dialog", { name: "Edit board", exact: true }).waitFor();
+    });
+  });
+
   it("follows a stale pinned board link", async () => {
     await withPage(async (page) => {
       const gateway = await installWorkboard(page);

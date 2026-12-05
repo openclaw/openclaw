@@ -550,7 +550,7 @@ export function createWorkboardPage(
                 </Match>
               </Switch>
               {/* Keyed: one draft object lives for one dialog, so closing never reads a cleared draft. */}
-              <Show when={!current().unavailableTarget && current().boardDraft} keyed>
+              <Show when={current().unavailableTarget !== "board" && current().boardDraft} keyed>
                 {(draft) => (
                   <BoardModal
                     draft={draft}
