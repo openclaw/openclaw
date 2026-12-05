@@ -145,12 +145,11 @@ async function finishDrainedAgentCheckpoint(
       undefined,
       "shutdown-checkpoint",
     );
-    await using _cleanup = {
-      [Symbol.asyncDispose]: async () => {
-        lifetime.retire();
-        await closeDrainedAgentCheckpointWorker(agentId, pathname, () => native.close());
-      },
-    };
+    await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(() => {
+      lifetime.retire();
+      return closeDrainedAgentCheckpointWorker(agentId, pathname, () => native.close());
+    });
     // Opening admits the existing writable file. The ordinary native close owns TRUNCATE,
     // verification, seal publication and the new lease's settlement.
     await native.run(
