@@ -222,7 +222,9 @@ suite.define(() => {
       expect(await summary.getByRole("meter").getAttribute("aria-valuenow")).toBe("50000");
       await summary.getByRole("button", { name: "View context", exact: true }).click();
       const panel = page.locator("openclaw-chat-context-panel");
-      await panel.getByText(/Ask an admin to grant read access\./).waitFor();
+      await panel
+        .getByText(/This connection doesn’t have read access to the context breakdown\./)
+        .waitFor();
       expect(await panel.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
       for (const method of [...forbidden, "sessions.create"]) {
         expect.soft(await gateway.getRequests(method), method).toHaveLength(0);
@@ -232,7 +234,7 @@ suite.define(() => {
       );
       await captureUiProof(suite, page, "scoped-reader-context.png");
       await page.goto(`${suite.server.baseUrl}usage`);
-      await page.getByText(/Ask an admin to grant read access\./).waitFor();
+      await page.getByText(/This connection doesn’t have read access to usage\./).waitFor();
       for (const method of ["sessions.usage", "usage.status"]) {
         expect.soft(await gateway.getRequests(method), method).toHaveLength(0);
       }
@@ -252,7 +254,7 @@ suite.define(() => {
       }
       expect.soft(await gateway.getRequests("users.background.get")).toHaveLength(0);
       await page.goto(`${suite.server.baseUrl}automations`);
-      await page.getByText(/Ask an admin to grant read access\./).waitFor();
+      await page.getByText(/This connection doesn’t have read access to automations\./).waitFor();
       for (const method of forbidden) {
         expect.soft(await gateway.getRequests(method), method).toHaveLength(0);
       }

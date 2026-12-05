@@ -359,7 +359,9 @@ it.each([false, true])("recovers a logs error with previously loaded rows: %s", 
     await poll();
     expect(page.disabled("Export filtered")).toBe(true);
     page.expectRows([], false);
-    expect(page.text()).toContain("Couldn’t view logs. Ask an admin to grant read access.");
+    expect(page.text()).toContain(
+      "This connection doesn’t have read access to logs. Ask the person who manages your access to grant it.",
+    );
   }
 });
 
