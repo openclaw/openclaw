@@ -40,7 +40,7 @@ const enMcp = {
     removeConfirmMessage:
       "This deletes the server’s saved command or URL, arguments, headers, and environment. You can’t undo this.",
     statusToolsListed: "Tools listed",
-    statusFailing: "Failing",
+    statusFailing: "Issue reported",
     statusNoTools: "No tools",
     statusPending: "Not connected yet",
     pendingHint: "Connects the next time an agent uses it.",

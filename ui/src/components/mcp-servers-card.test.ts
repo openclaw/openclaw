@@ -743,6 +743,29 @@ it("clears session tools on selection changes and ignores an earlier session's r
   ]);
 });
 
+it("labels a matching session diagnostic without marking other or disabled servers", async () => {
+  const detail = "The cached catalog could not list notes for this session.";
+  const { card } = await mountStatusCard(
+    {
+      agentId: "main",
+      profile: "full",
+      groups: [],
+      notices: ["docs", "off"].map((serverName) => ({
+        id: `mcp-server-diagnostic:${serverName}`,
+        severity: "warning",
+        message: `MCP server "${serverName}": ${detail}`,
+        servers: [serverName],
+      })),
+    },
+    { docs: docsServer, other: docsServer, off: { ...docsServer, enabled: false } },
+  );
+  await waitForFast(() => expect(rowStatus(card, "docs")).toBe("Issue reported"));
+  expect(rowStatus(card, "other")).toBe("No tools");
+  expect(rowStatus(card, "off")).toBe("");
+  openRow(card, "docs");
+  expect(card.querySelector(".mcp-server-row__note")?.textContent?.trim()).toBe(detail);
+});
+
 it("does not call an unused server failing before a session has connected it", async () => {
   const { card, request } = await mountStatusCard(
     {
