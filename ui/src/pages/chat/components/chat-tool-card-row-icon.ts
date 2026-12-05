@@ -1,5 +1,6 @@
 import type { IconName } from "../../../components/icon-data.ts";
 import type { ToolCallView } from "../../../lib/chat/tool-call-view.ts";
+import { toolOperationLabels } from "./chat-tool-operation-copy.ts";
 
 const TOOL_ROW_ICONS: Partial<Record<ToolCallView["kind"], string>> = {
   command: "squareTerminal",
@@ -68,44 +69,6 @@ const operationIcons = new Map<string, IconName>([
   ["workboard_move", "kanban"],
   ["memory_search", "brain"],
   ["personal_instructions", "fileText"],
-  ["knowledge_annotate", "book"],
-  ["knowledge_attach", "book"],
-  ["knowledge_attach_file", "book"],
-  ["knowledge_attachment", "book"],
-  ["knowledge_chronicle_day", "book"],
-  ["knowledge_chronicle_last_seen", "book"],
-  ["knowledge_chronicle_since", "book"],
-  ["knowledge_connections", "book"],
-  ["knowledge_correct", "book"],
-  ["knowledge_create_claim", "book"],
-  ["knowledge_create_relationship", "book"],
-  ["knowledge_diagnostics", "book"],
-  ["knowledge_edit_body", "book"],
-  ["knowledge_evidence_read", "book"],
-  ["knowledge_extract_section", "book"],
-  ["knowledge_grep", "book"],
-  ["knowledge_history", "book"],
-  ["knowledge_lookup", "book"],
-  ["knowledge_merge", "book"],
-  ["knowledge_mutation", "book"],
-  ["knowledge_ontology", "book"],
-  ["knowledge_publish_batch", "book"],
-  ["knowledge_recall", "book"],
-  ["knowledge_reconcile_evidence", "book"],
-  ["knowledge_record", "book"],
-  ["knowledge_records", "book"],
-  ["knowledge_relink", "book"],
-  ["knowledge_remember", "book"],
-  ["knowledge_resume", "book"],
-  ["knowledge_revision", "book"],
-  ["knowledge_save_page", "book"],
-  ["knowledge_source_check", "book"],
-  ["knowledge_status", "book"],
-  ["knowledge_supersede", "book"],
-  ["knowledge_timeline", "book"],
-  ["knowledge_unmerge", "book"],
-  ["knowledge_verify", "book"],
-  ["knowledge_withdraw", "book"],
   ["intent", "brain"],
   ["memory_forget", "brain"],
   ["memory_recall", "brain"],
@@ -185,5 +148,9 @@ const operationIcons = new Map<string, IconName>([
 ]);
 
 export function toolCardRowIcon(kind: ToolCallView["kind"], name: string) {
-  return TOOL_ROW_ICONS[kind] ?? operationIcons.get(name.trim().toLowerCase());
+  const key = name.trim().toLowerCase();
+  return (
+    TOOL_ROW_ICONS[kind] ??
+    (key.startsWith("knowledge_") && toolOperationLabels(key) ? "book" : operationIcons.get(key))
+  );
 }

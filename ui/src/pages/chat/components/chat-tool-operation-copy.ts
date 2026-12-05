@@ -18,6 +18,10 @@ registerEnglishCatalog(registerChatToolOperationsEnglish);
 const catalog: Readonly<Record<string, object>> =
   registerChatToolOperationsEnglish.catalog.chat.toolCards.operationLabels;
 
+export function toolOperationLabels(name: string) {
+  return Object.hasOwn(catalog, name) ? catalog[name] : undefined;
+}
+
 /** A prepared history row may keep the tool's identity but no recorded action. */
 export function preparedAutomationLabel(
   name: string | undefined,
@@ -248,7 +252,7 @@ export function catalogToolOperation(
   } else if (name === "knowledge_timeline" && args?.mode === "day" && args.week !== true) {
     labelName = "knowledge_chronicle_day";
   }
-  const labels = Object.hasOwn(catalog, labelName) ? catalog[labelName] : undefined;
+  const labels = toolOperationLabels(labelName);
   if (!labels) {
     return undefined;
   }
