@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { captureUiProof, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Unsent highlight comment recovery" });
@@ -30,14 +31,7 @@ suite.define(() => {
           .filter({ hasText: passage });
         await source.waitFor();
         await waitForChatScrollIdle(page);
-        await source.evaluate((element) => {
-          const range = document.createRange();
-          range.selectNodeContents(element);
-          const selection = window.getSelection();
-          selection?.removeAllRanges();
-          selection?.addRange(range);
-        });
-        await source.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
+        await selectTextAndReleasePointer(source);
         const toolbar = page.getByRole("toolbar", { name: "Selection actions" });
         await toolbar.getByRole("button", { name: "Ask in side chat", exact: true }).click();
         const input = page
@@ -93,14 +87,7 @@ suite.define(() => {
           .filter({ hasText: passage });
         await source.waitFor();
         await waitForChatScrollIdle(page);
-        await source.evaluate((element) => {
-          const range = document.createRange();
-          range.selectNodeContents(element);
-          const selection = window.getSelection();
-          selection?.removeAllRanges();
-          selection?.addRange(range);
-        });
-        await source.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
+        await selectTextAndReleasePointer(source);
         await page
           .getByRole("toolbar", { name: "Selection actions" })
           .getByRole("button", { name: "Add to chat", exact: true })

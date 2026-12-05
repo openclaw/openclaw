@@ -126,13 +126,14 @@ export function buildUpdateRunDebugReport(
   }
   const fixed = head.join("\n");
   // Release-update failures persist their command output as the step's detail, not stderrTail.
+  // Redact the whole output before cutting it: a cut can drop the scheme that marks a host.
   const tails = run.steps.flatMap((step) => {
     const output = (step.stderrTail?.trim() ? step.stderrTail : step.detail)?.trimEnd();
     return step.status === "failed" && output
       ? [
           {
             step: text(step.step) ?? step.step,
-            tail: redact(sliceUtf16Safe(output, -STDERR_TAIL_MAX_CHARS), context),
+            tail: sliceUtf16Safe(redact(output, context), -STDERR_TAIL_MAX_CHARS),
           },
         ]
       : [];

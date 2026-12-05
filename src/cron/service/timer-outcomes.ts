@@ -338,9 +338,7 @@ export function applyJobResult(
     if (
       result.status === "error" &&
       result.errorClassification?.kind === "permanent" &&
-      (isPluginCommandCronJob(job) || job.operatorSource) &&
-      // Missing account configuration does not revoke the job creator's authority.
-      result.failureNotificationDetail?.kind !== "inference-account-unrecorded"
+      (isPluginCommandCronJob(job) || job.operatorSource)
     ) {
       // A permanent error here means a retired plugin or a refused operator source:
       // the job can never run again as written.
@@ -420,6 +418,13 @@ export function applyJobResult(
             "cron: disabling one-shot job after error",
           );
         }
+      }
+      if (
+        (terminalOneShot && runFailed) ||
+        (result.status === "ok" && completionStatus === "failed")
+      ) {
+        // Only an explicit enable releases this fresh slot. Never reuse the failed receipt.
+        job.state.forcePreservedNextRunAtMs = Math.max(result.endedAt, result.startedAt + 1);
       }
     } else if (
       job.schedule.kind === "on-exit" &&

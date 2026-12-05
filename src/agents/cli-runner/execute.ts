@@ -27,6 +27,7 @@ import {
   hasHydratableMediaImages,
 } from "../embedded-agent-runner/run/images.js";
 import { prepareAgentExecScratch } from "../exec-scratch.js";
+import { findCliTimeoutError, recordModelFallbackStop } from "../failover-error.js";
 import { resolveFastModeForElapsed } from "../fast-mode.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareCliBundleMcpCaptureAttempt } from "./bundle-mcp.js";
@@ -205,7 +206,11 @@ export async function executePreparedCliRun(
   const imageTurnEntryId = isClaudeCliBackendId(context.backendResolved.id)
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
-  let freshImages: LiveCliForkRequester["freshImages"];
+  // A text-only opener can still receive an image steer before its first checkpoint.
+  let sentImages: LiveCliForkRequester["sentImages"] =
+    preparedFresh && usePluginOwnedExecution && isClaudeCliBackendId(context.backendResolved.id)
+      ? []
+      : undefined;
   if (sentForkHandoff && options?.forkImages) {
     const current = options.promptImages ?? [];
     const inherited = selectCliForkImages(prompt, current, options.forkImages);
@@ -218,9 +223,7 @@ export async function executePreparedCliRun(
     }
     if (inherited.length) {
       promptContext.forkInputImages = [...inherited, ...current];
-      if (preparedFresh && context.freshImageSources) {
-        freshImages = inherited.flatMap((image) => context.freshImageSources?.get(image) ?? []);
-      }
+      sentImages = inherited.flatMap((image) => context.forkImageSources?.get(image) ?? []);
     }
   }
   const skipFileImages = nodePlacement || promptContext?.forkInputImages;
@@ -374,7 +377,6 @@ export async function executePreparedCliRun(
       const preparedBackendEnv = context.preparedBackend.env ?? {};
       const { env, selectedClaudeClearEnv } = resolveCliChildEnv(
         context.preparedBackend,
-        params,
         { ...mcpCaptureAttempt.env, ...localProcessEnv },
         !nodePlacement
           ? await prepareAgentExecScratch(
@@ -388,7 +390,7 @@ export async function executePreparedCliRun(
       const nodeEnv = nodePlacement
         ? {
             ...Object.fromEntries(nodeEnvEntries),
-            ...(params.nativeAuthOnly ? {} : resolveNodeClaudeAuthEnv(context)),
+            ...resolveNodeClaudeAuthEnv(context),
           }
         : undefined;
       const nodeRuntimeClearEnv = nodePlacement
@@ -623,6 +625,13 @@ export async function executePreparedCliRun(
           ...(acceptedSessionSpawns ? { acceptedSessionSpawns } : {}),
         });
       }
+      // A timeout after the turn started a tool, from the run deadline or the no-output
+      // watchdog, cannot move to another model: it would restart the task and repeat those
+      // tool effects (#203465). Timeouts before any tool still fall back (#186915).
+      const timeoutError = findCliTimeoutError(runError);
+      if (timeoutError && events.getToolSummary().calls > 0) {
+        recordModelFallbackStop(timeoutError);
+      }
       throw toolTracking.attachDeliveryEvidence(runError);
     }
     if (!runOutput) {
@@ -675,10 +684,10 @@ export async function executePreparedCliRun(
                 // A request hook can remove or replace the prepared handoff.
                 userEntryIds: sentForkHandoff ? context.forkReplay.userEntryIds : new Set(),
               };
-              openingCliForks.set(run, { opening: openingFork });
             }
-          } else if (freshImages?.length) {
-            openingCliForks.set(run, { freshImages });
+          }
+          if (openingFork || sentImages) {
+            openingCliForks.set(run, { opening: openingFork, sentImages });
           }
           return await executeAttempt();
         };
@@ -711,7 +720,7 @@ export async function executePreparedCliRun(
     }
     throw failure;
   } finally {
-    if (openingFork || freshImages?.length) {
+    if (openingFork || sentImages) {
       openingCliForks.delete(run);
     }
     try {

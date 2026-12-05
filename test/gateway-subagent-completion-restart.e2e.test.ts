@@ -580,10 +580,10 @@ it
             }),
           { timeout: 15_000 },
         );
-        const before = await client.request<{ messages: unknown[] }>("chat.history", {
-          sessionKey: rootKey,
-        });
         if (!privateContinuation && !retryingRequester) {
+          const before = await client.request<{ messages: unknown[] }>("chat.history", {
+            sessionKey: rootKey,
+          });
           expect(JSON.stringify(before.messages)).not.toContain("CAPTURED_CUSTODY_RESULT");
         }
         if (retryingRequester) {

@@ -39,6 +39,7 @@ import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
+import { isAgentToolRunPolicyDenied } from "../agent-tool-availability.js";
 import { hasUsableOAuthCredential } from "../auth-profiles/credential-state.js";
 import { externalCliDiscoveryForProviderAuth } from "../auth-profiles/external-cli-discovery.js";
 import { resolveApiKeyForProfile } from "../auth-profiles/oauth.js";
@@ -81,13 +82,16 @@ import {
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
+import {
+  buildCurrentTurnInstructions,
+  splitExtraSystemPrompt,
+} from "../internal-runtime-context.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { recordAdmittedModelRoutingDecision } from "../model-routing-decision.js";
 import {
   resolveRuntimeChannelPromptContext,
   resolveSessionPromptRoute,
 } from "../runtime-capabilities.js";
-import { createUnrecordedScheduledAccountRefusal } from "../scheduled-unrecorded-account.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
@@ -435,13 +439,6 @@ async function prepareCliRunContextWithinReadFence(
   if (usesNativeAuthProfile) {
     effectiveAuthProfileId = undefined;
     authCredential = undefined;
-  } else if (params.nativeAuthOnly && effectiveAuthProfileId) {
-    throw createUnrecordedScheduledAccountRefusal({
-      jobId: params.jobId,
-      runtime: backendResolved.id,
-      modelRef: `${params.modelProvider ?? params.provider}/${params.model ?? "default"}`,
-      profileId: effectiveAuthProfileId,
-    });
   } else if (
     effectiveAuthProfileId &&
     backendAuthPolicy &&
@@ -503,13 +500,17 @@ async function prepareCliRunContextWithinReadFence(
     }
   }
   const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
+  // A producer-marked turn section (conversation metadata, a returned session result) goes
+  // beside this turn; the session's reusable system prompt keeps only the rest.
+  const extraPrompt = splitExtraSystemPrompt(params);
+  const persistentExtraSystemPrompt = extraPrompt.persistent?.trim() ?? "";
   const bindingFacts = params.cliSessionBindingFacts;
   const bindingExtraSystemPromptStatic =
     bindingFacts?.extraSystemPromptStatic ?? params.extraSystemPromptStatic;
   const baseExtraSystemPromptHash =
     bindingExtraSystemPromptStatic !== undefined
       ? hashCliSessionText(bindingExtraSystemPromptStatic.trim() || undefined)
-      : hashCliSessionText(extraSystemPrompt);
+      : hashCliSessionText(persistentExtraSystemPrompt);
   const requireExplicitMessageTarget =
     params.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey);
   const hasCliSessionBindingFacts = bindingFacts !== undefined;
@@ -750,8 +751,9 @@ async function prepareCliRunContextWithinReadFence(
     resolveNativeMcpCapabilityProfile,
   );
   params.assertCurrent?.();
+  // The CLI runner mints its grant from these names: a tool the grant refuses is not authority.
   const hookFilteredProjectedTools = applyEmbeddedAttemptToolsAllow(
-    mcpProjection.tools,
+    mcpProjection.tools.filter((tool) => !isAgentToolRunPolicyDenied(tool)),
     promptBuildToolsAllow,
   );
   if (
@@ -1337,7 +1339,7 @@ async function prepareCliRunContextWithinReadFence(
             workspaceDir,
             cwd,
             config: params.config,
-            extraSystemPrompt,
+            extraSystemPrompt: persistentExtraSystemPrompt,
             sourceReplyDeliveryMode: bindingSourceReplyDeliveryMode,
             requireExplicitMessageTarget: bindingRequireExplicitMessageTarget,
             silentReplyPromptMode: params.silentReplyPromptMode,
@@ -1485,7 +1487,12 @@ async function prepareCliRunContextWithinReadFence(
         thinkLevel: params.thinkLevel,
         // Operator-kept orchestration tools that survived every later native-tool cap.
         nativeDelegationTools: keptManagedNativeTools(managedNativeTools, params, backendResolved),
-        runtimeContextFragments: params.runtimeContextFragments,
+        runtimeContextFragments: extraPrompt.turn
+          ? [
+              ...(params.runtimeContextFragments ?? []),
+              buildCurrentTurnInstructions(extraPrompt.turn),
+            ]
+          : params.runtimeContextFragments,
         sessionTarget: params.isolatedCompletion ? undefined : cliHistoryAdmission?.target,
         context: [promptBuildHookResult?.appendContext, authorizedPromptBuildResult?.appendContext],
       }));
@@ -1580,7 +1587,7 @@ async function prepareCliRunContextWithinReadFence(
       resumeContext: sessionPromptContext?.resumeContext,
       forkReplay: sessionPromptContext?.forkReplay,
       forkImages: sessionPromptContext?.forkImages,
-      freshImageSources: sessionPromptContext?.freshImageSources,
+      forkImageSources: sessionPromptContext?.forkImageSources,
       transcriptCursor: sessionPromptContext?.transcriptCursor,
       authEpoch,
       authBindingFingerprint,

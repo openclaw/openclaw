@@ -778,7 +778,10 @@ Enable this policy for an older managed unit with an explicit
 preserve the existing delegation policy, including units without delegation;
 shutdown-policy refreshes do not opt the unit in. For a custom unit,
 add the two directives above and reload/restart it through its service owner.
-Doctor and Gateway status report missing delegation or leaf placement. If
+Doctor and Gateway status name the controllers missing from a running Gateway.
+If the user manager itself lacks a required controller (`cpu`, `io`, or `memory`),
+a Gateway service drop-in cannot supply it. Without isolation, disk-heavy agent
+commands can still compete with the Gateway; shared sampled memory protection remains. If
 systemd is older than 254, cgroup v2 controllers are unavailable, or delegation
 is not writable, the Gateway continues without this isolation and logs the
 reason. Upgrade the host or adjust its delegation policy to enable it.

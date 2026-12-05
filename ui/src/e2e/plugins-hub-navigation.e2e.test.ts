@@ -714,6 +714,24 @@ suite.define(() => {
       }
     },
   );
+  it("keeps a long installed plugin name inside its sidebar link", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const name = "Workboard Release Evidence and Cross-Platform Accessibility Review";
+      const inventory = methodResponses["plugins.list"];
+      await installMockGateway(page, {
+        featureMethods: ["plugins.list"],
+        methodResponses: {
+          ...methodResponses,
+          "plugins.list": { ...inventory, plugins: [{ ...inventory.plugins[0], name }] },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "plugins");
+      await page.getByRole("button", { name: "Expand sidebar", exact: true }).click();
+      const row = customizeSidebar(page, true).row(name);
+      expect(await row.evaluate((link) => link.scrollWidth - link.clientWidth)).toBe(0);
+    });
+  });
+
   it("lists the Customize pages in its sidebar", async () => {
     const context = await createContext({ width: 1280, height: 800 });
     const page = await context.newPage();

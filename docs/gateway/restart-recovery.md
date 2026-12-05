@@ -150,7 +150,11 @@ successor remains ready. An unauthenticated remote readiness probe does not disc
 Records include the previous PID, start time, and available version, build,
 runtime, and heartbeat facts. After startup, the Gateway performs bounded
 supervisor inspection for exit evidence. On systemd an indexed query reads structured
-exit records for the previous service run. A second query, limited to the final
+exit records for the previous service run. This also works in external supervisor mode when
+systemd launched the Gateway directly; it does not give OpenClaw control over restarts.
+If the service account cannot read the exit record, the warning gives the previous
+systemd invocation ID so an operator can look up that run in the journal.
+A second query, limited to the final
 30 seconds and the previous PID and unit, checks for the exact self-recovery
 marker when a stalled main thread killed itself. Both queries share a one-second budget. On launchd it records the
 daemon's explicit last exit status and reason; an integer status is not treated

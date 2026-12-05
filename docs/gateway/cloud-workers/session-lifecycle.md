@@ -61,6 +61,9 @@ Restart recovery may interrupt only placement turn claims captured before startu
 newly admitted or replaced claims keep their live execution ownership. Gateway
 shutdown drains accepted recovery work before stopping the environment service.
 Gateway readiness does not imply that every retained worker is ready to execute.
+When a worker reconnects, the Gateway retries pending workspace recovery for that
+worker without waiting for the next periodic sweep. A new message can run once
+the interrupted turn's files are settled; reconnecting does not replay the old turn.
 
 ## Dispatch a session
 
@@ -289,6 +292,8 @@ The result placement is `reclaimed` after an active worker is safely stopped. Re
 Crabbox lease teardown reserves time for the CLI's full bounded release attempts, retries, cleanup observation, and process settlement. Inspection keeps its shorter timeout. Failed node enrollment also reserves time for diagnostics before teardown; optional image capture has its own additional budget.
 
 On a dedicated cloud machine, each desktop cleanup phase gets up to one minute to finish in-flight computer actions and close the driver. If it fails or times out, OpenClaw logs a warning and continues provider teardown, including forced destruction. Check the provider's lease status and retry Stop if the machine remains running. Shared or unknown hosts still require confirmation that their specific worker stopped.
+
+When a dedicated cloud device is disconnected or cannot negotiate the supervisor dialect, reclaim waits for confirmed provider destruction and then completes successfully.
 
 If provider teardown fails or times out during stop or move, the request reports the bounded, redacted provider cause even if recovery subsequently finishes cleanup. Retrying Stop on a failed placement reports that cleanup attempt's cause, which can differ from the original session failure. Follow the reported recovery guidance and check the current placement before retrying. A dedicated cloud worker can remain recorded as attached while destruction is uncertain, but its closed authority cannot resume remote workspace processes.
 

@@ -309,6 +309,7 @@ export function enqueueSessionEventForHost(
         occurrenceId,
         ownership: input.claim.ownership,
         retry,
+        privateExec: options.source === "exec" && !delivery.channelRoute,
         waitingProvider,
         facts: () => ({
           source: options.source,
@@ -520,6 +521,7 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           producingRunModel: readSessionEventTargetProducingRunModel(target),
           // The admitted source authorizes board writes, not a disconnected inline renderer.

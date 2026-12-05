@@ -3502,7 +3502,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
   );
 
   it.each(["pairing QR", "image"] as const)(
-    "broadcasts sensitive %s without persisting its content",
+    "delivers sensitive %s without persisting its content",
     async (kind) => {
       await createTranscriptFixture("openclaw-chat-send-sensitive-media-");
       const setupCode = "openclaw-test-pairing-setup-code";
@@ -3527,8 +3527,10 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       } else {
         mockState.finalPayload = sensitivePayload;
       }
-      const payload = await createChatRequestFixture().send({
+      const { context, send } = createChatRequestFixture();
+      const payload = await send({
         idempotencyKey: "idem-sensitive-media",
+        client: { ...createScopedCliClient(["operator.admin"]), connId: "requester" },
         ...(kind === "pairing QR" ? { message: "/pair qr" } : {}),
       });
 
@@ -3547,7 +3549,13 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         expect(JSON.stringify(transcriptUpdate)).not.toContain(imageUrl);
         expect(JSON.stringify(payload?.message)).not.toContain("/api/chat/media/outgoing/");
       } else {
-        expect(content[1]).toEqual(
+        expect(content).toEqual([{ type: "text", text }]);
+        expect(JSON.stringify(context.nodeSendToSession.mock.calls)).not.toContain(setupCode);
+        const privateCall = context.broadcastToConnIds.mock.calls.findLast(
+          ([event, value]) => event === "chat" && asOptionalRecord(value)?.state === "final",
+        );
+        expect(privateCall?.[2]).toEqual(new Set(["requester"]));
+        expect(getMessageContent(asOptionalRecord(privateCall?.[1]))[1]).toEqual(
           expect.objectContaining({
             type: "openclaw_pairing_qr",
             image_url: expect.stringMatching(/^data:image\/png;base64,/u),
@@ -3565,6 +3573,64 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       }
     },
   );
+
+  it("keeps command text private through block, final, and transcript delivery", async () => {
+    await createTranscriptFixture("openclaw-chat-send-private-command-");
+    const raw = "Setup code: synthetic-private-command-code\nDocumentation: https://openclaw.ai/";
+    mockState.dispatchedReplies = [{ kind: "block", payload: { text: raw } }];
+    const { context, send } = createChatRequestFixture();
+    const payload = await send({
+      idempotencyKey: "idem-private-command",
+      message: "/pair",
+      client: { ...createScopedCliClient(["operator.admin"]), connId: "requester" },
+    });
+    const safe = "Setup code: [login code redacted]\nDocumentation: https://openclaw.ai/";
+    expect(extractFirstTextBlock(getMessage(payload))).toBe(safe);
+    expect(JSON.stringify(context.broadcast.mock.calls)).not.toContain(
+      "synthetic-private-command-code",
+    );
+    expect(JSON.stringify(context.nodeSendToSession.mock.calls)).not.toContain(
+      "synthetic-private-command-code",
+    );
+    const privateChat = context.broadcastToConnIds.mock.calls.filter(([event]) => event === "chat");
+    expect(privateChat.map(([, value]) => asOptionalRecord(value)?.state)).toEqual([
+      "delta",
+      "final",
+    ]);
+    for (const [, value, recipients] of privateChat) {
+      expect(recipients).toEqual(new Set(["requester"]));
+      expect(extractFirstTextBlock(getMessage(asOptionalRecord(value)))).toBe(raw);
+      expect(getMessage(asOptionalRecord(value))?.openclawPrivateCommand).toEqual({
+        content: [{ type: "text", text: safe }],
+        text: safe,
+      });
+    }
+    const stored = await readRawActiveAssistantTranscriptMessages();
+    expect(stored).toHaveLength(1);
+    expect(JSON.stringify(stored)).not.toContain("synthetic-private-command-code");
+    expect(JSON.stringify(stored)).toContain("[login code redacted]");
+    const persisted = readTranscriptJsonLines(mockState.transcriptPath).find(
+      (entry) => asOptionalRecord(entry.message)?.role === "assistant",
+    );
+    expect(
+      asOptionalRecord(getMessage(asOptionalRecord(privateChat.at(-1)?.[1]))?.["__openclaw"])?.id,
+    ).toBe(persisted?.id);
+    expect(persisted?.id).toEqual(expect.any(String));
+  });
+
+  it("redacts a nested config command only in its committed user projection", async () => {
+    await createReadyChatTranscript("openclaw-chat-send-private-input-");
+    const command =
+      '/config set models.providers.acme={"baseUrl":"https://api.example.test","apiKey":"synthetic-private-input"}';
+    await createChatRequestFixture().send({
+      idempotencyKey: "idem-private-input",
+      message: command,
+    });
+    expect(mockState.lastDispatchCtx?.CommandBody).toBe(command);
+    const stored = JSON.stringify(readPersistedUserMessages());
+    expect(stored).not.toContain("synthetic-private-input");
+    expect(stored).toContain("https://api.example.test");
+  });
 
   it.each([
     {

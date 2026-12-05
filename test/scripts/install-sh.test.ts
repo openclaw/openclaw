@@ -3117,23 +3117,25 @@ EOF
     expect(result.stdout).toContain(`Run: ${quotedBin} gateway status --deep`);
   });
 
-  it.runIf(process.platform === "linux")(
-    "refreshes an inactive service without starting it",
-    () => {
+  it.runIf(process.platform === "linux").each([true, false])(
+    "keeps an inactive service offline (CLI supports offline refresh: %s)",
+    (canStage) => {
       const result = runInstallShell(`
       source "${SCRIPT_PATH}"
       OPENCLAW_BIN=fixture_claw
       fixture_claw() {
         case "$*" in
           'daemon status --json') echo '{"service":{"loaded":true,"runtime":{"state":"inactive"}},"gateway":{"port":28789,"portSource":"service args"}}' ;;
-          'gateway install --force --stage-only --port 28789') touch "$HOME/refreshed" ;;
+          'gateway install --stage-only --update-executor check') return ${canStage ? 0 : 1} ;;
+          'gateway install --force --stage-only --port 28789') ${canStage ? 'touch "$HOME/refreshed"' : "return 1"} ;;
           'gateway install '*) touch "$HOME/started" ;;
         esac
       }
       refresh_gateway_service_if_loaded
-      [[ -e "$HOME/refreshed" && ! -e "$HOME/started" ]]
+      [[ ${canStage ? "-e" : "! -e"} "$HOME/refreshed" && ! -e "$HOME/started" ]]
     `);
       expect(result.status, result.stderr || result.stdout).toBe(0);
+      expect(result.stdout + result.stderr).not.toContain("Could not refresh");
     },
   );
 

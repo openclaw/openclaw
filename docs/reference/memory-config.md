@@ -28,7 +28,7 @@ This page lists every configuration knob for OpenClaw memory search. For concept
   </Card>
 </CardGroup>
 
-All shared memory settings live under top-level `memory` in `openclaw.json`. Search defaults use `memory.search`; per-agent search overrides use `agents.entries.*.memory.search`.
+In `openclaw.json`, `memory` holds shared settings. `agents.entries.*.memory.search` overrides `memory.search`; switching providers uses the new provider's model defaults.
 
 <Note>
 For the recommended personal-agent workflow, use
@@ -445,9 +445,9 @@ The error shows the server origin and `/api/tags`, not credentials or private pr
     }
     ```
 
-    OpenClaw checks every returned vector against the requested size. When an endpoint returns a different size, the request fails with `expected <requested> dimensions, got <returned>` instead of storing those vectors under the requested size. The failure is not retried or split into smaller batches. Some servers ignore `dimensions` and always return the model's native size; for those, remove `outputDimensionality` or use a runtime that honors it. The managed `local` and native `ollama` providers instead truncate the native vector to the requested size and L2-normalize it locally. Use a model that supports this projection; requesting more dimensions than the model returns fails.
+    These endpoints must return vectors of the requested size. Otherwise OpenClaw fails with `expected <requested> dimensions, got <returned>` without storing them, retrying, or splitting the batch. If the server ignores `dimensions`, omit the setting for native vectors or use a runtime that honors it. The `local` and `ollama` providers truncate and L2-normalize native vectors instead. Use a model that supports this projection; requests above its native size fail.
 
-    `outputDimensionality` is part of the index identity. After changing or removing it, rebuild with `openclaw memory index --force --agent <id>`. Also rebuild existing managed-local indexes if they were created with `outputDimensionality` but still contain native-size vectors.
+    The `lmstudio` provider warns at initialization and keeps native vectors; changing or removing the setting needs no rebuild. For providers that apply `outputDimensionality`, it changes index identity: rebuild with `openclaw memory index --force --agent <id>` after changing or removing it. Also rebuild managed-local indexes that kept native vectors despite this setting.
 
   </Accordion>
   <Accordion title="Bedrock">
@@ -622,9 +622,10 @@ auto-injected.
 
 ## Additional memory paths
 
-| Key          | Type                                                                       | Description                              |
-| ------------ | -------------------------------------------------------------------------- | ---------------------------------------- |
-| `extraPaths` | `Array<string \| { path: string; pattern?: string; evergreen?: boolean }>` | Additional directories or files to index |
+| Key            | Type                                                                       | Description                                    |
+| -------------- | -------------------------------------------------------------------------- | ---------------------------------------------- |
+| `extraPaths`   | `Array<string \| { path: string; pattern?: string; evergreen?: boolean }>` | Additional directories or files to index       |
+| `excludePaths` | `string[]`                                                                 | Workspace-relative globs omitted from indexing |
 
 ```json5
 {
@@ -634,6 +635,7 @@ auto-injected.
         "../team-docs",
         { path: "/srv/shared-notes", pattern: "runbooks/**/*.md", evergreen: true },
       ],
+      excludePaths: ["memory/archive/**"],
     },
   },
 }
@@ -660,6 +662,20 @@ re-embed unchanged content.
 Before downgrading to a version that does not support `evergreen`, remove that property from
 every global and per-agent `extraPaths` object. Older strict configuration schemas reject the
 unknown property, including `evergreen: false`; removing it restores the older decay policy.
+
+`excludePaths` is opt-in; when omitted, all otherwise eligible files keep their current indexing
+behavior. Dreaming's generated reports under `memory/dreaming/` are never indexed, with or
+without this setting, including through an overlapping `extraPaths` entry. Patterns use `/` separators and the same glob rules as `extraPaths` patterns on Node
+and Bun, and match paths relative to the workspace, including default memory files and
+overlapping `extraPaths`. Outside-workspace extra roots are unaffected. A leading `./` or `/` is
+ignored, and a trailing `/` covers the whole directory (`memory/archive/` equals
+`memory/archive/**`). Per-agent `excludePaths` add to the global list.
+Changing this list changes the index scope: the next memory search or sync rebuilds the index
+automatically and drops rows for excluded files, which can re-embed content (see the warning under
+[Provider selection](/reference/memory-config#provider-selection)).
+`openclaw memory index --agent <id>` rebuilds on demand. Exclusions apply to search indexing and
+file watching only: they do not delete source files, block `memory_get` reads, or change which
+files are eligible for short-term recall/promotion.
 
 For shared notes, keep each workspace's `memory/` directory local and add the shared directory's
 resolved filesystem path to `extraPaths`. This setting indexes notes; it does not authorize legacy host-event

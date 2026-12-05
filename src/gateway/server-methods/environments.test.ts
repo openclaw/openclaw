@@ -257,6 +257,55 @@ it("discovers profile catalogs independently of inventories and preserves provid
   expect(service.create).not.toHaveBeenCalled();
 });
 
+it("returns ready devices while cloud profile discovery is pending", async () => {
+  const discovery = Promise.withResolvers<undefined>();
+  const started = Promise.withResolvers<void>();
+  const service = workerService({
+    listMachineOptions: vi.fn(() => {
+      started.resolve();
+      return discovery.promise;
+    }),
+    listOperatingSystems: vi.fn(() => discovery.promise),
+  });
+  runtimeState.sessionHostNodeIds.add("node-live");
+  runtimeState.workerSlotsByNodeId.set("node-live", { total: 2, available: 1 });
+  let cloudSettled = false;
+  const cloudRead = call(
+    "environments.list",
+    { projection: "profiles" },
+    { service, scopes: ["operator.read"] },
+  ).finally(() => {
+    cloudSettled = true;
+  });
+  try {
+    await Promise.race([
+      started.promise,
+      cloudRead.then(() => {
+        throw new Error("Cloud discovery completed before reading provider metadata");
+      }),
+    ]);
+    const [ok, payload] = await call(
+      "environments.list",
+      { includeProfiles: false },
+      { service, scopes: ["operator.read"] },
+    );
+    expect(ok).toBe(true);
+    expect(payload.environments).toContainEqual(
+      expect.objectContaining({
+        id: "node:node-live",
+        status: "available",
+        sessionHost: true,
+        workerSlots: { total: 2, available: 1 },
+      }),
+    );
+    expect(payload).not.toHaveProperty("profiles");
+    expect(cloudSettled).toBe(false);
+  } finally {
+    discovery.resolve(undefined);
+    await cloudRead;
+  }
+});
+
 it.each([
   ["failed", "static-ssh", "node-live", false],
   ["orphaned", "static-ssh", undefined, true],

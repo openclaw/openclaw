@@ -20,7 +20,7 @@ type QaGatewayRpcRequestOptions = {
 };
 
 type QaGatewayRpcClient = {
-  readonly evidenceIdentity: { protocol: number; version: string } | null;
+  readonly evidenceIdentity: { protocol: number; version: string; bootSequence?: number } | null;
   request(method: string, rpcParams?: unknown, opts?: QaGatewayRpcRequestOptions): Promise<unknown>;
   stop(): Promise<void>;
 };
@@ -70,6 +70,8 @@ export async function startQaGatewayRpcClient(params: {
   const wrapError = (error: unknown) => formatQaGatewayRpcError(error, params.logs);
   let stopped = false;
   let connection = createQaGatewayConnectionGate();
+  let lastBoot: string | undefined;
+  let bootSequence: number | undefined = 0;
   let evidenceIdentity: QaGatewayRpcClient["evidenceIdentity"] = null;
   const assertNotStopped = () => {
     if (stopped) {
@@ -88,8 +90,18 @@ export async function startQaGatewayRpcClient(params: {
     mode: "backend",
     scopes: params.scopes ?? ["operator.admin"],
     onHelloOk: (hello: QaGatewayHello) => {
-      // Retain only target-observed protocol/version, never hello auth or tokens.
-      evidenceIdentity = { protocol: hello.protocol, version: hello.server.version };
+      const { bootId, version } = hello.server;
+      if (!bootId) {
+        bootSequence = undefined;
+      } else if (lastBoot && lastBoot !== bootId && bootSequence !== undefined) {
+        bootSequence++;
+      }
+      lastBoot = bootId;
+      evidenceIdentity = {
+        protocol: hello.protocol,
+        version,
+        ...(bootSequence !== undefined ? { bootSequence } : {}),
+      };
       connection.connected = true;
       connection.resolve();
     },

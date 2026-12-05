@@ -282,6 +282,22 @@ test.skipIf(process.platform === "win32")("pastes the bytes requested by a termi
   }
 });
 
+test("pastes multiline JSON unchanged into piped stdin", async () => {
+  const scopeKey = "agent:main:paste-json";
+  const run = await runSandboxProcess({
+    command: "read-json",
+    child: 'console.log(JSON.parse(require("node:fs").readFileSync(0, "utf8")).answer)',
+    stdinMode: "pipe-open",
+    finalizeExec: async () => {},
+    scopeKey,
+  });
+  markBackgrounded(run.session);
+  const { checkRunning } = processActions(scopeKey, run.session.id);
+  await checkRunning("paste", { text: '{\n\t"answer": 42\n}\n' });
+  await checkRunning("write", { eof: true });
+  expect(await run.promise).toMatchObject({ exitCode: 0, aggregated: "42" });
+});
+
 const FINALIZER_SECRET = ["sk", "synthetic", "fixture", "never", "real"].join("-");
 
 test.skipIf(process.platform === "win32")(
@@ -437,6 +453,18 @@ test.skipIf(process.platform === "win32").for([
     }
   },
 );
+
+test.each([
+  ["alpha\n\nomega\n", ""],
+  ["", "(no output recorded)"],
+])("distinguishes a blank log line from no output for %j", async (stdout, page) => {
+  const scopeKey = "agent:main:blank-log-line";
+  const source = `process.stdout.write(${JSON.stringify(stdout)})`;
+  const { call } = await startBackground(scopeKey, source, { notifyOnExit: false });
+  await waitForExecScope(scopeKey);
+  const log = await call("log", { offset: 1, limit: 1 });
+  expect(textContent(log)).toBe(`${page}\n\nProcess exited with code 0.`);
+});
 
 test("rejects malformed direct actions before requiring a session id", async () => {
   const result = await createProcessTool().execute("invalid-process-action", {

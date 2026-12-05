@@ -141,7 +141,7 @@ function createQuickChatHarness(
     deferRegistration?: boolean;
     deferReady?: boolean;
     silentRunId?: string;
-    savedReply?: { runId: string; text: string };
+    savedReply?: { runId: string; text: string | null };
   } = {},
 ): Record<string, any> {
   const browserBindingsEnd = quickchatSource.indexOf("elements.input.addEventListener");
@@ -228,7 +228,9 @@ function createQuickChatHarness(
           if (method === "quickchat_recover_reply") {
             const saved = options.savedReply;
             return saved && saved.runId === args?.runId
-              ? Promise.resolve([{ role: "assistant", content: saved.text }])
+              ? Promise.resolve(
+                  saved.text === null ? [] : [{ role: "assistant", content: saved.text }],
+                )
               : Promise.reject(new Error("No matching completed reply"));
           }
           if (method === "quickchat_refresh_widget_surface") {
@@ -352,7 +354,7 @@ this.harness = {
   advanceTime(ms) { return advanceTime(ms); },
   emitGatewayState(payload) { setGatewayState({gatewayGeneration: 1, ...payload}); },
   accent() { return document.documentElement.style.getPropertyValue("--accent"); },
-  setMessage(value) { elements.input.value = value; updateSendButton(); },
+  setMessage(value) { elements.input.value = value; elements.input.dispatchEvent({type: "input"}); updateSendButton(); },
   pendingCount() { return pendingChatEvents.length; },
   activeRunId() { return activeReply?.runId ?? null; },
   replyText() { return elements.replyText.textContent; },
@@ -651,6 +653,28 @@ test("widget URLs stay inside the capability-scoped Canvas host", () => {
   }
 });
 
+test("a reconnect cannot confirm a new recipient for a draft", async () => {
+  const harness = createQuickChatHarness({ initialize: true });
+  await harness.initialized();
+  harness.setGatewayUp();
+  await harness.drain();
+  harness.setMessage("For Work");
+  harness.emitGatewayState({ state: "down" });
+  harness.setDefaultAgent("writer", "Writer");
+  harness.setGatewayUp();
+  await harness.drain();
+  const first = harness.send(false);
+  assert.equal(harness.callsFor("quickchat_send")[0].args.displayedAgentId, undefined);
+  harness.rejectSend("Check the recipient and send again.");
+  await first;
+  await harness.drain();
+  expectState(harness, { draft: "For Work", composerAgentName: "Writer" });
+  const confirmed = harness.send(false);
+  assert.equal(harness.callsFor("quickchat_send")[1].args.displayedAgentId, "writer");
+  harness.resolveSend({ ...chatTarget("confirmed"), agentId: "writer" });
+  await confirmed;
+});
+
 test("a confirmed silent retry finishes the reply and unlocks the next draft", async () => {
   const harness = readyHarness("Finish silently");
   const retry = harness.send(false);
@@ -871,24 +895,25 @@ test("a reconnected reply accepts only its own complete final, once", async () =
   });
 });
 
-test.each([false, true])(
-  "saved replies survive a gap (early message-less final: %s)",
-  async (earlyFinal) => {
+test.each(["missed final", "early final", "silent receipt"])(
+  "saved replies survive a gap: %s",
+  async (scenario) => {
+    const text = scenario === "silent receipt" ? null : "The complete answer";
     const harness = readyHarness("First question", {
-      savedReply: { runId: "reply", text: "The complete answer" },
+      savedReply: { runId: "reply", text },
     });
     await acknowledge(harness, "reply");
     harness.event("reply", "delta", { message: { content: "The" } });
     harness.emitGatewayState({ state: "down" });
     await harness.advanceTime(450);
     harness.setMessage("Next question");
-    if (earlyFinal) {
+    if (scenario === "early final") {
       harness.event("reply", "final");
     }
     harness.setGatewayUp();
     await harness.drain();
     expectState(harness, {
-      replyText: "The complete answer",
+      replyText: text ?? "The",
       replyState: "",
       replyError: "",
       draft: "Next question",

@@ -51,7 +51,7 @@ const enPluginManagement = {
       reopenAuthorization: "Reopen authorization",
       statusUnavailable: "Status unavailable",
       connecting: "Waiting for authorization",
-      connected: "Connected",
+      connected: "Signed in",
       disabled: "Disabled",
       permissionRequired: "Permission required",
       unavailable: "Unavailable",
