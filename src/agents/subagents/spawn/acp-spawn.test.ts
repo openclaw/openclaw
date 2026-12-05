@@ -890,7 +890,9 @@ describe("spawnAcpDirect", () => {
 
     const result = await spawn(
       { mode: "session", thread: true },
-      channelContext("custom", "channel:123456", { agentSessionKey: "agent:main:custom:channel:123456" }),
+      channelContext("custom", "channel:123456", {
+        agentSessionKey: "agent:main:custom:channel:123456",
+      }),
     );
 
     expect(result.status).toBe("accepted");
