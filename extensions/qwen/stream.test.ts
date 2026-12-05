@@ -24,10 +24,15 @@ function tokenPlanModel(id: string, overrides: Partial<Model> = {}): Model {
   return createModel(id, { provider: "qwen-token-plan", ...overrides });
 }
 
-function wrap(model: Model, streamFn?: StreamFn, thinkingLevel?: ThinkingLevel) {
+function wrap(
+  model: Model,
+  streamFn?: StreamFn,
+  thinkingLevel?: ThinkingLevel,
+  modelId = model.id,
+) {
   return wrapQwenProviderStream({
     provider: model.provider,
-    modelId: model.id,
+    modelId,
     model,
     streamFn,
     thinkingLevel,
@@ -50,6 +55,7 @@ function captureProviderPayload(
   thinkingLevel: ThinkingLevel,
   payload: Record<string, unknown> = {},
   options: NonNullable<Parameters<StreamFn>[2]> & { reasoningEffort?: ThinkingLevel } = {},
+  modelId = model.id,
 ): Record<string, unknown> {
   let captured: Record<string, unknown> | undefined;
   const streamFn: StreamFn = (_model, _context, streamOptions) => {
@@ -57,7 +63,7 @@ function captureProviderPayload(
     captured = payload;
     return {} as ReturnType<StreamFn>;
   };
-  const wrapped = wrap(model, streamFn, thinkingLevel);
+  const wrapped = wrap(model, streamFn, thinkingLevel, modelId);
   void wrapped?.(model, { messages: [] }, options);
   if (!captured) {
     throw new Error("Qwen wrapper did not invoke the underlying stream");
@@ -96,6 +102,23 @@ function readToolMessage(id = "call_1", reasoningContent?: string) {
 }
 
 describe("Qwen streams", () => {
+  it.each(
+    ["qwen", "qwen-token-plan"].flatMap((provider) =>
+      ["qwen3.8-flash", "qwen3.8-max", "qwen4-max"].map((modelId) => [provider, modelId] as const),
+    ),
+  )("keeps selected Low for %s/%s with an opaque physical alias", (provider, modelId) => {
+    const model = createModel("proxy/selected-model", { provider });
+    expect(captureProviderPayload(model, "low", { messages: [] }, {}, modelId)).toStrictEqual({
+      messages: [],
+      enable_thinking: true,
+      reasoning_effort: "low",
+    });
+    expect(captureProviderPayload(model, "off", { messages: [] }, {}, modelId)).toStrictEqual({
+      messages: [],
+      enable_thinking: false,
+    });
+  });
+
   it("preserves Qwen4-Max effort tiers through both payload passes", () => {
     const model = tokenPlanModel("qwen4-max");
     for (const [level, effort] of [
