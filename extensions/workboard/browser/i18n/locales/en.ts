@@ -350,7 +350,7 @@ export default {
     dispatchSummary:
       "Started {started}. Readiness updated: {promoted}; blocked: {blocked}; claims released: {reclaimed}; marked for planning: {orchestrated}. Failed to start: {failures}.",
     dispatchSummaryEmpty: "No cards were started.",
-    dispatchFirstFailure: "First start failure: {message}",
+    dispatchFirstFailure: "First problem starting a card: {message}",
     lastRefreshed: "Updated {time}",
     refreshError: "Workboard didn’t refresh fully",
     fieldTitle: "Title",
