@@ -455,7 +455,6 @@ export async function loadUsageOverviewSqlFromCache(params: {
   agentId: string;
   startMs: number;
   endMs: number;
-  includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
   grouping: "instance" | "family";
   page: UsageOverviewSqlPageOrder;
@@ -472,7 +471,6 @@ export async function loadUsageOverviewSqlFromCache(params: {
     ),
     startMs: params.startMs,
     endMs: params.endMs,
-    includeUntimestamped: params.includeUntimestamped,
     dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
     grouping: params.grouping,
     page: params.page,

@@ -23,6 +23,7 @@ import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import {
   applyCronCreateCallerScopeDefault,
@@ -45,7 +46,8 @@ import {
 } from "./cron-input-validation.js";
 import { respondInvalidCronParams, respondRefusedCronAgent } from "./cron-job-access.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
-import type { GatewayRequestHandler } from "./types.js";
+import type { GatewayRequestHandler, RespondFn } from "./types.js";
+import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { assertValidParams } from "./validation.js";
 
 // A title is optional. Share one short budget across setup and both model attempts.
@@ -53,13 +55,24 @@ const CRON_ADD_NAMING_TIMEOUT_MS = 5_000;
 
 export const cronAddHandler: GatewayRequestHandler = async ({
   params: rawParams,
-  respond,
+  respond: send,
   context,
   client,
   signal,
   sessionMutationCommitGuard,
   hasCurrentClientAuthority,
 }) => {
+  let beforeMutation = true;
+  const respond: RespondFn = (...args) => {
+    const error = args[2];
+    if (beforeMutation && error?.code === ErrorCodes.INVALID_REQUEST) {
+      args[2] = {
+        ...error,
+        details: { ...asOptionalObjectRecord(error.details), mutationAccepted: false },
+      };
+    }
+    send(...args);
+  };
   sessionMutationCommitGuard?.();
   const commandCreation = readPluginCommandCreation(rawParams);
   const params = commandCreation.params;
@@ -158,16 +171,21 @@ export const cronAddHandler: GatewayRequestHandler = async ({
   }
   let creatorOptions: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined;
   let namingAuthority: AdmittedRunOperatorAuthority | undefined;
+  let personalSelection: UserModelAccountSelection | undefined;
   const commitGuard = () => {
     commandCreation.creation?.assertCurrent();
     assertMutationCurrent?.();
     capture?.assertCurrent();
-    creatorOptions?.assertInferenceSelectionCurrent?.();
+    personalSelection?.assertCurrent();
     assertCronModelJobAllowed(client, cfg, jobCreate);
     creator.assertCurrent();
     execPolicy?.assertCurrentSource?.();
   };
   try {
+    personalSelection = await preparePersonalModelSelection(
+      { client, context, signal },
+      jobCreate.payload.kind === "agentTurn" ? jobCreate.payload.model : undefined,
+    );
     // Consume once, then retain the result and its current-authority guard through commit.
     const runtimeAuthority = capture?.captureRuntimeAuthority();
     capture &&= { ...capture, captureRuntimeAuthority: () => runtimeAuthority };
@@ -184,7 +202,6 @@ export const cronAddHandler: GatewayRequestHandler = async ({
         },
       },
       cfg,
-      runtimeAuthority !== undefined,
     );
     await assertValidCronSessionTarget(jobCreate, cfg);
     await assertValidCronCreateDelivery(
@@ -194,7 +211,6 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     );
   } catch (err) {
     creatorOptions?.disposeOperatorSource?.();
-    creatorOptions?.disposeInferenceAuthorization?.();
     respondInvalidCronParams(respond, "cron.add", formatErrorMessage(err));
     return;
   }
@@ -283,6 +299,8 @@ export const cronAddHandler: GatewayRequestHandler = async ({
           });
         })()
       : undefined;
+    // Once dispatched, only the scheduler can confirm that its initial plan was rejected.
+    beforeMutation = false;
     result = await withCronStreamExecApproval({
       context,
       client,
@@ -293,6 +311,9 @@ export const cronAddHandler: GatewayRequestHandler = async ({
       mutate: (streamExecApproval) =>
         context.cron.add(jobCreate, {
           streamExecApproval,
+          onPlanRejected: () => {
+            beforeMutation = !streamExecApproval;
+          },
           streamSandbox,
           ...(jobCreate.schedule.kind === "stream" &&
           !streamSandbox &&
@@ -358,7 +379,6 @@ export const cronAddHandler: GatewayRequestHandler = async ({
     return;
   } finally {
     creatorOptions.disposeOperatorSource?.();
-    creatorOptions.disposeInferenceAuthorization?.();
   }
   const job = "job" in result ? result.job : result;
   commandCreation.creation?.record(job);

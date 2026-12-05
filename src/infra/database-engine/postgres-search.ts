@@ -110,19 +110,38 @@ export function bindPostgresSearch(
   // each distinct spelling once, not once per occurrence in a repetitive transcript.
   // For an empty vector, flanking words distinguish an ignored token (adjacent)
   // from a rejected dictionary output (one position apart from adjacency).
-  const lexemeStream = (
-    input: RawBuilder<unknown>,
-    searchText: SearchText,
-  ) => /* kysely-allow-raw: Native parsing keeps order, multiplicity and dictionary gaps without the vector's position caps. */ sql`(
-      WITH tokens AS MATERIALIZED (
-        SELECT token COLLATE "C" AS token, n FROM ts_parse('pg_catalog.default', ${searchText(input)})
+  const vocabulary = (
+    normalized: RawBuilder<unknown>,
+  ) => /* kysely-allow-raw: Native parsing keeps order, multiplicity and dictionary gaps without the vector's position caps. */ sql`tokens AS MATERIALIZED (
+        SELECT token COLLATE "C" AS token, n FROM ts_parse('pg_catalog.default', ${normalized})
           WITH ORDINALITY AS t(kind, token, n)
       ), vocabulary AS MATERIALIZED (
         SELECT token, coalesce(encode(convert_to((tsvector_to_array(to_tsvector(
           ${sql.lit(config)}::regconfig, token)))[1], 'UTF8'), 'hex'),
           CASE WHEN phraseto_tsquery(${sql.lit(config)}::regconfig, 'x ' || token || ' x') = 'x <2> x'::tsquery
                THEN '?' END) AS word FROM (SELECT DISTINCT token FROM tokens) AS spellings
-      ) SELECT string_agg(word, ':' ORDER BY n) FROM tokens JOIN vocabulary USING (token))`;
+      )`;
+  const lexemeStream = (input: RawBuilder<unknown>, searchText: SearchText) =>
+    sql`(WITH ${vocabulary(searchText(input))} SELECT string_agg(word, ':' ORDER BY n) FROM tokens JOIN vocabulary USING (token))`;
+  const checkedPhrases = (query?: TextQuery) => {
+    if (
+      (query?.kind !== "all" && query?.kind !== "any") ||
+      !query.clauses.every((atom) => atom.kind === "phrase")
+    ) {
+      return [];
+    }
+    const positional = query.clauses.filter((atom) => !/^(?:[a-zA-Z]+|[0-9]+)$/.test(atom.text));
+    // The conjunction's candidate already proves each single-word clause.
+    return positional.length && query.kind === "any" ? query.clauses : positional;
+  };
+  // Compile the bounded query patterns independently of the row. Hex keeps
+  // literal dictionary output distinct from a position boundary (:) or gap (?).
+  const phrasePatterns = (clauses: readonly TextQuery[], searchText: SearchText) =>
+    sql`ARRAY(SELECT ':' || nullif(btrim(${lexemeStream(sql`atom.text`, searchText)}, ':?'), '') ||
+      CASE WHEN atom.prefix THEN '' ELSE ':' END FROM (
+        SELECT * FROM json_to_recordset(${JSON.stringify(clauses)}::json) AS a(text text, prefix boolean)
+        LIMIT ${sql.lit(clauses.length)}
+      ) AS atom)`;
   const completePhraseMatch = (
     vector: RawBuilder<unknown>,
     source: RawBuilder<unknown>,
@@ -130,19 +149,10 @@ export function bindPostgresSearch(
     searchText: SearchText,
   ) => {
     const indexed = /* kysely-allow-raw: Native positional predicate. */ sql<boolean>`${vector} @@ ${tsquery(query, config, searchText)}`;
-    if (
-      textSearchVersion !== 2 ||
-      (query.kind !== "all" && query.kind !== "any") ||
-      !query.clauses.every((atom) => atom.kind === "phrase")
-    ) {
+    const clauses = checkedPhrases(query);
+    if (textSearchVersion !== 2 || !clauses.length) {
       return indexed;
     }
-    const positional = query.clauses.filter((atom) => !/^(?:[a-zA-Z]+|[0-9]+)$/.test(atom.text));
-    if (!positional.length) {
-      return indexed;
-    }
-    // The conjunction's candidate already proves each single-word clause.
-    const clauses = query.kind === "all" ? positional : query.clauses;
     const candidate = tsquery(query, config, searchText, sql`plainto_tsquery`);
     const aggregate = query.kind === "all" ? sql`bool_and` : sql`bool_or`;
     const document = sql`CASE WHEN ${source} COLLATE "C" !~ '[^a-z0-9[:space:][:punct:]]|[a-z][0-9]|[0-9][a-z]|[a-z0-9]{128}' THEN
@@ -150,13 +160,6 @@ export function bindPostgresSearch(
         -- Hex 20 is a space and cannot straddle two ASCII letter or digit encodings.
         replace(encode(convert_to(btrim(regexp_replace(${source} COLLATE "C", '[^a-z0-9]+', ' ', 'g')), 'UTF8'), 'hex'), '20', ':')
       ELSE ${lexemeStream(source, searchText)} END`;
-    // Compile the bounded query patterns independently of the row. Hex keeps
-    // literal dictionary output distinct from a position boundary (:) or gap (?).
-    const patterns = sql`ARRAY(SELECT ':' || nullif(btrim(${lexemeStream(sql`atom.text`, searchText)}, ':?'), '') ||
-        CASE WHEN atom.prefix THEN '' ELSE ':' END FROM (
-          SELECT * FROM json_to_recordset(${JSON.stringify(clauses)}::json) AS a(text text, prefix boolean)
-          LIMIT ${sql.lit(clauses.length)}
-        ) AS atom)`;
     // GIN requires every lexeme, not the potentially truncated positions. A lost
     // occurrence can hide a hit; clamping the absolute position can invent one.
     return /* kysely-allow-raw: Only position-uncertain candidates are rechecked against their source. */ sql<boolean>`(
@@ -169,7 +172,7 @@ export function bindPostgresSearch(
             THEN words COLLATE "C" ~ replace(pattern, '?', '[^:]*') ELSE strpos(words, pattern) > 0 END),
             ${sql.lit(query.kind === "all")})
           FROM (SELECT ':' || ${document} || ':' AS words OFFSET 0) AS doc,
-               unnest(${patterns}) AS p(pattern)
+               unnest(${phrasePatterns(clauses, searchText)}) AS p(pattern)
         ) ELSE ${indexed} END)`;
   };
   return {
@@ -251,6 +254,33 @@ export function bindPostgresSearch(
             const coverOptions = `StartSel='@', StopSel='@', MinWords=1, MaxWords=${words}, MaxFragments=0`;
             // One space per punctuation character keeps source offsets and reserves @ for marks.
             const split = sql`regexp_replace(${column}, '[[:punct:]]', ' ', 'g')`;
+            const searchText = searchTextFor(textSearchVersion, index);
+            const clauses = index === text.transcript ? checkedPhrases(query) : [];
+            // A headline past the absolute position limit can be an unrelated opening word.
+            // Recover the original character offset from the same uncapped phrase match as membership.
+            const recovered = clauses.length
+              ? sql`CASE WHEN octet_length(normalized) >= 16383 AND NOT
+                  (to_tsvector(${sql.lit(config)}::regconfig, fragment) @@ ${tsquery({ kind: "any", clauses }, config, searchText)}) THEN (
+                WITH ${vocabulary(sql`normalized`)}, offsets AS (
+                  SELECT n, word, length(token) AS width, sum(length(token)) OVER (ORDER BY n)::int AS stop
+                  FROM tokens JOIN vocabulary USING (token)
+                ), doc AS (
+                  SELECT ':' || string_agg(word, ':' ORDER BY n) || ':' AS words,
+                    array_agg(int4range(stop - width + 1, stop + 1) ORDER BY n) AS spans
+                  FROM offsets WHERE word IS NOT NULL
+                ) SELECT ARRAY[greatest(lower(spans[greatest(1, last_word - ${words} + 1)]),
+                    -- Each source character can occupy two UTF-16 units in the displayed preview.
+                    lower(spans[first_word]) - CASE WHEN upper(spans[last_word]) - lower(spans[first_word])
+                      + ${lead} <= ${Math.floor(chars / 2)} THEN ${lead} ELSE 0 END), upper(spans[last_word])] FROM doc
+                  CROSS JOIN LATERAL (SELECT pattern, CASE WHEN strpos(pattern, '?') > 0
+                    THEN regexp_instr(words COLLATE "C", replace(pattern, '?', '[^:]*')) ELSE strpos(words, pattern) END AS hit
+                    FROM unnest(${phrasePatterns(clauses, searchText)}) AS p(pattern)
+                  ) AS found
+                  CROSS JOIN LATERAL (SELECT 1 + regexp_count(left(words, hit - 1), ':') AS first_word) AS start_at
+                  CROSS JOIN LATERAL (SELECT first_word + least(${words}, regexp_count(rtrim(pattern, ':'), ':')) - 1 AS last_word) AS end_at
+                  WHERE hit > 0 ORDER BY hit LIMIT 1
+              ) END`
+              : sql`NULL::int[]`;
             const located = sql`(
               WITH input AS MATERIALIZED (SELECT ${split} AS normalized, ${requireQuery(index, query)} AS q),
               headline AS MATERIALIZED (SELECT normalized, q, ts_headline(${sql.lit(config)}::regconfig,
@@ -264,10 +294,10 @@ export function bindPostgresSearch(
                   THEN candidate.pos ELSE 0 END AS pos FROM passage
                 CROSS JOIN LATERAL (SELECT strpos(normalized, fragment) AS pos OFFSET 0) AS candidate
               ),
-              focus AS MATERIALIZED (SELECT *, CASE WHEN pos = 0 OR length(fragment) > ${chars}
+              focus AS MATERIALIZED (SELECT *, ${recovered} AS recovered, CASE WHEN pos = 0 OR length(fragment) > ${chars}
                 THEN ts_headline(${sql.lit(config)}::regconfig, CASE WHEN pos = 0 THEN normalized ELSE fragment END,
                   q, ${coverOptions}) END AS cover FROM located),
-              bounds AS MATERIALIZED (SELECT CASE WHEN pos > 0 THEN ARRAY[pos + greatest(0,
+              bounds AS MATERIALIZED (SELECT coalesce(recovered, CASE WHEN pos > 0 THEN ARRAY[pos + greatest(0,
                 length(replace(split_part(marked, cover, 1), '@', '')) - ${lead}), pos + length(fragment)]
               ELSE (
                 -- A dropped token can join its neighbors in the headline. Align whole marked words,
@@ -284,7 +314,7 @@ export function bindPostgresSearch(
                     min(source_end - width + 1) FILTER (WHERE kept_end >= first + strpos(section, cover) - 1) - ${lead})::int,
                   (min(source_end) FILTER (WHERE kept_end >= first + length(section) - 1) + 1)::int]
                 FROM span, offsets
-              ) END AS span FROM focus)
+              ) END) AS span FROM focus)
               SELECT span[1] AS pos, substr(${column}, span[1], least(${chars}, span[2] - span[1])) AS snippet FROM bounds
             )`;
             const excerpt = /* kysely-allow-raw: The native range selects bounded text from the admitted field. */ sql<string>`(SELECT snippet FROM ${located} AS native_excerpt)`;

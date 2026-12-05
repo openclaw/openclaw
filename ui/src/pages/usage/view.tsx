@@ -9,8 +9,9 @@ import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { isUsageCacheIncomplete } from "./cache-status.ts";
 import {
   buildPeakErrorHours,
-  formatHeadlineCost,
+  formatUsageCost,
   formatUsageTokens,
+  unpricedCostLabel,
   usageThroughputStats,
 } from "./metrics.ts";
 import { UsageEmptyState } from "./page-shell.tsx";
@@ -123,11 +124,17 @@ function UsageView(props: UsageControlsProps & { loading: boolean; read: UsageRe
     const totals = displayTotals();
     const empty = t("usage.common.emptyValue");
     const sessions = displaySessionCount();
+    // A partial report leaves some usage out, so its sums are only lower bounds.
+    const sum = (value: string) =>
+      props.data.partialNotice ? t("usage.metrics.atLeast", { value }) : value;
     return [
-      [totals ? formatUsageTokens(totals.totalTokens) : empty, t("usage.metrics.tokens")],
+      [totals ? sum(formatUsageTokens(totals.totalTokens)) : empty, t("usage.metrics.tokens")],
       // Usage without a known price is excluded from the total, so say so beside it.
       [
-        totals ? formatHeadlineCost(totals) : empty,
+        totals
+          ? (unpricedCostLabel(totals.totalCost, totals.missingCostEntries) ??
+            sum(formatUsageCost(totals.totalCost)))
+          : empty,
         t("usage.metrics.cost"),
         (totals?.missingCostEntries ?? 0) > 0,
       ],
