@@ -428,6 +428,9 @@ importers:
       semver:
         specifier: 7.8.6
         version: 7.8.6
+      smol-toml:
+        specifier: 1.9.1
+        version: 1.9.1
       tslog:
         specifier: 5.5.0
         version: 5.5.0

@@ -2521,6 +2521,7 @@
     "proxy-from-env": "2.1.0",
     "rastermill": "0.4.1",
     "semver": "7.8.6",
+    "smol-toml": "1.9.1",
     "tslog": "5.5.0",
     "typebox": "1.4.5",
     "undici": "8.13.1",

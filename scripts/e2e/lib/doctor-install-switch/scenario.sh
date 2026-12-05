@@ -187,7 +187,17 @@ run_flow() {
   fi
   assert_entrypoint "$unit_path" "$install_expected"
 
+  # The host repairs the enrolled helper even when no Codex plugin is installed.
+  local runtime_dir="$HOME/.openclaw/codex-runtime"
+  local helper="$runtime_dir/switch-worker-auth.mjs"
+  mkdir -p "$runtime_dir"
+  printf 'model_provider = "worker"\n[model_providers.worker]\nwire_api = "responses"\nauth = { command = "node", args = ["%s"] }\n' "$helper" >"$runtime_dir/config.toml"
+  printf 'throw new Error("must not execute");\n' >"$helper"
+  chmod 2770 "$runtime_dir"
+  chmod 660 "$runtime_dir/config.toml"
+  chmod 460 "$helper"
   run_doctor_preserving_service "$unit_path" "$doctor_log" "$command_timeout" "$doctor_cmd"
+  test "$(stat -c %a "$helper")" = 400
   assert_entrypoint "$unit_path" "$install_expected"
 
   run_logged_command "$switch_log" "$command_timeout" bash -c "$switch_cmd"

@@ -1,0 +1,5 @@
+188
+# Net regression lines for fsGroup remounts of managed GitHub
+# profiles and the enrolled Codex runtime. The filesystem fixtures cover the
+# named files, read-only owner modes, unrelated bystanders and refused aliases.
+# Capture-only and SQLite-free layouts exercise independent store repair.

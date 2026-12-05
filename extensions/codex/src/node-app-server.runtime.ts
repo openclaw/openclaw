@@ -4,9 +4,10 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import type {
-  OpenClawPluginNodeHostCommandIo,
-  OpenClawPluginNodeWorkspaceLease,
+import {
+  resolveCodexWorkerAuthHelper,
+  type OpenClawPluginNodeHostCommandIo,
+  type OpenClawPluginNodeWorkspaceLease,
 } from "openclaw/plugin-sdk/node-host";
 import { createBoundedLineFramer } from "openclaw/plugin-sdk/process-runtime";
 import { sanitizeEnvVars } from "openclaw/plugin-sdk/sandbox";
@@ -19,10 +20,7 @@ import {
 } from "./app-server/managed-binary.js";
 import type { CodexStdioChild } from "./app-server/stdio-worker.js";
 import { createStdioTransport } from "./app-server/transport-stdio.js";
-import {
-  deriveCodexWorkerConfigurationVersion,
-  resolveCodexWorkerAuthHelper,
-} from "./node-app-server-command.js";
+import { deriveCodexWorkerConfigurationVersion } from "./node-app-server-command.js";
 import { createCodexNodeAppServerProcessOwner } from "./node-app-server-process-owner.js";
 import { createCodexNodeWorkspaceEnvironment } from "./node-app-server-workspace-environment.js";
 import { createCodexNodeResourceReadiness } from "./node-resource-readiness.js";
