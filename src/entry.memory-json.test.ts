@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 import { Command } from "commander";
 import { loadSqliteVecExtension } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
@@ -27,6 +29,10 @@ import { runQaGatewayTestFixture } from "../test/helpers/qa-gateway-test-lifetim
 import { createTempDirTracker } from "../test/helpers/temp-dir.js";
 import { withConsoleLogsRoutedToStderrForJson } from "./cli/json-output-mode.js";
 import { CliPluginInvocationResources } from "./cli/plugin-invocation-resources.js";
+import {
+  createBuiltRuntime,
+  ISOLATED_RUNTIME_NODE_ARGS,
+} from "./commands/doctor-config-preflight.process.test-support.js";
 import type { OpenClawConfig } from "./config/types.js";
 import { runMainOrRootHelp } from "./entry.js";
 import { openNodeSqliteDatabase } from "./infra/node-sqlite.js";
@@ -35,6 +41,7 @@ import { createPluginCliLoadSession } from "./plugins/cli-registry-loader.js";
 import { registerPluginCliCommandsFromValidatedConfig } from "./plugins/cli.js";
 import { createPluginCache, retirePluginCache } from "./plugins/plugin-cache.js";
 import { createDeferredCore } from "./shared/deferred.js";
+import { acquireTestPortBlock } from "./test-utils/port-claims.js";
 
 type MemoryRootFixture = {
   workspaceDir: string;
@@ -440,5 +447,242 @@ it(
         }
       },
     );
+  },
+);
+
+it(
+  "Doctor keeps released local vectors searchable with only the previous llama-server",
+  {
+    timeout: 180_000,
+  },
+  async ({ signal, onTestFinished }) => {
+    const legacy =
+      "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf";
+    const eg2 = "hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf";
+    const slot = "embeddinggemma-300m-qat-q8_0";
+    const query = "savannasignal";
+    const note = "memory/2026-12-04.md";
+    const fixture = new URL("../test/fixtures/llama-cpp-upgrade/", import.meta.url);
+    const dirs = createTempDirTracker();
+    onTestFinished(() => dirs.cleanup());
+    const runtime = createBuiltRuntime(dirs.make("openclaw-llama-upgrade-"), undefined, {
+      emptyExtensions: true,
+    });
+    // Bundle trust requires physical containment in the private package, not symlinks out of it.
+    for (const id of ["llama-cpp", "memory-core", "skill-workshop"]) {
+      const plugin = path.join("dist", "extensions", id);
+      await fs.cp(path.resolve(plugin), path.join(runtime, plugin), {
+        recursive: true,
+        mode: fs.constants.COPYFILE_FICLONE,
+      });
+    }
+    await fs.symlink(
+      path.resolve("skills"),
+      path.join(runtime, "skills"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const instance = await createOpenClawTestInstance({
+      name: "doctor-llama-cpp-upgrade",
+      cwd: runtime,
+      entrypoint: [...ISOLATED_RUNTIME_NODE_ARGS, path.join(runtime, "dist", "entry.js")],
+      signal,
+      env: {
+        VITEST: undefined,
+        NODE_ENV: undefined,
+        OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+        OPENCLAW_BUNDLED_PLUGINS_DIR: undefined,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+        OPENCLAW_NO_RESPAWN: "1",
+        OPENCLAW_SERVICE_REPAIR_POLICY: "external",
+        NODE_OPTIONS: `--import=${new URL("offline.mjs", fixture).href}`,
+        npm_config_offline: "true",
+        GIT_ALLOW_PROTOCOL: "file",
+      },
+    });
+    onTestFinished(() => instance.cleanup());
+    const portClaim = await acquireTestPortBlock({ offsets: [0], signal });
+    onTestFinished(() => portClaim.release());
+    const origin = `http://127.0.0.1:${portClaim.port}`;
+    const { state, stateDir } = instance;
+    const dataDir = path.join(stateDir, "tools", "llama.cpp");
+    const old = path.join(
+      dataDir,
+      "b10809",
+      `${process.platform}-${process.arch}`,
+      process.platform === "win32" ? "llama-server.exe" : "llama-server",
+    );
+    const preset = path.join(dataDir, "models.ini");
+    const cacheDir = path.join(stateDir, "models", "llama.cpp");
+    const modelPath = path.join(cacheDir, "hf_ggml-org_embeddinggemma-300m-qat-Q8_0.gguf");
+    const wireLog = state.path("wire.jsonl");
+    const dbPath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
+    const notePath = path.join(state.workspaceDir, note);
+    for (const dir of [path.dirname(old), cacheDir, path.dirname(notePath), path.dirname(dbPath)]) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+    // The real service owner must spawn this command (no pre-started healthy server).
+    if (process.platform === "win32") {
+      await fs.copyFile(process.execPath, old);
+    } else {
+      await fs.symlink(process.execPath, old);
+    }
+    await fs.writeFile(modelPath, "GGUFsynthetic");
+    await fs.writeFile(
+      preset,
+      `version = 1\n\n[${slot}]\nmodel = ${modelPath}\nembedding = true\nctx-size = 2048\nubatch-size = 2048\nparallel = 1\n`,
+    );
+    // Actual v2026.12.2 memory index, not produced using the candidate's identity resolver.
+    const prior = gunzipSync(await fs.readFile(new URL("index-v2026.12.2.sqlite.gz", fixture)));
+    expect(createHash("sha256").update(prior).digest("hex")).toBe(
+      "58741b5a8b6f7e87d2a027e14f2d1e63f2c1112800ff4d736ad5f828afef289a",
+    );
+    await fs.writeFile(dbPath, prior);
+    await fs.writeFile(notePath, "The zebra memory token is amber-orchard.\n");
+    await fs.utimes(notePath, 1796427515.065238, 1796427515.065238);
+    const retainedRows = () => {
+      using db = openNodeSqliteDatabase(dbPath, { readOnly: true });
+      // Include row IDs, source hashes, complete embedding BLOBs and publication revision.
+      const rows = [
+        "sources",
+        "chunks",
+        "chunk_provenance",
+        "chunk_recall_metadata",
+        "meta",
+        "state",
+      ].map((table) => db.prepare(`SELECT * FROM memory_index_${table} ORDER BY 1`).all());
+      return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+    };
+    const before = retainedRows();
+    const args = [
+      fileURLToPath(new URL("server.mjs", fixture)),
+      wireLog,
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(portClaim.port),
+      "--models-preset",
+      preset,
+    ];
+    await state.writeConfig({
+      gateway: {
+        mode: "local",
+        port: instance.port,
+        auth: { mode: "none" },
+        controlUi: { enabled: false },
+      },
+      skills: { allowBundled: ["healthcheck"] },
+      agents: {
+        ownership: "explicit",
+        defaults: { workspace: state.workspaceDir, systemAgent: { agentId: "main" } },
+        // Shipped local cache alias: no real GGUF weights are needed for the wire fixture.
+        entries: {
+          main: { workspace: state.workspaceDir, memory: { search: { local: { modelPath } } } },
+        },
+      },
+      plugins: {
+        allow: ["memory-core", "llama-cpp", "skill-workshop"],
+        entries: { "memory-core": { enabled: true }, "llama-cpp": { enabled: true } },
+      },
+      memory: {
+        search: {
+          provider: "local",
+          fallback: "none",
+          query: { minScore: 0 },
+          store: { vector: { enabled: false } },
+        },
+      },
+      models: {
+        providers: {
+          "llama-cpp": {
+            baseUrl: `${origin}/v1`,
+            api: "openai-completions",
+            params: { modelCacheDir: cacheDir },
+            models: [],
+            localService: { command: old, args, healthUrl: `${origin}/health` },
+          },
+        },
+      },
+    } satisfies OpenClawConfig);
+    const cli = async (...argv: string[]) => {
+      const result = await instance.cli(argv, { timeoutMs: 90_000 });
+      expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
+      return result.stdout;
+    };
+    await cli("doctor", "--fix", "--non-interactive", "--no-workspace-suggestions");
+    const saved = await fs.readFile(instance.configPath, "utf8");
+    const repaired: OpenClawConfig = JSON.parse(saved);
+    expect(repaired).toMatchObject({
+      memory: { search: { local: { modelPath: legacy } } },
+      agents: { entries: { main: { memory: { search: { local: { modelPath } } } } } },
+      models: { providers: { "llama-cpp": { localService: { command: old, args } } } },
+    });
+    expect(retainedRows()).toBe(before);
+    const hit = JSON.parse(await cli("memory", "search", "--agent", "main", query, "--json"));
+    expect(hit.results).toMatchObject([
+      {
+        path: note,
+        source: "memory",
+        vectorScore: 1,
+        textScore: 0,
+        snippet: expect.stringContaining("amber-orchard"),
+      },
+    ]);
+    expect(hit.results[0].score).toBeGreaterThan(0);
+    expect(hit.results[0].stale).not.toBe(true);
+    expect(hit.stale).not.toBe(true);
+    expect(await fs.readFile(instance.configPath, "utf8")).toBe(saved);
+    expect(retainedRows()).toBe(before);
+
+    // Status needs no GGUF bytes. Remove only the fixture's explicit cache alias from a copy:
+    // now the same main agent must be compatible via the URI Doctor actually persisted.
+    const alias = repaired.agents?.entries?.main?.memory?.search?.local;
+    const rootSelection = repaired.memory?.search?.local;
+    if (!alias || !rootSelection) {
+      throw new Error("Expected both the explicit cache alias and the Doctor-pinned default");
+    }
+    delete alias.modelPath;
+    instance.env.OPENCLAW_CONFIG_PATH = await state.writeJson("status-control.json", repaired);
+    const status = async () =>
+      JSON.parse(await cli("memory", "status", "--agent", "main", "--json"));
+    expect(await status()).toMatchObject([
+      {
+        agentId: "main",
+        status: {
+          provider: "local",
+          model: legacy,
+          dbPath,
+          files: 1,
+          chunks: 1,
+          dirty: false,
+          custom: { indexIdentity: { status: "valid" } },
+        },
+      },
+    ]);
+    // A deliberate EG2 opt-in is the only change from the compatible status control.
+    rootSelection.modelPath = eg2;
+    await state.writeJson("status-control.json", repaired);
+    expect(await status()).toMatchObject([
+      {
+        agentId: "main",
+        status: {
+          dbPath,
+          model: eg2,
+          custom: {
+            indexIdentity: { status: "mismatched", code: "model", owner: "configuration" },
+          },
+        },
+      },
+    ]);
+    expect(retainedRows()).toBe(before);
+    expect(
+      (await fs.readFile(wireLog, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line)),
+    ).toEqual([
+      { path: "/v1/embeddings", model: slot, input: [`task: search result | query: ${query}`] },
+    ]);
+    expect(await fs.readFile(instance.configPath, "utf8")).toBe(saved);
+    await expect(fs.stat(path.join(dataDir, "b12774"))).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
