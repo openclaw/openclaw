@@ -9,6 +9,8 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
+import { scriptEvidenceDefinition } from "../script-offer.js";
+import { applyJobPatch } from "../service/jobs.js";
 import { claimCronRecoveryReceipt } from "../service/run-recovery.test-support.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { mutateCronJobsInWorker } from "./guarded-mutation.worker.js";
@@ -551,5 +553,59 @@ it("gives freed run slots to fired conditions and queued runs in due order", asy
     expect(await launch(4)).toEqual([]);
     expect(await fire()).toMatchObject({ runSlot: true });
     expect(await launch(5)).toEqual(["newer"]);
+  });
+});
+
+it("records a script offer once held-out runs agree, and drops it after a switch or when the script could not run", async () => {
+  await withOpenClawTestState({ label: "cron-script-offer" }, async (fixture) => {
+    const start = Date.now();
+    const storePath = fixture.statePath("cron", "jobs.json");
+    const job = createDueIsolatedJob({ id: "disk", nowMs: start, nextRunAtMs: start });
+    const message = "Run `cat disk.txt`. If usage is at or above 85, say so.";
+    job.schedule = { kind: "every", everyMs: 60_000, anchorMs: start };
+    job.payload = { kind: "agentTurn", message };
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const database = openOpenClawStateDatabase();
+    const run = (index: number, value: number, hostExecutionDisabled?: boolean) =>
+      withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () =>
+        finalizeCronRunsInWorker(database, {
+          storeKey: cronStoreKey(storePath),
+          snapshot: {
+            nowMs: start + index * 60_000 + 10,
+            defaultAgentId: "main",
+            hostExecutionDisabled,
+            outcomes: [
+              {
+                job,
+                jobId: job.id,
+                startedAt: start + index * 60_000,
+                endedAt: start + index * 60_000 + 10,
+                status: "ok",
+                errorReason: undefined,
+                completionStatus: "succeeded",
+                ...(value >= 85 ? { summary: `Disk usage is ${value}%.` } : {}),
+                usage: { total_tokens: 15_000 },
+                deliveryState: { status: "not-requested", failureNotification: notRequested },
+                scriptEvidence: {
+                  definition: scriptEvidenceDefinition({ message }),
+                  reading: { args: { command: "cat disk.txt" }, value },
+                },
+              },
+            ],
+          },
+        }),
+      );
+    const offer = async () => (await loadCronStore(storePath)).jobs[0]?.state.scriptOffer;
+    for (const [index, value] of [62, 91, 70, 88, 55].entries()) {
+      run(index, value);
+    }
+    expect(await offer()).toBeUndefined();
+    run(5, 93);
+    expect(await offer()).toEqual({ tokensPerRun: 15_000 });
+    const switched = (await loadCronStore(storePath)).jobs[0]!;
+    applyJobPatch(switched, { payload: { kind: "script", script: "return {};" } });
+    expect(switched.state.scriptOffer).toBeUndefined();
+    run(6, 67, true);
+    expect(await offer()).toBeUndefined();
   });
 });

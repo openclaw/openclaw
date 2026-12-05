@@ -217,6 +217,8 @@ A saved job timeout carries over unchanged if it is a whole number from 1 to 900
 
 No offer appears when the Gateway would refuse the script: for automations with a condition trigger, when `cron.triggers.enabled` is `false`, or when host execution is disabled. A parent-bound isolated agent turn gets no automatic offer: a headless script cannot inherit the parent's workspace, working directory, sandbox, or access lifetime. Binding a parent changes the job revision, so a previously displayed offer cannot be applied. You can still deliberately replace the payload with a script in the editor. An offer applies only to the version of the automation it was made for. Editing the instructions or tools starts the comparison over. Gateway clients read the offer as `scriptOffer` on a `cron.runs` response for one job.
 
+After each run, the Gateway also records whether the automation qualifies in the job's `state.scriptOffer` (with `tokensPerRun` when runs reported usage), and the Control UI Inbox lists each such automation once, linking to its offer. Any edit to the automation clears it.
+
 A scheduled run can use the automations tool with `action: "runs"`, its own
 `jobId`, and optional `limit`, `offset`, or `runId` to read its job's recorded
 outcomes. This includes `deliveryStatus`, the recorded channel and target, and

@@ -1,13 +1,11 @@
 /** Stateful CronService facade around the locked service operation helpers. */
 import type { CronEventRunOptions } from "./event-source.js";
-import { buildCronScriptSwitchPayload } from "./script-payload.js";
 import type {
   CronServiceContract,
   CronServiceRunOptions,
   CronServiceRunResult,
 } from "./service-contract.js";
-import { cloneCronJobForMutation } from "./service/jobs-mutation.js";
-import { applyJobPatch } from "./service/jobs.js";
+import { acceptsCronScriptPayload } from "./service/jobs.js";
 import type { CronListPageOptions } from "./service/list-page-types.js";
 import * as eventOps from "./service/ops-event.js";
 import * as lifecycleOps from "./service/ops-lifecycle.js";
@@ -23,7 +21,6 @@ import {
   type CronRunMode,
   type CronUpdatePrecondition,
   type CronUpdateOptions,
-  assertCronHostExecutionAllowed,
   createCronServiceState,
   prepareCronServiceStore,
 } from "./service/state.js";
@@ -212,19 +209,11 @@ export class CronService implements CronServiceContract {
 
   /** Whether this Gateway would save and run `script` as the job's payload. */
   acceptsScriptPayload(job: CronStoredJob, script: string): boolean {
-    // The same patch and checks cron.update applies, on a copy.
-    const candidate = cloneCronJobForMutation(job);
-    try {
-      applyJobPatch(
-        candidate,
-        { payload: buildCronScriptSwitchPayload(job.payload, script) },
-        { cronConfig: this.state.deps.cronConfig, defaultAgentId: this.getDefaultAgentId() },
-      );
-      assertCronHostExecutionAllowed(this.state, candidate);
-      return true;
-    } catch {
-      return false;
-    }
+    return acceptsCronScriptPayload(job, script, {
+      cronConfig: this.state.deps.cronConfig,
+      defaultAgentId: this.getDefaultAgentId(),
+      hostExecutionDisabled: this.state.deps.hostExecutionDisabled,
+    });
   }
 
   /** Prepare the selected partition without loading jobs for diagnostics. */

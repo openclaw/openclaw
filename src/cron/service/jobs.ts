@@ -4,10 +4,12 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
+import { resolveScheduledPrincipal } from "../execution-context.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
-import { normalizeCronScriptPayload } from "../script-payload.js";
+import { buildCronScriptSwitchPayload, normalizeCronScriptPayload } from "../script-payload.js";
 import { createCronSourceIdentity } from "../source-schedule.js";
 import { normalizeCronStaggerMs, resolveDefaultCronStaggerMs } from "../stagger.js";
 import {
@@ -27,6 +29,7 @@ import type {
 import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
+import { cloneCronJobForMutation } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
   normalizeStreamScheduleBounds,
@@ -47,6 +50,7 @@ import {
 } from "./jobs-validation.js";
 import { normalizeOptionalAgentId, normalizeRequiredName } from "./normalize.js";
 import { mergeCronPayload } from "./payload-merge.js";
+import { describeCronHostExecutionRestriction } from "./state.js";
 
 type DeliveryValidationOptions = { configuredChannels?: readonly string[] };
 
@@ -233,6 +237,7 @@ export function createJob(
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
+  delete initialState.scriptOffer;
   delete initialState.sourceIdentity;
   delete initialState.streamSourceIdentity;
   assertCronJobStateTimestamps(initialState);
@@ -333,6 +338,7 @@ export function applyJobPatch(
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
+  const previousRevision = job.state.scriptOffer && resolveCronJobConfigRevision(job);
   if (patch.ownerProfileId !== undefined) {
     job.ownerProfileId = patch.ownerProfileId;
   }
@@ -491,6 +497,7 @@ export function applyJobPatch(
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
+    delete statePatch.scriptOffer;
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;
     assertCronJobStateTimestamps(statePatch);
@@ -527,6 +534,35 @@ export function applyJobPatch(
     },
     opts?.configuredChannels,
   );
+  // An offer describes the version its runs used.
+  if (previousRevision && previousRevision !== resolveCronJobConfigRevision(job)) {
+    delete job.state.scriptOffer;
+  }
+}
+
+/** Whether an offered `script` would save and run as the job's payload: the patch and checks cron.update applies, on a copy. */
+export function acceptsCronScriptPayload(
+  job: CronStoredJob,
+  script: string,
+  opts: { cronConfig?: CronConfig; defaultAgentId?: string; hostExecutionDisabled?: boolean },
+): boolean {
+  // The headless script executor cannot inherit a child's workspace, sandbox or lifetime.
+  // This limits equivalence offers, not scripts an operator explicitly authors.
+  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: job.agentId ?? "" });
+  if ("error" in principal || principal.kind === "parent") {
+    return false;
+  }
+  const candidate = cloneCronJobForMutation(job);
+  try {
+    applyJobPatch(
+      candidate,
+      { payload: buildCronScriptSwitchPayload(job.payload, script) },
+      { cronConfig: opts.cronConfig, defaultAgentId: opts.defaultAgentId },
+    );
+  } catch {
+    return false;
+  }
+  return !describeCronHostExecutionRestriction(candidate, opts.hostExecutionDisabled);
 }
 
 /** Converges the declared schedule, payload, delivery, and display label only. */
@@ -548,6 +584,7 @@ export function applyDeclarativeJobSpec(
   }
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyDeclaresToolsAllow = input.payload.toolsAllow !== undefined;
+  const previousRevision = job.state.scriptOffer && resolveCronJobConfigRevision(job);
   const previousToolsAllow = job.payload.toolsAllow;
   const previousToolsAllowIsDefault = job.payload.toolsAllowIsDefault;
   // Name, session routing, owner, and retention remain outside declaration
@@ -644,4 +681,7 @@ export function applyDeclarativeJobSpec(
     },
     opts.configuredChannels,
   );
+  if (previousRevision && previousRevision !== resolveCronJobConfigRevision(job)) {
+    delete job.state.scriptOffer;
+  }
 }

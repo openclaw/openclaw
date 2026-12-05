@@ -1,6 +1,5 @@
 import { validateCronRunsParams } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
-import { resolveScheduledPrincipal } from "../../cron/execution-context.js";
 import {
   cronRunRecordToScriptEvidence,
   cronRunRecordToRunLogEntry,
@@ -219,21 +218,8 @@ export const cronRunsHandler: GatewayRequestHandler = async (options) => {
           return entry ? [{ entry, evidence: cronRunRecordToScriptEvidence(record) }] : [];
         }),
       );
-      if (offer) {
-        // The headless script executor cannot inherit a child's workspace, sandbox or lifetime.
-        // This limits equivalence offers, not scripts an operator explicitly authors.
-        const principal = resolveScheduledPrincipal(job, {
-          trigger: "cron",
-          agentId: job.agentId ?? "",
-        });
-        if (
-          !("error" in principal) &&
-          principal.kind !== "parent" &&
-          context.cron.acceptsScriptPayload(job, offer.script)
-        ) {
-          scriptOffer = offer;
-        }
-      }
+      scriptOffer =
+        offer && context.cron.acceptsScriptPayload(job, offer.script) ? offer : undefined;
     }
     // A concurrently removed run or revoked session can shorten this page; refresh fills it.
     respond(

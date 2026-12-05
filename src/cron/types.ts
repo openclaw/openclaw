@@ -526,6 +526,7 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
+    | "scriptOffer"
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
