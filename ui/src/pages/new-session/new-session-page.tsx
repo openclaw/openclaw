@@ -23,6 +23,7 @@ import {
   resolveLobsterPetMode,
   resolveLobsterRunOutcome,
 } from "../../components/lobster-pet-contract.ts";
+import type { PickerInteractionHandle } from "../../components/select-picker-types.ts";
 import { SessionBackgroundLayoutScope } from "../../components/session-background-layout-context.tsx";
 import { SessionBackgroundView } from "../../components/session-background-view.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -34,11 +35,11 @@ import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createMediaQuerySource } from "../../lib/reactive/platform.ts";
-import { projectOwner } from "../../lib/reactive/projection.ts";
 import "../../styles/chat/composer.css";
 import "../../styles/chat/composer-surface.css";
 import "../../styles/new-session.css";
 import "../../styles/new-session-attachment-panel.css";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge } from "../../lib/solid-bridge.ts";
 import { focusChatComposerFromKeydown } from "../chat/chat-pane-shared.ts";
 import { chatStartupStatusLabel } from "../chat/chat-run-startup.ts";
@@ -46,6 +47,7 @@ import { ChatPermissionPicker } from "../chat/components/chat-permission-picker.
 import { installChatComposerPickerDismissal } from "../chat/components/chat-picker-overlay.ts";
 import { ComposerDictationStatus } from "../chat/components/chat-voice-activity.tsx";
 import { DirectDictationView } from "../chat/components/direct-dictation-view.tsx";
+import { DraftAgentArc } from "./agent-arc.tsx";
 import { CatalogBar } from "./catalog-target-view.tsx";
 import * as catalog from "./catalog-target.ts";
 import { NewSessionComposerTextareaContext } from "./composer-textarea-context.ts";
@@ -113,6 +115,7 @@ const pageOwners = new WeakMap<PageHost, NewSessionPageOwner>();
 const renderedPages = new WeakSet<PageHost>();
 
 function DraftAgentSelect(props: {
+  interactionRef?: (picker: PickerInteractionHandle | undefined) => void;
   page: () => NewSessionPageOwner;
   ref?: (element: HTMLSpanElement) => void;
 }) {
@@ -121,6 +124,7 @@ function DraftAgentSelect(props: {
   return (
     <Show when={place().agents().length > 1}>
       <AgentSelect
+        interactionRef={props.interactionRef}
         ref={(node) => {
           props.page().agentPicker = node;
           props.ref?.(node);
@@ -518,10 +522,16 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
   return (
     <Show when={initialConnectionReady()}>
       {(_ready) => {
+        const [picker, setPicker] = createSignal<PickerInteractionHandle>();
+        let name: HTMLDivElement | undefined;
+        const bindName = (element: HTMLDivElement) => (name = element);
         const assistantNameControl = children(() => (
           <Show when={!catalog.isTarget(page().data) && page().place.agents().length > 1}>
-            <DraftAgentSelect page={page} />
+            <DraftAgentSelect page={page} interactionRef={setPicker} />
           </Show>
+        ));
+        const assistantAvatarControl = children(() => (
+          <DraftAgentArc page={page} picker={picker()} nameElement={() => name} />
         ));
         const welcomeHint = children(() => (
           <DraftWelcomeHint page={page()} open={noteOpen()} setOpen={setNoteOpen} />
@@ -570,8 +580,13 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
                     fallback={
                       <DraftWelcome
                         sessions={page().context?.sessions}
-                        options={{ ...page().welcomeOptions(), hint: welcomeHint() }}
+                        options={{
+                          ...page().welcomeOptions(),
+                          hint: welcomeHint(),
+                          assistantNameRef: bindName,
+                        }}
                         assistantNameControl={assistantNameControl()}
+                        assistantAvatarControl={assistantAvatarControl()}
                         composer={<Draft />}
                       />
                     }
