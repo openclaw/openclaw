@@ -233,6 +233,7 @@ function hasIndependentTransientMessage(
 export function classifyFailoverSignalCore(
   signal: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
+  matchesRequestScopedPaymentError?: (provider: string, signal: FailoverSignal) => boolean,
 ): FailoverClassification | null {
   if (signal.code === LOCAL_SERVICE_ERROR_CODE) {
     // The local provider needs setup/recovery; another configured route may work.
@@ -242,6 +243,14 @@ export function classifyFailoverSignalCore(
     return null;
   }
   const inferredStatus = inferSignalStatus(signal);
+  if (
+    inferredStatus === 402 &&
+    signal.provider &&
+    (signal.errorType || (signal.code && signal.code !== "402")) &&
+    matchesRequestScopedPaymentError?.(signal.provider, signal)
+  ) {
+    return { kind: "reason", reason: "format", sameModelRetry: false };
+  }
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const messageClassification = signal.message
     ? classifyFailoverClassificationFromMessage(signal.message, signal.provider, signal.errorType)

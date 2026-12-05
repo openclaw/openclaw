@@ -36,6 +36,33 @@ const validationError = {
 };
 
 describe("failover classification", () => {
+  it("keeps only an explicitly matched 402 local to the request", () => {
+    const providerPlugin = {
+      id: "proxy",
+      classifyFailoverReason: () => "format" as const,
+      matchesRequestScopedPaymentError: ({ code }: { code?: string }) =>
+        code === "user_budget_exceeded",
+    };
+    const signal = {
+      provider: "proxy",
+      message: "402: Payment Required: try your request again",
+      code: "user_budget_exceeded",
+    };
+    const classification = classifyFailoverSignal(signal, { providerPlugin });
+    expect(classification).toMatchObject({ kind: "reason", reason: "format" });
+    expect(shouldRetryFailoverSignal({ classification, signal })).toBe(false);
+    expect(
+      classifyFailoverSignal(
+        { ...signal, status: 402, code: "insufficient_quota" },
+        { providerPlugin },
+      ),
+    ).toEqual({ kind: "reason", reason: "billing" });
+    expect(classifyFailoverSignal({ ...signal, status: 402 }, noPlugin)).toEqual({
+      kind: "reason",
+      reason: "billing",
+    });
+  });
+
   it.each([
     "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
     "CUDA out of memory. Tried to allocate 512 MiB",
