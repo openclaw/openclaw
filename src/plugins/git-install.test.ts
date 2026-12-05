@@ -153,6 +153,12 @@ async function installWithSecurityEvents(options: Parameters<typeof installPlugi
 }
 
 describe("parseGitPluginSpec", () => {
+  it.each([undefined, "feature/foo"])("keeps the scoped checkout when the ref is %s", (ref) => {
+    const repo = "./checkouts/@acme/demo";
+    const spec = ref ? `${repo}@${ref}` : repo;
+    expect(expectParsedGitSpec(`git:${spec}`)).toMatchObject({ url: path.resolve(repo), ref });
+  });
+
   it.each(["./my-plugin", "../my-plugin"])("resolves %s from the caller's directory", (repo) => {
     expect(expectParsedGitSpec(`git:${repo}@v1`)).toMatchObject({
       url: path.resolve(repo),

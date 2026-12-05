@@ -35,9 +35,8 @@ function splitGitSpecRef(input: string): { base: string; ref?: string } {
     const base = input.slice(0, atIndex);
     const ref = normalizeOptionalString(input.slice(atIndex + 1));
     if (
-      process.platform === "win32" &&
-      (isLocalGitPath(base) || /^file:\/\//i.test(base)) &&
-      /[\\/]$/.test(base)
+      (base.endsWith("/") || base.endsWith(path.sep)) &&
+      (isLocalGitPath(base) || /^file:\/\//i.test(base))
     ) {
       continue;
     }
