@@ -10,7 +10,7 @@ import type {
 import { resolveOpenProviderRuntimeGroupPolicy } from "openclaw/plugin-sdk/runtime-group-policy";
 import type { NormalizedAllowFrom } from "./bot-access.js";
 
-type TelegramGroupBaseBlockReason =
+export type TelegramGroupBaseBlockReason =
   | "group-disabled"
   | "topic-disabled"
   | "group-override-unauthorized";
@@ -47,7 +47,7 @@ export const evaluateTelegramGroupBaseAccess = (params: {
   return { allowed: true };
 };
 
-type TelegramGroupPolicyBlockReason =
+export type TelegramGroupPolicyBlockReason =
   | "group-policy-disabled"
   | "group-policy-allowlist-no-sender"
   | "group-policy-allowlist-empty"
