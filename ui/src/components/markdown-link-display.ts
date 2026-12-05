@@ -59,9 +59,9 @@ const linkReaderDisplays = new WeakMap<
   { read: () => ChatLinkDisplay | undefined; write: (value: ChatLinkDisplay) => void }
 >();
 
-function linkDisplayKey(target: HTMLElement): string | undefined {
+function linkDisplayIdentity(target: HTMLElement): { key: string; replaces?: string } | undefined {
   if (target.dataset.sessionKey && !target.dataset.sessionHref) {
-    return `session:${target.dataset.sessionKey}`;
+    return { key: `session:${target.dataset.sessionKey}` };
   }
   const raw = target.dataset.sessionHref ?? target.getAttribute("href");
   const url = raw ? URL.parse(raw, globalThis.location.href) : null;
@@ -80,7 +80,9 @@ function linkDisplayKey(target: HTMLElement): string | undefined {
   const session =
     url.search &&
     releasedSessionQuery(url, resolveControlUiPaths(location.pathname)[0])?.sessionKey;
-  return session ? `${key}?session=${encodeURIComponent(session)}` : key;
+  return session
+    ? { key: `${key}?session=${encodeURIComponent(session)}`, replaces: key }
+    : { key };
 }
 
 export function registerSessionTitleTarget(
@@ -88,11 +90,13 @@ export function registerSessionTitleTarget(
   label: HTMLElement,
   display?: ChatRowDisplay,
 ): () => void {
-  const key = display && linkDisplayKey(target);
+  const { key, replaces } = (display && linkDisplayIdentity(target)) ?? {};
   const read = () => (key ? display?.read()?.facts?.links?.[key] : undefined);
   const write = (value: ChatLinkDisplay) => {
-    const previous = read();
+    const saved = display?.read()?.facts?.links;
+    const previous = key ? saved?.[key] : undefined;
     if (
+      !(replaces && saved?.[replaces]) &&
       previous?.title === value.title &&
       previous?.badge?.label === value.badge?.label &&
       previous?.badge?.tone === value.badge?.tone
@@ -101,9 +105,13 @@ export function registerSessionTitleTarget(
     }
     if (
       key &&
-      (!target.classList.contains("markdown-github-item") || linkDisplayKey(target) === key)
+      (!target.classList.contains("markdown-github-item") ||
+        linkDisplayIdentity(target)?.key === key)
     ) {
-      const links = { ...display?.read()?.facts?.links };
+      const links = { ...saved };
+      if (replaces) {
+        delete links[replaces];
+      }
       if (value.title || value.badge) {
         links[key] = value;
       } else {

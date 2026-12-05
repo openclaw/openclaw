@@ -5,8 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import type { ChatRowDisplayFacts } from "../lib/chat/row-display-facts.ts";
 import { MarkdownDomReconciler } from "../lib/markdown-dom-reconciler.ts";
+import {
+  cacheChatSessionSnapshot,
+  createChatDisplayFacts,
+  type ChatMessageCache,
+} from "../pages/chat/session-message-cache.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { renderSolidRef } from "../test-helpers/render-solid-ref.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
@@ -554,45 +558,62 @@ describe("SessionLinkTitler", () => {
 });
 
 describe("producer-owned session titles", () => {
-  it("restores each linked chat's title when the same message remounts offline", async ({
-    onTestFinished,
-  }) => {
-    const rows = [row("Design notes"), row("Release checklist", "agent:main:release")];
-    const provider = Object.assign(
-      document.createElement("openclaw-session-progress-hovercard-provider"),
-      {
-        context: sessionContext(rows),
-      },
-    );
-    document.body.append(provider);
-    onTestFinished(() => provider.remove());
-    const facts: ChatRowDisplayFacts = {};
-    const display = {
-      read: () => ({ scope: "message", facts }),
-      write: (update: Partial<ChatRowDisplayFacts>) => Object.assign(facts, update),
-    };
-    const html = toSanitizedMarkdownHtml(
-      rows.map(({ key }) => `[Chat](/chat?session=${key}&token=private-value)`).join(" "),
-      { sessionLinks: true },
-    );
-    for (const host of [
-      provider.appendChild(document.createElement("div")),
-      document.createElement("div"),
-    ]) {
-      const markdown = new MarkdownDomReconciler(host, (target, label) =>
-        registerSessionTitleTarget(target, label, display),
+  it.for([1, 2])(
+    "restores %i chat titles alongside other cached links",
+    async (count, { onTestFinished }) => {
+      const rows = [row("Design notes"), row("Release checklist", "agent:main:release")].slice(
+        0,
+        count,
       );
-      markdown.updateHtml(html);
-      await vi.waitFor(() =>
-        expect([...host.querySelectorAll("a")].map((a) => a.textContent)).toEqual([
-          "Design notes",
-          "Release checklist",
+      const provider = Object.assign(
+        document.createElement("openclaw-session-progress-hovercard-provider"),
+        {
+          context: sessionContext(rows),
+        },
+      );
+      document.body.append(provider);
+      onTestFinished(() => provider.remove());
+      const cache: ChatMessageCache = new Map();
+      const target = { sessionKey: SESSION_KEY, assistantAgentId: "main" };
+      const others = Object.fromEntries(
+        Array.from({ length: 8 - count }, (_, i) => [
+          `session:agent:main:other-${i}`,
+          { title: `Other ${i}` },
         ]),
       );
-      markdown.dispose();
-    }
-    expect(JSON.stringify(facts)).not.toContain("private-value");
-  });
+      const oldKey = `session:${location.origin}/chat`;
+      cacheChatSessionSnapshot(cache, target, target, {
+        messages: [{ role: "user", content: "links", __openclaw: { id: "message" } }],
+        sessionId: "saved",
+        pagination: { hasMore: false },
+        rowDisplay: { message: { links: { ...others, [oldKey]: { title: "Stale title" } } } },
+      });
+      const display = createChatDisplayFacts(cache, target, target).forRow("message")!;
+      const html = toSanitizedMarkdownHtml(
+        rows.map(({ key }) => `[Chat](/chat?session=${key}&token=private-value)`).join(" "),
+        { sessionLinks: true },
+      );
+      for (const host of [
+        provider.appendChild(document.createElement("div")),
+        document.createElement("div"),
+      ]) {
+        const markdown = new MarkdownDomReconciler(host, (anchor, label) =>
+          registerSessionTitleTarget(anchor, label, display),
+        );
+        markdown.updateHtml(html);
+        await vi.waitFor(() =>
+          expect([...host.querySelectorAll("a")].map((a) => a.textContent)).toEqual(
+            rows.map((r) => r.displayName),
+          ),
+        );
+        markdown.dispose();
+      }
+      const links = display.read()?.facts?.links;
+      expect(links).toMatchObject(others);
+      expect(Object.keys(links ?? {})).not.toContain(oldKey);
+      expect(JSON.stringify(links)).not.toContain("private-value");
+    },
+  );
 
   it("titles late Markdown links across provider remounts and retires a removed pending target", async ({
     onTestFinished,
