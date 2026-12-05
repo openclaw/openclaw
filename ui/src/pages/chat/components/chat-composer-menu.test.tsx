@@ -290,7 +290,7 @@ it("retains the focused capability row and management link through catalog refre
   await import("./chat-composer-plus-menu-subview.tsx");
   await waitForSolid(() => expect(checkbox("Focused skill")).toBeTruthy());
   for (const [name, description] of [
-    ["Broken", "Missing dependencies"],
+    ["Broken", "This skill’s requirements aren’t met."],
     ["Private", "Not available for this agent"],
   ]) {
     expect(

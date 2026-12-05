@@ -61,7 +61,7 @@ const catalog = {
         skillsLoadFailed: "Couldn’t load skills. Try again.",
         noSkills: "No skills available.",
         noConnectors: "No MCP servers configured.",
-        depsMissing: "Missing dependencies",
+        depsMissing: "This skill’s requirements aren’t met.",
         skillBlocked: "Not available for this agent",
         offlineBlocked: registerChatComposerEnglish.catalog.chat.composer.menu.offlineBlocked,
         adminBlocked: registerChatComposerEnglish.catalog.chat.composer.menu.adminBlocked,
