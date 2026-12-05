@@ -490,12 +490,12 @@ describe("applyAgentToolSurfaceCatalog", () => {
     const result = applyAgentToolSurfaceCatalog({
       tools: [
         ...createToolSearchTools({ config, catalogRef, executeTool }),
-        pluginTool("zeta", "zeta_second", 1_000, 1),
-        pluginTool("zeta", "zeta_first", 1_000, 0),
-        pluginTool("alpha", "alpha_third", 9_000, 2),
-        pluginTool("alpha", "alpha_second", 5_000, 1),
-        pluginTool("alpha", "alpha_first", 12_000, 0),
-        pluginTool("beta", "beta_big", 11_500),
+        pluginTool("zeta", "zeta_second", 300, 1),
+        pluginTool("zeta", "zeta_first", 300, 0),
+        pluginTool("alpha", "alpha_third", 3_000, 2),
+        pluginTool("alpha", "alpha_second", 1_600, 1),
+        pluginTool("alpha", "alpha_first", 4_000, 0),
+        pluginTool("beta", "beta_big", 3_800),
         createStubTool("plugin_default"),
       ],
       config,

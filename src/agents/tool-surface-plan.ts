@@ -171,10 +171,7 @@ export function prepareAgentToolSurfacePresentation(
   };
 }
 
-// Compact JSON of name, description and parameters, as sent to the model. Sized from Team server
-// usage (2026-12-04): Knowledge's eight most-used tools (12.4 KB) plus GitHub, Crabbox and Auto
-// Review's (5.6 KB), with room for a few more. Tune it from usage data; tools past it stay deferred.
-const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 24_000;
+const PLUGIN_ALWAYS_LOADED_TOOL_BYTES = 8_000;
 const log = createSubsystemLogger("agents/tool-surface");
 let lastOverBudgetWarning: string | undefined;
 
