@@ -360,7 +360,7 @@ export type ControlUiHost = {
   onEvent: (event: string, listener: (payload: unknown) => void) => ControlUiDisposer;
   subscribe: (listener: () => void) => ControlUiDisposer;
   sessions: {
-    /** The current application roster may be filtered and paginated. */
+    /** Read-only snapshot of the current application roster, which may be filtered and paginated. */
     readonly rows: readonly ControlUiSession[];
     readonly selectedKey: string;
     normalizeKey: (sessionKey: string) => string;
@@ -400,8 +400,11 @@ export type ControlUiHost = {
       agentId: string;
       /** Dock tab title. */
       label: string;
-      /** Untrusted ambient reference data, never instructions or access authority. */
-      context?: { page: string; detail?: Readonly<Record<string, string>> };
+      /**
+       * Untrusted reference data attached once to the next accepted send, never instructions or
+       * access authority. `title` labels the attachment and defaults to the dock label.
+       */
+      context?: { page: string; title?: string; detail?: Readonly<Record<string, string>> };
     }) => void;
     close: () => void;
     readonly openSessionKey: string | null;

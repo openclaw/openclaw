@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderMarkdownMath } from "./markdown-math.runtime.ts";
-import { markdownVisibleText } from "./markdown-visible-text.ts";
-import { htmlFragment } from "./markdown.test-support.ts";
+import { markdownVisibleTexts } from "./markdown-visible-text.ts";
+import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 describe("LaTeX", () => {
   it.each([
@@ -25,10 +25,23 @@ describe("LaTeX", () => {
   );
 
   it("keeps math source searchable as visible text", () => {
-    const text = markdownVisibleText({}, "Solve \\(x^2\\) today.\n\n$$\n\\frac{1}{2}\n$$\n\nDone.");
+    const [text] = markdownVisibleTexts(
+      {},
+      "Solve \\(x^2\\) today.\n\n$$\n\\frac{1}{2}\n$$\n\nDone.",
+    );
 
     expect(text).toContain("Solve x^2 today.");
     expect(text).toMatch(/\\frac\{1\}\{2\}\n+Done\./u);
+  });
+
+  it("keeps an outdented heading outside a list item's open equation", () => {
+    const source = "- $$\n\n# Keep this heading\n\n$$";
+    for (const html of [
+      toSanitizedMarkdownHtml(source),
+      toStreamingMarkdownParts(source).join(""),
+    ]) {
+      expect(htmlFragment(html).querySelector("h1")?.textContent).toBe("Keep this heading");
+    }
   });
 
   it("keeps math-looking code literal", () => {

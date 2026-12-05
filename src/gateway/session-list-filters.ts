@@ -114,6 +114,10 @@ export type SessionListFilterParams = {
   involvingActorId?: string;
   ownerFirstActorId?: string;
   projectActiveRun?: SessionListActiveRunProjector;
+  subagentViewFor?: (
+    key: string,
+    includeDisplayDeadline?: boolean,
+  ) => { view: NonNullable<SessionsListParams["subagentView"]>; expiresAt: number } | undefined;
   involvementKeys: (profileId: string, personal: boolean) => ReadonlySet<string>;
 };
 
@@ -367,7 +371,7 @@ export function filterSessionEntries(
         }
         // Derived model aliases are not agent-key matches.
         if (!search.startsWith("agent:")) {
-          const subagentRun = getRowContext().subagentRuns.getDisplaySubagentRun(storeKey);
+          const subagentRun = getRowContext().subagentRuns.getSessionDisplayFacts(storeKey);
           // These are exactly the persisted inputs consumed by the identity resolver.
           const modelKey = JSON.stringify([
             "resolved",
@@ -426,6 +430,13 @@ export function filterSessionEntries(
       ? params.involvementKeys(profileRelation.profileId, false)
       : undefined;
 
+  // Activity pages run newest first. Partition scans can visit newer rows later.
+  // A snoozed personal pin can set the next refresh even after its session ages out.
+  const canStopAtExpiredActivity =
+    window !== undefined &&
+    params.entriesSorted === true &&
+    opts.sortBy === "activity" &&
+    !params.personalPins?.size;
   for (const pair of candidateEntries) {
     const key = pair[0];
     const entry = pair[1];
@@ -488,6 +499,14 @@ export function filterSessionEntries(
         continue;
       }
     }
+    if (opts.subagentView) {
+      const work = params.subagentViewFor?.(key);
+      // A deadline also moves a readable row into the complementary window.
+      activityExpiresAt = Math.min(activityExpiresAt, work?.expiresAt ?? Infinity);
+      if (work?.view !== opts.subagentView) {
+        continue;
+      }
+    }
     if (
       entry.snoozedUntil !== undefined &&
       entry.snoozedUntil > now &&
@@ -511,6 +530,9 @@ export function filterSessionEntries(
         opts.sortBy === "activity" ? sessionActivityTimestamp(entry) : (entry.updatedAt ?? 0);
       const expiresAt = activity + activeMinutes * 60_000;
       if (expiresAt < now) {
+        if (canStopAtExpiredActivity) {
+          break;
+        }
         continue;
       }
       // Facets include candidates absent from the selected person or returned page.
@@ -655,62 +677,4 @@ export function filterSessionEntries(
         }
       : {}),
   };
-}
-
-/** Open membership is metadata; running state is read from the current runtime owners. */
-export function projectSessionOwnerRunningCounts(
-  params: SessionListFilterParams,
-  selection: SessionEntrySelection,
-  activeRunCandidateKeys?: () => ReadonlySet<string> | undefined,
-): SessionEntrySelection {
-  if (!selection.ownerSessionCounts || !selection.ownerSessionProfiles) {
-    return selection;
-  }
-  const counts = new Map(
-    selection.ownerSessionCounts.map((count) => [count.profileId, { ...count, running: 0 }]),
-  );
-  const context = params.getRowContext();
-  const activeRequesters = context.subagentRuns.activeRequesterSessionKeys();
-  const projected = context.projectedSubagentActivity;
-  const increment = (key: string) => {
-    const profileId = selection.ownerSessionProfiles!.get(key);
-    if (profileId !== undefined) {
-      counts.get(profileId)!.running += 1;
-    }
-  };
-  const project = (key: string) => {
-    if (!selection.ownerSessionProfiles!.has(key)) {
-      return;
-    }
-    const target = params.getTarget(key);
-    if (!target) {
-      return;
-    }
-    const storeKey = target.storeKey ?? key;
-    const active = params.projectActiveRun?.(key, target.entry, target.agentId);
-    if (
-      (active?.active === true && active.status !== "queued") ||
-      activeRequesters.has(storeKey) ||
-      projected?.has(storeKey)
-    ) {
-      increment(key);
-    }
-  };
-  if (params.opts.activeOnly) {
-    // Active-only sentinel keys are qualified by agent; the selected rows own that mapping.
-    selection.ownerSessionProfiles.forEach((_, key) => project(key));
-  } else {
-    activeRequesters.forEach(increment);
-    projected?.forEach((key) => {
-      if (!activeRequesters.has(key)) {
-        increment(key);
-      }
-    });
-    activeRunCandidateKeys?.()?.forEach((key) => {
-      if (!activeRequesters.has(key) && !projected?.has(key)) {
-        project(key);
-      }
-    });
-  }
-  return { ...selection, ownerSessionCounts: [...counts.values()] };
 }

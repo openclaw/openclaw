@@ -213,6 +213,22 @@ describe("cli session history", () => {
     });
   });
 
+  it("merges a path-referenced image turn whose local row has no media facts", () => {
+    const timestamp = Date.parse("2026-12-01T01:00:00.000Z");
+    const localEntryId = "local-image-path";
+    // A prompt that names a local image by path is stored as plain text: no
+    // persisted media fact, yet the CLI runner still tags the turn with a
+    // correlation block. The imported row must fold into this local turn rather
+    // than duplicate it (media prompts skip the text fallback).
+    const localMessage = user("look at /tmp/shot.png", timestamp, { id: localEntryId });
+    const importedMessage = user(
+      `look at /tmp/shot.png\n\n${imagePrompt(localEntryId)}`,
+      timestamp + 1_500,
+      cliMeta("image-path"),
+    );
+    expectDeduped(localMessage, importedMessage);
+  });
+
   it.each([
     {
       name: "recovers the current user text from legacy reseed envelopes",
@@ -629,6 +645,48 @@ describe("cli session history", () => {
       }
     },
   );
+
+  it("gives native rows the run of the local turn whose prompt they answer", async () => {
+    const toolTurn = (id: string) => [
+      {
+        type: "assistant",
+        uuid: `${id}-call`,
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", id, name: "mcp__openclaw__sessions_yield", input: {} }],
+        },
+      },
+      {
+        type: "user",
+        uuid: `${id}-result`,
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: id, content: "{}" }],
+        },
+      },
+    ];
+    const { messages } = await readBoundHistory(
+      [
+        { type: "user", uuid: "prompt", message: { role: "user", content: "Spawn and yield" } },
+        // Skill context arrives as a meta row inside the same turn.
+        claudeUser("Base directory for this skill", {
+          isMeta: true,
+          sourceToolUseID: "toolu_skill",
+        }),
+        ...toolTurn("asked"),
+        // A synthetic wake opens a turn no local row owns.
+        { type: "user", uuid: "wake", isMeta: true, message: { role: "user", content: "Woke" } },
+        ...toolTurn("woken"),
+      ],
+      [user("Spawn and yield", undefined, { idempotencyKey: "run-1:user" })],
+    );
+    expect(messages.map((message) => readRecord(message)["__openclaw"])).toEqual([
+      expect.objectContaining({ idempotencyKey: "run-1:user", externalId: "prompt" }),
+      expect.objectContaining({ externalId: "asked-call", runId: "run-1" }),
+      expect.not.objectContaining({ runId: expect.anything() }),
+    ]);
+    expect(JSON.stringify(messages)).not.toContain("turnExternalId");
+  });
 });
 
 it("keeps lone surrogates distinct from replacement characters in SQLite match keys", () => {

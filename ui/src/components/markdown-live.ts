@@ -56,6 +56,7 @@ export function toStreamingMarkdownDomParts(
   if (renderOptions.humanMentions.length) {
     return partitionMarkdownHtml(toSanitizedMarkdownHtml(markdownLocal, options), streamKey);
   }
+  renderOptions.hexPalette = "stream";
   const rawInput = normalizeStreamingMarkdownInput(markdownLocal, streamKey);
   if (isMarkdownBlockArtText(rawInput)) {
     return ["", renderSanitizedMarkdown(rawInput, renderOptions)];

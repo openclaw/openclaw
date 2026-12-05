@@ -29,7 +29,6 @@ export type LogLike = {
 };
 
 export type EmbeddedRunAuthControllerParams = {
-  authProfileBinding?: RunEmbeddedAgentParams["authProfileBinding"];
   config: RunEmbeddedAgentParams["config"];
   agentDir: string;
   workspaceDir: string;

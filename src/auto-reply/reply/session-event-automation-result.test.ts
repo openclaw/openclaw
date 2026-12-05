@@ -49,6 +49,7 @@ import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
 } from "../../gateway/openclaw-id/tunnel-principal.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
@@ -186,6 +187,7 @@ it.for(["resume", "cancel", "membership removal"] as const)(
           await replaceSessionEntry(scope, {
             sessionId: "provider-wait",
             lifecycleRevision: "original",
+            ...(member ? { sandbox: "required" as const } : {}),
             permissionMode: "full",
             updatedAt: Date.now(),
           });
@@ -607,6 +609,79 @@ it.for([
   },
 );
 
+it.for(["nested", "direct", "unrelated"] as const)(
+  "records %s failure without expanding private causes or chat text",
+  async (source, { signal }) => {
+    await withOpenClawTestState(
+      { label: "automation-account-refusal", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const cfg = completionConfig(state.workspaceDir);
+        setRuntimeConfigSnapshot(cfg);
+        await state.writeConfig(cfg);
+        openOpenClawStateDatabase();
+        const scope = { agentId: "main", sessionKey: "agent:main:automation-account-refusal" };
+        const sessionId = "automation-account-refusal-session";
+        await replaceSessionEntry(scope, {
+          sessionId,
+          updatedAt: Date.now(),
+          permissionMode: "full",
+        });
+        const accountRefusal = new OperatorRefusalError("automation-account-missing", {
+          action: "run this automation",
+        });
+        const refusal =
+          source === "unrelated"
+            ? new Error("Synthetic outer failure", {
+                cause: new Error("Synthetic private nested detail"),
+              })
+            : source === "nested"
+              ? new Error("Synthetic wrapper", { cause: accountRefusal })
+              : accountRefusal;
+        model.mockReset().mockImplementation(async (params) => {
+          await admitModelTurn(params);
+          throw refusal;
+        });
+        try {
+          const outcome = await runGatewayCronSessionEvent(
+            {
+              occurrence: TEST_SCHEDULED_OCCURRENCE,
+              job: makeCronJob({
+                id: "account-refusal-job",
+                agentId: "main",
+                sessionTarget: `session:${scope.sessionKey}`,
+                delivery: { mode: "none" },
+                payload: { kind: "agentTurn", message: "Supervise the synthetic work." },
+              }),
+              text: "Supervise the synthetic work.",
+              admissionSource: "operator-schedule",
+              deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
+              abortSignal: signal,
+              assertCurrent() {},
+            },
+            createGatewayCronTargetResolver(state.env, { warn() {} }).resolveCronTarget,
+          );
+          expect(outcome.status).toBe("error");
+          expect(outcome.error).toContain(
+            source === "unrelated" ? refusal.message : accountRefusal.message,
+          );
+          expect(outcome.error).not.toContain("Synthetic private nested detail");
+          if (source !== "unrelated") {
+            expect(outcome.diagnostics?.summary).toContain(accountRefusal.message);
+          }
+          const transcript = JSON.stringify(
+            (await loadTranscriptEvents({ ...scope, sessionId })).map(readTranscriptEventMessage),
+          );
+          expect(transcript).not.toContain(accountRefusal.message);
+          expect(model).toHaveBeenCalledOnce();
+        } finally {
+          await drainGlobalSingletonLifecycleState("restart");
+          resetSystemEventsForTest();
+        }
+      },
+    );
+  },
+);
+
 it.for([
   "user",
   "caller",
@@ -647,7 +722,7 @@ it.for([
           } else if (reason === "user") {
             owner.abortByUser();
           } else if (reason === "auth-revoked") {
-            owner.abort(createChatAbortSignalReason("auth-revoked"));
+            owner.abort(createChatAbortSignalReason("auth-revoked", "rpc"));
           } else {
             owner.abort(
               reason === "timeout"
@@ -723,8 +798,10 @@ it.for([
             expect(job.state.nextRunAtMs).toBe(endedAt + (reason === "restart" ? 2_000 : 30_000));
             expect(job.state.autoDisabled).toBeUndefined();
           }
-          // A run failure records no auto-disable notice; this job has no alert route.
-          expect(deferredNotifications).toEqual([]);
+          // Only a sign-in failure tells the agent session of a job with no alert route.
+          expect(deferredNotifications.map((notice) => notice.kind)).toEqual(
+            reason === "auth-revoked" ? ["auto-disabled"] : [],
+          );
         } finally {
           await drainGlobalSingletonLifecycleState("restart");
           resetSystemEventsForTest();

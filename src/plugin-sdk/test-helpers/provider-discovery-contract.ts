@@ -133,6 +133,11 @@ async function expectSelfHostedCatalog(
   expect(discoverLocalModelsMock).toHaveBeenCalledWith({
     apiKey: provider.id === "vllm" ? "env-vllm-key" : "env-sglang-key",
     baseUrl,
+    configuredProvider: config.models?.providers?.[provider.id]
+      ? { config, id: provider.id, catalogDeclaration: config.models.providers[provider.id] }
+      : undefined,
+    env: { [`${provider.id.toUpperCase()}_API_KEY`]: `env-${provider.id}-key` },
+    signal: undefined,
     label: provider.id === "vllm" ? "vLLM" : "SGLang",
     discoverRuntimeContext: false,
   });
@@ -388,14 +393,6 @@ export function describeMinimaxProviderDiscoveryContract(
     });
 
     it("keeps portal oauth marker fallback provider-owned", async () => {
-      setProfile("minimax-portal:default", {
-        type: "oauth",
-        provider: "minimax-portal",
-        access: "access-token",
-        refresh: "refresh-token",
-        expires: Date.now() + 60_000,
-      });
-
       await expectCatalog(
         {
           provider: getProvider("minimax-portal"),

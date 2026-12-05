@@ -17,6 +17,7 @@ import type {
   ReplyBackendQueueMessageOptions,
   ReplyBackendQueueMessageResult,
 } from "../../sessions/session-controller.contracts.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
@@ -33,8 +34,8 @@ export function createSteeredCliMessageInjection(params: {
     backendResolved: Pick<PreparedCliRunContext["backendResolved"], "id">;
     beforeModelRequest?: PreparedCliRunContext["beforeModelRequest"];
   };
-  /** Native owns the steered input; tool tracking starts a new input's reply state. */
-  onInputSubmitted?: () => void;
+  /** Native owns the input. Only an inbound user message or reply can carry author proof. */
+  onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
   const queueMessage = async (
@@ -63,6 +64,7 @@ export function createSteeredCliMessageInjection(params: {
               params.context.params.config ?? {},
               params.context.params.agentId,
             ),
+            config: params.context.params.config,
             images: options?.images,
             imageOrder: options?.imageOrder,
             media: options?.media,
@@ -99,7 +101,9 @@ export function createSteeredCliMessageInjection(params: {
               assertInjectionCurrent();
               submit();
               submitted = true;
-              params.onInputSubmitted?.();
+              params.onInputSubmitted?.(
+                options?.isInboundUserMessage || options?.isInboundUserReply ? recorder : undefined,
+              );
             });
           } catch (cause) {
             // Outer source cleanup can fail after native owns input, just like admission cleanup.

@@ -22,7 +22,7 @@ const REASONING_CONTENT_REPLAY_MODEL_IDS = new Set([
   "mimo-v2.6-pro-ultraspeed",
 ]);
 
-// Access tiers do not change the upstream reasoning_content replay contract (#87575).
+// Access tiers do not change the upstream reasoning_content replay contract.
 const REASONING_CONTENT_REPLAY_TIER_SUFFIXES = ["-free", "-paid", "-trial"] as const;
 
 function stripReasoningContentReplayTierSuffix(modelId: string): string {

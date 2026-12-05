@@ -89,8 +89,9 @@ export function renderMarkdownMath(source: string, displayMode: boolean): Docume
 }
 
 export function typesetMarkdownMath(element: HTMLElement, literal: string, displayMode: boolean) {
-  const open = displayMode ? "$$" : "\\(";
-  const close = displayMode ? "$$" : "\\)";
+  const bracketed = displayMode && literal.startsWith("\\[");
+  const open = bracketed ? "\\[" : displayMode ? "$$" : "\\(";
+  const close = bracketed ? "\\]" : displayMode ? "$$" : "\\)";
   if (
     !element.isConnected ||
     element.textContent !== literal ||

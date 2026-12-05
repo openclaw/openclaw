@@ -430,9 +430,6 @@ export async function persistAbortedPartials(params: {
 }): Promise<string | undefined> {
   let warning: string | undefined;
   for (const snapshot of params.snapshots) {
-    if (snapshot.ok && snapshot.settlement.deferred) {
-      continue;
-    }
     try {
       warning = (await persistAbortedPartial({ ...params, snapshot })) ?? warning;
     } catch (error) {

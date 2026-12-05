@@ -5,6 +5,7 @@ import type { Runtime } from "./inventory-connection.ts";
 export function applyFullCronRuntime(previous: CronJob, event: Omit<Runtime, "revision">): CronJob {
   return {
     ...previous,
+    ...event.lastDelivery,
     updatedAtMs: event.job.updatedAtMs,
     state: {
       ...previous.state,
@@ -13,11 +14,13 @@ export function applyFullCronRuntime(previous: CronJob, event: Omit<Runtime, "re
       lastRunStatus: event.job.state.lastRunStatus,
       lastStatus: event.job.state.lastStatus,
       runningAtMs: event.job.state.runningAtMs,
+      oneShotEnded: event.job.state.oneShotEnded,
       autoDisabled: event.job.state.autoDisabled,
       admissionDeferred: event.job.state.admissionDeferred,
       lastDurationMs: event.job.state.lastDurationMs,
       lastMeaningfulResult: event.job.state.lastMeaningfulResult,
       lastTriggerEvalAtMs: event.job.state.lastTriggerEvalAtMs,
+      ...event.lastDelivery,
       ...(event.action === "finished"
         ? { lastError: event.error, lastDurationMs: event.durationMs }
         : {}),
@@ -39,11 +42,13 @@ export function applyCompactCronRuntime(
     lastRunAtMs: runtime.lastRunAtMs ?? null,
     lastRunStatus: runtime.lastRunStatus ?? runtime.lastStatus ?? null,
     runningAtMs: runtime.runningAtMs,
+    oneShotEnded: runtime.oneShotEnded,
     autoDisabled: runtime.autoDisabled,
     admissionDeferred: runtime.admissionDeferred,
     lastDurationMs: runtime.lastDurationMs,
     lastMeaningfulResult: runtime.lastMeaningfulResult,
     lastTriggerEvalAtMs: runtime.lastTriggerEvalAtMs,
+    ...event.lastDelivery,
     ...(event.action === "finished"
       ? { lastRunError: event.error ?? null, lastDurationMs: event.durationMs }
       : {}),

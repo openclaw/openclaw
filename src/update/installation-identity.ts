@@ -3,22 +3,49 @@ import path from "node:path";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { resolveNodeService } from "../daemon/node-service.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
+import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { resolveGatewayService } from "../daemon/service.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
-import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readPackageVersion } from "../infra/package-json.js";
-import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { detectGlobalInstallManagerForRoot } from "../infra/update-global.js";
+import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
+import {
+  prepareManagedHandoffLeaseStore,
+  resolveManagedUpdateLeaseDatabasePath,
+} from "../infra/update-managed-service-handoff-lease.js";
+import { resolveLegacyGatewayManagedUpdateLeaseDatabasePath } from "../infra/update-managed-service-handoff-legacy-store.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { readTrial, resolvePrefix } from "./store.js";
+import { resolvePrefix } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
+
+async function resolveUpdateGitCommonDir(root: string) {
+  if ((await resolveUpdateInstallKind(root)) !== "git") {
+    return undefined;
+  }
+  const git = await runCommandWithTimeout(
+    ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+    { timeoutMs: 10_000 },
+  ).catch(ignoreMissingPath);
+  return git?.code === 0 ? git.stdout.trim() : undefined;
+}
+
+/** Where the checkout lives: a Git install runs from a checkout or from a release worktree of one. */
+export async function detectUpdateInstall(
+  runningRoot: string,
+): Promise<{ kind: "git"; checkout: string } | { kind: "package" }> {
+  const dir = await resolveUpdateGitCommonDir(runningRoot);
+  if (!dir) {
+    return { kind: "package" };
+  }
+  return { kind: "git", checkout: path.basename(dir) === ".git" ? path.dirname(dir) : runningRoot };
+}
 
 export class UnverifiedForegroundUpdateOwnerError extends Error {
   override name = "UnverifiedForegroundUpdateOwnerError";
@@ -30,22 +57,21 @@ export class UnverifiedForegroundUpdateOwnerError extends Error {
   }
 }
 
+export function readPackageForwardingLauncher(root: string) {
+  return fs
+    .readFile(path.join(root, ".openclaw-launcher"), "utf8")
+    .then((marker) => fs.realpath(path.resolve(marker.trim())))
+    .catch(ignoreMissingPath);
+}
+
 /** Git releases are linked worktrees; their common directory, not their root, is stable. */
 export async function resolveUpdateInstallationIdentity(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<CheckoutIdentity> {
-  const git = await runCommandWithTimeout(
-    ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
-  ).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return undefined;
-  });
-  if (git?.code === 0) {
-    return { gitCommonDir: await fs.realpath(git.stdout.trim()) };
+  const dir = await resolveUpdateGitCommonDir(root);
+  if (dir) {
+    return { gitCommonDir: await fs.realpath(dir) };
   }
   const canonicalRoot = await fs.realpath(root);
   const prefix = await fs.realpath(resolvePrefix(env)).catch((error: unknown) => {
@@ -55,15 +81,7 @@ export async function resolveUpdateInstallationIdentity(
     return path.resolve(resolvePrefix(env));
   });
   // Package releases and their original forwarding installation share the launcher's slot.
-  const launcher = await fs
-    .readFile(path.join(root, ".openclaw-launcher"), "utf8")
-    .then((marker) => fs.realpath(path.resolve(marker.trim())))
-    .catch((error: unknown) => {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      return undefined;
-    });
+  const launcher = await readPackageForwardingLauncher(root);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
   const managed =
     (release.length === 2 && release[0] !== ".." && release[1] === "openclaw") ||
@@ -96,16 +114,6 @@ export async function updateInstallationMismatch(
   return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${command}`;
 }
 
-/** A published release or trial keeps the resident owner, including before first activation. */
-export async function hasReleaseUpdateOwner(
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<boolean> {
-  const prefix = resolvePrefix(env);
-  return Boolean(
-    readPackageReleaseSlotSync(servingGitReleaseSlot(prefix)) || (await readTrial(prefix))?.v === 2,
-  );
-}
-
 /** A node-only package stays with its installer; no Gateway can activate a release trial. */
 export async function isNodeOnlyUpdateInstallation(
   env: NodeJS.ProcessEnv = process.env,
@@ -134,6 +142,41 @@ export async function checkUpdateInstallationSlot(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
+  const currentDatabasePath = resolveManagedUpdateLeaseDatabasePath();
+  const key = resolveUpdateInstallRoot(root);
+  for (const databasePath of [
+    currentDatabasePath,
+    resolveLegacyGatewayManagedUpdateLeaseDatabasePath(currentDatabasePath),
+  ]) {
+    if (!databasePath) {
+      continue;
+    }
+    const store = await prepareManagedHandoffLeaseStore({
+      databasePath,
+      serviceManagerEnv: resolveServiceManagerEnv(env),
+    });
+    let observed;
+    try {
+      observed = store.read(key);
+    } catch (error) {
+      if (hasErrnoCode(error, "ENOENT")) {
+        continue;
+      }
+      throw error;
+    }
+    if (observed.kind === "absent") {
+      continue;
+    }
+    const lease = observed.kind === "current" ? observed.lease : store.readLegacyParent(key);
+    if (
+      lease &&
+      (store.processState(lease.helper) === "live" || store.processState(lease.executor) === "live")
+    ) {
+      throw new Error(
+        "An in-place updater is still using this installation. Let that update finish, then retry.",
+      );
+    }
+  }
   const target = await fs
     .realpath(path.join(resolvePrefix(env), "openclaw"))
     .catch((error: unknown) => {

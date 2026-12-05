@@ -332,8 +332,12 @@ export async function ensureLlamaCppModel(params: {
       if (!params.download) {
         const repair = resolveLlamaCppMediaArtifact(localSource)
           ? " Run openclaw models auth login --provider llama-cpp --method local-media to download and verify the missing or invalid artifact."
-          : "";
-        throw new Error(`Model is not cached at ${destination}.${repair}`);
+          : " Run openclaw models auth login --provider llama-cpp --method local to download and verify the model.";
+        // An existing file reached here only after failing the size/hash checks above.
+        const problem = exists
+          ? `Model file is damaged or incomplete at ${destination}.`
+          : `Model is not cached at ${destination}.`;
+        throw new Error(`${problem}${repair}`);
       }
       await downloadVerifiedFile({
         url: artifact.url,

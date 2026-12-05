@@ -20,10 +20,12 @@ export function displayMathCloser(source: string): "$$" | "\\]" | null {
 
 function renderMath(
   source: string,
-  displayMode: boolean,
+  closer: string,
   budget: MarkdownMathBudget = { rendered: 0 },
 ): string {
-  const literal = escapeMathFallback(displayMode ? `$$${source}$$` : `\\(${source}\\)`);
+  const displayMode = closer !== "\\)";
+  const opener = closer === "\\]" ? "\\[" : displayMode ? "$$" : "\\(";
+  const literal = escapeMathFallback(opener + source + closer);
   if (budget.rendered >= MAX_MATH_EXPRESSIONS) {
     return literal;
   }
@@ -75,6 +77,9 @@ function parseDisplayMath(state: StateBlock, startLine: number, endLine: number,
   let content = "";
   for (let lineIndex = startLine; lineIndex < endLine; lineIndex += 1) {
     const firstLine = lineIndex === startLine;
+    if (!firstLine && state.sCount[lineIndex]! < state.blkIndent && !state.isEmpty(lineIndex)) {
+      return false;
+    }
     const currentStart = firstLine
       ? afterOpen
       : state.bMarks[lineIndex]! + state.tShift[lineIndex]!;
@@ -103,6 +108,7 @@ function parseDisplayMath(state: StateBlock, startLine: number, endLine: number,
     }
     const token = state.push("math_block", "div", 0);
     token.block = true;
+    token.markup = closer;
     token.content = latex;
     token.map = [startLine, lineIndex + 1];
     state.line = lineIndex + 1;
@@ -181,7 +187,7 @@ function parseInlineMath(state: StateInline, silent: boolean): boolean {
   }
   const token = state.push("math_inline", "span", 0);
   token.content = latex;
-  token.meta = { displayMode: closer !== "\\)" };
+  token.markup = closer;
   return true;
 }
 
@@ -199,9 +205,6 @@ export function installMarkdownMath(markdownParser: MarkdownIt) {
     if (!token) {
       return "";
     }
-    return (
-      renderMath(token.content, token.block || token.meta?.displayMode === true, env?.mathBudget) +
-      (token.block ? "\n" : "")
-    );
+    return renderMath(token.content, token.markup, env?.mathBudget) + (token.block ? "\n" : "");
   };
 }

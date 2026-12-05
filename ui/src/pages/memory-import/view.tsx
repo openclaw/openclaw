@@ -26,6 +26,7 @@ import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
+import { BackfillNotices } from "./backfill-notices.tsx";
 import { ImportFileLabel } from "./import-file-label.tsx";
 import "../../styles/memory-import.css";
 import type { MemoryImportViewProps } from "./view-types.ts";
@@ -83,6 +84,20 @@ function artifactLabel(item: MemoryMigrationItem): string {
   }
   const pathValue = item.target ?? item.source ?? item.id;
   return pathValue.split(/[\\/]/u).at(-1) ?? pathValue;
+}
+
+function conflictReason(item: MemoryMigrationItem): string {
+  if (item.status !== "conflict") {
+    return "";
+  }
+  switch (item.reason) {
+    case "target exists":
+      return t("memoryImport.destinationExists");
+    case "target is not a regular file":
+      return t("memoryImport.destinationNotFile");
+    default:
+      return formatUiExternalText(item.reason);
+  }
 }
 
 function Collection(props: {
@@ -148,6 +163,13 @@ function Collection(props: {
                       ? t("memoryImport.existing")
                       : item().status}
                 </span>
+                <Show when={conflictReason(item())}>
+                  {(reason) => (
+                    <small class="settings-row__value" style={{ "grid-column": "2" }}>
+                      {reason()}
+                    </small>
+                  )}
+                </Show>
               </li>
             )}
           </For>
@@ -441,7 +463,12 @@ function IntroSection(props: { view: MemoryImportViewProps }) {
         />
       }
     >
-      <Show when={props.view.agents.length > 1}>
+      <Show
+        when={
+          props.view.agents.length > 1 ||
+          (props.view.agents.length === 1 && !props.view.selectedAgentId)
+        }
+      >
         <SettingsRow
           title={t("memoryImport.agent")}
           control={
@@ -454,6 +481,7 @@ function IntroSection(props: { view: MemoryImportViewProps }) {
                 agent,
               }))}
               prop:value={props.view.selectedAgentId ?? ""}
+              prop:placeholder={t("memoryImport.chooseAgent")}
               prop:accessibleLabel={t("memoryImport.agent")}
               prop:disabled={busy()}
               prop:onSelect={props.view.onSelectAgent}
@@ -594,11 +622,10 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
                         </For>
                       </ul>
                     </Show>
-                    <Show when={result().truncated}>
-                      <InlineAlert tone="warning">
-                        {t("memoryImport.backfill.previewTruncated")}
-                      </InlineAlert>
-                    </Show>
+                    <BackfillNotices
+                      hasLegacyMatches={Boolean(result().legacyProgress?.length)}
+                      truncated={result().truncated}
+                    />
                   </div>
                 )}
               </Show>
@@ -624,6 +651,7 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
                   })}{" "}
                   · {countLabel("backfill.processedDayCount", progress().days)}
                 </span>
+                <BackfillNotices hasLegacyMatches={progress().hasLegacyMatches} />
               </div>
             )}
           </Show>
@@ -666,7 +694,9 @@ export function MemoryImport(props: MemoryImportViewProps) {
       <div class="memory-import" data-test-id="memory-import-page">
         <SettingsPage>
           <IntroSection view={props} />
-          <BackfillSection view={props} />
+          <Show when={props.selectedAgentId}>
+            <BackfillSection view={props} />
+          </Show>
           <Show when={props.error}>
             <InlineAlert tone="danger" role="alert">
               <div>{t("memoryImport.loadFailed")}</div>

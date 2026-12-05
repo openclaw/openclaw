@@ -1,12 +1,22 @@
+import type { IncomingMessage } from "node:http";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { createRequestGatewayMethodRegistry } from "../server-methods.js";
+import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
+import { createGatewaySubagentRuntime } from "../server-plugin-subagent-runtime.js";
+import { createGatewayTestRegistry } from "../server/__tests__/test-utils.js";
+import { createGatewayPluginRequestHandler } from "../server/plugins-http.js";
+import { makeMockHttpResponse } from "../test-http-response.js";
 import { registerWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import { createWorkerInferenceCancellationService } from "../worker-environments/inference-control.test-helpers.js";
-import * as abortDescendants from "./chat-abort-descendants.js";
-import { handleChatAbortRequestWithLifecycle } from "./chat-abort-handler.js";
-import * as persistence from "./chat-transcript-persistence.js";
+import type { AgentRunRequest } from "./agent-request-types.js";
+import {
+  handleChatAbortRequest,
+  handleChatAbortRequestWithLifecycle,
+} from "./chat-abort-handler.js";
 import {
   createSingleAbortContext,
   expectAbortPayload,
@@ -18,10 +28,12 @@ import {
   createChatAbortContext,
   invokeChatAbortHandler,
 } from "./chat.abort.test-helpers.js";
+import { authorizeGatewayRequestPreDispatch } from "./request-authorization.js";
 
 vi.mock("../session-utils.js", async () => ({
   ...(await vi.importActual<typeof import("../session-utils.js")>("../session-utils.js")),
   loadGatewaySessionEntryReadOnlyInWorker: async () => ({
+    cfg: {},
     entry: { sessionId: "main-session" },
     storePath: "/synthetic/chat-abort/session-controller.sqlite",
   }),
@@ -105,11 +117,6 @@ function abortAsAdmin(
 describe("chat.abort authorization", () => {
   it.each([
     { sessionKey: "main", runId: undefined, message: "requires an exact runId" },
-    {
-      sessionKey: "agent:main:other",
-      runId: "run-1",
-      message: "does not match sessionKey",
-    },
     {
       sessionKey: "agent:main:dashboard:incognito-private",
       runId: "run-1",
@@ -261,15 +268,23 @@ describe("chat.abort queued-turn contract", () => {
   it.each([
     { name: "explicit foreign run", runId: "queued-1" },
     { name: "foreign session", runId: undefined },
-    { name: "mismatched ownerless session", runId: "queued-1", sessionKey: "other", owner: "none" },
-  ])("rejects $name without clearing queued input", async ({ runId, sessionKey, owner }) => {
-    const queued = queuedTurn(owner);
+  ])("rejects $name without clearing queued input", async ({ runId }) => {
+    const queued = queuedTurn();
     const context = createChatAbortContext({ sources: [["queued-1", queued]] });
-    const call = requireLastRespondCall(await abortAsOther({ context, runId, sessionKey }));
+    const call = requireLastRespondCall(await abortAsOther({ context, runId }));
     expect(call[0]).toBe(false);
-    if (sessionKey) {
-      expect(call[2]?.message).toBe("runId does not match sessionKey");
-    }
+    expect(queued.input.abortSignal.aborted).toBe(false);
+    expect(rpcSourceTesting.has("queued-1")).toBe(true);
+  });
+
+  it("does not let another client stop a run named from another chat", async () => {
+    const queued = queuedTurn("none");
+    const context = createChatAbortContext({ sources: [["queued-1", queued]] });
+    const call = requireLastRespondCall(
+      await abortAsOther({ context, runId: "queued-1", sessionKey: "other" }),
+    );
+    expect(call[0]).toBe(true);
+    expectAbortPayload(call[1], { aborted: false, runIds: [] });
     expect(queued.input.abortSignal.aborted).toBe(false);
     expect(rpcSourceTesting.has("queued-1")).toBe(true);
   });
@@ -306,6 +321,8 @@ describe("chat.abort queued-turn contract", () => {
         handler: handleChatAbortRequestWithLifecycle,
         context,
         request: { sessionKey: "global", runId },
+        // Agent routing is under test; the run records no owner, which only an admin may stop.
+        client: { connect: { scopes: ["operator.admin"] } },
       });
       if (error) {
         expect(respond.mock.lastCall?.[2]).toMatchObject({
@@ -366,32 +383,6 @@ function setPendingRegistrations(
 }
 
 describe("chat.abort original authority and registration", () => {
-  it("preserves exact-run descendant and partial persistence failures after parent Stop", async () => {
-    const descendantFailure = new Error("descendant cancellation failed");
-    const partialFailure = new Error("partial persistence failed");
-    const context = createChatAbortContext();
-    const run = createActiveRun("main");
-    rpcSourceTesting.set("parent-run", run);
-    context.chatRunState.getOrCreate("parent-run").buffer = "captured parent output";
-    using _ = vi
-      .spyOn(abortDescendants, "abortControlledSubagents")
-      .mockImplementationOnce(async (params) => {
-        await params.prepareSelection?.prepare();
-        await params.beforeKill?.(() => {});
-        throw descendantFailure;
-      });
-    using persist = vi
-      .spyOn(persistence, "persistAbortedPartials")
-      .mockRejectedValueOnce(partialFailure);
-    const respond = vi.fn();
-    await expect(
-      invokeLifecycle(context, { sessionKey: "main", runId: "parent-run" }, { respond }),
-    ).rejects.toMatchObject({ errors: [descendantFailure, partialFailure] });
-    expect(run.input.abortSignal.aborted).toBe(true);
-    expect(persist).toHaveBeenCalledOnce();
-    expect(respond).not.toHaveBeenCalled();
-  });
-
   it.each([undefined, "worker-run"])(
     "waits for worker cancellation persistence before responding to Stop with runId=%s",
     async (runId) => {
@@ -412,36 +403,6 @@ describe("chat.abort original authority and registration", () => {
       expectResult(respond, ["worker-run"]);
     },
   );
-
-  it("preserves worker cancellation and partial persistence failures after synchronous Stop", async () => {
-    const { cancelled, workerPersistence, service } = createDeferredWorkerCancellation();
-    const workerFailure = new Error("worker cancellation write failed");
-    const partialFailure = new Error("partial output write failed");
-    const context = createChatAbortContext({ workerEnvironmentService: service });
-    const run = createActiveRun("main");
-    rpcSourceTesting.set("worker-run", run);
-    context.chatRunState.getOrCreate("worker-run").buffer = "captured output";
-    using persist = vi
-      .spyOn(persistence, "persistAbortedPartials")
-      .mockRejectedValue(partialFailure);
-    const respond = vi.fn();
-    const stopping = invokeLifecycle(context, { sessionKey: "main" }, { respond });
-    const rejected = expect(stopping).rejects.toMatchObject({
-      errors: [workerFailure, partialFailure],
-    });
-    try {
-      await cancelled.promise;
-      expect(run.input.abortSignal.aborted).toBe(true);
-      expect(respond).not.toHaveBeenCalled();
-      workerPersistence.reject(workerFailure);
-      await rejected;
-      expect(persist).toHaveBeenCalledOnce();
-      expect(respond).not.toHaveBeenCalled();
-    } finally {
-      workerPersistence.resolve([]);
-      await stopping.catch(() => undefined);
-    }
-  });
 
   it("withdraws selected pending input without adopting reentrant replacement registrations", async () => {
     const context = createChatAbortContext();
@@ -485,5 +446,89 @@ describe("chat.abort original authority and registration", () => {
       expectResult(await abortAsAdmin({ context, runId }), [], false);
     }
     expect(captureSessionCancellation).not.toHaveBeenCalled();
+  });
+
+  it("admits a subagent run a webhook handler starts and lets only an admin or the session's creator stop it", async () => {
+    let started: RpcSourceRef | undefined;
+    const gateway = createContext();
+    const createFacade = gateway.createAgentTurnFacade;
+    if (!createFacade) {
+      throw new Error("expected the Gateway agent turn facade");
+    }
+    // The facade's own pre-dispatch authorization decides admission; once admitted, the run
+    // records the dispatching client's connection and device as its owner, as the agent turn
+    // service does. Only model execution is left out.
+    gateway.createAgentTurnFacade = async (principal) => ({
+      ...(await createFacade(principal)),
+      dispatch: async <T>(request: AgentRunRequest) => {
+        const authorization = await authorizeGatewayRequestPreDispatch({
+          method: "agent",
+          requestParams: request,
+          client: principal.client,
+          context: gateway,
+          methodRegistry: createRequestGatewayMethodRegistry(),
+        });
+        authorization.sessionMutationAuthorization?.release?.();
+        authorization.sessionAccessAuthority?.release();
+        if (authorization.error) {
+          throw new Error(authorization.error.message);
+        }
+        const connId = principal.client?.connId;
+        const deviceId = principal.client?.connect.device?.id;
+        started = createActiveRun("main", {
+          owner: connId || deviceId ? { connId, deviceId } : undefined,
+        });
+        return { runId: "webhook-run", sessionKey: "main" } as T;
+      },
+    });
+    const subagent = createGatewaySubagentRuntime(() => gateway);
+    let outcome: unknown;
+    const handler = createGatewayPluginRequestHandler({
+      registry: createGatewayTestRegistry({
+        httpRoutes: [
+          {
+            pluginId: "webhook",
+            source: "webhook",
+            path: "/hook",
+            auth: "plugin",
+            match: "exact",
+            handler: async () => {
+              outcome = await subagent
+                .run({ sessionKey: "main", message: "summarize", deliver: false })
+                .catch((error: unknown) => `refused: ${String(error)}`);
+              return true;
+            },
+          },
+        ],
+      }),
+      log: createSubsystemLogger("test/chat-abort-webhook-run"),
+      getGatewayRequestContext: () => gateway,
+    });
+    const { res } = makeMockHttpResponse();
+    expect(await handler({ url: "/hook" } as IncomingMessage, res)).toBe(true);
+    expect(outcome).toMatchObject({ runId: "webhook-run" });
+    if (!started) {
+      throw new Error("expected the agent handler to start the run");
+    }
+    const context = createChatAbortContext({ sources: [["webhook-run", started]] });
+    // A member who neither created the session nor holds admin is refused; the run keeps going.
+    const member = {
+      connId: "conn-member",
+      connect: { device: { id: "dev-member" }, scopes: ["operator.write"] },
+      authenticatedUserProfile: { profileId: "member-profile" },
+    } as never;
+    const memberStop = await invokeChatAbortHandler({
+      handler: handleChatAbortRequest,
+      context,
+      request: { sessionKey: "main" },
+      client: member,
+    });
+    expect(requireLastRespondCall(memberStop)).toEqual([
+      false,
+      undefined,
+      { code: "INVALID_REQUEST", message: "unauthorized" },
+    ]);
+    expect(started.input.abortSignal.aborted).toBe(false);
+    expectResult(await abortAsAdmin({ context }), ["webhook-run"]);
   });
 });

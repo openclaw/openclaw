@@ -22,6 +22,7 @@ import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
+import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
 import { buildSystemAgentToolsMcpServerConfig } from "../../mcp/openclaw-tools-serve-config.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
 import type {
@@ -39,6 +40,7 @@ import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
+import { isAgentToolRunPolicyDenied } from "../agent-tool-availability.js";
 import { hasUsableOAuthCredential } from "../auth-profiles/credential-state.js";
 import { externalCliDiscoveryForProviderAuth } from "../auth-profiles/external-cli-discovery.js";
 import { resolveApiKeyForProfile } from "../auth-profiles/oauth.js";
@@ -80,11 +82,17 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
-import { remapSkillReferencePaths } from "../embedded-agent-runner/sandbox-skills.js";
+import { resolveImageSanitizationLimits } from "../image-sanitization.js";
+import {
+  buildCurrentTurnInstructions,
+  splitExtraSystemPrompt,
+} from "../internal-runtime-context.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { recordAdmittedModelRoutingDecision } from "../model-routing-decision.js";
-import { resolveRuntimeChannelPromptContext } from "../runtime-capabilities.js";
-import { createUnrecordedScheduledAccountRefusal } from "../scheduled-unrecorded-account.js";
+import {
+  resolveRuntimeChannelPromptContext,
+  resolveSessionPromptRoute,
+} from "../runtime-capabilities.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
@@ -147,6 +155,7 @@ import {
   composeCliPromptContext,
   buildCliCurrentPrompt,
   prepareCliPromptSources,
+  prepareCliToolResolvedPrompt,
   prepareCliSystemPrompt,
   prepareCliTurnPromptContext,
 } from "./prompt-context.js";
@@ -426,18 +435,11 @@ async function prepareCliRunContextWithinReadFence(
   // preflight, refresh, or forward OpenClaw's snapshot; the installed Claude
   // process validates and refreshes its own current login.
   const usesNativeAuthProfile =
-    backendAuthPolicy?.nativeAuthProfileIds !== undefined &&
     effectiveAuthProfileId !== undefined &&
-    backendAuthPolicy.nativeAuthProfileIds.includes(effectiveAuthProfileId);
+    backendAuthPolicy?.nativeAuthProfileIds?.includes(effectiveAuthProfileId);
   if (usesNativeAuthProfile) {
     effectiveAuthProfileId = undefined;
     authCredential = undefined;
-  } else if (params.nativeAuthOnly && effectiveAuthProfileId) {
-    throw createUnrecordedScheduledAccountRefusal({
-      runtime: backendResolved.id,
-      modelRef: `${params.modelProvider ?? params.provider}/${params.model ?? "default"}`,
-      profileId: effectiveAuthProfileId,
-    });
   } else if (
     effectiveAuthProfileId &&
     backendAuthPolicy &&
@@ -499,13 +501,17 @@ async function prepareCliRunContextWithinReadFence(
     }
   }
   const extraSystemPrompt = params.extraSystemPrompt?.trim() ?? "";
+  // A producer-marked turn section (conversation metadata, a returned session result) goes
+  // beside this turn; the session's reusable system prompt keeps only the rest.
+  const extraPrompt = splitExtraSystemPrompt(params);
+  const persistentExtraSystemPrompt = extraPrompt.persistent?.trim() ?? "";
   const bindingFacts = params.cliSessionBindingFacts;
   const bindingExtraSystemPromptStatic =
     bindingFacts?.extraSystemPromptStatic ?? params.extraSystemPromptStatic;
   const baseExtraSystemPromptHash =
     bindingExtraSystemPromptStatic !== undefined
       ? hashCliSessionText(bindingExtraSystemPromptStatic.trim() || undefined)
-      : hashCliSessionText(extraSystemPrompt);
+      : hashCliSessionText(persistentExtraSystemPrompt);
   const requireExplicitMessageTarget =
     params.requireExplicitMessageTarget ?? isSubagentSessionKey(params.sessionKey);
   const hasCliSessionBindingFacts = bindingFacts !== undefined;
@@ -536,6 +542,7 @@ async function prepareCliRunContextWithinReadFence(
     normalizeOptionalString(params.modelProvider) ??
     normalizeOptionalString(params.provider) ??
     params.provider;
+  const boundModel = { provider: modelProvider, model: modelId };
   const normalizedCatalogModel = normalizeCliModel(modelId, backendResolved.config);
   const normalizedModel =
     backendResolved.resolveModelId?.({
@@ -546,13 +553,12 @@ async function prepareCliRunContextWithinReadFence(
     fingerprint: questionFingerprint,
     bindQuestionAnswerAuthority,
     bindQuestionAnswerAuthorityForSession,
-  } = await callerToolAuthority.bindQuestions({ provider: modelProvider, model: modelId }, () =>
-    readRunOperatorAuthority(params),
-  );
+  } = await callerToolAuthority.bindQuestions(boundModel, () => readRunOperatorAuthority(params));
   if (callerToolAuthority.hasReplyOperation) {
     params = { ...params, toolAuthorityFingerprint: questionFingerprint };
   }
-  const modelDisplay = `${params.provider}/${modelId}`;
+  const selectedModel = params.requesterModel ?? boundModel;
+  const modelDisplay = `${selectedModel.provider}/${selectedModel.model}`;
   const isClaudeCli = isClaudeCliBackendId(params.provider);
   // A CLI-native alias (Claude Code's `fable`) sizes context from the model the
   // CLI's own menu resolves it to; OpenClaw keeps no alias table of its own.
@@ -648,7 +654,7 @@ async function prepareCliRunContextWithinReadFence(
   const mcpLoopbackRuntime = bundleMcpEnabled
     ? (getActiveMcpLoopbackRuntime() ?? (await mcp.startCliMcpLoopbackRuntime()))
     : undefined;
-  const { nodeWorkshopEnabled, hostOwnedTools, bridgeConfiguredMcp } =
+  const { nodeWorkshopEnabled, hostOwnedTools, nodeExec, bridgeConfiguredMcp } =
     mcp.resolveCliMcpToolOwnership(params, {
       backend: backendResolved,
       enabled: bundleMcpEnabled,
@@ -746,8 +752,9 @@ async function prepareCliRunContextWithinReadFence(
     resolveNativeMcpCapabilityProfile,
   );
   params.assertCurrent?.();
+  // The CLI runner mints its grant from these names: a tool the grant refuses is not authority.
   const hookFilteredProjectedTools = applyEmbeddedAttemptToolsAllow(
-    mcpProjection.tools,
+    mcpProjection.tools.filter((tool) => !isAgentToolRunPolicyDenied(tool)),
     promptBuildToolsAllow,
   );
   if (
@@ -832,6 +839,19 @@ async function prepareCliRunContextWithinReadFence(
     : nodeSkillWorkshop
       ? [nodeSkillWorkshop]
       : [];
+  const cliMcpSchemaHash =
+    bundleMcpEnabled &&
+    !nodeExec &&
+    canEnforceExactToolAvailability &&
+    backendResolved.id !== "claude-cli" &&
+    (params.cliMcpStartup || promptTools.some(({ name }) => name === "sessions_spawn"))
+      ? hashCliSessionText(JSON.stringify(buildMcpToolSchema(promptTools)))
+      : undefined;
+  if (params.cliMcpStartup && params.cliMcpStartup.schemaHash !== cliMcpSchemaHash) {
+    throw new Error(
+      "Cannot resume the CLI requester: its MCP tool definitions or execution host changed",
+    );
+  }
   const toolAuthorityFingerprint = params.toolAuthorityFingerprint;
   // The MCP grant below needs admitted params. Authorized enrichment itself runs after the
   // session continuity decision so it can report that decision for this same turn.
@@ -860,7 +880,10 @@ async function prepareCliRunContextWithinReadFence(
     projectNativeToolAuthority: backendResolved.projectNativeToolAuthority,
   });
   const extraSystemPromptHash = resolveCliBootstrapPromptHash({
-    baseHash: resolveCliToolAvailabilityHash(baseExtraSystemPromptHash, params.cliToolAvailability),
+    baseHash: resolveCliToolAvailabilityHash(
+      baseExtraSystemPromptHash,
+      params.cliMcpStartup?.implicit ? undefined : params.cliToolAvailability,
+    ),
     bootstrapMode,
     bootstrapTruncationNotice,
     contextFiles,
@@ -937,6 +960,8 @@ async function prepareCliRunContextWithinReadFence(
                   token: activeToken,
                   runtimeOwnerToken: mcpLoopbackRuntime.ownerToken,
                   captureKey,
+                  userTurnEntryId:
+                    params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
                   assertCurrent,
                 });
                 if (!activated) {
@@ -1307,12 +1332,17 @@ async function prepareCliRunContextWithinReadFence(
       skipSkills: nodeClaudePlacement || claudeSkillsPlugin.args.length > 0,
       moduleUrl: import.meta.url,
     });
+    const promptRoute = resolveSessionPromptRoute(params.sessionEntry?.delivery, {
+      channel: params.messageChannel ?? params.messageProvider,
+      accountId: params.agentAccountId,
+      requester: params,
+      chatType: runtimeChatType,
+    });
     const { runtimeChannel, runtimeCapabilities, customInlineButtonHint, messageToolHints } =
       resolveRuntimeChannelPromptContext({
+        ...promptRoute,
         cfg: params.config,
-        channel: skipsTurnPrefix ? undefined : (params.messageChannel ?? params.messageProvider),
-        accountId: params.agentAccountId,
-        requester: params,
+        channel: skipsTurnPrefix ? undefined : promptRoute.channel,
       });
     const operatorAuthority = readRunOperatorAuthority(params);
     const builtSystemPrompt = isSideQuestion
@@ -1326,12 +1356,12 @@ async function prepareCliRunContextWithinReadFence(
             workspaceDir,
             cwd,
             config: params.config,
-            extraSystemPrompt,
+            extraSystemPrompt: persistentExtraSystemPrompt,
             sourceReplyDeliveryMode: bindingSourceReplyDeliveryMode,
             requireExplicitMessageTarget: bindingRequireExplicitMessageTarget,
             silentReplyPromptMode: params.silentReplyPromptMode,
             runtimeChannel,
-            runtimeChatType,
+            runtimeChatType: promptRoute.chatType,
             runtimeCapabilities,
             customInlineButtonHint,
             messageToolHints,
@@ -1348,7 +1378,7 @@ async function prepareCliRunContextWithinReadFence(
             sessionKey: params.sessionKey,
             sessionId: params.sessionId,
           });
-    const transformedSystemPrompt = !skipsTurnPrefix
+    let systemPrompt = !skipsTurnPrefix
       ? (backendResolved.transformSystemPrompt?.({
           config: params.config,
           workspaceDir,
@@ -1364,7 +1394,6 @@ async function prepareCliRunContextWithinReadFence(
               : [],
         }) ?? builtSystemPrompt)
       : builtSystemPrompt;
-    let systemPrompt = transformedSystemPrompt;
     const allowRawTranscriptReseed =
       backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true;
     const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
@@ -1388,6 +1417,14 @@ async function prepareCliRunContextWithinReadFence(
             allowRawTranscriptReseed,
             rawTranscriptReseedReason,
             nativeSessionId: reusableCliSessionId,
+            forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
+            liveForkRequester: cliHistoryAdmission?.liveForkRequester,
+            forkImageInput:
+              (params.forkCliSessionOnResume ||
+                (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
+              executionTarget.kind === "plugin"
+                ? { workspaceDir, ...resolveImageSanitizationLimits(runConfig) }
+                : undefined,
             tools: promptTools,
           });
     // Fresh native sessions receive only account-owned history via stdin.
@@ -1430,15 +1467,7 @@ async function prepareCliRunContextWithinReadFence(
         : params.transcriptPrompt;
     let promptContext: CliBackendPromptContext | undefined;
     let promptForHooks: string | undefined;
-    let preparedPrompt = isControlOperation
-      ? params.prompt
-      : (params.finalizePromptForResolvedTools?.({
-          prompt: params.prompt,
-          messageToolAvailable,
-        }) ?? params.prompt);
-    if (!isControlOperation && params.skillsSnapshot?.librarySelections?.length) {
-      preparedPrompt = remapSkillReferencePaths(preparedPrompt, preparedSkills.usagePaths);
-    }
+    let preparedPrompt = prepareCliToolResolvedPrompt(params, messageToolAvailable, preparedSkills);
     let historyPromptCurrentTurn = preparedPrompt;
     if (!skipsTurnPreparation) {
       const current = buildCliCurrentPrompt(params, reusableCliSession, {
@@ -1475,7 +1504,12 @@ async function prepareCliRunContextWithinReadFence(
         thinkLevel: params.thinkLevel,
         // Operator-kept orchestration tools that survived every later native-tool cap.
         nativeDelegationTools: keptManagedNativeTools(managedNativeTools, params, backendResolved),
-        runtimeContextFragments: params.runtimeContextFragments,
+        runtimeContextFragments: extraPrompt.turn
+          ? [
+              ...(params.runtimeContextFragments ?? []),
+              buildCurrentTurnInstructions(extraPrompt.turn),
+            ]
+          : params.runtimeContextFragments,
         sessionTarget: params.isolatedCompletion ? undefined : cliHistoryAdmission?.target,
         context: [promptBuildHookResult?.appendContext, authorizedPromptBuildResult?.appendContext],
       }));
@@ -1544,6 +1578,10 @@ async function prepareCliRunContextWithinReadFence(
       cwd,
       backendResolved,
       hostOwnedTools,
+      // Materialized reads use the sandbox path map to credit the original installation.
+      mcpSkillReadContext: preparedSkills.usagePaths
+        ? { skillUsagePaths: preparedSkills.usagePaths }
+        : { skillsSnapshot: preparedSkills.skillsSnapshot ?? params.skillsSnapshot },
       ...(turnAudience.memoryAudience ? { memoryAudience: turnAudience.memoryAudience } : {}),
       preparedBackend: preparedBackendFinal,
       ...(loopbackServerConfig &&
@@ -1561,9 +1599,13 @@ async function prepareCliRunContextWithinReadFence(
       contextWindowInfo,
       systemPrompt,
       systemPromptReport,
+      cliMcpSchemaHash,
       claudeSkillsPlugin,
       ...(cliHistoryAdmission ? { cliHistoryAdmission } : {}),
       resumeContext: sessionPromptContext?.resumeContext,
+      forkReplay: sessionPromptContext?.forkReplay,
+      forkImages: sessionPromptContext?.forkImages,
+      forkImageSources: sessionPromptContext?.forkImageSources,
       transcriptCursor: sessionPromptContext?.transcriptCursor,
       authEpoch,
       authBindingFingerprint,
@@ -1665,4 +1707,3 @@ async function prepareCliRunContextWithinReadFence(
     return await throwCliPreparationFailure(params, err, cleanupPreparedResources);
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

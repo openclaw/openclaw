@@ -263,7 +263,11 @@ export async function readSessionArtifacts(
   const memory = captureSessionActorTranscriptRead(scope);
   if (memory) {
     const { selectSessionArtifacts } = await import("./session-artifact-read.js");
-    return selectSessionArtifacts(scope, query, createSessionActorTranscriptReader(memory));
+    return selectSessionArtifacts(
+      scope,
+      query,
+      createSessionActorTranscriptReader(memory, "artifacts"),
+    );
   }
   const target = captureHistoryReadScope(scope);
   const { readSessionHistoryPageInWorker } =

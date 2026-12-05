@@ -20,7 +20,7 @@ import {
 } from "./config-state.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "./installed-plugin-index-install-records.js";
-import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-records.js";
+import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-record-reader.js";
 import type { PluginLoadOptions, PluginRuntimeSubagentMode } from "./loader-types.js";
 import { getPluginCache } from "./plugin-cache.js";
 import { resolvePluginDiscoveryContext } from "./plugin-control-plane-context.js";
@@ -421,11 +421,7 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     selectContextEngineOwner(
       manifestPlugins: readonly ContextEngineOwnerMetadata[],
     ): PluginRuntimeLoadContextState["selectedContextEngine"] {
-      const records =
-        currentMetadataSnapshot?.registryIndex.plugins.map((plugin) => ({
-          id: plugin.pluginId,
-          contextEngineIds: plugin.contextEngineIds,
-        })) ?? manifestPlugins;
+      const records = currentMetadataSnapshot?.registryIndex.plugins ?? manifestPlugins;
       const current = capture();
       const engineId = current.normalized.slots.contextEngine;
       const eligibleOwners = resolveEligibleContextEngineOwnerIds(

@@ -119,8 +119,14 @@ case-insensitive. If `allowedChatIds` is non-empty and OpenClaw cannot
 resolve a conversation id for the session, active memory skips the turn
 instead of guessing.
 
+For WebChat Home and dashboard chats, add the chat's exact session key to
+`allowedChatIds`. Find **Key** in the Control UI's session details. For example,
+`agent:main:main` allows the default Home chat for the `main` agent. To allow a
+dashboard chat too, add its full `agent:main:dashboard:<id>` key as a separate
+entry. The name `webchat` does not allow all WebChat chats.
+
 ```json5
 allowedChatTypes: ["direct", "group"],
-allowedChatIds: ["ou_operator_open_id", "oc_small_ops_group"],
+allowedChatIds: ["agent:main:main", "ou_operator_open_id", "oc_small_ops_group"],
 deniedChatIds: ["oc_large_public_group"]
 ```

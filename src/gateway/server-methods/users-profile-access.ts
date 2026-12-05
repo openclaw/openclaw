@@ -15,7 +15,8 @@ import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-export async function prepareAuthenticatedProfile(
+/** Writers recheck this authority at commit; reads use prepareAuthenticatedProfile. */
+export async function prepareAuthenticatedProfileMutation(
   options: GatewayRequestHandlerOptions,
   includeProfile = false,
 ) {
@@ -73,12 +74,23 @@ export async function prepareAuthenticatedProfile(
   return { profileId: profile?.profileId, listItem: profile?.listItem, assertCurrent };
 }
 
+/** A read checks its requester once at admission and publishes with that captured profile. */
+export async function prepareAuthenticatedProfile(
+  options: GatewayRequestHandlerOptions,
+  includeProfile = false,
+) {
+  const { profileId, listItem } = await prepareAuthenticatedProfileMutation(
+    options,
+    includeProfile,
+  );
+  return { profileId, listItem };
+}
+
 export async function prepareProfileMutationAccess(
   options: GatewayRequestHandlerOptions,
   profileId: string,
 ) {
-  const requester = await prepareAuthenticatedProfile(options);
-  requester.assertCurrent();
+  const requester = await prepareAuthenticatedProfileMutation(options);
   const target = options.client?.connect.scopes?.includes(ADMIN_SCOPE)
     ? undefined
     : await prepareUserProfileRoleAuthority(profileId);
@@ -159,19 +171,18 @@ export async function prepareUserProfileAdministration(options: GatewayRequestHa
   return assertCurrent;
 }
 
+/**
+ * Refuses only unknown roles. An assignment saved before gateway.roles.default exists grants
+ * nothing until a default turns enforcement on, so administrators can be chosen first.
+ */
 export function resolveUserRoleAssignmentError(
   getConfig: () => OpenClawConfig,
   role: string | null,
-  subject?: import("../operator-role-enforcement.js").OperatorRoleSubject,
 ) {
   if (role === null) {
     return undefined;
   }
-  const cfg = getConfig();
-  const definitions = cfg.gateway?.roles?.definitions;
-  if (definitions && cfg.gateway?.roles?.default === undefined && !subject?.openclawIdMember) {
-    return "Named-role assignment requires gateway.roles.default to enable named-role enforcement.";
-  }
+  const definitions = getConfig().gateway?.roles?.definitions;
   return definitions && Object.hasOwn(definitions, role)
     ? undefined
     : `unknown operator role "${role}"; define it under gateway.roles.definitions before assigning it`;

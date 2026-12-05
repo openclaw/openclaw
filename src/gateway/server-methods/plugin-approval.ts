@@ -36,7 +36,10 @@ import {
   captureApprovalWorkerOwner,
   registerPendingApprovalRecord,
 } from "./approval-registration.js";
-import { createApprovalRequestAuthority } from "./approval-request-authority.js";
+import {
+  captureApprovalAuditBinding,
+  createApprovalRequestAuthority,
+} from "./approval-request-authority.js";
 import { handlePendingApprovalRequestWithDelivery } from "./approval-request-delivery.js";
 import {
   bindApprovalRequesterMetadata,
@@ -105,6 +108,7 @@ export function createPluginApprovalHandlers(
         }
 
         const workerOwner = captureApprovalWorkerOwner(trustedAgentRuntime);
+        const bindAudit = captureApprovalAuditBinding(trustedAgentRuntime);
         if (trustedAgentRuntime && !trustedAgentRuntime.approvalOwnerPluginId) {
           reject("signed plugin approval owner is unavailable");
           return;
@@ -203,6 +207,12 @@ export function createPluginApprovalHandlers(
         const record = manager.create(request, timeoutMs, `plugin:${randomUUID()}`);
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
+          bindAudit?.(record, {
+            kind: "plugin",
+            pluginId: request.pluginId,
+            toolName: request.toolName,
+            toolCallId: request.toolCallId,
+          });
           if (request.mcpTool && request.toolCallId) {
             record.mcpToolApprovalActive = takeMcpToolApprovalBinding({
               authority: trustedAgentRuntime.delegatedAuthority,

@@ -42,7 +42,7 @@ import { parseConcreteConfigPathTokens } from "../../shared/dot-path.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import {
   isWebSearchProviderConfigured,
-  listConfiguredWebSearchProviders,
+  listWebSearchProviders,
   resolveWebSearchProviderId,
   runWebSearch,
 } from "../../web-search/runtime.js";
@@ -117,7 +117,7 @@ async function prepareWebSearchStatus(
   const metadata = await resolveConfigWidePluginMetadataSnapshotAsync({ config });
   activateDiscovery();
   const sourceConfig = getRuntimeConfigSourceSnapshot() ?? config;
-  const available = listConfiguredWebSearchProviders({ config });
+  const available = listWebSearchProviders({ config });
   const availableIds = new Set(available.map((entry) => entry.id));
   const entries = new Map(
     [...listSearchProviderOptions(config), ...available].map((entry) => [entry.id, entry]),
@@ -412,9 +412,7 @@ export const webSearchHandlers: GatewayRequestHandlers = {
     }
     try {
       const requester = await prepareAuthenticatedProfile(options);
-      requester.assertCurrent();
       const prepared = await prepareWebSearchStatus(context, params, requester.profileId);
-      requester.assertCurrent();
       if (prepared.error) {
         respond(false, undefined, prepared.error);
       } else if (
@@ -461,18 +459,14 @@ export const webSearchHandlers: GatewayRequestHandlers = {
     }
     try {
       const requester = await prepareAuthenticatedProfile(options);
-      requester.assertCurrent();
       const prepared = await prepareWebSearchStatus(context, params, requester.profileId);
-      requester.assertCurrent();
       if (prepared.error) {
         respond(false, undefined, prepared.error);
         return;
       }
       const { status, config, agentDir } = prepared;
-      const hasCurrentAuthority = () => {
-        requester.assertCurrent();
-        return hasSearchAuthority(options, "admin") && context.getRuntimeConfig() === config;
-      };
+      const hasCurrentAuthority = () =>
+        hasSearchAuthority(options, "admin") && context.getRuntimeConfig() === config;
       if (!hasCurrentAuthority()) {
         respondSearchError(
           respond,

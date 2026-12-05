@@ -75,7 +75,7 @@ extension OpenClawChatViewModel {
         sanitized.content = message.content.map { content in
             guard let text = content.text else { return content }
             var sanitized = content
-            sanitized.text = ChatMarkdownPreprocessor.preprocess(markdown: text).cleaned
+            sanitized.text = ChatMarkdownPreprocessor.preprocess(markdown: text, extractImages: false).cleaned
             return sanitized
         }
         return sanitized
@@ -210,6 +210,15 @@ extension OpenClawChatViewModel {
         var adopted = incoming
         adopted.id = existing.id
         adopted.content = self.preservingLocalAudioDurations(in: incoming.content, from: existing.content)
+        if existing.privateCommandRedactedContent != nil,
+           incoming.privateCommandRedactedContent == nil,
+           (incoming.transcriptMessageID != nil && incoming.transcriptMessageID == existing.transcriptMessageID) ||
+           (Self.finalMessageRunID(for: incoming) != nil &&
+               Self.finalMessageRunID(for: incoming) == Self.finalMessageRunID(for: existing))
+        {
+            adopted.privateCommandRedactedContent = incoming.content
+            adopted.content = existing.content
+        }
         adopted.timestamp = incoming.timestamp ?? existing.timestamp
         adopted.transcriptMessageID = incoming.transcriptMessageID ?? existing.transcriptMessageID
         adopted.transcriptRunID = incoming.transcriptRunID ?? existing.transcriptRunID
@@ -847,6 +856,14 @@ extension OpenClawChatViewModel {
             id: self.lastIssuedHistoryRequestID,
             session: sessionSnapshot ?? self.currentSessionSnapshot(),
             pendingRunIDs: self.pendingRuns,
+            outboxReceiptIDs: self.outboxCommandIDsByMessageID.compactMap { messageID, commandID in
+                switch self.outboxStatesByMessageID[messageID] {
+                case .sending, .confirming, .failed(reason: OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError):
+                    commandID
+                default:
+                    nil
+                }
+            }.sorted(),
             visibleMessagesByID: Dictionary(uniqueKeysWithValues: self.messages.map { ($0.id, $0) }),
             historyMutationGeneration: self.historyMutationGeneration,
             progressCardGeneration: self.progressCardGeneration,
@@ -873,7 +890,7 @@ extension OpenClawChatViewModel {
         guard self.canApplyHistory(request) else { return false }
         // A retained/cache-painted transcript is display, not evidence against a fresh empty page.
         let preservingOptimisticLocalMessages = preservingOptimisticLocalMessages && !self.isShowingCachedTranscript
-        self.applyHistoryReasoningLevel(payload.sessionInfo?.reasoningLevel)
+        self.applyHistorySessionInfo(payload)
         let replacingCanonicalHistory = replacingCanonicalHistory || request.replacingCanonicalHistory
         let isDelta = payload.kind == "delta"
         guard request.deltaCursor == self.historyDeltaCursor else { return false }
@@ -917,6 +934,8 @@ extension OpenClawChatViewModel {
         retainedMessageIDs.formUnion(self.outboxCommandIDsByMessageID.keys)
         retainedMessageIDs.formUnion(self.pendingLocalUserEchoMessageIDsByRunID.values)
         retainedMessageIDs.formUnion(self.historyRouteLocalUserEchoIDs)
+        // The message shown at the Send tap, still on its way to the outbox or a run.
+        retainedMessageIDs.formUnion(optimisticSendMessageID.map { [$0] } ?? [])
         var nextMessages = if isDelta {
             // The canonical prefix and ordered delta precede local/live-only rows retained by anchor.
             Self.insertingRetainedMessages(
@@ -974,7 +993,9 @@ extension OpenClawChatViewModel {
             unmatchedProvisionalFinalIDs.isEmpty &&
             (isDelta || !preservingOptimisticLocalMessages || !incoming.isEmpty)
         replaceMessages(nextMessages, narrationSettled: narrationSettled)
-        confirmOutboxCommands(in: incoming)
+        confirmOutboxCommands(
+            in: incoming,
+            cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
         self.prunePendingLocalUserEchoMessageIDs()
         self.clearProvisionalFinalMarkersAdoptedByHistory(incoming)
         self.pruneProvisionalFinalMessages()
@@ -1012,7 +1033,14 @@ extension OpenClawChatViewModel {
         // An empty post-send refresh is incomplete by contract: reconciliation
         // preserves the visible transcript, so preserve its last canonical cache too.
         let isCompletePage = replacingCanonicalHistory || !preservingOptimisticLocalMessages || !incoming.isEmpty
-        self.noteLiveHistoryPage(request.id, isComplete: (isDelta || isCompletePage) && !retainsAnsweredTurn)
+        // A tail delta inherits its snapshot's coverage. A new incomplete anchor cannot prove absence.
+        let coversHistory = isDelta ? self.outboxRestoreEvidence.latestLiveHistoryRequestID > 0 : isCompletePage
+        let hasOlderPage = payload.hasMore ?? (payload.olderCursor != nil)
+        if hasOlderPage || (!coversHistory && !retainsAnsweredTurn && payload.deltaCursor != nil) {
+            self.outboxRestoreEvidence.latestLiveHistoryRequestID = 0
+        } else {
+            self.noteLiveHistoryPage(request.id, isComplete: coversHistory && !retainsAnsweredTurn)
+        }
         if isCompletePage {
             // The cache store writes only gateway-derived rows. It filters
             // locally retained outbox bubbles until history proves their keys.
@@ -1031,13 +1059,23 @@ extension OpenClawChatViewModel {
         return true
     }
 
-    private func applyHistoryReasoningLevel(_ reasoningLevel: String?) {
-        guard let reasoningLevel else { return }
+    private func applyHistorySessionInfo(_ payload: OpenClawChatHistoryPayload) {
+        let reasoningLevel = payload.sessionInfo?.reasoningLevel
         if let key = self.currentSessionEntry()?.key,
            let index = self.sessions.firstIndex(where: { $0.key == key })
         {
-            self.sessions[index].reasoningLevel = reasoningLevel
-        } else {
+            if let reasoningLevel { self.sessions[index].reasoningLevel = reasoningLevel }
+            return
+        }
+        // An older chat can sit outside the capped roster; its history row still carries the title and project.
+        if var row = payload.sessionRow,
+           self.matchesCurrentSessionKey(incoming: row.key, current: self.sessionKey),
+           (row.updatedAt ?? 0) >= (self.retainedActiveSession?.updatedAt ?? 0)
+        {
+            row.agentId = OpenClawChatSessionKey.agentID(from: row.key) ?? row.agentId
+            row.reasoningLevel = reasoningLevel ?? self.retainedActiveSession?.reasoningLevel
+            self.retainedActiveSession = row
+        } else if let reasoningLevel {
             var entry = self.retainedActiveSession ?? OpenClawChatSessionEntry(key: self.sessionKey)
             entry.reasoningLevel = reasoningLevel
             self.retainedActiveSession = entry

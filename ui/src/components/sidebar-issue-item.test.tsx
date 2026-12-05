@@ -18,7 +18,6 @@ import { inboxMention } from "./sidebar-inbox.test-support.ts";
 import {
   SidebarIssueItem,
   renderSidebarMentionItem as SidebarMentionItem,
-  renderSidebarScopeUpgradeItem,
   renderSidebarUpdateSurface,
 } from "./sidebar-issue-item.tsx";
 
@@ -73,19 +72,6 @@ it("renders a dismiss control only when the producer supplies the action", () =>
   expect(onDismiss).toHaveBeenCalledOnce();
 });
 
-it("shows the exact approval command for the pending access request", () => {
-  const requestId = "request-1";
-  render(() =>
-    renderSidebarScopeUpgradeItem({
-      state: { phase: "pending", requestId },
-      onCancel: vi.fn(),
-      onRequest: vi.fn(),
-      onRetry: vi.fn(),
-    }),
-  );
-  expect(find('[role="status"]')?.textContent).toContain(`openclaw devices approve ${requestId}`);
-});
-
 describe("renderSidebarMentionItem", () => {
   const mention = inboxMention("mention-riley");
   const pathname = "/team/chat/writer/chat/12345678-90ab-cdef-1234-567890abcdef";
@@ -105,7 +91,7 @@ describe("renderSidebarMentionItem", () => {
     return params;
   }
 
-  it("expands the thread-titled mention and opens its session without dismissing it", async () => {
+  it("expands the thread-titled mention and delegates opening and manual dismissal separately", async () => {
     vi.useFakeTimers({ now: mention.createdAt + 5 * 60_000 });
     const excerpt = '<img src="about:blank" onerror="alert(1)"> & **release notes**';
     const { onNavigate, onDismiss } = renderMention({ mention: { ...mention, excerpt } });
@@ -421,7 +407,7 @@ describe("renderSidebarUpdateSurface", () => {
     );
     expect(card.querySelector(".sidebar-update-card__hold")?.textContent?.trim()).toBe("Hold 1 h");
     expect(card.querySelector(".sidebar-update-card__title")?.textContent).toBe(
-      "✅ OpenClaw updated to 2026.9.2 (from 2026.9.1); 1 warning needs attention.",
+      "✅ OpenClaw updated to 2026.9.2.",
     );
   });
 });

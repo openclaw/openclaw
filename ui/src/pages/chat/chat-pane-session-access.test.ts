@@ -105,8 +105,8 @@ async function createHeaderDraftPane(row: GatewaySessionRow) {
     key: row.key,
     entry: { sessionId: row.sessionId ?? "current-session" },
   });
-  const groupsPut = vi.spyOn(fixture.sessions, "groupsPut").mockResolvedValue("completed");
-  return { ...fixture, patch, groupsPut };
+  const groupsCreate = vi.spyOn(fixture.sessions, "groupsCreate").mockResolvedValue("completed");
+  return { ...fixture, patch, groupsCreate };
 }
 
 describe("chat pane session access", () => {
@@ -195,7 +195,7 @@ describe("chat pane session access", () => {
     async (change) => {
       const modal = createModalDialogTestFixture();
       const row = sessionRow({ sessionId: "current-session", sharingRole: "owner" });
-      const { pane, patch, groupsPut } = await createHeaderDraftPane(row);
+      const { pane, patch, groupsCreate } = await createHeaderDraftPane(row);
       const connected = {
         ...pane.context.gateway.snapshot,
         selfUser: { id: "alice", name: "Alice" },
@@ -219,13 +219,13 @@ describe("chat pane session access", () => {
         input
           .closest("form")
           ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-        expect(groupsPut).not.toHaveBeenCalled();
+        expect(groupsCreate).not.toHaveBeenCalled();
         expect(patch).not.toHaveBeenCalled();
 
         pane.applyGatewaySnapshot(connected);
         await submitInputDialog("Unsent group");
         await completion;
-        expect(groupsPut).toHaveBeenCalledWith(["Unsent group"]);
+        expect(groupsCreate).toHaveBeenCalledWith("Unsent group");
         expect(patch).toHaveBeenCalledWith(
           row.key,
           { category: "Unsent group" },

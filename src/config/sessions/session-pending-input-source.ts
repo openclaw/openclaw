@@ -13,6 +13,7 @@ import {
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
+import type { InternalSessionEntry } from "./types.js";
 
 async function readPendingInputSource<T>(
   scope: PendingInputScope,
@@ -94,6 +95,37 @@ async function readPendingInputSource<T>(
     },
     undefined,
     sessionStoreLane,
+  );
+}
+
+/** A successor can claim a yielded session's writer before consuming its own input. */
+export async function readQueuedWriterInputForYieldedSession(
+  scope: Omit<PendingInputScope, "sessionId">,
+  entry: InternalSessionEntry,
+) {
+  const writer = entry.activeWriterRunId;
+  if (
+    !writer ||
+    !entry.lifecycleRunId ||
+    writer === entry.lifecycleRunId ||
+    entry.status !== undefined ||
+    !Number.isFinite(entry.endedAt) ||
+    entry.pendingFinalDelivery
+  ) {
+    return undefined;
+  }
+  return readPendingInputSource(
+    { ...scope, sessionId: entry.sessionId },
+    `${writer}:user`,
+    true,
+    false,
+    ({ current, pending }) =>
+      current &&
+      pending?.run_id === writer &&
+      pending.state === "queued" &&
+      pending.consumed_event_id === null
+        ? pending
+        : undefined,
   );
 }
 

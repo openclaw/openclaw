@@ -12,11 +12,13 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { captureActiveCronManagementAuthority } from "../cron-creator-authority-context.js";
 import type { FollowupRequesterAuthority } from "./completion/session-followup-completion.types.js";
+import { isSubagentDeliveryWithheld } from "./registry/subagent-delivery-state.js";
 import type { SubagentRunRecord } from "./registry/subagent-registry.types.js";
 import {
   sameRequesterSettleBatch,
   resolveCurrentRequesterSettleBatch,
 } from "./registry/subagent-requester-settle-identity.js";
+import { isSubagentPausedByYield } from "./registry/subagent-requester-turn-custody.js";
 import {
   getSubagentRunRuntimeKey,
   isSameSubagentRunOwner,
@@ -27,7 +29,8 @@ import {
 } from "./requester-cron-authority-admission.js";
 
 type RequesterCronAuthority = {
-  managementEntitlement?: NonNullable<CronCreatorAuthorityCapability["managementEntitlement"]>;
+  managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
+  personalProfileId?: string;
   requesterSessionKey: string;
   requesterSessionId: string;
   requesterAgentId: string;
@@ -128,9 +131,7 @@ function isCurrent(authority: RequesterCronAuthority): boolean {
       entry &&
       isSameSubagentRunOwner(entry, binding.entry) &&
       state.byEntry.get(getSubagentRunRuntimeKey(entry)) === authority &&
-      !entry.suppressCompletionDelivery &&
-      !entry.killIntent?.suppressTaskDelivery &&
-      !entry.killReconciliation?.suppressTaskDelivery,
+      !isSubagentDeliveryWithheld(entry),
     );
   }
   let session: PreparedSessionMutationFacts["target"];
@@ -270,6 +271,7 @@ export function prepareRequesterCronAuthority(params: {
         requesterAgentId,
         requesterSessionId: capture.sessionId,
         managementEntitlement: capture.managementEntitlement,
+        personalProfileId: capture.personalProfileId,
         lifecycleGeneration: capture.lifecycleGeneration,
         sessionLifecycleRevision: session.entry.lifecycleRevision,
         sessionFacts,
@@ -401,7 +403,7 @@ export function revokeRequesterCronAuthorityBatch(
     if (authority?.kind === "yield" && authority.rearmGeneration === rearmGeneration) {
       if (
         isSameSubagentRunOwner(authority.runs.get(entry.runId), entry) &&
-        entry.pauseReason === "sessions_yield" &&
+        isSubagentPausedByYield(entry) &&
         entry.requesterSettleWake?.rearmGeneration === rearmGeneration &&
         isCurrent(authority)
       ) {
@@ -445,7 +447,7 @@ async function withRequesterCronAuthority<T>(
   const authority = params.batch[0] && state.byEntry.get(getSubagentRunRuntimeKey(params.batch[0]));
   const child = params.batch.length === 1 ? params.batch[0] : undefined;
   const pause: RequesterCronAuthorityDispatch["pause"] =
-    child?.pauseReason === "sessions_yield" && child.requesterSettleWake?.pauseNotice
+    isSubagentPausedByYield(child) && child.requesterSettleWake?.pauseNotice
       ? { entry: child }
       : undefined;
   if (
@@ -471,7 +473,7 @@ async function withRequesterCronAuthority<T>(
           (pause.scope
             ? pause.scope.active && !pause.scope.signal.aborted
             : isSameSubagentRunOwner(pausedEntry, pause.entry) &&
-              pausedEntry?.pauseReason === "sessions_yield" &&
+              isSubagentPausedByYield(pausedEntry) &&
               Boolean(pausedEntry.requesterSettleWake?.pauseNotice) &&
               params.isCurrent())
         : authority.runScopeBound === true || params.isCurrent())
@@ -562,7 +564,8 @@ export function captureRequesterFollowupAuthority(params: {
   });
   // A channel owner's followup returns its automation management to the exact requester.
   if (
-    capture?.managementEntitlement.source !== "channel-owner" ||
+    !capture ||
+    (!capture.personalProfileId && capture.managementEntitlement?.source !== "channel-owner") ||
     capture.sessionId !== params.requesterSessionId
   ) {
     return undefined;
@@ -571,6 +574,7 @@ export function captureRequesterFollowupAuthority(params: {
     kind: "followup",
     ...params,
     managementEntitlement: capture.managementEntitlement,
+    personalProfileId: capture.personalProfileId,
     lifecycleGeneration: capture.lifecycleGeneration,
     isFollowupCurrent: params.isCurrent,
     releaseFollowup: params.release,
@@ -635,7 +639,8 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
   | {
       runId: string;
       callerOrigin: { kind: "unknown" };
-      managementEntitlement: NonNullable<CronCreatorAuthorityCapability["managementEntitlement"]>;
+      managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
+      personalProfileId?: string;
       isCurrent: () => boolean;
       bindRunScope: (scope: CronCreatorAuthorityCapability) => void;
       release?: () => void;
@@ -652,7 +657,7 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
     return undefined;
   }
   dispatch.consumed = true;
-  if (!dispatch.authority.managementEntitlement) {
+  if (!dispatch.authority.managementEntitlement && !dispatch.authority.personalProfileId) {
     return undefined;
   }
   if (!dispatch.pause) {
@@ -662,6 +667,7 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
     runId: params.runId,
     callerOrigin: { kind: "unknown" },
     managementEntitlement: dispatch.authority.managementEntitlement,
+    personalProfileId: dispatch.authority.personalProfileId,
     isCurrent: dispatch.isCurrent,
     ...(dispatch.pause
       ? {
@@ -680,6 +686,7 @@ export function consumeRequesterCronAuthorityAdmission(params: RequesterAdmissio
         scope.runId !== params.runId ||
         scope.isCurrent !== dispatch.isCurrent ||
         scope.managementEntitlement !== dispatch.authority.managementEntitlement ||
+        scope.personalProfileId !== dispatch.authority.personalProfileId ||
         scope.callerOrigin.kind !== "unknown" ||
         !scope.active ||
         scope.signal.aborted
