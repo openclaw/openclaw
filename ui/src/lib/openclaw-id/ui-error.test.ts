@@ -13,7 +13,6 @@ describe("OpenClaw ID display errors", () => {
     ["registration_mismatch", "does not match the saved ownership details"],
     ["target_mismatch", "could not be verified"],
     ["wrong_domain", "claw address did not match"],
-    ["signed_out", "sign-in expired"],
     ["seq_conflict", "Access changed"],
     ["invite_not_pending", "no longer waiting for approval"],
     ["expired", "This access approval expired"],
@@ -22,6 +21,20 @@ describe("OpenClaw ID display errors", () => {
     expect(result.message).toContain(expected);
     expect(result.message).not.toContain("internal diagnostic");
     expect(result.detail).toBe("internal diagnostic");
+  });
+
+  it("explains how to sign in again after a refused link code or approval read", () => {
+    const message =
+      "OpenClaw can’t use your OpenClaw ID sign-in. In the account menu, sign out if that option is available, then sign in again.";
+    const linkDiagnostic = "your OpenClaw ID sign-in expired; sign in again";
+    const approvalDiagnostic = "OpenClaw ID sign-in expired. Sign in again to continue.";
+    const error = refusal("signed_out", linkDiagnostic);
+    expect(openClawIdUiError(error, "linkCode")).toEqual({ message, detail: linkDiagnostic });
+    expect(openClawIdUiError(error, "setup")).toEqual({ message, detail: linkDiagnostic });
+    expect(openClawIdUiError(approvalDiagnostic, "approvalRead")).toEqual({
+      message,
+      detail: approvalDiagnostic,
+    });
   });
 
   it("reports a local link without claiming remote access is online", () => {
