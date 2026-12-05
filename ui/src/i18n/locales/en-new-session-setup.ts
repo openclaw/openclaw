@@ -131,7 +131,7 @@ const enNewSessionSetup = {
     browserNoMatches: "No folders match your search.",
     browserLoadFailed: "Couldn’t list that folder. Try again.",
     hiddenFolder: "Hidden folder",
-    worktreeUnavailable: "The selected folder isn’t a Git checkout",
+    worktreeUnavailable: "A new worktree isn’t available for this workspace.",
     worktreeBaseRef: "From",
     worktreeBranchesUnavailable: "Branch suggestions are unavailable. Enter a branch or commit.",
     worktreeName: "Name",
