@@ -357,8 +357,16 @@ test("visible worktree spawns start a named branch at origin's tip and keep the 
   const origin = (...args: string[]) =>
     execFileAsync("git", ["-C", `${repository}.git`, ...args]).then(({ stdout }) => stdout.trim());
   const remoteHead = await origin(
-    ...["-c", "user.name=Test", "-c", "user.email=test@example.invalid"],
-    ...["commit-tree", "main^{tree}", "-p", "main", "-m", "remote update"],
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit-tree",
+    "main^{tree}",
+    "-p",
+    "main",
+    "-m",
+    "remote update",
   );
   await origin("update-ref", "refs/heads/main", remoteHead);
   const { context, spawn } = await createVisibleSpawnTool();
