@@ -31,6 +31,7 @@ import {
 } from "./fallback-skip-cache.js";
 import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
+import { withModelFallbackAttemptObserver } from "./model-fallback-attempt-observer.js";
 import {
   appendFailedCandidateAttempt,
   hasDifferentLiveSessionRuntimeSelection,
@@ -75,6 +76,7 @@ import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
   type ModelFallbackCandidate,
+  type ModelCandidate,
 } from "./model-fallback.types.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
@@ -178,6 +180,28 @@ async function runWithModelFallbackInternal<T>(
   let exhaustionResult: ModelFallbackExhaustionResult<T> | undefined;
   const cooldownProbeUsedProviders = new Set<string>();
   const tlsFailedProviders = new Set<string>();
+  const notifyRoutedModelAttempt = params.onRoutedModelAttempt;
+  const emitFallbackTransition = (
+    from: ModelCandidate,
+    to: ModelCandidate,
+    reason: FailoverReason | undefined,
+    cascadeDepth: number,
+  ) => {
+    if (params.sessionId && (from.provider !== to.provider || from.model !== to.model)) {
+      emitFailoverEvent({
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey,
+        lane: params.lane,
+        fromProvider: from.provider,
+        fromModel: from.model,
+        toProvider: to.provider,
+        toModel: to.model,
+        reason: reason ?? "unknown",
+        cascadeDepth,
+        suspended: false,
+      });
+    }
+  };
   const notifyFallbackStep: ModelFallbackStepHandler = async (step) => {
     // Observations cannot replace candidate outcomes or stop a usable fallback.
     // Policy-bearing callbacks such as onError retain their own failure semantics.
@@ -207,22 +231,14 @@ async function runWithModelFallbackInternal<T>(
         await notifyFallbackStep(fallbackStep);
       }
     }
-    // Emit only real candidate-to-candidate transitions. Terminal candidates
-    // have no destination; cooldown suspension has its own diagnostic path.
-    if (params.sessionId && failedAttempt.nextCandidate) {
-      const described = describeFailoverError(failedAttempt.error);
-      emitFailoverEvent({
-        sessionId: params.sessionId,
-        sessionKey: params.sessionKey,
-        lane: params.lane,
-        fromProvider: failedAttempt.candidate.provider,
-        fromModel: failedAttempt.candidate.model,
-        toProvider: failedAttempt.nextCandidate.provider,
-        toModel: failedAttempt.nextCandidate.model,
-        reason: described.reason ?? "unknown",
-        cascadeDepth: failedAttempt.attempt - 1,
-        suspended: false,
-      });
+    // A hook may reroute the destination; its transition is emitted at model start.
+    if (!notifyRoutedModelAttempt && failedAttempt.nextCandidate) {
+      emitFallbackTransition(
+        failedAttempt.candidate,
+        failedAttempt.nextCandidate,
+        describeFailoverError(failedAttempt.error).reason,
+        failedAttempt.attempt - 1,
+      );
     }
   };
 
@@ -286,8 +302,15 @@ async function runWithModelFallbackInternal<T>(
       reason: FailoverReason,
       details: Omit<FallbackAttempt, "provider" | "model" | "reason" | "code">,
     ) => attempts.push({ ...candidateRef, ...details, reason, code: MODEL_FALLBACK_SKIPPED_CODE });
+    let attemptedModel: ModelCandidate | undefined;
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
-      await observeFailedCandidate({ attempts, ...candObs, error, nextCandidate: next });
+      await observeFailedCandidate({
+        attempts,
+        ...candObs,
+        attemptedModel,
+        error,
+        nextCandidate: next,
+      });
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
     };
 
@@ -475,41 +498,66 @@ async function runWithModelFallbackInternal<T>(
     if (operatorAuthority?.modelPolicy?.allows(candidateRef) === false) {
       continue;
     }
-    const attemptRun = await runFallbackAttempt({
-      run: params.run,
-      ...candidate,
-      attempts,
-      captureHarnessPreflight: true,
-      options: {
-        ...runOptions,
-        ...(candidate.configuredFallbackProfileId
-          ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
-          : {}),
-        isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
-        modelRoutingProvenance: {
-          requestedProvider: params.provider,
-          requestedModel: params.model,
-          stage: isPrimary ? "initial" : "fallback",
-          selectionChanged,
-          fallbackReason: isPrimary ? undefined : attempts.at(-1)?.reason,
+    const runAttempt = () =>
+      runFallbackAttempt({
+        run: params.run,
+        ...candidate,
+        attempts,
+        captureHarnessPreflight: true,
+        options: {
+          ...runOptions,
+          ...(candidate.configuredFallbackProfileId
+            ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
+            : {}),
+          isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
+          modelRoutingProvenance: {
+            requestedProvider: params.provider,
+            requestedModel: params.model,
+            stage: isPrimary ? "initial" : "fallback",
+            selectionChanged,
+            fallbackReason: isPrimary ? undefined : attempts.at(-1)?.reason,
+          },
         },
-      },
-      // Keep the lane available while the outer loop still has another candidate.
-      deferSessionSuspension: hasRemainingCandidate,
-      onDeferredSessionSuspension: (suspension) => {
-        deferredSuspension.pending = suspension;
-      },
-      classifyResult: params.classifyResult,
-      ...attemptContext,
-      attribution: runAttribution,
-      abortSignal: params.abortSignal,
-    });
+        // Keep the lane available while the outer loop still has another candidate.
+        deferSessionSuspension: hasRemainingCandidate,
+        onDeferredSessionSuspension: (suspension) => {
+          deferredSuspension.pending = suspension;
+        },
+        classifyResult: params.classifyResult,
+        ...attemptContext,
+        attribution: runAttribution,
+        abortSignal: params.abortSignal,
+      });
+    const attemptRun =
+      notifyRoutedModelAttempt && params.runId
+        ? await withModelFallbackAttemptObserver(
+            params.runId,
+            async (model) => {
+              attemptedModel = model;
+              const previous = attempts.at(-1);
+              if (previous) {
+                emitFallbackTransition(previous, model, previous.reason, i - 1);
+              }
+              try {
+                await notifyRoutedModelAttempt(model);
+              } catch {
+                log.warn("Model fallback observer failed; preserving execution outcome.");
+              }
+            },
+            runAttempt,
+          )
+        : await runAttempt();
     if ("success" in attemptRun) {
       if (!attemptRun.stopped && !selectionChanged) {
         stickyFallback?.record(candidate, attempts);
       }
-      if (!attemptRun.stopped && (i > 0 || attempts.length > 0 || attemptedDuringCooldown)) {
+      if (
+        !attemptRun.stopped &&
+        (!notifyRoutedModelAttempt || attemptedModel) &&
+        (i > 0 || attempts.length > 0 || attemptedDuringCooldown)
+      ) {
         await observeCandidateDecision("candidate_succeeded", {
+          candidate: { ...candidate, ...attemptedModel },
           previousAttempts: attempts,
         });
       }

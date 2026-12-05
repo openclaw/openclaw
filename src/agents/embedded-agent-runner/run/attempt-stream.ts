@@ -12,6 +12,7 @@ import {
   readRunOperatorAuthority,
 } from "../../admitted-run-context.js";
 import { shouldAllowProviderOwnedThinkingReplay } from "../../embedded-agent-helpers/turns.js";
+import { reportModelFallbackAttempt } from "../../model-fallback-attempt-observer.js";
 import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
@@ -466,6 +467,10 @@ export function installEmbeddedAttemptStreamGuards(
       activeModelCallId = callId;
       modelResponseTerminal = false;
       if (modelCallSequence.value === firstModelCallNumber) {
+        reportModelFallbackAttempt(attempt.runId, {
+          provider: attempt.provider,
+          model: attempt.modelId,
+        });
         input.setup.prepStages.mark("model-dispatch");
         input.setup.emitPrepStageSummary("model-dispatch");
       }

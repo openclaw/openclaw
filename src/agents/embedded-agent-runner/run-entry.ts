@@ -21,6 +21,8 @@ import {
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../harness/selection.js";
+import { reportModelFallbackAttempt } from "../model-fallback-attempt-observer.js";
+import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import type {
   FallbackAttempt,
@@ -128,6 +130,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     assertCurrent,
   });
   const hookOwnsFallbacks = hookSelection?.fallbacksOverride !== undefined;
+  const hookCanRerouteCandidates = hookSelection !== undefined && !hookOwnsFallbacks;
   const runSelection = params.modelResolve?.modelSelectionLocked
     ? { ...params.selection, fallbacksOverride: [] }
     : hookOwnsFallbacks && hookSelection
@@ -240,6 +243,12 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       : undefined;
   const hasCommittedSideEffect = canFallback ? () => !canFallback() : undefined;
   const recordedFallbackTargets = new Set<string>();
+  const recordFallbackNotice = async (step: ModelFallbackStepFields) => {
+    const recorded = await persistModelFallbackTranscriptNotice(params, step, assertCurrent);
+    if (recorded && step.fallbackStepToModel) {
+      recordedFallbackTargets.add(step.fallbackStepToModel);
+    }
+  };
   try {
     let capturedCyberRefusal:
       | { provider: string; model: string; authProfileId?: string }
@@ -255,6 +264,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       const resolveCandidateRuntime = runOptions.forceFallbackRetry
         ? () => "openclaw"
         : resolveRuntimeOverride;
+      const observeRoutedModels = hookCanRerouteCandidates && !runOptions.forceFallbackRetry;
+      let pendingTransition: ModelFallbackStepFields | undefined;
       return runWithModelFallback<RunEntryCandidate<T>>({
         ...selection,
         ...params.identity,
@@ -313,25 +324,33 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           }
         },
         prepareAgentHarnessRuntime: prepareHarnessRuntime,
+        ...(observeRoutedModels
+          ? {
+              onRoutedModelAttempt: async ({ provider, model }) => {
+                const transition = pendingTransition;
+                pendingTransition = undefined;
+                if (transition) {
+                  await recordFallbackNotice({
+                    ...transition,
+                    fallbackStepToModel: modelKey(provider, model),
+                  });
+                }
+              },
+            }
+          : {}),
         onFallbackStep: async (step) => {
           try {
             await params.onFallbackStep?.(step);
           } finally {
-            // An unavailable primary can be skipped before admission. Once a backup
-            // succeeds, the same writer can record its transition with admitted authority.
-            if (
+            if (observeRoutedModels && step.fallbackStepFinalOutcome === "next_fallback") {
+              // The configured next candidate can be redirected by the hook before dispatch.
+              pendingTransition ??= step;
+            } else if (
               step.fallbackStepFinalOutcome !== "succeeded" ||
               !step.fallbackStepToModel ||
               !recordedFallbackTargets.has(step.fallbackStepToModel)
             ) {
-              const recorded = await persistModelFallbackTranscriptNotice(
-                params,
-                step,
-                assertCurrent,
-              );
-              if (recorded && step.fallbackStepToModel) {
-                recordedFallbackTargets.add(step.fallbackStepToModel);
-              }
+              await recordFallbackNotice(step);
             }
           }
         },
@@ -473,6 +492,13 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 contextEngineTurnCandidate = facts;
               },
             });
+            if (observeRoutedModels && result.meta.providerStarted && result.meta.agentMeta) {
+              const { provider: attemptedProvider, model: attemptedModel } = result.meta.agentMeta;
+              reportModelFallbackAttempt(params.identity.runId, {
+                provider: attemptedProvider,
+                model: attemptedModel,
+              });
+            }
             // Classification may run repeatedly and the selected result can be replaced.
             // Account physical work once, only after a candidate returns its usage.
             completedCandidates.push(result.meta.agentMeta);
@@ -613,7 +639,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             },
           } as T)
         : fallbackResult.result.result;
-    const winnerRef = modelKey(fallbackResult.provider, fallbackResult.model);
+    const winner = hookCanRerouteCandidates ? candidateResult.meta.agentMeta : undefined;
+    const winnerRef = modelKey(
+      winner?.provider ?? fallbackResult.provider,
+      winner?.model ?? fallbackResult.model,
+    );
     candidateResult.meta.modelFallbackTranscriptToModel = recordedFallbackTargets.has(winnerRef)
       ? winnerRef
       : undefined;

@@ -11,14 +11,22 @@ import {
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import * as transcript from "../../config/sessions/transcript.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import {
+  getGlobalHookRunner,
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { decideContextPressure, declineBoundaryMaintenance } from "../context-pressure.js";
 import { FailoverError } from "../failover-error.js";
+import { reportModelFallbackAttempt } from "../model-fallback-attempt-observer.js";
 import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import { resetStickyRateLimitFallbacksForTest } from "../model-fallback-sticky.test-support.js";
 import { runEmbeddedAgentEntry } from "./run-entry.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
+import { resolveHookModelSelection } from "./run/setup.js";
 
 // Provider I/O and plugin preparation are fixtures; fallback decisions and durable writes are real.
 // mock-isolation: Candidate outcomes are explicit; exclude ambient credential-store discovery.
@@ -42,6 +50,7 @@ describe("run entry durable fallback notices", () => {
     // These cases share one session id and deliberately leave rate-limit stickiness behind.
     resetStickyRateLimitFallbacksForTest();
     clearRuntimeConfigSnapshot();
+    resetGlobalHookRunner();
     vi.restoreAllMocks();
   });
 
@@ -54,6 +63,7 @@ describe("run entry durable fallback notices", () => {
       abortSignal?: AbortSignal;
       unadmittedPrimary?: boolean;
       onCandidate?: (provider: string, runId: string) => void;
+      hookFallbackModel?: string;
     } = {},
   ) {
     const identity = {
@@ -82,8 +92,24 @@ describe("run entry durable fallback notices", () => {
     );
     const candidates: string[] = [];
     const steps: ModelFallbackStepFields[] = [];
+    const prompt = "Synthetic fallback test";
+    if (options.hookFallbackModel) {
+      const registry = createEmptyPluginRegistry();
+      const fallbackModel = options.hookFallbackModel;
+      registry.typedHooks.push({
+        pluginId: "fallback-routing-fixture",
+        hookName: "before_model_resolve",
+        source: "test",
+        handler: (_event, context) => ({
+          providerOverride: "fixture",
+          modelOverride: context.modelId === "gpt-4.1-mini" ? "routed" : fallbackModel,
+        }),
+      });
+      initializeGlobalHookRunner(registry);
+    }
     const run = () =>
       runEmbeddedAgentEntry({
+        ...(options.hookFallbackModel ? { modelResolve: { prompt } } : {}),
         selection: {
           cfg,
           provider: "openai",
@@ -110,9 +136,28 @@ describe("run entry durable fallback notices", () => {
           steps.push(step);
           await options.onStep?.(step);
         },
-        runCandidate: async (provider, model) => {
+        runCandidate: async (provider, model, candidateOptions) => {
           if (!options.unadmittedPrimary || provider !== "openai") {
             await admission.admit("embedded");
+          }
+          if (options.hookFallbackModel) {
+            const actual =
+              candidateOptions.resolvedModelSelection ??
+              (await resolveHookModelSelection({
+                prompt,
+                provider,
+                modelId: model,
+                hookRunner: getGlobalHookRunner(),
+                hookContext: { ...identity, modelId: model },
+                runAuthority: { preparedRunAdmission: admission },
+              }));
+            const attempted = { provider: actual.provider, model: actual.modelId };
+            candidates.push(`${attempted.provider}/${attempted.model}`);
+            reportModelFallbackAttempt(identity.runId, attempted);
+            throw new FailoverError("Fixture route was not found", {
+              ...attempted,
+              reason: "model_not_found",
+            });
           }
           candidates.push(`${provider}/${model}`);
           options.onCandidate?.(provider, identity.runId);
@@ -128,6 +173,35 @@ describe("run entry durable fallback notices", () => {
       });
     return { scope, entry, candidates, steps, run, [Symbol.dispose]: () => admission.close() };
   }
+
+  it.each(["routed", "routed-backup"])(
+    "reports actual failed attempts when the hook redirects the backup to %s",
+    async (hookFallbackModel) => {
+      const fromModel = "fixture/routed";
+      const toModel = `fixture/${hookFallbackModel}`;
+      using f = await fixture({ hookFallbackModel });
+      await expect(f.run()).rejects.toThrow();
+      expect(f.candidates).toEqual([fromModel, toModel]);
+      expect.soft(f.steps.map((step) => step.fallbackStepFromModel)).toEqual([fromModel, toModel]);
+      const events = await loadTranscriptEvents(f.scope);
+      const notices = events
+        .map((event) => readModelFallbackNotice(asOptionalRecord(event)?.message))
+        .filter(Boolean);
+      expect(notices).toEqual(
+        fromModel === toModel
+          ? []
+          : [
+              {
+                kind: "model-fallback",
+                runId: f.scope.runId,
+                fromModel,
+                toModel,
+                reason: "model_not_found",
+              },
+            ],
+      );
+    },
+  );
 
   it("persists a real transition once, preserving callbacks and source-session binding", async () => {
     using f = await fixture();
