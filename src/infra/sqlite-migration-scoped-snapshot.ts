@@ -10,6 +10,7 @@ import {
   resolveExistingSqliteFileUri,
   resolveImmutableSqliteFileUri,
 } from "./node-sqlite.js";
+import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { createPrivateSqliteTempDirectory } from "./sqlite-private-directory.js";
 import { foldSqliteIdentifierCase, quoteSqliteIdentifier } from "./sqlite-schema-sql.js";
@@ -447,6 +448,9 @@ export async function createScopedMigrationSnapshot(params: {
     });
     return { path: params.targetPath, userVersion: inspection.userVersion };
   } finally {
+    // Creating the archive retained its descriptor. Removal alone would keep the file open until
+    // exit, which NFS turns into an `.nfs*` entry and a failed directory removal.
+    retireSqliteDatabaseAdmissionForPath(stagedPath);
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }

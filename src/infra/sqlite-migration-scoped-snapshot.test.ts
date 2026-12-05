@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "./sqlite-database-admission.js";
 import {
   createScopedMigrationSnapshot,
   createScopedMigrationSnapshotSync,
@@ -135,6 +136,17 @@ it("refuses a fresh capture outside the source transaction or over an existing a
     db.exec("ROLLBACK");
     expect(fs.readFileSync(f.backupPath, "utf8")).toBe("retained original");
   });
+});
+
+it("releases the private archive before removing its staging directory", async () => {
+  const f = fixture();
+  await f.capture();
+  // A retained descriptor keeps the removed archive open: on NFS an `.nfs*` entry and EBUSY.
+  expect(
+    [...captureSqliteDatabaseDescriptorCustodyLocations()].filter((location) =>
+      location.includes(".scoped-migration-"),
+    ),
+  ).toEqual([]);
 });
 
 it("restores mixed-case triggers without conflating distinct Unicode table names", async () => {
