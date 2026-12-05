@@ -449,6 +449,11 @@ describe("native authenticated Control UI", () => {
       expect(gateway!.snapshot.lastError).toBeTruthy();
       await vi.advanceTimersByTimeAsync(30_000);
       expect(wsInstances).toHaveLength(1);
+      if (scenario.kind === "unavailable" && scenario.failure === "missing bridge") {
+        expect(gateway!.snapshot.lastError).toBe(
+          "This window can’t get Gateway authorization from the app. Reopen it in the app.",
+        );
+      }
       if (scenario.kind === "challenge") {
         expect(bridge.postMessage).not.toHaveBeenCalled();
         expect(gateway!.snapshot.lastError).toBe(
