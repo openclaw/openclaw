@@ -347,6 +347,9 @@ export async function admitReplyTurn(
                   {
                     allowPendingWorkspace: workspaceReadiness ? true : undefined,
                     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
+                    // An authorized typed /reset or /new ends the paused lifecycle; it starts no
+                    // model work for it (same exemption as session initialization).
+                    ...(params.resetTriggered ? { purpose: "lifecycle-reset" as const } : {}),
                   },
                 );
                 if (archivedSessionError) {

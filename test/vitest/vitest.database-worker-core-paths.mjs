@@ -54,6 +54,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/infra/database-engine/memory-path-migration.conformance.test.ts",
   "src/auto-reply/reply/get-reply.fallback-transcript.test.ts",
   "src/auto-reply/reply/agent-runner-subagent-conflict.test.ts",
+  "src/auto-reply/reply/reply-turn-admission.provider-review.test.ts",
   "src/config/sessions/session-actor-initialization.test.ts",
   "test/scripts/upgrade-survivor-acp-metadata.test.ts",
   "src/gateway/server-methods/chat-send-admission.reads.test.ts",
