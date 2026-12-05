@@ -20,6 +20,9 @@ export type GatewayRpcExtraOptions = {
   progress?: boolean;
   scopes?: Parameters<typeof callGateway>[0]["scopes"];
   sharedStateMode?: Parameters<typeof callGateway>[0]["sharedStateMode"];
+  expectedConnectErrorDetailCodes?: Parameters<
+    typeof callGateway
+  >[0]["expectedConnectErrorDetailCodes"];
 };
 
 type GatewayCliTransportRpcOpts = Omit<GatewayRpcOpts, "timeout"> & {
@@ -109,6 +112,7 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         requireLocalBackendSharedAuth: extra?.requireLocalBackendSharedAuth,
         allowLocalBackendAuthNone: extra?.clientName === undefined && extra?.mode === undefined,
         sharedStateMode: extra?.sharedStateMode,
+        expectedConnectErrorDetailCodes: extra?.expectedConnectErrorDetailCodes,
         signal: extra?.signal,
         timeoutMs,
         localPortOverride,

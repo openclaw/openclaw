@@ -152,6 +152,7 @@ function connect(
     | "assertConnectionCurrent"
     | "tickWatchMinIntervalMs"
     | "tickWatchTimeoutMs"
+    | "expectedConnectErrorDetailCodes"
   > = {},
   reportError?: ((error: Error) => void) | false,
 ) {
@@ -194,6 +195,32 @@ const hello = {
   protocol: PROTOCOL_VERSION,
   auth: { deviceToken: "synthetic-issued-token", role: "operator", scopes: ["operator.read"] },
 };
+
+it.each([undefined, new Set(["AUTH_VERIFIED_USER_REQUIRED"])] as const)(
+  "reports the connect rejection and uses debug only for an expected detail code (%s)",
+  async (expectedConnectErrorDetailCodes) => {
+    const logDebug = vi.fn();
+    const logError = vi.fn();
+    const { socket, onConnectError } = connect(
+      { logDebug, logError },
+      { expectedConnectErrorDetailCodes },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const message = "operator identity required";
+    const details = { code: "AUTH_VERIFIED_USER_REQUIRED" };
+    socket.respond(undefined, { code: "NOT_PAIRED", message, details });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onConnectError).toHaveBeenCalledWith(expect.objectContaining({ message, details }));
+    const rejection = expect.stringContaining(message);
+    if (expectedConnectErrorDetailCodes) {
+      expect(logDebug).toHaveBeenCalledWith(rejection);
+      expect(logError).not.toHaveBeenCalled();
+    } else {
+      expect(logError).toHaveBeenCalledWith(rejection);
+      expect(logDebug).not.toHaveBeenCalledWith(rejection);
+    }
+  },
+);
 
 describe("GatewayClient host token storage", () => {
   it.each([
