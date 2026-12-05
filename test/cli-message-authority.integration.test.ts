@@ -652,7 +652,9 @@ describe("CLI message authority integration", () => {
           method,
           ...(params ? { params } : {}),
         }),
-        signal: AbortSignal.timeout(30_000),
+        // This fixture verifies authority, not loopback latency. Keep its HTTP
+        // watchdog aligned with the run budget on loaded CI workers.
+        signal: AbortSignal.timeout(run.timeoutMs),
       });
       const payload = (await response.json()) as McpResponse;
       expect(response.status, JSON.stringify(payload)).toBe(200);
