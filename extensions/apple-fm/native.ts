@@ -9,7 +9,7 @@ import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { z } from "zod";
 
-type NativeOptions = { signal?: AbortSignal; env?: NodeJS.ProcessEnv };
+type NativeOptions = { signal?: AbortSignal; env?: NodeJS.ProcessEnv; timeoutMs?: number };
 const SETUP_REQUIRED = "Run Apple Foundation Models setup again to build its native helper.";
 const infoSchema = z.object({
   available: z.boolean(),
@@ -101,15 +101,21 @@ export function createAppleFmNative(pluginRoot: string) {
     options: NativeOptions,
   ): Promise<unknown> {
     options.signal?.throwIfAborted();
+    const timeoutMs = args[0] === "info" ? 15_000 : (options.timeoutMs ?? 120_000);
     const result = await runCommandBuffered([command, ...args], {
       input,
       baseEnv: nativeEnvironment(options.env),
       signal: options.signal,
-      timeoutMs: args[0] === "info" ? 15_000 : 120_000,
+      timeoutMs,
       maxOutputBytes: { stdout: 2 * 1024 * 1024, stderr: 8 * 1024 },
       killProcessTree: true,
     });
     options.signal?.throwIfAborted();
+    if (result.termination === "timeout") {
+      throw new Error(
+        `Apple Foundation Models helper timed out and stopped after ${timeoutMs / 1_000} seconds.`,
+      );
+    }
     if (result.code !== 0 || result.termination !== "exit") {
       throw new Error(
         `Apple Foundation Models helper failed (${result.termination}, exit ${result.code ?? "none"}). ${result.stderr.toString("utf8").trim()}`,
