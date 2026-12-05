@@ -367,7 +367,9 @@ describe("openclaw-board-view", () => {
 
     await vi.waitFor(() => expect(frameLoadFailed).toHaveBeenCalledTimes(3));
     await vi.waitFor(() =>
-      expectText(testId(view, "board-widget-error"), "repeated refresh attempts"),
+      expect(testId(view, "board-widget-error")?.querySelector("code")?.textContent).toBe(
+        "The widget still couldn’t load after OpenClaw tried to renew access.",
+      ),
     );
 
     frameStatus = 200;
