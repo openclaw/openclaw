@@ -2191,6 +2191,9 @@ export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=32
 
 docker() {
   if [[ "$*" = "info --format {{.NCPU}}" ]]; then
+    if [[ "\${DOCKER_INFO_UNAVAILABLE:-0}" = 1 ]]; then
+      return 124
+    fi
     echo 2
     return
   fi
@@ -2206,8 +2209,10 @@ OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=8 OPENCLAW_DOCKER_E2E_MEMORY=12g OPENCLAW_DOC
 docker_e2e_docker_cmd run --memory 2g --cpus 3 --pids-limit 99 demo
 OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS=1 docker_e2e_docker_cmd run demo
 unset OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS
-nproc() { echo 32; }
+nproc() { echo 4; }
+export -f nproc
 docker_e2e_docker_cmd run demo
+DOCKER_INFO_UNAVAILABLE=1 docker_e2e_docker_cmd run demo
 
 [[ "$(sed -n '1p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 16 --pids-limit 2048 demo" ]]
 [[ "$(sed -n '2p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 12g --cpus 4 --pids-limit 512 demo" ]]
@@ -2215,6 +2220,7 @@ docker_e2e_docker_cmd run demo
 [[ "$(sed -n '4p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 2g --cpus 3 --pids-limit 99 demo" ]]
 [[ "$(sed -n '5p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 demo" ]]
 [[ "$(sed -n '6p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 2 --pids-limit 2048 demo" ]]
+[[ "$(sed -n '7p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 4 --pids-limit 2048 demo" ]]
 `;
 
     execDockerSnippet(script);

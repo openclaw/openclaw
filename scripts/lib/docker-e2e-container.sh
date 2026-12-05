@@ -139,7 +139,13 @@ docker_e2e_detect_available_cpus() {
     printf '%s\n' "$available"
     return 0
   fi
-  docker_e2e_timeout_cmd 5s docker info --format '{{.NCPU}}' </dev/null
+  if ! available="$(docker_e2e_timeout_cmd 5s docker info --format '{{.NCPU}}' </dev/null)" ||
+    ! [[ "$available" =~ ^[1-9][0-9]*$ ]]; then
+    # GitHub-hosted lanes use the local daemon. A busy daemon can miss the
+    # probe deadline; use the local CPU count instead of sending the default 16.
+    available="$(nproc 2>/dev/null)" || return 1
+  fi
+  printf '%s\n' "$available"
 }
 
 docker_e2e_resolve_cpus() {
