@@ -208,6 +208,11 @@ export const AgentDefaultsBaseSchema = z.strictObject({
        */
       maxActiveTranscriptBytes: NonNegativeByteSizeSchema.optional(),
       /**
+       * "omit" bounds each request's history to eight bytes per context token and replaces the
+       * largest tool-result bodies with notices first. Default: "keep".
+       */
+      toolResultOverflow: z.union([z.literal("keep"), z.literal("omit")]).optional(),
+      /**
        * Send brief context-maintenance notices to the user: when compaction starts
        * and completes, and when a pre-compaction memory flush is exhausted so the
        * reply continues in a degraded state.
