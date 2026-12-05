@@ -774,23 +774,25 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
 }
 
 .app-toast-lane--top-right {
-  right: calc(20px + var(--safe-area-right));
-  width: min(360px, calc(100vw - 24px));
+  --app-toast-right: calc(20px + var(--safe-area-right));
+  --app-toast-width: min(360px, calc(100vw - 24px));
+  width: var(--app-toast-width);
+  right: var(--app-toast-right);
+
+  @supports (right: anchor(--openclaw-chat-details left, 0px)) {
+    /* Clear Details without moving over navigation. With no anchor, keep the right gutter. */
+    right: clamp(
+      var(--app-toast-right),
+      calc(anchor(--openclaw-chat-details left, 0px) + 8px),
+      calc(100% - var(--app-toast-width) - var(--shell-nav-width, 0px) - 8px)
+    );
+  }
 }
 
-/* Keep arrivals at the right edge unless the open Details panel occupies it. */
-@supports (position-try-fallbacks: --before-chat-details) {
-  .app-toast-lane--top-right {
-    position-anchor: --openclaw-chat-details;
-    left: calc(anchor(right, 0px) + 8px);
-    margin-left: auto;
-    position-try-fallbacks: --before-chat-details;
-  }
-
-  @position-try --before-chat-details {
-    left: auto;
-    right: calc(anchor(left) + 8px);
-  }
+/* The host follows the open drawer. Keep arrivals away from its header. */
+.nav-drawer > openclaw-toast-host .app-toast-lane--top-right {
+  top: auto;
+  bottom: calc(var(--shell-safe-area-bottom) + 20px);
 }
 
 /* An action stays beside the text only while the title and description fit one line
@@ -957,15 +959,22 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
     }
   }
 
+  /* Move the shared column without covering the drawer rail. */
+  .nav-drawer > openclaw-toast-host .app-toast-lanes {
+    top: auto;
+    bottom: calc(var(--shell-safe-area-bottom) + 20px);
+    left: calc(var(--safe-area-left) + var(--shell-nav-rail-width, 0px) + 8px);
+  }
+
   .app-toast-lane,
   openclaw-toast-host[data-toast-placement] .app-toast-lane {
     position: relative;
     top: auto;
+    bottom: auto;
     left: auto;
     right: auto;
     width: auto;
     max-width: none;
-    margin-left: 0;
     translate: none;
   }
 }
