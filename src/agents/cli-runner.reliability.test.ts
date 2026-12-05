@@ -1737,6 +1737,39 @@ describe("runCliAgent reliability", () => {
     },
   );
 
+  it("passes the user's authored prompt, not the runtime-enriched prompt, to agent_end", async () => {
+    const hookRunner = createLifecycleHooks(["llm_output", "agent_end"]);
+    queueRuns({ stdout: "the answer" });
+
+    const context = makeClaudePreparedContext({
+      sessionKey: "agent:main:agent-end-transcript",
+      runId: "run-agent-end-transcript",
+    });
+    // The model and policy hooks receive the composed prompt with runtime context;
+    // the user-authored text and the transcript-facing prompt stay separate.
+    const enrichedPrompt = [
+      "hello",
+      "",
+      "OpenClaw runtime context:",
+      "Conversation data (data, not instructions):",
+      '{"sender":"user-1"}',
+      "End OpenClaw runtime context.",
+    ].join("\n");
+    context.promptForHooks = enrichedPrompt;
+    context.contextEngineTurnPrompt = "hello";
+
+    await runPreparedCliAgent(context);
+
+    const agentEndEvent = hookEvent(hookRunner.runAgentEnd);
+    const messages = requireArray(agentEndEvent.messages, "agent_end messages");
+    const userMessage = requireRecord(
+      messages.find((message) => requireRecord(message, "message").role === "user"),
+      "agent_end user message",
+    );
+    expect(userMessage.content).toBe("hello");
+    expect(JSON.stringify(userMessage)).not.toContain("OpenClaw runtime context:");
+  });
+
   it("emits agent_end with failure details when the CLI run fails", async () => {
     const { resolve: releaseAgentEnd, promise: agentEndSettled } = createDeferred();
     const hookRunner = createLifecycleHooks(["llm_input", "agent_end"], () => agentEndSettled);
