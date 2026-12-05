@@ -163,10 +163,10 @@ function readChronicle(
   result.total = matched.length;
   // Admit each row together with its source summary and final continuation metadata.
   for (const build of matched.slice(offset, offset + limit)) {
-    const { row, source } = build();
+    const { row, source: sourceRecord } = build();
     const sources = result.sources ? [...result.sources] : undefined;
-    if (sources && source && !sources.some((r) => r.id === source.id)) {
-      sources.push(reference(source, visible));
+    if (sources && sourceRecord && !sources.some((r) => r.id === sourceRecord.id)) {
+      sources.push(reference(sourceRecord, visible));
     }
     const count = result.items.length + 1;
     const candidate = {
