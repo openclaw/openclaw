@@ -1075,7 +1075,7 @@ const enSettings = {
     settingsSaved: "Saved. Changes apply without restarting the Gateway.",
     adminRequired: "You need admin access to manage cloud device profiles.",
     reconnectRequired: "Reconnect to manage cloud device profiles.",
-    unavailableAccess: "Cloud devices aren’t available with your current access.",
+    unavailableAccess: "This connection doesn’t support changing cloud device settings.",
     catalogFailed: "Couldn’t load cloud device profiles. Try again. {error}",
     providerFact: "Provider: {provider}",
     backendFact: "Crabbox backend: {backend}",
