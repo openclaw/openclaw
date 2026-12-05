@@ -2800,16 +2800,12 @@ openclaw-chat-ci-details {
     --chat-composer-primary-icon-size: var(--chat-mobile-row-icon-size);
   }
 
-  .agent-chat__input--chat .chat-mobile-primary-action {
+  .agent-chat__input--chat .chat-desktop-primary-action:not(:empty) {
     display: inline-flex;
     margin-inline-start: var(--chat-mobile-row-action-gap);
   }
 
-  .agent-chat__input--chat .chat-desktop-primary-action:not(.chat-mobile-primary-action) {
-    display: none;
-  }
-
-  .agent-chat__input--chat .chat-mobile-primary-action .chat-send-btn {
+  .agent-chat__input--chat .chat-desktop-primary-action .chat-send-btn {
     border: 0;
     background-clip: border-box;
     padding: var(--chat-mobile-row-action-padding);
@@ -2837,6 +2833,23 @@ openclaw-chat-ci-details {
     fill: currentColor;
     stroke: none;
   }
+}
+
+/* Keep the menu beside Stop instead of overlaying the Stop target. */
+.agent-chat__input--chat .chat-talk-control--abort {
+  --chat-microphone-picker-width: var(--chat-composer-send-size);
+
+  flex-direction: row;
+  gap: var(--chat-composer-group-gap);
+
+  .chat-talk-input-picker {
+    position: static;
+  }
+}
+
+.agent-chat__input--chat .chat-talk-control--abort .chat-talk-input-picker,
+.agent-chat__input--chat .chat-talk-control .chat-talk-input-picker:focus-within {
+  display: inline-flex;
 }
 
 :root::highlight(openclaw-comment) {

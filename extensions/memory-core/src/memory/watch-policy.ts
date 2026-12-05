@@ -13,7 +13,7 @@ import {
   classifyMemoryMultimodalPath,
   matchesExtraMemoryPathEntry,
   normalizeExtraMemoryPathEntries,
-  shouldSkipConfiguredMemorySearchPath,
+  shouldSkipMemorySearchPath,
 } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import type { MemoryWorkspaceWatchRequest } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import type { MemoryWatchFile } from "./watch-settle.js";
@@ -190,7 +190,7 @@ export class MemoryWatchPolicy {
 
   private ignored(relative: string, file: string, kind: WatchEntry["kind"]): boolean {
     if (
-      shouldSkipConfiguredMemorySearchPath({
+      shouldSkipMemorySearchPath({
         workspaceDir: this.workspace,
         absPath: file,
         excludePaths: this.settings.excludePaths,

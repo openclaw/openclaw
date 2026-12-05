@@ -344,7 +344,11 @@ With automatic reload enabled, the Gateway watches the certificate, key, and CA
 files at their accepted paths. Replacing their contents renews all Gateway HTTPS
 listeners without disconnecting existing connections. The complete material is
 validated first; a missing, unreadable, or mismatched pair keeps the previous
-certificate serving and logs the failure. Renewal never generates missing files.
+certificate serving and logs the failure. If the renewed certificate chain is not
+yet valid, the Gateway keeps serving the current certificate. `openclaw doctor`
+and `openclaw health` show the local time when the new certificate takes effect
+and how long remains. The Gateway retries automatically at that time. Renewal
+never generates missing files.
 Background observation follows atomic symlink and projected-directory replacements too.
 Changing TLS configuration or file paths still requires a Gateway restart.
 
