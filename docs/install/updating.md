@@ -122,6 +122,11 @@ the same pending record by request, without waiting for activation. The CLI's
 time limit is not stored in the run record, and exit code 0 alone does not
 prove that the update finished.
 
+When the CLI sends an update request to the Gateway, it waits for the
+acknowledgement within the same overall time limit, then follows that run.
+If the connection closes before the acknowledgement, the CLI does not start
+another update. Run `openclaw update status` to check the result.
+
 <a id="startup-tuning-blocks-updates" />
 
 **Update never finishes, or rolls back after 20 minutes:** on affected builds,

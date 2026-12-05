@@ -26,7 +26,11 @@ import {
 } from "./chat-thread-items.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
-import { chatItemStartsUserTurn, readProjectedContinuation } from "./chat-turn-boundary.ts";
+import {
+  chatItemStartsUserTurn,
+  projectedContinuationBoundary,
+  readProjectedContinuation,
+} from "./chat-turn-boundary.ts";
 
 function readYieldReceipt(card: ToolCard): Record<string, unknown> | null {
   const details = asRecord(card.details);
@@ -458,16 +462,7 @@ function projectContinuations(items: ChatItem[]): ChatItem[] {
     const opens = marked && continued !== runId;
     continued = marked ? runId : null;
     return opens
-      ? [
-          {
-            kind: "notice",
-            key: `resume:${item.key}`,
-            handoffBoundary: true,
-            text: "",
-            timestamp: rawMessageTimestamp(item.message) ?? 0,
-          },
-          item,
-        ]
+      ? [projectedContinuationBoundary(item.key, rawMessageTimestamp(item.message) ?? 0), item]
       : [item];
   });
 }

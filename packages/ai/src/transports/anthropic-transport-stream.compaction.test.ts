@@ -1,7 +1,6 @@
 import type { AssistantMessage, Context, SimpleStreamOptions } from "@openclaw/llm-core";
-import { afterAll, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
-import { getAiTransportHost, configureAiTransportHost } from "../host.js";
 import { createZeroUsage } from "../usage.test-support.js";
 import { createCompactionCapture } from "./anthropic-compaction-replay.js";
 import type { AnthropicTransportOptions } from "./anthropic-transport-options.js";
@@ -11,16 +10,14 @@ import {
   anthropicContentBlockStart,
   anthropicMessageDelta,
   anthropicMessageStart,
+  createAnthropicTransportTestHostFixture,
   createSseResponse,
-  installAnthropicTransportTestHost,
   makeAnthropicTransportModel,
   type AnthropicMessagesModel,
 } from "./anthropic-transport-stream.test-support.js";
 import { resolveCompactionReplayPressure } from "./provider-compaction-replay.js";
 
-const buildGuardedModelFetchMock = vi.fn();
-const guardedFetchMock = vi.fn();
-const coreTransportHost = getAiTransportHost();
+const { guardedFetchMock, registerHooks } = createAnthropicTransportTestHostFixture();
 
 type AnthropicStreamOptions = SimpleStreamOptions & AnthropicTransportOptions;
 
@@ -83,17 +80,7 @@ function queueCompaction(
   );
 }
 
-beforeEach(() => {
-  installAnthropicTransportTestHost({
-    coreTransportHost,
-    buildModelFetch: buildGuardedModelFetchMock,
-    guardedFetch: guardedFetchMock,
-  });
-});
-
-afterAll(() => {
-  configureAiTransportHost(coreTransportHost);
-});
+registerHooks();
 
 it("replays captured compaction after restart and keeps later measured usage", async () => {
   queueCompaction("msg_compaction", "opaque-initial-compaction", [

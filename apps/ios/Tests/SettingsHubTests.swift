@@ -772,12 +772,10 @@ final class SettingsHubVisualProofTests: XCTestCase {
                 ("settings-advanced", expectedURL, AnyView(SettingsHubScreen(navigationPath: .constant([.advanced]))
                         .environment(model)
                         .environment(appearanceModel)
-                        .environment(gatewayController)
                         .preferredColorScheme(.light))),
                 ("dashboard-page", expectedURL, AnyView(DashboardPageScreen(path: "settings", title: "Settings")
                         .environment(model)
                         .environment(appearanceModel)
-                        .environment(gatewayController)
                         .preferredColorScheme(.light))),
                 ("session-dashboard", sessionURL, AnyView(SessionDashboardScreen(
                     sessionKey: "agent:main:native-proof", agentId: "main")
@@ -796,7 +794,7 @@ final class SettingsHubVisualProofTests: XCTestCase {
                 proofStage = "loading \(name)"
                 do {
                     try await self.assertIngressDashboardLoaded(
-                        rootView: rootView,
+                        rootView: rootView.environment(gatewayController),
                         expectedURL: pageURL,
                         bodyMarker: bodyMarker,
                         gateway: gateway,
@@ -845,7 +843,7 @@ final class SettingsHubVisualProofTests: XCTestCase {
 
     @MainActor
     private func assertIngressDashboardLoaded(
-        rootView: AnyView,
+        rootView: some View,
         expectedURL: URL,
         bodyMarker: String,
         gateway: NativeGatewayWebSocketFixture,

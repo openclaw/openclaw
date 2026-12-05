@@ -671,7 +671,8 @@ jobs:
           # The action may rebase onto a newer website base. Only the built tree
           # is admitted; preserve the PR for a fresh run if that base changed.
           git diff --exit-code "$VALIDATED_TREE" "$PR_HEAD"
-          for attempt in {1..30}; do
+          # Leave 30 seconds of the 10-minute step for final merge verification.
+          while (( SECONDS < 570 )); do
             record=$(gh pr view "$PR_NUMBER" --repo "$repo" \
               --json headRefOid,mergeStateStatus,state \
               --jq '[.headRefOid, .mergeStateStatus, .state] | @tsv')
