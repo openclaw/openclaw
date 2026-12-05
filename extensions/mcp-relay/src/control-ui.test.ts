@@ -246,6 +246,36 @@ it("escapes app labels and rejects foreign relay continuations", async () => {
   });
 });
 
+it.each([
+  {
+    choice: "Allow",
+    method: "mcp-relay.authorize.approve",
+    params: { requestId: "one", ceiling: caller.ceiling },
+    copy: "OpenClaw couldn’t confirm that it approved Paper Notebook’s connection request.",
+  },
+  {
+    choice: "Deny",
+    method: "mcp-relay.authorize.deny",
+    params: { requestId: "one" },
+    copy: "OpenClaw couldn’t confirm that it denied Paper Notebook’s connection request.",
+  },
+])(
+  "names an unconfirmed $choice without claiming a decision",
+  async ({ choice, method, params, copy }) => {
+    const { request } = fixture([grants, { ...consent, clientName: "Paper Notebook" }], {
+      request: "one",
+    });
+    await shows("Connect Paper Notebook?");
+    request.mockRejectedValueOnce(new Error("Synthetic unconfirmed decision"));
+    click(choice);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe(copy),
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith(method, params);
+  },
+);
+
 it("ignores stale consent responses after navigation", async () => {
   const previous = Promise.withResolvers<unknown>();
   const { request, navigate } = fixture(
