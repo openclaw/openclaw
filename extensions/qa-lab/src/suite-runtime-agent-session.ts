@@ -446,12 +446,21 @@ export async function hasQaSessionModelOutput(env: QaSuiteRuntimeEnv, sessionKey
   return (
     transcript?.events.some((event) => {
       const message = readSessionTranscriptEventMessage(event);
+      if (message?.role !== "assistant") {
+        return false;
+      }
+      const meta = readOpenClawMeta(message);
       return (
-        message?.role === "assistant" &&
-        ((typeof message.responseId === "string" && message.responseId.length > 0) ||
-          (message.stopReason === "toolUse" &&
-            Array.isArray(message.content) &&
-            message.content.some((block) => isRecord(block) && block.type === "toolCall")))
+        Boolean(readNonEmptyString(message.responseId)) ||
+        (message.stopReason === "toolUse" &&
+          Array.isArray(message.content) &&
+          message.content.some((block) => isRecord(block) && block.type === "toolCall")) ||
+        (message.stopReason === "stop" &&
+          meta?.mirrorOrigin === "codex-app-server" &&
+          /^[^:]+:(?:assistant(?::.+)?|commentary:.+)$/u.test(
+            readNonEmptyString(meta.mirrorIdentity) ?? "",
+          ) &&
+          Boolean(extractGatewayMessageText(message)))
       );
     }) ?? false
   );
