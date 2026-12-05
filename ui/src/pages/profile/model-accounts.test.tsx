@@ -252,7 +252,13 @@ it.each(["identity", "write", "profile", "disconnected"] as const)(
     } else {
       h.emit({ phase: "reconnecting" });
     }
-    await waitForSolid(() => expect(h.text()).toContain(copy(`unavailable.${reason}`)));
+    const expected =
+      reason === "identity"
+        ? "The Gateway hasn’t identified you for personal sign-in. Ask your admin which Gateway address to use."
+        : reason === "write"
+          ? "Adding or changing accounts requires write access. Ask your admin for access, then reconnect to the Gateway."
+          : copy(`unavailable.${reason}`);
+    await waitForSolid(() => expect(h.text()).toContain(expected));
     for (const other of ["identity", "write", "profile", "disconnected"]) {
       if (other !== reason) {
         expect(h.text()).not.toContain(copy(`unavailable.${other}`));
@@ -265,6 +271,7 @@ it.each(["identity", "write", "profile", "disconnected"] as const)(
       expect(h.current()).toContain(personal.label);
     } else {
       expect(h.query(auth("add-account"))).toBeNull();
+      expect(h.query(auth("account-picker"))).toBeNull();
     }
   },
 );

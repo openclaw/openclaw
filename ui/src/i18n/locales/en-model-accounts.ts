@@ -22,9 +22,9 @@ const enModelAccounts = {
       connectionSettings: "Connection settings",
       unavailable: {
         identity:
-          "Use the identity-enabled Gateway address from your admin, through Tailscale Serve or a trusted proxy. A shared token or device pairing alone doesn’t identify you.",
+          "The Gateway hasn’t identified you for personal sign-in. Ask your admin which Gateway address to use.",
         write:
-          "This connection doesn’t have permission to add accounts. Ask your admin for access, then reconnect to the Gateway.",
+          "Adding or changing accounts requires write access. Ask your admin for access, then reconnect to the Gateway.",
         profile: "Your profile hasn’t loaded. Use Refresh at the top of this page to try again.",
         disconnected: "Reconnect to the Gateway to add or change accounts.",
       },
