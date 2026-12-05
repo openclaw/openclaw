@@ -667,7 +667,7 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
-  it("honors a per-call model override when no imageModel is configured", async () => {
+  it("uses a per-call model override and its exact auth profiles", async () => {
     await withTempAgentDir(async (agentDir) => {
       const describeImage = vi.fn(async (params: ImageDescriptionRequest) => ({
         text: `ok ${params.provider}/${params.model}`,
@@ -678,8 +678,17 @@ describe("image tool implicit imageModel config", () => {
         capabilities: ["image"],
         describeImage,
       });
+      const profiles = { profile: "opencode-go:vision", preferredProfile: "opencode-go:backup" };
       const cfg: OpenClawConfig = {
         agents: { defaults: { model: { primary: "opencode-go/kimi-k2.6" } } },
+        tools: {
+          media: {
+            models: [
+              { provider: "opencode-go", profile: "opencode-go:chat" },
+              { provider: "opencode-go", model: "mimo-v2.5", ...profiles },
+            ],
+          },
+        },
       };
       const tool = createRequiredImageTool({
         config: cfg,
@@ -692,9 +701,11 @@ describe("image tool implicit imageModel config", () => {
         model: "opencode-go/mimo-v2.5",
       });
 
-      const request = firstImageRequest(describeImage);
-      expect(request.provider).toBe("opencode-go");
-      expect(request.model).toBe("mimo-v2.5");
+      expect(firstImageRequest(describeImage)).toMatchObject({
+        provider: "opencode-go",
+        model: "mimo-v2.5",
+        ...profiles,
+      });
       expectToolText(result, "ok opencode-go/mimo-v2.5");
     });
   });
@@ -1735,6 +1746,10 @@ describe("image compression policy", () => {
             ...(route === "override" ? { model: `${provider}/entry` } : {}),
           }),
         );
+        expect(result.content).toContainEqual({
+          type: "text",
+          text: expect.stringContaining(`${provider}/${expected}`),
+        });
         expect.soft(result.details).toMatchObject({ model: `${provider}/${expected}` });
         expect
           .soft(observed.map(({ model }) => model))

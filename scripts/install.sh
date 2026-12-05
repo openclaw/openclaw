@@ -2992,16 +2992,12 @@ install_openclaw_from_git() {
 
     local git_ref
     git_ref="$(resolve_git_openclaw_ref)"
-    if [[ -z "$(git -C "$repo_dir" status --porcelain 2>/dev/null || true)" ]]; then
+    classify_git_install_checkout "$repo_dir" "$git_ref" || return 1
+    if [[ -z "$GIT_REF_KIND" ]]; then
         ui_info "Using git ref: ${git_ref}"
         checkout_git_openclaw_ref "$repo_dir" "$git_ref"
     else
         ui_info "Repo has local changes; skipping git checkout/update"
-        if git -C "$repo_dir" symbolic-ref --quiet HEAD >/dev/null; then
-            GIT_REF_KIND="moving"
-        else
-            GIT_REF_KIND="immutable"
-        fi
     fi
 
     ensure_node "$repo_dir" || return $?
@@ -3295,7 +3291,10 @@ refresh_gateway_service_if_loaded() {
     local -a install_args=(gateway install --force)
     read -r mode port < <(gateway_service_refresh_plan "$claw") || mode=unknown
     case "$mode" in
-        stage) install_args+=(--stage-only) ;;
+        stage)
+            can_refresh_stopped_gateway "$claw" || return 0
+            install_args+=(--stage-only)
+            ;;
         restart) ;;
         unknown) ui_warn "Could not check whether the Gateway was running; leaving it unchanged"; return 0 ;;
         *) return 0 ;;
@@ -3805,7 +3804,9 @@ install_with_bun() {
     local -a pin_args=(gateway install --runtime bun --runtime-path "$BUN_PATH" --force)
     if [[ -n "$port" ]]; then pin_args+=(--port "$port"); fi
     if [[ "$mode" == stage ]]; then
-        run_quiet_step "Pinning stopped Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}" --stage-only || ui_warn "Could not refresh the stopped Gateway's service files. Check them with: $(openclaw_command_for_user "$OPENCLAW_BIN") gateway status --deep"
+        if can_refresh_stopped_gateway "$OPENCLAW_BIN"; then
+            run_quiet_step "Pinning stopped Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}" --stage-only || ui_warn "Could not refresh the stopped Gateway's service files. Check them with: $(openclaw_command_for_user "$OPENCLAW_BIN") gateway status --deep"
+        fi
     elif [[ "$mode" == restart ]]; then
         run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}"
     elif [[ "$mode" == unknown ]]; then
@@ -3995,7 +3996,7 @@ main() {
             ui_info "Updating plugins"
             OPENCLAW_UPDATE_IN_PROGRESS=1 run_with_safe_stdin "$claw" plugins update --all || true
         else
-            run_doctor || return $?
+            OPENCLAW_UPDATE_IN_PROGRESS=1 run_doctor || return $?
             should_open_dashboard=true
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"

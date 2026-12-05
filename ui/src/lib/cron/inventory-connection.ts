@@ -100,7 +100,7 @@ function invalidateCronInventory(client: GatewayBrowserClient): void {
 }
 
 /** Only the authenticated cron publisher supplies runtime state; it cannot change membership. */
-function readCronRuntimeEvent(payload: unknown): Omit<Runtime, "revision"> | undefined {
+export function readCronRuntimeEvent(payload: unknown): Omit<Runtime, "revision"> | undefined {
   if (
     !isRecord(payload) ||
     !["started", "finished", "scheduled"].includes(String(payload.action)) ||

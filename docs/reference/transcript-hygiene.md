@@ -238,6 +238,15 @@ Call and result IDs are trimmed before matching, so surrounding whitespace does
 not turn a real result into a synthetic missing-result error. This projection
 runs in `packages/ai/src/transcript-transform.ts` and leaves stored history intact.
 
+Chat Completions replay represents unavailable historical calls as assistant text
+without adding those tools to the current catalog. Non-native results are sent
+as a separate user-role data message, explicitly labeled as tool output rather
+than human instructions or approvals. Results use JSON lines to retain call IDs,
+names, and output boundaries, including outputs containing newlines or quotes.
+Native results stay contiguous before that message, and result images share its
+input carrier when present. This preserves the results without ending a tool
+continuation on assistant prefill. Stored history is not changed.
+
 ---
 
 ## Global rule: incomplete or silent reasoning-only turns

@@ -63,13 +63,18 @@ type OllamaSetupOptions = {
 // Hosted ollama.com access is the separate `ollama-cloud` auth choice.
 type OllamaInteractiveMode = "cloud-local" | "local-only";
 
-function buildOllamaUnreachableLines(baseUrl: string, retry: boolean): string[] {
+function buildOllamaUnreachableLines(baseUrl: string): string[] {
   return [
     `Ollama could not be reached at ${baseUrl}.`,
     "Start or restart the Ollama server for this address.",
     "If Ollama is not installed on that machine, download it at https://ollama.com/download",
-    ...(retry ? ["", "Continue when it is running. OpenClaw will retry this address."] : []),
   ];
+}
+
+function formatOllamaInventoryFailure(baseUrl: string, error: unknown): string {
+  const host = URL.parse(baseUrl)?.origin ?? "the configured address";
+  const status = error instanceof LiveModelCatalogHttpError ? ` (HTTP ${error.status})` : "";
+  return `Could not list installed Ollama models on ${host}: GET /api/tags${status}.`;
 }
 
 function buildOllamaCloudSigninLines(signinUrl?: string): string[] {
@@ -194,20 +199,31 @@ export async function promptAndConfigureOllama(params: {
   })) as OllamaInteractiveMode;
   const { cfg, prompter, env, signal } = params;
   const baseUrl = await promptForOllamaBaseUrl(prompter, env);
-  let listing = await fetchOllamaModels(baseUrl, { signal });
-  if (!listing.reachable) {
-    await prompter.note(buildOllamaUnreachableLines(baseUrl, true).join("\n"), "Ollama");
-    const shouldRetry = await prompter.confirm({
-      message: "Retry this Ollama address now?",
-      initialValue: true,
-    });
-    if (!shouldRetry) {
-      throw new WizardCancelledError("Ollama setup cancelled");
-    }
-    signal?.throwIfAborted();
-    listing = await fetchOllamaModels(baseUrl, { signal });
-    if (!listing.reachable) {
-      throw new WizardCancelledError(`Ollama is still not reachable at ${baseUrl}`);
+  let listing;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      listing = await fetchOllamaModels(baseUrl, { signal, discoveryMode: "strict" });
+      break;
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+      const message = formatOllamaInventoryFailure(baseUrl, error);
+      if (attempt > 0) {
+        throw new WizardCancelledError(message);
+      }
+      await prompter.note(
+        `${message}\nCheck that Ollama is running at this address. To enter a different URL, cancel and run setup again.`,
+        "Ollama",
+      );
+      const shouldRetry = await prompter.confirm({
+        message: "Retry this Ollama address now?",
+        initialValue: true,
+      });
+      if (!shouldRetry) {
+        throw new WizardCancelledError("Ollama setup cancelled");
+      }
+      signal?.throwIfAborted();
     }
   }
 
@@ -439,14 +455,11 @@ export async function configureOllamaNonInteractive(params: {
   const { models: listedModels } = await fetchOllamaModels(baseUrl, {
     discoveryMode: "strict",
   }).catch((error: unknown) => {
-    const host = URL.parse(baseUrl)?.origin ?? "the configured address";
     if (isTransientNetworkError(error)) {
-      throw new Error(buildOllamaUnreachableLines(host, false).join("\n"), { cause: error });
+      const host = URL.parse(baseUrl)?.origin ?? "the configured address";
+      throw new Error(buildOllamaUnreachableLines(host).join("\n"), { cause: error });
     }
-    const status = error instanceof LiveModelCatalogHttpError ? ` (HTTP ${error.status})` : "";
-    throw new Error(`Could not list installed Ollama models on ${host}: GET /api/tags${status}.`, {
-      cause: error,
-    });
+    throw new Error(formatOllamaInventoryFailure(baseUrl, error), { cause: error });
   });
 
   const explicitModel = normalizeOllamaModelName(params.opts.customModelId);

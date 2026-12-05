@@ -1206,6 +1206,7 @@ src/infra/native-error-response.ts
 src/infra/native-module-format.ts
 src/infra/net/configured-local-origin-bypass.ts
 src/infra/net/fetch-guard.ts
+src/infra/net/fetch-policy-dispatcher.ts
 src/infra/net/fetch-request-authority.ts
 src/infra/net/form-data.ts
 src/infra/net/guarded-body-stream.ts
@@ -1907,6 +1908,7 @@ src/plugins/plugin-registry.ts
 src/plugins/plugin-retention-diagnostics.ts
 src/plugins/plugin-return-value.ts
 src/plugins/plugin-tool-execution.ts
+src/plugins/plugin-runtime-artifact-fingerprint.ts
 src/plugins/plugin-runtime-artifact-identity.ts
 src/plugins/plugin-runtime-artifact-resolution.ts
 src/plugins/plugin-runtime-artifact-binding.ts
@@ -2001,6 +2003,7 @@ src/process/gateway-work-admission.ts
 src/process/idle-io-priority.ts
 src/process/kill-tree.ts
 src/process/linux-core-dump.ts
+src/process/linux-exec-cgroup-controllers.ts
 src/process/linux-exec-cgroup-device.ts
 src/process/linux-exec-cgroup.ts
 src/process/linux-oom-score-spawn.ts

@@ -2748,6 +2748,7 @@ select.data-table-pagination__size {
   flex: 0 1 auto;
 }
 
+.text-ellipsis,
 .agent-select__label,
 .agent-select__option-label {
   min-width: 0;
@@ -3820,6 +3821,12 @@ select.data-table-pagination__size {
 
 .provider-brand-icon[data-provider-icon="gemini"] {
   color: var(--brand-google);
+}
+
+/* Full-color mark: render as an image, not the currentColor mask of monochrome icons. */
+.provider-brand-icon[data-provider-icon="llmman"] {
+  background: var(--provider-icon-url) center / contain no-repeat;
+  mask: none;
 }
 
 .provider-brand-icon[data-provider-icon="llamacpp"],

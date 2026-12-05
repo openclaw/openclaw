@@ -575,7 +575,7 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
   if (options.clearToolStream) {
     resetToolStream(host);
   } else if (options.clearToolStreamForRun && runId) {
-    resetToolStreamRun(host, runId);
+    resetToolStreamRun(host, runId, { preserveInlineViews: Boolean(options.outcome) });
   }
   if (options.outcome) {
     const status: ChatRunUiStatus = {

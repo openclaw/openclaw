@@ -462,6 +462,7 @@ async function runPreparedSettledTurnFinalization(input: {
       admittedRunContext: input.attempt.admittedRunContext,
       agentId: input.attempt.agentId,
       sessionKey: input.attempt.sessionKey,
+      runtimePolicySessionKey: input.attempt.sandboxSessionKey,
     });
     const finalization = await withGatewayToolCallerIdentity(callerIdentity, () =>
       runAgentHarnessSettledTurnFinalization(

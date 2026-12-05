@@ -90,10 +90,17 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     );
   }
   // A requested model the role denies is refused; the configured chain keeps only allowed models.
+  // Only the tool's model argument is a request; the chain and provider defaults come from config.
   const policy = params.operatorAuthority?.modelPolicy;
   if (policy) {
-    candidates = candidates.filter((candidate) => policy.allows(candidate));
-    assertOperatorModelAllowed(params.operatorAuthority, candidates[0]);
+    const configuredDefault = !normalizeOptionalString(params.request.modelOverride);
+    candidates = candidates.filter((candidate) =>
+      policy.allows({ ...candidate, configuredDefault }),
+    );
+    assertOperatorModelAllowed(
+      params.operatorAuthority,
+      candidates[0] && { ...candidates[0], configuredDefault },
+    );
   }
   const attempts: FallbackAttempt[] = [];
   let lastError: unknown;

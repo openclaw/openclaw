@@ -117,6 +117,42 @@ describe("ollama setup", () => {
     expect(result.config.models?.providers?.ollama?.baseUrl).toBe(baseUrl);
   });
 
+  it("cancels setup without offering a pull when the address has no Ollama inventory endpoint", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const prompter = createLocalPrompter({ confirm: vi.fn().mockResolvedValue(false) });
+
+    await expect(promptAndConfigureOllama({ cfg: {}, prompter })).rejects.toThrow("cancelled");
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining("/api/tags (HTTP 404)"),
+      "Ollama",
+    );
+    expect(prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "Retry this Ollama address now?" }),
+    );
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["http://127.0.0.1:11434/api/tags"]);
+  });
+
+  it("selects the installed model after retrying an unavailable inventory", async () => {
+    const fetchMock = createOllamaFetchMock({ tags: ["qwen3:4b"], show: { "qwen3:4b": 32768 } });
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const prompter = createLocalPrompter({
+      confirm: vi.fn(async ({ message }) => message === "Retry this Ollama address now?"),
+    });
+
+    const result = await promptAndConfigureOllama({ cfg: {}, prompter });
+    expect(result.defaultModel).toBe("ollama/qwen3:4b");
+    expect(prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "Retry this Ollama address now?" }),
+    );
+    expect(fetchMock.mock.calls.map(([url]) => new URL(requestUrl(url)).pathname)).toEqual([
+      "/api/tags",
+      "/api/tags",
+      "/api/show",
+    ]);
+  });
+
   it("reports the configured host when the retry is still unreachable", async () => {
     const prompter = createLocalPrompter();
     prompter.confirm = vi.fn().mockResolvedValueOnce(true);
@@ -124,7 +160,7 @@ describe("ollama setup", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(promptAndConfigureOllama({ cfg: {}, prompter })).rejects.toThrow(
-      "Ollama is still not reachable at http://127.0.0.1:11434",
+      "Could not list installed Ollama models on http://127.0.0.1:11434",
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(2);

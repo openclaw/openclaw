@@ -133,7 +133,7 @@ For local-first with a hosted safety net, swap `primary`/`fallbacks` order and k
 
 ### Non-interactive hybrid setup
 
-Onboarding configures one provider per run: the `--custom-*` flags only take effect when the resolved auth choice is `custom-api-key` and are silently ignored next to a hosted `--auth-choice`. To script a hosted primary with a local fallback, onboard with the hosted provider first, then add the local server to config:
+`--custom-base-url`, `--custom-model-id`, or `--custom-api-key` alone selects `custom-api-key`. Bifrost, `llama-app`, `llama-cpp-existing-server`, LM Studio, oMLX, SGLang, and vLLM read all three. Ollama reads URL and model. LiteLLM reads only URL. Hugging Face ignores them. Onboard it, then add the local fallback:
 
 ```bash
 # 1. Onboard with the hosted provider (example: HuggingFace router)
@@ -264,9 +264,9 @@ Compat declarations are only for the custom endpoint described by this provider 
 Compat overrides for stricter OpenAI-compatible backends:
 
 - **String-only content**: some servers accept only string `messages[].content`, not structured content-part arrays. Set `models.providers.<provider>.models[].compat.requiresStringContent: true`.
-- **Strict message keys**: if the server rejects message entries with more than `role`/`content`, set `compat.strictMessageKeys: true`.
-- **Bracketed tool text**: some local models emit standalone bracketed tool requests as text, like `[tool_name]` followed by JSON and `[END_TOOL_REQUEST]`. OpenClaw promotes those to real tool calls only when the name exactly matches a registered tool for the turn. Otherwise it stays as hidden, unsupported text.
-- **Unstructured tool-call-looking text**: a model can emit JSON, XML, or ReAct-style text that looks like a tool call but was not a structured invocation. OpenClaw then leaves it as text and logs a warning. The warning carries the run id, provider and model, detected pattern, and tool name when available. That is provider/model incompatibility, not a completed tool run.
+- **Strict message keys**: for role/content-only servers, set `compat.strictMessageKeys: true`. Tool history stays readable.
+- **Tool calls written as text**: On embedded runs, a supported standalone request, including some XML-like replies, can call an available tool. The same [tool policy and approvals](/tools#configure-access-and-approvals) apply as for native calls. Use those controls to limit what can run; the reply format is not a permission boundary.
+- **Unexecuted attempts**: A diagnostic warning can identify the run, provider, model, pattern, and tool name when available. “No tool ran for that call” refers to that attempt, not earlier tools in the turn.
 - **Forcing tool use**: tools can show up as assistant text, as raw JSON, XML, or ReAct, or as an empty `tool_calls` array. First check that the server's chat template and parser support tool calls. If the parser only works when tool use is forced, override the default proxy value of `tool_choice: "auto"` per model:
 
   ```json5
@@ -432,7 +432,7 @@ start a new turn.
 - **Provider hostname has both IPv4 and IPv6?** Guarded model requests retain every address that passes the configured SSRF policy. When Node's address-family autoselection is enabled, connections try IPv4 first and can fall back to IPv6 if IPv4 is unreachable. Single-address lookups still prefer IPv4; forbidden DNS answers still reject the request.
 - **LM Studio model unloaded?** Reload it. Cold start is a common "hanging" cause.
 - **Local server says `terminated`, `ECONNRESET`, or closes the stream mid-turn?** OpenClaw records a low-cardinality `model.call.error.failureKind` plus the OpenClaw process RSS/heap snapshot in diagnostics. For LM Studio/Ollama memory pressure, match that timestamp against the server log or a macOS crash/jetsam log to check whether the model server was killed.
-- **Context errors?** OpenClaw derives context-window preflight thresholds from the detected model window or the per-model `models.providers.<provider>.models[].contextTokens` cap. It warns below 20% with an **8k** floor. It hard-blocks below 10% with a **4k** floor. Lower that model entry's `contextTokens` or raise the server/model context limit.
+- **Context errors?** OpenClaw warns below 8,000 usable tokens and blocks below 4,000. Raise an undersized per-model `contextWindow` or `contextTokens` within server capacity. If needed, increase the server limit or choose a larger-context model. After server overflow, lower an overstated cap to the server limit.
 - **One-token replies near the context limit?** OpenAI-compatible proxy requests enter context-overflow recovery when the input estimate would reduce the requested output cap below 16 tokens, including with thinking off. Deliberately short caps still work when they fit. The estimate is conservative: if a prompt fits the server but OpenClaw reports overflow, reduce the prompt or raise the configured context limit to match the server's actual allocation.
 - **`messages[].content ... expected a string`?** Add `compat.requiresStringContent: true` on that model entry.
 - **`validation.keys`, or "message entries only allow `role` and `content`"?** Add `compat.strictMessageKeys: true` on that model entry.

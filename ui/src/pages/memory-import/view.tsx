@@ -86,6 +86,20 @@ function artifactLabel(item: MemoryMigrationItem): string {
   return pathValue.split(/[\\/]/u).at(-1) ?? pathValue;
 }
 
+function conflictReason(item: MemoryMigrationItem): string {
+  if (item.status !== "conflict") {
+    return "";
+  }
+  switch (item.reason) {
+    case "target exists":
+      return t("memoryImport.destinationExists");
+    case "target is not a regular file":
+      return t("memoryImport.destinationNotFile");
+    default:
+      return formatUiExternalText(item.reason);
+  }
+}
+
 function Collection(props: {
   provider: MemoryMigrationProviderPlan;
   collection: MemoryCollection;
@@ -149,6 +163,13 @@ function Collection(props: {
                       ? t("memoryImport.existing")
                       : item().status}
                 </span>
+                <Show when={conflictReason(item())}>
+                  {(reason) => (
+                    <small class="settings-row__value" style={{ "grid-column": "2" }}>
+                      {reason()}
+                    </small>
+                  )}
+                </Show>
               </li>
             )}
           </For>

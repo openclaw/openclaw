@@ -892,7 +892,7 @@ export async function runCodexAppServerSideQuestion(
                   threadId: sideThreadId,
                   input: buildCodexUserInput(params.question.trim(), params.images),
                   additionalContext: buildCodexTemporalAdditionalContext(sideRunParams, {
-                    sessionStatusAvailable: toolBridge.availableTools.some(
+                    sessionStatusAvailable: toolBridge.callableTools.some(
                       (tool) => tool.name === "session_status",
                     ),
                   }),

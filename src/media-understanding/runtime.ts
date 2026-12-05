@@ -323,6 +323,8 @@ export async function describePreparedImageWithModel(
   assertMediaExecutionCurrent(execution);
   return await describeImage({
     requestEndpoint: resolveImageRequestEndpoint(params.cfg.tools?.media?.image, selected?.entry),
+    profile: selected?.entry.profile,
+    preferredProfile: selected?.entry.preferredProfile,
     buffer: image.buffer,
     fileName: image.fileName ?? params.image.fileName,
     mime: image.mime,

@@ -28,6 +28,7 @@ import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { ensureOpenClawIdInvitePlaceholder } from "../../state/user-profile-openclaw-id.worker.js";
 import { setDisplayName, setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -255,6 +256,26 @@ describe("committed human mentions", () => {
         excerpt: fixture.params.message,
       },
     ]);
+  });
+
+  it("labels an invited placeholder only for clients that advertise it", async () => {
+    await using fixture = await createGuestMentionFixture();
+    const placeholder = ensureOpenClawIdInvitePlaceholder(
+      { name: "dana@example.test", role: "administrator", reuseProfileIds: [] },
+      {},
+    );
+    const lookup = async (caps: string[]) => {
+      fixture.client.connect = { ...fixture.client.connect, caps };
+      const respond = await fixture.request("users.mentionable", {
+        sessionKey: fixture.scope.sessionKey,
+        query: "dana",
+      });
+      return (respond.mock.lastCall![1] as { users: Array<Record<string, unknown>> }).users;
+    };
+    expect(await lookup(["invite-pending-profiles"])).toEqual([
+      expect.objectContaining({ profileId: placeholder.id, invitePending: true, online: false }),
+    ]);
+    expect((await lookup([]))[0]?.invitePending).toBeUndefined();
   });
 
   it("keeps session-only mention lookup and sending within current authority", async () => {

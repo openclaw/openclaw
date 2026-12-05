@@ -8051,7 +8051,47 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       /\$\{RUNNER_TEMP\}\/bin\/(?:cargo-tauri|minisign)/u,
     );
   }
+  const qualifyWindows = linux.jobs.qualify_windows;
+  expect(qualifyWindows.needs).toEqual(["validate_release", "build_windows"]);
+  expect(qualifyWindows.permissions).toEqual({ contents: "read" });
+  expect(JSON.stringify(qualifyWindows)).not.toContain("${{ secrets.");
+  const qualificationSteps = qualifyWindows.steps as WorkflowStep[];
+  expect(
+    qualificationSteps.find(({ uses }) => uses?.startsWith("actions/checkout"))?.with,
+  ).toMatchObject({
+    ref: "${{ needs.validate_release.outputs.tooling_sha }}",
+    "persist-credentials": false,
+  });
+  const builtInstallerId = "${{ needs.build_windows.outputs.unsigned_updater_artifact_id }}";
+  expect(
+    qualificationSteps.find(({ uses }) => uses === DOWNLOAD_ARTIFACT_V8)?.with?.["artifact-ids"],
+  ).toBe(builtInstallerId);
+  expect(qualificationSteps.find(({ id }) => id === "install")).toMatchObject({
+    env: {
+      EXPECTED_MANIFEST_SHA256: "${{ needs.build_windows.outputs.manifest_sha256 }}",
+      RELEASE_TAG: "${{ needs.validate_release.outputs.release_tag }}",
+    },
+    run: "node apps/linux/tests/windows_installer_smoke.mjs",
+  });
+  expect(qualifyWindows.outputs).toEqual({
+    artifact_id: builtInstallerId,
+    sha256: "${{ steps.install.outputs.sha256 }}",
+  });
+  const qualifiedInstallerId = "${{ needs.qualify_windows.outputs.artifact_id }}";
   const windowsSigner = linux.jobs.sign_windows;
+  expect(windowsSigner.needs).toEqual(["validate_release", "qualify_windows"]);
+  const windowsSigningSteps = windowsSigner.steps as WorkflowStep[];
+  expect(
+    windowsSigningSteps.find(({ name }) => name === "Download unsigned Windows installer")?.with,
+  ).toEqual({ "artifact-ids": qualifiedInstallerId, path: "dist/windows" });
+  const checkSigningInput = windowsSigningSteps.find(
+    ({ name }) => name === "Validate Windows signing input",
+  );
+  expect(checkSigningInput?.env?.QUALIFIED_SHA256).toBe(
+    "${{ needs.qualify_windows.outputs.sha256 }}",
+  );
+  expect(checkSigningInput?.run).toContain("if ($hash -ne $env:QUALIFIED_SHA256) { throw");
+  expect(windowsSigner.outputs.sha256).toBe("${{ steps.signature.outputs.sha256 }}");
   expect(windowsSigner.environment).toBe("release-signing");
   expect(windowsSigner.permissions).toEqual({ contents: "read", "id-token": "write" });
   expect(JSON.stringify(windowsSigner)).not.toContain("actions/checkout");
@@ -8064,32 +8104,36 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
   for (const [enabled, result, expected] of [
     ["true", "success", true],
     ["true", "failure", false],
+    ["true", "skipped", false],
+    ["true", "cancelled", false],
     ["false", "success", false],
   ]) {
     expect(
       runInNewContext(windowsSigner.if.replace(/^\$\{\{|\}\}$/gu, ""), {
         vars: { OPENCLAW_RELEASE_WINDOWS_SIGNED: enabled },
-        needs: { build_windows: { result } },
+        needs: { qualify_windows: { result } },
       }),
     ).toBe(expected);
   }
-  for (const [enabled, signed, expected] of [
+  for (const [enabled, signed, signsWhenQualified] of [
     ["true", "failure", false],
     ["true", "skipped", false],
     ["true", "success", true],
     ["false", "skipped", true],
   ]) {
-    expect(
-      runInNewContext(linux.jobs.sign_desktop.if.replace(/^\$\{\{|\}\}$/gu, ""), {
-        always: () => true,
-        vars: { OPENCLAW_RELEASE_WINDOWS_SIGNED: enabled },
-        needs: {
-          validate_release: { outputs: { desktop_test_bundles: "false" } },
-          build_windows: { result: "success" },
-          sign_windows: { result: signed },
-        },
-      }),
-    ).toBe(expected);
+    for (const qualified of ["success", "failure", "skipped", "cancelled"]) {
+      expect(
+        runInNewContext(linux.jobs.sign_desktop.if.replace(/^\$\{\{|\}\}$/gu, ""), {
+          always: () => true,
+          vars: { OPENCLAW_RELEASE_WINDOWS_SIGNED: enabled },
+          needs: {
+            validate_release: { outputs: { desktop_test_bundles: "false" } },
+            qualify_windows: { result: qualified },
+            sign_windows: { result: signed },
+          },
+        }),
+      ).toBe(qualified === "success" && signsWhenQualified);
+    }
   }
   const desktopSigningJob = linux.jobs.sign_desktop;
   const desktopSigningSteps = desktopSigningJob.steps as WorkflowStep[];
@@ -8102,7 +8146,7 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
   expect(
     requiredWorkflowStep(desktopSigningSteps, "Download finalized Windows updater installer").with,
   ).toEqual({
-    "artifact-ids": "${{ needs.build_windows.outputs.unsigned_updater_artifact_id }}",
+    "artifact-ids": qualifiedInstallerId,
     path: "dist/signing-input/windows",
   });
   for (const enabled of ["true", "false"]) {
@@ -8118,12 +8162,15 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     expect(selected[0]?.with?.["artifact-ids"]).toBe(
       enabled === "true"
         ? "${{ needs.sign_windows.outputs.signed_installer_artifact_id }}"
-        : "${{ needs.build_windows.outputs.unsigned_updater_artifact_id }}",
+        : qualifiedInstallerId,
     );
   }
   const signDesktop = requiredWorkflowStep(
     desktopSigningSteps,
     "Sign finalized desktop updater bundles",
+  );
+  expect(signDesktop.env?.WINDOWS_SHA256).toBe(
+    "${{ vars.OPENCLAW_RELEASE_WINDOWS_SIGNED == 'true' && needs.sign_windows.outputs.sha256 || needs.qualify_windows.outputs.sha256 }}",
   );
   expect(requiredWorkflowStep(desktopSigningSteps, "Install trusted signing tools")).toEqual(
     signingToolsInstaller,
@@ -8133,7 +8180,7 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     [
       desktopSigningJob,
       signDesktop,
-      ["validate_release", "build_macos", "build_windows", "sign_windows"],
+      ["validate_release", "build_macos", "qualify_windows", "sign_windows"],
       3,
     ],
   ] as const) {
@@ -8672,6 +8719,7 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       step: WorkflowStep,
       tools: ReturnType<typeof writeSigningToolFixtures>,
       desktop = true,
+      windowsSha256 = "",
     ) =>
       spawnSync("bash", ["-c", step.run ?? ""], {
         cwd: root,
@@ -8681,6 +8729,7 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
           PATH: tools.path,
           RELEASE_TAG: "v2026.8.2",
           DESKTOP_TEST_BUNDLES: String(desktop),
+          WINDOWS_SHA256: windowsSha256,
           RUNNER_TEMP: root,
           TAG_SHA: "a".repeat(40),
           MINISIGN_BINARY_SHA256: tools.minisignBinarySha256,
@@ -8713,7 +8762,22 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
         writeFileSync(file, artifact.bytes);
       }
       const tools = writeSigningToolFixtures(root);
-      expectProcessExit(runSigning(root, signingStep, tools, desktop));
+      const windows = paths.find(({ name }) => name.endsWith(".exe"));
+      if (windows) {
+        const rejected = runSigning(root, signingStep, tools, desktop, "0".repeat(64));
+        expect(rejected.status).toBe(1);
+        expect(rejected.stderr).toContain("computed checksum did NOT match");
+        expect(existsSync(tools.tauriLog)).toBe(false);
+      }
+      expectProcessExit(
+        runSigning(
+          root,
+          signingStep,
+          tools,
+          desktop,
+          windows ? digest(Buffer.from(windows.bytes)) : "",
+        ),
+      );
       for (const artifact of paths) {
         expect(readFileSync(path.join(root, artifact.input), "utf8")).toBe(artifact.bytes);
         expect(

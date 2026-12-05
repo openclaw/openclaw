@@ -319,6 +319,7 @@ export function createGatewayChatUserTurnController(params: {
         delete metadata.activeSteer;
         delete metadata.chatRequestIdentity;
         delete metadata.suppressCommandInterpretation;
+        delete metadata.widgetPrompt;
         delete metadata.chatSendDelivery;
         delete metadata.chatSendRuntime;
         delete metadata.modelSelection;
@@ -350,6 +351,7 @@ export function createGatewayChatUserTurnController(params: {
             ...(request.suppressCommandInterpretation || request.participating
               ? { suppressCommandInterpretation: true }
               : {}),
+            ...(request.widgetPrompt ? { widgetPrompt: true } : {}),
             ...(request.p.deliver !== undefined || request.explicitOrigin
               ? {
                   chatSendDelivery: {

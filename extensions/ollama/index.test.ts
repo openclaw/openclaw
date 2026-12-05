@@ -117,6 +117,38 @@ function registerOllamaCloudProvider() {
   return registerProviders({}).find((provider) => provider.id === "ollama-cloud");
 }
 
+describe("Ollama unknown-model hints", () => {
+  it("distinguishes local discovery from a cloud key", () => {
+    const local = registerProvider();
+    const cloud = registerOllamaCloudProvider();
+    const context = {
+      provider: "ollama",
+      modelId: "typo",
+      env: { OLLAMA_API_KEY: "ollama-local" },
+    };
+    expect(local.buildUnknownModelHint(context)).toBeUndefined();
+    expect(
+      local.buildUnknownModelHint({
+        ...context,
+        env: {},
+        config: ollamaConfig({ baseUrl: "http://localhost:22434", api: "ollama" }),
+      }),
+    ).toBeUndefined();
+    expect(
+      local.buildUnknownModelHint({ ...context, config: ollamaConfig({ baseUrl: cloudBaseUrl }) }),
+    ).toContain("If the server requires a key");
+    const hosted = { ...context, provider: "ollama-cloud" };
+    for (const env of [{}, context.env]) {
+      const hint = cloud.buildUnknownModelHint({ ...hosted, env });
+      expect(hint).toContain("Ollama Cloud requires an API key");
+      expect(hint).toContain("models list --refresh --provider ollama-cloud");
+    }
+    expect(
+      cloud.buildUnknownModelHint({ ...hosted, env: { OLLAMA_API_KEY: "fixture-cloud-key" } }),
+    ).toBeUndefined();
+  });
+});
+
 describe("ollama missing-model recovery", () => {
   const modelId = "qwen3:8b";
   const missingModel = (detail: string, status = 404) => ({
