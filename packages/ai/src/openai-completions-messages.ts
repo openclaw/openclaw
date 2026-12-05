@@ -1,3 +1,4 @@
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   ChatCompletionAssistantMessageParam,
@@ -49,11 +50,12 @@ export function convertMessages(
     cacheOptOutIndexes?: Set<number>;
     preserveSystemPromptCacheBoundary?: boolean;
     supportsTools?: boolean;
+    strictMessageKeys?: boolean;
     declaredToolNames?: ReadonlySet<string>;
   } = {},
 ): ChatCompletionMessageParam[] {
   const params: ChatCompletionMessageParam[] = [];
-  const supportsTools = options.supportsTools !== false;
+  const nativeToolProtocol = options.supportsTools !== false && !options.strictMessageKeys;
   const nativeToolCalls = new Map<string, boolean>();
 
   const normalizeToolCallId = (id: string): string => {
@@ -73,7 +75,9 @@ export function convertMessages(
   const transformedMessages = transformMessages(
     context.messages,
     model,
-    normalizeToolCallId,
+    // Textual IDs need no provider shortening: distinct historical calls must stay distinct.
+    options.strictMessageKeys ? undefined : normalizeToolCallId,
+    options.strictMessageKeys ? "recorded" : "adjacent",
   ) as ProviderMessage[];
 
   // Local chat templates can place tools after system content. Move only the
@@ -177,7 +181,7 @@ export function convertMessages(
             options.declaredToolNames.has(block.name) ||
             Reflect.get(block, NATIVE_HISTORICAL_TOOL_CALL) === true;
           nativeToolCalls.set(block.id, native);
-          if (supportsTools && native) {
+          if (nativeToolProtocol && native) {
             toolCalls.push(block);
           } else {
             assistantTexts.push(
@@ -281,7 +285,7 @@ export function convertMessages(
           nativeToolCalls.get(normalizedId) ??
           (preparedRequestSuffix.hasToolCall(context, toolMsg.toolCallId) ||
             preparedRequestSuffix.hasToolCall(context, normalizedId));
-        if (supportsTools && isNativeResult) {
+        if (nativeToolProtocol && isNativeResult) {
           hasNativeResults = true;
           const toolResultMsg: ChatCompletionToolMessageParam = {
             role: "tool",
@@ -295,11 +299,16 @@ export function convertMessages(
           }
           params.push(toolResultMsg);
         } else {
+          const missing =
+            options.strictMessageKeys &&
+            toolMsg.isError &&
+            asOptionalObjectRecord(toolMsg.details)?.openclawSyntheticMissingToolResult === true;
           textResults.push(
             JSON.stringify({
               id: sanitizeSurrogates(toolMsg.toolCallId),
               name: sanitizeSurrogates(toolMsg.toolName),
-              content: sanitizeSurrogates(content),
+              // A pairing repair records an unknown outcome, not output from the tool.
+              [missing ? "missing" : "content"]: sanitizeSurrogates(content),
             }),
           );
         }
