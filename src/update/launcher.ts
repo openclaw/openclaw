@@ -76,16 +76,18 @@ function writeTrial(record) {
 ${LEGACY_ROLLBACK_SOURCE}
 ${MANIFEST_RESTORE_SOURCE}
 ${LINK_SOURCE}
-const failedAttempts = [];
+const failedAttempts = new Map();
+function attemptKey(trial, n) {
+  return JSON.stringify([trial.runId, trial.target, trial.buildId, n]);
+}
 function rollback(trial, reason) {
   const replay = trial.phase === "restoring";
   const manifest = readRestoreManifest(trial, replay);
   if (!replay) {
     trial.phase = "restoring";
-    const matching = failedAttempts.filter(({ trial: start }) => start.runId === trial.runId && start.target === trial.target && start.buildId === trial.buildId);
     let stderrTail = "";
     for (let n = 1; n <= Math.min(2, trial.attempts); n++) {
-      const attempt = matching.find(({ trial: start }) => start.attempts === n);
+      const attempt = failedAttempts.get(attemptKey(trial, n));
       reason += "; attempt " + n + ", last startup phase: " + (attempt?.phase ?? "unknown");
       if (attempt) reason += " (PID " + attempt.pid + ", " + attempt.elapsedMs + " ms, " + attempt.exit + ")";
       if (attempt && n === trial.attempts) stderrTail = attempt.stderrTail.toString("utf8");
@@ -238,7 +240,7 @@ if (!gatewayRun) {
     if (trial?.phase === "trial") {
       try {
         if (linked(fs.readlinkSync(slot)) === linked(trial.target)) {
-          attempt = { trial, pid: child.pid ?? "unknown", started: performance.now(), stderrTail: Buffer.alloc(0) };
+          attempt = { pid: child.pid ?? "unknown", started: performance.now(), stderrTail: Buffer.alloc(0) };
         }
       } catch { /* An unobservable release is not evidence about the candidate. */ }
     }
@@ -293,8 +295,8 @@ if (!gatewayRun) {
       if (attempt) {
         attempt.elapsedMs = Math.round(childExitedAt - attempt.started);
         attempt.exit = signal ? "signal " + signal : code === null ? "exit unknown" : "exit " + code;
-        failedAttempts.push(attempt);
-        if (failedAttempts.length > 2) failedAttempts.shift();
+        failedAttempts.set(attemptKey(trial, trial.attempts), attempt);
+        if (failedAttempts.size > 2) failedAttempts.delete(failedAttempts.keys().next().value);
       }
       const exitCode = code ?? (signal ? 1 : 0);
       if (stopping) {
