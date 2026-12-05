@@ -213,7 +213,16 @@ describe("release preparation", () => {
       },
     );
 
-    it.each(["plain", "lockfile", "detached", "tracked", "ENOSPC"] as const)(
+    const candidateModes = [
+      "plain",
+      "lockfile",
+      "unpinned",
+      "missing-manager",
+      "detached",
+      "tracked",
+      "ENOSPC",
+    ] as const;
+    it.each(candidateModes)(
       "publishes the first buildable worktree only for plain dev (%s)",
       async (mode) => {
         const { source, git, remote } = await repository(
@@ -232,7 +241,13 @@ describe("release preparation", () => {
         await git("commit", "-am", "buildable parent");
         const parent = (await git("rev-parse", "HEAD")).stdout.trim();
         const failure = mode === "ENOSPC" ? "ENOSPC: no space left on device, write" : "broken tip";
-        if (mode === "lockfile") {
+        if (mode === "unpinned") {
+          const manifest = path.join(source, "package.json");
+          writeJsonFile(manifest, {
+            ...JSON.parse(await fs.readFile(manifest, "utf8")),
+            packageManager: "pnpm@latest",
+          });
+        } else if (mode === "lockfile") {
           await fs.writeFile(path.join(source, "pnpm-lock.yaml"), "stale fixture lockfile");
         } else {
           await fs.writeFile(
@@ -249,6 +264,26 @@ describe("release preparation", () => {
             mode === "detached"
               ? { mode, ref: tip }
               : { mode, upstreamRef: "origin/main", upstreamSha: tip };
+        }
+        if (mode === "missing-manager") {
+          const admitted = vi.spyOn(targets, "gitTargetSupportsReleaseUpdates");
+          const run = commands.runCommandWithTimeout;
+          vi.spyOn(commands, "runCommandWithTimeout").mockImplementation((argv, options) => {
+            const [tool, ...args] = argv;
+            return run(
+              tool === "pnpm" || tool === "corepack" || tool === "npm"
+                ? [path.join(root, "absent", tool), ...args]
+                : argv,
+              options,
+            );
+          });
+          await expect(tryRunReleaseUpdateCommand(opts, prepared)).rejects.toMatchObject({
+            reason: "pnpm-corepack-missing",
+          });
+          expect(admitted.mock.calls.map(([target]) => target.sha)).toEqual([tip]);
+          await expect(fs.access(builds)).rejects.toMatchObject({ code: "ENOENT" });
+          expect(await readTrial()).toBeNull();
+          return;
         }
         const update = tryRunReleaseUpdateCommand(opts, prepared);
         if (mode === "ENOSPC") {
@@ -270,7 +305,7 @@ describe("release preparation", () => {
           await exec("git", ["-C", release, "rev-parse", "--absolute-git-dir"])
         ).stdout.trim();
         expect(attempts).toEqual([
-          ...(mode === "lockfile" ? [] : [`${tip} ${adminDir}`]),
+          ...(mode === "lockfile" || mode === "unpinned" ? [] : [`${tip} ${adminDir}`]),
           `${parent} ${adminDir}`,
         ]);
         expect((await getUpdateRunAsync(trial!.runId))?.target).toMatchObject({

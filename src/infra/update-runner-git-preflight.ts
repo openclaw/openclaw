@@ -723,7 +723,9 @@ export async function selectGitCandidate(
       }
       if (
         candidate.status === "stopped" ||
-        (selection?.release && candidate.status === "manager-unavailable")
+        (selection?.release &&
+          candidate.status === "manager-unavailable" &&
+          candidate.reason !== "immutable-pnpm-pin-required")
       ) {
         onlyReplayConflicts = false;
         tested = candidate;
