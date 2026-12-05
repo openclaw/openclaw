@@ -24,11 +24,14 @@ import { resolvePreparedRuntimeAuthAttempts } from "../../agents/runtime-plan/re
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
 import {
   buildExternalRunFailureReply,
   buildKnownAgentRunFailureReplyPayload,
   buildPreflightCompactionFailureText,
+  markPostCompactionModelFailurePayload,
+  renderPostCompactionModelFailurePayload,
   resolveReplyFailureSummary,
 } from "./agent-runner-failure-reply.js";
 
@@ -415,6 +418,37 @@ it("names billing when the next turn finds the profile still in billing cooldown
     "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.",
   );
   expect(text).not.toContain(profileId);
+});
+
+it("keeps tool error warnings out of post-compaction model failure rendering", () => {
+  const providerFailure = markPostCompactionModelFailurePayload(true, {
+    text: "⚠️ Provider request failed.",
+    isError: true,
+  });
+  const toolWarning = markPostCompactionModelFailurePayload(
+    true,
+    setReplyPayloadMetadata(
+      { text: "⚠️ 🛠️ Wait for Agents failed", isError: true },
+      { toolErrorWarning: { toolName: "agents_wait" } },
+    ),
+  );
+  const nonTerminalToolWarning = markPostCompactionModelFailurePayload(
+    true,
+    setReplyPayloadMetadata(
+      { text: "⚠️ 🛠️ Exec failed", isError: true },
+      { nonTerminalToolErrorWarning: true },
+    ),
+  );
+
+  expect(renderPostCompactionModelFailurePayload(providerFailure).text).toBe(
+    "⚠️ Context compaction succeeded, but the later model request still failed. Provider request failed.",
+  );
+  expect(renderPostCompactionModelFailurePayload(toolWarning).text).toBe(
+    "⚠️ 🛠️ Wait for Agents failed",
+  );
+  expect(renderPostCompactionModelFailurePayload(nonTerminalToolWarning).text).toBe(
+    "⚠️ 🛠️ Exec failed",
+  );
 });
 
 it.each(["billing route requested", "provider-authored route requested"] as const)(
