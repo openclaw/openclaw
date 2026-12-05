@@ -620,6 +620,7 @@ export async function prepareSlackMessage(params: {
             client: slackClient,
             workspaceScope: threadStarterWorkspaceScope,
             refresh: isRoomish && ctx.historyLimit > 0,
+            signal: opts.abortSignal,
           })
         : Promise.resolve(null);
     return threadStarterPromise;
