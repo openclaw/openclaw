@@ -77,7 +77,7 @@ describe("session progress hovercard ownership", () => {
   it.each([
     [
       "rate-limited",
-      "GitHub API rate limit reached. Pull request status may be out of date until the limit resets.",
+      "GitHub is limiting requests. Pull request status may be out of date until the limit resets.",
     ],
     [
       "unavailable",
