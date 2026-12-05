@@ -23,16 +23,20 @@ const mocks = vi.hoisted(() => ({
   requestMcpAppToolApproval: vi.fn(),
 }));
 
-vi.mock("../agents/agent-bundle-mcp-runtime-config.js", () => ({
+vi.mock("../agents/agent-bundle-mcp-runtime-config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/agent-bundle-mcp-runtime-config.js")>()),
   loadSessionMcpConfig: mocks.loadSessionMcpConfig,
 }));
-vi.mock("./session-row-projection-access.js", () => ({
+vi.mock("./session-row-projection-access.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-row-projection-access.js")>()),
   getSessionRowProjection: mocks.getSessionRowProjection,
 }));
-vi.mock("./session-resource-tool-policy.js", () => ({
+vi.mock("./session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-resource-tool-policy.js")>()),
   resolveSessionResourceToolPolicy: mocks.resolveSessionResourceToolPolicy,
 }));
-vi.mock("./mcp-app-tool-approval.js", () => ({
+vi.mock("./mcp-app-tool-approval.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./mcp-app-tool-approval.js")>()),
   requestMcpAppToolApproval: mocks.requestMcpAppToolApproval,
 }));
 

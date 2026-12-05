@@ -308,9 +308,12 @@ describe("MCP App standalone ticket authority", () => {
         );
 
         // A ticket has no requester to approve, so the server must already permit the call.
-        const cfg = mcpConfig({
-          authority: { ...server, codex: { defaultToolsApprovalMode: "approve" } },
-        });
+        const cfg: OpenClawConfig = {
+          ...mcpConfig({
+            authority: { ...server, codex: { defaultToolsApprovalMode: "approve" } },
+          }),
+          tools: { profile: "coding" },
+        };
         await writeConfigFile(cfg);
         admin = await gateway.openWs();
         await connectOk(admin, { scopes: ["operator.admin"] });
