@@ -157,8 +157,8 @@ it("refits cold admission after initialization acquires retained steering custod
   const incoming = {
     ...admissionRow(2, "n".repeat(80 * 1024)),
     role: "user",
-    __openclaw: { id: "source-2", seq: 2, idempotencyKey: `${runId}:user` },
   };
+  // This unrelated row cannot retire the steering copy before the capacity refit.
   const result = {
     messages: [incoming],
     hasMore: true,

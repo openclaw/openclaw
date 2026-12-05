@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { Show, createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { ChatLazyBoundary } from "../pages/chat/components/chat-lazy-boundary.tsx";
 import { MessageMarkdown } from "../pages/chat/components/chat-message-text-view.tsx";
@@ -17,6 +17,7 @@ it("renders current safe Markdown and retains its DOM while the live runtime loa
   const [source, setSource] = createSignal(initial);
   const [streaming, setStreaming] = createSignal(true);
   const [finished, setFinished] = createSignal(false);
+  const [retired, setRetired] = createSignal(false);
   const view = mountSolid(() => (
     <>
       <section class="final-history">
@@ -57,6 +58,18 @@ it("renders current safe Markdown and retains its DOM while the live runtime loa
           />
         </ChatLazyBoundary>
       </section>
+      <section class="retired-message">
+        <Show when={!retired()}>
+          <ChatLazyBoundary>
+            <MessageMarkdown
+              markdown="Retired **pending reply"
+              messageKey="retired"
+              options={{ role: "assistant", isStreaming: true }}
+              markdownOptions={{}}
+            />
+          </ChatLazyBoundary>
+        </Show>
+      </section>
     </>
   ));
   expect(view.container.querySelector(".final-history strong")?.textContent).toBe("history");
@@ -83,6 +96,12 @@ it("renders current safe Markdown and retains its DOM while the live runtime loa
   expectRetainedParagraphs();
   expect(view.container.querySelector("[onerror], script")).toBeNull();
 
+  const retiredMessage = view.container.querySelector(".retired-message .chat-text")!;
+  expect(retiredMessage.textContent).toContain("Retired");
+  setRetired(true);
+  await waitForSolid(() => expect(retiredMessage.isConnected).toBe(false));
+  const retiredHtml = retiredMessage.innerHTML;
+
   runtime.resolve();
   await loadStreamingMarkdown();
   await vi.dynamicImportSettled();
@@ -90,6 +109,8 @@ it("renders current safe Markdown and retains its DOM while the live runtime loa
     expect(view.container.querySelector(".live-message strong")?.textContent).toBe("Growing delta");
   });
   expectRetainedParagraphs();
+  expect(retiredMessage.isConnected).toBe(false);
+  expect(retiredMessage.innerHTML).toBe(retiredHtml);
   expect(view.container.querySelector(".live-code .code-block-copy")).toBe(copy);
   const html = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML")!;
   const parsed: string[] = [];

@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, vi } from "vitest";
+import { projectChatDisplayMessages } from "../../../../src/gateway/chat-display-projection.js";
+import { prepareChatHistoryResponsePage } from "../../../../src/gateway/chat-history-response-page.js";
 import { createNestedToolActivity } from "../../../../src/sessions/nested-tool-activity.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -279,6 +281,63 @@ it.each(["around", "older", "newer"] as const)(
     expect(pending()).toBe(false);
   },
 );
+
+it("admits a full projected packet when its durable user receipt retires a pending input", () => {
+  const { state } = createStagedPrefetchPane(vi.fn());
+  const { persisted, pending } = pendingInput(state, "full-window-input", "Admitted source");
+  const durable = persisted(1);
+  const raw = [
+    { ...durable, __openclaw: { ...durable["__openclaw"], id: "source-1" } },
+    {
+      role: "assistant",
+      __openclaw: { id: "source-2", seq: 2 },
+      content: [
+        ...Array.from({ length: 398 }, (_, index) => ({
+          type: "text",
+          text: "c",
+          textSignature: JSON.stringify({ v: 1, id: `c${index}`, phase: "commentary" }),
+        })),
+        {
+          type: "text",
+          text: "Final answer",
+          textSignature: JSON.stringify({ v: 1, id: "final", phase: "final_answer" }),
+        },
+      ],
+    },
+  ];
+  const projected = projectChatDisplayMessages(raw, {
+    includeCommentaryFallbacks: true,
+    includeCommentaryLineRanges: true,
+    maxChars: 8_000,
+    toolResultMaxChars: 2_000,
+  });
+  const response = prepareChatHistoryResponsePage(
+    { messages: projected },
+    { entry: undefined, maxHistoryBytes: 256 * 1024, messageId: "source-2" },
+  );
+  expect(response.omission).toBeUndefined();
+  expect(response.messages).toHaveLength(400);
+  expect(new TextEncoder().encode(JSON.stringify(response.messages)).byteLength).toBeLessThan(
+    256 * 1024,
+  );
+  const packet = prepareChatHistoryPacket(response.messages, { hasMore: false });
+  expect(packet.sources).toHaveLength(2);
+  expect(packet.boundedPacket).toBe(true);
+  expect(pending()).toBe(true);
+  const published = vi.spyOn(state, "chatMessages", "set");
+
+  expect(() =>
+    admitChatHistoryPages(
+      state,
+      [{ ...response, hasMore: false, historyOrigin: "current", packet }],
+      "around",
+    ),
+  ).not.toThrow();
+
+  expect(state.chatMessages).toEqual(response.messages);
+  expect(pending()).toBe(false);
+  expect(published).toHaveBeenCalledTimes(1);
+});
 
 it.each(
   ["cursor", "projection", "connection", "route", "hidden"].flatMap((change) =>

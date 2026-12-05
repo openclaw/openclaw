@@ -491,7 +491,12 @@ export function prepareChatHistoryPages(
     );
     messages = next;
   }
-  const transformed = prepareChatHistoryProjectionMessages(state, messages, previousView?.scope);
+  const transformed = prepareChatHistoryProjectionMessages(
+    state,
+    messages,
+    results.flatMap((result) => result.messages ?? []),
+    previousView?.scope,
+  );
   messages = transformed.messages;
   coverage = invalidateChatHistoryPacketSources(coverage, transformed.changedSources);
   const covered = new Set(coverage.segments?.flatMap((segment) => segment.sources));
@@ -519,6 +524,7 @@ export function prepareChatHistoryPages(
     messages,
     pagination: resident.pagination,
     requiredSources: required,
+    acceptedRunIds: transformed.acceptedRunIds,
     fits:
       knownVisible &&
       [...required].every((source) => retained.has(source)) &&

@@ -1,5 +1,4 @@
 import {
-  readSessionMessageIdentity,
   reduceSessionProjection,
   type SessionProjectionEntry,
 } from "@openclaw/gateway-client/browser";
@@ -170,14 +169,7 @@ export function admitChatHistoryPages(
     }
     return false;
   }
-  return commitPreparedChatHistoryPages(
-    state,
-    results,
-    direction,
-    projection,
-    localEntries,
-    prepared,
-  );
+  return commitPreparedChatHistoryPages(state, direction, projection, localEntries, prepared);
 }
 
 /** Fit and commit one contiguous prefix without exporting prepared authority. */
@@ -215,50 +207,18 @@ export function admitChatHistoryPagePrefix(
   }
   return {
     acceptedCount: accepted.length,
-    change: commitPreparedChatHistoryPages(
-      state,
-      accepted,
-      direction,
-      projection,
-      localEntries,
-      prepared,
-    ),
+    change: commitPreparedChatHistoryPages(state, direction, projection, localEntries, prepared),
   };
 }
 
 function commitPreparedChatHistoryPages(
   state: ChatState,
-  results: readonly ChatHistoryResult[],
   direction: "older" | "newer" | "around",
   projection: ReturnType<typeof getChatSessionProjection>,
   localEntries: readonly SessionProjectionEntry[],
   prepared: ReturnType<typeof prepareChatHistoryPages>,
 ): "messages" | "coverage" | false {
-  const messages = results.flatMap((result) => result.messages ?? []);
-  let acceptedRunIds: ReadonlySet<string> | undefined;
-  const pendingRunIds = projection.entries.flatMap((entry) =>
-    entry.pending && entry.identity?.role === "user" && entry.pendingRunId
-      ? [entry.pendingRunId]
-      : [],
-  );
-  if (pendingRunIds.length) {
-    const adopted = reduceSessionProjection(projection, {
-      type: "snapshotLoaded",
-      scope: projection.scope,
-      messages: messages.filter((message) => {
-        const identity = readSessionMessageIdentity(message);
-        return (
-          identity?.role === "user" &&
-          !identity.isImported &&
-          (identity.id !== null || identity.sequence !== null)
-        );
-      }),
-    });
-    const remaining = new Set(
-      adopted.entries.filter((entry) => entry.pending).map((entry) => entry.pendingRunId),
-    );
-    acceptedRunIds = new Set(pendingRunIds.filter((runId) => !remaining.has(runId)));
-  }
+  const { acceptedRunIds } = prepared;
   const previous = state.chatMessages;
   const previousPagination = state.chatHistoryPagination;
   const localOutputs = localEntries.map((entry) => entry.message);

@@ -217,11 +217,18 @@ function hasProjectionSessionKey(
 export function prepareChatHistoryProjectionMessages(
   owner: Partial<ChatSessionProjectionOwner>,
   messages: readonly unknown[],
+  receivedMessages: readonly unknown[],
   prospectiveScope?: SessionProjectionScope,
 ) {
   const current = chatSessionProjections.get(owner)?.projection;
   if (!current || !hasProjectionSessionKey(owner)) {
-    return { messages, pins: [], ordinaryMessages: [], changedSources: new Set<string>() };
+    return {
+      messages,
+      pins: [],
+      ordinaryMessages: [],
+      changedSources: new Set<string>(),
+      acceptedRunIds: undefined,
+    };
   }
   const scope = prospectiveScope ?? readChatSessionProjectionScope(owner);
   const { messages: prepared, changedSources } = prepareChatProjectionMessages(
@@ -230,17 +237,48 @@ export function prepareChatHistoryProjectionMessages(
     scope,
   );
   const scopeChanged = chatProjectionScopeChanged(current.scope, scope);
+  let acceptedRunIds: ReadonlySet<string> | undefined;
+  const pendingRunIds = scopeChanged
+    ? []
+    : current.entries.flatMap((entry) =>
+        entry.pending && entry.identity?.role === "user" && entry.pendingRunId
+          ? [entry.pendingRunId]
+          : [],
+      );
+  if (pendingRunIds.length) {
+    const adopted = reduceSessionProjection(current, {
+      type: "snapshotLoaded",
+      scope,
+      messages: receivedMessages.filter((message) => {
+        const identity = readSessionMessageIdentity(message);
+        return (
+          identity?.role === "user" &&
+          !identity.isImported &&
+          (identity.id !== null || identity.sequence !== null)
+        );
+      }),
+    });
+    const remaining = new Set(
+      adopted.entries.filter((entry) => entry.pending).map((entry) => entry.pendingRunId),
+    );
+    acceptedRunIds = new Set(pendingRunIds.filter((runId) => !remaining.has(runId)));
+  }
+  // Price the same retirement that commit will publish. Tentative and rejected
+  // packet prefixes must neither reserve accepted copies nor mutate submissions.
+  const retained = acceptedRunIds?.size
+    ? retirePendingUserEntries(current, acceptedRunIds)
+    : current;
   const pins = scopeChanged
     ? []
-    : reduceSessionProjection(current, {
+    : reduceSessionProjection(retained, {
         type: "residencyChanged",
         messages: [],
         pinnedRunIds: owner.lastLocalTerminalReconcile?.runId
           ? [owner.lastLocalTerminalReconcile.runId]
           : [],
       }).messages;
-  const ordinaryMessages = scopeChanged ? [] : ordinaryChatSendMessages(current.entries);
-  return { messages: prepared, pins, ordinaryMessages, changedSources };
+  const ordinaryMessages = scopeChanged ? [] : ordinaryChatSendMessages(retained.entries);
+  return { messages: prepared, pins, ordinaryMessages, changedSources, acceptedRunIds };
 }
 
 /** The only mutation boundary for the reducer and its rendered message array. */
