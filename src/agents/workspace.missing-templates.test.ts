@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { extractMarkdownBody } from "../../packages/markdown-core/src/frontmatter.js";
 import { prepareReplyWorkspace } from "../auto-reply/reply/reply-workspace.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import {
@@ -74,4 +75,25 @@ it("propagates template read errors other than absence during comparison", async
     "code",
     "EISDIR",
   );
+});
+
+it("still recognizes a stock AGENTS.md seeded before the sandbox-tool template edit", async () => {
+  // A workspace created on the previous release carries the shipped AGENTS.md
+  // byte-for-byte. The sandbox-tool template edit changes the current bytes, so
+  // without the retired fingerprint this untouched file would read as
+  // user-authored and block bootstrap reconciliation.
+  const historical = await fs.readFile(
+    new URL("../../test/fixtures/agents-template-pre-sandbox-tool.md", import.meta.url),
+    "utf8",
+  );
+  const current = extractMarkdownBody(
+    await fs.readFile(path.resolve("docs", "reference", "templates", "AGENTS.md"), "utf8"),
+  ).replace(/^\s+/, "");
+  // The upgrade only matters because the shipped bytes changed.
+  expect(current).not.toBe(historical);
+
+  await fs.writeFile(path.join(templates.dir, "AGENTS.md"), current);
+  await fs.writeFile(path.join(state.workspaceDir, "AGENTS.md"), historical);
+
+  await expect(fileDiffersFromTemplate(state.workspaceDir, "AGENTS.md")).resolves.toBe(false);
 });
