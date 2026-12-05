@@ -15,7 +15,7 @@ import { reserveAgentCreationClaimAdmission } from "./agent-creation-claim.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "./agent-database-admission-error.js";
 import { captureAgentDeletionResourceOwner } from "./agent-deletion-cleanup.js";
 import type { OpenClawAgentDatabaseOptions } from "./openclaw-agent-db-contract.js";
-import type { AgentDatabaseExecutionFileIdentity } from "./openclaw-agent-execution-contract.js";
+import type { AgentDatabaseExecutionFileIdentity } from "./openclaw-agent-execution-identity.types.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 
 export type OpenClawAgentDatabaseAsyncResource = {

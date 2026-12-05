@@ -437,7 +437,9 @@ it.each(["quick", "full", "unspecified", "no-scope"] as const)(
                   sqliteIntegrityCheck: mode === "unspecified" ? undefined : mode,
                   assertDatabaseAccess: (pathname) => expect(pathname).toBe(state.path),
                 });
-          const release = () => releaseAgentLease(leaseId, { env }, "read-only");
+          const release = () => {
+            releaseAgentLease(leaseId, { env }, "read-only");
+          };
           scope?.own({}, "agent-resources", release);
           // Exercise cleanup without borrowing the fixture's earlier FULL admission.
           revokeSqliteDatabaseAdmissionsForPath(state.path);
