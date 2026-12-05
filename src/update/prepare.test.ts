@@ -76,6 +76,15 @@ import { resolveTarget } from "./target.js";
 
 const exec = promisify(execFile);
 
+function mockNodeOnlyInstallation() {
+  vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+    createMockGatewayService({ hasInstalledDefinition: async () => false }),
+  );
+  vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(
+    createMockGatewayService({ hasInstalledDefinition: async () => true }),
+  );
+}
+
 describe("Git prepared release iroh binding", () => {
   it.each(["checkout", "running", "both"] as const)(
     "copies compatible native bytes from %s without compiling",
@@ -367,6 +376,9 @@ describe("release preparation", () => {
         const foreign = store.bind(claim.lease, process.ppid);
         if (!foreign) {
           throw new Error("Could not bind the fixture's other executor");
+        }
+        if (version === null) {
+          mockNodeOnlyInstallation();
         }
         await expect(tryRunReleaseUpdateCommand(switchOptions, helper)).rejects.toMatchObject({
           reason: "invalid-dev-target",
@@ -1219,12 +1231,7 @@ if (process.argv[2] !== 'install') {
       });
       // A converted deferred update keeps its owner even after only the node service remains.
       if (nodeOnly) {
-        vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
-          createMockGatewayService({ hasInstalledDefinition: async () => false }),
-        );
-        vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(
-          createMockGatewayService({ hasInstalledDefinition: async () => true }),
-        );
+        mockNodeOnlyInstallation();
       }
       if (readOnly) {
         const writeFile = fs.writeFile.bind(fs);

@@ -126,7 +126,14 @@ export async function tryRunReleaseUpdateCommand(
     if (!releaseRoute) {
       return legacyRoute(owned);
     }
-    if (prepared.installKind === "package" && !owned && (await isNodeOnlyUpdateInstallation(env))) {
+    const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
+    const capturedWalk = devTarget?.mode === "detached" && devTarget.walk;
+    if (
+      prepared.installKind === "package" &&
+      !owned &&
+      !capturedWalk &&
+      (await isNodeOnlyUpdateInstallation(env))
+    ) {
       return false;
     }
     await assertReleaseUpdateAdmission({
@@ -138,7 +145,6 @@ export async function tryRunReleaseUpdateCommand(
       controlPlaneUpdateSentinelMeta: prepared.controlPlaneUpdateSentinelMeta,
     });
     await assertUpdateRecoveryAdmission();
-    const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
     // The in-place executor already holds this installation's slot. Another release
     // selection would refuse its own live lease before it could build the admitted target.
     if (
@@ -153,7 +159,7 @@ export async function tryRunReleaseUpdateCommand(
       prepared.devTarget = devTarget;
       return legacyRoute(owned);
     }
-    if (devTarget?.mode === "detached" && devTarget.walk) {
+    if (capturedWalk) {
       throw new UpdatePreMutationError(
         "invalid-dev-target",
         "The managed update helper no longer owns this selection. Run the update again.",
