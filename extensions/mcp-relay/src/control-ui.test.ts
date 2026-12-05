@@ -140,6 +140,33 @@ it.each([true, false])(
   },
 );
 
+it.each([true, false])("renders the approval hint for pairing eligibility: %s", async (canPair) => {
+  const consentCaller = {
+    ...caller,
+    ceiling: canPair ? caller.ceiling : ["operator.read"],
+    canPair,
+  };
+  const { request } = fixture(
+    [
+      { ...grants, caller: consentCaller },
+      { ...consent, clientName: "Personal app", caller: consentCaller },
+    ],
+    { request: "one" },
+  );
+  await shows("Connect Personal app?");
+
+  expect(button("Allow")?.disabled).toBe(!canPair);
+  const panel = document.querySelector(".mcp-connected-apps__consent")!;
+  const approvalHint = "You don’t have access to approve this connection request.";
+  expect(
+    panel.querySelector(".mcp-connected-apps__actions")?.nextElementSibling?.textContent ?? null,
+  ).toBe(canPair ? null : approvalHint);
+  expect(request.mock.calls).toEqual([
+    ["mcp-relay.grants", {}],
+    ["mcp-relay.authorize.describe", { requestId: "one" }],
+  ]);
+});
+
 it("keeps pairing actions together while respecting the caller's ceiling", async () => {
   const pending = Promise.withResolvers<unknown>();
   const { request } = fixture([grants, pending.promise, pairing]);

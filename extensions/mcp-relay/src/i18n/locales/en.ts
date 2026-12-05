@@ -44,7 +44,7 @@ export default {
       hint: "The app can act only within the access you allow and your current Gateway permissions. The relay can see content in transit.",
       allow: "Allow",
       deny: "Deny",
-      notAllowed: "Your current Gateway permissions don’t allow connecting an app.",
+      notAllowed: "You don’t have access to approve this connection request.",
     },
     pairing: {
       title: "Pair with code",
