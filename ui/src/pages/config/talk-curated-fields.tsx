@@ -64,6 +64,7 @@ export function TalkInput(
           />
         ) : (
           <input
+            class="settings-input"
             aria-label={props.title}
             disabled={props.disabled}
             type={props.number ? "number" : "text"}

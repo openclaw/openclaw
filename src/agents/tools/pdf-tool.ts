@@ -372,8 +372,8 @@ export function createPdfTool(options?: {
         modelOverride,
         operatorAuthority,
         abortSignal: signal,
-        run: async (provider, modelId) => {
-          let modelForAuthorization: ModelRef | undefined;
+        run: async (provider, modelId, configuredDefault) => {
+          let modelForAuthorization: (ModelRef & { configuredDefault: boolean }) | undefined;
           let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
           let modelSignal = signal;
           const assertModelCurrent = () => {
@@ -394,8 +394,11 @@ export function createPdfTool(options?: {
                 modelForAuthorization.model !== logicalRef?.model
               ) {
                 modelExecution?.release();
-                modelForAuthorization = logicalRef;
-                const execution = bindOperatorModelExecution(operatorAuthority, logicalRef);
+                modelForAuthorization = logicalRef && { ...logicalRef, configuredDefault };
+                const execution = bindOperatorModelExecution(
+                  operatorAuthority,
+                  modelForAuthorization,
+                );
                 modelExecution = execution;
                 if (execution) {
                   onAcquired({

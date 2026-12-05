@@ -228,6 +228,8 @@ Notes:
 - Reconnects with an unchanged surface reuse the pending request; repeated
   requests refresh the stored node metadata and the latest allowlisted
   declared command snapshot for operator visibility.
+- Requests for additional access use the device's approved name, including changes
+  made with `openclaw nodes rename`. First-time requests use the reported name.
 - Operator scope levels and approval-time checks are summarized in
   [Operator scopes](/gateway/operator-scopes).
 - `node.pair.approve` uses the pending request's declared commands to enforce

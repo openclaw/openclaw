@@ -380,7 +380,7 @@ describe("config raw editing and redaction", () => {
     expect(input).toMatchObject({
       readOnly: true,
       value: "",
-      placeholder: "Structured value (SecretRef) - use Raw mode to edit",
+      placeholder: "Edit reference in Raw.",
     });
     input.value = "[object Object]";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -401,9 +401,7 @@ describe("config raw editing and redaction", () => {
     expect(props.onFormModeChange).not.toHaveBeenCalled();
 
     const rawUnavailableInput = element(container, ".settings-input", HTMLInputElement);
-    expect(rawUnavailableInput.placeholder).toBe(
-      "Structured value (SecretRef) - edit the config file directly",
-    );
+    expect(rawUnavailableInput.placeholder).toBe("Edit reference in config file.");
   });
 
   it("keeps malformed non-SecretRef object values editable when raw mode is unavailable", () => {
