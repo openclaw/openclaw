@@ -10,7 +10,6 @@ import {
   resolveChunkMode,
   type ChunkMode,
 } from "openclaw/plugin-sdk/reply-chunking";
-import type { TelegramTextDeliveryPage } from "../prepared-text-api.js";
 import {
   escapeTelegramHtml,
   markdownToTelegramChunks,
@@ -32,7 +31,19 @@ import {
   warnTelegramRichBlocksDegradations,
 } from "./rich-plain-fallback.js";
 import { resolveTelegramTextChunkLimit } from "./text-chunk-limit.js";
-export type { TelegramTextDeliveryPage } from "../prepared-text-api.js";
+
+export type TelegramTextDeliveryPage = {
+  plainText: string;
+  sourceText: string;
+  sourceTextMode: "html" | "markdown";
+  fullSourceText?: string;
+  htmlText?: string;
+  /** A code-only page must remain inert even when formatted delivery is rejected. */
+  literalOnly?: true;
+  richMessage?: TelegramInputRichMessage;
+  degradationReasons?: readonly TelegramRichBlocksDegradationReason[];
+  fallback?: readonly TelegramTextDeliveryPage[];
+};
 
 export function freezeTelegramCommandPages(
   pages: readonly TelegramTextDeliveryPage[],

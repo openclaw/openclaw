@@ -235,7 +235,7 @@ describe("outbound enqueue worker", () => {
       position = 0,
       messageId: string | null = "42",
     ) =>
-      executeDeliveryQueueOperation(context, stateDir, {
+      executeDeliveryQueueOperation(undefined, stateDir, {
         type: "deliveryQueue.mutateOutbound",
         input: {
           kind: "page-result",

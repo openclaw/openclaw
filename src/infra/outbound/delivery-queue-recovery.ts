@@ -102,8 +102,11 @@ import {
   failedOutboundAuditTerminals,
   uniformOutboundAuditTerminals,
 } from "./outbound-audit.js";
-import { preparedCommandText } from "./prepared-batch.js";
-import { acceptedPreparedOutboundEntries, preparedOutboundPayloads } from "./prepared-batch.js";
+import {
+  acceptedPreparedOutboundEntries,
+  preparedCommandText,
+  preparedOutboundPayloads,
+} from "./prepared-batch.js";
 
 export const withActiveDeliveryClaim = recoveryCoordinator.withClaim;
 

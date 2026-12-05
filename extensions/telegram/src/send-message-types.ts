@@ -1,5 +1,5 @@
 import type { MessageReceipt } from "openclaw/plugin-sdk/channel-outbound";
-import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-outbound";
+import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
 import type {
   MarkdownTableMode,
   OpenClawConfig,
