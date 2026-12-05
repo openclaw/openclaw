@@ -333,7 +333,7 @@ export function createRealtimeVoiceBridgeSession(
       }
     },
     onError: params.onError,
-    onClose: (reason) => {
+    onClose: (...args) => {
       if (!bridgeRef.current) {
         terminalBeforeBridgeAdoption = true;
       }
@@ -344,7 +344,7 @@ export function createRealtimeVoiceBridgeSession(
         return;
       }
       closeReported = true;
-      params.onClose?.(reason);
+      params.onClose?.(...args);
     },
   };
   // Only callbacks re-enter the transport plugin. Request data stays plain because providers

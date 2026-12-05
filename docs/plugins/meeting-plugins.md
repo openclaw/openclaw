@@ -72,7 +72,7 @@ mode they support GPT-Live through the same provider selection, native agent
 delegation, and interruption policy used by Discord and Talk. GPT-Live owns
 interruptions; participant audio stays open while the model speaks.
 
-In `bidi` mode, recoverable provider diagnostics are logged without stopping the audio bridge. Providers that support reconnecting own that recovery. Terminal provider closure, exhausted recovery, failed initial setup, and local audio-transport failures still stop the bridge; leaving the meeting also stops it.
+In `bidi` mode, recoverable provider diagnostics are logged without stopping the audio bridge. When a GPT-Live session expires during a meeting, OpenClaw opens a fresh voice session without restarting meeting capture. A hangup, a failed reconnect, failed initial setup, or a local audio-transport failure still stops the bridge; leaving the meeting also stops it.
 
 Realtime replies can buffer ahead of playback within bounded limits, so healthy long replies are not cut off just because the provider sends audio faster than it plays. Interruption still clears queued audio immediately, and sustained playback stalls trigger output recovery.
 
