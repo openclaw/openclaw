@@ -206,6 +206,7 @@ function prepareSessionEntryWrite(
   normalizedEntry = normalized.entry;
   // Public/plugin projections omit this server-owned field. Same-session replacements
   // retain publication; only an explicit field clear or a new session id revokes it.
+  // Manual reset commits clear the field while retaining the transcript id.
   if (
     !Object.hasOwn(normalizedEntry, "publicShare") &&
     canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId
