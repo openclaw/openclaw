@@ -599,6 +599,46 @@ describe("filtered sidebar session event refresh", () => {
     },
   );
 
+  it("shares connection slots between child lists and other work as parents change", async () => {
+    const { controller, context, host, list } = await readyController("active");
+    const first = "agent:main:first";
+    const collapsed = "agent:main:collapsed";
+    const last = "agent:main:last";
+    const parents = new Set([first, collapsed, last]);
+    vi.spyOn(host, "childSessionParents").mockImplementation(() => parents);
+    const otherWork = createDeferred<void>();
+    const firstReply = createDeferred<void>();
+    const requested: string[] = [];
+    const listRows = list.getMockImplementation()!;
+    list.mockImplementation(async (options) => {
+      const parent = options?.spawnedBy;
+      if (!parent) {
+        return listRows(options);
+      }
+      requested.push(parent);
+      if (parent === first) {
+        await firstReply.promise;
+      }
+      return { ...sessionPage([]), totalCount: 0, nextOffset: null, hasMore: false };
+    });
+    const occupied = context.connectionBootstrap.run(otherWork, () => otherWork.promise);
+    try {
+      controller.refreshPresentation();
+      await vi.waitFor(() => expect(requested).toContain(first));
+      expect(requested).toEqual([first]);
+
+      parents.delete(collapsed);
+      controller.refreshPresentation();
+      otherWork.resolve();
+      await vi.waitFor(() => expect(requested).toEqual([first, last]));
+    } finally {
+      firstReply.resolve();
+      otherWork.resolve();
+      await occupied;
+      await controller.loadChildSessions(first);
+    }
+  });
+
   it("retires an in-flight child snapshot when the status filter changes", async () => {
     const { controller, host, list, selectStatusFilter } = await readyController("archived");
     const parents = vi
