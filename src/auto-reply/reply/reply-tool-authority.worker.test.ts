@@ -788,7 +788,7 @@ it("keeps the run session's required sandbox when a direct-message peer key clas
       runtimePolicySessionKey: "agent:main:telegram:default:direct:guest-peer",
       config,
     });
-    const narrow = vi.fn((input: typeof run) => input);
+    const narrow = vi.fn<ReplyToolAuthorityNarrow>((input) => input);
     const snapshot = prepareReplyToolAuthority(run, narrow);
     try {
       const fingerprint = await snapshot.fingerprintAsync(run.run);
