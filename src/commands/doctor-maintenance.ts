@@ -407,7 +407,9 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
     if (newerSchema && process.platform === "darwin") {
       // Lazy: launchd readers load only for this macOS refusal.
       const { describeCompatibleGatewayCli } = await import("./doctor-maintenance-gateway-cli.js");
-      const gatewayCli = await describeCompatibleGatewayCli(env).catch(() => undefined);
+      const gatewayCli = await describeCompatibleGatewayCli(env, process.argv).catch(
+        () => undefined,
+      );
       if (gatewayCli) {
         refusal.message += `\n${gatewayCli}`;
       }

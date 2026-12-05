@@ -18,6 +18,7 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
  */
 export async function describeCompatibleGatewayCli(
   env: NodeJS.ProcessEnv,
+  argv: readonly string[],
 ): Promise<string | undefined> {
   if (env.OPENCLAW_UPDATE_IN_PROGRESS || env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH) {
     return undefined;
@@ -50,11 +51,11 @@ export async function describeCompatibleGatewayCli(
   ) {
     return undefined;
   }
-  // Root `--profile`/`--dev` were stripped from process.argv into the env at CLI entry.
+  // Root `--profile`/`--dev` were stripped from argv into the env at CLI entry.
   const args = [
     ...command.programArguments.slice(0, entryIndex + 1),
     ...(profile ? ["--profile", profile] : []),
-    ...process.argv.slice(2),
+    ...argv.slice(2),
   ];
   return `The local Gateway's CLI supports this database. Run: ${args.map(quoteCliArg).join(" ")}`;
 }
