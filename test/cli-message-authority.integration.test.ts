@@ -2,9 +2,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-// Load the Discord action runtime before timing loopback HTTP requests.
-import "../extensions/discord/action-runtime-api.js";
 import { discordPlugin } from "../extensions/discord/api.js";
+import { loadDiscordActionRuntimeFixture } from "../extensions/discord/test-api.js";
 import { slackPlugin } from "../extensions/slack/api.js";
 import {
   createOperationalRunInstanceRef,
@@ -289,6 +288,8 @@ describe("CLI message authority integration", () => {
   }
 
   beforeAll(async () => {
+    // Warm the real Discord action runtime before the loopback HTTP deadline starts.
+    await loadDiscordActionRuntimeFixture();
     const isolatedHome = process.env.OPENCLAW_TEST_HOME;
     if (!isolatedHome) {
       throw new Error("CLI message integration requires the shared isolated test HOME");

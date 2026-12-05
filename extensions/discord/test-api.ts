@@ -19,3 +19,5 @@ export const loadDiscordReadinessFixture = () => import("./src/monitor/readiness
 
 export const loadDiscordQueuedAdmissionFixture = () =>
   import("./src/monitor/message-handler.admission.test-support.js");
+
+export const loadDiscordActionRuntimeFixture = () => import("./action-runtime-api.js");
