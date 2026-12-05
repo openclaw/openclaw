@@ -9,12 +9,14 @@ import { readStandaloneInstaller } from "../../scripts/lib/standalone-installers
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 
 it.each([
-  { cold: true, beta: true, strict: false },
-  { cold: false, beta: true, strict: false },
-  { cold: true, beta: false, strict: false },
-  { cold: true, beta: true, strict: true },
+  { cold: true, beta: true, strict: false, project: false, archive: false },
+  { cold: false, beta: true, strict: false, project: false, archive: false },
+  { cold: true, beta: false, strict: false, project: false, archive: false },
+  { cold: true, beta: true, strict: true, project: false, archive: false },
+  { cold: false, beta: true, strict: false, project: true, archive: false },
+  { cold: false, beta: true, strict: false, project: false, archive: true },
 ])(
-  "admits the selected --beta target with $cold cold, $beta beta, $strict strict",
+  "admits the selected --beta target with $cold cold, $beta beta, $strict strict, $project project, $archive archive",
   async (testCase) => {
     const root = mkdtempSync(join(tmpdir(), "openclaw-install-beta-"));
     const latest = "2026.10.9";
@@ -22,12 +24,28 @@ it.each([
     const floor = ">=24.22.1 <25 || >=26.12.1";
     // Above the running native Node: reaching package installation would violate admission.
     const strictEngine = `>=${Number(process.versions.node.split(".")[0]) + 1}.0.0`;
-    const registry = createServer((_request, response) => {
+    const projectRequests: string[] = [];
+    const archiveVersion = "2026.10.10-beta.5.TAR";
+    const registry = createServer((request, response) => {
       response.setHeader("content-type", "application/json");
+      if (request.url?.startsWith("/project/")) {
+        projectRequests.push(request.url);
+        response.end(
+          JSON.stringify({
+            name: "openclaw",
+            "dist-tags": { latest, beta: archiveVersion },
+            versions: {},
+          }),
+        );
+        return;
+      }
       response.end(
         JSON.stringify({
           name: "openclaw",
-          "dist-tags": { latest, ...(testCase.beta ? { beta } : {}) },
+          "dist-tags": {
+            latest,
+            ...(testCase.beta ? { beta: testCase.archive ? archiveVersion : beta } : {}),
+          },
           versions: {
             [latest]: { name: "openclaw", version: latest, engines: { node: floor } },
             [beta]: {
@@ -54,6 +72,16 @@ it.each([
         join(dirname(createRequire(import.meta.url).resolve("npm/package.json")), "bin/npm-cli.js"),
         join(bin, "npm"),
       );
+      const project = join(root, "project");
+      mkdirSync(project);
+      writeFileSync(join(root, "npmrc"), `registry=http://127.0.0.1:${address.port}/\n`);
+      if (testCase.project) {
+        writeFileSync(join(project, "package.json"), "{}\n");
+        writeFileSync(
+          join(project, ".npmrc"),
+          `registry=http://127.0.0.1:${address.port}/project/\n`,
+        );
+      }
       const installer = join(root, "install.sh");
       writeFileSync(installer, readStandaloneInstaller(process.cwd(), "install.sh"));
       const child = spawn(
@@ -79,6 +107,7 @@ it.each([
     `,
         ],
         {
+          cwd: project,
           env: {
             HOME: root,
             OPENCLAW_STATE_DIR: join(root, "state"),
@@ -87,7 +116,6 @@ it.each([
             INSTALLER: installer,
             FIXTURE_BIN: bin,
             OPENCLAW_INSTALL_SH_NO_RUN: "1",
-            NPM_CONFIG_REGISTRY: `http://127.0.0.1:${address.port}`,
             NPM_CONFIG_CACHE: join(root, "cache"),
             NPM_CONFIG_USERCONFIG: join(root, "npmrc"),
             NPM_CONFIG_GLOBALCONFIG: join(root, "global-npmrc"),
@@ -112,10 +140,13 @@ it.each([
         expect(output).toContain(`Active Node.js must be ${strictEngine}`);
         expect(output).not.toContain("ACTUAL_INSTALL_SPEC=");
       } else {
-        expect(output).toContain(`ACTUAL_INSTALL_SPEC=openclaw@${testCase.beta ? beta : "latest"}`);
+        expect(output).toContain(
+          `ACTUAL_INSTALL_SPEC=openclaw@${testCase.beta && !testCase.archive ? beta : "latest"}`,
+        );
       }
+      expect(projectRequests).toEqual([]);
       expect(output.includes("PROVISION_NODE")).toBe(testCase.cold);
-      if (!testCase.beta) {
+      if (!testCase.beta || testCase.archive) {
         expect(output).toMatch(/![^\n]*[Bb]eta[^\n]*latest/);
       }
     } finally {

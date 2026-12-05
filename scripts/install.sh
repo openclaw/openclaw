@@ -1661,7 +1661,7 @@ resolve_node_package_engine() {
             USE_BETA=0
         fi
         if can_resolve_registry_package_version "$OPENCLAW_VERSION"; then
-            if ! engine="$(bounded_probe_output 'package Node requirement' npm view "openclaw@${OPENCLAW_VERSION}" engines.node --fetch-timeout=5000 --fetch-retries=0)"; then
+            if ! engine="$(bounded_probe_output 'package Node requirement' installer_npm_view "openclaw@${OPENCLAW_VERSION}" engines.node --fetch-timeout=5000 --fetch-retries=0)"; then
                 engine=""
             fi
         fi
@@ -1980,7 +1980,7 @@ print_active_node_paths() {
 
     if command -v npm &> /dev/null; then
         npm_path="$(command -v npm 2>/dev/null || true)"
-        npm_version="$(npm -v 2>/dev/null || true)"
+        npm_version="$(npm -v --global 2>/dev/null || true)"
         ui_info "Active npm: ${npm_version:-unknown} (${npm_path:-unknown})"
     fi
     return 0
@@ -2400,7 +2400,7 @@ fix_npm_permissions() {
     fi
 
     local npm_prefix
-    npm_prefix="$(npm config get prefix 2>/dev/null || true)"
+    npm_prefix="$(npm config get prefix --global 2>/dev/null || true)"
     if [[ -z "$npm_prefix" ]]; then
         return 0
     fi
@@ -2413,7 +2413,7 @@ fix_npm_permissions() {
         # npm's persistent prefix setting makes subsequent nvm use commands fail.
         ui_warn "npm global prefix is not writable: ${npm_prefix}; preserving nvm-compatible npm settings"
         use_supported_nvm_node || install_node_with_existing_nvm "the active npm prefix is not writable" || return 1
-        npm_prefix="$(npm config get prefix 2>/dev/null || true)"
+        npm_prefix="$(npm config get prefix --global 2>/dev/null || true)"
         if [[ -n "$npm_prefix" && ( -w "$npm_prefix" || -w "$npm_prefix/lib" ) ]]; then
             return 0
         fi
@@ -2425,7 +2425,7 @@ fix_npm_permissions() {
     ui_warn "The installer will switch npm's user prefix to ${HOME}/.npm-global; npm normally writes that setting to ~/.npmrc."
     ui_info "Configuring npm for user-local installs"
     mkdir -p "$HOME/.npm-global" || return 1
-    npm config set prefix "$HOME/.npm-global" < /dev/null || return 1
+    npm config set prefix "$HOME/.npm-global" --location=user --no-update-notifier < /dev/null || return 1
     ui_warn "Avoid sudo npm i -g for future OpenClaw updates; use npm i -g openclaw@latest so npm keeps using this user prefix instead of a different global prefix."
 
     persist_shell_path_prepend "$HOME/.npm-global/bin" "\$HOME/.npm-global/bin" || true
@@ -2531,7 +2531,7 @@ npm_global_bin_dir() {
         fi
     fi
 
-    prefix="$(bounded_probe_output "npm config get prefix" "$npm_cmd" config get prefix || true)"
+    prefix="$(bounded_probe_output "npm config get prefix" "$npm_cmd" config get prefix --global || true)"
     if [[ -n "$prefix" && "$prefix" != "undefined" && "$prefix" != "null" ]]; then
         if [[ "$prefix" == /* ]]; then
             echo "${prefix%/}/bin"
@@ -3055,8 +3055,8 @@ EOF
 # Install OpenClaw
 resolve_beta_version() {
     local beta=""
-    beta="$(npm view openclaw dist-tags.beta 2>/dev/null || true)"
-    if [[ -z "$beta" || "$beta" == "undefined" || "$beta" == "null" ]]; then
+    beta="$(installer_npm_view openclaw dist-tags.beta 2>/dev/null || true)"
+    if ! is_published_npm_version "$beta"; then
         return 1
     fi
     echo "$beta"
@@ -3064,7 +3064,7 @@ resolve_beta_version() {
 
 is_explicit_package_install_spec() {
     local value="${1:-}"
-    [[ "$value" == *"://"* || "$value" == *"#"* || "$value" == /* || "$value" == ./* || "$value" == ../* || "$value" =~ \.(tgz|tar\.gz)$ || "$value" =~ ^(file|github|git\+ssh|git\+https|git\+http|git\+file|npm): ]]
+    [[ "$value" == *"://"* || "$value" == *"#"* || "$value" == /* || "$value" == ./* || "$value" == ../* || "$(to_lowercase_ascii "$value")" =~ \.(tgz|tar|tar\.gz)$ || "$value" =~ ^(file|github|git\+ssh|git\+https|git\+http|git\+file|npm): ]]
 }
 
 can_resolve_registry_package_version() {
@@ -3113,7 +3113,7 @@ install_openclaw() {
 
     local resolved_version=""
     if can_resolve_registry_package_version "${OPENCLAW_VERSION}"; then
-        resolved_version="$(npm view "${package_name}@${OPENCLAW_VERSION}" version 2>/dev/null || true)"
+        resolved_version="$(installer_npm_view "${package_name}@${OPENCLAW_VERSION}" version 2>/dev/null || true)"
     fi
     if [[ -n "$resolved_version" ]]; then
         ui_info "Installing OpenClaw v${resolved_version}"
@@ -3695,7 +3695,7 @@ install_with_bun() {
                 fi
             }
         fi
-        if [[ ! "$resolved" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$ ]]; then
+        if ! is_published_npm_version "$resolved"; then
             ui_error "Registry did not return an exact published npm version."
             return 1
         fi

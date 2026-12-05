@@ -243,7 +243,7 @@ npm_freshness_flag() {
 
 npm_lifecycle_allow_arg() {
     local npm_cmd="$1" spec="$2" npm_cwd="${3:-$PWD}" exact_identity="${4:-}" version="" output=""
-    if ! version="$("$npm_cmd" --version 2>/dev/null)"; then
+    if ! version="$("$npm_cmd" --version --global 2>/dev/null)"; then
         installer_npm_version_error "$npm_cmd"
         return 1
     fi
@@ -318,14 +318,27 @@ should_prefer_offline_pnpm_install() {
     [[ -z "$configured" || "$configured" == "undefined" || "$configured" == "null" ]]
 }
 
+# Use the configuration scope of the global install, including trusted user and
+# environment settings, without letting the caller's project select a registry.
+installer_npm_view() {
+    installer_npm view "$@" --global
+}
+
+is_published_npm_version() {
+    local value="${1:-}"
+    [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$ ]] || return 1
+    # npm parses these suffixes as local files even after "openclaw@".
+    [[ ! "$(to_lowercase_ascii "$value")" =~ \.(tgz|tar|tar\.gz)$ ]]
+}
+
 resolve_git_openclaw_ref() {
     local requested="${OPENCLAW_VERSION:-latest}"
     local resolved_version=""
 
     case "$requested" in
         ""|latest|next|beta)
-            resolved_version="$(installer_npm view "openclaw" "dist-tags.${requested:-latest}" 2>/dev/null || true)"
-            if [[ -n "$resolved_version" ]]; then
+            resolved_version="$(installer_npm_view "openclaw" "dist-tags.${requested:-latest}" 2>/dev/null || true)"
+            if is_published_npm_version "$resolved_version"; then
                 echo "v${resolved_version}"
             elif [[ -z "$requested" || "$requested" == "latest" ]]; then
                 echo "main"
