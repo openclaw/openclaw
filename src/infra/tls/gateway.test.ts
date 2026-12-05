@@ -79,6 +79,19 @@ async function createConfig(cert?: string, key = KEY_PEM) {
   return config;
 }
 
+function withIssuerValidFrom(certPem: string, validFrom: Date): string {
+  const certificate = new X509Certificate(certPem);
+  const der = Buffer.from(certificate.raw);
+  const utcTime = (date: Date) => `${date.toISOString().slice(2, 19).replace(/[-:T]/g, "")}Z`;
+  const current = utcTime(certificate.validFromDate);
+  const index = der.indexOf(current);
+  if (index < 0) {
+    throw new Error("test fixture certificate does not encode its validFrom as UTCTime");
+  }
+  der.write(utcTime(validFrom), index);
+  return new X509Certificate(der).toString();
+}
+
 function observeOpen(
   observer: (handle: Awaited<ReturnType<typeof fs.open>>, file: string, flags: unknown) => void,
 ) {
@@ -166,6 +179,20 @@ it("limits renewal to the issuer's expiry when the server certificate outlives i
   );
   await expect(loadTls(config)).resolves.toMatchObject({
     enabled: true,
+    validTo: new X509Certificate(PROXY_FIXTURE_CERTIFICATE).validToDate,
+  });
+});
+
+it("reports the latest chain start when a renewed issuer is not yet valid", async () => {
+  const issuerValidFrom = new Date(Math.ceil(Date.now() / 1000) * 1000 + 24 * 60 * 60 * 1000);
+  const issuer = withIssuerValidFrom(PROXY_FIXTURE_CERTIFICATE, issuerValidFrom);
+  const config = await createConfig(
+    `${PROXY_FIXTURE_SERVER_CERTIFICATE}\n${issuer}`,
+    PROXY_FIXTURE_KEY,
+  );
+  await expect(loadTls(config)).resolves.toMatchObject({
+    enabled: true,
+    validFrom: issuerValidFrom,
     validTo: new X509Certificate(PROXY_FIXTURE_CERTIFICATE).validToDate,
   });
 });
