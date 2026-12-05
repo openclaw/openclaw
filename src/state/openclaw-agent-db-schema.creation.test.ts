@@ -14,21 +14,25 @@ import type { DB } from "./openclaw-agent-db.generated.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { hashSqliteSchema } from "./sqlite-schema-shape.test-support.js";
 
+function expectedFreshSchemaHash() {
+  using canonical = openNodeSqliteDatabase(":memory:");
+  canonical.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+  // Fresh v46 stores persist the v45 reader floor outside the application DDL.
+  canonical.exec("ALTER TABLE schema_meta ADD COLUMN min_reader INTEGER");
+  return hashSqliteSchema(canonical);
+}
+
 describe("fresh agent schema admission", () => {
   it("also creates the canonical schema on an independently managed connection", () => {
     const { DatabaseSync } = requireNodeSqlite();
     using database = new DatabaseSync(":memory:");
-    using canonical = openNodeSqliteDatabase(":memory:");
-    canonical.exec(OPENCLAW_AGENT_SCHEMA_SQL);
     ensureOpenClawAgentSchema(database, "fresh", ":memory:");
-    expect(hashSqliteSchema(database)).toBe(hashSqliteSchema(canonical));
+    expect(hashSqliteSchema(database)).toBe(expectedFreshSchemaHash());
     expect(() => assertCanonicalSessionValidationSchema(database)).not.toThrow();
   });
 
   it("installs the complete canonical schema once and invalidates its proof after DDL", () => {
     using database = openNodeSqliteDatabase(":memory:");
-    using canonical = openNodeSqliteDatabase(":memory:");
-    canonical.exec(OPENCLAW_AGENT_SCHEMA_SQL);
     const exec = vi.spyOn(database, "exec");
     try {
       const admissionReads = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
@@ -42,16 +46,19 @@ describe("fresh agent schema admission", () => {
         admissionReads.restore();
       }
       expect(exec.mock.calls.filter(([sql]) => sql === OPENCLAW_AGENT_SCHEMA_SQL)).toHaveLength(1);
-      expect(hashSqliteSchema(database)).toBe(hashSqliteSchema(canonical));
+      expect(hashSqliteSchema(database)).toBe(expectedFreshSchemaHash());
       expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(
         OPENCLAW_AGENT_SCHEMA_VERSION,
       );
       expect(
-        database.prepare("SELECT role, agent_id, schema_version FROM schema_meta").get(),
+        database
+          .prepare("SELECT role, agent_id, schema_version, min_reader FROM schema_meta")
+          .get(),
       ).toEqual({
         role: "agent",
         agent_id: "fresh",
         schema_version: OPENCLAW_AGENT_SCHEMA_VERSION,
+        min_reader: 45,
       });
 
       const observed = observeHostDataSql();

@@ -8,7 +8,7 @@ import { TRANSCRIPT_CJK_POSTINGS } from "./openclaw-agent-search-schema.js";
 import { DEPLOYED_FTS_ROWS_SCHEMA } from "./openclaw-agent-transcript-fts-schema-source.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 
-/** Bind the optional v45 projection before writable callers receive their handle. */
+/** Bind the optional CJK projection before writable callers receive their handle. */
 export function ensureTranscriptCjkIndex(db: DatabaseSync): boolean {
   if (tableExists(db, TRANSCRIPT_CJK_POSTINGS)) {
     return false;

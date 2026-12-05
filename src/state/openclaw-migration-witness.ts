@@ -57,7 +57,7 @@ const REQUIRED_ADDITIVE_AGENT_TABLES = new Map([
   ["agent_tool_usage", AGENT_TOOL_USAGE_SCHEMA_VERSION],
 ]);
 
-// Admission validates the current CJK projection whenever present; v45 stores can also
+// Admission validates the current CJK projection whenever present; same-version stores can also
 // predate it. Only an empty, newly introduced companion is exempt from crossing row equality.
 const ADDITIVE_AGENT_TABLES = new Map([
   ...REQUIRED_ADDITIVE_AGENT_TABLES,
