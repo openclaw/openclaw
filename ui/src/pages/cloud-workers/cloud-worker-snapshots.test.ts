@@ -654,9 +654,9 @@ it("refreshes rebuild eligibility after a machine save and shows capacity failur
   await waitRebuild(page);
   rebuildButton(page).click();
   await waitRequest(request, "environments.prepare", prepareParams);
-  await waitText(() => page, "No cloud devices are available");
+  await waitText(() => page, "The cloud device pool has no room for this build");
   expect(page.querySelector('[role="alert"]')?.textContent).toBe(
-    "No cloud devices are available. Raise the pool limit or remove an unused cloud device, then try again.",
+    "The cloud device pool has no room for this build. Wait for space, or raise the pool limit under Advanced if you can edit it.",
   );
 });
 

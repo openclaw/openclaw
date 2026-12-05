@@ -972,8 +972,10 @@ const enSettings = {
       unpinPrevious: "Unpin previous",
       pool: "{count} ready cloud devices · Pool limit",
       poolCap: "Pool limit",
-      localOnly: "Rebuild requires a Gateway-local repository.",
-      identityUnavailable: "A repository identity is required to change its default cloud device.",
+      localOnly:
+        "You can only rebuild a snapshot for a repository on the computer running OpenClaw.",
+      identityUnavailable:
+        "OpenClaw can’t identify this repository, so you can’t change its default cloud device.",
       adminRequired: "Cloud devices aren’t available with your current access.",
       empty:
         "No cloud devices yet. Start a cloud session to prepare a repository and save a snapshot.",
@@ -990,7 +992,7 @@ const enSettings = {
       deleteMessage:
         "Delete this snapshot. This can’t be undone. Failed deletion stays pending for maintenance to retry.",
       deletePinned: "Unpin this snapshot before deleting it.",
-      deleteHeld: "This snapshot is still allocated and can’t be deleted yet.",
+      deleteHeld: "You can’t delete this snapshot while it’s in use.",
       deleteCapturing: "Wait for capture to finish before deleting this snapshot.",
       deletionRetiring: "Deletion is pending. Maintenance retries provider cleanup.",
       rollback: "Roll back",
@@ -1014,7 +1016,7 @@ const enSettings = {
       buildStarted: "Build started",
       buildReused: "Reusing the build already in progress",
       capacity:
-        "No cloud devices are available. Raise the pool limit or remove an unused cloud device, then try again.",
+        "The cloud device pool has no room for this build. Wait for space, or raise the pool limit under Advanced if you can edit it.",
       invalidProject: "Couldn’t build the snapshot. Choose a local Git checkout with a commit.",
       invalidProfile:
         "Couldn’t build the snapshot. Choose an available cloud device that supports project preparation, or check its settings.",
@@ -1152,7 +1154,8 @@ const enSettings = {
       readyWorkers: "Enter a whole number of zero or more, or leave ready cloud devices empty.",
       suspendAfter:
         "Enter at least 1 minute for Suspend after, using a unit as in 45m or 2h. Or leave it empty.",
-      saveFailed: "Couldn’t save the profile. Reload the config and try again.",
+      saveFailed:
+        "OpenClaw couldn’t confirm your cloud device settings were saved. Check what’s saved before trying again.",
       deleteFailed: "Couldn’t delete the profile. Reload the page and try again.",
     },
   },
