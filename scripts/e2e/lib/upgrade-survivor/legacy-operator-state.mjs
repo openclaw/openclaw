@@ -551,8 +551,19 @@ export function seedLegacyOperatorGatewayState() {
   const seeded = readJson(artifact("legacy-operator-baseline.json"));
   assert.equal(seeded.jobs?.length, 1, "baseline default-owner cron seed missing");
   seeded.jobs.push(seedCronJob(JOBS[1]));
-  // Capture the baseline's own creation receipts. Its global list can reject
-  // the now-ownerless first job; only the candidate must resolve both owners.
+  // Older baselines can reject listing the now-ownerless first job. Keep
+  // their historical-owner migration assertion; the 12.1 baseline instead
+  // publishes the ownerless job as unresolved on its explicit, markerless roster.
+  if (process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION === "2026.12.1") {
+    const { agents } = readJson(requiredEnv("OPENCLAW_CONFIG_PATH"));
+    assert.equal(agents?.ownership, "explicit", "expected an explicit baseline roster");
+    assert.equal(agents.defaults?.systemAgent, undefined, "baseline has a cron fallback owner");
+    seeded.defaultCronOwner = null;
+    const listing = cli(["cron", "list", "--all", "--json"], "legacy-operator-baseline-cron", {
+      json: true,
+    });
+    assertLegacyOperatorCronOwners(listing, seeded);
+  }
   writeJson(artifact("legacy-operator-baseline.json"), seeded);
   console.log(
     "Legacy operator baseline: two CLI-authored cron jobs; default owner remains unpinned.",
@@ -710,7 +721,7 @@ export function assertLegacyOperatorGatewayState(stage) {
   });
   const baseline = readJson(artifact("legacy-operator-baseline.json"));
   assertLegacyOperatorCronOwners(listing, baseline);
-  console.log("Legacy operator cron owners: survivor-default-owner=main, survivor-ops-owner=ops.");
+  console.log("Legacy operator cron owners preserved for both fixture jobs.");
   if (stage !== "baseline") {
     assertLegacyOperatorCronHistory(stage, baseline);
   }
@@ -891,18 +902,21 @@ export function assertLegacyOperatorCronOwners(listing, baseline) {
     const before = baseline.jobs?.find((job) => job.name === expected.name);
     const after = seededJobs.find((job) => job.id === before?.id && job.name === expected.name);
     assert(after, `legacy operator cron job missing: ${expected.name}`);
+    const remainsUnresolved = expected.agentId === "main" && baseline.defaultCronOwner === null;
     assert.equal(
       after.effectiveAgentId,
-      expected.agentId,
+      remainsUnresolved ? null : expected.agentId,
       `legacy operator cron owner unresolved or changed: ${expected.name}`,
     );
     // Doctor may pin an ownerless legacy-roster job to its historical owner
     // (docs/gateway/doctor/state-and-sessions.md); authored owners never move.
-    assert.equal(
-      after.agentId,
-      before.agentId ?? after.agentId,
-      `legacy operator cron explicit owner changed: ${expected.name}`,
-    );
+    if (before.agentId != null || remainsUnresolved) {
+      assert.equal(
+        after.agentId ?? null,
+        before.agentId ?? null,
+        `legacy operator cron explicit owner changed: ${expected.name}`,
+      );
+    }
   }
 }
 
