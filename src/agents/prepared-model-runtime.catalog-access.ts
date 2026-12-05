@@ -40,6 +40,7 @@ import {
   prepareModelCatalogPublication,
   retainPreparedModelCatalogPublication,
 } from "./prepared-model-runtime.catalog-publication.js";
+import { scheduleNativeCatalogDiscovery } from "./prepared-model-runtime.catalog-scheduling.js";
 import {
   createCatalogInventoryPublisher,
   listChangedPreparedCatalogProviders,
@@ -387,12 +388,7 @@ export function createPersistentModelCatalogAccess(
     }
     const previousNative = nativePending;
     let failedProviders: readonly string[] | undefined;
-    const promise = runWithPreparedPluginGeneration(params, async () => {
-      await previousNative?.catch(() => undefined);
-      const settledCatalog = readReadyCatalog();
-      if (settledCatalog) {
-        return settledCatalog;
-      }
+    const discoverNativeCatalog = async () => {
       attempt.setPending([], "native");
       let discoveredProviders: string[] = [];
       let completed = false;
@@ -513,7 +509,10 @@ export function createPersistentModelCatalogAccess(
         throw failures[0]!.error;
       }
       return published.catalog ?? staticCatalog;
-    })
+    };
+    const promise = runWithPreparedPluginGeneration(params, () =>
+      scheduleNativeCatalogDiscovery(previousNative, readReadyCatalog, discoverNativeCatalog),
+    )
       .catch((error: unknown) => {
         attempt.failed(error, failedProviders ?? providerIds, "native");
         if (published.catalog) {
