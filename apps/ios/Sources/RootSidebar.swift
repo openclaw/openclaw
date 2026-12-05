@@ -276,7 +276,10 @@ struct RootSidebar: View {
                 if self.model.isRefreshing, self.model.sessions.isEmpty {
                     self.loadingSessionsRow
                 } else if rows.isEmpty, !hasPinnedSessions {
-                    Text(String(localized: "No sessions"))
+                    // Offline, an empty list is the connection, not the absence of chats.
+                    Text(self.appModel.isCommandSessionListAvailable
+                        ? String(localized: "No sessions")
+                        : String(localized: "Not connected"))
                         .font(OpenClawType.captionMedium)
                         .foregroundStyle(OpenClawSidebarPalette.muted)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
