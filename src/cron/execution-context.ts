@@ -13,6 +13,7 @@ import {
   decodeGatewayOperatorRecoverySource,
   type RestartRecoveryOperatorSource,
 } from "../gateway/operator-run-recovery-source.codec.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { hasTransferredCronOwner } from "./human-owner.js";
 import type { CronInferenceBinding } from "./inference-binding.js";
 import { resolveCronRunAdmissionSource } from "./run-authority.js";
@@ -30,7 +31,7 @@ import type { CronStoredJob } from "./types.js";
 type ScheduledIngress = "webhook" | "plugin-hook" | "channel-join";
 
 /** A stored automation link names its parent conversation by key alone. */
-type ScheduledParentLink = Readonly<{ agentId: string; sessionKey: string }>;
+export type ScheduledParentLink = Readonly<{ agentId: string; sessionKey: string }>;
 
 /** The parent's current incarnation, read for this occurrence. */
 type ScheduledParentRef = ScheduledParentLink &
@@ -47,7 +48,7 @@ type ParentlessScheduledPrincipal =
    * A parent key without a link. A detached run reads the conversation's current
    * memory; every other decision equals the legacy one until bound.
    */
-  | Readonly<{ kind: "unbound-parent"; parentSessionKey: string }>
+  | Readonly<{ kind: "unbound-parent"; parent: ScheduledParentLink }>
   | Readonly<{ kind: "operator"; basis: "trusted-policy" | "unlinked-legacy" | "operator-source" }>
   | Readonly<{ kind: "ingress"; ingress: ScheduledIngress }>;
 
@@ -224,6 +225,13 @@ function profileIdOf(actor: SessionCreatedActor | undefined) {
   return actor?.type === "human" && actor.source === "profile" ? actor.id : undefined;
 }
 
+export function resolveScheduledParentLink(
+  sessionKey: string,
+  fallbackAgentId: string,
+): ScheduledParentLink {
+  return { agentId: parseAgentSessionKey(sessionKey)?.agentId ?? fallbackAgentId, sessionKey };
+}
+
 /** The occurrence's principal; occurrence admission and the builder share this resolution. */
 export function resolveScheduledPrincipal(
   job: BuilderJob,
@@ -247,7 +255,10 @@ export function resolveScheduledPrincipal(
     }
     return {
       kind: "parent",
-      parent: { agentId: source.agentId, sessionKey: parent.sessionKey },
+      parent:
+        source.kind === "gateway"
+          ? resolveScheduledParentLink(parent.sessionKey, source.agentId)
+          : { agentId: source.agentId, sessionKey: source.sessionKey },
       requester: { kind: "operator-source", source },
     };
   }
@@ -255,7 +266,7 @@ export function resolveScheduledPrincipal(
   if (source) {
     return {
       kind: "parent",
-      parent: { agentId: facts.agentId, sessionKey: source.sessionKey },
+      parent: resolveScheduledParentLink(source.sessionKey, facts.agentId),
       requester: resolveScheduledRequester(job),
     };
   }
@@ -263,7 +274,7 @@ export function resolveScheduledPrincipal(
   const parentKey =
     (policy?.mode === "account" ? policy.ownerSessionKey : undefined) ?? job.owner?.sessionKey;
   if (parentKey && policy?.mode !== "trusted") {
-    return { kind: "unbound-parent", parentSessionKey: parentKey };
+    return { kind: "unbound-parent", parent: resolveScheduledParentLink(parentKey, facts.agentId) };
   }
   return {
     kind: "operator",
@@ -467,8 +478,7 @@ export function buildScheduledExecutionContext(
       memory = {
         source: "parent",
         parent: {
-          agentId: facts.agentId,
-          sessionKey: principal.parentSessionKey,
+          ...principal.parent,
           sessionId: live.sessionId,
           ...(live.lifecycleRevision ? { lifecycleRevision: live.lifecycleRevision } : {}),
         },

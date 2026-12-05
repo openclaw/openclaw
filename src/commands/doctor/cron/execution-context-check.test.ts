@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { resolveCronBindParent } from "../../../cron/bind-parent.js";
 import type { CronStoredJob } from "../../../cron/types.js";
 import type { PluginDoctorCronJob } from "../../../plugins/doctor-contract-module.js";
 
@@ -45,7 +46,10 @@ const { noteScheduledContextReport } = await import("./execution-context-check.j
 const PARENT = "agent:main:dashboard:parent";
 const GONE = { sessionKey: "agent:main:dashboard:gone", sessionId: "gone-session" };
 
-function jobRow(id: string, overrides: Partial<CronStoredJob> = {}) {
+function jobRow(
+  id: string,
+  overrides: Partial<CronStoredJob> = {},
+): { id: string; definition: CronStoredJob } {
   return {
     id,
     definition: {
@@ -53,10 +57,14 @@ function jobRow(id: string, overrides: Partial<CronStoredJob> = {}) {
       agentId: "main",
       name: id,
       enabled: true,
+      createdAtMs: 0,
+      updatedAtMs: 0,
+      wakeMode: "now",
       schedule: { kind: "every", everyMs: 60_000 },
       sessionTarget: "isolated",
       payload: { kind: "agentTurn", message: "run", toolsAllow: ["read"] },
       sourceConversation: { sessionKey: PARENT, sessionId: "parent-session" },
+      state: {},
       ...overrides,
     },
   };
@@ -131,6 +139,31 @@ it("accepts a configured channel owner", async () => {
     }),
   ];
   expect(await noteText({ commands: { ownerAllowFrom: ["telegram:42"] } })).toBeNull();
+});
+
+it("looks up the original conversation after agent reassignment and agrees with bind on its link", async () => {
+  const linked = jobRow("linked-worker", { agentId: "worker", createdActor: profileActor });
+  const unbound = jobRow("unbound-worker", {
+    agentId: "worker",
+    owner: { agentId: "main", sessionKey: PARENT },
+    sourceConversation: undefined,
+    createdActor: profileActor,
+  });
+  mocks.jobs = [linked, unbound];
+  mocks.readSession.mockImplementation(async ({ agentId }: { agentId: string }) =>
+    agentId === "main" ? parent : undefined,
+  );
+  expect(resolveCronBindParent(linked.definition)).toEqual({
+    refusal: expect.stringContaining("already bound"),
+  });
+  expect(resolveCronBindParent(unbound.definition)).toEqual({ parentSessionKey: PARENT });
+  const text = await noteText({});
+  expect(text).not.toContain("was removed");
+  expect(text).toContain("unbound-worker");
+  expect(mocks.readSession).toHaveBeenCalledTimes(2);
+  for (const [scope] of mocks.readSession.mock.calls) {
+    expect(scope).toMatchObject({ agentId: "main", sessionKey: PARENT });
+  }
 });
 
 it("continues a read-only parent review after errors and reports only applicable job warnings", async () => {

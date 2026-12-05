@@ -19,8 +19,7 @@ export function resolveCronBindParent(
   if (job.sessionTarget === "main") {
     return { refusal: "cron bind does not apply to main-session automations." };
   }
-  // The principal kind never depends on agentId; it only labels an exact parent's agent,
-  // which bind does not read.
+  // Bind uses the principal's key, not its fallback agent label.
   const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: job.agentId ?? "" });
   if ("error" in principal) {
     return { refusal: `cron bind cannot classify this automation: ${principal.error}.` };
@@ -34,7 +33,7 @@ export function resolveCronBindParent(
         "cron bind only applies to automations linked to a parent conversation by session key alone.",
     };
   }
-  return { parentSessionKey: principal.parentSessionKey };
+  return { parentSessionKey: principal.parent.sessionKey };
 }
 
 /** Store-owner check repeated at commit: bind fills only an absent link for the same parent. */

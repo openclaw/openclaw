@@ -22,17 +22,19 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../gateway/operator-role-enforcement.js";
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
-import { chatRef } from "../sessions/chat-ref.js";
+import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
   buildScheduledExecutionContext,
   classifyScheduledParent,
+  resolveScheduledParentLink,
   resolveScheduledPrincipal,
   resolveScheduledRequester,
   type ScheduledAdmissionFacts,
   type ScheduledExecutionContextResult,
+  type ScheduledParentLink,
   type ScheduledRequesterRef,
 } from "./execution-context.js";
 import { cronExecutionActor, hasTransferredCronOwner } from "./human-owner.js";
@@ -148,36 +150,42 @@ export async function checkRequesterOwner(
 function keyOnlyMemoryParent(
   job: CronStoredJob,
   principal: ReturnType<typeof resolveScheduledPrincipal>,
-): string | undefined {
+): ScheduledParentLink | undefined {
   return !("error" in principal) &&
     principal.kind === "unbound-parent" &&
     job.sessionTarget !== "main" &&
     !resolveCronSessionTargetSessionKey(job.sessionTarget) &&
     !hasTransferredCronOwner(job)
-    ? principal.parentSessionKey
+    ? principal.parent
     : undefined;
 }
 
 /** The conversation row needed by admission, Doctor, and the development replay. */
-export function scheduledParentKeyOf(job: CronStoredJob): string | undefined {
-  // No agent lookup is needed to resolve the key itself.
-  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: "" });
+export function scheduledParentOf(
+  job: CronStoredJob,
+  agentId: string,
+): ScheduledParentLink | undefined {
+  const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId });
   return !("error" in principal) && principal.kind === "parent"
-    ? principal.parent.sessionKey
+    ? principal.parent
     : keyOnlyMemoryParent(job, principal);
 }
 
-function readParentEntry(sessionKey: string, storePath: string) {
+function parentChatRef(cfg: OpenClawConfig, parent: ScheduledParentLink) {
+  return chatRef({ ...parent, storePath: resolveSessionStorePathCore(cfg.session?.store, parent) });
+}
+
+function readParentEntry(ref: ChatRef) {
   return readSessionEntryInWorker({
-    sessionKey,
-    storePath,
+    ...ref,
     readConsistency: "latest",
     projection: "list",
   });
 }
 
-async function readParent(parentSessionKey: string, storePath: string) {
-  const entry = await readParentEntry(parentSessionKey, storePath);
+async function readParent(cfg: OpenClawConfig, parent: ScheduledParentLink) {
+  const ref = parentChatRef(cfg, parent);
+  const entry = await readParentEntry(ref);
   const worktreePath = entry?.worktree ? entry.spawnedCwd : undefined;
   const worktreeExists = worktreePath
     ? await access(worktreePath).then(
@@ -185,7 +193,11 @@ async function readParent(parentSessionKey: string, storePath: string) {
         () => false,
       )
     : false;
-  return { entry, row: parentRowFactsFromEntry(entry, worktreeExists) };
+  return {
+    entry,
+    ref,
+    row: parentRowFactsFromEntry(entry, worktreeExists),
+  };
 }
 
 type ParentEntry = Pick<
@@ -297,16 +309,15 @@ export async function admitScheduledOccurrence(
           ? job.sessionKey
           : undefined
       : undefined;
-  const permissionKey = ownerKey
-    ? resolveCronAgentSessionKey({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        mainKey: params.cfg.session?.mainKey,
-        sessionKey: ownerKey,
-      })
-    : undefined;
-  const memoryParentKey = keyOnlyMemoryParent(job, principal);
-  const parentKey = "parent" in principal ? principal.parent.sessionKey : memoryParentKey;
+  const ownerLink = ownerKey ? resolveScheduledParentLink(ownerKey, params.agentId) : undefined;
+  const permissionParent = ownerLink && {
+    agentId: ownerLink.agentId,
+    sessionKey: resolveCronAgentSessionKey({
+      ...ownerLink,
+      cfg: params.cfg,
+      mainKey: params.cfg.session?.mainKey,
+    }),
+  };
   let parentEntry: SessionEntry | undefined;
   let permissionCeiling: ScheduledOccurrence["permissionCeiling"];
   let parentRow: ScheduledAdmissionFacts["parentRow"];
@@ -317,25 +328,29 @@ export async function admitScheduledOccurrence(
   let childParent: ScheduledOccurrence["childParent"];
   let parentWatch: ParentResetWatch | undefined;
   try {
-    const storePath = resolveSessionStorePathCore(params.cfg.session?.store, {
-      agentId: params.agentId,
-    });
     if (params.trigger === "cron" && hasTransferredCronOwner(job) && !job.operatorSource) {
       const requester = resolveScheduledRequester(job);
       if (requester.kind !== "operator-source") {
         requesterOwner = await checkRequesterOwner(params.cfg, requester);
       }
     }
-    if (memoryParentKey) {
+    const memoryParent = keyOnlyMemoryParent(job, principal);
+    const parentLink =
+      "parent" in principal && principal.kind === "parent" ? principal.parent : memoryParent;
+    const usesAdmittedParent =
+      permissionParent !== undefined &&
+      parentLink?.agentId === permissionParent.agentId &&
+      parentLink.sessionKey === permissionParent.sessionKey;
+    if (memoryParent) {
       // Memory alone is best effort. If this row also supplies the permission
       // ceiling, a failed read cannot be treated as permission to run without it.
-      await readParentEntry(memoryParentKey, storePath).then(
+      await readParentEntry(parentChatRef(params.cfg, memoryParent)).then(
         (entry) => {
           parentEntry = entry;
           parentRow = parentRowFactsFromEntry(entry, false);
         },
         (error: unknown) => {
-          if (memoryParentKey === permissionKey) {
+          if (usesAdmittedParent) {
             throw error;
           }
         },
@@ -352,7 +367,7 @@ export async function admitScheduledOccurrence(
       }
     }
     if (!("error" in principal) && principal.kind === "parent") {
-      const parent = await readParent(principal.parent.sessionKey, storePath);
+      const parent = await readParent(params.cfg, principal.parent);
       parentEntry = parent.entry;
       parentRow = parent.row;
       if (!requesterOwner && principal.requester.kind !== "operator-source") {
@@ -389,7 +404,7 @@ export async function admitScheduledOccurrence(
       if (typeof live !== "string") {
         // The link is key-only; this occurrence holds the incarnation it was admitted in.
         generation = await acquireTranscriptLease(
-          chatRef({ agentId: params.agentId, storePath, sessionKey: parentSessionKey }),
+          parent.ref,
           { sessionId: live.sessionId, lifecycleRevision: live.lifecycleRevision },
           { exact: "lifecycle" },
         );
@@ -404,9 +419,10 @@ export async function admitScheduledOccurrence(
         childParent = { ...childParent, signal: parentWatch.signal };
       }
     }
-    if (!pause && permissionKey) {
-      const permissionEntry =
-        permissionKey === parentKey ? parentEntry : await readParentEntry(permissionKey, storePath);
+    if (!pause && permissionParent) {
+      const permissionEntry = usesAdmittedParent
+        ? parentEntry
+        : await readParentEntry(parentChatRef(params.cfg, permissionParent));
       if (permissionEntry?.permissionMode === "read-only") {
         permissionCeiling = "read-only";
       }

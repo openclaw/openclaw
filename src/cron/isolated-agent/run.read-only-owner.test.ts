@@ -32,10 +32,18 @@ it.each([
   { target: "isolated", mode: "read-only", expected: "read-only" },
   { target: "current", mode: "read-only", expected: "read-only" },
   { target: "isolated", mode: "workspace", expected: undefined },
+  { target: "isolated", mode: "read-only", expected: "read-only", reassigned: true },
 ] as const)(
-  "a $target job takes its $mode conversation's mode at admission",
-  async ({ target, mode, expected }) => {
-    const config = await prepareAuthorityConfig();
+  "a $target job takes its $mode conversation's mode at admission (reassigned: $reassigned)",
+  async (scenario) => {
+    const { target, mode, expected } = scenario;
+    const reassigned = "reassigned" in scenario;
+    const config = await prepareAuthorityConfig({
+      agents: {
+        defaults: { skipBootstrap: true, workspace: stateDir, model: "openai/gpt-4.1" },
+        entries: { main: { workspace: stateDir }, worker: { workspace: stateDir } },
+      },
+    });
     const parent = {
       sessionId: SESSION_ID,
       updatedAt: Date.now(),
@@ -48,7 +56,7 @@ it.each([
       id: "scheduled-summary",
       agentId: "main",
       name: "Scheduled summary",
-      enabled: false,
+      enabled: reassigned,
       createdAtMs: 0,
       updatedAtMs: 0,
       wakeMode: "now",
@@ -59,6 +67,8 @@ it.each([
       delivery: { mode: "none" },
       state: {},
       owner: { agentId: "main", sessionKey: SESSION, accountId: "default" },
+      // A reset keeps the link by key. Only the current incarnation can admit a run.
+      ...(reassigned ? { sourceConversation: { sessionKey: SESSION, sessionId: "previous" } } : {}),
       scheduledToolPolicy: {
         version: 1,
         mode: "account",
@@ -80,13 +90,31 @@ it.each([
     });
     await execution.start();
     try {
+      if (reassigned) {
+        await execution.update(job.id, { agentId: "worker" });
+        expect(execution.getJob(job.id)).toMatchObject({
+          agentId: "worker",
+          owner: job.owner,
+          sourceConversation: job.sourceConversation,
+        });
+      }
       await execution.run(job.id, "force");
-      expect(execution.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+      const state = execution.getJob(job.id)?.state;
+      expect(state?.lastRunStatus, state?.lastError).toBe("ok");
+      if (reassigned) {
+        replaceSessionEntrySync(scope, { ...parent, archivedAt: Date.now() });
+        await execution.run(job.id, "force");
+        expect(execution.getJob(job.id)).toMatchObject({
+          enabled: false,
+          state: { lastError: expect.stringContaining("archived") },
+        });
+      }
     } finally {
       execution.stop();
     }
     expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
     const [{ permissionMode, sessionKey }] = runEmbeddedAgentMock.mock.calls[0]!;
+    expect(sessionKey).toMatch(reassigned ? /^agent:worker:/ : /^agent:main:/);
     expect(permissionMode).toBe(expected);
     const sessionPermissionPolicy = permissionMode
       ? { mode: permissionMode, root: stateDir }
