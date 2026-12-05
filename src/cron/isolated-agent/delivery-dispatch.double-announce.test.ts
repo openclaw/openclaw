@@ -785,7 +785,7 @@ describe("dispatchCronDelivery", () => {
     const state = await dispatchCronDelivery(params);
     expect(state.delivered).toBe(delivered);
     if (delivered) {
-      expectDeliveryCall(0, { payloads: [{ text: "Morning reminder." }] });
+      expectDeliveryCall(0, { payloads: [{ text: "[Test Job]\nMorning reminder." }] });
     } else {
       expect(deliverOutboundPayloads).not.toHaveBeenCalled();
       expect(state.deliveryError).toContain("skipping stale delivery");

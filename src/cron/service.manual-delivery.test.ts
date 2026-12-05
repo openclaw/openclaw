@@ -167,7 +167,9 @@ it.each([
             deliveryStatus: delivered ? "delivered" : "not-delivered",
           });
           if (delivered) {
-            expect(sendText).toHaveBeenCalledWith(expect.objectContaining({ text }));
+            expect(sendText).toHaveBeenCalledWith(
+              expect.objectContaining({ text: expect.stringContaining(`]\n${text}`) }),
+            );
           }
           if (mode === "force") {
             expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(scheduledAt);
