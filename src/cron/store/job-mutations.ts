@@ -274,6 +274,9 @@ export function planCronJobMutation(
         throw new Error("plugin command jobs can only be disabled or removed, not edited");
       }
       nextJob = cloneCronJobForMutation(previousJob);
+      if (options.adoptPersonalOwner) {
+        nextJob.owner = options.adoptPersonalOwner;
+      }
       applyJobPatch(nextJob, mutation.patch, { ...validation, scheduleValidationNowMs: now });
       if (options.bindSourceConversation) {
         assertCronBindApplies(previousJob, options.bindSourceConversation);
@@ -368,18 +371,23 @@ export function planCronJobMutation(
       reauthorizeCallerOrigin: mutation.kind === "update" && explicitlyMutatesToolsAllow,
     });
     resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
-    reconcileCronOperatorSource({
-      job: nextJob,
-      previousJob,
-      captured: options.operatorSource,
-      requestedExecutionRevision,
-      capturedExecutionRevision:
-        mutation.kind === "add"
-          ? resolveCronOperatorExecutionRevision(nextJob)
-          : options.operatorSourceExecutionRevision,
-      defaultAgentId,
-    });
-    if (previousJob && nextJob.ownerProfileId !== previousJob.ownerProfileId) {
+    if (!options.requireOwnerReauthorization) {
+      reconcileCronOperatorSource({
+        job: nextJob,
+        previousJob,
+        captured: options.operatorSource,
+        requestedExecutionRevision,
+        capturedExecutionRevision:
+          mutation.kind === "add"
+            ? resolveCronOperatorExecutionRevision(nextJob)
+            : options.operatorSourceExecutionRevision,
+        defaultAgentId,
+      });
+    }
+    if (
+      options.requireOwnerReauthorization ||
+      (previousJob && nextJob.ownerProfileId !== previousJob.ownerProfileId)
+    ) {
       retireTransferredCronAuthority(nextJob);
     }
     // An incomplete old OCID row must not lose its last source marker through a payload edit.

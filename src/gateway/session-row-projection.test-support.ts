@@ -320,6 +320,10 @@ export function createSessionRowProjectionFixture(params: {
     async readLookup() {
       throw new Error("Indexed lookup requires a real session row projection");
     },
+    readLinkedWorkParents: (row) =>
+      Array.from(row.parents, (ref) => matching({ key: ref })[0]).filter(
+        (parent) => parent !== undefined,
+      ),
     onSelectionChange: revisions.onSelectionChange,
     onMembershipChange() {},
     onFactsChange: revisions.onFactsChange,

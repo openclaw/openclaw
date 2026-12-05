@@ -238,6 +238,23 @@ describe("runCapability audio", () => {
 });
 
 describe("runCapability provider options", () => {
+  it("keeps a per-file Deepgram language ahead of configured language and detection", async () => {
+    const transcribeAudio = vi.fn<NonNullable<MediaUnderstandingProvider["transcribeAudio"]>>();
+    transcribeAudio.mockResolvedValue({ text: "ok" });
+    await runAudio({
+      cfg: mediaConfig({
+        audio: { providerOptions: { deepgram: { language: "fr", detectLanguage: true } } },
+        models: [{ provider: "deepgram", model: "nova-3", capabilities: ["audio"] }],
+      }),
+      providerRegistry: registry({ deepgram: { transcribeAudio } }),
+      request: { language: "en-GB" },
+    });
+    expect(transcribeAudio.mock.calls[0]?.[0]).toMatchObject({
+      language: "en-GB",
+      query: undefined,
+    });
+  });
+
   it("merges provider, capability and entry transport options", async () => {
     const providerHeaders = { "X-Provider": "1", "X-Provider-Managed": "secretref-managed" };
     const configHeaders = {

@@ -57,7 +57,7 @@ export function buildSubagentStandingInstructions(params: {
     "",
     "## What You DON'T Do",
     "- No unrelated conversation or external message unless explicitly tasked to message a specific recipient/channel.",
-    "- No automations/persistent state.",
+    "- Schedule only when tasked and allowed.",
     "",
   ];
 

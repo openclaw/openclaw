@@ -170,6 +170,15 @@ free space separately. Shared storage pools and volumes whose independence canno
 be established use a combined reserve.
 Custom embedding models may need more memory and disk space than these budgets.
 
+Before measuring free space, setup removes managed download and extraction
+leftovers that have not been modified for more than ten minutes. In the model cache,
+this preflight checks only partials for built-in chat, embedding, and media artifacts.
+A custom download checks partials for its own destination when it starts; a shared
+cache is not swept by a generic filename suffix. Recent files
+are left alone so another active download can continue. Interrupted downloads
+restart from the beginning; they are not resumed. Cleanup failures produce a
+warning without stopping setup.
+
 ### Execution backends
 
 | Gateway host                                         | Managed backend           |
@@ -720,8 +729,8 @@ an ONNX model download.
   when a custom server omits `--metrics`; this does not make the runtime failed.
 - Existing server: inspect `/health`, `/models`, and `/props`. HTTP 503 means
   the model is still loading.
-- Missing tools: verify both tool capability flags in `/props` and use a
-  tool-capable Jinja chat template.
+- No tools: use a tool-capable Jinja template (`/props`:
+  `chat_template_caps.supports_tool_calls: true`).
 - Managed Linux builds require glibc 2.34 on x64 or 2.38 on arm64. Windows
   builds require the Microsoft Visual C++ 2015-2022 Redistributable.
 - If a Linux upgrade removes a shared library, setup and embedding diagnostics
