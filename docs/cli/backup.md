@@ -994,7 +994,7 @@ For SQLite state, discovery reads an online snapshot so concurrent writers do no
 
 Local `--only-config` skips state discovery and saves only the active config file, not its `$include` dependencies. It can preserve a parseable file with an unknown setting, but it does not bypass CLI startup. Malformed JSON5 blocks both archive creation and `--dry-run`.
 
-Before repairing malformed JSON5, find the active file with `openclaw config file` and copy it to a private location outside the state directory. Fix the reported error, run `openclaw config validate`, and retry the backup. Uploading with `--to` additionally requires readable storage configuration.
+Before editing, copy the file that failed to parse to a private location outside the state directory. If the error names an `$include` file, copy that file, not the main config shown after `Invalid config at`. Fix the reported error, run `openclaw config validate`, and retry the backup. Uploading with `--to` additionally requires readable storage configuration.
 
 ## Size and performance
 

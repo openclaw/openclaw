@@ -1,3 +1,4 @@
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import { getCommandPositionalsWithRootOptions, getFlagValue, hasFlag } from "./argv.js";
 import { formatCliCommand } from "./command-format.js";
@@ -252,18 +253,24 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
       return true;
     }
   }
+  if (command === "backup create" && getFlagValue(argv, "--to") === undefined) {
+    const parseErrorPath = snapshot.issues.find(
+      (issue) => issue.errorCode === "CONFIG_SOURCE_INVALID",
+    )?.source;
+    if (parseErrorPath) {
+      const details = formatInvalidConfigDetails(snapshot.issues);
+      throw createInvalidConfigError(
+        snapshot.path,
+        `${details}\nCopy \`${sanitizeTerminalText(parseErrorPath)}\` to a private location outside the state directory before editing it, then run \`${formatCliCommand("openclaw config validate")}\` and retry the backup.`,
+      );
+    }
+  }
   if (isConfigReadFailure(snapshot)) {
     throw createConfigReadError(snapshot);
   }
   // Keep malformed source classified so the root CLI prints its unreported diagnostics.
   if (snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
-    let details = formatInvalidConfigDetails(snapshot.issues);
-    if (command === "backup create" && getFlagValue(argv, "--to") === undefined) {
-      details +=
-        "\nBefore editing, copy the active config file to a private location outside the state directory.\n" +
-        `Fix the reported error, run \`${formatCliCommand("openclaw config validate")}\`, and retry the backup.`;
-    }
-    throw createInvalidConfigError(snapshot.path, details);
+    throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));
   }
   const [{ resolveDatabaseEngineSelection }, { installDatabaseEngineSelection }] =
     await Promise.all([
