@@ -336,7 +336,7 @@ describe("Talk device and voice wake settings", () => {
 
   it("redacts the Gateway's reason when trigger words fail to save", async () => {
     const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
-    const { page, input } = await voiceWakeFixture(() => {
+    const { page, input, voiceWakeRequest } = await voiceWakeFixture(() => {
       throw new GatewayRequestError({
         code: "INVALID_REQUEST",
         message: "Access denied. Authorization: Basic dXNlcjpzdXBlcnNlY3JldHBhc3N3b3Jk",
@@ -349,6 +349,13 @@ describe("Talk device and voice wake settings", () => {
       message: "Couldn’t save trigger words. Try again. Access denied. Authorization: [redacted]",
     });
     expect(triggerAlert(page)).toBeNull();
+    expect(input.value).toBe("hello");
+    await tick(10_000);
+    expect(voiceWakeRequest.mock.calls.map(([method]) => method)).toEqual([
+      "voicewake.get",
+      "voicewake.set",
+    ]);
+    expect(notify).toHaveBeenCalledOnce();
   });
 
   it("retains an unconfirmed trigger edit and recovers through ordinary typing", async () => {
@@ -364,16 +371,25 @@ describe("Talk device and voice wake settings", () => {
     await tick(400);
     expect(notify).toHaveBeenCalledExactlyOnceWith({
       severity: "error",
-      message: "gateway request timed out",
+      message:
+        "OpenClaw couldn’t confirm the save, but your trigger word edits are still here. Edit the trigger words to save again.",
     });
     expect(triggerAlert(page)).toBeNull();
     expect(input.value).toBe("hello");
     expect(input.disabled).toBe(false);
-    expect(voiceWakeRequest).toHaveBeenCalledTimes(2);
+    await tick(10_000);
+    expect(voiceWakeRequest.mock.calls.map(([method]) => method)).toEqual([
+      "voicewake.get",
+      "voicewake.set",
+    ]);
+    expect(notify).toHaveBeenCalledOnce();
     editTrigger(input, "new phrase");
-    await tick();
+    await tick(399);
+    expect(voiceWakeRequest).toHaveBeenCalledTimes(2);
+    await tick(1);
+    expect(voiceWakeRequest).toHaveBeenCalledTimes(3);
+    expectTriggerWrite(voiceWakeRequest, "new phrase");
     expect(triggerAlert(page)).toBeNull();
-    await tick(400);
     expect(page.querySelector(".settings-row__value[role='status']")?.textContent).toBe("Saved");
     expect(triggerInput(page)).toBe(input);
     expect(document.activeElement).toBe(input);
@@ -487,6 +503,7 @@ describe("Talk device and voice wake settings", () => {
   it.each(["debounce", "in-flight"])(
     "preserves the unsaved trigger draft across a same-Gateway %s disconnect",
     async (timing) => {
+      const notify = vi.spyOn(toasts, "showToast").mockReturnValue(true);
       const interrupted = createDeferred<{ triggers: string[] }>();
       const { page, input, voiceWakeRequest, setGatewayConnection } = await voiceWakeFixture(
         (index) =>
@@ -503,10 +520,12 @@ describe("Talk device and voice wake settings", () => {
       await vi.advanceTimersByTimeAsync(400);
       expect(voiceWakeRequest).toHaveBeenCalledTimes(timing === "in-flight" ? 2 : 1);
       setGatewayConnection(true);
-      flush();
+      await tick(400);
       expect(triggerInput(page)?.value).toBe("hello computer");
+      expect(voiceWakeRequest).toHaveBeenCalledTimes(timing === "in-flight" ? 2 : 1);
       editTrigger(triggerInput(page), "hello computer again");
       await tick(400);
+      expect(voiceWakeRequest).toHaveBeenCalledTimes(timing === "in-flight" ? 3 : 2);
       expectTriggerWrite(voiceWakeRequest, "hello computer again");
       expect(triggerAlert(page)).toBeNull();
       expect(triggerInput(page)?.value).toBe("hello computer");
@@ -515,6 +534,7 @@ describe("Talk device and voice wake settings", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(triggerAlert(page)).toBeNull();
       }
+      expect(notify).not.toHaveBeenCalled();
     },
   );
 

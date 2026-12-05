@@ -319,7 +319,7 @@ class VoiceWakeSettingsOwner {
           ? formatUiError(
               new UserFacingError(t("configPage.deviceTalk.triggerWordsError", { error: reason })),
             )
-          : formatUiError(error);
+          : t("configPage.deviceTalk.triggerWordsSaveFailed");
         if (this.connection === connection && this.state.kind === "ready") {
           this.update({ ...this.state, phase: "pending" });
         }
