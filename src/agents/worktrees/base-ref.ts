@@ -42,8 +42,8 @@ const BASE_FRESHNESS_MS = 30_000;
 const FULL_COMMIT = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
 // A branch name, optionally spelled as its local or origin remote-tracking ref.
 const BRANCH_REF = /^(?:refs\/heads\/|(?:refs\/remotes\/)?origin\/)?(.+)$/u;
-// Special refs and revision syntax keep their Git meaning instead of naming a branch.
-const NOT_BRANCH = /^(?:-|HEAD$|@$)|\.\.|@\{|[\s~^:?*[\\\p{Cc}]/u;
+// Special refs, other namespaces and revision syntax keep their Git meaning instead of naming a branch.
+const NOT_BRANCH = /^(?:-|HEAD$|@$|refs\/)|\.\.|@\{|[\s~^:?*[\\\p{Cc}]/u;
 const baseObservers = resolveGlobalSet<(repoRoot: string, commit: string) => void>(
   Symbol.for("openclaw.worktreeBaseObservers"),
   "shared-state",

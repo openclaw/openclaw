@@ -156,6 +156,7 @@ describe("worktree default-base preparation", () => {
     await git(remote, "update-ref", "refs/heads/main", next);
     await git(remote, "update-ref", "refs/heads/v1", next);
     await git(remote, "update-ref", "refs/heads/feature+fix", next);
+    await git(remote, "update-ref", "refs/heads/refs/tags/v1", next);
     await git(repo, "fetch", "origin");
     await git(repo, "remote", "set-head", "origin", "main");
     await git(repo, "tag", "v1", head);
@@ -169,6 +170,9 @@ describe("worktree default-base preparation", () => {
       });
     }
     await expect(resolveWorktreeBase(repo, "v1")).resolves.toMatchObject({ commit: head });
+    await expect(resolveWorktreeBase(repo, "refs/tags/v1")).resolves.toMatchObject({
+      commit: head,
+    });
     await expect(resolveWorktreeBase(repo, "HEAD")).resolves.toMatchObject({
       commit: head,
       gitOperand: "HEAD",
