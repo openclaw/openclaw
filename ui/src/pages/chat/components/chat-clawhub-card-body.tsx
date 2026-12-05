@@ -387,7 +387,14 @@ export function ChatClawHubCardBody(
     // The config queue admits the request later; a second click must not queue another.
     // A click is the request: scrolling the card away does not withdraw it.
     installAdmission = true;
-    const review = await installPluginFromChatCard(context, scope.client, request, id);
+    const review = await installPluginFromChatCard(
+      context,
+      scope.client,
+      props.sessionKey
+        ? { ...request, sessionKey: props.sessionKey, agentId: props.agentId }
+        : request,
+      id,
+    );
     installAdmission = false;
     if (review && connection.isCurrent(scope)) {
       props.onOpenListing();
