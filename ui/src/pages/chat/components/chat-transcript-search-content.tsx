@@ -100,6 +100,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                     }
                     const viewport = element.getBoundingClientRect();
                     let first: DOMRect | undefined;
+                    let clip: Element | null = null;
                     let shown = false;
                     let hidden = false;
                     for (const bubble of transcript.messageElements?.elements.values() ?? []) {
@@ -116,16 +117,26 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                           hidden ||= !rect.height;
                           if (rect.height && (!first || rect.top < first.top)) {
                             first = rect;
+                            clip = entry.clip;
                           }
                         }
                       }
                     }
                     if ((!shown || hidden) && ++frames < 60) {
                       requestAnimationFrame(reveal);
-                    } else if (
-                      first &&
-                      (first.top < viewport.top || first.bottom > viewport.bottom)
-                    ) {
+                      return;
+                    }
+                    if (!first) {
+                      return;
+                    }
+                    if (clip) {
+                      const bounds = clip.getBoundingClientRect();
+                      if (first.left < bounds.left || first.right > bounds.right) {
+                        clip.scrollLeft +=
+                          first.left - bounds.left - Math.max(0, (bounds.width - first.width) / 2);
+                      }
+                    }
+                    if (first.top < viewport.top || first.bottom > viewport.bottom) {
                       // Measuring a newly mounted row can move its range during this scroll.
                       const height = element.scrollHeight;
                       transcript.scrollToOffset(
