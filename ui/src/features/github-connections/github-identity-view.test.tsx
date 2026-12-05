@@ -12,6 +12,7 @@ import { restorePropertyDescriptor } from "../../test-helpers/property-descripto
 import { flush } from "../../test-helpers/solid-settle.ts";
 import {
   authorizationCode,
+  availableIdentity,
   availableStatus,
   createMutationRunner,
   setupRequest,
@@ -21,6 +22,7 @@ import type { GitHubAuthorizationState } from "./github-identity-shared.ts";
 import {
   GitHubConnectionError,
   GitHubConnectionSetup,
+  GitHubDetails,
   GitHubIdentity,
 } from "./github-identity-view.tsx";
 import { githubIdentityViewFixture } from "./github-identity.test-support.ts";
@@ -46,6 +48,21 @@ afterEach(() => {
 });
 
 describe("GitHub identity view", () => {
+  it.each([
+    ["failed", "Couldn’t renew GitHub access."],
+    ["unavailable", "OpenClaw can’t renew GitHub access. An admin can sign in again."],
+  ] as const)(
+    "describes %s account renewal separately from current access",
+    (refreshState, message) => {
+      const view = mountSolid(() => (
+        <GitHubDetails identity={{ ...availableIdentity, refreshState }} />
+      ));
+      expect(view.getByText("Account renewal").closest(".settings-row")?.textContent).toContain(
+        message,
+      );
+    },
+  );
+
   it.each([
     ["personal", false, false, "You need read access to view this GitHub account."],
     ["system", false, false, "You need admin access to change this GitHub account."],
