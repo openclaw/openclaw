@@ -45,7 +45,7 @@ const enOpenClawId = {
     errorExpired:
       "This access approval expired. Use an approved owner browser or your recovery kit.",
     errorNotYetValid:
-      "This access approval is not valid yet. Check the date and time on your devices.",
+      "OpenClaw found a timestamp that appears to be in the future. Check that the date and time are correct before trying again.",
     errorConcurrentChange:
       "Access changed before OpenClaw could finish this update. Review the device list before trying again.",
     errorNotPending: "This request is no longer waiting for approval. Refresh to see its status.",

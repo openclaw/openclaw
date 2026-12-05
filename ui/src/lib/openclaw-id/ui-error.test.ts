@@ -107,6 +107,15 @@ describe("OpenClaw ID display errors", () => {
     });
   });
 
+  it("describes a future timestamp without diagnosing a device clock", () => {
+    const diagnostic = "certificate: certificate is issued in the future";
+    expect(openClawIdUiError(refusal("not_yet_valid", diagnostic), "setup")).toEqual({
+      message:
+        "OpenClaw found a timestamp that appears to be in the future. Check that the date and time are correct before trying again.",
+      detail: diagnostic,
+    });
+  });
+
   it("distinguishes an unverified account from an unfinished sign-in", () => {
     const diagnostic = "Sign-in did not finish. Try again.";
     expect(openClawIdUiError(refusal("id_token_invalid", diagnostic), "signIn")).toEqual({
