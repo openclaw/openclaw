@@ -105,7 +105,7 @@ test("registered sandbox read tools recall the requesting human's independent se
       "agent:main:main",
       "agent:main:discord:group:hub-group",
       "agent:main:slack:channel:hub-channel",
-    ];
+    ] as const;
     const cronRun = "agent:main:cron:nightly:run:hub-run";
     for (const [key, creator, chatType] of [
       [ownShared, human.id, "direct"],
