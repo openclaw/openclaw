@@ -167,21 +167,6 @@
     font-weight: 500;
   }
 
-  &[tabindex] {
-    position: relative;
-
-    > img {
-      display: none;
-      position: absolute;
-      bottom: 100%;
-    }
-
-    &:focus > img,
-    &:hover > img {
-      display: block;
-    }
-  }
-
   > img {
     width: 0.85em;
     margin-inline-end: 0.3em;
@@ -190,6 +175,14 @@
     border-radius: 3px;
     pointer-events: none;
     user-select: none;
+  }
+}
+
+:is(.chat-text, .chat-thinking):not(:has(.hex-palette)) .markdown-hex-color {
+  all: unset;
+
+  > img {
+    display: none;
   }
 }
 
