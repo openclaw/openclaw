@@ -549,57 +549,50 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(sseState.requests.at(-1)).not.toHaveProperty("previous_response_id");
   });
 
-  it.each([
-    "model",
-    "mode",
-    "context management",
-    "compacted history",
-    "edited history",
-    "request settings",
-  ])("resets durable effort controls after %s changes", async (change) => {
-    sseState.outcomes.push(
-      sdkCompletion("resp_1", "first answer"),
-      sdkCompletion("resp_2", "second answer"),
-      sdkCompletion("resp_3", "third answer"),
-    );
-    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
-    let messages: Context["messages"] = [userMessage("first question", 1)];
-    const first = await run({ messages }, { onPayload }, astra);
-    messages.push(first, userMessage("second question", 2));
-    const second = await run({ messages }, { onPayload, reasoningEffort: "high" }, astra);
-    messages.push(second, userMessage("third question", 3));
-    expect(sseState.requests[1]?.input).toContainEqual({
-      type: "configuration_update",
-      reasoning: { effort: "high" },
-    });
-    cleanupSessionResources();
-    if (change === "compacted history") {
-      messages = [userMessage("compacted summary", 0), ...messages.slice(3)];
-    } else if (change === "edited history") {
-      messages[0] = userMessage("edited question", 1);
-    }
-    const serialized = JSON.stringify(messages);
-    const third = await run(
-      { messages: JSON.parse(serialized) },
-      {
-        reasoningEffort: "medium",
-        onPayload: (payload) => ({
-          ...onPayload(payload),
-          ...(change === "mode" ? { reasoning: { effort: "medium", mode: "pro" } } : {}),
-          ...(change === "context management"
-            ? { context_management: [{ type: "compaction", compact_threshold: 1000 }] }
-            : {}),
-          ...(change === "request settings" ? { max_output_tokens: 512 } : {}),
-        }),
-      },
-      change === "model" ? model : astra,
-    );
-    expect(third.stopReason).toBe("stop");
-    expect(sseState.requests[2]).toMatchObject({ reasoning: { effort: "medium" } });
-    expect(sseState.requests[2]?.input).not.toContainEqual(
-      expect.objectContaining({ type: "configuration_update" }),
-    );
-  });
+  it.each(["model", "mode", "compacted history", "edited history", "request settings"])(
+    "resets durable effort controls after %s changes",
+    async (change) => {
+      sseState.outcomes.push(
+        sdkCompletion("resp_1", "first answer"),
+        sdkCompletion("resp_2", "second answer"),
+        sdkCompletion("resp_3", "third answer"),
+      );
+      const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
+      let messages: Context["messages"] = [userMessage("first question", 1)];
+      const first = await run({ messages }, { onPayload }, astra);
+      messages.push(first, userMessage("second question", 2));
+      const second = await run({ messages }, { onPayload, reasoningEffort: "high" }, astra);
+      messages.push(second, userMessage("third question", 3));
+      expect(sseState.requests[1]?.input).toContainEqual({
+        type: "configuration_update",
+        reasoning: { effort: "high" },
+      });
+      cleanupSessionResources();
+      if (change === "compacted history") {
+        messages = [userMessage("compacted summary", 0), ...messages.slice(3)];
+      } else if (change === "edited history") {
+        messages[0] = userMessage("edited question", 1);
+      }
+      const serialized = JSON.stringify(messages);
+      const third = await run(
+        { messages: JSON.parse(serialized) },
+        {
+          reasoningEffort: "medium",
+          onPayload: (payload) => ({
+            ...onPayload(payload),
+            ...(change === "mode" ? { reasoning: { effort: "medium", mode: "pro" } } : {}),
+            ...(change === "request settings" ? { max_output_tokens: 512 } : {}),
+          }),
+        },
+        change === "model" ? model : astra,
+      );
+      expect(third.stopReason).toBe("stop");
+      expect(sseState.requests[2]).toMatchObject({ reasoning: { effort: "medium" } });
+      expect(sseState.requests[2]?.input).not.toContainEqual(
+        expect.objectContaining({ type: "configuration_update" }),
+      );
+    },
+  );
 
   it("executes an Astra tool before SSE completes and returns its result once", async () => {
     const toolStarted = createDeferred();

@@ -118,6 +118,13 @@ function migrateLosslessCompactionProvider(raw: Record<string, unknown>, changes
   if (!found) {
     return;
   }
+  const existingEntries = getRecord(getRecord(raw.plugins)?.entries);
+  if (getRecord(existingEntries?.[LOSSLESS_CONTEXT_ENGINE_ID])?.enabled === false) {
+    changes.push(
+      `Left plugins.entries.${LOSSLESS_CONTEXT_ENGINE_ID} disabled; the legacy Lossless compaction provider was not applied.`,
+    );
+    return;
+  }
   const plugins = ensureRecord(raw, "plugins");
   const slots = ensureRecord(plugins, "slots");
   const configured = typeof slots.contextEngine === "string" ? slots.contextEngine.trim() : "";

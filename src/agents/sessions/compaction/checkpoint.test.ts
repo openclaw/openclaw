@@ -207,6 +207,43 @@ describe("checkpoint compaction", () => {
     expect(summary).not.toContain(asks[2]!.slice(0, 301));
   });
 
+  it("asks for a checkpoint that fits a smaller request and regenerates one that does not", async () => {
+    const oversized = checkpointText({ Done: "x".repeat(8_000) });
+    const warm = vi.fn<CheckpointRequest>(async () => reply(oversized));
+    const cold = vi.fn<CheckpointRequest>(async () => reply(checkpointText({ Goal: "Ship it." })));
+
+    const { summary, details } = await run({ warm, cold, summaryTokenBudget: 1_500 });
+
+    const budget = Number(/Budget: (\d+) tokens\./.exec(warm.mock.calls[0]![0])?.[1]);
+    // 1.5x the stated budget plus the rendered overhead still fits the 1.5k room.
+    expect(budget).toBeGreaterThan(900);
+    expect(budget).toBeLessThan(1_000);
+    expect(warm).toHaveBeenCalledTimes(2);
+    expect(warm.mock.calls[1]![0]).toContain(`keep it within the ${budget}-token budget`);
+    expect(cold).toHaveBeenCalledOnce();
+    expect(summary).toContain("## Goal\nShip it.");
+    expect(summary).not.toContain("x".repeat(100));
+    expect(details).not.toHaveProperty("qualityDegraded");
+  });
+
+  it("counts the messages it cannot quote within the summary budget in one line", async () => {
+    const asks = Array.from({ length: 30 }, (_, index) =>
+      `Ask ${String(index).padStart(2, "0")}: `.padEnd(400, "z"),
+    );
+    const { summary } = await run({
+      warm: async () => reply(checkpointText()),
+      messages: asks.map((text, index) => ({ ref: index + 1, origin: "User", text })),
+      summaryTokenBudget: 600,
+    });
+
+    const omitted = Number(/\((\d+) more messages not quoted\.\)/.exec(summary)?.[1]);
+    const quoted = summary.match(/\[m:\d+ User\]/g)?.length ?? 0;
+    expect(omitted).toBeGreaterThan(0);
+    expect(quoted + omitted).toBe(30);
+    // About four characters per token: the whole rendered summary stays within its budget.
+    expect(summary.length).toBeLessThanOrEqual(600 * 4);
+  });
+
   it("asks to update the previous checkpoint in place and keeps its references citable", async () => {
     const previous = checkpointText({ Constraints: "- no prod [m:1]" });
     const first = await run({ warm: async () => reply(previous) });
