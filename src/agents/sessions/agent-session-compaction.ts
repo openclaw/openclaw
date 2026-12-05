@@ -110,10 +110,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
    */
   async compact(customInstructions?: string): Promise<CompactionResult> {
     return await this.runWithSessionWriteSettlement(async () => {
-      // A manual checkpoint replaces history for the next request, so it fits the model window too.
-      const outcome = await this.compactWithSessionWriteSettlement(customInstructions, undefined, {
-        requestBudget: this.modelWindowRequestBudget(),
-      });
+      const outcome = await this.compactWithSessionWriteSettlement(customInstructions);
       if (outcome.status === "skipped") {
         throw new Error(outcome.reason);
       }
@@ -270,6 +267,24 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
     const { requestBudget, pendingEntryIndex, requestTokenLimit, preparation, projectReplacement } =
       prepared;
+    // Manual compaction keeps its own cut, but its summary replaces history for the next request,
+    // so the checkpoint and its quotes still fit what the model window leaves after the kept tail.
+    const windowBudget =
+      preparation.summaryTokenBudget === undefined ? this.modelWindowRequestBudget() : undefined;
+    if (windowBudget) {
+      const emptyRequestTokens = estimateCompactedRequestTokens(
+        projectReplacement(preparation, ""),
+        windowBudget,
+      );
+      const room =
+        Math.floor(
+          (windowBudget.contextWindow - windowBudget.reserveTokens - emptyRequestTokens) /
+            SAFETY_MARGIN,
+        ) - 1;
+      if (room >= 1) {
+        preparation.summaryTokenBudget = room;
+      }
+    }
     const timeoutMs = options.summaryTimeoutMs;
     const bound = (request: CheckpointRequest): CheckpointRequest =>
       timeoutMs === undefined
