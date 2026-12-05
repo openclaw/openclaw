@@ -91,7 +91,7 @@ const enGitHub = {
       details: "Pull request details",
       changedFiles: "{count} files",
       couldNotUpdate: "Couldn’t update this pull request",
-      couldNotUpdateMany: "Couldn’t update pull requests",
+      couldNotUpdateMany: "Couldn’t refresh pull request statuses",
       couldNotLoad: "Couldn’t load pull request",
       couldNotLoadMany: "Couldn’t load pull requests",
       tryAgain: "Try again.",
