@@ -399,7 +399,7 @@ describe("dispatchCronDelivery", () => {
       expectDelivered(state);
       expect(state).toMatchObject({ summary: text, outputText: text, synthesizedText: text });
       expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
-      expectDeliveryCall(0, { payloads: [{ text }] });
+      expectDeliveryCall(0, { payloads: [{ text: `[Test Job]\n${text}` }] });
     },
   );
 
@@ -417,7 +417,7 @@ describe("dispatchCronDelivery", () => {
       expect(waitForDescendantSubagentSummary).toHaveBeenCalledTimes(bestEffort ? 0 : 1);
       expect(state.deliveryAttempted).toBe(true);
       expect(state.delivered).toBe(true);
-      expectDeliveryCall(0, { payloads: [{ text }] });
+      expectDeliveryCall(0, { payloads: [{ text: `[Test Job]\n${text}` }] });
     },
   );
 
@@ -431,7 +431,7 @@ describe("dispatchCronDelivery", () => {
     const state = await dispatchCronDelivery(emptyParams(true));
 
     expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
-    expectDeliveryCall(0, { payloads: [{ text: reply }] });
+    expectDeliveryCall(0, { payloads: [{ text: `[Test Job]\n${reply}` }] });
     expect(state).toMatchObject({ delivered: true, summary: reply, outputText: reply });
     expect(state.disposition).toBeUndefined();
   });
@@ -465,7 +465,7 @@ describe("dispatchCronDelivery", () => {
         channel: "telegram",
         to: "123456",
         ...(threadId === undefined ? {} : { threadId }),
-        payloads: [{ text: childReply }],
+        payloads: [{ text: `[Test Job]\n${childReply}` }],
       });
       expect(state).toMatchObject({ delivered: true, deliveryAttempted: true });
       expect(state).toMatchObject({ summary: childReply, outputText: childReply });
@@ -711,7 +711,7 @@ describe("dispatchCronDelivery", () => {
     });
     expectDelivered(state);
     expectDeliveryCall(0, {
-      payloads: [{ text: "Run-scoped child result, everything finished successfully." }],
+      payloads: [{ text: "[Test Job]\nRun-scoped child result, everything finished successfully." }],
     });
   });
 
@@ -764,7 +764,9 @@ describe("dispatchCronDelivery", () => {
     expectDelivered(state);
     expect(deliverOutboundPayloads).toHaveBeenCalledTimes(1);
     expectDeliveryCall(0, {
-      payloads: [{ mediaUrl: "https://example.com/image.png", text: "All done\n\nNO_REPLY" }],
+      payloads: [
+        { mediaUrl: "https://example.com/image.png", text: "[Test Job]\nAll done\n\nNO_REPLY" },
+      ],
     });
     expect(enqueueSystemEvent).not.toHaveBeenCalled();
   });
@@ -1152,7 +1154,7 @@ describe("dispatchCronDelivery", () => {
         expect(commitBackgroundResultToSessionMock).toHaveBeenCalledWith(
           expect.objectContaining({
             sessionKey: dashboardSessionKey,
-            text: "scheduled dashboard report",
+            text: "[Test Job]\nscheduled dashboard report",
           }),
         );
       }
@@ -1185,7 +1187,7 @@ describe("dispatchCronDelivery", () => {
       expectDeliveryCall(0, {
         payloads: descendant
           ? [
-              { text: "Example report", mediaUrl: "/tmp/allowed-media/report.png" },
+              { text: "[Test Job]\nExample report", mediaUrl: "/tmp/allowed-media/report.png" },
               { text: "Final descendant reply" },
             ]
           : [{ mediaUrl: "https://example.com/report.png?token=redacted" }],
