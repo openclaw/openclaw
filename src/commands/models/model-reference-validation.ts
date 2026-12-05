@@ -106,9 +106,9 @@ export function inspectModelReference(
   return createModelReferenceInspector(params).inspect(params.ref);
 }
 
-/** Inspects configured models, optionally restricted to one role. */
+/** Inspects every default/fallback/image/configured model entry for Doctor. */
 export function inspectConfiguredModelReferences(
-  params: ModelReferenceInspectionParams & { tag?: string },
+  params: ModelReferenceInspectionParams,
 ): Array<ModelReferenceInspection & { active: boolean }> {
   const { inspect, snapshot } = createModelReferenceInspector(params);
   const canonicalizer = createModelCatalogProviderAliasCanonicalizer({
@@ -121,11 +121,9 @@ export function inspectConfiguredModelReferences(
     cfg: params.cfg,
     allowPluginNormalization: false,
     canonicalizeRef: canonicalizer.ref,
-  })
-    .entries.filter((entry) => !params.tag || entry.tags.has(params.tag))
-    .map((entry) =>
-      Object.assign(inspect(entry.ref), {
-        active: [...entry.tags].some((tag) => tag !== "configured"),
-      }),
-    );
+  }).entries.map((entry) =>
+    Object.assign(inspect(entry.ref), {
+      active: [...entry.tags].some((tag) => tag !== "configured"),
+    }),
+  );
 }

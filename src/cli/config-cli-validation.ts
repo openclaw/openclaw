@@ -10,7 +10,6 @@ import { configFailureHeading } from "../config/io.invalid-config.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
 import { renderConfigValidationIssueLines } from "../config/issue-location.js";
 import { formatConfigFilePath } from "../config/logging.js";
-import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import type { ConfigValidationIssue } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -108,35 +107,7 @@ export async function finishConfigValidationForCli(
     strictIssues.length === 0
       ? await collectConfigSecretProviderErrors({ config: snapshot.runtimeConfig })
       : strictIssues;
-  if (issues.length > 0) {
-    return { ...snapshot, valid: false, issues };
-  }
-  const cfg = snapshot.runtimeConfig;
-  const imageModel = cfg.agents?.defaults?.imageModel;
-  if (!resolveAgentModelPrimaryValue(imageModel)) {
-    return snapshot;
-  }
-  const { inspectConfiguredModelReferences } =
-    await import("../commands/models/model-reference-validation.js");
-  const [primary] = inspectConfiguredModelReferences({
-    cfg,
-    metadataSnapshot: read.pluginMetadataSnapshot,
-    tag: "image",
-  });
-  if (primary?.status === "known") {
-    return snapshot;
-  }
-  return {
-    ...snapshot,
-    warnings: snapshot.warnings.concat({
-      path:
-        typeof imageModel === "string"
-          ? "agents.defaults.imageModel"
-          : "agents.defaults.imageModel.primary",
-      message:
-        "The local catalog cannot confirm this image model. Check the name with your provider; an unlisted model may still work.",
-    }),
-  };
+  return issues.length === 0 ? snapshot : { ...snapshot, valid: false, issues };
 }
 
 type ConfigMutationSecretSelection = ReturnType<typeof selectConfigMutationSecrets>;
