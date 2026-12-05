@@ -69,6 +69,17 @@ function expectNoNpm() {
   expect(mocks.pack).not.toHaveBeenCalled();
 }
 
+it.each(["2027.1.1-a.tgz", "2027.1.1-a.tar", "2027.1.1+a.TAR.GZ"])(
+  "refuses archive-shaped node update version %s before package preparation",
+  async (targetVersion) => {
+    const stateDir = tempDirs.make("openclaw-node-version-");
+    await expect(prepareNodeRuntimeUpdate({ targetVersion, stateDir })).rejects.toThrow(
+      "exact published OpenClaw version",
+    );
+    expectNoNpm();
+  },
+);
+
 async function writeCandidate(packageRoot: string, version = VERSION): Promise<void> {
   await writeNodeUpdateCandidate(packageRoot, version);
   await writePackageDistInventory(packageRoot);

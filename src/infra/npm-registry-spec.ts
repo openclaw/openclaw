@@ -142,6 +142,12 @@ export function isExactSemverVersion(value: string): boolean {
   return validSemver(value.trim()) !== null;
 }
 
+/** Returns whether npm reads `<name>@<value>` as an exact registry version. */
+export function isExactRegistryVersion(value: string): boolean {
+  // npm-package-arg recognizes archives before semver, including after a package name.
+  return isExactSemverVersion(value) && !/\.(?:tgz|tar\.gz|tar)$/iu.test(value.trim());
+}
+
 /** Returns whether a version is an OpenClaw monthly patch stable correction release. */
 function isOpenClawStableCorrectionVersion(value: string): boolean {
   const parsed = parseOpenClawReleaseVersion(value);
