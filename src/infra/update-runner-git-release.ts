@@ -63,7 +63,7 @@ class PlacedReleaseMatch extends Error {}
  * from the new release upgrades state at boot. A package switch keeps the serving
  * package as fallback; a checkout conversion builds its serving commit as the first release.
  */
-export async function updateGitRelease(params: {
+type GitReleaseParams = {
   opts: UpdateRunnerOptions;
   gitRoot: string;
   /** The package that serves before a package-to-Git switch; kept intact as the trial fallback. */
@@ -72,14 +72,24 @@ export async function updateGitRelease(params: {
   defaultCommandEnv: NodeJS.ProcessEnv | undefined;
   timeoutMs: number;
   startedAt: number;
-}): Promise<UpdateRunResult> {
+};
+
+type BuiltGitWorktree = { releaseRoot: string; sha: string; version: string; buildId: string };
+
+export function updateGitRelease(params: GitReleaseParams): Promise<UpdateRunResult>;
+export function updateGitRelease(
+  params: GitReleaseParams,
+  prepareOnly: true,
+): Promise<UpdateRunResult | BuiltGitWorktree>;
+export async function updateGitRelease(params: GitReleaseParams, prepareOnly?: true) {
   const { opts, timeoutMs, startedAt, runCommand } = params;
   const defaultCommandEnv = resolveGitUpdateCommandEnv(params.defaultCommandEnv);
   const channel: UpdateChannel = opts.channel ?? "dev";
   const steps: UpdateStepResult[] = [];
   const prefix = resolveGitReleasePrefix();
   const slot = gitReleaseSlot(prefix);
-  const selected = readPackageReleaseSlotSync(slot);
+  // In prepare-only mode the resident owns selection and rollback. Never reconcile its slot here.
+  const selected = prepareOnly ? null : readPackageReleaseSlotSync(slot);
   const converting = !selected;
   let placement = selected ? await readGitReleasePlacement(selected, params.gitRoot) : null;
   // Repair moves the link, which a launcher-backed Gateway follows by restarting, so an
@@ -245,6 +255,10 @@ export async function updateGitRelease(params: {
       ) {
         return { status: "placed" as const };
       }
+      if (prepareOnly && !cleanup) {
+        // Admission can stop the walk before it registers a worktree. Remove only an empty allocation.
+        await fs.rmdir(dirs.releasePrefix).catch(() => undefined);
+      }
       throw error;
     });
     if (built.status === "placed") {
@@ -259,6 +273,7 @@ export async function updateGitRelease(params: {
         selectedDevSource: null,
         localDevBranchExists: null,
         releaseRoot: unserved!.root,
+        cleanup: undefined,
       };
     }
     if (built.status !== "ok") {
@@ -274,7 +289,7 @@ export async function updateGitRelease(params: {
       await cleanup?.();
       return { status: "skipped" as const, reason: "already-current" as const };
     }
-    return { ...built, releaseRoot: dirs.releaseRoot };
+    return { ...built, releaseRoot: dirs.releaseRoot, cleanup };
   };
 
   const prune = () =>
@@ -501,7 +516,16 @@ export async function updateGitRelease(params: {
     ),
   );
   if (isFailedUpdateStep(smoke) || (version && !smoke.stdoutTail?.includes(version))) {
+    if (prepareOnly && target.status === "ok") await target.cleanup?.();
     return result("error", "git-release-smoke-failed");
+  }
+  if (prepareOnly) {
+    const buildId = await readBuiltGatewayBuildId(releaseRoot);
+    if (!version || !afterSha || !buildId) {
+      if (target.status === "ok") await target.cleanup?.();
+      return result("error", "git-release-identity-unavailable");
+    }
+    return { releaseRoot, sha: afterSha, version, buildId };
   }
   await prepareGitMutation({
     runCommand,

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -12,9 +13,10 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import * as devSwitch from "./build-dev-switch.js";
 import { node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
-import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
+import { readTrial, readUpdateLock, resolvePrefix, switchLink, writeTrial } from "./store.js";
 
 const exec = promisify(execFile);
 const servingVersion = "2026.11.20";
@@ -70,6 +72,79 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
 });
+
+it.each([true, false])(
+  "retains only an admitted first dev worktree under the original run (admit=%s)",
+  async (admit) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const { checkout, sha } = await repository(false, ">=1", { ok: admit, surfaces: [] });
+    const serving = path.join(root, "npm-package");
+    await fs.mkdir(serving);
+    await fs.writeFile(
+      path.join(serving, "package.json"),
+      JSON.stringify({ name: "openclaw", version: servingVersion }),
+    );
+    const prefix = resolvePrefix();
+    const releaseRoot = path.join(prefix, "releases", "walker-winner", "openclaw");
+    const git = (...args: string[]) => exec("git", ["-C", checkout, ...args]);
+    openOpenClawStateDatabase({ env: process.env });
+    const runId = randomUUID();
+    const start = vi.fn(async () => {
+      await createUpdateRunAsync({ runId, trigger: "cli", before: { version: servingVersion } });
+    });
+    const built = vi.spyOn(devSwitch, "buildDevSwitch").mockImplementation(async (params) => {
+      expect(params.runningRoot).toBe(await fs.realpath(serving));
+      expect(await readUpdateLock(prefix)).toMatchObject({ runId });
+      expect(start).not.toHaveBeenCalled();
+      await params.checkCandidate({ kind: "git", checkout, sha, version: targetVersion });
+      await fs.mkdir(path.dirname(releaseRoot), { recursive: true });
+      await git("worktree", "add", "--detach", releaseRoot, sha);
+      return {
+        ok: true,
+        checkout,
+        sha,
+        releaseRoot,
+        version: targetVersion,
+        buildId: "walker-build",
+      };
+    });
+    const outcome = await prepareUpdate({
+      runId,
+      runningRoot: serving,
+      runningVersion: servingVersion,
+      channel: "dev",
+      firstDevSwitch: { start },
+      node,
+    });
+    expect(built).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledOnce();
+    const trial = await readTrial(prefix);
+    const record = await getUpdateRunAsync(runId);
+    expect(record?.target).toMatchObject({ kind: "git", sha, version: targetVersion });
+    const registered = (await git("worktree", "list", "--porcelain")).stdout;
+    if (admit) {
+      expect(outcome).toMatchObject({
+        status: "pending",
+        releaseRoot,
+        record: { runId, phase: "activating" },
+      });
+      expect(trial).toMatchObject({
+        runId,
+        phase: "pending",
+        previous: await fs.realpath(serving),
+        target: path.relative(prefix, releaseRoot),
+        buildId: "walker-build",
+      });
+      expect(record?.after).toMatchObject({ sha, version: targetVersion, buildId: "walker-build" });
+      expect(registered).toContain(`worktree ${releaseRoot}\n`);
+    } else {
+      expect(outcome).toMatchObject({ status: "failed", reason: "release-check-failed" });
+      expect(trial).toBeNull();
+      expect(registered).not.toContain(releaseRoot);
+      await expect(fs.stat(releaseRoot)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
 
 describe("preparing the selected Git release", () => {
   it.each(["committed", "rolled-back"] as const)(
