@@ -111,7 +111,7 @@ describe.skipIf(!connection)("PostgreSQL full-text token split migration", () =>
       expect(plan).toMatch(/ts_headline\([^,]+, input\.normalized,/);
       // Only a missing or oversized passage needs its cover. A contiguous snippet never remaps tokens.
       expect(plan).toMatch(
-        /CASE WHEN .*located\.pos = 0.*length\(located\.fragment\) > 500.*THEN .*ts_headline\([^,]+, located\.fragment,/,
+        /CASE WHEN .*located\.pos = 0.*length\(located\.fragment\) > 500.*THEN .*ts_headline\([^,]+, CASE WHEN .*? THEN located\.normalized ELSE located\.fragment END,/,
       );
       expect(plan).toMatch(/Function Scan .*ts_parse.*\(never executed\)/);
       expect(plan.match(/'\[\[:punct:\]\]'/g)).toHaveLength(1);

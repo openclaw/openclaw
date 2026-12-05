@@ -369,6 +369,13 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     ]);
   });
 
+  it("keeps the exact word after an oversized token instead of a longer decoy", async () => {
+    const exact = `${"routine ".repeat(60)}Build metadata ${"a9".repeat(1024)} degraded`;
+    await append("exact", "exact-hit", [`${exact}ness`, "ordinary ".repeat(100), exact].join("\n"));
+    const { hits } = await search("degraded", { sessionId: "exact", includeMatchLines: true });
+    expect(hits).toMatchObject([{ snippet: expect.stringMatching(/ degraded$/), matchLines: [2] }]);
+  });
+
   it("locates complete native clauses across the source lines of a selected hit", async () => {
     const target = scope("inspection");
     await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
