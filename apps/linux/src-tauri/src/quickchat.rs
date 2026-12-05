@@ -385,6 +385,12 @@ impl QuickChatState {
             match reply_recovery_candidate(&messages, run_id)? {
                 Some(HistoryRecovery::Complete(recovered)) => return Ok(recovered),
                 Some(HistoryRecovery::CheckSilentReceipt) => {
+                    // A completed send ACK or the same idle history snapshot used by main chat
+                    // retires active work. Only this run's receipt proves its reply was silent.
+                    let idle = page.session_info.and_then(|row| row.has_active_run) == Some(false);
+                    if !result.completed_run() && !idle {
+                        break;
+                    }
                     if tokio::time::timeout_at(
                         deadline.into(),
                         gateway.confirm_silent_reply(run_id.to_owned(), result.gateway_generation),
