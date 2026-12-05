@@ -54,13 +54,17 @@ describe("OpenClaw ID display errors", () => {
     });
   });
 
-  it("points a linked-only action with no local link back to remote access setup", () => {
+  it("reports a missing link without steering the operator to another action", () => {
     const diagnostic = "this claw is not linked";
-    expect(openClawIdUiError(refusal("not_linked", diagnostic), "setup")).toEqual({
-      message:
-        "Remote access isn’t set up for this Claw. Turn it on from the computer running OpenClaw.",
+    const expected = {
+      message: "OpenClaw couldn’t find a remote-access link for this Claw.",
       detail: diagnostic,
-    });
+    };
+    expect(openClawIdUiError(refusal("not_linked", diagnostic), "setup")).toEqual(expected);
+    expect(openClawIdUiError(refusal("not_linked", diagnostic), "remove")).toEqual(expected);
+    expect(openClawIdUiError({ code: "not_linked", message: diagnostic }, "linkCode")).toEqual(
+      expected,
+    );
   });
 
   it("distinguishes an unverified account from an unfinished sign-in", () => {

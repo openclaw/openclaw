@@ -10,6 +10,7 @@ import { showMoveKeysDialog } from "./move-keys-dialog.tsx";
 const invalidRecoveryCode = "NOT A RECOVERY CODE";
 const unavailableLookupPlaceholder = "DISPLAY PLACEHOLDER, NOT A RECOVERY CODE";
 const lowSequencePlaceholder = "SECOND DISPLAY PLACEHOLDER, NOT A RECOVERY CODE";
+const missingLinkPlaceholder = "MISSING LINK FIXTURE, NOT A RECOVERY CODE";
 const retryNotice = "OpenClaw couldn’t verify the keys for this Claw. Select Check to try again.";
 
 // Kit signing is covered by rebind.test.ts; hold commit settlement to exercise dismissal.
@@ -29,6 +30,11 @@ vi.mock("../../lib/openclaw-id/rebind.ts", async (importOriginal) => ({
     }
     if (kitText === lowSequencePlaceholder) {
       return { ok: false, code: "binding_seq_too_low" };
+    }
+    if (kitText === missingLinkPlaceholder) {
+      throw Object.assign(new Error("this claw is not linked"), {
+        details: { code: "not_linked" },
+      });
     }
     return {
       ok: true,
@@ -94,7 +100,14 @@ it.each([
     placeholder: lowSequencePlaceholder,
     notice: retryNotice,
   },
-])("explains $reason without advancing to confirmation", async ({ placeholder, notice }) => {
+  {
+    reason: "a missing link",
+    placeholder: missingLinkPlaceholder,
+    notice: "OpenClaw couldn’t find a remote-access link for this Claw.",
+    diagnostic: "this claw is not linked",
+  },
+])("explains $reason without advancing to confirmation", async (fixture) => {
+  const { placeholder, notice, diagnostic } = fixture;
   const result = showMoveKeysDialog({
     client: {} as GatewayBrowserClient,
     signedIn,
@@ -105,9 +118,16 @@ it.each([
   input.value = placeholder;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await click("Check");
-  await vi.waitFor(() =>
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe(notice),
-  );
+  await vi.waitFor(() => {
+    const alert = document.querySelector('[role="alert"]');
+    if (diagnostic) {
+      expect(alert?.firstElementChild?.textContent).toBe(notice);
+      expect(alert?.querySelector("details")?.open).toBe(false);
+      expect(alert?.querySelector("details > div")?.textContent).toBe(diagnostic);
+    } else {
+      expect(alert?.textContent).toBe(notice);
+    }
+  });
   expect(input.disabled).toBe(false);
   expect(input.value).toBe(placeholder);
   expect(document.body.textContent).not.toContain("Confirm the new keys");
