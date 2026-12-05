@@ -713,7 +713,7 @@ export function createMarkdownParser(): MarkdownItParser {
           if (state.env.hexPalette === undefined) {
             (colors ??= new Set()).add(color.content);
           }
-          if (/[a-f]/i.test(color.content)) {
+          if (!hasPalette && /[a-f]/i.test(color.content)) {
             hasPalette = true;
             color.markup = "hex-palette";
           }

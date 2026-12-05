@@ -178,7 +178,8 @@
   }
 }
 
-:is(.chat-text, .chat-thinking):not(:has(.hex-palette)) {
+.chat-text:not(:has(.hex-palette)),
+.chat-thinking:not(:has(.hex-palette)) {
   --hex-palette: none;
 
   .hex-pending {
