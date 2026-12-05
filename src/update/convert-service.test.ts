@@ -167,7 +167,7 @@ it.each([false, true])(
         "[Service]\nExecStart=/global/openclaw/dist/index.js gateway\n",
       );
     } else {
-      await expect(conversion).resolves.toBeUndefined();
+      await expect(conversion).resolves.toBe(false);
     }
     expect(mocks.reconcile).not.toHaveBeenCalled();
     expect(mocks.stage).not.toHaveBeenCalled();

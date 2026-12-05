@@ -21,7 +21,7 @@ export async function attachLauncher(params: {
   serviceRuntime?: string;
   env: NodeJS.ProcessEnv;
   warn?: (message: string) => void;
-}): Promise<{ launcher: string; previous: string }> {
+}): Promise<{ launcher: string; previous: string; serviceInstalled?: false }> {
   const { prefix, runningRoot, env, warn = console.warn } = params;
   const launcher = await writeLauncher(prefix);
   const slot = path.join(prefix, "openclaw");
@@ -29,11 +29,18 @@ export async function attachLauncher(params: {
     await switchLink(path.relative(prefix, runningRoot), prefix);
   }
   const releases = path.join(prefix, "releases") + path.sep;
+  let serviceInstalled: false | undefined;
   if (params.convertService !== false && !runningRoot.startsWith(releases)) {
-    await stageReleaseService({ runningRoot, launcher, runtime: params.serviceRuntime, env, warn });
+    serviceInstalled = await stageReleaseService({
+      runningRoot,
+      launcher,
+      runtime: params.serviceRuntime,
+      env,
+      warn,
+    });
   }
   await markForwarding(runningRoot, launcher, prefix);
-  return { launcher, previous: params.selected ?? (await fs.readlink(slot)) };
+  return { launcher, previous: params.selected ?? (await fs.readlink(slot)), serviceInstalled };
 }
 
 /**

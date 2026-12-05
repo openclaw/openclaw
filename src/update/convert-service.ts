@@ -12,7 +12,7 @@ import { resolveManagedGatewayServiceCommand } from "../daemon/service-types.js"
 import { resolveGatewayService } from "../daemon/service.js";
 import { createNullWriter } from "../shared/null-writer.js";
 
-/** Rebind the next service start once, without stopping the serving Gateway. */
+/** Rebind the next service start once. Returns false only when no service is installed. */
 export async function stageReleaseService(params: {
   runningRoot: string;
   launcher: string;
@@ -20,14 +20,17 @@ export async function stageReleaseService(params: {
   runtime?: string;
   env: NodeJS.ProcessEnv;
   warn: (message: string) => void;
-}): Promise<void> {
+}): Promise<false | undefined> {
   const service = resolveGatewayService();
   if ((await service.hasInstalledDefinition?.({ env: params.env })) === false) {
-    return;
+    return false;
   }
   const command = await service.readCommand(params.env, { requireEffective: true });
-  if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
-    return;
+  if (!command) {
+    return false;
+  }
+  if ((await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
+    return undefined;
   }
   // System-owned definitions keep their existing entries, which forward to the launcher.
   const source = command.sourcePath?.replaceAll("\\", "/");
@@ -37,7 +40,7 @@ export async function stageReleaseService(params: {
     source?.startsWith("/usr/lib/systemd/") ||
     source?.startsWith("/lib/systemd/")
   ) {
-    return;
+    return undefined;
   }
   const managed = resolveManagedGatewayServiceCommand(command)!;
   const entry = resolveServiceEntrypointIndex(managed.programArguments);
@@ -45,7 +48,7 @@ export async function stageReleaseService(params: {
     throw new Error("The managed Gateway entrypoint could not be inspected.");
   }
   if (path.resolve(managed.programArguments[entry]!) === params.launcher) {
-    return;
+    return undefined;
   }
   const pin = await withDaemonRuntimePinMigration(params.env, () =>
     readDaemonRuntimePinForInstall({ kind: "gateway", env: params.env }, command, false),
@@ -79,4 +82,5 @@ export async function stageReleaseService(params: {
       });
     },
   });
+  return undefined;
 }

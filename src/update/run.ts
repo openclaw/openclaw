@@ -73,7 +73,12 @@ import { gitTargetIsCurrent, gitTargetSupportsReleaseUpdates, resolveTarget } fr
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
 export type UpdateRunOutcome =
-  | { status: "pending"; target: { version: string }; releaseRoot: string }
+  | {
+      status: "pending";
+      target: { version: string };
+      releaseRoot: string;
+      serviceInstalled?: false;
+    }
   | { status: "current"; version: string; pluginsChanged: boolean }
   | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
 
@@ -436,7 +441,7 @@ export async function prepareUpdate(params: {
       }
       // Preserve the selected runtime even when a newer linked worktree invoked this update.
       const warnings: string[] = [];
-      const { launcher, previous } = await attachLauncher({
+      const { launcher, previous, serviceInstalled } = await attachLauncher({
         prefix,
         runningRoot,
         selected: serving.selection?.capture.target,
@@ -506,7 +511,12 @@ export async function prepareUpdate(params: {
         },
         prefix,
       );
-      return { status: "pending", target: { version: prepared.version }, releaseRoot };
+      return {
+        status: "pending",
+        target: { version: prepared.version },
+        releaseRoot,
+        serviceInstalled,
+      };
     } finally {
       const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
       // Trial publication can succeed before its directory sync reports an error.

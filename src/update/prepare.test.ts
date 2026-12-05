@@ -8,6 +8,7 @@ import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
+import * as gatewayCalls from "../gateway/call.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
@@ -682,6 +683,74 @@ describe("package release conversion", () => {
     },
   );
 
+  it.each([false, true])(
+    "reports a prepared release with an installed Gateway service=%s and exits 0",
+    async (installed) => {
+      vi.stubEnv("HOME", root);
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const runningRoot = path.join(root, "global", "node_modules", "openclaw");
+      const candidate = path.join(root, "packed", "package");
+      for (const directory of [runningRoot, candidate]) {
+        await fs.mkdir(path.join(directory, "dist"), { recursive: true });
+        await fs.writeFile(
+          path.join(directory, "package.json"),
+          JSON.stringify({ name: "openclaw", version: VERSION, type: "module" }),
+        );
+        await fs.writeFile(path.join(directory, "dist", "entry.js"), "");
+      }
+      for (const name of ["check-release", "gateway-trial"]) {
+        await fs.writeFile(path.join(candidate, "dist", `${name}-fixture.mjs`), "");
+      }
+      await fs.writeFile(
+        path.join(candidate, "openclaw.mjs"),
+        "console.log(JSON.stringify({ok:true,surfaces:[]}));",
+      );
+      const archive = path.join(root, "candidate.tgz");
+      await exec("tar", ["-czf", archive, "-C", path.dirname(candidate), "package"]);
+      await fs.symlink(requireNodeTool("npm"), path.join(bin, "npm"));
+      vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+        kind: "package",
+        version: VERSION,
+        spec: archive,
+        engines: {},
+      });
+      vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+        createMockGatewayService({
+          readCommand: async () =>
+            installed
+              ? {
+                  programArguments: [node, path.join(runningRoot, "dist", "entry.js"), "gateway"],
+                  sourcePath: "/Library/LaunchDaemons/openclaw-gateway.plist",
+                }
+              : null,
+        }),
+      );
+      vi.spyOn(gatewayCalls, "prepareLocalGatewayRestartConnection").mockResolvedValue(undefined);
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        await runReleaseUpdateCli({
+          json: false,
+          restart: true,
+          runningRoot,
+          yes: true,
+          tag: archive,
+        });
+        expect(log).toHaveBeenLastCalledWith(
+          installed
+            ? "The release is prepared, but the Gateway restart could not be confirmed. Run `openclaw update status` to see the result."
+            : `OpenClaw ${VERSION} is prepared but not active. No Gateway service is installed. Start the Gateway with: openclaw gateway run`,
+        );
+        expect(process.exitCode).toBe(0);
+        expect(await readTrial()).toMatchObject({ phase: "pending", version: VERSION });
+      } finally {
+        process.exitCode = undefined;
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    },
+  );
+
   it.each([
     { releaseAware: true, runtime: "node", adopt: false, readOnly: false },
     { releaseAware: false, runtime: "node", adopt: false, readOnly: false },
@@ -820,6 +889,7 @@ if (process.argv[2] !== 'install') {
         await expect(fs.stat(path.join(runningRoot, ".openclaw-launcher"))).rejects.toMatchObject({
           code: "ENOENT",
         });
+        return undefined;
       });
       // A converted deferred update keeps its owner even after only the node service remains.
       if (nodeOnly) {
