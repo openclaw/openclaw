@@ -494,7 +494,8 @@ describe("ChatGPT V2 at the embedded normal request boundary", () => {
             throw error;
           }
         });
-        expect(requests, `${variant} at ${tokens}`).toHaveLength(tokens < threshold ? 0 : 1);
+        // Only the trigger matters here; the text checkpoint may regenerate or go cold.
+        expect(requests.length > 0, `${variant} at ${tokens}`).toBe(tokens >= threshold);
       }
     },
   );

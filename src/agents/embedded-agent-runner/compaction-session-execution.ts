@@ -231,14 +231,9 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     if (recordUsage) {
       setSessionModelUsageSink(compactionSessionManager, recordUsage);
     }
-    // Sets compaction/pruning runtime state and returns extension factories
-    // that must be passed to the resource loader for the safeguard to be active.
     const extensionFactories = sessionManager
       ? buildEmbeddedExtensionFactories({
-          cfg: params.config,
           sessionManager,
-          workspaceDir: effectiveWorkspace,
-          model: effectiveModel,
           agentId: sessionAgentId,
           sessionId: params.sessionId,
           sessionKey: params.sessionKey ?? sandboxSessionKey,

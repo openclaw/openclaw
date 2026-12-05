@@ -13,7 +13,6 @@ import {
   type Context,
   type Model,
 } from "@openclaw/llm-core";
-import { extractSummaryText } from "../../../../packages/agent-core/src/harness/compaction/utils.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -254,16 +253,25 @@ export function createRequestBoundaryCompaction(params: {
       params.onPrecheck(request);
       throw new MidTurnPrecheckSignal(request);
     };
-    if (outgoing.estimatedPromptTokens > (model.contextWindow ?? params.contextTokenBudget)) {
-      return fallback("the outgoing request exceeds the model context window");
-    }
-    if (failed) {
-      return fallback(`an earlier ${label} attempt in this run failed`);
-    }
+    const overWindow =
+      outgoing.estimatedPromptTokens > (model.contextWindow ?? params.contextTokenBudget);
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return fallback("tool calls are still pending");
     }
     if (!native) {
+      // The checkpoint path settles its own failures (cold variant, then nothing committed).
+      // At most one compaction per run: a failed one continues while the request still fits.
+      const continueWithoutCompaction = () => {
+        if (overWindow) {
+          throw new Error(
+            "Compaction failed and the conversation no longer fits the model's context window. Start a new session with /new or switch to a model with a larger context window.",
+          );
+        }
+        return undefined;
+      };
+      if (failed) {
+        return continueWithoutCompaction();
+      }
       // A commit ends this attempt so its retry starts from the compacted transcript.
       // The shared pressure owner allows that only at a settled tool boundary and
       // not after this run declined maintenance that could not reduce context.
@@ -294,74 +302,57 @@ export function createRequestBoundaryCompaction(params: {
           },
         });
       }
-      let failure = "compaction did not complete";
-      // A tool-only reply ends this boundary but not later ones: the call was never run.
-      let toolOnlyReply = false;
       // The warm request may differ only outside the cached prefix. Where the protocol keeps
       // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
       const summaryOptions = isToolChoiceCacheNeutral(model.api)
         ? { ...requestOptions, toolChoice: "none" as const }
         : requestOptions;
+      // A request over the window cannot carry the warm summary; the cold variant serves it.
       const compacted = await params.session[agentSessionRunWarmCompaction](
-        async (instructions, signal) => {
-          try {
-            const response = await compactWithSafetyTimeout(
-              (timeoutSignal) =>
-                // The unchanged request plus one instruction reads the warm prompt cache;
-                // the instruction is never replayed, so it takes no cache checkpoint. It
-                // appends to this request, so this request's measured anchor prices it.
-                consumeAgentCoreStream(
-                  streamFn(
-                    model,
-                    {
-                      ...context,
-                      messages: [
-                        ...context.messages,
-                        {
-                          role: "user",
-                          content: [{ type: "text", text: instructions }],
-                          timestamp: Date.now(),
-                          cacheCheckpoint: false,
-                        },
-                      ],
-                    },
-                    { ...summaryOptions, signal: timeoutSignal },
-                    requestAnchor,
+        overWindow
+          ? undefined
+          : async (instructions, signal) => {
+              const response = await compactWithSafetyTimeout(
+                (timeoutSignal) =>
+                  // The unchanged request plus one instruction reads the warm prompt cache;
+                  // the instruction is never replayed, so it takes no cache checkpoint. It
+                  // appends to this request, so this request's measured anchor prices it.
+                  consumeAgentCoreStream(
+                    streamFn(
+                      model,
+                      {
+                        ...context,
+                        messages: [
+                          ...context.messages,
+                          {
+                            role: "user",
+                            content: [{ type: "text", text: instructions }],
+                            timestamp: Date.now(),
+                            cacheCheckpoint: false,
+                          },
+                        ],
+                      },
+                      { ...summaryOptions, signal: timeoutSignal },
+                      requestAnchor,
+                    ),
                   ),
-                ),
-              params.timeoutMs,
-              {
-                abortSignal: requestOptions.signal
-                  ? AbortSignal.any([signal, requestOptions.signal])
-                  : signal,
-              },
-            );
-            recordSessionModelUsage(params.session.sessionManager, response.usage);
-            // Summary text beside a tool call is the summary; the call is never executed.
-            const summary =
-              response.stopReason === "stop" || response.stopReason === "toolUse"
-                ? extractSummaryText(response)
-                : undefined;
-            if (summary === undefined) {
-              toolOnlyReply = response.stopReason === "toolUse";
-              throw new Error(
-                `the reply ended with ${response.stopReason} and no usable summary${
-                  response.errorMessage ? `: ${response.errorMessage}` : ""
-                }`,
+                params.timeoutMs,
+                {
+                  abortSignal: requestOptions.signal
+                    ? AbortSignal.any([signal, requestOptions.signal])
+                    : signal,
+                },
               );
-            }
-            return summary;
-          } catch (error) {
-            failure = formatErrorMessage(error);
-            throw error;
-          }
-        },
+              recordSessionModelUsage(params.session.sessionManager, response.usage);
+              return response;
+            },
         Boolean(params.hookContext),
       );
       assertActive();
       if (!compacted) {
-        failed = !toolOnlyReply;
-        return fallback(failure);
+        failed = true;
+        log.warn("Request-boundary compaction committed nothing; continuing without it");
+        return continueWithoutCompaction();
       }
       if (params.postCompaction) {
         await hooks!.runPostCompactionSideEffects({ ...params.postCompaction, assertActive });
@@ -389,6 +380,12 @@ export function createRequestBoundaryCompaction(params: {
       };
       params.onPrecheck(request);
       throw new MidTurnPrecheckSignal(request);
+    }
+    if (overWindow) {
+      return fallback("the outgoing request exceeds the model context window");
+    }
+    if (failed) {
+      return fallback(`an earlier ${label} attempt in this run failed`);
     }
     const manager = params.session.sessionManager;
     const coveredLeaf = manager.getLeafId();
