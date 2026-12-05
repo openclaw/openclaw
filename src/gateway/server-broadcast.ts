@@ -552,29 +552,17 @@ export function createGatewayBroadcaster(params: {
           }
           return frames.shutdownWithoutUpdate;
         }
-        if (
-          event === "question.requested" &&
-          opts?.questionRequesterSessionKey &&
-          supportsQuestionRequester(c.connect.caps)
-        ) {
-          // SAFETY: question.requested carries the worker's canonical QuestionRecord. Its viewer-specific
-          // route must not enter the shared snapshot or the notification intent.
-          return (requesterQuestionFrame ??= frameBaseFor(
-            questionForClient(
-              payload as QuestionRecord,
-              c.connect.caps,
-              opts.questionRequesterSessionKey(c),
-            ),
-          ));
-        }
-        if (
-          event === "question.requested" &&
-          !hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)
-        ) {
-          return (frames.inlineQuestion ??= frameBaseFor(
-            // SAFETY: Only Gateway question producers publish question.requested, using a QuestionRecord.
-            questionForClient(payload as QuestionRecord),
-          ));
+        if (event === "question.requested") {
+          // SAFETY: Only Gateway question producers publish question.requested, using a QuestionRecord.
+          const question = payload as QuestionRecord;
+          if (opts?.questionRequesterSessionKey && supportsQuestionRequester(c.connect.caps)) {
+            return (requesterQuestionFrame ??= frameBaseFor(
+              questionForClient(question, c.connect.caps, opts.questionRequesterSessionKey(c)),
+            ));
+          }
+          if (!hasGatewayClientCap(c.connect.caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)) {
+            return (frames.inlineQuestion ??= frameBaseFor(questionForClient(question)));
+          }
         }
         return toolNarrationPayload && narration.isNarration(c.connId, sessionKeys)
           ? (frames.toolNarration ??= frameBaseFor(toolNarrationPayload()))

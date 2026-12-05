@@ -14,13 +14,14 @@ export function questionForClient(
   caps?: string[],
   requesterSessionKey?: string | null,
 ): QuestionRecord {
-  if (requesterSessionKey !== undefined && supportsQuestionRequester(caps)) {
-    record = { ...record, requesterSessionKey };
+  const projected =
+    requesterSessionKey !== undefined && supportsQuestionRequester(caps)
+      ? { ...record, requesterSessionKey }
+      : record;
+  if (!projected.message || hasGatewayClientCap(caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)) {
+    return projected;
   }
-  if (!record.message || hasGatewayClientCap(caps, GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE)) {
-    return record;
-  }
-  const { message, questions, ...rest } = record;
+  const { message, questions, ...rest } = projected;
   const fields: QuestionRecord["questions"] = [];
   for (const question of questions) {
     fields.push(
