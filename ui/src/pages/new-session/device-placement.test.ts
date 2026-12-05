@@ -4,6 +4,7 @@ import { i18n } from "../../i18n/index.ts";
 import {
   projectDevicePlacements,
   resolveAutomaticDevicePlacementDisabledReason,
+  resolveSelectedDevicePlacement,
 } from "./device-placement.ts";
 import type { DraftEnvironment } from "./discovery.ts";
 
@@ -81,6 +82,18 @@ describe("device placement projection", () => {
       ]);
     },
   );
+
+  it("points to location selection when the selected device is missing", () => {
+    const environments = [node({ id: "node:spare" })];
+    const devices = projectDevicePlacements(environments);
+
+    expect(
+      resolveSelectedDevicePlacement(devices, environments, {
+        deviceId: "runner",
+        autoDevice: false,
+      }),
+    ).toEqual({ ready: false, disabledReason: "Device unavailable. Choose where to start." });
+  });
 
   it("ignores non-node environment rows", () => {
     expect(
