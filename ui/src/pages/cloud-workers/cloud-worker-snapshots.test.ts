@@ -549,6 +549,32 @@ const waitRebuild = (page: Element, disabled = false) =>
   waitForSolid(() => expect(rebuildButton(page).disabled).toBe(disabled));
 const prepareParams = { profileId: "linux-build", projectPath: "/projects/app" };
 
+it("points invalid rebuild sources to the OpenClaw host without reporting a build start", async () => {
+  const { page, request } = mountTestPage(buildMethods, {
+    result: localSnapshot(),
+    response: (method) => {
+      if (method === "environments.prepare") {
+        throw new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "Project must be an accessible local Git checkout root with committed files",
+          details: { code: "invalid_project" },
+        });
+      }
+      return undefined;
+    },
+  });
+
+  await waitRebuild(page);
+  rebuildButton(page).click();
+  await waitRequest(request, "environments.prepare", prepareParams);
+  await waitText(() => page, "Couldn’t build the snapshot.");
+  expect(page.querySelector('[role="alert"]')?.textContent).toBe(
+    "Couldn’t build the snapshot. On the computer running OpenClaw, check the repository’s root folder and make sure its latest commit contains files.",
+  );
+  expect(page.textContent).not.toContain("Build started");
+  await waitRebuild(page);
+});
+
 it.each(["completion", "reconnect", "inventory refresh"] as const)(
   "admits one native rebuild and retires its presentation after %s",
   async (mode) => {

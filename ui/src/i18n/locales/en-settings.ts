@@ -993,7 +993,8 @@ const enSettings = {
       buildReused: "Reusing the build already in progress",
       capacity:
         "No cloud devices are available. Raise the pool limit or remove an unused cloud device, then try again.",
-      invalidProject: "Couldn’t build the snapshot. Choose a local Git checkout with a commit.",
+      invalidProject:
+        "Couldn’t build the snapshot. On the computer running OpenClaw, check the repository’s root folder and make sure its latest commit contains files.",
       invalidProfile:
         "Couldn’t build the snapshot. Choose an available cloud device that supports project preparation, or check its settings.",
       cancelBuild: "Cancel build",
