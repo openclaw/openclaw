@@ -45,6 +45,9 @@ import {
   type AgentHarnessSideQuestionParamsV2 as SideQuestionV2,
   type AgentHarnessSessionForkParams,
   type AgentHarnessV2,
+  type AgentHarnessV3,
+  type AgentHarnessAttemptParamsV3 as AttemptV3,
+  type EmbeddedRunAttemptParamsV3 as EmbeddedAttemptV3,
   type EmbeddedRunAttemptParams as EmbeddedAttempt,
   type EmbeddedRunAttemptParamsV2 as EmbeddedAttemptV2,
   type HarnessContextEngine,
@@ -214,6 +217,22 @@ describe("agent harness runtime SDK facade", () => {
     expectTypeOf<Omit<CompactParams, "onProgress">>().toMatchTypeOf<CompactParams>();
   });
 
+  it("keeps V3 native omission separate from required host thinking", () => {
+    type Native = Extract<AttemptV3, { expectedSessionRuntimeOwnership: { auth: "native" } }>;
+    type Host = Exclude<AttemptV3, Native>;
+    expectTypeOf<Host>().toEqualTypeOf<AttemptV2>();
+    expectTypeOf<Native["thinkLevel"]>().toEqualTypeOf<AttemptV2["thinkLevel"] | undefined>();
+    expectTypeOf<EmbeddedAttemptV2>().toMatchTypeOf<EmbeddedAttemptV3>();
+    expectTypeOf<AgentHarnessV3>().toMatchTypeOf<
+      Parameters<OpenClawPluginApi["registerAgentHarness"]>[0]
+    >();
+    expectTypeOf<Parameters<AgentHarnessV3["runAttempt"]>[0]>().toEqualTypeOf<AttemptV3>();
+    expectTypeOf<
+      Parameters<NonNullable<AgentHarnessV3["classify"]>>[1]
+    >().toEqualTypeOf<AttemptV3>();
+    expectTypeOf<RequiresHost<AttemptV3>>().toEqualTypeOf<true>();
+  });
+
   it("keeps legacy harness implementations source-compatible while requiring capabilities in V2", () => {
     expectTypeOf({
       id: "legacy-test",
@@ -226,7 +245,7 @@ describe("agent harness runtime SDK facade", () => {
     } satisfies AgentHarness).toMatchTypeOf<AgentHarness>();
     expectTypeOf<AgentHarnessV2>().toMatchTypeOf<AgentHarness>();
     type RegistrationInput = Parameters<OpenClawPluginApi["registerAgentHarness"]>[0];
-    expectTypeOf<RegistrationInput>().toEqualTypeOf<AgentHarness | AgentHarnessV2>();
+    expectTypeOf<RegistrationInput>().toEqualTypeOf<AgentHarness | AgentHarnessV2 | AgentHarnessV3>();
     expectTypeOf<AgentHarness>().toMatchTypeOf<RegistrationInput>();
     expectTypeOf<AgentHarnessV2>().toMatchTypeOf<RegistrationInput>();
     expectTypeOf<Pick<Attempt, "thinkLevel">>().toEqualTypeOf<{

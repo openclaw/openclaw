@@ -87,13 +87,17 @@ let missing = 0;
 import { defineChannelPluginEntry } from "openclaw/plugin-sdk/core";
 import { resolveThinkingDefault } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import type { AgentHarnessV3 as PublicHarnessV3 } from "openclaw/plugin-sdk/agent-harness";
 import type {
   AgentHarness,
   AgentHarnessV2,
+  AgentHarnessV3,
   AgentHarnessAttemptParams as HarnessAttempt,
   AgentHarnessAttemptParamsV2 as HarnessAttemptV2,
+  AgentHarnessAttemptParamsV3 as HarnessAttemptV3,
   EmbeddedRunAttemptParams as EmbeddedAttempt,
   EmbeddedRunAttemptParamsV2 as EmbeddedAttemptV2,
+  EmbeddedRunAttemptParamsV3 as EmbeddedAttemptV3,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import type {
@@ -142,7 +146,7 @@ type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
   (<T>() => T extends B ? 1 : 2) ? true : false;
 // Registration accepts both released contracts without changing either input shape.
 type RegistrationInput = Parameters<OpenClawPluginApi["registerAgentHarness"]>[0];
-type RegistrationVersions = RequireTrue<Equal<RegistrationInput, AgentHarness | AgentHarnessV2>>;
+type RegistrationVersions = RequireTrue<Equal<RegistrationInput, AgentHarness | AgentHarnessV2 | AgentHarnessV3>>;
 type RequiredThinking<T extends { thinkLevel?: unknown }> = Equal<Pick<T, "thinkLevel">, { thinkLevel: T["thinkLevel"] }>;
 type HarnessThinkingRequired = RequireTrue<RequiredThinking<HarnessAttempt>>;
 type HarnessV2ThinkingRequired = RequireTrue<RequiredThinking<HarnessAttemptV2>>;
@@ -194,6 +198,53 @@ pluginApi.registerAgentHarness({
     return { text: "compile-only side question" };
   },
 });
+
+// V3 preserves native omission across each coupled callback.
+type Native<T> = Extract<T, { expectedSessionRuntimeOwnership: { model: "native"; auth: "native" } }>;
+type HostH3 = RequireTrue<Equal<Exclude<HarnessAttemptV3, Native<HarnessAttemptV3>>, HarnessAttemptV2>>;
+type HostE3 = RequireTrue<Equal<Exclude<EmbeddedAttemptV3, Native<EmbeddedAttemptV3>>, EmbeddedAttemptV2>>;
+type NativeH3 = RequireTrue<Equal<Pick<Native<HarnessAttemptV3>, "thinkLevel">, { thinkLevel?: HarnessAttemptV2["thinkLevel"] }>>;
+type NativeE3 = RequireTrue<Equal<Pick<Native<EmbeddedAttemptV3>, "thinkLevel">, { thinkLevel?: EmbeddedAttemptV2["thinkLevel"] }>>;
+type NativeOwnership = RequireTrue<Equal<Native<HarnessAttemptV3>["expectedSessionRuntimeOwnership"], NonNullable<HarnessAttemptV2["expectedSessionRuntimeOwnership"]> & { model: "native"; auth: "native" }>>;
+type V3Version = RequireTrue<Equal<AgentHarnessV3["attemptContractVersion"], 3>>;
+type V3Facade = RequireTrue<Equal<AgentHarnessV3, PublicHarnessV3>>;
+type V3Run = RequireTrue<Equal<Parameters<AgentHarnessV3["runAttempt"]>[0], HarnessAttemptV3>>;
+type V3Classify = RequireTrue<Equal<Parameters<NonNullable<AgentHarnessV3["classify"]>>[1], HarnessAttemptV3>>;
+type V3Final = Parameters<NonNullable<AgentHarnessV3["finalizeSettledTurn"]>>[0]["attempt"];
+type NativeFinal = RequireTrue<Equal<Pick<Native<V3Final>, "thinkLevel">, { thinkLevel?: HarnessAttemptV2["thinkLevel"] }>>;
+type FinalAuthority = RequireTrue<Equal<V3Final["hostCapabilities"], undefined>>;
+type V3Authority = RequireTrue<Equal<{} extends Pick<HarnessAttemptV3, "hostCapabilities"> ? true : false, false>>;
+declare const harnessV3: AgentHarnessV3;
+pluginApi.registerAgentHarness(harnessV3);
+declare const nativeAttempt: Native<HarnessAttemptV3>;
+declare const hostWithoutThinking: Omit<HarnessAttemptV2, "thinkLevel">;
+type V2Final = Parameters<NonNullable<AgentHarnessV2["finalizeSettledTurn"]>>[0]["attempt"];
+declare const hostFinal: V2Final;
+const validHostFinal: V3Final = hostFinal;
+declare const hostFinalWithoutThinking: Omit<V2Final, "thinkLevel">;
+// @ts-expect-error A native omission cannot enter the legacy required-level contract.
+const badLegacyAttempt: HarnessAttemptV2 = nativeAttempt;
+// @ts-expect-error Host-auth attempts still require a resolved level.
+const badHostAttempt: HarnessAttemptV3 = hostWithoutThinking;
+// @ts-expect-error Host finalization must also retain its resolved level.
+const badHostFinal: V3Final = hostFinalWithoutThinking;
+const badRunHarness: AgentHarnessV3 = {
+  ...harnessV3,
+  // @ts-expect-error V3 callbacks must accept native omission, not only V2 inputs.
+  runAttempt: currentHarness.runAttempt,
+};
+const badClassifyHarness: AgentHarnessV3 = {
+  ...harnessV3,
+  // @ts-expect-error Classifiers share the same native-aware input contract.
+  classify: currentHarness.classify,
+};
+const badFinalizeHarness: AgentHarnessV3 = {
+  ...harnessV3,
+  // @ts-expect-error Finalizers share native omission after authority projection.
+  finalizeSettledTurn: currentHarness.finalizeSettledTurn,
+};
+void validHostFinal; void badLegacyAttempt; void badHostAttempt; void badHostFinal;
+void badRunHarness; void badClassifyHarness; void badFinalizeHarness;
 
 type PrivateQueueContextKeys =
   | "conversationDeliveryTarget"

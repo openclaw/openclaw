@@ -43,7 +43,7 @@ import {
   type EmbeddedRunTerminalState,
 } from "./terminal-outcome.js";
 import { prepareEmbeddedRunTerminal } from "./terminal-preparation.js";
-import type { EmbeddedRunAttemptParams } from "./types.js";
+import type { NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
 type TerminalPreparationInput = Parameters<typeof prepareEmbeddedRunTerminal>[0];
 type CreateAttemptControls = ReturnType<
@@ -171,8 +171,8 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
   terminalBase: TerminalPreparationBase;
   lastRunPromptUsage: TerminalPreparationInput["lastRunPromptUsage"];
   finalization: {
-    preparedAttempt: EmbeddedRunAttemptParams;
-    sessionTarget?: EmbeddedRunAttemptParams["sessionTarget"];
+    preparedAttempt: NativeAwareEmbeddedRunAttemptParams;
+    sessionTarget?: NativeAwareEmbeddedRunAttemptParams["sessionTarget"];
     sessionWriterFence?: SessionTranscriptWriterFence;
     harness: AgentHarness;
     modelApi: string | undefined;
@@ -415,7 +415,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
 }
 
 function resolveSessionWriterDeliveryAuthority(
-  attempt: EmbeddedRunAttemptParams,
+  attempt: NativeAwareEmbeddedRunAttemptParams,
 ): ReplyPayloadMetadata["sessionWriterDeliveryAuthority"] {
   const target = attempt.sessionTarget;
   const sessionKey = target?.sessionKey ?? attempt.sessionKey;
@@ -438,7 +438,7 @@ function resolveSessionWriterDeliveryAuthority(
 }
 
 async function runPreparedSettledTurnFinalization(input: {
-  attempt: EmbeddedRunAttemptParams;
+  attempt: NativeAwareEmbeddedRunAttemptParams;
   settledAttempt: EmbeddedRunAttemptWithReceiptEvidence;
   harness: AgentHarness;
   prompt: string;

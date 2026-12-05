@@ -35,10 +35,11 @@ import {
   type PreparedSettledTurnFinalizationResult,
 } from "./settled-turn-finalization-outcome.js";
 import { assertSettledTurnFinalizationResult } from "./settled-turn-finalization-result.js";
+import { hasAgentHarnessThinkingLevel, isAgentHarnessV3 } from "./types.js";
 import type {
   AgentHarness,
   AgentHarnessAttemptParams,
-  AgentHarnessAttemptParamsV2,
+  AgentHarnessAttemptParamsV3,
   AgentHarnessAttemptResult,
   AgentHarnessSettledTurnFinalizationAttemptParams,
   AgentHarnessSettledTurnFinalizationResult,
@@ -74,7 +75,7 @@ function agentRunMessageContent(
 
 function assertAgentHarnessContextEngineSupport(
   harness: AgentHarness,
-  params: AgentHarnessAttemptParamsV2,
+  params: AgentHarnessAttemptParamsV3,
 ): void {
   if (!params.contextEngine || params.contextEngine.info.id === "legacy") {
     return;
@@ -92,7 +93,7 @@ function assertAgentHarnessContextEngineSupport(
 
 function agentHarnessDiagnosticBase(
   harness: AgentHarness,
-  params: AgentHarnessAttemptParams,
+  params: Omit<AgentHarnessAttemptParams, "thinkLevel">,
   trace?: DiagnosticTraceContext,
 ) {
   const diagnosticTrace = trace ?? getActiveDiagnosticTraceContext();
@@ -155,7 +156,10 @@ function normalizeAgentHarnessAttemptResult(
   return { ...canonicalWithAttemptProvenance, terminal };
 }
 
-function agentRunDiagnosticBase(params: AgentHarnessAttemptParams, trace: DiagnosticTraceContext) {
+function agentRunDiagnosticBase(
+  params: Omit<AgentHarnessAttemptParams, "thinkLevel">,
+  trace: DiagnosticTraceContext,
+) {
   const channel = params.messageChannel ?? params.messageProvider;
   return {
     runId: params.runId,
@@ -171,7 +175,7 @@ function agentRunDiagnosticBase(params: AgentHarnessAttemptParams, trace: Diagno
 }
 
 function emitAgentRunCompleted(
-  params: AgentHarnessAttemptParams,
+  params: Omit<AgentHarnessAttemptParams, "thinkLevel">,
   trace: DiagnosticTraceContext | undefined,
   startedAt: number,
   completion: AgentRunCompletion,
@@ -230,7 +234,7 @@ function withFallbackDiagnosticTrace(
 
 function emitAgentHarnessRunCompleted(params: {
   harness: AgentHarness;
-  attemptParams: AgentHarnessAttemptParams;
+  attemptParams: Omit<AgentHarnessAttemptParams, "thinkLevel">;
   result: EmbeddedRunAttemptResult;
   startedAt: number;
   trace?: DiagnosticTraceContext;
@@ -272,7 +276,7 @@ function emitAgentHarnessRunCompleted(params: {
 
 function createAgentHarnessLifecycleDiagnostics(
   harness: AgentHarness,
-  params: AgentHarnessAttemptParams,
+  params: Omit<AgentHarnessAttemptParams, "thinkLevel">,
   finalizing = false,
 ) {
   const startedAt = Date.now();
@@ -358,10 +362,18 @@ function createAgentHarnessLifecycleDiagnostics(
 
 export async function runAgentHarnessLifecycleAttempt(
   harness: AgentHarness,
-  params: AgentHarnessAttemptParamsV2,
-  execute: (params: AgentHarnessAttemptParamsV2) => Promise<AgentHarnessAttemptResult> = (
+  params: AgentHarnessAttemptParamsV3,
+  execute: (params: AgentHarnessAttemptParamsV3) => Promise<AgentHarnessAttemptResult> = (
     attemptParams,
-  ) => harness.runAttempt(attemptParams),
+  ) => {
+    if (isAgentHarnessV3(harness)) {
+      return harness.runAttempt(attemptParams);
+    }
+    if (hasAgentHarnessThinkingLevel(attemptParams)) {
+      return harness.runAttempt(attemptParams);
+    }
+    throw new Error("Legacy harness attempt requires a resolved thinking level.");
+  },
 ): Promise<EmbeddedRunAttemptResult> {
   let result: EmbeddedRunAttemptResult;
   const diagnostics = createAgentHarnessLifecycleDiagnostics(harness, params);
@@ -393,7 +405,14 @@ export async function runAgentHarnessLifecycleAttempt(
           agentHarnessResultClassification: _previousClassification,
           ...resultWithoutPrevious
         } = rawResult;
-        const classification = harness.classify(resultWithoutPrevious, params);
+        let classification;
+        if (isAgentHarnessV3(harness)) {
+          classification = harness.classify?.(resultWithoutPrevious, params);
+        } else if (hasAgentHarnessThinkingLevel(params)) {
+          classification = harness.classify(resultWithoutPrevious, params);
+        } else {
+          throw new Error("Legacy harness classification requires a resolved thinking level.");
+        }
         classifiedResult = {
           ...resultWithoutPrevious,
           agentHarnessId: harness.id,
@@ -436,7 +455,7 @@ export async function runAgentHarnessLifecycleAttempt(
 
 export async function runAgentHarnessLifecycleFinalization(
   harness: AgentHarness,
-  params: AgentHarnessSettledTurnFinalizationAttemptParams<AgentHarnessAttemptParamsV2>,
+  params: AgentHarnessSettledTurnFinalizationAttemptParams<AgentHarnessAttemptParamsV3>,
   execute: () => Promise<AgentHarnessSettledTurnFinalizationResult>,
 ): Promise<AgentHarnessLifecycleFinalizationOutcome> {
   const diagnostics = createAgentHarnessLifecycleDiagnostics(harness, params, true);
