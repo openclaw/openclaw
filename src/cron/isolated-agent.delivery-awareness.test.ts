@@ -98,7 +98,12 @@ it("links the final visible payload to the recorded automation run", async () =>
   expect(result).toMatchObject({ status: "ok", delivered: true });
   expect(result.sessionKey).toMatch(/^agent:main:cron:job-1:run:/);
   const finalText = `final cron summary\n[Inspect run](https://control.example/console/automations?job=job-1&run=cron%3Ajob-1%3A${RUN_STARTED_AT_MS})`;
-  expect(deps.telegram).toHaveBeenNthCalledWith(1, "123", "[job-1]\nfirst cron update", expect.any(Object));
+  expect(deps.telegram).toHaveBeenNthCalledWith(
+    1,
+    "123",
+    "[job-1]\nfirst cron update",
+    expect.any(Object),
+  );
   expect(deps.telegram).toHaveBeenNthCalledWith(2, "123", finalText, expect.any(Object));
   expect(deps.telegram).toHaveBeenCalledTimes(2);
   expect(peekSystemEvents("agent:main:main")).toEqual([]);
@@ -148,7 +153,9 @@ it.each([
       job,
     });
     expect(result).toMatchObject({ status: "ok", delivered: true });
-    expect(lastTelegramText(deps)).toBe(`[job-1]\ndigest\n[Inspect run](${sessionLink(result.sessionKey)})`);
+    expect(lastTelegramText(deps)).toBe(
+      `[job-1]\ndigest\n[Inspect run](${sessionLink(result.sessionKey)})`,
+    );
   },
 );
 
