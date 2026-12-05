@@ -7,14 +7,19 @@ const HISTORY_GUARD_BYTES = 16 * 1024 * 1024;
  * Attempts and recovery hydrate all history since the latest compaction; only compaction moves
  * that window. This cap guards memory and stays below the smallest provider request-body limit
  * (Gemini inline data, 20 MB), since images count only ~2,000 tokens in the compaction estimate.
+ * `agents.defaults.compaction.toolResultOverflow: "omit"` trades that stable prefix for the
+ * finalizer's bound below on every request, so screenshots stop riding along in later requests.
  */
 export function resolveEmbeddedSessionContextLimits(
-  params: Pick<EmbeddedRunAttemptParams, "contextTokenBudget" | "operation">,
+  params: Pick<EmbeddedRunAttemptParams, "config" | "contextTokenBudget" | "operation">,
 ): SessionModelContextLimits {
-  if (params.operation === "settled-tool-finalization") {
+  if (
+    params.operation === "settled-tool-finalization" ||
+    params.config?.agents?.defaults?.compaction?.toolResultOverflow === "omit"
+  ) {
     // The finalizer answers for this turn alone under its own cache key, so its request may be
-    // cut without breaking any append-only prefix. It stays within eight bytes per budget token
-    // and trades result bodies for the turn's request when screenshots fill it.
+    // cut without breaking any append-only prefix; the operator's opt-in accepts that break. Both
+    // stay within eight bytes per budget token and trade result bodies for earlier requests.
     return {
       maxBytes: Math.min(
         HISTORY_GUARD_BYTES,

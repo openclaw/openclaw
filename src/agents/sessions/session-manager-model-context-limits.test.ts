@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptEvent,
   type SessionTranscriptRuntimeTarget,
 } from "../../config/sessions/session-accessor.js";
 import { transcriptEventJsonSql } from "../../config/sessions/transcript-payload.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
 import {
@@ -14,8 +15,11 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { modelConfig } from "../context-config.test-support.js";
+import { resolveEmbeddedSessionContextLimits } from "../embedded-agent-runner/run/session-context-limits.js";
 import { readSessionForkTurn, runSessionFork } from "../session-fork-run.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
+import { sessionManagerReadInitialContext } from "./session-manager-current-turn.js";
 import { withSessionState } from "./session-manager-fixtures.test-support.js";
 import { SessionManager } from "./session-manager.js";
 import { toolResult } from "./session-message-fixtures.test-support.js";
@@ -25,6 +29,7 @@ const runEmbeddedAgent = vi.hoisted(() =>
 );
 // mock-isolation: run the real fork preparation without sending a provider request.
 vi.mock("../embedded-agent.js", () => ({ runEmbeddedAgent }));
+afterEach(() => runEmbeddedAgent.mockReset());
 
 async function withHistory(
   label: string,
@@ -785,6 +790,109 @@ it.each([false, true])(
     );
   },
 );
+
+const omitToolResultOverflow: OpenClawConfig = {
+  agents: { defaults: { compaction: { toolResultOverflow: "omit" } } },
+};
+
+/** A goal, two screenshot results, one small result, then the assistant's reply. */
+async function appendScreenshotHistory(source: SessionManager) {
+  await source.appendMessageAsync(makeUserMessage("original goal: compare the dashboards", 1));
+  for (const id of ["shot-0", "shot-1"]) {
+    await source.appendMessageAsync(
+      makeAgentAssistantMessage({ content: [toolCall(id)], stopReason: "toolUse" }),
+    );
+    await source.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: id,
+      toolName: "read",
+      content: [{ type: "image", data: "A".repeat(8_000), mimeType: "image/png" }],
+      isError: false,
+      timestamp: 1,
+    });
+  }
+  await source.appendMessageAsync(
+    makeAgentAssistantMessage({ content: [toolCall("sum")], stopReason: "toolUse" }),
+  );
+  await source.appendMessageAsync(toolResult("checksum: synthetic-42", "sum", 1));
+  return await source.appendMessageWithTranscriptAnchorAsync(
+    makeAgentAssistantMessage({ content: [{ type: "text", text: "both dashboards load" }] }),
+  );
+}
+
+function expectOmittedScreenshots(serialized: string, maxBytes: number) {
+  expect(serialized).toContain("original goal: compare the dashboards");
+  expect(serialized).toContain("checksum: synthetic-42");
+  expect(serialized).toContain("both dashboards load");
+  expect(serialized.match(/Tool result body omitted/gu)).toHaveLength(2);
+  expect(serialized).not.toContain('"type":"image"');
+  expect(Buffer.byteLength(serialized)).toBeLessThanOrEqual(maxBytes);
+}
+
+it("omits large result bodies from an ordinary read when the operator opts in", async () => {
+  await withHistory("ordinary-tool-result-overflow", async ({ scope, source, verifyRead }) => {
+    await appendScreenshotHistory(source);
+    await source.appendMessageAsync(makeUserMessage("which one is faster?", 2));
+    await verifyRead(async () => {
+      // An ordinary attempt opens its writer with these limits, then reads its model history.
+      const read = async (config: OpenClawConfig) => {
+        const limits = resolveEmbeddedSessionContextLimits({ config, contextTokenBudget: 1_024 });
+        const manager = await SessionManager.openAsync(scope, undefined, limits);
+        const { messages } = await manager[sessionManagerReadInitialContext]();
+        return { maxBytes: limits.maxBytes, serialized: JSON.stringify(messages) };
+      };
+      const kept = await read({});
+      expect(kept.serialized.match(/"type":"image"/gu)).toHaveLength(2);
+      expect(kept.serialized).not.toContain("body omitted");
+
+      const omitted = await read(omitToolResultOverflow);
+      expectOmittedScreenshots(omitted.serialized, omitted.maxBytes);
+      expect(omitted.serialized).toContain("which one is faster?");
+    });
+  });
+});
+
+it("omits large result bodies from a fork's replay when the operator opts in", async () => {
+  await withHistory("fork-tool-result-overflow", async ({ source, workspaceDir, verifyRead }) => {
+    const { anchor } = await appendScreenshotHistory(source);
+    assert(anchor);
+    // The review model's 1,024-token window bounds the replay to 8,192 bytes.
+    const model = { provider: "openai", model: "gpt-review" };
+    const config = modelConfig(model.provider, model.model, { contextWindow: 1_024 });
+    // The fork's run estimates and compacts the history this manager holds.
+    const replay = async (forkConfig: OpenClawConfig) => {
+      let messages: ReturnType<SessionManager["buildSessionContext"]>["messages"] = [];
+      runEmbeddedAgent.mockImplementationOnce(async ({ sessionManager }) => {
+        assert(sessionManager);
+        messages = sessionManager.buildSessionContext().messages;
+        return { meta: { durationMs: 1 } };
+      });
+      const outcome = await runSessionFork(
+        {
+          config: forkConfig,
+          source: anchor,
+          prompt: "Review what this conversation learned",
+          tools: [],
+          runId: "overflow-fork",
+          owner: "core:test",
+          model,
+          workspaceDir,
+          timeoutMs: 1_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({ ok: true });
+      return JSON.stringify(messages);
+    };
+    await verifyRead(async () => {
+      const full = await replay(config);
+      expect(full.match(/"type":"image"/gu)).toHaveLength(2);
+      expect(full).not.toContain("body omitted");
+
+      expectOmittedScreenshots(await replay({ ...config, ...omitToolResultOverflow }), 8_192);
+    });
+  });
+});
 
 it("shows a fork a still-running tool call as pending without writing the source", async () => {
   await withHistory("fork-running-tool", async ({ source, workspaceDir, verifyRead }) => {

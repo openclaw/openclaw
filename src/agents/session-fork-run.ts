@@ -40,6 +40,8 @@ import {
   prepareAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentDir } from "./agent-scope-config.js";
+import { resolveContextTokensForModel } from "./context.js";
+import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import {
   readLiveSessionForkRequest,
   type SessionForkPin,
@@ -404,6 +406,19 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     },
   };
 
+  // Omitting result bodies from the session's requests omits them from its replay too, sized to
+  // the fork's model, so the run sees notices before it decides whether to compact.
+  const limits =
+    config.agents?.defaults?.compaction?.toolResultOverflow === "omit"
+      ? resolveEmbeddedSessionContextLimits({
+          config,
+          contextTokenBudget: resolveContextTokensForModel({
+            cfg: config,
+            provider: params.model.provider,
+            model: params.model.model,
+          }),
+        })
+      : undefined;
   const prepare = async (
     scoped: TranscriptEntryAnchor,
     assertPhysicalCurrent: () => void,
@@ -414,6 +429,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       cwd: workspaceDir,
       through: source,
       signal: abortSignal,
+      ...(limits ? { limits } : {}),
     });
     assertPreparationCurrent();
     // Deleting, replacing, or resetting the source session must not revive its captured evidence.

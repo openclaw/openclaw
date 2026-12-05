@@ -449,6 +449,18 @@ for that turn alone under its own cache key, so it stays within eight bytes per 
 token. When screenshots fill that bound, it replaces the largest tool-result bodies with
 short notices before it drops the turn's request.
 
+Set `agents.defaults.compaction.toolResultOverflow: "omit"` to apply that bound to every
+model request instead. Large tool results such as screenshots then stop riding along in
+each later request: when they fill eight bytes per context token, the largest result
+bodies become short notices naming the tool, call and original size, and older messages
+drop only if the notices still do not fit. A background replay of the session, such as a
+Skill Workshop review, reads the same way sized to its own model, so the notices replace
+those bodies before the replay decides whether to compact. Omitting a body changes the
+history from that message on, so the provider's prompt cache misses there, and byte
+pressure that does not come from tool results (such as encrypted reasoning) can drop
+older messages before compaction. Saved transcripts keep every body. The default,
+`"keep"`, loads history whole until compaction as described above.
+
 This selection does not delete saved history, create a summary, run a memory
 flush, or trigger compaction notifications. Use `/compact` when you want semantic
 summarization. The normal compaction triggers and the opt-in active-transcript byte

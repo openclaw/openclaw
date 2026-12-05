@@ -68,8 +68,12 @@ starts them over.
 The review is a fork of the conversation through the finished turn. It sends
 the session's own request (system prompt, tool definitions, prompt-cache key,
 thinking setting and history) and appends one review instruction, so the
-provider serves the session's cached prefix. The initiating sender and model are
-looked up within 20,000 events and 8 MiB, omitting large tool-result bodies. If
+provider serves the session's cached prefix. With
+[`agents.defaults.compaction.toolResultOverflow: "omit"`](/concepts/compaction#history-hydration-byte-limit),
+that history omits large tool-result bodies like the session's own requests,
+sized to the review's model, before the review decides whether to compact. The
+initiating sender and model are looked up within 20,000 events and 8 MiB,
+omitting large tool-result bodies. If
 that window cannot retain the initiating input, the review reports that instead
 of guessing who requested the turn.
 
