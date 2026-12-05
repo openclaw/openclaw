@@ -15,7 +15,8 @@ const enOpenClawId = {
     technicalDetails: "Technical details",
     errorRegistrationUnsettled:
       "This claw's registration with OpenClaw ID isn't finished. Publish it first, then move to new keys.",
-    errorNotPrepared: "Setup is not ready. Close this dialog and start again.",
+    errorNotPrepared:
+      "OpenClaw hasn’t prepared this Claw for remote access. Close this dialog and start setup again.",
     errorAlreadyLinked:
       "This Claw is already linked to OpenClaw ID. Close this dialog and check remote access in the account menu.",
     errorBindingUnpublished:

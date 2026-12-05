@@ -45,6 +45,15 @@ describe("OpenClaw ID display errors", () => {
     });
   });
 
+  it("tells the operator to restart remote access setup when preparation is missing", () => {
+    const diagnostic = "prepare the link first";
+    expect(openClawIdUiError(refusal("not_prepared", diagnostic), "setup")).toEqual({
+      message:
+        "OpenClaw hasn’t prepared this Claw for remote access. Close this dialog and start setup again.",
+      detail: diagnostic,
+    });
+  });
+
   it("distinguishes an unverified account from an unfinished sign-in", () => {
     const diagnostic = "Sign-in did not finish. Try again.";
     expect(openClawIdUiError(refusal("id_token_invalid", diagnostic), "signIn")).toEqual({
