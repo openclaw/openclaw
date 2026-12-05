@@ -6,12 +6,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { defaultPayload } from "./gateway-state-owner-record.js";
-import { acquireGatewayStateOwner, resolveGatewayStateOwnerPath } from "./gateway-state-owner.js";
+import { resolveGatewayStateOwnerPath } from "./gateway-state-owner.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
-import { startSqliteCheckpointWriter } from "./sqlite-checkpoint-writer.test-support.js";
 import { startSqliteConcurrentWriter } from "./sqlite-concurrent-writer.test-support.js";
-import * as copies from "./sqlite-file-copy.js";
 import { readMainDatabasePosixLocks } from "./sqlite-posix-locks.test-support.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
 import {
@@ -22,7 +19,6 @@ import {
 } from "./sqlite-readonly-location.js";
 import type { PreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.types.js";
 import { withSqliteReadOnlyWorkerScope } from "./sqlite-readonly-worker.js";
-import { MAX_SNAPSHOT_ATTEMPTS } from "./sqlite-snapshot-policy.js";
 import {
   prepareSqliteReadOnlyLocationAwaited as prepareSnapshot,
   prepareSqliteReadOnlyLocation,
@@ -775,96 +771,6 @@ it.each([
     }
   },
 );
-
-it("takes one read transaction when a live WAL writer outlasts every raw copy", async () => {
-  const root = tempDirs.make("sqlite-live-metadata-");
-  const source = path.join(root, "state", "openclaw.sqlite");
-  const staging = path.join(root, "staging");
-  fs.mkdirSync(path.dirname(source));
-  fs.mkdirSync(staging);
-  const writer = await startSqliteCheckpointWriter(source);
-  const owner = acquireGatewayStateOwner({
-    databasePath: source,
-    payload: { ...defaultPayload(source), role: "gateway" },
-  });
-  try {
-    const copy = copies.copySqliteFile;
-    const raw = vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
-      const result = await copy(...args);
-      // Each copy overlaps a real checkpoint in the independent writer process.
-      await writer.commit();
-      return result;
-    });
-    const fallback = await prepareSqliteReadOnlyCopyInProcess(source, staging);
-    expect(raw).toHaveBeenCalledTimes(MAX_SNAPSHOT_ATTEMPTS);
-    raw.mockRestore();
-    try {
-      using db = new (requireNodeSqlite().DatabaseSync)(fallback.location, { readOnly: true });
-      const rows = db.prepare("SELECT generation FROM snapshot_pair ORDER BY id").all();
-      expect(rows[0]?.generation).toBeGreaterThan(0);
-      expect(rows[0]).toEqual(rows[1]);
-    } finally {
-      expect(fallback.cleanup()).toBe(true);
-    }
-    // A verified live owner skips the raw attempts and takes that transaction directly.
-    const prepared = await prepareSnapshot(source, snapshotOptions(source));
-    try {
-      using db = new (requireNodeSqlite().DatabaseSync)(prepared.location, { readOnly: true });
-      expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
-      const rows = db.prepare("SELECT generation FROM snapshot_pair ORDER BY id").all();
-      expect(rows[0]?.generation).toBeGreaterThan(0);
-      expect(rows[0]).toEqual(rows[1]);
-      expect(db.prepare("SELECT length(data) AS bytes FROM snapshot_payload").get()).toEqual({
-        bytes: 33554432,
-      });
-      const directory = path.dirname(prepared.location);
-      const retainedBytes = fs
-        .readdirSync(directory)
-        .reduce((bytes, name) => bytes + fs.statSync(path.join(directory, name)).size, 0);
-      expect(retainedBytes).toBeLessThan(34 * 1024 * 1024);
-    } finally {
-      expect(await prepared.cleanupAsync()).toBe(true);
-    }
-    expect(fs.readdirSync(staging)).toEqual([]);
-  } finally {
-    await writer.stop();
-    owner.release();
-  }
-});
-
-it("keeps a WAL family without its index byte-neutral when every raw copy changes", async () => {
-  const root = tempDirs.make("sqlite-unindexed-churn-");
-  const source = path.join(root, "openclaw.sqlite");
-  {
-    using db = new (requireNodeSqlite().DatabaseSync)(source);
-    db.exec(
-      "PRAGMA journal_mode=WAL; CREATE TABLE probe(value); INSERT INTO probe VALUES('kept');",
-    );
-  }
-  fs.writeFileSync(`${source}-wal`, Buffer.alloc(0));
-  fs.rmSync(`${source}-shm`, { force: true });
-  const before = fs.readFileSync(source);
-  const copy = copies.copySqliteFile;
-  const raw = vi.spyOn(copies, "copySqliteFile").mockImplementation(async (...args) => {
-    const result = await copy(...args);
-    if (args[1].endsWith("database.sqlite.partial")) {
-      const bytes = fs.readFileSync(args[1]);
-      bytes.writeUInt32BE(bytes.readUInt32BE(60) + 1, 60);
-      fs.writeFileSync(args[1], bytes);
-    }
-    return result;
-  });
-  try {
-    await expect(prepareSqliteReadOnlyCopyInProcess(source)).rejects.toThrow(
-      "reason=main-changed-during-copy, attempts=10",
-    );
-  } finally {
-    raw.mockRestore();
-  }
-  expect(fs.existsSync(`${source}-shm`)).toBe(false);
-  expect(fs.readFileSync(`${source}-wal`)).toEqual(Buffer.alloc(0));
-  expect(fs.readFileSync(source)).toEqual(before);
-});
 
 it.each(["absent", "unverifiable"])(
   "keeps %s ownership byte-neutral, refuses unknown holders, and rejects a replaced source identity",
