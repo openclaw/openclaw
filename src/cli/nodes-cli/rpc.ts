@@ -116,6 +116,7 @@ export const callNodesGatewayCli = async (
     useStoredDeviceAuth?: boolean;
     requiredStoredDeviceAuthScopes?: OperatorScope[];
     useLocalBackendSharedAuth?: boolean;
+    fallbackOnAuthFailure?: boolean;
   },
 ) => {
   const invokeTimeoutMs =
@@ -128,6 +129,9 @@ export const callNodesGatewayCli = async (
     useStoredDeviceAuth: callOpts?.useStoredDeviceAuth,
     requiredStoredDeviceAuthScopes: callOpts?.requiredStoredDeviceAuthScopes,
     requireLocalBackendSharedAuth: useLocalBackendSharedAuth,
+    expectedConnectErrorDetailCodes: callOpts?.fallbackOnAuthFailure
+      ? STORED_DEVICE_AUTH_FALLBACK_DETAIL_CODES
+      : undefined,
     clientName: useLocalBackendSharedAuth
       ? GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT
       : GATEWAY_CLIENT_NAMES.CLI,
@@ -155,7 +159,11 @@ export const callNodeDiagnosticsGatewayCli = async (
     { scopes: ["operator.read", "operator.pairing"], useLocalBackendSharedAuth: true },
   ] satisfies NonNullable<Parameters<typeof callNodesGatewayCli>[3]>[]) {
     try {
-      return await callNodesGatewayCli(method, opts, params, { ...auth, signal });
+      return await callNodesGatewayCli(method, opts, params, {
+        ...auth,
+        fallbackOnAuthFailure: true,
+        signal,
+      });
     } catch (error) {
       if (!isDiagnosticsAuthFallbackError(error)) {
         throw error;

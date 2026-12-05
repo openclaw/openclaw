@@ -705,6 +705,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       tlsFingerprint,
       preauthHandshakeTimeoutMs: opts.preauthHandshakeTimeoutMs,
       assertConnectionCurrent: opts.assertConnectionCurrent,
+      expectedConnectErrorDetailCodes: opts.expectedConnectErrorDetailCodes,
       instanceId: opts.instanceId ?? randomUUID(),
       clientName: opts.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
       clientDisplayName: resolveGatewayClientDisplayName(opts),
