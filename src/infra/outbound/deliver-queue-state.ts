@@ -98,16 +98,17 @@ export function createCommandPageProgress(plan: CommandReplyPages) {
       // A partial wrapper is historical only if every one of its receipts
       // actually checkpointed here. Never discard uncommitted acceptance evidence.
       const seen = new Set<unknown>();
+      let cause = error;
       while (
-        !seen.has(error) &&
-        isChannelPartialDeliveryError(error) &&
-        error.deliveryResult.messageIds?.length &&
-        error.deliveryResult.messageIds.every((id) => confirmedIds.has(id))
+        !seen.has(cause) &&
+        isChannelPartialDeliveryError(cause) &&
+        cause.deliveryResult.messageIds?.length &&
+        cause.deliveryResult.messageIds.every((id) => confirmedIds.has(id))
       ) {
-        seen.add(error);
-        error = error.cause;
+        seen.add(cause);
+        cause = cause.cause;
       }
-      failure = error;
+      failure = cause;
     },
   };
 }
@@ -203,29 +204,24 @@ export function createQueuedDeliveryOwner(
     ): Promise<void> {
       owner.signal?.throwIfAborted();
       // Internal transitions retain captured state; caller-supplied recorders keep their public arguments.
+      let recorder = record;
+      let ambiguous = ambiguousTransportError;
       const pageError = params.commandProgress?.failure();
       if (pageError && record === failDeliveryAfterPlatformSend) {
         if (isProvenDeliveryNotSentError(pageError)) {
-          record = failDeliveryBeforePlatformSend;
+          recorder = failDeliveryBeforePlatformSend;
         } else if (isAmbiguousDeliveryTransportError(pageError)) {
-          ambiguousTransportError = true;
+          ambiguous = true;
         }
       }
       const recordInState = [
         failDelivery,
         failDeliveryAfterPlatformSend,
         failDeliveryBeforePlatformSend,
-      ].find((candidate) => candidate === record);
+      ].find((candidate) => candidate === recorder);
       return recordInState
-        ? recordInState(
-            owner.queueId,
-            error,
-            owner.stateDir,
-            owner.claimId,
-            context,
-            ambiguousTransportError,
-          )
-        : record(owner.queueId, error, owner.stateDir, owner.claimId);
+        ? recordInState(owner.queueId, error, owner.stateDir, owner.claimId, context, ambiguous)
+        : recorder(owner.queueId, error, owner.stateDir, owner.claimId);
     },
     async retire(): Promise<void> {
       owner.signal?.throwIfAborted();

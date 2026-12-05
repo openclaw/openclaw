@@ -489,9 +489,11 @@ async function runOutboundDeliveryWithQueue(
           command.abortSignal,
         )
       : undefined;
-  const payload = preparedPayloads[0];
+  const commandPayload = preparedPayloads[0];
   const pages =
-    source && payload && command ? command.preparePages(payload, params.formatting) : undefined;
+    source && commandPayload && command
+      ? command.preparePages(commandPayload, params.formatting)
+      : undefined;
   const ingress =
     source && pages?.remaining.length ? { ...source, pages: { ...pages, accepted: 0 } } : undefined;
   const queued =

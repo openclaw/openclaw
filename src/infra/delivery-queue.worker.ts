@@ -163,7 +163,7 @@ function mutateOutbound(
     if (!mutate(database, { queueName, id: input.id, claimId, route: input.route })) {
       throw new Error(`Delivery platform claim was lost: ${input.id}`);
     }
-    return;
+    return undefined;
   }
   const update = (entry: QueuedDelivery): QueuedDelivery => {
     const now = Date.now();
@@ -194,7 +194,7 @@ function mutateOutbound(
         const payload = {
           ...head.payload,
           channelData: undefined,
-          text: remaining.map((page) => page.plainText).join("\n"),
+          text: remaining.map((part) => part.plainText).join("\n"),
         };
         return {
           ...entry,

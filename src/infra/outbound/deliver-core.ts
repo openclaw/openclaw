@@ -213,7 +213,7 @@ export async function deliverOutboundPayloadsCore(
     delivery: OutboundDeliveryResult,
   ): Promise<void> => {
     if (command && !commandSendActive) {
-      throw new Error("Command delivery receipt no longer active");
+      throw new Error("Received a command delivery receipt outside the adapter send call");
     }
     if (!observeDeliveryResult(delivery)) {
       return;
