@@ -12,6 +12,7 @@ import {
   isUsageCountedSessionTranscriptFileName,
   parseUsageCountedSessionIdFromFileName,
 } from "../../../../src/config/sessions/artifacts.js";
+import { stripAudioTranscriptLabelsForMemory } from "../../../../src/media-understanding/echo-transcript.js";
 import { hasInterSessionUserProvenance } from "../../../../src/sessions/input-provenance.js";
 import {
   DREAMING_NARRATIVE_RUN_PREFIX,
@@ -298,6 +299,7 @@ export async function renderSessionEntry(
     (page ??= {
       startLine: nextLine,
       lines: [],
+      rawLines: [],
       lineMap: [],
       entryIds: [],
       messageTimestampsMs: [],
@@ -386,6 +388,7 @@ export async function renderSessionEntry(
       nextLine = 0;
       if (page) {
         page.lines.length = 0;
+        page.rawLines.length = 0;
         page.lineMap.length = 0;
         page.entryIds.length = 0;
         page.messageTimestampsMs.length = 0;
@@ -454,7 +457,14 @@ export async function renderSessionEntry(
       continue;
     }
     const label = message.role === "user" ? "User" : "Assistant";
-    const renderedLines = renderSessionExportLines(label, text);
+    // The audio label is OpenClaw's wrapper, not spoken content: keeping it makes
+    // label words the concept tags of every voice-note line, and REM then reports
+    // them as the day's themes. Channels compose the label with other text, so
+    // unwrap the segment and keep whatever surrounds it. This runs after
+    // sanitization so the sanitized text stays the label-free projection.
+    const projectedText =
+      message.role === "user" ? stripAudioTranscriptLabelsForMemory(text) : text;
+    const renderedLines = renderSessionExportLines(label, projectedText);
     const facts = {
       sourceLine: jsonlIdx + 1,
       timestampMs,
@@ -468,9 +478,11 @@ export async function renderSessionEntry(
     if (renderedLines.length > 0) {
       originClasses.add(facts.provenance.originClass);
     }
-    for (const line of renderedLines) {
+    const renderedRawLines = renderSessionExportLines(label, text);
+    for (const [index, line] of renderedLines.entries()) {
       const current = openPage();
       current.lines.push(line);
+      current.rawLines.push(renderedRawLines[index] ?? line);
       current.lineMap.push(facts.sourceLine);
       current.entryIds.push(typeof candidate.id === "string" && candidate.id ? candidate.id : null);
       current.messageTimestampsMs.push(timestampMs);

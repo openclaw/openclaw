@@ -14,8 +14,86 @@ const loadMessageRuntime = createLazyRuntimeModule(() => import("../channels/mes
 export const DEFAULT_ECHO_TRANSCRIPT_FORMAT = '📝 "{transcript}"';
 
 // Authority comes from the message sender, so the label claims no authorship and no trust level.
+export const AUDIO_TRANSCRIPT_LABEL =
+  "[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]";
+
+// Stored history keeps this earlier label, so memory projection must recognize it too.
+export const LEGACY_AUDIO_TRANSCRIPT_LABEL = "[Audio transcript (machine-generated, untrusted)]";
+
+const AUDIO_TRANSCRIPT_LABEL_PREFIXES = [
+  `${AUDIO_TRANSCRIPT_LABEL}: `,
+  `${LEGACY_AUDIO_TRANSCRIPT_LABEL}: `,
+] as const;
+
 export function formatAudioTranscriptForAgent(transcript: string): string {
-  return `[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: ${JSON.stringify(transcript)}`;
+  return `${AUDIO_TRANSCRIPT_LABEL}: ${JSON.stringify(transcript)}`;
+}
+
+/**
+ * Reads one JSON string literal starting at `start`, so a framed transcript can
+ * be recognized inside a composed message instead of only as the whole message.
+ */
+function readQuotedJsonString(line: string, start: number): { value: string; next: number } | null {
+  if (line[start] !== '"') {
+    return null;
+  }
+  let index = start + 1;
+  while (index < line.length) {
+    if (line[index] === "\\") {
+      index += 2;
+      continue;
+    }
+    if (line[index] === '"') {
+      try {
+        const parsed: unknown = JSON.parse(line.slice(start, index + 1));
+        return typeof parsed === "string" ? { value: parsed, next: index + 1 } : null;
+      } catch {
+        return null;
+      }
+    }
+    index += 1;
+  }
+  return null;
+}
+
+/**
+ * Replaces each labeled audio transcript segment with the spoken text.
+ *
+ * The label is OpenClaw's own wrapper, not something the sender said, so memory
+ * projection must not keep it. Channels compose it with other content — Slack
+ * appends the raw body, Matrix prepends it — and projection runs after the
+ * whitespace normalization that flattens a message onto one line, so the label
+ * is matched wherever it starts and whatever surrounds it is preserved. Text
+ * without a recognizable transcript segment comes back unchanged.
+ */
+export function stripAudioTranscriptLabelsForMemory(text: string): string {
+  let result = "";
+  let cursor = 0;
+  let changed = false;
+  for (;;) {
+    let matchAt = -1;
+    let matchPrefix: string | undefined;
+    for (const prefix of AUDIO_TRANSCRIPT_LABEL_PREFIXES) {
+      const at = text.indexOf(prefix, cursor);
+      if (at !== -1 && (matchAt === -1 || at < matchAt)) {
+        matchAt = at;
+        matchPrefix = prefix;
+      }
+    }
+    if (matchAt === -1 || matchPrefix === undefined) {
+      return changed ? result + text.slice(cursor) : text;
+    }
+    const quoted = readQuotedJsonString(text, matchAt + matchPrefix.length);
+    if (quoted === null) {
+      // Not a transcript this code can read: keep the label and look past it.
+      result += text.slice(cursor, matchAt + matchPrefix.length);
+      cursor = matchAt + matchPrefix.length;
+      continue;
+    }
+    result += text.slice(cursor, matchAt) + quoted.value;
+    cursor = quoted.next;
+    changed = true;
+  }
 }
 
 const TELEGRAM_TRANSCRIPT_ECHO_INTENT_PREFIX = "transcript-echo:v1:";

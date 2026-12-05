@@ -2,8 +2,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { formatAudioTranscriptForAgent } from "../../../src/media-understanding/echo-transcript.js";
 import {
   foreignSessionIngestionSource,
+  releasedSessionMessageHash,
   scanSessionIngestionSource,
   sessionIngestionSourceFromCorpus,
 } from "./session-ingestion.js";
@@ -71,6 +73,29 @@ describe("session ingestion", () => {
       scope: "main:foo.jsonl",
       sessionOrigin: { agentId: "main", sessionId: "foo.jsonl" },
     });
+  });
+
+  it("recognizes receipts recorded before the audio label left the memory projection", async () => {
+    const { archiveFile, source, scan } = await createArchive();
+    const timestamp = "2026-04-05T18:00:00.000Z";
+    const note = formatAudioTranscriptForAgent("Remind me to call the plumber tomorrow");
+    await fs.writeFile(archiveFile, recordLine("message-1", note, timestamp));
+
+    // A release that projected the label into memory recorded the receipt over it.
+    const releasedReceipt = releasedSessionMessageHash(
+      source.scope,
+      Date.parse(timestamp),
+      1,
+      `User: ${note}`.replace(/\s+/g, " ").trim().slice(0, 280),
+    );
+    // Backfill re-reads the whole export, so an upgrade must not append it again.
+    const upgraded = await scan({
+      includePreviouslySeen: true,
+      seenMessages: { [source.scope]: [releasedReceipt] },
+    });
+
+    expect(upgraded.candidates).toEqual([]);
+    expect(upgraded.legacyMatch).toEqual({ firstLine: 1, count: 1 });
   });
 
   it("verifies backfill content despite an unchanged size and mtime", async () => {

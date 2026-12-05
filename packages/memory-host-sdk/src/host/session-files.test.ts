@@ -14,6 +14,10 @@ import {
   upsertSessionEntryCore,
 } from "../../../../src/config/sessions/session-accessor.js";
 import {
+  formatAudioTranscriptForAgent,
+  LEGACY_AUDIO_TRANSCRIPT_LABEL,
+} from "../../../../src/media-understanding/echo-transcript.js";
+import {
   cleanupSessionStateForTest,
   useSessionStoreTempDirs,
 } from "../../../../src/test-utils/session-state-cleanup.js";
@@ -377,6 +381,38 @@ describe("buildSessionEntry", () => {
 
     const entry = await buildEntry(filePath);
     expect(entry.content).toBe("User: Actual user text");
+  });
+
+  it("projects audio transcripts as spoken text instead of the wrapper label", async () => {
+    const filePath = writeMessages("audio-transcripts-session.jsonl", [
+      makeUserMessage(formatAudioTranscriptForAgent("Remind me to call the plumber tomorrow"), 1),
+      // Stored history keeps the earlier label; it must project the same way.
+      makeUserMessage(`${LEGACY_AUDIO_TRANSCRIPT_LABEL}: "Add milk and eggs"`, 2),
+      // Slack joins the framed transcript and the raw body, so the label is not
+      // the whole message there.
+      makeUserMessage(
+        [
+          formatAudioTranscriptForAgent("Book the room"),
+          "[Slack file: voice.mp4 (fileId: F1)]",
+        ].join("\n"),
+        3,
+      ),
+      // Matrix puts the framed transcript after the caption.
+      makeUserMessage(`Call the plumber\n${formatAudioTranscriptForAgent("tomorrow morning")}`, 4),
+      makeUserMessage("plain text question about my calendar", 5),
+    ]);
+
+    const entry = await buildEntry(filePath);
+    expect(entry.content).toBe(
+      [
+        "User: Remind me to call the plumber tomorrow",
+        "User: Add milk and eggs",
+        // The projection flattens line breaks inside one message.
+        "User: Book the room [Slack file: voice.mp4 (fileId: F1)]",
+        "User: Call the plumber tomorrow morning",
+        "User: plain text question about my calendar",
+      ].join("\n"),
+    );
   });
 
   it("keeps current and historical exec completion notices out of memory", async () => {
