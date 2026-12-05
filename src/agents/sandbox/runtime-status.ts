@@ -51,11 +51,12 @@ import {
   classifyToolAgainstSandboxToolPolicy,
   resolveSandboxToolPolicyForAgent,
 } from "./tool-policy.js";
-import type {
-  SandboxConfig,
-  SandboxIsolationSubject,
-  SandboxToolPolicyResolved,
-  SandboxWorkspaceAccess,
+import {
+  SANDBOX_DEFAULT_TOOL_ALLOW,
+  type SandboxConfig,
+  type SandboxIsolationSubject,
+  type SandboxToolPolicyResolved,
+  type SandboxWorkspaceAccess,
 } from "./types.js";
 
 type SandboxRuntimeIsolation =
@@ -426,18 +427,38 @@ export function readSandboxRuntimeStatusesForDelivery(
     return (reads: readonly PreparedSessionEntryWorkerRead[]) => {
       const runRow = own?.(reads);
       const policyRow = policy?.(reads);
+      const status = resolveSandboxRuntimeStatusForClassification(
+        {
+          ...params,
+          grant: runRow
+            ? resolveSessionSandboxGrant({ cfg, agentId, sessionKey, entry: runRow.entry })
+            : params.grant,
+          preparedSessionEntry: policyRow?.entry ?? null,
+        },
+        classification,
+      );
+      const toolPolicy = status.toolPolicy;
       return {
-        ...resolveSandboxRuntimeStatusForClassification(
-          {
-            ...params,
-            grant: runRow
-              ? resolveSessionSandboxGrant({ cfg, agentId, sessionKey, entry: runRow.entry })
-              : params.grant,
-            preparedSessionEntry: policyRow?.entry ?? null,
-          },
-          classification,
-        ),
-        deliveryPolicyOwners: [runRow?.owner ?? policyRow?.owner, policyRow?.owner],
+        ...status,
+        deliveryPolicyKey: [
+          runRow?.owner ?? policyRow?.owner,
+          policyRow?.owner,
+          status.mode,
+          status.sandboxed,
+          status.sandboxRequired,
+          status.sandboxed
+            ? [
+                // A managed projection honors configured access; a required grant can cap the ordinary mount.
+                classification.sandboxCfg.workspaceAccess,
+                status.workspaceAccess,
+                toolPolicy.allow.toSorted(),
+                toolPolicy.deny.toSorted(),
+                toolPolicy[SANDBOX_DEFAULT_TOOL_ALLOW] === toolPolicy.allow,
+                // A worker may relax a default deny for a contained tool, never an explicit deny.
+                toolPolicy.sources.deny.source === "default",
+              ]
+            : null,
+        ],
       };
     };
   });
@@ -493,11 +514,6 @@ export async function resolveSandboxRuntimeStatusesForPersistedSessions(
       );
     });
   });
-}
-
-/** The configured mode is independent of stored row overrides and execution grants. */
-export function resolveConfiguredSandboxMode(params: SandboxRuntimeStatusParams) {
-  return resolveSandboxClassification(params).sandboxCfg.mode;
 }
 
 function resolveSandboxClassification(params: SandboxRuntimeStatusParams) {

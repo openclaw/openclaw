@@ -9,6 +9,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { resolveRequesterToolPolicies } from "../../agents/requester-tool-policy.js";
+import { DEFAULT_TOOL_DENY } from "../../agents/sandbox/constants.js";
 import * as sandboxRuntime from "../../agents/sandbox/runtime-status.js";
 import { isToolAllowedByPolicies } from "../../agents/tool-policy-match.js";
 import { attachToolAllowlistIntersection } from "../../agents/tool-policy.js";
@@ -134,6 +135,9 @@ async function collectPolicyDeliveries(sources: FollowupRun[], signal: AbortSign
 const separatePolicyDeliveries = [
   { prompts: ["policy selection 0"], configFrom: 0 },
   { prompts: ["policy selection 1"], configFrom: 1 },
+];
+const mergedPolicyDeliveries = [
+  { prompts: ["policy selection 0", "policy selection 1"], configFrom: 1 },
 ];
 
 function createOperatorAuthority() {
@@ -735,9 +739,32 @@ describe("followup queue authority", () => {
     },
   );
 
-  it.for([true, false])(
-    "separates captured sandbox modes on the same rows (browser target: %s)",
-    async (browserTarget, { signal }) => {
+  it.for(
+    [true, false].flatMap((browserTarget) =>
+      [
+        { setting: "mode", off: true, split: true },
+        { setting: "tool policy", deny: [["exec"], []], split: true },
+        {
+          setting: "explicit desktop deny",
+          deny: [[...DEFAULT_TOOL_DENY], undefined],
+          defaultAllow: true,
+          split: true,
+        },
+        { setting: "workspace access", rw: true, split: true },
+        {
+          setting: "equivalent tool lists",
+          deny: [
+            ["exec", "write"],
+            ["write", "exec"],
+          ],
+          split: false,
+        },
+        { setting: "identical settings", split: false },
+      ].map((row) => ({ ...row, browserTarget })),
+    ),
+  )(
+    "collects by effective sandbox $setting on the same rows (browser target: $browserTarget)",
+    async ({ browserTarget, off, deny, defaultAllow, rw, split }, { signal }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         const store = state.statePath("collect-mode.sqlite");
         const sessionKey = "agent:main:collect-mode";
@@ -751,7 +778,7 @@ describe("followup queue authority", () => {
             { sessionId: key, updatedAt: 1 },
           );
         }
-        const sources = (["all", "off"] as const).map((mode, index) =>
+        const sources = [0, 1].map((index) =>
           webchatRun(`policy selection ${index}`, {
             agentId: "main",
             sessionKey,
@@ -763,12 +790,26 @@ describe("followup queue authority", () => {
             clientCaps: ["ui-commands"],
             config: {
               session: { store },
-              agents: { defaults: { sandbox: { mode } }, entries: { main: {}, policy: {} } },
-              tools: { sandbox: { tools: { allow: ["*"], deny: [] } } },
+              agents: {
+                defaults: {
+                  sandbox: {
+                    mode: off && index === 1 ? "off" : "all",
+                    workspaceAccess: rw && index === 1 ? "rw" : "ro",
+                  },
+                },
+                entries: { main: {}, policy: {} },
+              },
+              tools: {
+                sandbox: {
+                  tools: { allow: defaultAllow ? undefined : ["*"], deny: deny ? deny[index] : [] },
+                },
+              },
             },
           }),
         );
-        expect(await collectPolicyDeliveries(sources, signal)).toEqual(separatePolicyDeliveries);
+        expect(await collectPolicyDeliveries(sources, signal)).toEqual(
+          split ? separatePolicyDeliveries : mergedPolicyDeliveries,
+        );
       });
     },
   );
@@ -780,9 +821,7 @@ describe("followup queue authority", () => {
         const { sources } = await prepareCollectPolicyRuns(state, { ownSandbox });
         const deliveries = await collectPolicyDeliveries(sources, signal);
         expect(deliveries).toEqual(
-          ownSandbox === "required"
-            ? separatePolicyDeliveries
-            : [{ prompts: ["policy selection 0", "policy selection 1"], configFrom: 1 }],
+          ownSandbox === "required" ? separatePolicyDeliveries : mergedPolicyDeliveries,
         );
       });
     },

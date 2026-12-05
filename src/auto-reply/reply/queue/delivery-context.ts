@@ -2,10 +2,7 @@ import { expectDefined, stableStringify } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RuntimeContextFragment } from "../../../agents/internal-runtime-context.js";
 import { resolveRequesterPrincipalKey } from "../../../agents/requester-origin.js";
-import {
-  readSandboxRuntimeStatusesForDelivery,
-  resolveConfiguredSandboxMode,
-} from "../../../agents/sandbox/runtime-status.js";
+import { readSandboxRuntimeStatusesForDelivery } from "../../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
 import { readToolAllowlistIntersection } from "../../../agents/tool-policy.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
@@ -196,37 +193,49 @@ export async function prepareNextDeliveryGroup(
   if (items.length <= 1) {
     return { items, assertCurrent };
   }
-  const policyItems = items.filter((item) => item.run.gatewayUiCommandTarget && !item.disableTools);
-  const sandboxRequest = ({ run }: FollowupRun) => ({
-    cfg: run.config,
-    agentId: run.agentId,
-    sessionKey: run.sessionKey,
-    classificationSessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
+  const first = items[0]!.run;
+  const hasPersonalTools = (item: FollowupRun) =>
+    Boolean(item.run.gatewayUiCommandTarget && !item.disableTools);
+  // Identical captured sandbox inputs need no store read unless personal tools need a target.
+  const needsSandboxRead = items.some((item) => {
+    const { run } = item;
+    return (
+      hasPersonalTools(item) ||
+      run.agentId !== first.agentId ||
+      run.sessionKey !== first.sessionKey ||
+      run.runtimePolicySessionKey !== first.runtimePolicySessionKey ||
+      run.config.session !== first.config.session ||
+      run.config.agents !== first.config.agents ||
+      run.config.tools?.sandbox !== first.config.tools?.sandbox
+    );
   });
-  const statuses = await readSandboxRuntimeStatusesForDelivery(
-    policyItems.map(sandboxRequest),
-    { ...process.env },
-    assertCurrent,
-  );
+  const statuses = needsSandboxRead
+    ? await readSandboxRuntimeStatusesForDelivery(
+        items.map(({ run }) => ({
+          cfg: run.config,
+          agentId: run.agentId,
+          sessionKey: run.sessionKey,
+          classificationSessionKey: run.runtimePolicySessionKey ?? run.sessionKey,
+        })),
+        { ...process.env },
+        assertCurrent,
+      )
+    : undefined;
   return await withPreparedSessionCapabilityRead(() => {
     const group: FollowupRun[] = [];
     let firstKey: string | undefined;
-    for (const item of items) {
-      const index = policyItems.indexOf(item);
-      const status =
-        index < 0 ? undefined : expectDefined(statuses[index], "prepared sandbox status");
-      const profile = status
-        ? resolveReplyToolAuthorityContext(item, undefined, status).capabilityProfile
-        : undefined;
+    for (const [index, item] of items.entries()) {
+      const status = statuses && expectDefined(statuses[index], "prepared sandbox status");
+      const profile =
+        status && hasPersonalTools(item)
+          ? resolveReplyToolAuthorityContext(item, undefined, status).capabilityProfile
+          : undefined;
       const storageKey = resolveFollowupDeliveryStorageKey(item);
       const personalTargets = profile ? resolveReplyPersonalToolTargets(item, profile) : undefined;
       const key = JSON.stringify([
         storageKey,
-        status?.deliveryPolicyOwners,
-        status?.sandboxed,
-        status?.sandboxRequired,
-        status?.mode ?? resolveConfiguredSandboxMode(sandboxRequest(item)),
-        personalTargets ? stableStringify(personalTargets.screenTarget ?? null) : "null",
+        status?.deliveryPolicyKey,
+        personalTargets ? stableStringify(personalTargets.screenTarget ?? null) : undefined,
         personalTargets?.themeProfileId ?? "",
       ]);
       if (firstKey !== undefined && key !== firstKey) {
