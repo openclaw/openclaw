@@ -110,7 +110,7 @@ const enChatSession = {
         action: "Continue in terminal…",
         disconnected: "Reconnect to continue in a terminal.",
         queryRouted:
-          "This Gateway address can’t open a terminal. Use the CLI or a Gateway address without a query string.",
+          "OpenClaw can’t create a terminal command for a Gateway address with a query string. Use the CLI or a Gateway address without one.",
         unavailable:
           "This session can’t continue in a terminal. Check the session and Gateway address.",
       },
