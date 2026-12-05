@@ -31,17 +31,26 @@ type Snapshot = {
 };
 const data = (...headings: string[]): Snapshot => ({ kind: "conversation-data", headings });
 // One entry per snapshot; a snapshot's first line is one of its entry's headings.
-const SNAPSHOT_HEADINGS: readonly (readonly string[])[] = [
-  [APPROVED_EXECUTABLES_HEADING],
-  [EXEC_SESSIONS_HEADING],
-  SUBAGENT_SNAPSHOT_HEADINGS,
-  [MEDIA_TASKS_HEADING],
-  [TEMPORAL_CONTEXT_HEADING],
+const SNAPSHOTS: readonly Snapshot[] = [
+  data(APPROVED_EXECUTABLES_HEADING),
+  data(EXEC_SESSIONS_HEADING),
+  data(...SUBAGENT_SNAPSHOT_HEADINGS),
+  data(MEDIA_TASKS_HEADING),
+  data(TEMPORAL_CONTEXT_HEADING),
+  data(WATCHED_SESSIONS_HEADING),
+  // No copy means no grant, so only a new grant or a revocation is sent.
+  {
+    kind: "runtime-instruction",
+    headings: [RUN_GRANTED_TOOLS_HEADING],
+    absent: NO_RUN_GRANTED_TOOLS,
+  },
 ];
 
-function snapshotSlot(text: string): number {
-  const heading = text.split("\n", 1)[0];
-  return SNAPSHOT_HEADINGS.findIndex((headings) => headings.includes(heading!));
+function snapshotSlot({ kind, text }: RuntimeContextFragment): number {
+  const heading = text.split("\n", 1)[0]!;
+  return SNAPSHOTS.findIndex(
+    (snapshot) => snapshot.kind === kind && snapshot.headings.includes(heading),
+  );
 }
 
 /**
