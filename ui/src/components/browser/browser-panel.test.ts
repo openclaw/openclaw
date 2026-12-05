@@ -157,6 +157,9 @@ describe("Browser panel", () => {
     const details = panel.querySelector("details");
     expect(details?.open).toBe(false);
     expect(details?.textContent).toContain("Synthetic initial browser failure");
+    expect(panel.querySelector(".empty-state__title")?.textContent).toBe(
+      "Couldn’t load the browser view",
+    );
     expect(panel.querySelector(".empty-state button")?.textContent).toContain("Refresh");
   });
 

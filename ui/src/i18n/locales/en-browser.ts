@@ -81,7 +81,7 @@ const enBrowser = {
     go: "Go",
     actions: "Browser actions",
     navigation: "Browser navigation",
-    loadFailed: "Couldn’t load the browser. Try again.",
+    loadFailed: "Couldn’t load the browser view",
     newBrowserTab: "New browser tab",
     unavailable:
       "Browser control is unavailable for this connection. Reconnect with browser access.",
