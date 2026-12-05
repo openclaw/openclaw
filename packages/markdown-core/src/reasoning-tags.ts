@@ -164,8 +164,13 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
       reduceSafePrefix(emitted, limit, limit, output);
       return;
     }
-    if (heldBacktickStart !== undefined && endedBlankBlock) {
-      holdStart ??= emitted;
+    if (
+      nonFinalFullParses > 0 &&
+      heldBacktickStart !== undefined &&
+      holdStart !== undefined &&
+      holdStart <= heldBacktickStart
+    ) {
+      holdStart = undefined;
     }
     if (holdStart !== undefined || emitted >= limit) {
       return;
@@ -190,7 +195,7 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
         heldBacktickStart = special;
         // Once the bounded ownership parse is spent, retain the delimiter for a
         // future tag. Markdown cannot change the lane of intervening plain text.
-        if (nonFinalFullParses > 0 && !endedBlankBlock) {
+        if (nonFinalFullParses > 0) {
           continue;
         }
         holdStart = emitted;
@@ -527,9 +532,9 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
         reduction.depth === 0 &&
         emitted === source.length &&
         endedBlankBlock &&
-        (!MARKDOWN_CONTAINER_LINE_RE.test(source.slice(nonFinalRetainStart)) ||
-          appendedStartsTopLevelBlock) &&
-        nonFinalFullParses < 1
+        (nonFinalFullParses < 1 || (heldBacktickStart !== undefined && !nonFinalOpenEndedCode)) &&
+        (appendedStartsTopLevelBlock ||
+          !MARKDOWN_CONTAINER_LINE_RE.test(source.slice(nonFinalRetainStart)))
       ) {
         nonFinalFullParses += 1;
         const ownership = parseMarkdownOwnership(source);
