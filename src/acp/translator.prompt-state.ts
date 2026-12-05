@@ -20,7 +20,7 @@ export type AcpPendingPrompt = {
   resolve: (response: PromptResponse) => void;
   reject: (err: Error) => void;
   sentText?: string;
-  textLengthBeforeTool?: number | Promise<number | undefined>;
+  textLengthBeforeTool?: number | Promise<number | string | undefined>;
   sentPreambles?: Map<string, string>;
   preambleNeedsSeparator?: boolean;
   preamblePreview?: { itemId: string; text: string; sent: string };

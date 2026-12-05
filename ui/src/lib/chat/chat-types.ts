@@ -386,7 +386,7 @@ export function accumulatedStreamText(
 export type MessageGroup = {
   /** Presentation of a real compaction event; no synthetic message or model call. */
   compaction?: ChatCompaction;
-  /** A hidden narrative message separates this activity from preceding tools. */
+  /** Keep this activity separate after hidden narration or beside its own inline view. */
   startsActivityGroup?: true;
   kind: "group";
   key: string;

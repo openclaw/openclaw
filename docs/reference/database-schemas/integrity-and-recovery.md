@@ -1565,6 +1565,12 @@ Install a compatible newer build, or restore the backup matching the older build
 `doctor --fix` cannot repair a newer schema. These refusals leave the database and
 its SQLite sidecars unchanged, including during `update status --json`.
 
+On macOS, `openclaw doctor --fix` also checks the running Gateway LaunchAgent.
+If it uses the same profile, config file and state database, the refusal ends
+with the exact command for the Gateway's own CLI, for example
+`Run: /path/to/node /path/to/openclaw.mjs doctor --fix`. Doctor does not run
+that CLI. If any of these checks fails, the refusal is unchanged.
+
 Config reads also save health fingerprints to this database. If that write fails,
 `Config health-state write failed` reports the first failure for that database
 in the current process. Repeated identical failures are suppressed while writes

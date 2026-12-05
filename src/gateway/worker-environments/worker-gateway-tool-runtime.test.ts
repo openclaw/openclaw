@@ -432,22 +432,35 @@ it("prepares deferred discovery guidance with the model tool projection", async 
   expect(guidance).not.toContain("Call a unique name directly");
 });
 
-it("carries the run-granted listing that the cached deferred directory omits", async () => {
-  const { runtime } = fixture([], async () => ({
-    tools: [tool("web_fetch"), tool("skill_library")],
-    policy,
-    presentation: createToolSurfacePresentationForTest({
-      tools: { codeMode: false, toolSearch: { enabled: true, mode: "tools" } },
-    }),
-  }));
-  const projection = await runtime.getPromptProjection(identity);
-  expect(projection.toolSchemaDirectoryPrompt?.split("\n")[0]).toBe("Deferred tools: web_fetch");
-  expect(projection.toolSchemaDirectoryPrompt).not.toContain("skill_library");
-  expect(projection.runGrantedToolDirectory).toContain("- skill_library (core)");
-});
+it.each([
+  { toolsAllow: undefined, granted: true },
+  { toolsAllow: ["web_fetch"], granted: false },
+])(
+  "carries the run-granted listing only for a callable grant (toolsAllow=$toolsAllow)",
+  async ({ toolsAllow, granted }) => {
+    const { runtime } = fixture([], async () => ({
+      tools: [tool("web_fetch"), tool("skill_library")],
+      policy,
+      presentation: createToolSurfacePresentationForTest({
+        tools: { codeMode: false, toolSearch: { enabled: true, mode: "tools" } },
+      }),
+    }));
+    await runtime.getSurface(identity);
+    runtime.applyPromptToolsAllow(toolsAllow);
+    const projection = await runtime.getPromptProjection(identity);
+    expect(projection.toolSchemaDirectoryPrompt?.split("\n")[0]).toBe("Deferred tools: web_fetch");
+    expect(projection.toolSchemaDirectoryPrompt).not.toContain("skill_library");
+    // A prompt-hook refusal keeps skill_library listed but out of the granted listing.
+    if (granted) {
+      expect(projection.runGrantedToolDirectory).toContain("- skill_library (core)");
+    } else {
+      expect(projection.runGrantedToolDirectory).not.toContain("skill_library");
+    }
+  },
+);
 
 it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
-  "excludes execution-gated tools from guidance without removing their definitions (toolsAllow=$toolsAllow)",
+  "keeps every definition and refuses calls a prompt-hook allowlist omits (toolsAllow=$toolsAllow)",
   async ({ toolsAllow }) => {
     const execute = vi.fn<AnyAgentTool["execute"]>();
     const source = tool("remote", execute);
@@ -465,13 +478,14 @@ it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
     expect(runtime.applyPromptToolsAllow(toolsAllow)).toEqual(
       toolsAllow ? ["ready"] : ["ready", "other"],
     );
-    expect(surface.tools.map(({ definition }) => definition.name)).toEqual(
-      toolsAllow ? ["remote", "ready"] : ["remote", "ready", "other"],
-    );
+    // The session's definitions stay; a refused tool answers at the Gateway.
+    expect(surface.tools.map(({ definition }) => definition.name)).toEqual([
+      "remote",
+      "ready",
+      "other",
+    ]);
     const updatedProjection = await runtime.getPromptProjection(identity);
-    expect(updatedProjection.tools.map(({ name }) => name)).toEqual(
-      toolsAllow ? ["remote", "ready"] : ["remote", "ready", "other"],
-    );
+    expect(updatedProjection.tools.map(({ name }) => name)).toEqual(["remote", "ready", "other"]);
     await expect(runtime.invoke(identity, gatedRequest, sink)).resolves.toMatchObject({
       content: [{ type: "text", text: reason }],
       details: { gated: true },
@@ -479,13 +493,33 @@ it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
     expect(execute).not.toHaveBeenCalled();
 
     if (toolsAllow) {
-      expect(runtime.applyPromptToolsAllow(["remote", "ready", "other"])).toEqual(["ready"]);
-      await expect(runtime.invoke(identity, otherRequest, sink)).rejects.toThrow(
-        "Worker tool handle is unavailable",
+      expect(surface.tools.find(({ definition }) => definition.name === "other")?.execution).toBe(
+        "gateway",
       );
+      expect(runtime.applyPromptToolsAllow(["remote", "ready", "other"])).toEqual(["ready"]);
+      await expect(runtime.invoke(identity, otherRequest, sink)).resolves.toMatchObject({
+        details: { gated: true },
+      });
     }
   },
 );
+
+it("answers a prompt-hook refusal of a placement tool at the Gateway", async () => {
+  const execute = vi.fn<AnyAgentTool["execute"]>();
+  const exec = tool("exec", execute);
+  bindAgentToolExecutionLocation(exec, { kind: "placement" });
+  const { runtime } = fixture([exec, tool("ready")]);
+  const surface = await runtime.getSurface(identity);
+  const execRequest = request(surface, "exec-call", 0);
+  expect(runtime.applyPromptToolsAllow(["ready"])).toEqual(["ready"]);
+  expect(surface.tools.find(({ definition }) => definition.name === "exec")?.execution).toBe(
+    "gateway",
+  );
+  await expect(runtime.invoke(identity, execRequest, sink)).resolves.toMatchObject({
+    details: { gated: true },
+  });
+  expect(execute).not.toHaveBeenCalled();
+});
 
 it("issues one finite surface and invokes only an issued Gateway handle with valid arguments", async () => {
   const execute = vi.fn(async () => success);
