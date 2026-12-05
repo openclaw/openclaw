@@ -190,7 +190,7 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
   assertAdmission: () => void,
 ): Promise<PreparedModelRuntimeLease> {
   assertAdmission();
-  const generation = options.pluginGeneration;
+  const generation = options.pluginGeneration ?? getPreparedModelRuntimePluginGeneration();
   const borrowed = generation && getPreparedModelRuntimeBorrowedSnapshot(generation);
   if (provenance === "run" && options.catalogMode !== "live" && generation && borrowed) {
     const deriveSelections = options.deriveRuntimePluginSelections;
