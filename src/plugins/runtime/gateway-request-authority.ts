@@ -22,7 +22,6 @@ type RequestLease = {
     owner: PluginRecord;
     config: OpenClawConfig;
     signal?: AbortSignal;
-    assertCurrent(): void;
   };
 };
 
@@ -30,10 +29,12 @@ type RequestLease = {
 const mcpRequest = new AsyncContext<RequestLease>(Symbol.for("openclaw.pluginMcpMethodLease"));
 
 export function getPluginMcpMethodRequest(owner: PluginRecord) {
-  const grant = mcpRequest.getStore()?.mcp;
-  if (grant?.owner !== owner) {
+  const lease = mcpRequest.getStore();
+  const grant = lease?.mcp;
+  if (!lease?.current || grant?.owner !== owner) {
     throw new Error("MCP tools require this plugin's authenticated administrator method.");
   }
+  lease.current.assertCurrent();
   return grant;
 }
 
@@ -108,7 +109,6 @@ export async function withPluginGatewayRequestAuthority<T>(
       owner: admission.mcpMethodOwner,
       config: scope.context.getRuntimeConfig(),
       signal: scope.signal,
-      assertCurrent: authority.assertCurrent,
     };
   }
   try {

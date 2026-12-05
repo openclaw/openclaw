@@ -1,7 +1,6 @@
 import { runWithSessionMcpRequestSignal } from "../agents/agent-bundle-mcp-request-context.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { resolvePluginOwnedMcpConnection } from "./mcp-auth-status.js";
 import { getPluginRegistryGatewayOwner } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
@@ -17,22 +16,14 @@ export function createPluginOwnedMcpRuntime(
   const withServer = async <T>(
     serverName: string,
     callerSignal: AbortSignal | undefined,
-    run: (
-      runtime: SessionMcpRuntime | undefined,
-      tools: readonly string[],
-      assertCurrent: () => void,
-    ) => Promise<T> | T,
+    run: (runtime: SessionMcpRuntime | undefined, tools: readonly string[]) => Promise<T> | T,
   ): Promise<T> => {
     const authority = getPluginMcpMethodRequest(record);
     const signal =
       authority.signal && callerSignal
         ? AbortSignal.any([authority.signal, callerSignal])
         : (callerSignal ?? authority.signal);
-    const assertCurrent = () => {
-      signal?.throwIfAborted();
-      authority.assertCurrent();
-    };
-    assertCurrent();
+    signal?.throwIfAborted();
     const { config } = authority;
     const registry = currentRegistry();
     // Only the Gateway's complete publication can settle name collisions.
@@ -48,9 +39,8 @@ export function createPluginOwnedMcpRuntime(
     }
     const { hasSettledMcpOAuthAuthorization } = await import("../agents/mcp-oauth.js");
     const authorized = await hasSettledMcpOAuthAuthorization(connection.identity, signal);
-    assertCurrent();
     if (!authorized) {
-      return await run(undefined, [], assertCurrent);
+      return await run(undefined, []);
     }
     const { createSessionMcpRuntime } = await import("../agents/agent-bundle-mcp-runtime.js");
     const runtime = createSessionMcpRuntime({
@@ -61,21 +51,16 @@ export function createPluginOwnedMcpRuntime(
       manifestRegistry: { plugins: [] },
     });
     try {
-      return await withGuardedFetchRequestAuthority(assertCurrent, () =>
-        runWithSessionMcpRequestSignal(signal, async () => {
-          const catalog = await racePromiseWithAbortSignal(runtime.getCatalog(), signal);
-          if (catalog.diagnostics?.length || !Object.hasOwn(catalog.servers, serverName)) {
-            throw new Error("The plugin's MCP server is unavailable.");
-          }
-          assertCurrent();
-          const tools = catalog.tools
-            .filter((tool) => tool.serverName === serverName)
-            .map((tool) => tool.toolName);
-          const result = await run(runtime, tools, assertCurrent);
-          assertCurrent();
-          return result;
-        }),
-      );
+      return await runWithSessionMcpRequestSignal(signal, async () => {
+        const catalog = await racePromiseWithAbortSignal(() => runtime.getCatalog(), signal);
+        if (catalog.diagnostics?.length || !Object.hasOwn(catalog.servers, serverName)) {
+          throw new Error("The plugin's MCP server is unavailable.");
+        }
+        const tools = catalog.tools
+          .filter((tool) => tool.serverName === serverName)
+          .map((tool) => tool.toolName);
+        return await run(runtime, tools);
+      });
     } finally {
       await runtime.dispose();
       await runtime.joinCleanup?.();
@@ -85,7 +70,7 @@ export function createPluginOwnedMcpRuntime(
     listTools: (serverName, options) =>
       withServer(serverName, options?.signal, (_runtime, tools) => tools),
     callTool: (serverName, toolName, args, options) =>
-      withServer(serverName, options?.signal, async (runtime, tools, assertCurrent) => {
+      withServer(serverName, options?.signal, async (runtime, tools) => {
         if (!runtime || !tools.includes(toolName)) {
           throw new Error("The plugin MCP tool is not available.");
         }
@@ -93,7 +78,6 @@ export function createPluginOwnedMcpRuntime(
           serverName,
           toolName,
           args,
-          { assertCurrent },
         );
         return {
           content,

@@ -1,5 +1,9 @@
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import {
   startMcpHttpFixture,
   readMcpFixtureMessage,
@@ -52,10 +56,15 @@ it("rejects mixed declarations, local transports and alternative credential sour
   expect(resolve({ command: "node" })).toBeUndefined();
 });
 
-it("lists only an owned signed-in server and dispatches only from its plugin's admin handler", async () => {
+it("lists only an owned signed-in server and dispatches only from its plugin's admin handler", async ({
+  signal,
+}) => {
   await withMcpOAuthTempHome(async () => {
     const list = vi.fn();
     const call = vi.fn();
+    const callStarted = createDeferred();
+    const callClosed = createDeferred();
+    let holdNextCall = false;
     const fixture = await startMcpHttpFixture(async (request, response) => {
       if (request.method !== "POST") {
         response.writeHead(405).end();
@@ -83,6 +92,12 @@ it("lists only an owned signed-in server and dispatches only from its plugin's a
             tools: [{ name: "example_action", inputSchema: { type: "object" } }],
           });
         case "tools/call":
+          if (holdNextCall) {
+            holdNextCall = false;
+            response.once("close", () => callClosed.resolve());
+            callStarted.resolve();
+            return; // Leave the response open until the client cancels it.
+          }
           call(message.params);
           return replyMcpFixtureResult(response, message, {
             content: [{ type: "text", text: "fixture result" }],
@@ -149,15 +164,19 @@ it("lists only an owned signed-in server and dispatches only from its plugin's a
         isWebchatConnect: () => false,
         pluginRegistry: registry.builder.registry,
       };
-      const invoke = (method: string, direct = true) => {
+      const invoke = (
+        method: string,
+        { direct = true, signal }: { direct?: boolean; signal?: AbortSignal } = {},
+      ) => {
+        const requestScope = { ...scope, signal };
         const frame = { type: "req", id: "test", method } as const;
         if (direct) {
           bindDirectGatewayRequest(frame);
         }
         const respond = vi.fn();
-        return withPluginRuntimeGatewayRequestScope(scope, async () => {
+        return withPluginRuntimeGatewayRequestScope(requestScope, async () => {
           await registry.builder.registry.gatewayHandlers[method]!({
-            ...scope,
+            ...requestScope,
             respond,
             req: frame,
             params: {},
@@ -216,7 +235,7 @@ it("lists only an owned signed-in server and dispatches only from its plugin's a
         await refresh;
       }
       // Forwarded dispatch inherits the very same authenticated client, not its socket frame.
-      await expect(invoke("fixture.action", false)).rejects.toThrow();
+      await expect(invoke("fixture.action", { direct: false })).rejects.toThrow();
       await expect(invoke("fixture.read")).rejects.toThrow();
       await expect(invoke("other.action")).rejects.toThrow();
       await expect(invoke("fixture.absent")).rejects.toThrow();
@@ -244,6 +263,24 @@ it("lists only an owned signed-in server and dispatches only from its plugin's a
       await expect(invoke("fixture.action")).rejects.toThrow(/no active shared OAuth/);
       expect(call).toHaveBeenCalledTimes(1);
       config = { plugins: config.plugins };
+
+      const request = new AbortController();
+      holdNextCall = true;
+      const pending = invoke("fixture.action", { signal: request.signal });
+      await withinTest(
+        awaitGateBeforeSettlement(callStarted.promise, pending, "tools/call never reached HTTP"),
+        signal,
+      );
+      request.abort(new Error("Gateway request cancelled"));
+      await withinTest(
+        Promise.all([
+          expect(pending).rejects.toThrow("Gateway request cancelled"),
+          callClosed.promise,
+        ]),
+        signal,
+      );
+      expect(call).toHaveBeenCalledOnce();
+
       revokePluginRecord(registry.builder.registry, record);
       await expect(mcp.listTools("service")).rejects.toThrow(/no longer active/);
     } finally {

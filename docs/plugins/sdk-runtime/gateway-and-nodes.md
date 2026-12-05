@@ -114,7 +114,9 @@ A native plugin that declares an HTTP MCP server can use the optional
 already be signed in to that server using shared OAuth. Both operations require
 the declaring plugin’s own directly authenticated `operator.admin` Gateway
 method. Agent tools, services, synthetic clients, and read-scoped methods cannot
-use this bridge.
+use this bridge. The host checks permission when each operation starts. Once
+admitted, it can finish unless the caller’s signal or a Gateway-supplied request
+signal aborts it. Disconnecting alone does not cancel an ordinary plugin method.
 
 - `listTools(serverName, { signal }?)` returns exact advertised tool names. It
   never calls a tool. A signed-out server returns an empty list; unavailable or
