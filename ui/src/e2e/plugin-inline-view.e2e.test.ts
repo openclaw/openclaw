@@ -123,10 +123,11 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
       async ({ page }) => {
+        const prompt = "Show the checkout incident and its current status.";
         const initial = [
           {
             role: "user",
-            content: "Show the checkout incident and its current status.",
+            content: prompt,
             timestamp: now,
           },
           {
@@ -193,14 +194,15 @@ suite.define(() => {
         });
         const inline = page.locator('[data-plugin-inline-view="live-incident"]');
         await inline.getByText("Loading plugin view…").waitFor();
+        await inline.getByText(summary, { exact: true }).waitFor();
         await gateway.resolveDeferred("plugins.controlUi.list", catalog);
         await inline.getByRole("heading", { name: incident.title }).waitFor();
         expect((await gateway.getRequests("chat.send")).length).toBe(0);
-        const order = await inline.evaluate((element) => {
-          const bubble = element.closest(".chat-bubble");
-          return bubble?.textContent?.indexOf("INC-42:") ?? -1;
-        });
-        expect(order).toBeGreaterThanOrEqual(0);
+        expect(
+          await inline.and(page.getByRole("group", { name: summary, exact: true })).count(),
+        ).toBe(1);
+        expect(await page.locator(".chat-bubble").filter({ hasText: summary }).count()).toBe(0);
+        await page.getByText(prompt, { exact: true }).waitFor();
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const frame = await takeControlUiScreenshotFrame(
             page,
@@ -403,7 +405,7 @@ suite.define(() => {
         await gateway.emitGatewayEvent("plugins.controlUi.changed", { revision: "revoked" });
         await expect.poll(() => page.locator(".incident-tools-card").count()).toBe(0);
         await first.getByText("This view is unavailable.", { exact: false }).waitFor();
-        expect(await page.getByText(summary, { exact: true }).count()).toBeGreaterThan(0);
+        await first.getByText(summary, { exact: true }).waitFor();
         // The saved payload survived unsupported/missing states; reavailability only hydrates the plugin.
         await gateway.setMethodResponse("plugins.controlUi.list", {
           ...catalog,
