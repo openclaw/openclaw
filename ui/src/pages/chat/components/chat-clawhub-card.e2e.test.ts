@@ -182,7 +182,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
       await page.goto(server.baseUrl + "chat");
       const cards = page.locator(".chat-clawhub-card");
       await expect.poll(() => cards.locator(".chat-clawhub-card__install").count()).toBe(2);
-      for (const width of [1440, 1366, 768, 390]) {
+      for (const width of [1440, 1366, 768, 390, 320]) {
         await page.setViewportSize({ width, height: 900 });
         if (artifacts) {
           const frame = await takeControlUiScreenshotFrame(
@@ -210,11 +210,18 @@ describeControlUiE2e("Chat plugin installation status", () => {
             const badge = element.querySelector<HTMLElement>(".plugin-official-badge")!;
             const style = getComputedStyle(element);
             const buttonStyle = getComputedStyle(button);
+            const listing = element
+              .querySelector<HTMLElement>(".chat-clawhub-card__listing")!
+              .getBoundingClientRect();
+            const action = button.getBoundingClientRect();
             const authorBox = author.getBoundingClientRect();
             const badgeBox = badge.getBoundingClientRect();
             return {
               width: element.getBoundingClientRect().width,
               height: element.getBoundingClientRect().height,
+              actionCenterOffset: Math.abs(
+                listing.y + listing.height / 2 - action.y - action.height / 2,
+              ),
               padding: Number.parseFloat(style.paddingTop),
               buttonPadding: Number.parseFloat(buttonStyle.paddingInlineStart),
               buttonHeight: button.getBoundingClientRect().height,
@@ -227,9 +234,10 @@ describeControlUiE2e("Chat plugin installation status", () => {
             };
           });
           if (width >= 768) {
-            expect(metrics.width).toBeLessThanOrEqual(395);
+            expect(metrics.width).toBeLessThanOrEqual(440);
             expect(metrics.height).toBeLessThanOrEqual(65);
           }
+          expect(metrics.actionCenterOffset, `Action at ${width}px`).toBeLessThan(2);
           expect(metrics.padding).toBeLessThanOrEqual(16);
           expect(metrics.buttonPadding).toBeLessThanOrEqual(12);
           // Browser geometry can round CSS dimensions a few millionths below their size.
@@ -242,6 +250,30 @@ describeControlUiE2e("Chat plugin installation status", () => {
           expect(metrics.overflow).toBe(false);
         }
       }
+      // A translated primary action can exceed the remaining room in a narrow chat.
+      // Keyboard users must still be able to reach the whole action without scrolling the page.
+      const narrowCard = cards.first();
+      const primary = narrowCard.getByRole("button", { name: "Install", exact: true });
+      await primary.evaluate((button) => {
+        button.textContent = "Installation jetzt bestätigen";
+      });
+      await narrowCard.getByRole("button", { name: "Details", exact: true }).focus();
+      await page.keyboard.press("Tab");
+      expect(
+        await narrowCard.evaluate((card) => {
+          const action = document.activeElement;
+          if (!action?.matches(".chat-clawhub-card__install")) {
+            return false;
+          }
+          const bounds = card.getBoundingClientRect();
+          const button = action.getBoundingClientRect();
+          return (
+            button.left >= bounds.left &&
+            button.right <= bounds.right + 1 &&
+            document.documentElement.scrollWidth <= document.documentElement.clientWidth
+          );
+        }),
+      ).toBe(true);
       expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
     } finally {
       await context.close();
@@ -354,7 +386,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
             .locator(".chat-clawhub-card")
             .evaluate((element) => getComputedStyle(element).borderRadius),
         ).toBe("25px");
-        const width = (await surface.boundingBox())!.width;
+        const width = (await surface.locator(".chat-clawhub-card").boundingBox())!.width;
         desktopWidth ??= width;
         expect(width).toBe(desktopWidth);
         if (artifactDir) {

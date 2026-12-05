@@ -24,6 +24,7 @@ import { createPluginMcpLogin } from "../../plugins/plugin-mcp-login.ts";
 import { installRequestForDiscoveryDetail } from "../../plugins/plugins-page-model.ts";
 import { resolvePluginCatalogIconUrl } from "../../plugins/presentation.tsx";
 import { installPluginFromChatCard } from "./chat-clawhub-card-install.ts";
+import { ChatClawHubCardRow } from "./chat-clawhub-card-row.tsx";
 import { subscribeClawHubCardUpdates } from "./chat-clawhub-card-updates.ts";
 import type { ChatClawHubCardProps } from "./chat-clawhub-card.tsx";
 
@@ -510,11 +511,13 @@ export function ChatClawHubCardBody(
     return context.gateway.snapshot.phase === "connected";
   };
   const statusSkeleton = (
-    <span class="chat-clawhub-card__status-skeleton">
+    <span class="row chat-clawhub-card__status-skeleton">
       <Show when={online()}>
         <span class="btn__spinner" aria-hidden="true" />
       </Show>
-      <span>{t(online() ? "chat.clawhub.checking" : "chat.clawhub.statusUnavailable")}</span>
+      <span class="text-ellipsis">
+        {t(online() ? "chat.clawhub.checking" : "chat.clawhub.statusUnavailable")}
+      </span>
     </span>
   );
   return (
@@ -529,15 +532,12 @@ export function ChatClawHubCardBody(
       </Show>
       <Show when={props.recommendation && card()}>
         {(current) => (
-          <div
-            class="card chat-clawhub-card"
-            data-clawhub-id={current().id}
-            aria-busy={
-              statusPending() || iconPending() || installing() || authorizing() ? "true" : "false"
-            }
+          <ChatClawHubCardRow
+            id={current().id}
+            busy={statusPending() || iconPending() || installing() || authorizing()}
           >
             <button
-              class="chat-clawhub-card__listing"
+              class="row chat-clawhub-card__listing"
               type="button"
               onClick={() => props.onOpenListing()}
             >
@@ -571,12 +571,19 @@ export function ChatClawHubCardBody(
                   )}
                 </Show>
               </span>
-              <span class="chat-clawhub-card__identity">
-                <span class="card-title chat-clawhub-card__name">
-                  <span>{current().name}</span>{" "}
+              <span class="stack chat-clawhub-card__identity">
+                <span class="card-title row chat-clawhub-card__name">
+                  <span class="text-ellipsis" title={current().name}>
+                    {current().name}
+                  </span>
                   <Show when={current().author}>
                     {(author) => (
-                      <span class="plugin-card-author muted">@{author().replace(/^@+/, "")}</span>
+                      <span
+                        class="text-ellipsis plugin-card-author muted"
+                        title={"@" + author().replace(/^@+/, "")}
+                      >
+                        @{author().replace(/^@+/, "")}
+                      </span>
                     )}
                   </Show>
                   <Show when={current().official}>
@@ -603,7 +610,7 @@ export function ChatClawHubCardBody(
                       fallback={
                         <span
                           class={[
-                            "chat-clawhub-card__status-content",
+                            "row chat-clawhub-card__status-content",
                             { "chat-clawhub-card__installed": readyStatus()?.installed },
                           ]}
                         >
@@ -622,7 +629,9 @@ export function ChatClawHubCardBody(
                           >
                             <Icon name="check" style={{ width: "16px", height: "16px" }} />
                           </Show>
-                          <span>{statusLabel()}</span>
+                          <span class="text-ellipsis" title={statusLabel()}>
+                            {statusLabel()}
+                          </span>
                         </span>
                       }
                     >
@@ -632,25 +641,31 @@ export function ChatClawHubCardBody(
                 </span>
               </span>
             </button>
-            <div class="chat-clawhub-card__actions">
+            <div class="row chat-clawhub-card__actions">
               <Show when={!authorizing()}>
                 <button
                   type="button"
-                  class="btn chat-clawhub-card__details"
+                  class="btn chat-clawhub-card__details chat-clawhub-card__secondary"
+                  title={t("chat.clawhub.details")}
+                  aria-label={t("chat.clawhub.details")}
                   onClick={() => props.onOpenListing()}
                 >
-                  {t("chat.clawhub.details")}
+                  <Icon name="info" />
+                  <span>{t("chat.clawhub.details")}</span>
                 </button>
               </Show>
               <Show when={authorizing() && authorizationUrl()}>
                 {(url) => (
                   <a
-                    class="btn chat-clawhub-card__reopen"
+                    class="btn chat-clawhub-card__reopen chat-clawhub-card__secondary"
+                    title={t("chat.clawhub.reopenAuthorization")}
+                    aria-label={t("chat.clawhub.reopenAuthorization")}
                     href={url()}
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    {t("chat.clawhub.reopenAuthorization")}
+                    <Icon name="externalLink" />
+                    <span>{t("chat.clawhub.reopenAuthorization")}</span>
                   </a>
                 )}
               </Show>
@@ -687,7 +702,7 @@ export function ChatClawHubCardBody(
                 </Show>
               </Loading>
             </div>
-          </div>
+          </ChatClawHubCardRow>
         )}
       </Show>
       <Show when={authorizing() && !interactiveAuth()}>
