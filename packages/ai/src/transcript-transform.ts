@@ -5,6 +5,7 @@ import {
   FAILED_ASSISTANT_REPLAY_TEXT,
   resolveFailedAssistantReplay,
 } from "./replay-turn-classification.js";
+import { boundToolCallArgumentsForReplay } from "./tool-arguments-replay.js";
 import { OPENAI_RESPONSES_APIS } from "./transports/openai-responses-contracts.js";
 import type {
   Api,
@@ -49,6 +50,7 @@ function transformAssistant<TApi extends Api>(
   model: Model<TApi>,
   toolCallIdMap: Map<string, string>,
   thinkingReplay: ReturnType<typeof prepareModelBoundThinkingReplay>,
+  toolArgumentReplay: "normalized" | "raw",
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
 ): AssistantHistoryMessage {
   const replayMode = thinkingReplay({
@@ -66,7 +68,11 @@ function transformAssistant<TApi extends Api>(
     typeof message.content === "string"
       ? [{ type: "text" as const, text: message.content }]
       : message.content;
-  const content = blocks.flatMap((block) => {
+  const content = blocks.flatMap((sourceBlock) => {
+    const block =
+      sourceBlock.type === "toolCall" && toolArgumentReplay === "normalized"
+        ? boundToolCallArgumentsForReplay(sourceBlock)
+        : sourceBlock;
     if (block.type === "thinking") {
       if (replayMode === "drop") {
         return [];
@@ -111,6 +117,7 @@ export function transformMessages<TApi extends Api>(
   model: Model<TApi>,
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
   toolResultOrder: "adjacent" | "recorded" = "adjacent",
+  toolArgumentReplay: "normalized" | "raw" = "normalized",
 ): Message[] {
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
@@ -193,6 +200,7 @@ export function transformMessages<TApi extends Api>(
         model,
         toolCallIdMap,
         thinkingReplay,
+        toolArgumentReplay,
         normalizeToolCallId,
       );
       flushToolCalls();

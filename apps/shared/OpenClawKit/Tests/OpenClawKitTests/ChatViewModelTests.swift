@@ -52,6 +52,18 @@ extension [OpenClawChatMessage] {
 }
 
 extension OpenClawChatViewModel {
+    fileprivate var addSnapshot: ChatComposerAddCapabilities {
+        self.composerAddCapabilities(entry: self.currentSessionEntry())
+    }
+
+    fileprivate var createIssueEnabled: Bool? {
+        let add = self.addSnapshot
+        guard let connector = add.catalog.connectors.first(where: { $0.name == "github" }),
+              let tool = connector.tools.first(where: { $0.name == "create_issue" })
+        else { return nil }
+        return add.switches.toolEnabled(tool, server: connector.name)
+    }
+
     fileprivate func waitForPendingSessionSettings(
         in sessionKey: String,
         canonicalSessionKey: String? = nil,
@@ -8668,9 +8680,7 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
 
-        #expect(await MainActor.run {
-            !vm.composerToolEnabled(server: "github", tool: "create_issue")
-        })
+        #expect(await vm.createIssueEnabled == false)
         await MainActor.run { vm.toggleComposerConnector(connector) }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
         #expect(await transport.sessionSettingsPatches().count == 1)
@@ -8687,9 +8697,7 @@ struct ChatViewModelTests {
         let patches = await transport.sessionSettingsPatches()
         #expect((patches[0].toolOverrides ?? nil)?.mcpServers["github"] == false)
         #expect((patches[1].toolOverrides ?? nil)?.mcpToolsDeny["github"] == nil)
-        #expect(await MainActor.run {
-            vm.composerToolEnabled(server: "github", tool: "create_issue")
-        })
+        #expect(await vm.createIssueEnabled == true)
 
         await MainActor.run { vm.clearComposerToolOverrides() }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
@@ -8726,25 +8734,19 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
 
-        #expect(await MainActor.run {
-            !vm.composerToolEnabled(server: "github", tool: "create_issue")
-        })
+        #expect(await vm.createIssueEnabled == false)
         await MainActor.run { vm.toggleComposerTool(server: "github", tool: "create_issue") }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
         #expect(await transport.sessionSettingsPatches().count == 1)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
-        #expect(await MainActor.run {
-            vm.composerToolEnabled(server: "github", tool: "create_issue")
-        })
+        #expect(await vm.createIssueEnabled == true)
         #expect(await transport.sessionSettingsPatches()[0].toolOverrides == .some(nil))
 
         await MainActor.run { vm.toggleComposerTool(server: "github", tool: "create_issue") }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
         #expect(await transport.sessionSettingsPatches().count == 2)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
-        #expect(await MainActor.run {
-            !vm.composerToolEnabled(server: "github", tool: "create_issue")
-        })
+        #expect(await vm.createIssueEnabled == false)
         let denialPatches = await transport.sessionSettingsPatches()
         #expect((denialPatches[1].toolOverrides ?? nil)?
             .mcpToolsDeny["github"] == ["create_issue"])
@@ -8753,9 +8755,7 @@ struct ChatViewModelTests {
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
         #expect(await transport.sessionSettingsPatches().count == 3)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
-        #expect(await MainActor.run {
-            vm.composerToolEnabled(server: "github", tool: "create_issue")
-        })
+        #expect(await vm.createIssueEnabled == true)
     }
 
     @Test func `unrelated sparse override preserves effective tool denial`() async throws {
@@ -8787,9 +8787,7 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
 
-        #expect(await MainActor.run {
-            !vm.composerToolEnabled(server: "github", tool: "create_issue")
-        })
+        #expect(await vm.createIssueEnabled == false)
         await MainActor.run { vm.toggleComposerTool(server: "github", tool: "create_issue") }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
         #expect(await transport.sessionSettingsPatches().count == 1)
@@ -8836,16 +8834,14 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
 
-        #expect(await MainActor.run {
-            !vm.composerToolEnabled(server: "github", tool: "create_issue")
-        })
+        #expect(await vm.createIssueEnabled == false)
 
         await MainActor.run { vm.toggleComposerTool(server: "github", tool: "create_issue") }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
         #expect(await transport.sessionSettingsPatches().count == 1)
         #expect(await MainActor.run {
             !vm.composerCapabilityMutationDisabled &&
-                vm.composerToolEnabled(server: "github", tool: "create_issue")
+                vm.createIssueEnabled == true
         })
         #expect(await transport.sessionSettingsPatches()[0].toolOverrides == .some(nil))
 
@@ -8854,7 +8850,7 @@ struct ChatViewModelTests {
         #expect(await transport.sessionSettingsPatches().count == 2)
         #expect(await MainActor.run {
             !vm.composerCapabilityMutationDisabled &&
-                !vm.composerToolEnabled(server: "github", tool: "create_issue")
+                vm.createIssueEnabled == false
         })
         #expect(await (transport.sessionSettingsPatches()[1].toolOverrides ?? nil)?
             .mcpToolsDeny["github"] == ["create_issue"])
@@ -8864,7 +8860,7 @@ struct ChatViewModelTests {
         #expect(await transport.sessionSettingsPatches().count == 3)
         #expect(await MainActor.run {
             !vm.composerCapabilityMutationDisabled &&
-                vm.composerToolEnabled(server: "github", tool: "create_issue")
+                vm.createIssueEnabled == true
         })
         #expect(await transport.sessionSettingsPatches()[2].toolOverrides == .some(nil))
     }
@@ -9182,7 +9178,9 @@ struct ChatViewModelTests {
                 baseEnabled: true,
                 missingDependencies: false,
                 blocked: false)],
+            connectors: [OpenClawChatComposerConnector(name: "photos", baseEnabled: true, tools: [])],
             skillsAvailable: true,
+            connectorsAvailable: true,
             permissionMutationAvailable: true,
             toolOverrideMutationAvailable: false,
             canSelectFullPermission: false)
@@ -9208,6 +9206,11 @@ struct ChatViewModelTests {
         #expect(await MainActor.run {
             vm.composerCapabilityCatalog.skills.isEmpty && vm.composerCapabilityMutationDisabled
         })
+        #expect(await MainActor.run {
+            let add = vm.addSnapshot
+            return add.rows?.skills == true && add.rows?.connectors == true &&
+                add.catalog == loadedCatalog
+        })
         await MainActor.run { vm.selectComposerPermissionMode(.full) }
         try await Task.sleep(for: .milliseconds(20))
         #expect(await transport.sessionSettingsPatches().isEmpty)
@@ -9215,6 +9218,10 @@ struct ChatViewModelTests {
         await MainActor.run { vm.switchSession(to: "other") }
         #expect(await MainActor.run {
             vm.composerCapabilityCatalog.skills.isEmpty && vm.composerCapabilityMutationDisabled
+        })
+        #expect(await MainActor.run {
+            let add = vm.addSnapshot
+            return add.rows == nil && add.catalog.connectors.isEmpty
         })
         await gate.open()
         await load.value
@@ -9225,6 +9232,56 @@ struct ChatViewModelTests {
             vm.toggleComposerWebSearch()
         }
         #expect(await transport.sessionSettingsPatches().isEmpty)
+    }
+
+    @Test func `Add distinguishes unavailable shortcuts from a recoverable catalog failure`() async throws {
+        let failed = "Could not load Skills. Try again."
+        let catalog = OpenClawChatComposerCapabilityCatalog(
+            sessionSettingsAvailable: true,
+            skillsAvailable: true,
+            connectorsAvailable: true)
+        let partial = OpenClawChatComposerCapabilityCatalog(
+            sessionSettingsAvailable: true,
+            connectors: [OpenClawChatComposerConnector(name: "photos", baseEnabled: true, tools: [])],
+            connectorsAvailable: true,
+            loadFailureMessage: failed)
+        let calls = AsyncCounter()
+        let gate = AsyncGate()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [historyPayload()],
+            composerCapabilityCatalogHook: { _, _ in
+                switch await calls.increment() {
+                case 1: return catalog
+                case 2: return partial
+                default:
+                    await gate.wait()
+                    return catalog
+                }
+            })
+        try await loadAndWaitBootstrap(vm: vm)
+        await vm.loadComposerCapabilities()
+        #expect(await MainActor.run {
+            let add = vm.addSnapshot
+            return add.rows?.skills == false && add.rows?.connectors == false &&
+                add.catalog.loadFailureMessage == nil
+        })
+
+        await vm.loadComposerCapabilities(force: true)
+        #expect(await MainActor.run {
+            let add = vm.addSnapshot
+            return add.rows?.skills == false && add.rows?.connectors == true &&
+                add.catalog.loadFailureMessage == failed
+        })
+
+        let retry = Task { await vm.loadComposerCapabilities(force: true) }
+        await calls.wait { $0 >= 3 }
+        #expect(await MainActor.run {
+            let add = vm.addSnapshot
+            return add.loading && add.catalog.loadFailureMessage == failed
+        })
+        await gate.open()
+        await retry.value
+        #expect(await MainActor.run { vm.addSnapshot.catalog.loadFailureMessage == nil })
     }
 
     @Test func `compact trigger compacts session and reloads history`() async throws {

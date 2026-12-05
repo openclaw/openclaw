@@ -34,5 +34,7 @@ export function openLinkedCardDetails(
     matchesAgentScope(card, defaultAgentId, scope)
   ) {
     openCardDetails(state, card);
+    return true;
   }
+  return false;
 }

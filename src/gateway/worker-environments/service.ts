@@ -563,6 +563,8 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     isStopping: () => stopping,
     recordError: saveError,
     list: environmentAccess.list,
+    listForNode: (nodeId: string) =>
+      store.list().filter((environment) => environment.nodeDeviceId === nodeId),
     listForDisplay: environmentAccess.listForDisplay,
     readPreparedPoolSummary: preparedPool.summary,
     readReadyWorkerTarget: preparedPool.target,

@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import type { CronEvent } from "./service.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "./service.test-harness.js";
+import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
 import { createCronRunHandle, finishCronRun } from "./service/run-history.js";
 import { createCronServiceState, type CronServiceDeps } from "./service/state.js";
 import { loadCronStore } from "./store.js";
@@ -492,11 +494,33 @@ describe("cron trigger evaluation", () => {
     expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
   });
 
-  it("disarms after success when only the polling interval changed during the payload", async () => {
+  it("disarms after success when the interval and display name change during the run", async () => {
     const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 30_000 } });
-    await pending.h.cron.update(pending.jobId, { schedule: { kind: "every", everyMs: 45_000 } });
+    const schedule = { kind: "every", everyMs: 45_000 } as const;
+    const current = pending.h.cron.getJob(pending.jobId)!;
+    const updated = await pending.h.cron.update(
+      pending.jobId,
+      { enabled: true, delivery: { mode: "none" }, schedule, displayName: "Build ready" },
+      {
+        operatorSource: {
+          version: 1,
+          kind: "gateway",
+          agentId: "main",
+          sourceRunId: "browser-save",
+          snapshot: operatorRecoverySnapshotFixture("owner", "device", {
+            sourceIngress: "control-ui",
+          }),
+        },
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+          ...current,
+          schedule,
+        }),
+      },
+    );
+    expect(updated.operatorSource?.source.sourceRunId).toBe("browser-save");
     await finishWatcherRun({ ...pending, recover: false });
     const job = pending.h.cron.getJob(pending.jobId);
+    expect(job?.displayName).toBe("Build ready");
     expect(job?.enabled).toBe(false);
     expect(job?.state.nextRunAtMs).toBeUndefined();
   });

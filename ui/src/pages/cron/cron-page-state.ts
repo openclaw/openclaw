@@ -11,6 +11,7 @@ import { currentDisplayConfig } from "../../lib/config/config-state-model.ts";
 import { hasCronFormErrors, validateCronForm } from "../../lib/cron/form.ts";
 import { canManageCronJob } from "../../lib/cron/human-owner.ts";
 import {
+  acceptCronHandoff,
   addCronJob,
   cancelCronEdit,
   createInitialCronState,
@@ -714,6 +715,20 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return refreshCron({ refresh: true });
     },
     onSubmit: submitForm,
+    onAcceptTransfer: (job: CronJob): void => {
+      const identity = context().gateway.snapshot.selfUser?.identity;
+      if (
+        identity?.type !== "profile" ||
+        !job.pendingOwnerProfileId ||
+        (job.pendingOwnerProfileId !== identity.id && job.ownerProfileId !== identity.id)
+      ) {
+        return;
+      }
+      const view = presentation.capture();
+      void presentation
+        .runTask((c) => acceptCronHandoff(c, job, identity.id))
+        .catch((err: unknown) => presentation.reportError(view, err));
+    },
     onSelectJob: selectJob,
     onOpenCreate: openCreate,
     onClosePanel: closePanel,
