@@ -95,7 +95,7 @@ const enModelControls = {
       runtimeUnavailable: "This harness is unavailable for this model.",
       modelsRefreshFailed: "Couldn’t refresh the model list. Reopen the model picker to try again.",
       noModelsAvailable: "No models available",
-      claudeCliNotReady: "Claude CLI isn’t ready. If signed out, run claude auth login.",
+      claudeCliNotReady: "These Claude CLI models aren’t available to select.",
       noPermittedModels: "No models are permitted by your admin.",
       selectionRequired: "Choose a model",
       restrictedModelsHelp: "Your admin chooses which models are available.",
