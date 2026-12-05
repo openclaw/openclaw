@@ -886,7 +886,7 @@ const enSettings = {
     },
     activity: {
       title: "Gateway activity",
-      failed: "Couldn’t refresh activity. Retrying…",
+      failed: "Couldn’t refresh activity. OpenClaw will try again.",
       unavailable: "Host activity isn’t available for this connection.",
       offline: "Reconnect to see activity.",
     },

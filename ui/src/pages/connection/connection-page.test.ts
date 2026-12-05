@@ -525,6 +525,9 @@ it("shares one host and activity poll independently of ping and reports failed r
     hostName: "Fresh host",
     activity: contains("60%"),
   });
+  expect(text(page, ".connection-activity__note")).toBe(
+    "Couldn’t refresh activity. OpenClaw will try again.",
+  );
   await tick(10_000, { activityFailed: true, busy: "true" });
   url.focus();
   url.setSelectionRange(4, 7);
