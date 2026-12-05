@@ -17,6 +17,16 @@ const definitionText =
   "Region\nEMEA\nUnits\n120\nExamples\nUse [report](draft) and ![alt](image.png).\nType `value` exactly.\n# Ticket 42\n1. Version";
 
 describe("web-fetch-utils", () => {
+  it.each(["\u2028", "\u2029"])("keeps blank lines before list markers with %j", (lineEnd) => {
+    const markdown = ["Intro", "", "  - First", "", "  1. Second"].join(lineEnd);
+    expect(markdownToText(markdown)).toBe(["Intro", "", "First", "", "Second"].join(lineEnd));
+  });
+
+  it("normalizes ordinary mixed prose whitespace in Markdown and HTML", () => {
+    expect(markdownToText("Left  \t right \t \r\nNext")).toBe("Left right\nNext");
+    expect(htmlToMarkdown("<p>Left  \t right</p>").text).toBe("Left right");
+  });
+
   it("removes complete balanced link destinations without leaking URL suffixes", async () => {
     const markdown =
       "Read [Cassini](https://example.com/a_(b(c))) and ![diagram](images/a_(b).png).";
