@@ -827,7 +827,7 @@ var External = [
     /(^sessionKey$|^agentId$|^query$)/u,
     /(^agentId$|^visibility$|^query$)/u,
     /(^users$|^truncated$)/u,
-    /(^profileId$|^displayName$|^avatarUrl$|^online$|^inviteAccessOptions$)/u,
+    /(^profileId$|^displayName$|^avatarUrl$|^online$|^invitePending$|^inviteAccessOptions$)/u,
     /(^ids$)/u,
     /(^gatewayInstanceId$|^revision$|^items$)/u,
     /(^id$|^senderProfileId$|^senderLabel$|^senderAvatarUrl$|^sessionKey$|^agentId$|^sessionTitle$|^messageId$|^createdAt$|^expiresAt$|^excerpt$)/u,
@@ -849,7 +849,7 @@ var External = [
     /(^requestId$)/u,
     IsUuid,
     /(^profile$)/u,
-    /(^id$|^displayName$|^avatarMime$|^mergedInto$|^createdAt$|^updatedAt$|^emails$|^githubIdentity$|^gitCoauthorAvailable$|^gitCoauthorIdentity$|^hasAvatar$|^role$|^effectiveRole$|^isGuest$|^roleSource$)/u,
+    /(^id$|^displayName$|^avatarMime$|^mergedInto$|^createdAt$|^updatedAt$|^emails$|^githubIdentity$|^gitCoauthorAvailable$|^gitCoauthorIdentity$|^hasAvatar$|^role$|^effectiveRole$|^isGuest$|^roleSource$|^invitePending$)/u,
     /(^host$|^login$|^profileUrl$|^avatarUrl$)/u,
     /(^name$|^email$)/u,
     /\S/u,
@@ -1054,7 +1054,7 @@ var External = [
     /(^profileId$|^projectPath$)/u,
     /(^environmentId$|^preparationKey$|^reused$)/u,
     /(^environmentId$|^force$)/u,
-    /(^runtimeId$|^projection$|^includeDesktopSetup$|^includePreparedDetails$)/u,
+    /(^runtimeId$|^projection$|^includeProfiles$|^includeDesktopSetup$|^includePreparedDetails$)/u,
     /(^environmentId$|^includePreparedDetails$)/u,
     /(^environmentId$)/u,
     /(^environmentId$|^port$|^title$|^description$|^path$)/u,
@@ -1318,8 +1318,8 @@ var External = [
     /(^runId$|^ok$|^result$|^ackDelivered$|^ackQueued$|^acknowledgement$|^noticeInApp$|^code$|^message$|^handoff$|^restart$|^sentinel$)/u,
     /(^runId$|^expectedOwnerId$)/u,
     /(^dryRun$|^expectedOwnerId$)/u,
-    /(^runId$)/u,
-    /(^run$)/u,
+    /(^runId$|^debugReport$)/u,
+    /(^run$|^debugReport$)/u,
     /(^limit$)/u,
     /(^runs$)/u,
     /(^runId$|^phase$|^status$|^updatedAtMs$)/u,
@@ -5517,6 +5517,9 @@ var External = [
     check_40(value.displayName) &&
     (value.avatarUrl === void 0 || !("avatarUrl" in value) || check_629(value.avatarUrl)) &&
     check_99(value.online) &&
+    (value.invitePending === void 0 ||
+      !("invitePending" in value) ||
+      check_332(value.invitePending)) &&
     (value.inviteAccessOptions === void 0 ||
       !("inviteAccessOptions" in value) ||
       check_702(value.inviteAccessOptions)),
@@ -5840,7 +5843,10 @@ var External = [
       !("effectiveRole" in value) ||
       check_776(value.effectiveRole)) &&
     (value.isGuest === void 0 || !("isGuest" in value) || check_64(value.isGuest)) &&
-    (value.roleSource === void 0 || !("roleSource" in value) || check_777(value.roleSource)),
+    (value.roleSource === void 0 || !("roleSource" in value) || check_777(value.roleSource)) &&
+    (value.invitePending === void 0 ||
+      !("invitePending" in value) ||
+      check_332(value.invitePending)),
   check_762 = (value) => check_763(value) || check_14(value),
   check_763 = (value) =>
     typeof value == "string" &&
@@ -9330,6 +9336,9 @@ var External = [
     ) &&
     (value.runtimeId === void 0 || !("runtimeId" in value) || check_264(value.runtimeId)) &&
     (value.projection === void 0 || !("projection" in value) || check_1349(value.projection)) &&
+    (value.includeProfiles === void 0 ||
+      !("includeProfiles" in value) ||
+      check_64(value.includeProfiles)) &&
     (value.includeDesktopSetup === void 0 ||
       !("includeDesktopSetup" in value) ||
       check_64(value.includeDesktopSetup)) &&
@@ -14011,7 +14020,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_1369, unique_1370) => External[695].test(unique_1369) || check_2(value[unique_1369]),
     ) &&
-    check_1928(value.runId),
+    check_1928(value.runId) &&
+    (value.debugReport === void 0 || !("debugReport" in value) || check_332(value.debugReport)),
   check_2095 = (value) => check_2096(value),
   check_2096 = (value) =>
     typeof value == "object" &&
@@ -14021,7 +14031,8 @@ var External = [
     Object.getOwnPropertyNames(value).every(
       (unique_1371, unique_1372) => External[696].test(unique_1371) || check_2(value[unique_1371]),
     ) &&
-    check_2097(value.run),
+    check_2097(value.run) &&
+    (value.debugReport === void 0 || !("debugReport" in value) || check_875(value.debugReport)),
   check_2097 = (value) => check_2086(value) || check_14(value),
   check_2098 = (value) => check_2099(value),
   check_2099 = (value) =>

@@ -417,8 +417,7 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     expect(stepInput.hideInput).toBe(true);
     expect(stepInput.message).toContain(wait.error);
     expect(stepInput.message).toContain("final reply was already delivered");
-    expect(stepInput.message).toContain("Do not resend");
-    expect(stepInput.extraSystemPrompt).toContain("Do not resend");
+    expect(stepInput.extraSystemPrompt).toBeUndefined();
     expect(gatewayCalls).toEqual([]);
   });
 });

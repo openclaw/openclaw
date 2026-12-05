@@ -532,12 +532,18 @@ export function resolveCatalog(ctx: ToolSearchToolContext): ToolSearchCatalogSes
       participationCeiling,
       getPluginToolMeta,
     );
-    catalog.entries = filterToolEntries(
+    const entries = filterToolEntries(
       catalog.entries,
       (entry) => entry.tool,
       (entry, tool) => ({ ...entry, tool }),
       matches,
     );
+    if (
+      entries.length !== catalog.entries.length ||
+      entries.some((entry, i) => entry !== catalog.entries[i])
+    ) {
+      catalog.entries = entries;
+    }
   }
   return catalog;
 }

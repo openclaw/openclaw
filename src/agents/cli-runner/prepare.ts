@@ -1592,6 +1592,7 @@ async function prepareCliRunContextWithinReadFence(
       resumeContext: sessionPromptContext?.resumeContext,
       forkReplay: sessionPromptContext?.forkReplay,
       forkImages: sessionPromptContext?.forkImages,
+      freshImageSources: sessionPromptContext?.freshImageSources,
       transcriptCursor: sessionPromptContext?.transcriptCursor,
       authEpoch,
       authBindingFingerprint,
