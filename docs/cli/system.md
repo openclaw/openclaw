@@ -45,7 +45,7 @@ hours. A reminder with an empty window (equal start and end) cannot. An exact cr
 reminder using the same time zone as its active hours is skipped as a receiver
 if none of its scheduled hours and minutes fall inside that window.
 If the Gateway restarts before that job runs, the notice stays with the job.
-If you change a reminder’s time, repeat interval, or cron expression, its pending notice follows the rescheduled run.
+If you change a reminder’s schedule, its pending notice follows the rescheduled run, even if you switch between a repeating reminder and a one-shot.
 Disabling or removing the job discards its pending notices.
 It does not move to another reminder or to the next user message.
 Use an explicit automation schedule when you need delayed work.
