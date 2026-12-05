@@ -18,7 +18,7 @@ const enSessionOrganization = {
       "owner-mismatch": "owned elsewhere",
       busy: "workspace is busy",
       "foreign-lock": "foreign Git lock",
-      "snapshot-failed": "OpenClaw could not create a safety snapshot",
+      "snapshot-failed": "couldn’t save a recovery snapshot of the workspace",
       "cleanup-failed": "cleanup failed",
     },
     draftCleanupFailed: en.sessionsView.draftCleanupFailed,
