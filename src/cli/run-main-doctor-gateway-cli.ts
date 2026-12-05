@@ -15,16 +15,12 @@ import { quoteCliArg } from "./quote-cli-arg.js";
 
 /**
  * When this CLI is older than the shared state database, name the CLI of the running
- * macOS Gateway that already uses it. Doctor never runs that CLI itself.
+ * macOS Gateway that already uses it. Doctor never runs that CLI itself. `argv` is a
+ * Doctor invocation; root `--profile`/`--dev` were already applied to the env.
  */
 export async function refuseNewerDoctorDatabaseWithGatewayCli(argv: string[]): Promise<void> {
-  const [command, ...flags] = argv.slice(2);
   const env = process.env;
-  if (
-    command !== "doctor" ||
-    env.OPENCLAW_UPDATE_IN_PROGRESS ||
-    env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH
-  ) {
+  if (env.OPENCLAW_UPDATE_IN_PROGRESS || env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH) {
     return;
   }
   try {
@@ -42,7 +38,7 @@ export async function refuseNewerDoctorDatabaseWithGatewayCli(argv: string[]): P
       return;
     }
     const profile = normalizeProfileName(env.OPENCLAW_PROFILE);
-    const args = [...cli, ...(profile ? ["--profile", profile] : []), "doctor", ...flags];
+    const args = [...cli, ...(profile ? ["--profile", profile] : []), ...argv.slice(2)];
     error.message += `\nThe local Gateway's CLI supports this database. Run: ${args.map(quoteCliArg).join(" ")}`;
     throw error;
   }

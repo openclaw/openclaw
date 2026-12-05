@@ -77,7 +77,15 @@ describe("doctor --fix on a state database newer than this CLI", () => {
   });
 
   const run = () =>
-    refuseNewerDoctorDatabaseWithGatewayCli(["node", "openclaw.mjs", "doctor", "--fix", "--yes"]);
+    refuseNewerDoctorDatabaseWithGatewayCli([
+      "node",
+      "openclaw.mjs",
+      "--log-level",
+      "debug",
+      "doctor",
+      "--fix",
+      "--yes",
+    ]);
 
   it("names the running Gateway's CLI with the same Doctor arguments", async () => {
     const refusal = await run().then(
@@ -88,7 +96,7 @@ describe("doctor --fix on a state database newer than this CLI", () => {
     const lines = (refusal as Error).message.split("\n");
     expect(lines[0]).toContain("uses schema 999");
     expect(lines.at(-1)).toBe(
-      "The local Gateway's CLI supports this database. Run: /opt/gateway/bin/node --max-old-space-size=4096 '/opt/gateway/My Install/openclaw.mjs' --profile test-cli doctor --fix --yes",
+      "The local Gateway's CLI supports this database. Run: /opt/gateway/bin/node --max-old-space-size=4096 '/opt/gateway/My Install/openclaw.mjs' --profile test-cli --log-level debug doctor --fix --yes",
     );
     expect(await fs.readFile(database)).toEqual(before);
   });
