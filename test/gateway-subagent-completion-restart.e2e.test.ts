@@ -142,7 +142,9 @@ it
               return;
             }
             if (text.includes("CUSTODY_ROOT_TASK")) {
-              rootReceivedRecovery ||= text.includes("Child runs do not resume independently.");
+              rootReceivedRecovery ||= text.includes(
+                "A running child resumes on its own only after a graceful restart.",
+              );
               rootReceivedChildError ||= text.includes("Gateway stopped");
               const latestUserInput = input.findLast(
                 (item) =>

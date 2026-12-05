@@ -146,7 +146,7 @@ export async function resolveRootSubagentRequester(
 
 /** Snapshot live delegated inputs; restart selection resolves their ancestry. */
 export function* listLiveSubagentSessions(): Generator<
-  SubagentRootRequester & { sessionId?: string }
+  SubagentRootRequester & { sessionId?: string; operatorSource?: QueuedOperatorRecoverySource }
 > {
   for (const runId of listLiveAgentRunIds()) {
     const entry = subagentRuns.get(runId);
@@ -155,6 +155,7 @@ export function* listLiveSubagentSessions(): Generator<
         sessionKey: entry.childSessionKey,
         agentId: entry.childAgentId,
         sessionId: entry.childSessionIdentity?.sessionId,
+        operatorSource: entry.requesterOperatorSource,
       };
     }
   }

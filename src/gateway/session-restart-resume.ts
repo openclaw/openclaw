@@ -4,6 +4,7 @@ import {
   resolveSessionYieldedRequesterRunId,
   resolveSessionYieldWait,
 } from "../agents/subagents/registry/subagent-registry-read.js";
+import { settleRestartRetainedSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
 import {
   captureSessionEventTargetForHost,
@@ -139,7 +140,9 @@ async function persistRunningSessions(
               session.directChat === true && isVisibleSpawnedSession(sessionKey, { entry });
             const ownerSkip = restartResumeSkipReason(sessionKey, entry, directChat);
             const skip =
-              (ownerSkip === "subagent" && session.parked ? undefined : ownerSkip) ??
+              (ownerSkip === "subagent" && (session.parked || session.liveChild)
+                ? undefined
+                : ownerSkip) ??
               (session.sessionId && session.sessionId !== entry.sessionId
                 ? "session-changed"
                 : session.parked && !resolveSessionYieldWait(sessionKey, entry, session.agentId)
@@ -429,6 +432,7 @@ async function resumeRestartStore(
               marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
               parked: ReturnType<typeof resolveSessionYieldWait>;
               skip: ReturnType<typeof restartResumeSkipReason>;
+              childResume: boolean;
             }
           | undefined
         >({
@@ -462,6 +466,10 @@ async function resumeRestartStore(
               windows,
             });
             const { orphanedRun, marker } = resolved;
+            // A child resumes from its own shutdown marker. After a crash (kill -9) a running
+            // child has none and is not resumed; the registry sweep settles it as interrupted.
+            const childResume =
+              skip === "subagent" && Boolean(parked || selected.resumeAfterRestart);
             stale = resolved.stale;
             if (!marker && !stale && !selected.mainRestartRecovery && !orphanedRun) {
               return { result: undefined };
@@ -471,9 +479,7 @@ async function resumeRestartStore(
               // Keep durable custody until the new turn accepts, including another
               // restart while its workspace is still being prepared.
               resumeAfterRestart:
-                (!parked || parked === "resume") && (!skip || (parked && skip === "subagent"))
-                  ? marker
-                  : undefined,
+                (!parked || parked === "resume") && (!skip || childResume) ? marker : undefined,
               mainRestartRecovery: undefined,
               ...(orphanedRun
                 ? derivePersistedSessionLifecyclePatch({
@@ -489,7 +495,7 @@ async function resumeRestartStore(
             };
             interrupted = Boolean(orphanedRun && !marker);
             return {
-              result: marker ? { entry, marker, parked, skip } : undefined,
+              result: marker ? { entry, marker, parked, skip, childResume } : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
@@ -503,6 +509,7 @@ async function resumeRestartStore(
           if (stale) {
             ended.add(sessionKey);
             summary.record(agentId, sessionKey, "scope-changed");
+            await settleRestartRetainedSubagentRun(sessionKey);
             continue;
           }
           summary.record(
@@ -512,10 +519,10 @@ async function resumeRestartStore(
           );
           continue;
         }
-        const { entry, marker, parked, skip } = resumed;
+        const { entry, marker, parked, skip, childResume } = resumed;
         const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
-        if (skip && !(parked && skip === "subagent")) {
+        if (skip && !childResume) {
           summary.record(agentId, sessionKey, skip);
           log.warn(
             `Skipped restart resume for ${sessionKey}: session is archived or has another execution owner`,
@@ -532,6 +539,7 @@ async function resumeRestartStore(
             `Parked restart resume (yield-waiting): ${truncateUtf16Safe(JSON.stringify({ agentId, sessionKey }), 1024)}`,
           );
         } else {
+          let failed = false;
           try {
             authority = await prepareSessionSystemTurnAuthority({
               context,
@@ -645,6 +653,7 @@ async function resumeRestartStore(
                 transcriptOnly: admissionStage !== "session-event",
               });
             }
+            failed = true;
             summary.record(agentId, sessionKey, "admission-failed");
             await recordRestartResumeFailure({
               target: { ...target, agentId, sessionKey },
@@ -662,6 +671,9 @@ async function resumeRestartStore(
             marker,
             assertRecoveryCurrent,
           );
+          if (failed) {
+            await settleRestartRetainedSubagentRun(sessionKey);
+          }
         }
       } catch (error) {
         signal.throwIfAborted();

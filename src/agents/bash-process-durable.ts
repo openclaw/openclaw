@@ -162,7 +162,11 @@ const ordinaryExitWakeRecorder = {
   },
 };
 
-/** Report a wake-armed ordinary process the last Gateway lost; never adopt or rerun it. */
+/**
+ * Report a wake-armed ordinary process the last Gateway lost; never adopt or rerun it.
+ * Accepted limit: a child resumed after a restart polls this notice, not the command's
+ * output. Durable (`durable: true`) commands are adopted and stay pollable by id.
+ */
 async function settleLostOrdinaryProcess(
   record: DurableProcessRecord,
   crashWindows: GatewayRestartResumeWindows | undefined,
