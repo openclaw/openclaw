@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { ErrorCodes, errorShape } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
@@ -148,7 +147,7 @@ export default definePluginEntry({
       agentId?: string;
     }) =>
       resolveCallSessionCreation({
-        cfg: api.runtime.config.current() as OpenClawConfig,
+        cfg: api.runtime.config.current({ clone: true }),
         agentRuntime: api.runtime.agent,
         agentId: params.agentId ?? normalizeAgentId(config.agentId),
         client: params.client ?? undefined,

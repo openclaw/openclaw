@@ -49,9 +49,12 @@ export function readCallSessionCreation(
   if (!isRecord(creation) || creation.sandbox !== "required") {
     return undefined;
   }
-  return isRecord(creation.actor)
-    ? { actor: creation.actor as CallSessionCreation["actor"], sandbox: "required" }
-    : { sandbox: "required" };
+  if (!isRecord(creation.actor)) {
+    return { sandbox: "required" };
+  }
+  // SAFETY: only resolveCallSessionCreation writes this field, from a session row or the Gateway owner.
+  const actor = creation.actor as CallSessionCreation["actor"];
+  return { actor, sandbox: "required" };
 }
 
 /**
