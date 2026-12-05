@@ -674,6 +674,8 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
         explicit?: ThinkLevel;
         configured?: false;
         alternate?: "low";
+        wireModelId?: string;
+        wireEffort?: "low" | "high";
         requested: ThinkLevel;
         effective: ThinkLevel;
         accepted?: true;
@@ -723,7 +725,102 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
       const scenarios = ["qwen3.8-flash", "qwen3.8-max"].flatMap((modelId) =>
         cases.map((testCase) => Object.assign({ modelId }, testCase)),
       );
-      for (const { modelId, ...testCase } of scenarios) {
+      const qwen4Cases: Array<(typeof cases)[number] & { modelId: string }> = [
+        {
+          modelId: "qwen4-max",
+          name: "authored high",
+          requested: "high",
+          effective: "high",
+          accepted: true,
+        },
+        {
+          modelId: "qwen4-max",
+          name: "alternate low",
+          alternate: "low",
+          requested: "low",
+          effective: "low",
+          accepted: true,
+        },
+        {
+          modelId: "qwen4-max",
+          name: "explicit off",
+          explicit: "off",
+          requested: "off",
+          effective: "off",
+        },
+        {
+          modelId: "qwen4-max",
+          name: "configured false",
+          configured: false,
+          requested: "off",
+          effective: "off",
+        },
+        {
+          modelId: "qwen4-max",
+          name: "catalog reasoning false",
+          row: { reasoning: false },
+          requested: "off",
+          effective: "off",
+        },
+        {
+          modelId: "qwen4-max",
+          name: "high unavailable",
+          row: { thinkingLevelMap: { high: null } },
+          requested: "high",
+          effective: "medium",
+          wireEffort: "high",
+          accepted: true,
+        },
+        {
+          modelId: "qwen4-max",
+          name: "catalog-owned default",
+          row: {
+            compat: {
+              defaultThinkingLevel: "low",
+              thinkingLevels: ["off", "low", "medium", "high"],
+            },
+          },
+          requested: "low",
+          effective: "low",
+        },
+        {
+          modelId: "qwen4-max",
+          name: "native runtime",
+          runtime: "codex",
+          requested: "high",
+          effective: "high",
+        },
+        {
+          modelId: "qwen4-max",
+          name: "Token Plan",
+          provider: "qwen-token-plan",
+          requested: "high",
+          effective: "high",
+        },
+        {
+          modelId: "qwen4-max",
+          name: "selected alternate wire ID",
+          row: { id: "proxy/selected-qwen4" },
+          requested: "high",
+          effective: "high",
+          accepted: true,
+        },
+        {
+          modelId: "qwen4-max",
+          name: "stale captured wire ID",
+          wireModelId: "proxy/stale-qwen4",
+          requested: "high",
+          effective: "high",
+        },
+        {
+          modelId: "qwen4-max",
+          name: "stale captured backing ID",
+          row: { params: { canonicalModelId: "other-model" } },
+          requested: "high",
+          effective: "high",
+        },
+      ];
+      for (const { modelId, ...testCase } of [...scenarios, ...qwen4Cases]) {
         const provider = testCase.provider ?? "qwen";
         const runtime = testCase.runtime ?? "openclaw";
         const row: ModelCatalogEntry = {
@@ -732,17 +829,24 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           name: modelId,
           reasoning: true,
           api: "openai-completions",
-          thinkingLevelMap: { minimal: "low", high: "xhigh", max: "xhigh" },
+          ...(modelId === "qwen4-max"
+            ? {}
+            : { thinkingLevelMap: { minimal: "low", high: "xhigh", max: "xhigh" } }),
           ...testCase.row,
         };
         const preparedModelProfile = testCase.alternate
           ? prepareThinkingProfileFixture({
               provider,
               modelId,
-              wireModelId: row.id,
+              wireModelId: testCase.wireModelId ?? row.id,
               level: testCase.alternate,
             })
-          : prepareCandidateModelProfile({ provider, modelId, wireModelId: row.id, runtime });
+          : prepareCandidateModelProfile({
+              provider,
+              modelId,
+              wireModelId: testCase.wireModelId ?? row.id,
+              runtime,
+            });
         const selection = resolveThinkingSelection({
           cfg:
             testCase.configured === false
@@ -768,7 +872,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           assert(wrap, "Missing registered Qwen stream wrapper");
           const model: Model<"openai-completions"> = {
             provider,
-            id: modelId,
+            id: row.id,
             name: modelId,
             api: "openai-completions",
             baseUrl: "https://example.test/v1",
@@ -796,7 +900,9 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           expect(payload, testCase.name).toEqual({
             messages: [],
             enable_thinking: testCase.effective !== "off",
-            ...(testCase.effective !== "off" ? { reasoning_effort: testCase.effective } : {}),
+            ...(testCase.effective !== "off"
+              ? { reasoning_effort: testCase.wireEffort ?? testCase.effective }
+              : {}),
           });
         }
       }
