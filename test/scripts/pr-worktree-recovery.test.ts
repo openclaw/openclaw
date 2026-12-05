@@ -58,8 +58,9 @@ async function fixture(
     mkdirSync(path.join(root, ".openclaw/worktree-profiles"), { recursive: true });
     writeFileSync(path.join(root, ".openclaw/worktree-profiles/gateway"), "[profile]\n");
   }
-  if (options.bulk)
+  if (options.bulk) {
     writeFileSync(path.join(root, "removed/bulk.bin"), Buffer.alloc(2 * 1024 * 1024));
+  }
   git(["add", "."]);
   git(["commit", "-qm", "recovery source"]);
   const head = git(["rev-parse", "HEAD"]);
@@ -75,7 +76,9 @@ async function fixture(
     ? path.join(directory, "native-workspaces")
     : path.join(root, ".worktrees");
   mkdirSync(worktreeParent);
-  if (options.relocated) symlinkSync(worktreeParent, path.join(root, ".worktrees"));
+  if (options.relocated) {
+    symlinkSync(worktreeParent, path.join(root, ".worktrees"));
+  }
   const worktree = path.join(worktreeParent, "pr-42");
   git(["worktree", "add", "-qb", "pr-42-prep", worktree, head]);
   const admin = git(["-C", worktree, "rev-parse", "--absolute-git-dir"]);
@@ -230,8 +233,9 @@ async function fixture(
   // A real registered checkout loses only this subtree. Its original index,
   // surviving file, gitfile and administrative directory remain in place.
   rmSync(path.join(worktree, "removed"), { recursive: true });
-  if (options.profile === "missing")
+  if (options.profile === "missing") {
     rmSync(path.join(worktree, ".openclaw/worktree-profiles/gateway"));
+  }
   const selectCurrent = () =>
     spawnSync(
       process.execPath,
@@ -338,7 +342,9 @@ describe.skipIf(process.platform === "win32")("interrupted PR cleanup recovery",
       const applied = await f.run("apply", sha(readFileSync(f.plan)));
       expect(applied.status, applied.stderr).toBe(0);
       expect(readFileSync(source, "utf8")).toBe("[profile]\n");
-      if (original !== undefined) expect(lstatSync(source).ino).toBe(original);
+      if (original !== undefined) {
+        expect(lstatSync(source).ino).toBe(original);
+      }
     },
   );
 
@@ -368,30 +374,39 @@ describe.skipIf(process.platform === "win32")("interrupted PR cleanup recovery",
     const planned = await f.run("plan");
     expect(planned.status, planned.stderr).toBe(0);
     const seal = sha(readFileSync(f.plan));
-    if (fault === "survivor")
+    if (fault === "survivor") {
       writeFileSync(path.join(f.worktree, "survivor.txt"), "new operator work\n");
-    if (fault === "index")
+    }
+    if (fault === "index") {
       f.git(["update-index", "--assume-unchanged", "survivor.txt"], f.worktree);
-    if (fault === "head") f.git(["checkout", "--detach"], f.worktree);
-    if (fault === "binding")
+    }
+    if (fault === "head") {
+      f.git(["checkout", "--detach"], f.worktree);
+    }
+    if (fault === "binding") {
       f.git([
         "update-ref",
         "refs/openclaw/pr-workflow-bindings/42",
         f.git(["rev-parse", "HEAD"], f.worktree),
       ]);
-    if (fault === "outcome")
+    }
+    if (fault === "outcome") {
       f.git([
         "update-ref",
         "refs/openclaw/pr-merge-outcomes/42",
         f.git(["rev-parse", "HEAD"], f.worktree),
       ]);
+    }
     if (fault === "collision") {
       mkdirSync(path.join(f.worktree, "removed"));
       writeFileSync(path.join(f.worktree, "removed/text.txt"), "foreign\n");
     }
-    if (fault === "ancestor") symlinkSync(f.directory, path.join(f.worktree, "removed"));
-    if (fault === "stage")
+    if (fault === "ancestor") {
+      symlinkSync(f.directory, path.join(f.worktree, "removed"));
+    }
+    if (fault === "stage") {
       writeFileSync(path.join(f.plan + ".files", "files/removed/text.txt"), "changed stage\n");
+    }
     const before = f.preserved();
     const result = await f.run("apply", fault === "seal" ? "0".repeat(64) : seal);
     expect(result.status, result.stderr).not.toBe(0);
