@@ -41,7 +41,8 @@ export function createHttpRequestAbortSignal(req: IncomingMessage, res: ServerRe
   };
   const finishResponse = () => {
     // A late finish can run after Node destroys or detaches the request socket.
-    responseFinished = req.socket?.destroyed === false;
+    const { socket } = req;
+    responseFinished = socket != null && !socket.destroyed;
     abortIfResponseStillOpen();
   };
   // Observe completion before Node's own finish listener closes a normal non-keepalive socket.

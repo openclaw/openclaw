@@ -45,7 +45,7 @@ test("posts one caption with the original large video after a retried upload", a
           });
           await captureRuntimeConfigAsyncReader()();
           await replaceSessionEntry(
-            { agentId: "main", sessionKey, sessionId, env: state.env },
+            { agentId: "main", sessionKey, env: state.env },
             { sessionId, updatedAt: Date.now() },
           );
           server = await startClaimedGateway(claim, () =>
