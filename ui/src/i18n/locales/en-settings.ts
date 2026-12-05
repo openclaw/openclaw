@@ -584,7 +584,8 @@ const enSettings = {
     renameRejected: "Rename not applied. The original key was kept. {reason}",
     secretSaved: "Saved",
     secretUnsavedOnLeave: "{field} has unsaved changes",
-    secretDroppedOnConnectionChange: "{field} wasn't saved because the connection changed",
+    secretDroppedOnConnectionChange:
+      "OpenClaw cleared your draft for {field} because the connection changed. Check the Gateway before entering it again.",
     secretReview: "Review",
     renameDuplicateKey: "This key is already in use.",
     renameInvalidKey: "Enter a key this setting allows.",
