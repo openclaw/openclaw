@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import {
   resetGatewayWorkAdmission,
@@ -797,10 +801,12 @@ describe("worker environment service", () => {
     },
   );
 
-  it("drains accepted operations after readiness rejects during shutdown", async () => {
+  it("drains accepted operations after readiness rejects during shutdown", async ({ signal }) => {
     const durableStore = support.testState.store;
+    const bootstrapEntered = createDeferred();
     const { promise: bootstrapPending, resolve: finishBootstrap } = createDeferred();
     support.testState.bootstrapWorker = vi.fn(async () => {
+      bootstrapEntered.resolve();
       await bootstrapPending;
       return support.BOOTSTRAP_RECEIPT;
     });
@@ -809,10 +815,11 @@ describe("worker environment service", () => {
       profileId: "development",
       idempotencyKey: "request-stop-after-reconcile-failure",
     });
-    await support.waitForFast(() =>
-      expect(support.testState.bootstrapWorker).toHaveBeenCalledTimes(1),
-    );
     try {
+      await withinTest(
+        awaitGateBeforeSettlement(bootstrapEntered.promise, creation, "Creation skipped bootstrap"),
+        signal,
+      );
       vi.spyOn(durableStore, "ready").mockRejectedValueOnce(
         new Error("reconcile database read failed"),
       );
@@ -833,6 +840,7 @@ describe("worker environment service", () => {
       await expect(creation).resolves.toMatchObject({ state: "ready" });
       await stopping;
       expect(stopped).toBe(true);
+      expect(support.testState.bootstrapWorker).toHaveBeenCalledTimes(1);
       expect(durableStore.list()).toHaveLength(1);
     } finally {
       finishBootstrap();
