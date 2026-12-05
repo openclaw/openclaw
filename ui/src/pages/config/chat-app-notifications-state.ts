@@ -261,6 +261,7 @@ export class ChatAppNotificationsState {
       return Promise.resolve();
     }
     const generation = this.generation;
+    let linked = false;
     return this.run(
       async (client) => {
         await client.request("users.linkChannelIdentity", {
@@ -273,13 +274,21 @@ export class ChatAppNotificationsState {
         });
       },
       () => {
+        linked = true;
         this.prompt = null;
       },
-    ).then(() => (generation === this.generation ? this.load() : undefined));
+    ).then(() => (linked && generation === this.generation ? this.load() : undefined));
   }
 
   dismissPrompt() {
-    this.prompt = null;
-    return this.save({ ...this.settings, linkPromptDismissed: true });
+    const next = { ...this.settings, linkPromptDismissed: true };
+    // save() resolves after a refused write too. Hide the prompt only once that write is stored.
+    return this.save(next).then(() => {
+      if (this.settings !== next) {
+        return;
+      }
+      this.prompt = null;
+      this.publish();
+    });
   }
 }
