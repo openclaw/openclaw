@@ -745,6 +745,41 @@ describe("ActivityPage gateway lifecycle", () => {
     }
   });
 
+  it.each(["missing scope in hello", "typed read denial"] as const)(
+    "explains the required read access without a retry for %s",
+    async (scenario) => {
+      const callAllowed = scenario === "typed read denial";
+      const request = vi.fn(async () => {
+        throw new GatewayProtocolRequestError({
+          code: "FORBIDDEN",
+          message: "Synthetic permission denied",
+          details: {
+            code: "MISSING_SCOPE",
+            missingScope: "operator.read",
+            requiredScopes: ["operator.read"],
+          },
+        });
+      });
+      const source = inspectorGateway(createTestGatewayClient(request));
+      if (!callAllowed) {
+        Object.assign(source.snapshot.hello!.auth!, { scopes: ["operator.sessions.read"] });
+      }
+      const page = createActivityPage(activityContext(source), {
+        pathname: "/activity",
+        search: "?view=run&run=run-1",
+        hash: "",
+      });
+      const alert = () => page.container.querySelector('.run-inspector__panel[role="alert"]');
+      await waitForSolid(() => expect(alert()).not.toBeNull());
+      expect(alert()?.querySelector("h3")?.textContent).toBe("Read access required");
+      expect(alert()?.querySelector("p")?.textContent).toBe(
+        "You need read access to inspect this run.",
+      );
+      expect(alert()?.querySelector("button")).toBeNull();
+      expect(request).toHaveBeenCalledTimes(callAllowed ? 1 : 0);
+    },
+  );
+
   it.each([
     [
       "UI Gateway request",

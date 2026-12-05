@@ -237,9 +237,8 @@ const enActivity = {
           description: "Reconnect to check the Gateway’s retained identity evidence for this run.",
         },
         unauthorized: {
-          title: "Operator read access required",
-          description:
-            "This connection does not have operator.read, so retained run identity cannot be loaded.",
+          title: "Read access required",
+          description: "You need read access to inspect this run.",
         },
         unsupported: {
           title: "Run inspection unsupported",
