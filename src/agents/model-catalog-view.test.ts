@@ -150,8 +150,8 @@ describe("prepared model catalog view", () => {
       entries: [row("noauth", "m"), row("codex", "m")],
       sessionEntry: { agentRuntimeOverride: "codex" },
     });
-    expect(view.providerAuthLabels.get("noauth")).toBe("none (models.providers.noauth.auth)");
-    expect(view.providerAuthLabels.get("codex")).toBe(
+    expect(view.authLabelFor("noauth", [{ id: "m" }])).toBe("none (models.providers.noauth.auth)");
+    expect(view.authLabelFor("codex", [{ id: "m" }])).toBe(
       "via codex runtime / openai saved=fi...ey (next) (auth profile store: /tmp/catalog-view-agent/auth-profiles.json)",
     );
   });
@@ -180,7 +180,7 @@ describe("prepared model catalog view", () => {
       entries: [row("codex", "unavailable")],
       sessionEntry: { agentRuntimeOverride: "codex" },
     });
-    expect(view.providerAuthLabels.get("codex")).toBe("missing");
+    expect(view.authLabelFor("codex", [{ id: "unavailable" }])).toBe("missing");
   });
 
   it.each([undefined, "CUSTOM", "other"])(

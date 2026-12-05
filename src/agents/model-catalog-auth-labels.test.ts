@@ -180,23 +180,6 @@ it("captures fallback labels without consulting a profile store path when there 
 });
 
 it.each([
-  { auth: "none", api: "openai-completions", expected: "none (models.providers.noauth.auth)" },
-  { auth: undefined, api: "openai-completions", expected: "missing" },
-  { auth: "none", api: "anthropic-messages", expected: "missing" },
-  { auth: "none", api: undefined, expected: "missing" },
-] as const)("labels explicit no-auth without throwing ($auth, $api)", ({ auth, api, expected }) => {
-  const { labels, read } = capture(authStore(), ["noauth"], {
-    config: providerConfig("noauth", {
-      baseUrl: "http://127.0.0.1:18775/v1",
-      auth,
-      api,
-    }),
-  });
-  expect(read()).toBe(expected);
-  expect(labels.get("noauth")?.apiKey).toBe(expected);
-});
-
-it.each([
   {
     source: "profile",
     expected: "saved=ke...ey (next) (auth profile store: /tmp/catalog-auth/auth-profiles.json)",

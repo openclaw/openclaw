@@ -7,7 +7,6 @@ import { resolveConfiguredModelEntries } from "../../agents/configured-model-ent
 import { dedupeModelCatalogEntries } from "../../agents/model-selection-shared.js";
 import {
   type ModelAliasIndex,
-  buildConfiguredModelCatalog,
   modelKey,
   normalizeProviderId,
 } from "../../agents/model-selection.js";
@@ -223,7 +222,6 @@ export async function maybeHandleModelDirectiveInfo(params: {
     entries: pickerCatalog,
     sessionEntry: params.sessionEntry,
   });
-  const authByProvider = prepared.providerAuthLabels;
 
   lines.push(
     `Default: ${params.defaultModel ? `${params.defaultProvider}/${params.defaultModel}` : "not configured"}`,
@@ -234,11 +232,6 @@ export async function maybeHandleModelDirectiveInfo(params: {
     lines.push(`(previous selection reset to default)`);
   }
 
-  const configuredKeys = new Set(
-    buildConfiguredModelCatalog({ cfg: params.cfg }).map((entry) =>
-      modelKey(entry.provider, entry.id),
-    ),
-  );
   const wrapperKeys = new Set(
     pickerCatalog.flatMap((entry) => {
       const id = normalizeOptionalString(entry.id) ?? "";
@@ -258,13 +251,7 @@ export async function maybeHandleModelDirectiveInfo(params: {
     const provider = normalizeProviderId(entry.provider);
     if (wrapperKeys.size > 0) {
       const key = modelKey(provider, normalizeOptionalString(entry.id) ?? "");
-      const authLabel = authByProvider.get(provider);
-      // Explicit no-auth changes the diagnostic, not which wrapper shadows are hidden.
-      if (
-        !configuredKeys.has(key) &&
-        (authLabel === "missing" || authLabel === `none (models.providers.${provider}.auth)`) &&
-        wrapperKeys.has(key)
-      ) {
+      if (wrapperKeys.has(key) && prepared.isUnconfiguredShadow(provider, key)) {
         continue;
       }
     }
@@ -274,7 +261,7 @@ export async function maybeHandleModelDirectiveInfo(params: {
   }
 
   for (const [provider, models] of byProvider) {
-    const authLabel = authByProvider.get(provider) ?? "missing";
+    const authLabel = prepared.authLabelFor(provider, models);
     const endpoint = prepared.providerEndpoints.get(provider);
     const endpointSuffix = endpoint?.endpoint
       ? ` endpoint: ${endpoint?.endpoint}`

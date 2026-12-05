@@ -23,6 +23,62 @@ export function registerModelStatusDirectiveTests(harness: ModelStatusTestHarnes
     buildModelAliasIndex,
   } = harness;
 
+  it.each([
+    {
+      api: "openai-responses",
+      override: "openai-completions",
+      both: false,
+      expected: "none (models.providers.noauth.auth)",
+    },
+    { api: "openai-completions", override: "openai-responses", both: false, expected: "missing" },
+    {
+      api: "openai-responses",
+      override: "openai-completions",
+      both: true,
+      expected: "varies by model",
+    },
+    {
+      api: "openai-completions",
+      override: "openai-responses",
+      both: true,
+      expected: "varies by model",
+    },
+  ] as const)(
+    "reports $expected for visible models with $api default and $override override (both=$both)",
+    async ({ api, override, both, expected }) => {
+      const models = [
+        modelDefinition("overridden", { api: override }),
+        ...(both ? [modelDefinition("inherited")] : []),
+      ];
+      const reply = await resolveModelInfoReply({
+        directives: parseInlineSessionDirectives("/model status"),
+        provider: "noauth",
+        model: "overridden",
+        defaultProvider: "noauth",
+        defaultModel: "overridden",
+        cfg: {
+          commands: { text: true },
+          ...providerConfig("noauth", {
+            baseUrl: "http://127.0.0.1:18775/v1",
+            api,
+            auth: "none",
+            models,
+          }),
+        },
+        allowedModelCatalog: [
+          ...models.map(({ id }) => ({ provider: "noauth", id })),
+          { provider: "noauth", id: "shadow" },
+          { provider: "openrouter", id: "noauth/shadow" },
+        ],
+      });
+      expect(reply?.text).toContain(
+        `[noauth] endpoint: http://127.0.0.1:18775/v1 api: ${api} auth: ${expected}\n`,
+      );
+      expect(reply?.text).not.toContain("  • noauth/shadow");
+      expect(reply?.text).toContain("  • openrouter/noauth/shadow");
+    },
+  );
+
   it.each([undefined, "none"] as const)(
     "shows the configured local model and preserves wrapper filtering with auth=%s",
     async (auth) => {
