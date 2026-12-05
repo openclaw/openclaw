@@ -1837,7 +1837,7 @@ var External = [
     /(^source$|^name$)/u,
     /(^name$|^description$|^location$)/u,
     /(^id$|^execution$|^replay$|^plugin$|^timeout$|^definition$)/u,
-    /(^pluginId$|^optional$|^replaySafe$|^sideEffecting$|^mcp$)/u,
+    /(^pluginId$|^optional$|^alwaysLoadedRank$|^replaySafe$|^sideEffecting$|^mcp$)/u,
     /(^serverName$|^safeServerName$|^toolName$|^operation$|^node$)/u,
     /(^id$|^displayName$)/u,
     /(^minimumMs$|^argument$|^defaultSeconds$|^paddingMs$)/u,
@@ -23129,6 +23129,9 @@ var External = [
     ) &&
     check_302(value.pluginId) &&
     check_99(value.optional) &&
+    (value.alwaysLoadedRank === void 0 ||
+      !("alwaysLoadedRank" in value) ||
+      check_1394(value.alwaysLoadedRank)) &&
     (value.replaySafe === void 0 || !("replaySafe" in value) || check_64(value.replaySafe)) &&
     (value.sideEffecting === void 0 ||
       !("sideEffecting" in value) ||

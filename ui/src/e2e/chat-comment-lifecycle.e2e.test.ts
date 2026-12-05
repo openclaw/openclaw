@@ -6,6 +6,7 @@ import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtur
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { auditMarkdownTable } from "./chat-markdown-table-layout.test-support.ts";
+import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI comment lifecycle" });
@@ -62,19 +63,8 @@ async function openChat(page: Page, content = passage, historyMessages?: unknown
   };
 }
 
-async function selectText(text: Locator) {
-  await text.evaluate((element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-  });
-  await text.dispatchEvent("pointerup", { button: 0, pointerType: "mouse" });
-}
-
 async function addComment(page: Page, source: Locator, comment: string) {
-  await selectText(source);
+  await selectTextAndReleasePointer(source);
   await button(page.getByRole("toolbar", { name: "Selection actions" }), "Add to chat").click();
   const editor = page.getByRole("dialog", { name: "Comment", exact: true });
   await editor.getByRole("textbox").fill(comment);

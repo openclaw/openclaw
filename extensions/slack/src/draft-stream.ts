@@ -149,7 +149,6 @@ export function createSlackDraftStream(params: {
           }
           const { channelId, messageId } = sentMessage;
           streamMessage = sentMessage;
-          const sessionKey = params.replyRootSessionKey;
           sentMessage.stopTracking = trackSlackDraftMessage({
             accountId: params.accountId,
             teamId: params.eventScope?.teamId,
@@ -161,12 +160,10 @@ export function createSlackDraftStream(params: {
                 forceNewMessage("human");
               }
             },
-            onThreadReply: sessionKey
-              ? () => {
-                  sentMessage.retained = true;
-                  return sessionKey;
-                }
-              : undefined,
+            onThreadReply: () => {
+              sentMessage.retained = true;
+              return params.replyRootSessionKey;
+            },
           }).stop;
           return true;
         },
