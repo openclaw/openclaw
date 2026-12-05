@@ -11,6 +11,7 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
+import { readQueuedWriterInputForYieldedSession } from "../config/sessions/session-pending-input-source.js";
 import {
   acknowledgeRestartResumeMarker,
   reconcileInterruptedShellCalls,
@@ -443,6 +444,15 @@ async function resumeRestartStore(
             }
             const skip = restartResumeSkipReason(sessionKey, selected);
             let parked = resolveSessionYieldWait(sessionKey, selected, agentId);
+            if (!parked && !skip && selected.lifecycleRunId) {
+              const queued = await readQueuedWriterInputForYieldedSession(
+                { ...target, agentId, sessionKey },
+                selected,
+              );
+              if (queued && ownsInput(queued, agentId, selected.lifecycleRunId)) {
+                parked = "waiting";
+              }
+            }
             if (parked === "unreachable" && !skip) {
               parked = "resume";
             }

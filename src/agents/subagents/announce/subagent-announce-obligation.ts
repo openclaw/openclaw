@@ -4,6 +4,7 @@ import {
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { isGatewayRestartUnavailableError } from "../../../../packages/gateway-protocol/src/restart-unavailable.js";
 import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -228,6 +229,9 @@ export function resolveFailedAnnounceResponse(
     path: "direct",
     error: summarizeDeliveryError(error),
   };
+  if (context.params.sourceTool === "subagent_settle" && isGatewayRestartUnavailableError(error)) {
+    return { ...failure, reason: "gateway_restarting" };
+  }
   return context.params.expectsCompletionMessage &&
     (context.shouldDeliverAgentFinal ||
       context.subagentDirectMessageCompletionRequiresMessageTool) &&
