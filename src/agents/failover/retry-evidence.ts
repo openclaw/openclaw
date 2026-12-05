@@ -39,6 +39,130 @@ const SHORT_WINDOW_RATE_LIMIT_RE =
 const RETRY_AFTER_VALUE_RE = RETRY_AFTER_TEXT_RE;
 const MAX_SHORT_WINDOW_RETRY_AFTER_SECONDS = 60;
 
+const CLAUDE_LIMIT_RESET_RE =
+  /\bhit your (?:[a-z0-9-]+ ){0,2}limit\b[^\r\n]*?\bresets?\s+(?:(?:on\s+)?(?<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(?<day>\d{1,2})(?:st|nd|rd|th)?\b,?\s+)?(?:at\s+)?(?<hour>\d{1,2})(?::(?<minute>\d{2}))?\s*(?<meridiem>[ap])\.?m\.?(?:\s*\((?<zone>[A-Za-z][A-Za-z0-9_+\-/]*)\))?/i;
+
+const CLAUDE_LIMIT_MONTHS = [
+  "jan",
+  "feb",
+  "mar",
+  "apr",
+  "may",
+  "jun",
+  "jul",
+  "aug",
+  "sep",
+  "oct",
+  "nov",
+  "dec",
+];
+/** Dated resets further out than this are treated as unparseable rather than trusted. */
+const CLAUDE_LIMIT_MAX_DATED_RESET_MS = 35 * 24 * 60 * 60 * 1000;
+
+function zonedParts(ms: number, timeZone: string | undefined) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+  }).formatToParts(new Date(ms));
+  const get = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  return {
+    year: get("year"),
+    month: get("month"),
+    day: get("day"),
+    hour: get("hour") % 24,
+    minute: get("minute"),
+    second: get("second"),
+  };
+}
+
+/** Epoch ms of the wall-clock time `y-m-d h:min` in `timeZone` (undefined = host zone). */
+function zonedWallClockToEpochMs(
+  y: number,
+  m: number,
+  d: number,
+  hour: number,
+  minute: number,
+  timeZone: string | undefined,
+): number {
+  const wallAsUtc = Date.UTC(y, m - 1, d, hour, minute);
+  let guess = wallAsUtc;
+  for (let i = 0; i < 2; i++) {
+    const p = zonedParts(guess, timeZone);
+    const shown = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+    guess += wallAsUtc - shown;
+  }
+  return guess;
+}
+
+/**
+ * Claude Code reports subscription limits as "... · resets 12:10am (Asia/Dhaka)": a clock time
+ * in an IANA zone (host zone when omitted). Returns ms until the next occurrence of that time,
+ * rolling to the next day when it has already passed today in that zone. A leading month/day
+ * ("resets Dec 6 at 4am (Europe/Amsterdam)") resolves to the nearest future occurrence of that
+ * date (next year if already past) and is dropped when invalid or more than ~35 days ahead.
+ */
+export function parseClaudeLimitResetDelayMs(
+  message: string | undefined,
+  nowMs = Date.now(),
+): number | undefined {
+  const match = message ? CLAUDE_LIMIT_RESET_RE.exec(message) : null;
+  if (!match) {
+    return undefined;
+  }
+  const groups = match.groups ?? {};
+  const hour12 = Number(groups.hour);
+  const minute = groups.minute === undefined ? 0 : Number(groups.minute);
+  if (hour12 < 1 || hour12 > 12 || minute > 59) {
+    return undefined;
+  }
+  const hour = (hour12 % 12) + (groups.meridiem?.toLowerCase() === "p" ? 12 : 0);
+  let timeZone: string | undefined = groups.zone;
+  try {
+    if (timeZone) {
+      zonedParts(nowMs, timeZone);
+    }
+  } catch {
+    timeZone = undefined;
+  }
+  const today = zonedParts(nowMs, timeZone);
+  if (groups.month !== undefined) {
+    const month = CLAUDE_LIMIT_MONTHS.indexOf(groups.month.slice(0, 3).toLowerCase()) + 1;
+    const day = Number(groups.day);
+    for (const year of [today.year, today.year + 1]) {
+      const check = new Date(Date.UTC(year, month - 1, day));
+      if (check.getUTCMonth() + 1 !== month || check.getUTCDate() !== day) {
+        return undefined;
+      }
+      const at = zonedWallClockToEpochMs(year, month, day, hour, minute, timeZone);
+      if (at > nowMs) {
+        return at - nowMs <= CLAUDE_LIMIT_MAX_DATED_RESET_MS ? at - nowMs : undefined;
+      }
+    }
+    return undefined;
+  }
+  for (let addDays = 0; addDays <= 2; addDays++) {
+    const day = new Date(Date.UTC(today.year, today.month - 1, today.day + addDays));
+    const at = zonedWallClockToEpochMs(
+      day.getUTCFullYear(),
+      day.getUTCMonth() + 1,
+      day.getUTCDate(),
+      hour,
+      minute,
+      timeZone,
+    );
+    if (at > nowMs) {
+      return at - nowMs;
+    }
+  }
+  return undefined;
+}
+
 /** HTTP statuses the provider SDK transport permits retrying. */
 export function isRetryableProviderHttpStatus(status: number): boolean {
   return status === 408 || status === 409 || status === 429 || status >= 500;
@@ -102,7 +226,12 @@ function maxDefined(...values: Array<number | undefined>): number | undefined {
 
 /** Explicit retry time in error text: prose hints and serialized google.rpc.RetryInfo. */
 function retryTextSeconds(message: string | undefined, nowMs: number): number | undefined {
-  return maxDefined(parseGoogleRetryDelaySeconds(message), proseRetrySeconds(message, nowMs));
+  const claudeResetMs = parseClaudeLimitResetDelayMs(message, nowMs);
+  return maxDefined(
+    parseGoogleRetryDelaySeconds(message),
+    proseRetrySeconds(message, nowMs),
+    claudeResetMs === undefined ? undefined : claudeResetMs / 1000,
+  );
 }
 
 /**
