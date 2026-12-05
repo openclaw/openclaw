@@ -7,6 +7,7 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import type { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
+import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { resolveCliBackendConfig, resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 
@@ -30,7 +31,95 @@ export function cliBackendAcceptsAuthProfileForwarding(params: {
 }
 
 /**
- * Preserve the session account unless the user selects another or it was removed.
+ * Single owner of CLI profile candidate selection: provider walk, explicit-order stop
+ * and credential compatibility. Rotation and normal selection both use it so a
+ * binding is released only when the normal selector would really pick a replacement.
+ */
+function findStoredCandidate(
+  params: Parameters<typeof selectCliExecutionAuthProfile>[0],
+  options: { preferredProfile?: string; excludeProfileId?: string; skipCooling?: boolean },
+): { profileId: string; provider: string } | undefined {
+  const { store } = params;
+  const nativeAuthProfileIds = resolveBundledCliBackendAuthPolicy(
+    params.cliExecutionProvider,
+  )?.nativeAuthProfileIds;
+  const canonicalProvider = resolveCliRuntimeCanonicalProvider({
+    runtime: params.cliExecutionProvider,
+    config: params.config,
+    includeSetupRegistry: true,
+    metadataSnapshot: params.metadataSnapshot,
+  });
+  const providers = [params.cliExecutionProvider];
+  if (
+    canonicalProvider &&
+    (params.cliExecutionProvider === CLAUDE_CLI_PROVIDER_ID ||
+      (params.cliExecutionProvider === GOOGLE_GEMINI_CLI_PROVIDER_ID &&
+        params.authProfileProvider === GOOGLE_PROVIDER_ID))
+  ) {
+    providers.push(canonicalProvider);
+  }
+  for (const provider of providers) {
+    const order = resolveAuthProfileOrderWithMetadata({
+      cfg: params.config,
+      store,
+      provider,
+      preferredProfile: options.preferredProfile,
+      readinessMode: params.readinessMode,
+      authAliasLookupParams: { metadataSnapshot: params.metadataSnapshot },
+    });
+    for (const profileId of order.profileIds) {
+      const credential = store.profiles[profileId];
+      if (
+        credential &&
+        profileId !== options.excludeProfileId &&
+        acceptsCliCredential(params, canonicalProvider, credential, false) &&
+        !nativeAuthProfileIds?.includes(profileId) &&
+        !(options.skipCooling && isProfileInCooldown(store, profileId))
+      ) {
+        return { profileId, provider: credential.provider };
+      }
+    }
+    if (order.hasExplicitOrder) {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function acceptsCliCredential(
+  params: { cliExecutionProvider: string },
+  canonicalProvider: string | undefined,
+  credential: AuthProfileCredential,
+  explicitSelection: boolean,
+): boolean {
+  return (
+    credential.provider === params.cliExecutionProvider ||
+    (credential.provider === canonicalProvider &&
+      (params.cliExecutionProvider === CLAUDE_CLI_PROVIDER_ID
+        ? explicitSelection || credential.type !== "api_key"
+        : params.cliExecutionProvider === GOOGLE_GEMINI_CLI_PROVIDER_ID &&
+          credential.type === "api_key"))
+  );
+}
+
+/**
+ * Rotation is scoped to Claude usage limits: an active rate_limit cooldown that is not
+ * also disabled/billing/auth-blocked. Those other reasons keep the binding.
+ */
+function isClaudeUsageLimited(store: AuthProfileStore, profileId: string): boolean {
+  const stats = store.usageStats?.[profileId];
+  const now = Date.now();
+  return (
+    stats?.cooldownReason === "rate_limit" &&
+    isProfileInCooldown(store, profileId) &&
+    !((stats.disabledUntil ?? 0) > now) &&
+    !((stats.blockedUntil ?? 0) > now)
+  );
+}
+
+/**
+ * Preserve the session account unless the user selects another, it was removed, or an
+ * automatically chosen account is in cooldown and another ordered account is eligible.
  * A user-locked profile must fail closed rather than run as another user.
  */
 export function selectCliExecutionAuthProfile(params: {
@@ -67,6 +156,23 @@ export function selectCliExecutionAuthProfile(params: {
           nativeAuthProfileIds?.includes(sessionAuthProfileId))
       ? sessionAuthProfileId
       : undefined;
+  if (
+    !hasExplicitSelection &&
+    params.cliExecutionProvider === CLAUDE_CLI_PROVIDER_ID &&
+    retainedProfileId &&
+    !nativeAuthProfileIds?.includes(retainedProfileId) &&
+    isClaudeUsageLimited(store, retainedProfileId)
+  ) {
+    // An automatically chosen account must not trap an existing session while it is
+    // usage-limited and the normal selector has a non-cooling replacement.
+    const replacement = findStoredCandidate(params, {
+      excludeProfileId: retainedProfileId,
+      skipCooling: true,
+    });
+    if (replacement) {
+      return { kind: "stored", ...replacement };
+    }
+  }
   const nativeProfileId = retainedProfileId ?? selectedAuthProfileId;
   if (nativeProfileId && nativeAuthProfileIds?.includes(nativeProfileId)) {
     // Preserve an explicit native choice separately from missing credentials so callers
@@ -80,12 +186,7 @@ export function selectCliExecutionAuthProfile(params: {
     metadataSnapshot: params.metadataSnapshot,
   });
   const acceptsCredential = (credential: AuthProfileCredential, explicitSelection: boolean) =>
-    credential.provider === params.cliExecutionProvider ||
-    (credential.provider === canonicalProvider &&
-      (params.cliExecutionProvider === CLAUDE_CLI_PROVIDER_ID
-        ? explicitSelection || credential.type !== "api_key"
-        : params.cliExecutionProvider === GOOGLE_GEMINI_CLI_PROVIDER_ID &&
-          credential.type === "api_key"));
+    acceptsCliCredential(params, canonicalProvider, credential, explicitSelection);
   if (retainedProfileId) {
     const credential = store.profiles[retainedProfileId];
     if (!credential) {
@@ -101,39 +202,8 @@ export function selectCliExecutionAuthProfile(params: {
     );
   }
 
-  const providers = [params.cliExecutionProvider];
-  if (
-    canonicalProvider &&
-    (params.cliExecutionProvider === CLAUDE_CLI_PROVIDER_ID ||
-      (params.cliExecutionProvider === GOOGLE_GEMINI_CLI_PROVIDER_ID &&
-        params.authProfileProvider === GOOGLE_PROVIDER_ID))
-  ) {
-    providers.push(canonicalProvider);
-  }
-  for (const provider of providers) {
-    const order = resolveAuthProfileOrderWithMetadata({
-      cfg: params.config,
-      store,
-      provider,
-      preferredProfile: selectedAuthProfileId,
-      readinessMode: params.readinessMode,
-      authAliasLookupParams: { metadataSnapshot: params.metadataSnapshot },
-    });
-    for (const profileId of order.profileIds) {
-      const credential = store.profiles[profileId];
-      if (
-        credential &&
-        acceptsCredential(credential, false) &&
-        !nativeAuthProfileIds?.includes(profileId)
-      ) {
-        return { kind: "stored", profileId, provider: credential.provider };
-      }
-    }
-    if (order.hasExplicitOrder) {
-      return undefined;
-    }
-  }
-  return undefined;
+  const candidate = findStoredCandidate(params, { preferredProfile: selectedAuthProfileId });
+  return candidate ? { kind: "stored", ...candidate } : undefined;
 }
 
 export async function readCliExecutionAuthSelection(
