@@ -65,8 +65,15 @@ func TestTranslationPromptPassesThroughUnknownLocaleWithoutOverlay(t *testing.T)
 
 	const target = "x-test-locale"
 	prompt := translationPrompt("en", target)
-	if !strings.Contains(prompt, target) {
-		t.Fatal("translation prompt did not preserve the unknown locale label")
+	var sourceBeforeTarget bool
+	for line := range strings.Lines(prompt) {
+		if _, rest, ok := strings.Cut(line, "English"); ok && strings.Contains(rest, target) {
+			sourceBeforeTarget = true
+			break
+		}
+	}
+	if !sourceBeforeTarget {
+		t.Fatal("translation prompt must put the source language before the target on the same line")
 	}
 	for locale, overlay := range localeRules {
 		if overlay != "" && strings.Contains(prompt, overlay) {
