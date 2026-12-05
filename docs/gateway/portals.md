@@ -193,9 +193,13 @@ URL unchanged. Applications that explicitly restrict their own cookies with
 Select **Expand** in a portal's header on **Control UI → Portals** to let the portal
 fill the content area. The rail on the left stays as it is, expanded or collapsed;
 the page heading and the portal list step aside while the same preview stays
-mounted, so the app keeps its state. Select **Show all portals** or press `Escape`
-to return to the list. `Escape` typed inside the app belongs to the app, so use the
-button or move focus out of the frame first. On a phone the portal fills the
+mounted, so the app keeps its state. An expanded portal that is not pinned keeps a
+slim bar with its title, **Pin**, and **Show all portals**; select that button or
+press `Escape` to return to the list. `Escape` typed inside the app belongs to the
+app, so use the button or move focus out of the frame first. An expanded portal
+that is pinned shows only the app, edge to edge, with no bar and no close control;
+leave it through the rail. Messages such as a needed new tab or an unreachable app
+still appear in its place. On a phone the portal fills the
 screen below the normal top bar, and the navigation drawer opens as usual. On
 desktop, the chat side panel's portal options also offer **Expand**, which opens
 the Portals page.
@@ -208,10 +212,11 @@ as a newly pinned page does. It opens the portal expanded and is highlighted whi
 that portal is shown. Move and unpin it like any pinned page: drag it between other
 pins, or open its context menu (right-click, the context-menu key, or a long press)
 and choose **Move up**, **Move down**, or **Unpin**; the pin toggle in **More** also
-unpins it. Rail pins are personal preferences, kept in one saved order with the
+unpins it, as does **Unpin** on the Portals page. Rail pins are personal preferences, kept in one saved order with the
 other pins, and sync with your other preferences. A pin stays in its place on the
 rail while its portal is closed; opening it then shows that the portal is no longer
-available. A permanent portal pins by its config name, so the pin survives a port change.
+available, or, for a closed [permanent portal](#permanent-portals), offers **Reopen**.
+A permanent portal pins by its config name, so the pin survives a port change.
 
 The Portals page URL records the selection: `/portals?portal=<id>` selects a portal
 and `&view=expanded` expands it, so the link survives reloads and can be bookmarked.
@@ -271,10 +276,12 @@ Behavior:
 - **Existing callers.** Opening the same port through the `portal` tool or
   `portal.open` returns the permanent portal. Its title, description, and path come
   from config.
-- **Close.** Closing a permanent portal withdraws its link immediately, which keeps
-  the promise that closing revokes a shared link. It stays closed until the
-  Gateway restarts or someone opens that port again. The Portals page labels it
-  **Permanent** and names the close action accordingly. Remove the config entry to
+- **Close.** The Control UI asks before closing any portal. Closing a permanent
+  portal withdraws its link immediately, which keeps the promise that closing
+  revokes a shared link. It stays closed until the Gateway restarts or someone opens
+  that port again. The Portals page labels it **Permanent**, keeps listing it as
+  **Closed** after a close, and offers **Reopen**, which opens it again with a new
+  link without a restart; `portal.list` reports such entries under `closedPermanent`. Remove the config entry to
   make it an ordinary portal again. Declaring a portal permanent does not pin it to
   anyone's rail; each person pins it like any other portal.
 

@@ -1,4 +1,4 @@
-import type { PortalSummary } from "@openclaw/gateway-protocol";
+import type { ClosedPermanentPortal, PortalSummary } from "@openclaw/gateway-protocol";
 import type { JSX } from "@solidjs/web";
 import {
   Errored,
@@ -223,7 +223,8 @@ function PortalPreview(props: {
       aria-label={props.expanded ? props.portal.title : undefined}
       data-expanded={props.expanded ? "" : undefined}
     >
-      <Show when={props.expanded}>
+      {/* A pinned portal is a page of its own: no bar, so no Escape shortcut back to the list. */}
+      <Show when={props.expanded && !props.pinned}>
         <ExpandedKeys onRestore={() => props.onExpand?.(false)} />
       </Show>
       <Show when={embedded()}>
@@ -278,7 +279,9 @@ function PortalPreview(props: {
                   ? [
                       {
                         id: "expand",
-                        label: t("portalsPage.expand", { title: props.portal.title }),
+                        label: t("portalsPage.expand", {
+                          title: props.portal.title,
+                        }),
                         icon: (
                           <Icon name="sessionPanelExpand" class="portals-embedded__menu-icon" />
                         ),
@@ -352,24 +355,30 @@ function PortalPreview(props: {
           </Show>
         }
       >
-        <Show when={!embedded()}>
+        {/* Expanded and pinned: only the app, edge to edge; the rail and the Portals page unpin it.
+            Expanded and unpinned: title, Pin and the way back, nothing that closes the portal. */}
+        <Show when={!embedded() && !(props.expanded && props.pinned)}>
           <header class="portals-preview__header">
-            <Show when={props.expanded}>
+            <Show
+              when={props.expanded}
+              fallback={
+                <a
+                  class="portals-preview__url"
+                  href={portalUrl()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={displayUrl()}
+                >
+                  <span>{displayUrl()}</span>
+                  <Icon name="externalLink" />
+                  <span class="sr-only">{t("portalsPage.openNewTab")}</span>
+                </a>
+              }
+            >
               <span class="portals-preview__title" title={props.portal.title}>
                 <bdi>{props.portal.title}</bdi>
               </span>
             </Show>
-            <a
-              class="portals-preview__url"
-              href={portalUrl()}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={displayUrl()}
-            >
-              <span>{displayUrl()}</span>
-              <Icon name="externalLink" />
-              <span class="sr-only">{t("portalsPage.openNewTab")}</span>
-            </a>
             <Show when={props.onTogglePin}>
               <IconButton
                 class={["portals-preview__pin", { "portals-preview__pin--pinned": props.pinned }]}
@@ -388,19 +397,21 @@ function PortalPreview(props: {
                 onClick={() => props.onExpand?.(!props.expanded)}
               />
             </Show>
-            <IconButton
-              class="portals-preview__close"
-              icon="x"
-              label={t(
-                props.portal.permanent
-                  ? "portalsPage.closePermanentPortal"
-                  : "portalsPage.closePortal",
-                { title: props.portal.title },
-              )}
-              tooltip={false}
-              disabled={closeDisabled()}
-              onClick={() => void props.model.closePortal(props.portal)}
-            />
+            <Show when={!props.expanded}>
+              <IconButton
+                class="portals-preview__close"
+                icon="x"
+                label={t(
+                  props.portal.permanent
+                    ? "portalsPage.closePermanentPortal"
+                    : "portalsPage.closePortal",
+                  { title: props.portal.title },
+                )}
+                tooltip={false}
+                disabled={closeDisabled()}
+                onClick={() => void props.model.closePortal(props.portal)}
+              />
+            </Show>
           </header>
         </Show>
         <Show when={previewError()}>
@@ -419,7 +430,9 @@ function PortalPreview(props: {
                     <iframe
                       class="portals-preview__frame"
                       src={portalUrl()}
-                      title={t("portalsPage.previewTitle", { title: props.portal.title })}
+                      title={t("portalsPage.previewTitle", {
+                        title: props.portal.title,
+                      })}
                       referrerpolicy="no-referrer"
                       sandbox={PORTAL_FRAME_SANDBOX}
                     />
@@ -488,6 +501,35 @@ function PortalPreview(props: {
           </Loading>
         </Show>
       </Show>
+    </section>
+  );
+}
+
+/** A closed permanent portal: what happened and a one-click Reopen, also behind its rail pin. */
+function ClosedPortal(props: { model: PortalsModel; entry: ClosedPermanentPortal }) {
+  const state = () => props.model.state();
+  return (
+    <section class="portals-preview" aria-label={props.entry.title}>
+      <div class="portals-preview__notice" role="status">
+        <div class="portals-preview__notice-title">
+          {t("portalsPage.closedTitle", { title: props.entry.title })}
+        </div>
+        <p>{t("portalsPage.closedBody")}</p>
+        <Show when={state().reopenFailure}>
+          <InlineAlert tone="danger" role="alert">
+            {state().reopenFailure}
+          </InlineAlert>
+        </Show>
+        <button
+          class="btn primary"
+          type="button"
+          disabled={!state().canOpenPortal || state().reopeningName !== null}
+          onClick={() => void props.model.reopenPortal(props.entry)}
+        >
+          <Icon name="refresh" />
+          {t("portalsPage.reopen")}
+        </button>
+      </div>
     </section>
   );
 }
@@ -571,6 +613,18 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
         portal.id === (props.model.presentation().requestedPortalId ?? state().selectedPortalId),
     ),
   );
+  // The route's closed permanent portal, else the first one when no open portal is selected.
+  const selectedClosed = createMemo(() => {
+    if (selectedPortal()) {
+      return undefined;
+    }
+    const closed = state().closedPermanent;
+    const routePortalId = props.model.presentation().routePortalId;
+    return (
+      closed.find((entry) => entry.name === routePortalId) ??
+      (routePortalId ? undefined : closed[0])
+    );
+  });
   const application = useApplication();
   // The Portals page URL owns its selection and expanded state, so rail pins, links and Back
   // restore them. A permanent portal is addressed by its config name, as its rail pin is.
@@ -582,7 +636,9 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
     const presentation = props.model.presentation();
     const portal = selectedPortal();
     return Boolean(
-      presentation.expanded && portal && findPortal([portal], presentation.routePortalId),
+      presentation.expanded &&
+      ((portal && findPortal([portal], presentation.routePortalId)) ||
+        selectedClosed()?.name === presentation.routePortalId),
     );
   });
   const pinned = (portal: PortalSummary) =>
@@ -603,7 +659,10 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                 />
               </Show>
               <PortalReadiness model={props.model} readReady={readReady}>
-                <Show when={selectedPortal()} fallback={<EmptyState model={props.model} />}>
+                <Show
+                  when={selectedPortal() || selectedClosed()}
+                  fallback={<EmptyState model={props.model} />}
+                >
                   <section class={["portals-layout", { "portals-layout--expanded": expanded() }]}>
                     <Show when={!expanded()}>
                       <aside class="portals-rail" aria-label={t("portalsPage.listLabel")}>
@@ -612,11 +671,13 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                             <button
                               class={[
                                 "portals-rail__item",
-                                { active: portal().id === selectedPortal()!.id },
+                                {
+                                  active: portal().id === selectedPortal()?.id,
+                                },
                               ]}
                               type="button"
                               aria-current={
-                                portal().id === selectedPortal()!.id ? "true" : undefined
+                                portal().id === selectedPortal()?.id ? "true" : undefined
                               }
                               onClick={() => {
                                 props.model.selectPortal(portal());
@@ -627,7 +688,9 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                                 <bdi>{portal().title}</bdi>
                               </span>
                               <span class="portals-rail__port">
-                                {t("portalsPage.portLabel", { port: String(portal().port) })}
+                                {t("portalsPage.portLabel", {
+                                  port: String(portal().port),
+                                })}
                                 <Show when={portal().permanent}>
                                   <span
                                     class="portals-rail__permanent"
@@ -646,16 +709,58 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                             </button>
                           )}
                         </For>
+                        <For each={state().closedPermanent} keyed={(entry) => entry.name}>
+                          {(entry) => (
+                            <button
+                              class={[
+                                "portals-rail__item",
+                                "portals-rail__item--closed",
+                                {
+                                  active: entry().name === selectedClosed()?.name,
+                                },
+                              ]}
+                              type="button"
+                              aria-current={
+                                entry().name === selectedClosed()?.name ? "true" : undefined
+                              }
+                              onClick={() =>
+                                application.replace("portals", {
+                                  search: portalsRouteSearch({
+                                    portalId: entry().name,
+                                    expanded: false,
+                                  }),
+                                })
+                              }
+                            >
+                              <span class="portals-rail__title" title={entry().title}>
+                                <bdi>{entry().title}</bdi>
+                              </span>
+                              <span class="portals-rail__port">
+                                {t("portalsPage.portLabel", {
+                                  port: String(entry().port),
+                                })}
+                                <span class="portals-rail__permanent">
+                                  {t("portalsPage.closedLabel")}
+                                </span>
+                              </span>
+                            </button>
+                          )}
+                        </For>
                       </aside>
                     </Show>
-                    <PortalPreview
-                      model={props.model}
-                      portal={selectedPortal()!}
-                      expanded={expanded()}
-                      onExpand={(next) => showPortal(selectedPortal()!, next, next)}
-                      pinned={pinned(selectedPortal()!)}
-                      onTogglePin={() => props.model.togglePin(selectedPortal()!)}
-                    />
+                    <Show
+                      when={selectedPortal()}
+                      fallback={<ClosedPortal model={props.model} entry={selectedClosed()!} />}
+                    >
+                      <PortalPreview
+                        model={props.model}
+                        portal={selectedPortal()!}
+                        expanded={expanded()}
+                        onExpand={(next) => showPortal(selectedPortal()!, next, next)}
+                        pinned={pinned(selectedPortal()!)}
+                        onTogglePin={() => props.model.togglePin(selectedPortal()!)}
+                      />
+                    </Show>
                   </section>
                 </Show>
               </PortalReadiness>

@@ -228,6 +228,16 @@ openclaw-portals-page:not([embedded]) > .portals-layout--expanded {
   min-height: 0;
 }
 
+/* The unpinned expanded bar holds only the title and its two controls. */
+.portals-layout--expanded .portals-preview__title {
+  max-width: none;
+  flex: 1 1 auto;
+}
+
+.portals-rail__item--closed .portals-rail__title {
+  color: var(--muted);
+}
+
 .portals-preview__state {
   flex: 1;
   min-height: 480px;
