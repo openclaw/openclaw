@@ -11,8 +11,10 @@ vi.mock("../cron/active-jobs.js", () => ({
   getActiveCronJobCount: vi.fn(() => 2),
 }));
 
-vi.mock("../cron/service/active-run-cancellation.js", () => ({
+vi.mock("../cron/service/active-run-cancellation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cron/service/active-run-cancellation.js")>()),
   getSuspensionVisibleCronTaskRunCount: vi.fn(() => 4),
+  listCronRunHolders: vi.fn(() => ["job=a", "job=b"]),
 }));
 
 afterEach(() => {
@@ -51,6 +53,7 @@ it("filters completed chat entries while retaining persistence and watcher block
   const inspectors = createGatewayServerActiveWorkInspectors(context);
 
   expect(inspectors.getCronRuns?.()).toBe(5);
+  expect(inspectors.getCronRunHolders?.()).toEqual(["job=a", "job=b", "scheduler=1"]);
   expect(inspectors.getChatRuns?.()).toBe(1);
   expect(inspectors.getQueuedTurns?.()).toBe(2);
   expect(inspectors.getTerminalPersistence?.()).toBe(1);

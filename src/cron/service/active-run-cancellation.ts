@@ -1,7 +1,11 @@
 // Process-local cancellation handles for live cron task runs.
 
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
-import type { CronActiveJobMarker } from "../active-jobs.js";
+import {
+  isCronJobActive,
+  listActiveCronJobHolders,
+  type CronActiveJobMarker,
+} from "../active-jobs.js";
 
 const activeCronTaskRunsByRunId = new Map<
   string,
@@ -11,7 +15,10 @@ const settlingCronTaskRuns = new Map<Promise<unknown>, { retirementTimer?: NodeJ
 const activeCronTaskRunDrainWaiters = new Set<() => void>();
 // Restart drain may retire an abort-ignoring core after a bounded grace, but a
 // host snapshot must keep refusing readiness until that core actually settles.
-const suspensionVisibleCronTaskRuns = new Map<Promise<unknown>, string | undefined>();
+const suspensionVisibleCronTaskRuns = new Map<
+  Promise<unknown>,
+  { agentId?: string; jobId?: string; startedAtMs: number }
+>();
 const CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS = 60_000;
 
 function notifyActiveCronTaskRunDrainWaitersIfEmpty(): void {
@@ -100,9 +107,10 @@ export function trackActiveCronTaskRunSettlement(
   promise: Promise<unknown>,
   abortSignal?: AbortSignal,
   agentId?: string,
+  jobId?: string,
 ): void {
   settlingCronTaskRuns.set(promise, {});
-  suspensionVisibleCronTaskRuns.set(promise, agentId);
+  suspensionVisibleCronTaskRuns.set(promise, { agentId, jobId, startedAtMs: Date.now() });
   // Cancellation belongs to this core only; sibling jobs must remain drain-visible.
   const startSettlementGrace = () => startActiveCronTaskRunSettlementGrace(promise);
   abortSignal?.addEventListener("abort", startSettlementGrace, { once: true });
@@ -129,13 +137,30 @@ export function getSuspensionVisibleCronTaskRunCount(scope?: { agentId: string }
     return suspensionVisibleCronTaskRuns.size;
   }
   let count = 0;
-  for (const agentId of suspensionVisibleCronTaskRuns.values()) {
+  for (const { agentId } of suspensionVisibleCronTaskRuns.values()) {
     // An unclassified core cannot establish that an agent's filesystem is safe.
     if (!agentId || agentId === scope.agentId) {
       count += 1;
     }
   }
   return count;
+}
+
+/**
+ * Names the cron runs behind a suspension blocker. A run usually has both a marker and an
+ * unsettled core; a core is named only once its job's marker is gone.
+ */
+export function listCronRunHolders(nowMs = Date.now()): string[] {
+  const unmarkedCores = [...suspensionVisibleCronTaskRuns.values()].filter(
+    ({ jobId }) => !jobId || !isCronJobActive(jobId),
+  );
+  return [
+    ...listActiveCronJobHolders(nowMs),
+    ...unmarkedCores.map(
+      ({ jobId, agentId, startedAtMs }) =>
+        `task job=${jobId ?? "?"} agent=${agentId ?? "?"} age=${Math.round((nowMs - startedAtMs) / 1000)}s`,
+    ),
+  ];
 }
 
 /** Retires restart-drain bookkeeping without hiding still-running cores from suspension. */
