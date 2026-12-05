@@ -281,8 +281,8 @@ struct ChatComposerAddRows: Equatable {
 
     init(_ catalog: OpenClawChatComposerCapabilityCatalog) {
         self.settings = catalog.sessionSettingsAvailable
-        self.skills = self.settings && (!catalog.skillsAvailable || catalog.skills.contains(where: \.isUsable))
-        self.connectors = self.settings && (!catalog.connectorsAvailable || !catalog.connectors.isEmpty)
+        self.skills = self.settings && catalog.skillsAvailable && catalog.skills.contains(where: \.isUsable)
+        self.connectors = self.settings && catalog.connectorsAvailable && !catalog.connectors.isEmpty
     }
 }
 

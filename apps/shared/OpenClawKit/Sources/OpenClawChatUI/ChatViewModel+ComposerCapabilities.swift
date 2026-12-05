@@ -47,6 +47,12 @@ extension OpenClawChatViewModel {
     }
 
     var composerCapabilityCatalog: OpenClawChatComposerCapabilityCatalog {
+        guard self.composerCapabilityState.phase != .loading else { return OpenClawChatComposerCapabilityCatalog() }
+        return self.composerAddCatalog
+    }
+
+    /// The last read for this chat. Add can display it during a refresh, but it cannot authorize a change.
+    var composerAddCatalog: OpenClawChatComposerCapabilityCatalog {
         self.composerCapabilityOwnerMatches
             ? self.composerCapabilityState.catalog
             : OpenClawChatComposerCapabilityCatalog()
@@ -54,6 +60,10 @@ extension OpenClawChatViewModel {
 
     var composerAddRows: ChatComposerAddRows? {
         self.composerCapabilityOwnerMatches ? self.composerCapabilityState.addRows : nil
+    }
+
+    var composerAddLoadError: String? {
+        self.composerAddCatalog.loadFailureMessage
     }
 
     var composerCapabilityControlsAvailable: Bool {
@@ -94,8 +104,7 @@ extension OpenClawChatViewModel {
         self.composerCapabilityOwnerMatches && self.composerCapabilityState.phase == .loading
     }
 
-    /// A patch or reload is in flight. The catalog is empty while it reloads, so a view that stays
-    /// open across a change keeps its last state until this clears.
+    /// A switch keeps its pending value until the patch and its catalog refresh finish.
     var composerCapabilitiesBusy: Bool {
         self.composerCapabilityOwnerMatches &&
             (self.composerCapabilityState.phase == .loading || self.composerCapabilityState.isMutating)
@@ -262,7 +271,7 @@ extension OpenClawChatViewModel {
     }
 
     func composerToolEnabled(server: String, tool: String) -> Bool {
-        let catalogTool = self.composerCapabilityCatalog.connectors
+        let catalogTool = self.composerAddCatalog.connectors
             .first(where: { $0.name == server })?.tools
             .first(where: { $0.name == tool })
         guard let catalogTool, catalogTool.baseEnabled else { return false }
@@ -283,10 +292,12 @@ extension OpenClawChatViewModel {
         }
         self.composerCapabilityState.loadGeneration &+= 1
         let loadGeneration = self.composerCapabilityState.loadGeneration
-        if !self.composerCapabilityOwnerMatches { self.composerCapabilityState.addRows = nil }
+        if !self.composerCapabilityOwnerMatches {
+            self.composerCapabilityState.addRows = nil
+            self.composerCapabilityState.catalog = OpenClawChatComposerCapabilityCatalog()
+        }
         self.composerCapabilityState.ownerID = ownerID
         self.composerCapabilityState.phase = .loading
-        self.composerCapabilityState.catalog = OpenClawChatComposerCapabilityCatalog()
         self.composerCapabilityState.notice = nil
         self.composerCapabilityState.errorMessage = nil
         let target = self.currentModelPatchTarget()

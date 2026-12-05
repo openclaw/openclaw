@@ -85,9 +85,6 @@ struct ChatComposerAddSheet: View {
     @State private var detent: PresentationDetent?
     @State private var library = ChatRecentPhotosLibrary()
     @State private var selection = ChatRecentPhotoSelection()
-    /// A change reloads the catalog, which is empty meanwhile; the pages keep the last settled facts until it
-    /// settles, and the switch just flipped shows its new value.
-    @State private var settled: ChatComposerCapabilityFacts?
     @State private var pending: [String: Bool] = [:]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var fittedHeight: CGFloat?
@@ -99,10 +96,9 @@ struct ChatComposerAddSheet: View {
     }
 
     var body: some View {
-        let live = ChatComposerCapabilityFacts(self.viewModel)
         let busy = self.viewModel.composerCapabilitiesBusy
         let caps = ChatComposerCapabilityDisplay(
-            facts: busy ? (self.settled ?? live) : live,
+            facts: ChatComposerCapabilityFacts(self.viewModel),
             pending: self.pending,
             change: { key, isOn, toggle in
                 self.pending[key] = isOn
@@ -114,8 +110,11 @@ struct ChatComposerAddSheet: View {
         let typeSize = self.dynamicTypeSize
         let rows = self.viewModel.composerAddRows
         let supported = self.viewModel.supportsComposerCapabilities
-        let showsSkills = rows?.skills ?? supported
-        let showsConnectors = rows?.connectors ?? supported
+        // An initial read can return before the Gateway has a route. Its empty rows aren't a settled catalog.
+        let loading = supported && (rows == nil || (self.viewModel.composerCapabilitiesLoading &&
+                rows?.settings == false && self.viewModel.composerAddLoadError == nil))
+        let showsSkills = rows?.skills == true
+        let showsConnectors = rows?.connectors == true
         let showsReset = (rows?.settings ?? supported) && self.viewModel.composerToolOverrides.overrideCount > 0
         NavigationStack(path: self.$path) {
             List {
@@ -128,7 +127,16 @@ struct ChatComposerAddSheet: View {
                     self.actionRow("Files", systemImage: "folder", id: "files") { self.onClose(.files) }
                         .disabled(!self.isAttachmentInputEnabled)
                 }
-                if showsSkills || showsConnectors {
+                if loading {
+                    Section {
+                        LabeledContent {
+                            ProgressView().controlSize(.small)
+                        } label: {
+                            self.rowLabel("Use a skill", systemImage: "line.diagonal")
+                        }
+                        self.rowLabel("Connectors", systemImage: "powerplug")
+                    }
+                } else if showsSkills || showsConnectors {
                     Section {
                         if showsSkills {
                             NavigationLink(value: Route.skills) {
@@ -150,10 +158,26 @@ struct ChatComposerAddSheet: View {
                             .accessibilityIdentifier("chat-composer-add-connectors")
                         }
                     }
-                    // Use the same rows for the first read; they occupy their final space but aren't controls yet.
-                    .redacted(reason: rows == nil ? .placeholder : [])
-                    .disabled(!self.viewModel.composerCapabilityControlsAvailable)
-                    .accessibilityHidden(rows == nil)
+                }
+                if let error = self.viewModel.composerAddLoadError {
+                    Section {
+                        Button {
+                            Task { await self.viewModel.loadComposerCapabilities(force: true) }
+                        } label: {
+                            HStack {
+                                Text(verbatim: error).font(OpenClawChatTypography.settingsBody)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if self.viewModel.composerCapabilitiesLoading {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.clockwise").foregroundStyle(.secondary)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        }
+                        .disabled(self.viewModel.composerCapabilitiesLoading)
+                        .accessibilityIdentifier("chat-composer-add-retry")
+                    }
                 }
                 if showsBranches {
                     Section {
@@ -263,14 +287,8 @@ struct ChatComposerAddSheet: View {
             self.viewModel.statusStrip.surfaceDidOpen(OpenClawChatViewModel.addSheetSurface)
         }
         .onDisappear { self.viewModel.statusStrip.surfaceDidClose(OpenClawChatViewModel.addSheetSurface) }
-        .onChange(of: live, initial: true) { _, live in
-            if !self.viewModel.composerCapabilitiesBusy { self.settled = live }
-        }
         .onChange(of: busy) { _, busy in
-            if !busy {
-                self.settled = ChatComposerCapabilityFacts(self.viewModel)
-                self.pending = [:]
-            }
+            if !busy { self.pending = [:] }
         }
         .onChange(of: self.library.assets) { _, assets in
             // A photo that left the library, or a limited grant, can't stay marked.
@@ -1079,13 +1097,13 @@ private struct ChatComposerBranchesPage: View {
 // MARK: - Shared pieces
 
 /// What the capability pages draw: skills, connectors and tools, and whether each is on for this chat.
-struct ChatComposerCapabilityFacts: Equatable {
+struct ChatComposerCapabilityFacts {
     var catalog: OpenClawChatComposerCapabilityCatalog
     var on: [String: Bool] = [:]
 
     @MainActor
     init(_ viewModel: OpenClawChatViewModel) {
-        self.catalog = viewModel.composerCapabilityCatalog
+        self.catalog = viewModel.composerAddCatalog
         for skill in self.catalog.skills {
             self.on[Self.skill(skill.key)] = viewModel.composerSkillEnabled(skill)
         }
