@@ -73,7 +73,6 @@ import {
   getTranscriptState,
   resetThreadPresentation,
 } from "./components/chat-thread-interactions.ts";
-import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import { retainCreatedIncognitoComposerScope } from "./composer-persistence-state.ts";
 import {
   admitInitialChatTurn,
@@ -247,7 +246,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       return;
     }
     adoptedWorkContextAttachments.add(context);
-    void this.chatState.composerPersistence.restoring.then(() => {
+    void Promise.all([
+      this.chatState.composerPersistence.restoring,
+      import("./components/chat-work-context-attachment.ts"),
+    ]).then(([, { createChatWorkContextAttachment }]) => {
       if (this.state !== state || this.workContextAttachment !== context) {
         adoptedWorkContextAttachments.delete(context);
         return;

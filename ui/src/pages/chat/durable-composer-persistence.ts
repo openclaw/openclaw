@@ -1,4 +1,3 @@
-import { readChatWorkContext } from "../../../../src/chat/work-context.js";
 import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
 import type { ChatAttachment, DurableComposerDraftAttachment } from "../../lib/chat/chat-types.ts";
 import type {
@@ -85,16 +84,14 @@ export async function hydrateDurableComposerAttachments(
 ): Promise<ChatAttachment[]> {
   // No registry or URL ownership until the complete batch reaches a live owner.
   return Promise.all(
-    stored.map(async ({ blob, selectionAnnotation, workContext, ...metadata }) => {
+    stored.map(async ({ blob, selectionAnnotation, ...metadata }) => {
       const annotation = readChatSelectionAnnotation(selectionAnnotation);
-      const reference = readChatWorkContext(workContext);
       const source =
         blob.type === metadata.mimeType ? blob : blob.slice(0, blob.size, metadata.mimeType);
       return {
         ...metadata,
         id: generateAttachmentId(),
         ...(annotation ? { selectionAnnotation: annotation } : {}),
-        ...(reference ? { workContext: reference } : {}),
         dataUrl: await readBlobAsDataUrl(source),
       };
     }),
