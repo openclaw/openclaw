@@ -726,7 +726,7 @@ extension OpenClawSnapshotUITests {
             thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
     }
 
-    /// Provider accounts is the picker's last row; the composer can also offer a sign-in shortcut.
+    /// Accounts, top right in the picker, reads as Provider accounts; the composer can also offer a sign-in shortcut.
     func pickerSignInRow(in app: XCUIApplication) -> XCUIElement {
         self.openModelSheetFromMenu(in: app)
         let signIn = app.buttons.matching(NSPredicate(

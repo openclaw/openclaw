@@ -33,9 +33,11 @@ final class ChatCatalogUITests: XCTestCase {
         XCTAssertTrue(allModels.waitForExistence(timeout: 5), app.debugDescription)
         allModels.tap()
         // Search reaches every provider's models without opening each provider.
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
-        search.tap()
+        let searchButton = app.buttons["chat-model-picker-search"]
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 10), app.debugDescription)
+        searchButton.tap()
+        let search = app.textFields["chat-model-picker-search-field"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
         search.typeText("fixture")
         let unknownRow = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "chat-model-picker-model-catalog-proof/fixture")).firstMatch
@@ -45,7 +47,11 @@ final class ChatCatalogUITests: XCTestCase {
             format: "identifier BEGINSWITH %@", "chat-model-picker-model-anthropic/claude-fixture")).firstMatch
         XCTAssertTrue(authRequiredRow.waitForExistence(timeout: 10))
         XCTAssertFalse(authRequiredRow.isEnabled)
-        search.buttons["Clear text"].tap()
+        // Closing search brings the effort back; opening it again starts empty.
+        app.buttons["chat-model-picker-search-close"].tap()
+        XCTAssertTrue(searchButton.waitForExistence(timeout: 5))
+        searchButton.tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.typeText(model.id)
         let modelRow = app.buttons["chat-model-picker-model-\(model.provider)/\(model.id)"]
         XCTAssertTrue(modelRow.waitForExistence(timeout: 10), app.debugDescription)

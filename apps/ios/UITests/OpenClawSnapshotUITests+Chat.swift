@@ -413,6 +413,104 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "picker-\(appearance)-clawrouter")
     }
 
+    func testModelPickerSheetLight() throws {
+        try self.captureModelPickerSheet(appearance: "light", size: "default")
+    }
+
+    func testModelPickerSheetDark() throws {
+        try self.captureModelPickerSheet(appearance: "dark", size: "default")
+    }
+
+    func testModelPickerSheetAccessibilityText() throws {
+        try self.captureModelPickerSheet(
+            appearance: "light",
+            size: "ax3",
+            arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
+    }
+
+    /// The model sheet: the list, the floating search and effort bar, search open, and one provider's page.
+    private func captureModelPickerSheet(appearance: String, size: String, arguments: [String] = []) throws {
+        self.launchApp(
+            for: Self.chatScreenshotTarget,
+            appearance: appearance,
+            initialSidebarVisible: true,
+            additionalArguments: ["--openclaw-empty-chat-fixture", "--openclaw-provider-marks-fixture"] + arguments)
+        let app = try XCTUnwrap(self.app)
+        try self.startNewChatFromSidebar()
+        let model = app.buttons["chat-composer-inline-model"]
+        XCTAssertTrue(model.waitForExistence(timeout: 8))
+        // GPT-6.2 Astra offers levels and speed, so the bar shows both. Large text keeps the fixture's GPT-5.6.
+        if size == "default" {
+            let openAI = app.buttons["chat-model-picker-provider-openai"]
+            // The model menu sometimes misses the first tap while the draft takes focus.
+            for _ in 0..<2 where !openAI.exists {
+                model.tap()
+                self.openModelSheetFromMenu(in: app)
+                _ = openAI.waitForExistence(timeout: 5)
+            }
+            XCTAssertTrue(openAI.exists, app.debugDescription)
+            openAI.tap()
+            let astra = app.buttons["chat-model-picker-model-openai/gpt-6.2-astra"]
+            XCTAssertTrue(astra.waitForExistence(timeout: 5), app.debugDescription)
+            astra.tap()
+            self.waitForValue("GPT-6.2 Astra", of: model)
+        }
+        model.tap()
+        self.openModelSheetFromMenu(in: app)
+        let search = app.buttons["chat-model-picker-search"]
+        guard size == "default" else {
+            // Large text: the effort takes its own row and search becomes a labeled bar.
+            XCTAssertTrue(app.navigationBars["Model"].waitForExistence(timeout: 5), app.debugDescription)
+            sleep(1)
+            self.attachScreenshot(named: "sheet-\(appearance)-\(size)-root")
+            return
+        }
+        XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
+        let accounts = app.buttons["chat-model-sign-in"]
+        XCTAssertTrue(accounts.exists)
+        XCTAssertEqual(accounts.label, "Provider accounts")
+        let slider = app.sliders["chat-model-picker-effort-slider"]
+        XCTAssertTrue(slider.exists, app.debugDescription)
+        // The search button is a circle as tall as the effort capsule; large text gives it a labeled row.
+        if size == "default" {
+            XCTAssertEqual(search.frame.height, search.frame.width, accuracy: 1)
+        }
+        let routed = app.buttons["chat-model-picker-provider-clawrouter"]
+        if size == "default" { XCTAssertTrue(routed.waitForExistence(timeout: 3)) }
+        if routed.exists { XCTAssertNotNil((routed.value as? String)?.range(
+            of: #"^\d+ models?$"#,
+            options: .regularExpression)) }
+        self.attachScreenshot(named: "sheet-\(appearance)-\(size)-root")
+        if size == "default" {
+            let speed = app.buttons["chat-model-picker-speed"]
+            XCTAssertTrue(speed.exists, app.debugDescription)
+            speed.tap()
+            XCTAssertTrue(app.buttons["Ultrafast"].waitForExistence(timeout: 3), app.debugDescription)
+            XCTAssertTrue(app.buttons["Fast"].exists)
+            self.attachScreenshot(named: "sheet-\(appearance)-\(size)-speed")
+            app.buttons["Ultrafast"].tap()
+            XCTAssertTrue(app.buttons["Fast"].waitForNonExistence(timeout: 3))
+            XCTAssertEqual(speed.value as? String, "Ultrafast")
+            self.attachScreenshot(named: "sheet-\(appearance)-\(size)-ultrafast")
+        }
+        search.tap()
+        let field = app.textFields["chat-model-picker-search-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 3), app.debugDescription)
+        XCTAssertFalse(slider.exists)
+        field.typeText("gpt")
+        XCTAssertTrue(app.buttons["chat-model-picker-model-openai/gpt-6.2-astra"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["chat-model-picker-model-anthropic/claude-opus-5-5"].exists)
+        self.attachScreenshot(named: "sheet-\(appearance)-\(size)-search")
+        app.buttons["chat-model-picker-search-close"].tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 3))
+        XCTAssertTrue(slider.waitForExistence(timeout: 3))
+        guard size == "default" else { return }
+        routed.tap()
+        XCTAssertTrue(app.buttons["chat-model-picker-model-clawrouter/google/gemini-4-neon"]
+            .waitForExistence(timeout: 3))
+        self.attachScreenshot(named: "sheet-\(appearance)-\(size)-clawrouter")
+    }
+
     func testComposerModelMenuLight() throws {
         try self.captureComposerModelMenu(appearance: "light", size: "default")
     }

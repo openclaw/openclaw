@@ -22,6 +22,8 @@ public struct ChatModelPickerCatalog: Sendable, Equatable {
     public let favorites: [OpenClawChatModelChoice]
     public let recents: [OpenClawChatModelChoice]
     public let providers: [ChatModelProviderSection]
+    /// Each provider's model count, taken once from the grouping so a provider row reads a ready number.
+    public let modelCounts: [String: Int]
 
     /// The provider that serves a choice, for its mark and secondary text.
     public func provider(for choice: OpenClawChatModelChoice) -> ChatModelProviderSection? {
@@ -156,6 +158,7 @@ public final class ChatModelPickerStore {
     {
         let choices = choices.filter { $0.manualSelectionAllowed != false }
         let providers = self.providerSections(choices, defaultProvider: defaultProvider)
+        let modelCounts = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0.models.count) })
         let recents: [String] = if let current {
             providers.count > 1 ? [current] + recents.filter { $0 != current } : recents.filter { $0 != current }
         } else {
@@ -169,7 +172,8 @@ public final class ChatModelPickerStore {
             recents: Array(recent
                 .filter { $0.selectionID == current || $0.available != false }
                 .prefix(ChatModelPickerCatalog.maxRecents)),
-            providers: providers)
+            providers: providers,
+            modelCounts: modelCounts)
     }
 
     /// Models grouped by provider in catalog order; the default provider first, then by name.
