@@ -19,7 +19,7 @@ import { SystemPackageOwnershipError } from "../../infra/update-system-package-o
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isNodeOnlyUpdateInstallation } from "../../update/installation-identity.js";
-import { hasReleaseUpdateOwner, readTrial } from "../../update/store.js";
+import { hasReleaseUpdateOwner } from "../../update/store.js";
 import { formatCliCommand } from "../command-format.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { prepareResult, printResult } from "./progress.js";
@@ -117,16 +117,10 @@ export async function tryRunReleaseUpdateCommand(
           channelConfig.storedChannel === "dev" &&
           tagOverride === null));
     const owned = await hasReleaseUpdateOwner(env);
-    const trial = switching && owned ? await readTrial() : null;
     const releaseRoute =
       prepared.installKind === "git"
         ? prepared.requestedChannel === null || prepared.requestedChannel === "dev"
-        : prepared.installKind === "package" &&
-          (switching
-            ? !owned ||
-              (trial?.phase === "rolled-back" &&
-                getUpdateRun(trial.runId, { env })?.target.kind === "git")
-            : !isMainPackageTarget(tagOverride));
+        : prepared.installKind === "package" && (switching || !isMainPackageTarget(tagOverride));
     const legacyRoute = (resident: boolean) => {
       if (resident) {
         const channel = switching ? "dev" : opts.channel;
@@ -173,7 +167,6 @@ export async function tryRunReleaseUpdateCommand(
       firstDevSwitch: switching
         ? {
             devTarget,
-            previousRunId: trial?.runId,
             pkgOwnership: prepared.pkgOwnership,
             assertOptions: () => assertReleaseUpdateOptions(opts),
           }

@@ -27,7 +27,7 @@ import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js"
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
-import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
+import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type {
   FinishUpdateRunInput,
   UpdateRunPhase,
@@ -122,7 +122,6 @@ export async function prepareUpdate(params: {
   runningRoot: string;
   firstDevSwitch?: {
     devTarget?: DevUpdateTarget;
-    previousRunId?: string;
     pkgOwnership: SystemPackageOwnershipInspection;
     start: (runId: string) => Promise<string>;
   };
@@ -298,14 +297,20 @@ export async function prepareUpdate(params: {
       }
       let destination = install;
       if (params.firstDevSwitch) {
+        if (install.kind !== "package") {
+          return await fail(
+            "installation-mismatch",
+            "A first switch to dev must start from a package installation.",
+          );
+        }
         if (
-          install.kind !== "package" ||
-          trial?.runId !== params.firstDevSwitch.previousRunId ||
-          (serving.selection && trial?.phase !== "rolled-back")
+          serving.selection &&
+          (trial?.phase !== "rolled-back" ||
+            (await getUpdateRunAsync(trial.runId, { env }))?.target.kind !== "git")
         ) {
           return await fail(
             "installation-mismatch",
-            "The serving installation changed before target selection. Run the update again.",
+            "The resident launcher owns this installation. Only a rolled-back switch from a package to Git can be retried here. The installation was not switched.",
           );
         }
         const dir = resolveGitInstallDir();

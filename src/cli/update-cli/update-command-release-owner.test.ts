@@ -168,7 +168,6 @@ async function converted(relativeSlot = "openclaw") {
 }
 
 it.each([
-  [{ channel: "dev" }, "package", "openclaw"],
   [{ tag: "main" }, "package", "openclaw"],
   [{ channel: "stable" }, "git", "lib/node_modules/openclaw"],
 ] as const)(

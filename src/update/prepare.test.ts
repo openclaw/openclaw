@@ -216,6 +216,52 @@ describe("release preparation", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps a converted package on its resident owner (package rollback: %s)",
+    async (rollback) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const prefix = resolvePrefix();
+      const selected = path.join(prefix, "releases", "resident", "openclaw");
+      await fs.mkdir(selected, { recursive: true });
+      await fs.writeFile(
+        path.join(selected, "package.json"),
+        JSON.stringify({ name: "openclaw", version: VERSION }),
+      );
+      await switchLink(selected);
+      vi.spyOn(updateShared, "resolveUpdateRoot").mockResolvedValue(selected);
+      vi.spyOn(updateShared, "ensureGitCheckout").mockRejectedValue(
+        new Error("unexpected checkout"),
+      );
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        if (rollback) {
+          const run = await createUpdateRunAsync({ trigger: "cli", target: { kind: "package" } });
+          await writeTrial({
+            v: 2,
+            phase: "rolled-back",
+            runId: run.runId,
+            previous: selected,
+            target: "releases/failed/openclaw",
+            version: VERSION,
+            createdAt: Date.now(),
+            attempts: 2,
+          });
+        }
+        const trial = await readTrial();
+        const opts = { channel: "dev", yes: true, restart: false };
+        await expect(
+          tryRunReleaseUpdateCommand(opts, await prepareUpdateCommand(opts)),
+        ).rejects.toThrow("resident launcher");
+        expect(await readTrial()).toEqual(trial);
+        expect(await listUpdateRunsAsync()).toHaveLength(rollback ? 1 : 0);
+        expect((await readUpdateChannelConfig(false)).storedChannel).not.toBe("dev");
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    },
+  );
+
   it("prepares the first dev switch with the serving package as its rollback target", async () => {
     const schemas = { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION };
     const { checkout, sha } = await repository(false, ">=1", true, schemas, undefined, VERSION);
