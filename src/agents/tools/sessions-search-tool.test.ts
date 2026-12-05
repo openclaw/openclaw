@@ -152,6 +152,92 @@ function expectSearch(
 
 describe("sessions_search tool", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  it("delegates channel searches to the indexed Gateway recall owner", async () => {
+    const requester = "agent:main:slack:channel:c111:thread:1.001";
+    const requests: CallGatewayRequest[] = [];
+    const tool = createSessionsSearchTool({
+      config: { tools: { sessions: { visibility: "channel" } } },
+      agentSessionKey: requester,
+      callGateway: async <T = Record<string, unknown>>(request: CallGatewayRequest): Promise<T> => {
+        requests.push(request);
+        return { results: [hit({ sessionKey: requester })] } as T;
+      },
+    });
+
+    await expect(
+      tool.execute("channel-indexed-recall", { query: "context" }),
+    ).resolves.toMatchObject({
+      details: { results: [expect.objectContaining({ sessionKey: requester })] },
+    });
+    expect(requests).toEqual([
+      expect.objectContaining({
+        method: "sessions.search",
+        params: expect.objectContaining({
+          query: "context",
+          recall: expect.objectContaining({
+            requesterAgentId: "main",
+            requesterSessionKey: requester,
+            visibility: "channel",
+          }),
+        }),
+      }),
+    ]);
+  });
+
+  it("revalidates targeted channel authority once before transcript search", async () => {
+    const requester = "agent:main:slack:channel:c111:thread:3.001";
+    const sibling = "agent:main:slack:channel:c111:thread:3.002";
+    const store = path.join(tempDirs.make("openclaw-channel-search-admission-"), "sessions.sqlite");
+    replaceSessionEntrySync(
+      { storePath: store, sessionKey: requester },
+      { sessionId: "requester-session", updatedAt: 1 },
+    );
+    replaceSessionEntrySync(
+      { storePath: store, sessionKey: sibling },
+      { sessionId: "sibling-session", updatedAt: 1 },
+    );
+    const row = (key: string, sessionId: string, to: string) => ({
+      key,
+      agentId: "main",
+      sessionId,
+      chatType: "channel" as const,
+      space: "t111",
+      origin: { provider: "slack", chatType: "channel" as const },
+      deliveryContext: { channel: "slack", accountId: "default", to },
+    });
+    const requesterRow = row(requester, "requester-session", "channel:c111");
+    const admittedSibling = row(sibling, "sibling-session", "channel:c111");
+    const reassignedSibling = row(sibling, "sibling-session", "channel:c222");
+    let targetDescriptions = 0;
+    const requests: CallGatewayRequest[] = [];
+    const tool = createSessionsSearchTool({
+      config: { session: { store }, tools: { sessions: { visibility: "channel" } } },
+      agentSessionKey: requester,
+      callGateway: async <T = Record<string, unknown>>(request: CallGatewayRequest): Promise<T> => {
+        requests.push(request);
+        if (request.method === "sessions.resolve") {
+          return { key: sibling } as T;
+        }
+        if (request.method === "sessions.describe") {
+          const key = (request.params as { key?: string }).key;
+          if (key === sibling) {
+            targetDescriptions += 1;
+            return {
+              session: targetDescriptions === 1 ? admittedSibling : reassignedSibling,
+            } as T;
+          }
+          return { session: requesterRow } as T;
+        }
+        throw new Error("transcript search must not start after admission is withdrawn");
+      },
+    });
+
+    await expect(
+      tool.execute("targeted-channel-search-admission", { query: "context", sessionKey: sibling }),
+    ).rejects.toThrow();
+    expect(requests.some((request) => request.method === "sessions.search")).toBe(false);
+    expect(targetDescriptions).toBe(2);
+  });
 
   it.each([
     { elapsed: 4999, fails: false },

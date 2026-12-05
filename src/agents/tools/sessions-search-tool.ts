@@ -279,6 +279,8 @@ export function createSessionsSearchTool(opts?: {
               key: string;
               requesterOwned: boolean;
               expectedSessionId?: string;
+              revalidateCurrent?: () => Promise<void>;
+              admissionIdentities?: string[];
             }
           | undefined;
         if (requestedSessionKey) {
@@ -364,6 +366,8 @@ export function createSessionsSearchTool(opts?: {
           if (access.expectedSessionId) {
             sessionTarget.expectedSessionId = access.expectedSessionId;
           }
+          sessionTarget.revalidateCurrent = access.revalidateCurrent;
+          sessionTarget.admissionIdentities = access.admissionIdentities;
         }
         const runSearch = () =>
           gatewayCall<{
@@ -400,15 +404,18 @@ export function createSessionsSearchTool(opts?: {
           });
         let result: Awaited<ReturnType<typeof runSearch>>;
         try {
-          result = sessionTarget?.expectedSessionId
-            ? await runWithScopedSessionAccess({
-                cfg,
-                agentId: sessionTarget.agentId,
-                expectedSessionId: sessionTarget.expectedSessionId,
-                targetSessionKey: sessionTarget.key,
-                run: runSearch,
-              })
-            : await runSearch();
+          result =
+            sessionTarget?.expectedSessionId || sessionTarget?.revalidateCurrent
+              ? await runWithScopedSessionAccess({
+                  cfg,
+                  agentId: sessionTarget.agentId,
+                  expectedSessionId: sessionTarget.expectedSessionId,
+                  revalidateCurrent: sessionTarget.revalidateCurrent,
+                  admissionIdentities: sessionTarget.admissionIdentities,
+                  targetSessionKey: sessionTarget.key,
+                  run: runSearch,
+                })
+              : await runSearch();
         } catch (error) {
           if (
             error instanceof GatewayProtocolRequestTimeoutError ||
