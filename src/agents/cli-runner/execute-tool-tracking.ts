@@ -43,6 +43,7 @@ import {
 } from "../embedded-agent-tool-media.js";
 import type { McpConnectAction } from "../mcp-connect-action.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { isTrustedToolExecutionPreflightError } from "../tool-execution-error.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
 import { captureCliMcpStartup } from "./completion-mcp-startup.js";
@@ -427,12 +428,16 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         inFlightPreparedMessagingCalls.delete(call);
       },
       onToolCallResult: (call) => {
+        // A trusted preflight failure (missing secret, invalid input) ran no network request.
+        const trustedPreflightFailure =
+          call.outcome !== "blocked" && isTrustedToolExecutionPreflightError(call.result);
         const terminalOutcome: Deadline.CliToolTerminalOutcome =
           call.outcome === "blocked"
             ? { outcome: call.outcome, deniedReason: call.deniedReason }
             : {
                 outcome: call.outcome,
                 resultContentSource: getInternalToolResultContentSource(call.result),
+                ...(trustedPreflightFailure ? { trustedPreflightFailure } : {}),
               };
         if (terminalOutcome.resultContentSource) {
           context.params.onToolResultTaint?.();
@@ -450,6 +455,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           !context.params.isolatedCompletion &&
           !context.params.abortSignal?.aborted &&
           (call.outcome === "completed" || call.outcome === "failed") &&
+          !trustedPreflightFailure &&
           context.resultContentSourceByToolName?.get(toolName) === "network"
         ) {
           getRunTurnTaintOwner(context.params.admittedRunContext?.operationalRunInstance)?.observe({
