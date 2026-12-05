@@ -85,12 +85,14 @@ struct ChatRowSpacing {
             guard before != after else { continue }
             let frames = (previous.group.runID != nil ? Self.runFrameInset : 0) +
                 (cell.group.runID != nil ? Self.runFrameInset : 0)
-            self.tops[cell.id] = 18 - Self.half - frames
+            let gap: CGFloat = before != "agent" && after == "agent" ? 32 : 18
+            self.tops[cell.id] = gap - Self.half - frames
         }
     }
 
-    func top(_ cell: ChatAssistantListCell) -> CGFloat {
-        cell.joinsAbove ? 0 : self.tops[cell.id] ?? Self.half
+    func top(_ cell: ChatAssistantListCell, workingOnly: Bool) -> CGFloat {
+        // The standalone working control centers its label in a taller tap target.
+        cell.joinsAbove ? 0 : (self.tops[cell.id] ?? Self.half) - (workingOnly ? 3 : 0)
     }
 
     func bottom(_ cell: ChatAssistantListCell) -> CGFloat {

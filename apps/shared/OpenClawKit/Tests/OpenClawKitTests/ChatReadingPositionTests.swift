@@ -33,10 +33,11 @@ struct ChatReadingPositionTests {
 
     // MARK: Streaming
 
-    @Test func `streaming while following pins the bottom edge in the same pass`() {
+    @Test func `opening history at the bottom follows the next reply`() {
         var policy = ChatReadingPolicy()
-        #expect(Self.layout(&policy, Self.geometry(offset: 400, content: 1000)) == nil)
-        #expect(Self.layout(&policy, Self.geometry(offset: 400, content: 1100)) ==
+        let row = Self.row(Self.key(), y: 400)
+        #expect(Self.layout(&policy, Self.geometry(offset: 400, content: 1000), top: row) == nil)
+        #expect(Self.layout(&policy, Self.geometry(offset: 400, content: 1100), rows: [row]) ==
             ChatReadingWrite(y: 500, reason: .follow))
     }
 
@@ -72,7 +73,7 @@ struct ChatReadingPositionTests {
 
     // MARK: Send
 
-    @Test func `send with the keyboard up follows the new message at the bottom`() {
+    @Test func `explicit navigation to latest reaches the bottom`() {
         var policy = ChatReadingPolicy()
         policy.readerSettled(Self.geometry(offset: 0, content: 2000), topRow: nil)
         policy.setMode(.latest)
@@ -80,18 +81,18 @@ struct ChatReadingPositionTests {
             ChatReadingWrite(y: 1400, reason: .follow))
     }
 
-    @Test func `send with the keyboard down puts the new turn's top at 18 percent`() {
+    @Test func `an explicit turn target sits above the composer`() {
         var policy = ChatReadingPolicy()
         let turnID = UUID()
         let turn = Self.row(.cell(.row(turnID)), y: 1200, height: 100)
         policy.setMode(.turn(turnID))
         // Not laid out yet: wait for the pass that places it.
         #expect(Self.layout(&policy, Self.geometry(offset: 0, content: 2000)) == nil)
-        // 1200 - (600 - 100) * 0.18
+        // Row bottom plus space for activity, less viewport height.
         #expect(Self.layout(&policy, Self.geometry(offset: 0, content: 2000), rows: [turn]) ==
-            ChatReadingWrite(y: 1110, reason: .turn))
+            ChatReadingWrite(y: 796, reason: .turn))
         // The reply growing below keeps it there without another write.
-        #expect(Self.layout(&policy, Self.geometry(offset: 1110, content: 2400), rows: [turn]) == nil)
+        #expect(Self.layout(&policy, Self.geometry(offset: 796, content: 2400), rows: [turn]) == nil)
     }
 
     @Test func `a turn near the end is clamped to the bottom until the reply fills in`() {
@@ -277,10 +278,14 @@ struct ChatReadingPositionTests {
         #expect(policy.mode == .latest)
         #expect(Self.layout(&policy, Self.geometry(offset: 1000, content: 2000)) == nil)
         let duration = policy.jump?.duration ?? 0
-        let midway = policy.jumpFrame(Self.geometry(offset: 1000, content: 2000), elapsed: duration / 2)
-        #expect(midway == ChatReadingWrite(y: 1350, reason: .jump))
+        // A first display tick cannot teleport by a line. Halfway, smoothstep has covered half the distance.
+        let first = policy.jumpFrame(Self.geometry(offset: 1000, content: 2000), elapsed: duration / 20)
+        let firstY = first?.y ?? 1000
+        #expect(firstY > 1000 && firstY < 1004)
+        let midway = policy.jumpFrame(Self.geometry(offset: firstY, content: 2000), elapsed: duration / 2)
+        #expect(abs((midway?.y ?? 0) - 1200) < 0.01)
         // The reply grew 100 pt mid-glide: the glide lands on the new end.
-        #expect(policy.jumpFrame(Self.geometry(offset: 1350, content: 2100), elapsed: duration) ==
+        #expect(policy.jumpFrame(Self.geometry(offset: 1200, content: 2100), elapsed: duration) ==
             ChatReadingWrite(y: 1500, reason: .jump))
         #expect(policy.jump == nil)
         #expect(Self.layout(&policy, Self.geometry(offset: 1490, content: 2100)) ==

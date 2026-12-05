@@ -15,6 +15,51 @@ struct ChatAssistantListCell: Identifiable {
     let joinsAbove: Bool
     let joinsBelow: Bool
 
+    #if os(iOS)
+    /// The live tail has a place for its last tool receipt. Filling it resizes a cell instead
+    /// of inserting one above the working line and making List re-estimate history under a drag.
+    struct LiveEnd {
+        var history: ArraySlice<ChatAssistantListCell>
+        var receipt: ChatAssistantListCell?
+        var live: ChatAssistantListCell?
+        var settledAnswer: ChatAssistantListCell?
+
+        /// A result replaces the working label in the same row. Words or a subsequent call
+        /// get a separate row below the receipt; don't leave the old Running label there.
+        func slots(
+            hasAnswer: Bool,
+            hasPendingTool: Bool) -> (activity: ChatAssistantListCell?, tail: ChatAssistantListCell?)
+        {
+            if let settledAnswer { return (self.receipt, settledAnswer) }
+            let needsTail = hasAnswer || (self.receipt != nil && hasPendingTool)
+            return (self.receipt ?? (needsTail ? nil : self.live), needsTail ? self.live : nil)
+        }
+
+        init(_ cells: [ChatAssistantListCell], runID: String?, settlingRunID: String? = nil) {
+            self.history = cells[...]
+            if self.history.last?.id == .live {
+                self.live = self.history.popLast()
+            }
+            // The durable answer can precede the end of the working indicator. Keep it
+            // in the answer slot on both updates instead of moving it through history.
+            if let settlingRunID, case let .row(.message(message))? = self.history.last?.part,
+               message.isCompletedReply, message.workRunID == settlingRunID
+            {
+                self.settledAnswer = self.history.popLast()
+            }
+            guard self.live != nil || self.settledAnswer != nil, let runID, let last = self.history.last,
+                  last.part?.runID == runID,
+                  case let .row(row) = last.part else { return }
+            switch row {
+            case let .message(message) where message.isActivityRow: break
+            case let .completedWork(work) where work.isActivityRun: break
+            default: return
+            }
+            self.receipt = self.history.popLast()
+        }
+    }
+    #endif
+
     private static func rowID(_ row: ChatTranscriptRow) -> ID {
         #if os(iOS)
         if case let .completedWork(work) = row, work.isActivityRun, let first = work.messages.first,

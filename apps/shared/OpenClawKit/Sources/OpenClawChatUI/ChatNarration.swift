@@ -7,7 +7,7 @@ struct ChatNarration {
         let runID: String
         let itemID: String?
         let eventID: String
-        let followingCallID: String?
+        var followingCallID: String?
         let sequence: Int?
         let message: OpenClawChatMessage
     }
@@ -45,7 +45,7 @@ struct ChatNarration {
             runID: event.runId,
             itemID: key,
             eventID: event.id,
-            followingCallID: nil,
+            followingCallID: previous?.followingCallID,
             sequence: event.seq,
             message: message)
         if let index {
@@ -68,6 +68,16 @@ struct ChatNarration {
             runID: runID, itemID: nil, eventID: tool.id, followingCallID: tool.id, sequence: nil, message: message))
     }
 
+    mutating func recordFollowingTool(_ event: OpenClawAgentEventPayload) {
+        guard event.data["phase"]?.stringValue == "start", let id = event.data["toolCallId"]?.stringValue,
+              let sequence = event.seq else { return }
+        for index in self.segments.indices where self.segments[index].runID == event.runId &&
+            self.segments[index].followingCallID == nil && self.segments[index].sequence.map({ $0 < sequence }) == true
+        {
+            self.segments[index].followingCallID = id
+        }
+    }
+
     func projecting(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
         var result = messages
         for segment in self.segments {
@@ -85,7 +95,14 @@ struct ChatNarration {
                     ($0.transcriptRunID == segment.runID || $0.idempotencyKey == "\(segment.runID):user")
             }
             let start = owner.map { result.index(after: $0) } ?? result.startIndex
-            let index = segment.message.timestamp.flatMap { timestamp in
+            // The push contains only the call, dated to the start of its provider message. Its event
+            // followed the sealed preamble; the older receipt timestamp must not invert those rows.
+            let following = segment.followingCallID.flatMap { id in
+                result[start...].firstIndex { message in
+                    message.workRunID == segment.runID && message.content.contains { $0.isToolCall && $0.id == id }
+                }
+            }
+            let index = following ?? segment.message.timestamp.flatMap { timestamp in
                 result[start...].firstIndex { ($0.timestamp.map { $0 > timestamp }) == true }
             } ?? result.endIndex
             result.insert(segment.message, at: index)
@@ -158,9 +175,12 @@ extension OpenClawChatViewModel {
     }
 
     func handleAgentNarration(_ event: OpenClawAgentEventPayload) {
-        guard event.stream == "item", event.data["kind"]?.value as? String == "preamble",
-              self.ownsLiveTelemetryRun(event.runId)
-        else { return }
+        guard event.stream == "item", self.ownsLiveTelemetryRun(event.runId) else { return }
+        if event.data["kind"]?.stringValue == "tool" {
+            self.narration.recordFollowingTool(event)
+            return
+        }
+        guard event.data["kind"]?.stringValue == "preamble" else { return }
         // Live commentary supersedes older idle snapshots; replay must not
         // invalidate the history response that owns its own adoption.
         if !self.isApplyingRunSnapshot { self.invalidateRunSnapshots() }

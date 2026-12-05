@@ -30,6 +30,7 @@ public struct OpenClawChatView: View {
     #if os(iOS)
     @State private var projectedHistory = ChatTranscriptPresentation.History()
     @State private var listHistory = ChatAssistantListCell.History()
+    @State private var answerStatusRoom: (run: String, height: CGFloat)?
     @State private var readerHistorySnapshot: ChatReaderHistorySnapshot?
     @State private var olderHistory = ChatOlderHistoryReader()
     #endif
@@ -363,7 +364,12 @@ extension OpenClawChatView {
             dictationControl: self.dictationControl,
             voiceNoteControl: self.voiceNoteControl,
             focusRequest: self.composerFocusRequest,
-            resolveInputModel: self.resolveComposerModel)
+            resolveInputModel: self.resolveComposerModel,
+            onTouchSend: {
+                #if os(iOS)
+                self.scroll.readingPosition.composerWillSend()
+                #endif
+            })
     }
 
     #if !os(iOS)
@@ -412,9 +418,8 @@ extension OpenClawChatView {
         guard self.scroll.isAtLiveEdge != isAtLiveEdge else { return }
         self.scroll.isAtLiveEdge = isAtLiveEdge
         #if os(iOS)
-        self.scroll.hasNewerContentBelow = !isAtLiveEdge
-        #endif
-        #if !os(iOS)
+        self.scroll.hasNewerContentBelow = !isAtLiveEdge && self.scroll.followTarget != .latest
+        #else
         guard self.hasPerformedInitialScroll else { return }
         if isAtLiveEdge, !self.scroll.isUserScrolling, !self.isFollowingTurn, self.searchMessageID == nil {
             self.scroll.followTarget = .latest
@@ -442,11 +447,7 @@ extension OpenClawChatView {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())
-                Color.clear
-                    .frame(height: Layout.messageListPaddingBottom + 1)
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                ChatNativeTranscriptFooter()
             }
             .listStyle(.plain)
             .contentMargins(.top, 6, for: .scrollContent)
@@ -455,7 +456,6 @@ extension OpenClawChatView {
             .environment(\.defaultMinListRowHeight, 0)
             .environment(\.openClawCompletedMarkdownCache, self.completedMarkdown)
             .environment(\.openClawReadingPosition, self.scroll.readingPosition)
-            .modifier(ChatWorkingLineExit(self.showsWorkingIndicator, answer: self.hasVisibleStreamingAssistantText))
             .chatOlderHistoryTrigger(
                 self.olderHistory,
                 viewModel: self.viewModel,
@@ -506,7 +506,7 @@ extension OpenClawChatView {
                 #if !os(iOS)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 #endif
-                .modifier(ChatScrollFollowAnchorModifier(scroll: self.scroll))
+                .modifier(ChatScrollFollowAnchorModifier(scroll: self.scroll, viewModel: self.viewModel))
                 // Lazy row sizing can cross the threshold repeatedly within one layout. Observe the
                 // distance so a coalesced update still reconciles the stored live-edge state.
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
@@ -591,13 +591,17 @@ extension OpenClawChatView {
             guard self.hasPerformedInitialScroll, self.searchMessageID == nil else { return }
             self.readerHistorySnapshot = nil
             self.scroll.hasNewerContentBelow = false
-            // The sent message rests just above the composer until the reply outgrows the room under it.
+            // Sending returns to the live edge; a later scroll away belongs to the reader.
+            self.answerStatusRoom = nil
             self.scroll.readingPosition.turnSent(
-                in: self.viewModel.transcriptMessages,
-                keyboardUp: self.isKeyboardVisible)
+                in: self.viewModel.transcriptMessages, dismissingKeyboard: self.isKeyboardVisible)
+            self.dismissKeyboardIfNeeded()
         }
         .onChange(of: self.showsWorkingIndicator && !self.hasVisibleStreamingAssistantText, initial: true) {
             self.scroll.readingPosition.workingRowOnly = $1
+        }
+        .onChange(of: self.hasVisibleStreamingAssistantText, initial: true) {
+            self.scroll.readingPosition.hasStreamingWords = $1
         }
         .onChange(of: self.viewModel.timelineRevision) { [snapshot = self.readerHistorySnapshot] _, revision in
             // Sending can release pinned history in the same update. Only navigate using the
@@ -612,12 +616,10 @@ extension OpenClawChatView {
         #endif
         #if canImport(UIKit) && !os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { _ in
-            self.scroll.isKeyboardTransitioning = true
-            self.scroll.readingPosition.keyboardFrameChanged()
+            self.scroll.readingPosition.keyboardFrameChanged(transitioning: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidChangeFrameNotification)) { _ in
-            self.scroll.isKeyboardTransitioning = false
-            self.scroll.readingPosition.keyboardFrameChanged()
+            self.scroll.readingPosition.keyboardFrameChanged(transitioning: false)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             self.isKeyboardVisible = true
@@ -631,6 +633,7 @@ extension OpenClawChatView {
     private func resetTranscriptSession() {
         #if os(iOS)
         self.completedMarkdown = ChatCompletedMarkdownCache()
+        self.answerStatusRoom = nil
         self.readerHistorySnapshot = nil
         self.olderHistory.reset()
         self.scroll.isKeyboardTransitioning = false
@@ -723,35 +726,27 @@ extension OpenClawChatView {
 
         #if os(iOS)
         let runs = Set(self.viewModel.liveAdvertisedRunIDs).union(self.viewModel.liveLocalRunIDs)
+        let liveRun = runs.count == 1 ? runs.first : nil
         let cells = self.listHistory.project(
             rows: transcript.rows,
             model: self.viewModel,
-            liveRunID: runs.count == 1 ? runs.first : nil,
+            liveRunID: liveRun,
             hasLive: self.showsWorkingIndicator || self.hasVisibleStreamingAssistantText,
             search: self.isSearchPresented)
-        let spacing = ChatRowSpacing(cells, peers: inputs.peers)
-        ForEach(cells) { cell in
-            let bottom = spacing.bottom(cell)
-            let working = cell.id == .live && self.showsWorkingIndicator
-            Group {
-                if cell.group.runID != nil {
-                    ChatAssistantRunFrame(
-                        showsAssistantAvatar: self.showsAssistantAvatars,
-                        joinsAbove: cell.joinsAbove,
-                        joinsBelow: cell.joinsBelow)
-                    {
-                        self.listCellContent(cell, transcript: transcript, inputs: inputs)
-                    }
-                } else {
-                    self.listCellContent(cell, transcript: transcript, inputs: inputs)
-                }
-            }
-            .padding(.top, spacing.top(cell))
-            // A List clips hit testing at the cell edge. Give the live control the existing bottom margin.
-            .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
-            .background(ChatReadingRowMarker(
-                key: ChatReadingRowKey(cell), owner: self.scroll.readingPosition, isLiveAnswer: cell.id == .live))
-            .environment(\.openClawReadingAnswerRun, ChatReadingRowKey(cell).answerRun)
+        ChatNativeTranscriptRows(
+            end: ChatAssistantListCell.LiveEnd(
+                cells,
+                runID: liveRun ?? self.answerStatusRoom?.run,
+                settlingRunID: self.hasVisibleStreamingAssistantText ? nil : self.answerStatusRoom?.run),
+            spacing: ChatRowSpacing(cells, peers: inputs.peers),
+            readingPosition: self.scroll.readingPosition,
+            showsAvatar: self.showsAssistantAvatars,
+            showsWorking: self.showsWorkingIndicator,
+            statusRoom: self.answerStatusRoom,
+            hasAnswer: self.hasVisibleStreamingAssistantText,
+            hasPendingTool: liveRun.flatMap { inputs.liveToolCalls[$0] }?.contains { !$0.isComplete } == true)
+        { cell in
+            self.listCellContent(cell, transcript: transcript, inputs: inputs)
         }
         #else
         self.groupRows(shownGroups, transcript: transcript)
@@ -897,7 +892,7 @@ extension OpenClawChatView {
         }
         // Below the words, where the finished turn's recap appears: above them, its removal
         // shifted the whole reply up as the final row replaced the live bubble.
-        ChatRunStatusContent {
+        ChatRunStatusContent(working: self.showsWorkingIndicator, answer: self.hasVisibleStreamingAssistantText) {
             if self.showsWorkingIndicator {
                 #if os(iOS)
                 let run = self.viewModel.liveUsageRunID
@@ -911,6 +906,11 @@ extension OpenClawChatView {
                     status: self.viewModel.runWorkingLabel,
                     toolLabel: pending?.stepTitle(chatName: name),
                     openTools: run.flatMap { id in items.isEmpty ? nil : { self.selectedWork = .run(id, items) } })
+                    .onGeometryChange(for: CGFloat.self) { geometry in
+                        self.hasVisibleStreamingAssistantText ? geometry.size.height : 0
+                    } action: { height in
+                        if let run, height > 0 { self.answerStatusRoom = (run, height) }
+                    }
                     .id(self.viewModel.workingIndicatorIdentity)
                 #else
                 ChatTypingIndicatorBubble(
@@ -1254,7 +1254,6 @@ extension OpenClawChatView {
         }
         .buttonStyle(.plain)
         .foregroundStyle(OpenClawChatTheme.assistantText)
-        .modifier(ChatJumpToLatestGlass())
         .accessibilityLabel("Jump to latest reply")
     }
 

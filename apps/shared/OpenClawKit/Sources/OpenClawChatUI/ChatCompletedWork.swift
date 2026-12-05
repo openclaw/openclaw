@@ -35,7 +35,7 @@ extension ChatTranscriptRow {
         liveToolRunIDs: Set<String> = [],
         narratedRunID: String? = nil,
         runDurations: [String: Double]? = nil,
-        onNarratedStretch: ((String, [OpenClawChatMessage]) -> Void)? = nil) -> [Self]
+        narrateStretch: ((String, [OpenClawChatMessage]) -> Bool)? = nil) -> [Self]
     {
         guard !searchActive else { return rows }
         let runDurations = runDurations ?? Self.runDurations(in: rows, activeRunIDs: activeRunIDs)
@@ -102,7 +102,7 @@ extension ChatTranscriptRow {
                         liveToolRunIDs: liveToolRunIDs,
                         narratedRunID: narratedRunID,
                         untaggedRunID: untaggedRunID,
-                        onNarratedStretch: onNarratedStretch)
+                        narrateStretch: narrateStretch)
                 }
                 if isFenced, !liveTurns.contains(index), turn.last?.workMessage?.isFinalReply == true,
                    terminalReplies[index] != nil || turn
@@ -140,7 +140,7 @@ extension ChatTranscriptRow {
         liveToolRunIDs: Set<String> = [],
         narratedRunID: String? = nil,
         untaggedRunID: String? = nil,
-        onNarratedStretch: ((String, [OpenClawChatMessage]) -> Void)? = nil) -> [Self]
+        narrateStretch: ((String, [OpenClawChatMessage]) -> Bool)? = nil) -> [Self]
     {
         var result: [Self] = []
         var run: [OpenClawChatMessage] = []
@@ -172,9 +172,9 @@ extension ChatTranscriptRow {
             let operations = run.reduce(0) { $0 + ChatToolActivity.items(message: $1).count }
             // The working claw owns the unfinished stretch; inspection still uses the complete transcript.
             if atTail, let narratedRunID, liveToolRunIDs.contains(narratedRunID),
-               run.last.flatMap(runID) == narratedRunID
+               run.last.flatMap(runID) == narratedRunID,
+               narrateStretch?(narratedRunID, run) ?? true
             {
-                onNarratedStretch?(narratedRunID, run)
                 return
             }
             guard operations > 1, let first = run.first else {

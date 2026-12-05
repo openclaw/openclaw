@@ -94,6 +94,7 @@ final class ChatScrollFollowState {
     var hasNewerContentBelow = false
     #if os(iOS)
     var isKeyboardTransitioning = false
+    var isGlidingToSentTurn = false
     #endif
 
     init() {
@@ -111,11 +112,19 @@ final class ChatScrollFollowState {
 /// lazy rows measuring) converge on the real end. It runs here, outside the transcript body.
 struct ChatScrollFollowAnchorModifier: ViewModifier {
     let scroll: ChatScrollFollowState
+    let viewModel: OpenClawChatViewModel
     @State private var position = ScrollPosition()
 
     func body(content: Content) -> some View {
         #if os(iOS)
         content
+            .transaction { transaction in
+                // Tool telemetry and its durable receipt update in separate transactions, not
+                // all of which change the timeline revision. Neither may move a held transcript.
+                if self.scroll.isUserScrolling, !self.viewModel.isLoadingOlderHistory {
+                    transaction.scrollContentOffsetAdjustmentBehavior = .disabled
+                }
+            }
         #else
         content
             .defaultScrollAnchor(self.follows ? .bottom : nil, for: .sizeChanges)
@@ -138,18 +147,35 @@ struct ChatJumpToLatestSlot<Content: View>: View {
     let isLoading: Bool
     @ViewBuilder let button: Content
 
-    var body: some View {
-        if chatReaderShowsJumpToLatest(
+    private var showsButton: Bool {
+        chatReaderShowsJumpToLatest(
             hasNewerContentBelow: self.scroll.hasNewerContentBelow,
             isAtLiveEdge: self.scroll.isAtLiveEdge,
             hasVisibleContent: self.hasVisibleContent,
             isLoading: self.isLoading)
-        {
+    }
+
+    var body: some View {
+        #if os(iOS)
+        ZStack(alignment: .bottom) {
+            if self.showsButton {
+                self.button.padding(.bottom, 22).transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .animation(.easeOut(duration: 0.12), value: self.showsButton)
+        // On a distant send the new bubble crosses this button before its normal fade ends.
+        .opacity(self.scroll.isGlidingToSentTurn ? 0 : 1)
+        .allowsHitTesting(!self.scroll.isGlidingToSentTurn)
+        .accessibilityHidden(self.scroll.isGlidingToSentTurn)
+        #else
+        if self.showsButton {
             self.button
                 .padding(.bottom, 12)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         }
+        #endif
     }
 }
 
@@ -160,7 +186,9 @@ struct ChatJumpToLatestLabel: View {
         #if os(iOS)
         Image(systemName: "arrow.down")
             .font(.system(size: 16, weight: .semibold))
-            .frame(width: 44, height: 44)
+            .frame(width: 36, height: 36)
+            .modifier(ChatJumpToLatestGlass())
+            .padding(4)
             .contentShape(Circle())
         #else
         Image(systemName: "arrow.down")

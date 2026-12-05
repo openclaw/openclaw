@@ -2,8 +2,14 @@ import SwiftUI
 
 extension OpenClawChatView {
     enum Layout {
-        static let newTurnAnchor = UnitPoint(x: 0.5, y: ChatReadingPolicy.turnAnchor)
+        static let runContentSpacing: CGFloat = 8
+        #if os(iOS)
+        /// Ignore the clear footer below the last transcript row.
+        static let liveEdgeThreshold = messageListPaddingBottom + 1
+        #else
+        static let newTurnAnchor = UnitPoint(x: 0.5, y: 0.18)
         static let liveEdgeThreshold: CGFloat = 48
+        #endif
         #if os(macOS)
         static let outerPaddingVertical: CGFloat = 0
         static let swarmPaddingVertical: CGFloat = 8
@@ -44,32 +50,20 @@ struct ChatRowPassInputs {
 
 /// Keep frequently changing run telemetry outside the transcript's observation scope.
 struct ChatRunStatusContent<Content: View>: View {
+    let working: Bool
+    let answer: Bool
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         self.content()
+            #if os(iOS)
+            // Fade the working line, not the List replacing live output with its receipt.
+                .transaction(value: self.working && !self.answer) { transaction in
+                    if !self.working, transaction.animation == nil { transaction.animation = .easeOut(duration: 0.2) }
+                }
+            #endif
     }
 }
-
-#if os(iOS)
-/// The working line leaves with a fade, as it came in. Only when the claw alone goes: a reply that
-/// replaces live text in the same pass keeps its unanimated swap.
-struct ChatWorkingLineExit: ViewModifier {
-    let working: Bool
-    let answer: Bool
-
-    init(_ working: Bool, answer: Bool) {
-        self.working = working
-        self.answer = answer
-    }
-
-    func body(content: Content) -> some View {
-        content.transaction(value: self.working && !self.answer) { transaction in
-            if !self.working, transaction.animation == nil { transaction.animation = .easeOut(duration: 0.2) }
-        }
-    }
-}
-#endif
 
 /// Owns the observation of the paced words; its parent only observes live-content shape.
 struct ChatLiveAssistantText<Content: View>: View {
@@ -82,3 +76,97 @@ struct ChatLiveAssistantText<Content: View>: View {
         }
     }
 }
+
+#if os(iOS)
+struct ChatNativeTranscriptFooter: View {
+    var body: some View {
+        Color.clear
+            .frame(height: OpenClawChatView.Layout.messageListPaddingBottom + 1)
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+}
+
+struct ChatNativeTranscriptRows<Content: View>: View {
+    let end: ChatAssistantListCell.LiveEnd
+    let spacing: ChatRowSpacing
+    let readingPosition: ChatReadingPosition
+    let showsAvatar: Bool
+    let showsWorking: Bool
+    let statusRoom: (run: String, height: CGFloat)?
+    let hasAnswer: Bool
+    let hasPendingTool: Bool
+    @ViewBuilder let content: (ChatAssistantListCell) -> Content
+
+    var body: some View {
+        ForEach(self.end.history) { cell in self.row(cell) }
+        if self.end.live != nil || self.end.settledAnswer != nil {
+            let slots = self.end.slots(hasAnswer: self.hasAnswer, hasPendingTool: self.hasPendingTool)
+            VStack(spacing: 0) {
+                if let activity = slots.activity {
+                    self.row(activity, replacingWorking: self.end.receipt != nil && slots.tail == nil)
+                }
+            }
+            VStack(spacing: 0) {
+                if let tail = slots.tail {
+                    let status = self.end.settledAnswer != nil && self.showsWorking ? self.end.live : nil
+                    self.row(tail, status: status)
+                        .padding(.bottom, status == nil ? self.heldStatusHeight(for: tail) : 0)
+                }
+            }
+        }
+    }
+
+    /// Resize the answer and its reserved space together, not in two independently
+    /// self-sizing List cells. The working bubble borrowed its hit padding from the row.
+    private func heldStatusHeight(for tail: ChatAssistantListCell) -> CGFloat {
+        guard let room = self.statusRoom, tail.group.runID == room.run,
+              self.end.settledAnswer != nil || !self.showsWorking else { return 0 }
+        return max(
+            0,
+            room.height + OpenClawChatView.Layout.runContentSpacing - ChatTypingIndicatorBubble.inspectionPadding)
+    }
+
+    private func row(
+        _ cell: ChatAssistantListCell,
+        replacingWorking: Bool = false,
+        status: ChatAssistantListCell? = nil) -> some View
+    {
+        let working = (cell.id == .live || status != nil) && self.showsWorking
+        // Before any words or another call, the receipt replaces the 44-point working control.
+        // Keep its outside margins too: resizing at the bottom resets an active rubber band.
+        let workingSlot = working || replacingWorking
+        let top = self.spacing.top(cell, workingOnly: workingSlot && !self.hasAnswer && status == nil)
+        let bottom = replacingWorking ? OpenClawChatView.Layout.messageSpacing / 2 : self.spacing.bottom(status ?? cell)
+        let key = ChatReadingRowKey(cell)
+        return Group {
+            if cell.group.runID != nil {
+                ChatAssistantRunFrame(
+                    showsAssistantAvatar: self.showsAvatar,
+                    joinsAbove: cell.joinsAbove,
+                    joinsBelow: (status ?? cell).joinsBelow && !replacingWorking)
+                {
+                    self.content(cell)
+                    if let status { self.content(status) }
+                }
+            } else if let status {
+                VStack(alignment: .leading, spacing: OpenClawChatView.Layout.runContentSpacing) {
+                    self.content(cell)
+                    self.content(status)
+                }
+            } else {
+                self.content(cell)
+            }
+        }
+        .padding(.top, top)
+        // A List clips hit testing at the cell edge. Give the live control the existing bottom margin.
+        .padding(.bottom, bottom - (workingSlot ? ChatTypingIndicatorBubble.inspectionPadding : 0))
+        .background(ChatReadingRowMarker(
+            key: key,
+            owner: self.readingPosition,
+            isLiveAnswer: cell.id == .live))
+        .environment(\.openClawReadingAnswerRun, key.answerRun)
+    }
+}
+#endif

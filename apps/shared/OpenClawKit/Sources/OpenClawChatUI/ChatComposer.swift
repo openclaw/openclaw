@@ -90,6 +90,7 @@ struct OpenClawChatComposer: View {
     let voiceNoteControl: OpenClawChatVoiceNoteControl?
     var focusRequest = 0
     var resolveInputModel: (@MainActor () -> OpenClawChatViewModel?)?
+    var onTouchSend: (() -> Void)?
 
     @State private var isSlashPopoverPresented = false
     @State private var suppressNextSlashPopoverUpdate = false

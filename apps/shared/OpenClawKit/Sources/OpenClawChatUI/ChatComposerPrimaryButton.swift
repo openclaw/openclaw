@@ -102,7 +102,7 @@ extension OpenClawChatComposer {
                 action: { mode in
                     self.markAwaitingReplyIfNeeded()
                     // The message leaves from the field this button sits in.
-                    ChatSendEntrance.composerWillSend()
+                    self.onTouchSend?()
                     self.sendDraftIfEnabled(queueMode: mode)
                 }),
             stop: .init(

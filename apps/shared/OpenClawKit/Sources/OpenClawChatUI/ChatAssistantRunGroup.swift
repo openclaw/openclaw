@@ -220,7 +220,7 @@ struct ChatAssistantRunFrame<Content: View>: View {
                         .padding(.top, 5)
                 }
             }
-            VStack(alignment: .leading, spacing: 8, content: self.content)
+            VStack(alignment: .leading, spacing: OpenClawChatView.Layout.runContentSpacing, content: self.content)
                 .environment(\.openClawAssistantRunContent, true)
                 .padding(.top, self.joinsAbove ? 0 : 4)
                 .padding(.bottom, self.joinsBelow ? 0 : 4)
