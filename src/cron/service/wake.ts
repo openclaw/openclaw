@@ -208,6 +208,8 @@ export async function wake(
   let receiver: Receiver | undefined;
   let inWindow: Receiver | undefined;
   const waiting = new Map<string, Receiver>();
+  let confirmed: Receiver | undefined;
+  let confirmedAtMs = Infinity;
   let nextChanceMs = Infinity;
   for (const candidate of state.store?.jobs ?? []) {
     const runAtMs = resolveDeferredReceiverRunAt(candidate, nowMs, userTimezone);
@@ -231,50 +233,68 @@ export async function wake(
       continue;
     }
     const slot = { job: candidate, runAtMs };
+    if (earlierThan(slot, receiver)) {
+      receiver = slot;
+    }
     const pendingMs = Math.max(nowMs, runAtMs);
     const active = candidate.activeHours;
+    let opportunity = runAtMs;
     if (!active || isCronWithinActiveHours(active, pendingMs, userTimezone)) {
       if (earlierThan(slot, inWindow)) {
         inWindow = slot;
       }
     } else if (candidate.schedule.kind === "at") {
-      // Of one-shots waiting for the same window, the earliest slot opens first or ties.
       const key = `${active.timezone ?? "user"}/${active.start}/${active.end}`;
       if (earlierThan(slot, waiting.get(key))) {
         waiting.set(key, slot);
       }
+      nextChanceMs = Math.min(nextChanceMs, runAtMs);
       continue;
     } else {
-      // A closed cron slot skips; its next slot could run.
-      const next =
-        candidate.schedule.kind === "cron" ? computeJobNextRunAtMs(candidate, pendingMs) : runAtMs;
-      nextChanceMs = Math.min(nextChanceMs, next ?? Infinity);
+      const next = computeJobNextRunAtMs(candidate, pendingMs);
+      nextChanceMs = Math.min(
+        nextChanceMs,
+        candidate.schedule.kind === "cron" ? (next ?? Infinity) : runAtMs,
+      );
+      if (
+        next === undefined ||
+        next > confirmedAtMs ||
+        !isCronWithinActiveHours(active, next, userTimezone)
+      ) {
+        continue;
+      }
+      opportunity = next;
     }
-    if (earlierThan(slot, receiver)) {
-      receiver = slot;
+    if (
+      opportunity < confirmedAtMs ||
+      (opportunity === confirmedAtMs && earlierThan(slot, confirmed))
+    ) {
+      confirmed = slot;
+      confirmedAtMs = opportunity;
     }
   }
   if (inWindow && inWindow.runAtMs < nextChanceMs) {
     receiver = inWindow;
-  }
-  // Without an in-window contender, preserve the original scheduled-slot ordering.
-  let firstAtMs = inWindow && Math.min(inWindow.runAtMs, nextChanceMs);
-  for (const slot of waiting.values()) {
-    if (firstAtMs === undefined) {
-      if (earlierThan(slot, receiver)) {
+  } else if (
+    inWindow &&
+    confirmed &&
+    receiver?.job.schedule.kind === "at" &&
+    receiver !== inWindow
+  ) {
+    // Replace a waiting one-shot only with a known earlier delivery opportunity.
+    receiver = confirmed;
+    // The earliest pending one-shot in each identical window opens first or ties.
+    for (const slot of waiting.values()) {
+      const opening = firstCronActiveTimeInRange(
+        slot.job.activeHours,
+        Math.max(nowMs, slot.runAtMs),
+        confirmedAtMs,
+        userTimezone,
+      );
+      if (opening !== undefined && (opening < confirmedAtMs || earlierThan(slot, receiver))) {
         receiver = slot;
+        confirmedAtMs = opening;
       }
-      continue;
-    }
-    const opening = firstCronActiveTimeInRange(
-      slot.job.activeHours,
-      Math.max(nowMs, slot.runAtMs),
-      firstAtMs,
-      userTimezone,
-    );
-    if (opening !== undefined && (opening < firstAtMs || earlierThan(slot, receiver))) {
-      receiver = slot;
-      firstAtMs = opening;
     }
   }
   if (!state.deps.cronEnabled || state.stopped || !receiver || !state.deps.deferSessionEvent) {
