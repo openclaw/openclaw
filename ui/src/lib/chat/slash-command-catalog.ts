@@ -8,15 +8,9 @@ import {
   replaceSlashCommands,
   type SlashCommandDef,
 } from "./commands.ts";
+import type { RemoteSlashCommandCacheEntry } from "./slash-command-catalog.remote.ts";
 
 let refreshSeq = 0;
-const REMOTE_SLASH_COMMAND_CACHE_TTL_MS = 60_000;
-
-type RemoteSlashCommandCacheEntry = {
-  commands?: SlashCommandDef[];
-  expiresAt: number;
-  inFlight?: Promise<SlashCommandDef[]>;
-};
 
 // Logical session (agent + session key) -> catalog variant (project or execution root).
 const remoteSlashCommandCache = new WeakMap<
@@ -40,25 +34,24 @@ function sessionCacheKey(scope: { agentId?: string; sessionKey?: string }): stri
   return JSON.stringify([scope.agentId ?? null, scope.sessionKey ?? null]);
 }
 
-function loadRemoteSlashCommands(
+async function loadRemoteSlashCommands(
   client: GatewayBrowserClient,
   scope: RemoteSlashCommandScope,
 ): Promise<SlashCommandDef[]> {
-  const { agentId, sessionKey, projectId } = scope;
   // Draft projects and existing-session skill scopes are mutually exclusive.
-  const variant = projectId ?? scope.sessionSkillScope ?? "";
+  const variant = scope.projectId ?? scope.sessionSkillScope ?? "";
   const metadata = variant ? undefined : peekChatMetadata(client, scope);
   // Store-held metadata carries app-level invalidation on config changes and logical reconnects,
   // so no TTL applies here. The cache below owns only commands.list-derived entries.
   if (metadata) {
-    return Promise.resolve(buildSlashCommandsFromEntries(metadata.commands));
+    return buildSlashCommandsFromEntries(metadata.commands);
   }
   if (
     !canPresentGatewayMethod(client, "commands.list", "operator.read", {
       requireAdvertisement: false,
     })
   ) {
-    return Promise.resolve(buildFallbackSlashCommands());
+    return buildFallbackSlashCommands();
   }
   let cache = remoteSlashCommandCache.get(client);
   if (!cache) {
@@ -71,39 +64,13 @@ function loadRemoteSlashCommands(
     variants = new Map();
     cache.set(session, variants);
   }
-  const cached = variants.get(variant);
-  const now = Date.now();
-  if (cached?.commands && cached.expiresAt > now) {
-    return Promise.resolve(cached.commands);
+  // Capture the bucket before loading: invalidation must detach even the first pending read.
+  try {
+    const { loadScopedSlashCommands } = await import("./slash-command-catalog.remote.ts");
+    return loadScopedSlashCommands(client, scope, variants, variant);
+  } catch {
+    return buildFallbackSlashCommands();
   }
-  if (cached?.inFlight) {
-    return cached.inFlight;
-  }
-  const entry: RemoteSlashCommandCacheEntry = {
-    commands: cached?.commands,
-    expiresAt: cached?.expiresAt ?? 0,
-  };
-  const inFlight = (async () => {
-    try {
-      const result = await client.request<CommandsListResult>("commands.list", {
-        ...(agentId ? { agentId } : {}),
-        ...(sessionKey ? { sessionKey } : {}),
-        ...(projectId ? { projectId } : {}),
-        includeArgs: true,
-        scope: "text",
-      });
-      entry.commands = buildSlashCommandsFromEntries(result.commands);
-      entry.expiresAt = Date.now() + REMOTE_SLASH_COMMAND_CACHE_TTL_MS;
-    } catch {
-      // Keep the last successful catalog when the refresh fails.
-    }
-    return entry.commands ?? buildFallbackSlashCommands();
-  })().finally(() => {
-    delete entry.inFlight;
-  });
-  entry.inFlight = inFlight;
-  variants.set(variant, entry);
-  return inFlight;
 }
 
 /**
