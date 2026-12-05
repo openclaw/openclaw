@@ -1,4 +1,11 @@
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -26,7 +33,7 @@ async function readFixture(
   name = "workspace-agent",
 ): Promise<Extract<TemplateReadResult, { ok: true }>> {
   const source = await readTemplateManifestFile(
-    path.resolve(`src/templates/fixtures/${name}.template.json`),
+    path.resolve(`src/templates/fixtures/${name}/CLAW.md`),
   );
   if (!source.ok) {
     throw new Error(JSON.stringify(source.diagnostics));
@@ -64,6 +71,40 @@ const buildPlan = (
 ) => buildGatewayTemplateAddPlan(source, { config, agentId, sourceMcpServers: {} });
 
 describe("Gateway Template Add plan", () => {
+  it("does not load host MCP configuration for a Template with no MCP declarations", async () => {
+    const source = await readGatewayPackageFixture();
+    source.manifest = { ...source.manifest, mcpServers: {} };
+    const loadMcp = vi.fn(async () => ({}));
+    const plan = await buildGatewayTemplateAddPlan(source, {
+      config: { agents: { entries: {} } },
+      sourceMcpServers: loadMcp,
+    });
+    expect(plan.blockers).toEqual([]);
+    expect(loadMcp).not.toHaveBeenCalled();
+  });
+
+  it("loads current authored MCP configuration when the Template declares MCP", async () => {
+    const source = await readGatewayPackageFixture();
+    source.manifest = {
+      ...source.manifest,
+      mcpServers: { fixture: { command: "fixture-server" } },
+    };
+    const loadMcp = vi.fn(async () => ({ fixture: { command: "fixture-server" } }));
+    const plan = await buildGatewayTemplateAddPlan(source, {
+      config: { agents: { entries: {} } },
+      sourceMcpServers: loadMcp,
+    });
+    expect(loadMcp).toHaveBeenCalledTimes(1);
+    expect(plan.actions).toContainEqual(
+      expect.objectContaining({
+        kind: "mcpServer",
+        id: "fixture",
+        action: "configure",
+        details: { command: "fixture-server", expectedState: "present-exact", prerequisites: [] },
+      }),
+    );
+  });
+
   it("compares relocated plan paths without treating sibling paths as source contents", () => {
     const previewRoot = path.resolve("preview-template");
     const persistedRoot = path.resolve("persisted-template");
@@ -120,6 +161,21 @@ describe("Gateway Template Add plan", () => {
     expect(pinned.planIntegrity).toBe(plan.planIntegrity);
   });
 
+  it.each([
+    ["its identity name", { identity: { name: "Workspace" } }, "Workspace 2"],
+    ["no name", {}, undefined],
+  ] as const)("names a copy of a Template without agent.name from %s", async (_, naming, name) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-templates-unnamed-copy-"));
+    const fixture = await readFixture();
+    const source = {
+      ...fixture,
+      manifest: { ...fixture.manifest, agent: { id: "workspace-agent", ...naming } },
+    };
+    const plan = await buildPlan(source, { agents: { entries: { "workspace-agent": {} } } });
+    expect(plan.agent.finalId).toBe("workspace-agent-2");
+    expect(plan.agent.config.name).toBe(name);
+  });
+
   it("uses the canonical planner and keeps source paths out of reviewed facts", async () => {
     const source = await readGatewayPackageFixture();
     const config = { agents: { entries: {} } };
@@ -171,7 +227,7 @@ describe("Gateway Template Add plan", () => {
     expect(preflightTemplatePackage).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "plugin" }),
       expect.any(String),
-      { config },
+      { config, packageRoot: source.source.packageRoot },
     );
   });
 
@@ -224,6 +280,74 @@ describe("Gateway Template Add plan", () => {
     expect(projected.target.workspace).toBe(`${retained}-2`);
     expect(readFileSync(path.join(retained, "USER.md"), "utf8")).toBe("retained operator note");
   });
+
+  it.each(
+    (["physical", "parent", "chain", "direct"] as const).flatMap((alias) =>
+      ["none", "same", "parent", "child"].map((owner) => ({ alias, owner })),
+    ),
+  )(
+    "preserves admitted workspace identity through $alias with $owner ownership",
+    async ({ alias, owner }) => {
+      const root = realpathSync(tempDirs.make("openclaw-templates-gateway-admitted-"));
+      const physicalRoot = path.join(root, "physical");
+      const workspace = path.join(physicalRoot, "workspace");
+      mkdirSync(workspace, { recursive: true });
+      const parentAlias = path.join(root, "parent");
+      const chainAlias = path.join(root, "chain");
+      const directAlias = path.join(root, "direct");
+      symlinkSync(physicalRoot, parentAlias, "dir");
+      symlinkSync(parentAlias, chainAlias, "dir");
+      symlinkSync(workspace, directAlias, "dir");
+      const aliases = {
+        physical: workspace,
+        parent: path.join(parentAlias, "workspace"),
+        chain: path.join(chainAlias, "workspace"),
+        direct: directAlias,
+      };
+      const marker = Buffer.from("keep this operator note unchanged\n");
+      const markerPath = path.join(workspace, "operator-note.txt");
+      writeFileSync(markerPath, marker);
+      const foreignWorkspace =
+        owner === "same"
+          ? workspace
+          : owner === "parent"
+            ? physicalRoot
+            : path.join(workspace, "owned");
+      const source = await readGatewayPackageFixture();
+      const config: GatewayTemplateAddPlanningContext["config"] = {
+        agents: { entries: owner === "none" ? {} : { other: { workspace: foreignWorkspace } } },
+      };
+      const build = (admittedWorkspace: string) =>
+        buildGatewayTemplateAddPlan(source, {
+          config,
+          agentId: "workflow-operator",
+          admittedWorkspace,
+          sourceMcpServers: {},
+        });
+      const canonical = await build(workspace);
+      const plan = alias === "physical" ? canonical : await build(aliases[alias]);
+
+      expect(plan.agent.workspace).toBe(workspace);
+      expect(plan.blockers.map((blocker) => blocker.code)).toEqual(
+        owner === "none" ? [] : ["workspace_collision"],
+      );
+      const writes = plan.actions.filter(
+        (action) => action.kind === "workspace" || action.kind === "workspaceFile",
+      );
+      expect(writes.length).toBeGreaterThan(1);
+      for (const action of writes) {
+        expect(action.blocked).toBe(owner !== "none");
+      }
+      if (owner === "none") {
+        expect(plan.actions.filter((action) => action.blocked)).toEqual([]);
+      }
+      if (alias !== "physical") {
+        expect(plan.planIntegrity).toBe(canonical.planIntegrity);
+      }
+      expect(readdirSync(workspace)).toEqual(["operator-note.txt"]);
+      expect(readFileSync(markerPath)).toEqual(marker);
+    },
+  );
 
   it.each([
     [2, 3],
@@ -334,8 +458,47 @@ describe("Gateway Template Add plan", () => {
     },
   );
 
+  it.each([
+    [
+      "pager-duty",
+      'Plugin "pager-duty" is not in plugins.allow. Add "pager-duty" to plugins.allow, then add this Template again.',
+    ],
+    [
+      undefined,
+      "This plugin is disabled. Enable it in Plugins; reinstall it there first if needed.",
+    ],
+  ])(
+    "reviews a plugin blocked by plugins.allow with its runtime id (%s)",
+    async (allowlistPluginId, message) => {
+      const source = await readGatewayPackageFixture("incident-response");
+      const config = { agents: { entries: {} }, plugins: { allow: ["other-plugin"] } };
+      const plan = await buildGatewayTemplateAddPlan(source, {
+        config,
+        sourceMcpServers: {},
+        packagePreflight: async () => ({
+          ok: false,
+          code: "plugin_disabled",
+          message: "Local preview detail /tmp/source/plugins/pager-duty",
+          ...(allowlistPluginId ? { allowlistPluginId } : {}),
+        }),
+      });
+      const projected = projectGatewayTemplateAddPlan(plan, source, trust, config);
+
+      expect(projected.blockers).toContainEqual({
+        code: "plugin_disabled",
+        path: "$.plugins[0]",
+        message,
+      });
+      expect(JSON.stringify(projected.blockers)).not.toContain("/tmp/source");
+    },
+  );
+
   it("reviews configured access and recurring work without exposing source secrets", async () => {
     const source = await readGatewayPackageFixture("incident-response");
+    source.manifest.agent.tools = {
+      allow: ["read", "write", "web_fetch"],
+      deny: ["exec", "browser"],
+    };
     const config = { agents: { entries: {} } };
     const plan = await buildGatewayTemplateAddPlan(source, {
       config,
@@ -367,6 +530,7 @@ describe("Gateway Template Add plan", () => {
           action: "schedule",
           blocked: false,
           proposed: {
+            enabled: true,
             schedule: { everyMs: 1_800_000 },
             session: "isolated",
             delivery: "owner",
@@ -379,9 +543,10 @@ describe("Gateway Template Add plan", () => {
           action: "schedule",
           blocked: false,
           proposed: {
+            enabled: true,
             schedule: { cron: "0 * * * *", timezone: "UTC" },
             session: "isolated",
-            delivery: "last-channel",
+            delivery: "none",
             message: "Review active incidents and prepare a concise status summary.",
             messageDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
           },

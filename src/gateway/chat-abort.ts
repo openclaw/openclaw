@@ -1,6 +1,7 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import {
+  type ChatAbortDiagnosticReason,
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
@@ -18,10 +19,13 @@ import {
   releaseAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { isIncognitoDiagnosticSession } from "../logging/diagnostic-session-state.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import {
   captureSessionTarget,
   type SessionTarget,
@@ -57,10 +61,7 @@ import {
   isSessionControllerInputWaitingForLocalModel,
   stopSession,
 } from "../sessions/session-controller.stop.js";
-import {
-  resolveChatAbortDiagnosticReason,
-  type ChatAbortDiagnosticReason,
-} from "./chat-abort-diagnostics.js";
+import { resolveChatAbortDiagnosticReason } from "./chat-abort-diagnostics.js";
 import {
   markChatAbortTerminalOutcome,
   notifyChatAbortControllerRemoved,
@@ -79,6 +80,8 @@ import {
 } from "./session-subscription-keys.js";
 
 export { resolveAgentRunExpiresAtMs, resolveChatRunExpiresAtMs } from "./chat-run-deadline.js";
+
+const log = createSubsystemLogger("gateway/chat-abort");
 
 type RegisteredChatAbortController = {
   controller: AbortController;
@@ -111,13 +114,18 @@ export function resolveChatAbortStopReason(signal: AbortSignal): string {
     : (resolveAgentRunAbortLifecycleFields(signal).stopReason ?? "rpc");
 }
 
-export function createChatAbortSignalReason(stopReason: string | undefined): Error {
+export function createChatAbortSignalReason(
+  stopReason: string | undefined,
+  cause: ChatAbortDiagnosticReason,
+): Error {
   if (stopReason === "restart") {
     return createAgentRunRestartAbortError();
   }
   if (stopReason !== "timeout") {
     // Keep transport presentation separate from the typed lifecycle cause.
-    return Object.assign(createAgentRunDirectAbortError(), { gatewayStopReason: stopReason });
+    return Object.assign(createAgentRunDirectAbortError(cause), {
+      gatewayStopReason: stopReason,
+    });
   }
   const reason = new Error("chat run timed out");
   reason.name = "TimeoutError";
@@ -155,9 +163,6 @@ export function registerChatAbortController(params: {
   authProviderId?: string;
   controlUiVisible?: boolean;
   projectSessionActive?: boolean;
-  resolveTerminalProducer?: (
-    entry: RpcSourceRef,
-  ) => ReturnType<NonNullable<RpcSourceAdapter["resolveTerminalProducer"]>>;
   onRemoved?: () => void;
   onQueueTimeout?: (entry: RpcSourceRef) => void;
   kind?: RpcSourceAdapter["kind"];
@@ -234,16 +239,28 @@ export function registerChatAbortController(params: {
   adapter.cancel = () => {
     adapter.abortStopReason ??= resolveChatAbortStopReason(input.abortSignal);
     adapter.abortDiagnosticReason ??= resolveChatAbortDiagnosticReason(input.abortSignal, adapter);
+    // Incognito sessions write no session key to logs (same check as stuck-session recovery).
+    if (
+      !isIncognitoDiagnosticSession({
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey ?? undefined,
+      })
+    ) {
+      log.info(
+        `chat run cancelled cause=${adapter.abortDiagnosticReason} sessionKey=${params.sessionKey} runId=${params.runId}`,
+      );
+    }
     params.onCancel?.(adapter.abortStopReason);
   };
-  adapter.resolveTerminalProducer = params.resolveTerminalProducer
-    ? () => params.resolveTerminalProducer?.(entry)
-    : undefined;
-  // This forwarding handle owns no independent cancellation state.
+  // This forwarding handle owns no independent cancellation state. A bare abort() through the
+  // AbortController interface carries no cause.
   const controller: AbortController = {
     signal: input.abortSignal,
     abort: (reason?: unknown) => {
-      requestRpcSourceCancellation(entry, reason ?? createAgentRunDirectAbortError());
+      requestRpcSourceCancellation(
+        entry,
+        reason ?? createAgentRunDirectAbortError("external_signal"),
+      );
     },
   };
   const cleanup = () => {
@@ -372,12 +389,13 @@ export function abortChatRunById(
   ops: ChatAbortOps,
   params: {
     runId: string;
-    sessionKey: string;
     stopReason?: string;
-    diagnosticReason?: ChatAbortDiagnosticReason;
+    diagnosticReason: ChatAbortDiagnosticReason;
     onAbortPrepared?: () => (() => void) | void;
     onAbortCommitted?: () => void;
+    /** The source the caller selected by chat membership; its own key addresses the abort. */
     expectedEntry?: RpcSourceRef;
+    pendingInputEndCause?: "user-stop";
     /** Shutdown can cancel retained cleanup without replacing an already published terminal. */
     preserveTerminal?: boolean;
     presentation?: ReturnType<typeof captureChatRunAbortPresentation>;
@@ -386,16 +404,14 @@ export function abortChatRunById(
     assertCurrent?: () => void;
   },
 ): { aborted: boolean } {
-  const { runId, sessionKey, stopReason } = params;
+  const { runId, stopReason } = params;
   params.assertCurrent?.();
   const active = params.expectedEntry ?? getRpcSourceForGateway(runId, ops.resolveGatewayContext);
   if (!active || active.input.protocolRunId !== runId || !isRpcSourceRegistered(active)) {
     return { aborted: false };
   }
   const identity = getRpcSourceIdentity(active);
-  if (identity.sessionKey !== sessionKey) {
-    return { aborted: false };
-  }
+  const { sessionKey } = identity;
   const executionStarted = isRpcSourceExecuting(active);
   const terminal = params.preserveTerminal
     ? undefined
@@ -419,7 +435,15 @@ export function abortChatRunById(
     projectSessionTerminalPending: active.adapter.projectSessionTerminalPending,
     projectSessionTerminalObservedAt: active.adapter.projectSessionTerminalObservedAt,
   };
-  runProjection.abortMarker = createChatAbortMarker();
+  const abortMarker = createChatAbortMarker();
+  const target = active.input.target;
+  if (params.pendingInputEndCause && target?.agentId) {
+    abortMarker.pendingInputCancellation = {
+      chat: chatRef({ agentId: target.agentId, storePath: target.storeScope, sessionKey }),
+      endCause: params.pendingInputEndCause,
+    };
+  }
+  runProjection.abortMarker = abortMarker;
   if (stopReason) {
     active.adapter.abortStopReason = stopReason;
   }
@@ -456,7 +480,7 @@ export function abortChatRunById(
       ? params.cancel()
       : requestRpcSourceCancellation(
           active,
-          createChatAbortSignalReason(stopReason),
+          createChatAbortSignalReason(stopReason, params.diagnosticReason),
           params.assertCurrent,
         );
   } catch (error) {
@@ -640,7 +664,7 @@ export function abortChatRunsForProvider(
   stopSession({
     capture,
     source: "operator-revocation",
-    reason: createChatAbortSignalReason("auth-revoked"),
+    reason: createChatAbortSignalReason("auth-revoked", "authority-revoked"),
     cancelInput: (input, cancel) => {
       const target = byInput.get(input);
       if (!target) {
@@ -648,11 +672,11 @@ export function abortChatRunsForProvider(
       }
       return abortChatRunById(ops, {
         runId: target.runId,
-        sessionKey: getRpcSourceIdentity(target.entry).sessionKey,
         expectedEntry: target.entry,
         presentation: target.presentation,
         cancel,
         stopReason: "auth-revoked",
+        diagnosticReason: "authority-revoked",
         onAbortCommitted: () => runIds.push(target.runId),
       }).aborted;
     },

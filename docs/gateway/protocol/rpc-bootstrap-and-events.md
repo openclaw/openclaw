@@ -99,7 +99,12 @@ Views are retained in least-recently-used order, with limits of 512 cache slots
 retention per projection. The estimate counts history identities, current row
 references and cached row/fact encodings, serialized array buffers, selection and
 partition entries, query keys, and view overhead. Shared current row encodings are
-counted once per projection, while packed replies are charged per view. This is a
+counted once per projection, while packed replies are charged per view. Selection
+vectors charge eight bytes per reference to an upstream-owned entry pair;
+facet and map records retain a larger per-record estimate. Selection
+refreshes remove superseded filtered partitions and their byte charges together;
+unchanged partitions remain reusable. This accounting does not depend on garbage
+collection. This is a
 retention estimate rather than whole-heap
 attribution. A response exceeding the budget is
 served without retaining its baseline. Eviction does not change authorization
@@ -204,6 +209,17 @@ remaining observers receive a complete snapshot before append-only delivery resu
 Omitting the ID retains the legacy single-observer behavior.
 Older clients remain compatible with the updated Gateway; the updated SDK's
 ownership fields require an updated Gateway.
+
+Clients that need final chat states for sessions they have not subscribed to can
+advertise `session-scoped-stream-deltas` instead of `session-scoped-events`. The
+Gateway then sends `agent` frames and `chat` deltas only for sessions subscribed
+with `sessions.messages.subscribe`. All other session events, including `chat`
+final, error, and aborted states, keep their usual audience. This changes
+delivery, not permissions. The Gateway echoes the flag in
+`hello-ok.features.capabilities`; older Gateways ignore it and send the full
+stream, so treat a missing echo as full delivery. The iOS app's operator
+connection uses this mode and subscribes separately when Talk needs incremental
+speech.
 
 Foreground readers can include `initialHistory` to receive the first `chat.startup`
 snapshot in the same acknowledgment. It accepts `cursor`, `knownState`, `limit`,
@@ -487,13 +503,16 @@ or protocol-version change.
   for version matching, ordering, and full-snapshot recovery.
 - `tick`: periodic keepalive/liveness event.
 - `health`: gateway health snapshot update.
-- `heartbeat`: heartbeat event stream update.
+- `heartbeat`: heartbeat event stream update; requires `operator.read`.
 - `cron`: cron run/job change event with the changed job's identity and attention
   state. The optional `job` contains `id`, `name`, `agentId`, `enabled`,
   `updatedAtMs`, and the next/last run, running, and auto-disable fields in `state`.
   Job definitions, run summaries, diagnostics, and delivery traces are omitted;
   use `cron.get`, `cron.list`, or `cron.runs` when displaying those details.
   Internal `cron_changed` plugin hooks still receive the full job snapshot.
+  A `finished` event already carries the next-run time; clients should not expect
+  a duplicate `scheduled` event for that same schedule. Quiet trigger evaluations
+  still publish `scheduled` when they advance the schedule without a completion.
 - `cron.inventory.changed`: payload-free notice after a committed cron definition
   change, including add, update, retarget, remove, and enable/disable changes.
   It reaches every operator connection admitted to read cron, including readers
@@ -511,7 +530,9 @@ or protocol-version change.
   and defer hidden views until they become visible. When the event is absent
   from the catalog, retain the older `cron`-event refresh behavior. The notice
   uses the ordinary per-connection sequence and slow-client gap recovery.
-- `shutdown`: gateway shutdown notification.
+- `shutdown`: Gateway shutdown notification. A tracked update restart may include
+  `updateRunId` for `operator.admin` clients that advertise `shutdown-update-run-id`.
+  After reconnecting, query that ID with `update.runs.get`.
 - `node.pair.requested` / `node.pair.resolved`: node pairing lifecycle.
 - `node.invoke.request`: node invoke request broadcast.
 - `device.pair.requested` / `device.pair.resolved`: paired-device approval lifecycle.
@@ -652,6 +673,9 @@ deduplicated by resolved session and run ID. While the `system.run` invocation
 that started the run still waits for its result, the Gateway holds the finished
 notification: the caller receives the output inline, and the notification is queued
 only if that invocation then fails (timeout, cancellation or disconnect). A
+started, finished, or denied event that arrives after the caller already received
+a successful result inline produces no notification; a terminal event consumes
+the retained authorization. A
 heartbeat wake is requested only after a system event is queued.
 
 Node event delivery is best-effort, not a durable completion ledger.

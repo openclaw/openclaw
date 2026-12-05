@@ -129,6 +129,8 @@ FaceTime reuses the existing [Voice Call phone glyph](voice-call/assets/activity
 
 Kie reuses the existing [Vydra video glyph](vydra/assets/activity.svg) byte-for-byte for video generation.
 
+OpenClaw ID remote access reuses the existing [Visitor Access people glyph](visitor-access/assets/activity.svg) byte-for-byte for access management.
+
 QuickJS Code Mode reuses the existing [mxc sandbox glyph](mxc/assets/activity.svg) byte-for-byte for its isolated executor.
 
 Other defaults are OpenClaw functional glyphs drawn for the 24-unit activity grid. They indicate the capability rather than reproducing a service’s larger app tile. Related actions deliberately share a visual family:

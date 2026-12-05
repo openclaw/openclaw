@@ -1,4 +1,4 @@
-import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
+import type { WorkerProvider, WorkerRetentionPolicy } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildCrabboxAllocationArgs,
   type resolveCrabboxProvisionProfile,
@@ -18,6 +18,7 @@ import {
 } from "./crabbox-worker-warm-image-store.js";
 
 export type AllocationContext = CheckpointContext & {
+  retention?: WorkerRetentionPolicy;
   id: string;
   provider: string;
   reportStartStatus?: (status: WarmStartStatus) => void;
@@ -66,7 +67,9 @@ export function createCrabboxWarmImageAllocation({
   policy: CrabboxWarmImagePolicy;
   assertCurrent: (context: CheckpointContext) => void;
 }) {
-  return async (context: AllocationContext): Promise<WarmAllocationRecord["choice"]> => {
+  return async (
+    context: AllocationContext,
+  ): Promise<WarmAllocationRecord["choice"] & { warmupPolicyNotice?: string }> => {
     assertCurrent(context);
     let startStatus: WarmStartStatus = {
       mode: "cold",
@@ -149,8 +152,8 @@ export function createCrabboxWarmImageAllocation({
       context.reportStartStatus?.(startStatus);
     }
     assertCurrent(context);
-    await runProvisionWarmup(context);
-    return { kind: "cold" };
+    const warmupPolicyNotice = await runProvisionWarmup(context);
+    return { kind: "cold", warmupPolicyNotice };
   };
 }
 

@@ -46,6 +46,21 @@ function newJob(jobId: string, form: Partial<CronState["cronForm"]> = {}) {
   return { request, state, submit };
 }
 
+it.each(["imperative", "declarative"] as const)(
+  "preserves the successful create warning for %s results",
+  async (kind) => {
+    const { request, state, submit } = newJob("retention-warning");
+    const job = createCronJob("retention-warning", "Synthetic warning");
+    const warning = "Protected actions require a restartable operator grant";
+    request.mockResolvedValueOnce(
+      kind === "imperative" ? { ...job, warning } : { created: true, job, warning },
+    );
+    expect((await submit()).result).toEqual({ saved: true, jobId: job.id });
+    expect(state.cronNotice).toBe(warning);
+    expect(state.cronError).toBeNull();
+  },
+);
+
 type Rejection = { form: Partial<CronState["cronForm"]>; field: string; error: string };
 
 function editJob(
@@ -190,13 +205,15 @@ it("clears persisted delivery routing", async () => {
 it.each([
   [0, "0"],
   [Number.MAX_SAFE_INTEGER, "9007199254740.991"],
-] as const)("round trips a %s ms cooldown through the form", async (cooldownMs, seconds) => {
+] as const)("round trips %s ms and clears cloned cooldown", async (cooldownMs, seconds) => {
   const { state, submit } = editFields({ failureAlert: { cooldownMs } });
   expect(state.cronForm.failureAlertCooldownSeconds).toBe(seconds);
   state.cronForm.description = "Metadata changed";
-  expect(patchOf(await submit()).failureAlert).toMatchObject({
-    cooldownMs,
-  });
+  expect(patchOf(await submit()).failureAlert).toMatchObject({ cooldownMs });
+  const clone = cloneJob(makeJob({ failureAlert: { cooldownMs, threadId: 41 } }));
+  clone.state.cronForm.failureAlertCooldownSeconds = "";
+  const alert = (await clone.submit()).failureAlert;
+  expect(alert).toMatchObject({ cooldownMs: undefined, threadId: 41 });
 });
 
 it("submits webhook delivery and resets the form", async () => {
@@ -263,7 +280,7 @@ it("keeps the draft's frozen revision when exact conflict recovery fails", async
     cronForm: { name: "Unsaved" },
     cronEditingJob: { configRevision: "stale" },
   });
-  expect(state.cronError).toContain("could not be loaded");
+  expect(state.cronError).toContain("Copy your edits before reloading the page");
   firstList.resolve(jobsPage([current]));
   await pending;
   expect(state).toMatchObject({
@@ -292,19 +309,27 @@ it("commits authoritative toggle state and advances an open editor revision", as
   state.cronForm.name = "Unsaved rename";
 
   const toggle = toggleCronJob(state, loadedJob, false);
-  await vi.waitFor(() => expect(request).toHaveBeenCalledWith("cron.list", expect.anything()));
-  expect(sent(request, "cron.update")).toMatchObject({
-    id: loadedJob.id,
-    expectedConfigRevision: "revision-loaded",
-    patch: { enabled: false },
-  });
-  expect(state).toMatchObject({
-    cronJobs: [updatedJob],
-    cronEditingJob: updatedJob,
-    cronForm: { name: "Unsaved rename" },
-  });
-
-  listResponse.resolve(jobsPage([updatedJob]));
+  try {
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("cron.list", expect.anything(), {
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(request).toHaveBeenCalledWith("cron.status", {});
+    expect(sent(request, "cron.update")).toMatchObject({
+      id: loadedJob.id,
+      expectedConfigRevision: "revision-loaded",
+      patch: { enabled: false },
+    });
+    expect(state).toMatchObject({
+      cronJobs: [updatedJob],
+      cronEditingJob: updatedJob,
+      cronForm: { name: "Unsaved rename" },
+    });
+  } finally {
+    listResponse.resolve(jobsPage([updatedJob]));
+    await toggle;
+  }
   await expect(toggle).resolves.toBe(true);
   await addCronJob(state);
   const updateCalls = request.mock.calls.filter(([method]) => method === "cron.update");
@@ -416,6 +441,27 @@ it.each`
   expect(request).not.toHaveBeenCalled();
 });
 
+it("copies the saved script and its limits without inheriting its authority", async () => {
+  const payload = {
+    kind: "script" as const,
+    script: 'return { notify: "done" };\n',
+    toolsAllow: [],
+    timeoutSeconds: 42,
+    toolBudget: 3,
+  };
+  const source = makeJob({
+    delivery: { mode: "none" },
+    payload: { ...payload, toolsAllowIsDefault: true },
+    owner: { agentId: "main", sessionKey: "agent:main:main", accountId: "source" },
+  });
+  const { state, submit } = cloneJob(source);
+  expect(state.cronForm).toMatchObject({ payloadLocked: true, payloadText: payload.script });
+  const create = await submit();
+  expect(create).toMatchObject({ enabled: false, activationPending: true });
+  expect(create.payload).toEqual(payload);
+  expect(create).not.toHaveProperty("owner");
+});
+
 it.each([
   ["systemEvent", agentPayload(hiddenPolicy), undefined],
   [
@@ -464,16 +510,13 @@ it.each([
       includeSkipped: true,
     },
   },
-  { failureAlert: { channel: "last", includeSkipped: false } },
+  { failureAlert: { channel: "last", includeSkipped: false, threadId: 41 } },
   { failureAlert: false },
 ] as const)("clones exact persisted fields: %j", async (fields) => {
   const sourceJob = createCronJob("source", "Source", { ...fields, agentId: "writer" });
-  const { submit } = cloneJob(sourceJob, {
-    cronJobs: "schedule" in fields ? [sourceJob] : [],
-  });
-  const payload = await submit();
-  expect(payload.agentId).toBe("writer");
-  expect(payload.name).toBe("Source copy");
+  const cronJobs = "schedule" in fields ? [sourceJob] : [];
+  const payload = await cloneJob(sourceJob, { cronJobs }).submit();
+  expect(payload).toMatchObject({ agentId: "writer", name: "Source copy" });
   for (const [field, expected] of Object.entries(fields)) {
     // oxlint-disable-next-line unicorn/prefer-structured-clone -- verify omitted fields on the wire
     expect(JSON.parse(JSON.stringify(payload[field]))).toEqual(expected);
@@ -483,6 +526,9 @@ it.each([
 it("round-trips hidden delivery destinations through clone and edit", async () => {
   const sourceJob = createCronJob("job-routing", "Routed job", {
     sessionKey: "agent:ops:main",
+    enabled: false,
+    deleteAfterRun: false,
+    schedule: { kind: "at", at: "2030-01-02T03:04:00.000Z" },
     delivery: {
       mode: "announce",
       accountId: "ops-bot",
@@ -495,7 +541,11 @@ it("round-trips hidden delivery destinations through clone and edit", async () =
 
   const addPayload = await cloneJob(sourceJob).submit();
   expect(addPayload.delivery).toEqual(sourceJob.delivery);
-  expect(addPayload.sessionKey).toBe("agent:ops:main");
+  expect(addPayload).toMatchObject({
+    sessionKey: "agent:ops:main",
+    enabled: false,
+    deleteAfterRun: false,
+  });
 
   const { state, submit } = editJob(sourceJob);
   state.cronForm.deliveryThreadId = "thread-42";

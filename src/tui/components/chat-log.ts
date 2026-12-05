@@ -466,7 +466,7 @@ export class ChatLog extends Container {
     const run = this.getAssistantRun(effectiveRunId);
     const segmentText = this.resolveAssistantSegment(effectiveRunId, text);
     const existing = run.streaming;
-    const finalized = new Set(run.frozen);
+    const finalized = new Set([...run.finalized, ...run.frozen]);
     let lastAssistant: MarkdownMessageComponent | undefined;
     run.frozen.clear();
     run.committedText = undefined;
@@ -530,6 +530,17 @@ export class ChatLog extends Container {
     this.btwMessage = component;
     this.appendNonSystem(component);
     return component;
+  }
+
+  captureBtw() {
+    const component = this.btwMessage;
+    if (!component) {
+      return undefined;
+    }
+    return () => {
+      this.btwMessage = component;
+      this.appendNonSystem(component);
+    };
   }
 
   dismissBtw() {

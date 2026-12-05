@@ -25,6 +25,7 @@ const hoisted = vi.hoisted(() => ({
   })),
 }));
 
+// mock-isolation: the adapter's forwarded reaction is the assertion; real send/auth must not run.
 vi.mock("./channel-react-action.runtime.js", async () => {
   return {
     handleWhatsAppAction: hoisted.handleWhatsAppAction,
@@ -39,16 +40,6 @@ vi.mock("./channel-react-action.runtime.js", async () => {
       args: Record<string, unknown>;
       toolContext?: { currentMessageId?: string | number | null };
     }) => args.messageId ?? toolContext?.currentMessageId ?? null,
-    readStringOrNumberParam: (params: Record<string, unknown>, key: string) => {
-      const value = params[key];
-      if (typeof value === "number" && Number.isFinite(value)) {
-        return value;
-      }
-      if (typeof value === "string" && value.trim()) {
-        return value;
-      }
-      return undefined;
-    },
     isWhatsAppGroupJid: (value?: string | null) => (value ?? "").trim().endsWith("@g.us"),
     normalizeWhatsAppTarget: (value?: string | null) => {
       const raw = (value ?? "").trim();
@@ -415,11 +406,11 @@ describe("whatsapp react action messageId resolution", () => {
   it.each([
     ["falls back to the current chat", { emoji: "❤️" }, { emoji: "❤️" }, undefined, undefined],
     [
-      "stringifies numeric message IDs",
-      { emoji: "🎉", to: "+1555" },
-      { messageId: "12345", emoji: "🎉" },
-      12345,
-      undefined,
+      "infers the sender for an explicit numeric current message ID",
+      { emoji: "🎉", to: "12345@g.us", messageId: 12345 },
+      { chatJid: "12345@g.us", messageId: "12345", emoji: "🎉", participant: "123@lid" },
+      "12345",
+      "12345@g.us",
     ],
     [
       "infers the group participant",
@@ -429,21 +420,21 @@ describe("whatsapp react action messageId resolution", () => {
       "12345@g.us",
     ],
     [
-      "does not infer a direct-chat participant",
-      { emoji: "👍", to: "+1555" },
-      {},
+      "does not infer a participant across chats with the same message ID",
+      { emoji: "👍", to: "99999@g.us", messageId: "ctx-msg-42" },
+      { chatJid: "99999@g.us" },
       undefined,
-      undefined,
+      "12345@g.us",
     ],
     [
       "prefers the explicit participant",
-      { emoji: "👍", to: "12345@g.us", participant: "555@s.whatsapp.net" },
+      { emoji: "👍", to: "12345@g.us", messageId: "ctx-msg-42", participant: "555@s.whatsapp.net" },
       { chatJid: "12345@g.us", participant: "555@s.whatsapp.net" },
       undefined,
       "12345@g.us",
     ],
     [
-      "does not infer a participant for an explicit message",
+      "does not infer a participant for a different explicit message",
       { emoji: "👍", to: "12345@g.us", messageId: "older-msg-7" },
       { chatJid: "12345@g.us", messageId: "older-msg-7" },
       undefined,

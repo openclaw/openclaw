@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
@@ -11,6 +12,7 @@ import {
   getEmbeddedPluginApprovalBroker,
   setEmbeddedPluginApprovalBroker,
 } from "../../../infra/embedded-plugin-approval-broker.js";
+import * as logger from "../../../logger.js";
 import {
   getGlobalPluginRegistry,
   initializeGlobalHookRunner,
@@ -28,6 +30,8 @@ import {
 } from "../../code-mode.js";
 import { runUntilCompleted } from "../../code-mode.test-support.js";
 import { createAgentHarnessPromptToolPolicy } from "../../harness/prompt-tool-policy.js";
+import { prepareOpenClawModelProfiles } from "../../model-profile.js";
+import { BASE_MODEL_PROFILE_YAML } from "../../model-profiles/base.generated.js";
 import { wrapToolDefinition } from "../../sessions/tools/tool-definition-wrapper.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
@@ -112,6 +116,8 @@ type PrepareParams = Parameters<typeof prepareEmbeddedAttemptClientTools>[0];
 function prepare({
   attemptConfig = CATALOGS_DISABLED_CONFIG,
   catalogRef = createToolSearchCatalogRef(),
+  toolSearchRuntimeConfig = CATALOGS_DISABLED_CONFIG,
+  toolSearchProfileDefaults,
   ...overrides
 }: Partial<Omit<PrepareParams, "attempt">> & {
   attemptConfig?: OpenClawConfig;
@@ -127,7 +133,9 @@ function prepare({
     sandboxSessionKey: "session-key",
     sessionAgentId: "main",
     toolSearchCatalogRef: catalogRef,
-    toolSearchRuntimeConfig: CATALOGS_DISABLED_CONFIG,
+    toolSearchConfig: resolveToolSearchConfig(toolSearchRuntimeConfig, toolSearchProfileDefaults),
+    toolSearchProfileDefaults,
+    toolSearchRuntimeConfig,
     uncompactedEffectiveTools: [],
     clientTools: [clientTool("client_probe")],
     ...overrides,
@@ -165,6 +173,89 @@ function clientTurn(tool: ReturnType<typeof wrapToolDefinition>, value: number) 
 }
 
 describe("prepareEmbeddedAttemptClientTools", () => {
+  it("counts same-named MCP and client catalog entries as separate callable tools", () => {
+    const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+    const catalogRef = createToolSearchCatalogRef();
+    try {
+      const native = Array.from({ length: 64 }, (_, index) =>
+        pluginTool(`remote_${index}`, "bundle-mcp", {
+          mcp: {
+            serverName: "fixture",
+            safeServerName: "fixture",
+            toolName: `operation_${index}`,
+            operation: "tool",
+          },
+        }),
+      );
+      const controls = createCodeModeTools({
+        config: CODE_MODE_CONFIG,
+        catalogRef,
+        ...RUN_CONTEXT,
+      });
+      const compacted = applyCodeModeCatalog({
+        config: CODE_MODE_CONFIG,
+        catalogRef,
+        tools: [...controls, ...native],
+      });
+      const prepared = prepare({
+        attemptConfig: CODE_MODE_CONFIG,
+        catalogRef,
+        codeModeControlsEnabledForRun: true,
+        toolSearchRuntimeConfig: CODE_MODE_CONFIG,
+        effectiveTools: compacted.tools,
+        uncompactedEffectiveTools: native,
+        clientTools: [clientTool("remote_0")],
+      });
+      createAgentHarnessPromptToolPolicy({
+        diagnosticIdentity: { ...RUN_CONTEXT, sessionKey: "distinct-catalog-identities" },
+        tools: prepared.allCustomTools,
+        catalogRef,
+        codeModeControlsEnabled: true,
+      }).apply();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("catalog contains 65 tools"),
+      );
+    } finally {
+      clearToolSearchCatalog({ catalogRef });
+      warn.mockRestore();
+    }
+  });
+
+  it.each([
+    [0, 65],
+    [40, 30],
+  ])(
+    "includes %s native and %s client tools in the filtered catalog warning",
+    (nativeCount, clientCount) => {
+      const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+      try {
+        const native = Array.from({ length: nativeCount }, (_, index) =>
+          createStubTool(`native_${index}`),
+        );
+        const prepared = prepare({
+          effectiveTools: native,
+          uncompactedEffectiveTools: native,
+          clientTools: Array.from({ length: clientCount }, (_, index) =>
+            clientTool(`client_${index}`),
+          ),
+        });
+        const policy = createAgentHarnessPromptToolPolicy({
+          diagnosticIdentity: { ...RUN_CONTEXT, sessionKey: `client-catalog-${nativeCount}` },
+          tools: prepared.allCustomTools,
+          codeModeControlsEnabled: false,
+        });
+        policy.apply({ toolsAllow: ["client_0"] });
+        expect(warn).not.toHaveBeenCalled();
+        policy.apply();
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining(`catalog contains ${nativeCount + clientCount} tools`),
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
   it("keeps reused client call ids distinct across assistant turns and stable on replay", async () => {
     const prepared = prepare();
     const tool = wrappedTool(prepared.clientToolDefs);
@@ -538,6 +629,58 @@ describe("prepareEmbeddedAttemptClientTools", () => {
     } finally {
       clearToolSearchCatalog({ catalogRef });
       restoreHooks();
+    }
+  });
+
+  it("keeps the selected profile's directory mode when client tools explicitly refresh", () => {
+    const baseProfileId = "openclaw/base";
+    const profileId = "openclaw/client-refresh";
+    const resolveProfile = prepareOpenClawModelProfiles(
+      {
+        schemaVersion: 2,
+        profiles: [
+          parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML),
+          {
+            apiVersion: "agentprofiles.io/v2",
+            kind: "AgentProfile",
+            metadata: { namespace: "openclaw", name: "client-refresh" },
+            extends: baseProfileId,
+            spec: {
+              "openclaw.ai": {
+                schemaVersion: 1,
+                embedded: { chat: { defaults: { tools: { toolSearch: { mode: "directory" } } } } },
+              },
+            },
+          },
+        ],
+        bindings: [],
+      },
+      { fallbackProfileId: baseProfileId },
+    );
+    const { toolSearch } = resolveProfile(
+      { runtime: "embedded", task: "chat" },
+      { agent: profileId },
+    );
+    const include = [{ source: "client" as const }];
+    const config: OpenClawConfig = { tools: { toolSearch: { mode: "tools", include } } };
+    const catalogRef = seedCatalog("tool-search", config);
+    try {
+      const result = prepare({
+        attemptConfig: config,
+        toolSearchRuntimeConfig: config,
+        toolSearchProfileDefaults: toolSearch.defaults,
+        catalogRef,
+      });
+      expect(result.sessionToolAllowlist).toEqual([]);
+      config.tools!.toolSearch = { include };
+      expect(result.sessionToolAllowlist).toEqual([]);
+
+      result.refreshTools();
+
+      expect(result.sessionToolAllowlist).toEqual(["client_probe"]);
+      expect(catalogRef.current?.entries).toEqual([]);
+    } finally {
+      clearToolSearchCatalog({ catalogRef });
     }
   });
 

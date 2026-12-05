@@ -58,7 +58,9 @@ import {
   throwIfCodexThreadLifecycleAborted,
   tryReuseCodexLiveThread,
 } from "./thread-lifecycle-warm.js";
+import { assertCodexNativeContextFallbackAllowed, assertReviewedThread } from "./thread-policy.js";
 import { splitCodexExtraSystemPrompt } from "./thread-prompt.js";
+import { matchCodexRemoteResumeRuntimeFingerprint } from "./thread-remote-runtime.js";
 import { isTransientCodexRestrictedTurn } from "./thread-restricted-resume.js";
 import { materializePendingSupervisionBranch } from "./thread-supervision.js";
 
@@ -76,7 +78,7 @@ export async function startOrResumeThread(
     const assert = authority.assertCurrent;
     const params: CodexStartOrResumeThreadParams = { ...input, assertCurrent: assert, authority };
     const expectedOwnership = params.params.expectedSessionRuntimeOwnership;
-    let binding = saved;
+    let binding = assertReviewedThread(params.params.providerReviewAcknowledgment, saved);
     let selectionBinding = binding;
     const assertReplacementAllowed = (operation: string) => {
       // Review validation runs after preparation; never replace its native history first.
@@ -134,6 +136,7 @@ export async function startOrResumeThread(
     const initialBoundClientId = binding?.clientId;
     const initialBoundRestrictedThread = Boolean(binding?.restrictedThreadConfigFingerprint);
     const throwIfAborted = () => throwIfCodexThreadLifecycleAborted(params.signal);
+    const turnContext = splitCodexExtraSystemPrompt(params.params).turn;
     // Rotation changes the physical binding, not this attempt's admitted tier.
     let serviceTierAdmission: CodexThreadRequestContext["serviceTierAdmission"] | undefined;
     const prepareRequestContext = async () => {
@@ -149,26 +152,27 @@ export async function startOrResumeThread(
         throwIfAborted,
       });
       serviceTierAdmission = context.serviceTierAdmission;
-      // Managed requests own a parent-local carrier. Only uncovered connections
-      // put refreshable instructions in native thread state; recompute after route changes.
+      if (!params.inferenceRoute) {
+        assertCodexNativeContextFallbackAllowed(params.client, binding?.threadId, turnContext);
+      }
+      // Stable context always uses the cached native thread carrier. A relay carries
+      // per-turn plugin context for this request only; recompute after route changes.
       params.refreshableInstructions = params.inferenceRoute
-        ? undefined
-        : input.refreshableInstructions;
+        ? input.refreshableInstructions
+        : joinPresentSections(input.refreshableInstructions, input.turnRefreshableInstructions) ||
+          undefined;
       // Only an actual relay can preserve current context through native compaction.
       params.developerInstructions =
         params.inferenceRoute || input.developerInstructions === undefined
           ? input.developerInstructions
-          : joinPresentSections(
-              input.developerInstructions,
-              splitCodexExtraSystemPrompt(params.params).turn,
-            );
+          : joinPresentSections(input.developerInstructions, turnContext);
       return context;
     };
     const releaseRetainedThread = (
       threadId: string,
       ownerClientId = initialBoundClientId,
       assertCurrent?: () => void,
-      afterThreadWrite = false,
+      { afterThreadWrite = false, waitForBackgroundCleanup = false } = {},
     ) =>
       releaseCodexBoundLiveThread({
         client: params.client,
@@ -181,6 +185,7 @@ export async function startOrResumeThread(
         withCurrent: authority.withCurrent,
         signal: params.signal,
         onExitWaitCancelled: afterThreadWrite ? undefined : params.onPrewriteHandoffCancelled,
+        waitForBackgroundCleanup,
       });
     if (binding?.pendingSupervisionBranch) {
       if (params.params.providerReviewAcknowledgment) {
@@ -276,7 +281,7 @@ export async function startOrResumeThread(
         threadId: current.threadId,
         ...details,
       });
-      stageBindingReplacement("rotating a stale thread binding");
+      stageBindingReplacement(`changing ${changed}`);
     };
     const transientDelegationRestriction =
       params.params.delegationCapability === "report_only" ||
@@ -314,6 +319,12 @@ export async function startOrResumeThread(
     }
 
     if (binding?.threadId) {
+      // Preserve pending worker ownership across resume and durable parent rotation.
+      if (!incognito && !preserveExistingBinding) {
+        params.appServerRuntimeFingerprint =
+          matchCodexRemoteResumeRuntimeFingerprint(params, binding) ??
+          params.appServerRuntimeFingerprint;
+      }
       if (binding.nativeSkillIsolationFingerprint !== nativeSkillIsolationFingerprint) {
         embeddedAgentLog.debug(
           "codex app-server native skill isolation changed; starting a new thread",
@@ -642,11 +653,13 @@ export async function startOrResumeThread(
             buildLoadedPluginThreadConfig,
             prepareResume: () => prepareCodexThreadResume(params, resumeBinding, requestContext),
             releaseRetainedThread: async (assertCurrent) => {
-              await releaseRetainedThread(
+              const released = await releaseRetainedThread(
                 resumeBinding.threadId,
                 resumeBinding.clientId,
                 assertCurrent,
+                { waitForBackgroundCleanup: true },
               );
+              return released && (!resumeBinding.clientId || resumeBinding.clientId === clientId);
             },
           });
           if (resumed) {
@@ -690,6 +703,10 @@ export async function startOrResumeThread(
         await releaseRetainedThread(initialBoundThreadId);
       }
     }
+    // A transient thread does not inherit custody from the saved binding.
+    if (preserveExistingBinding || restrictedToolSurface || ringZeroActive) {
+      params.appServerRuntimeFingerprint = input.appServerRuntimeFingerprint;
+    }
     const started = await startFreshCodexThread(params, {
       ...requestContext,
       prebuiltPluginThreadConfig,
@@ -704,7 +721,7 @@ export async function startOrResumeThread(
         replacementPredecessor.threadId,
         replacementPredecessor.clientId,
         undefined,
-        true,
+        { afterThreadWrite: true },
       );
     }
     return publishCodexThreadInferenceBinding(params, started);

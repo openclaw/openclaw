@@ -16,7 +16,7 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { collectAuthProfileEnvSecretRefIds } from "./env-secret-refs.js";
-import { prepareSharedAuthStoreOwnership } from "./path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
 import * as authJson from "./sqlite-json.js";
 import { closeAuthProfileReadPool } from "./sqlite-read-pool.js";
 import {

@@ -5,7 +5,7 @@ import type {
   RuntimeParityCell,
   RuntimeParityResult,
   RuntimeParityToolCall,
-} from "./runtime-parity.js";
+} from "./runtime-parity.types.js";
 import {
   buildTokenEfficiencyReport,
   renderTokenEfficiencyMarkdownReport,
@@ -54,8 +54,20 @@ function makeRuntimeParity(
     ...(runtimeParityUsage ? { runtimeParityUsage } : {}),
     drift: "none",
     cells: {
-      openclaw: { ...openclaw, runtime: "openclaw", status: "pass" },
-      codex: { ...codex, runtime: "codex", status: "pass" },
+      openclaw: {
+        runtimeSelection: "configured",
+        usageRuntimes: ["openclaw"],
+        ...openclaw,
+        runtime: "openclaw",
+        status: "pass",
+      },
+      codex: {
+        runtimeSelection: "configured",
+        usageRuntimes: ["codex"],
+        ...codex,
+        runtime: "codex",
+        status: "pass",
+      },
     },
   };
 }
@@ -207,6 +219,20 @@ describe("token efficiency report", () => {
     const report = liveReport(name, makeCell(openclaw), makeCell(codex));
     expect(report.pass).toBe(false);
     expect(report.failures).toEqual(failures.map((failure) => `${name} ${failure}`));
+  });
+
+  it.each([
+    { runtimeSelection: "forced" as const },
+    { runtimeSelection: undefined },
+    { usageRuntimes: ["codex", "openclaw"] as RuntimeParityCell["usageRuntimes"] },
+  ])("excludes unverified configured usage from live efficiency: %j", (provenance) => {
+    const report = liveReport("image", makeCell(), { ...makeCell(), ...provenance });
+    expect(report).toMatchObject({
+      pass: false,
+      rows: [],
+      aggregate: { codex: { totalTokens: 0 } },
+    });
+    expect(report.failures.join("\n")).toContain("image codex");
   });
 
   it("keeps completed measurements but fails a live report with an incomplete pair", () => {

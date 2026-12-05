@@ -1,8 +1,9 @@
 /** @jsxImportSource @solidjs/web */
+/// <reference lib="es2024.collection" />
 import type { WorkboardBoardSummary, WorkboardSessionFacts } from "@openclaw/workboard-contract";
 import { dynamic, type JSX } from "@solidjs/web";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { createMemo, For } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For } from "solid-js";
 import { AgentAvatar, SelectPicker } from "../../components/host-components.tsx";
 import { icons } from "../../components/icons.tsx";
 import { t } from "../../i18n/index.ts";
@@ -11,9 +12,12 @@ import { formatDateTimeMs } from "../../lib/format.ts";
 import { workboardBoardName } from "../../lib/workboard/board-presentation.ts";
 import { agentDisplayName } from "./agent-filter.ts";
 import type { SessionsBoardController } from "./sessions-board-controller.ts";
-import { cardRelativeTime } from "./view-card-time.tsx";
+import { RelativeTime } from "./view-card-time.tsx";
+import { workboardLinkedSessionTitle } from "./view-helpers.tsx";
+import { closeWorkboardPopoverOnAction, workboardPopoverRef } from "./view-popover.ts";
 import { boardScrollEdgesRef } from "./view-scroll-fade.ts";
 import { SessionStatusBadge, type SessionStatusPresentation } from "./view-session-status.tsx";
+import { hasSessionsScopeFilters } from "./view-sessions-scope.tsx";
 
 const PULL_REQUEST_STATE_PRIORITY = { open: 0, draft: 1, merged: 2, closed: 3 };
 
@@ -23,7 +27,7 @@ function PullRequestBadge(props: { request: WorkboardSessionFacts["pullRequests"
     <Badge
       class="workboard-session-pr"
       data-state={props.request.state}
-      title={props.request.title}
+      aria-description={props.request.title}
       href={props.request.url || undefined}
       target={props.request.url ? "_blank" : undefined}
       rel={props.request.url ? "noreferrer" : undefined}
@@ -56,6 +60,7 @@ export type SessionsBoardProps = {
   pageError?: string;
   overlayOpen: boolean;
   onNewBoard: () => void;
+  onEditBoard: () => void;
   onBoardChange: (boardId: string) => void;
 };
 
@@ -86,35 +91,56 @@ export function SessionsBoard(props: SessionsBoardProps) {
       });
     }
     const agents = listSelectableAgents(host.agents.rows);
+    const pending = controller.pendingMove;
+    const move = snapshot?.columns.some((column) => column.id === pending?.columnId)
+      ? pending
+      : undefined;
     const sessions = (snapshot?.sessions ?? [])
       .filter((session) => !host.agents.scopeId || session.agentId === host.agents.scopeId)
-      .map((session) => ({
-        key: session.key,
-        agentId: session.agentId,
-        columnId: session.columnId,
-        reason: session.reason,
-        headline: session.observerDigest?.headline,
-        lastActivityAt: session.lastActivityAt,
-        title: session.label || session.derivedTitle || session.key,
-        agentName: agentDisplayName(
-          agents.find((agent) => agent.id === session.agentId),
-          session.agentId,
-        ),
-        sourceLabel: t(`workboard.sessionsBoard.source.${session.source}`),
-        status: {
-          state: session.run === "active" ? "running" : session.run,
-          label: t(`workboard.sessionsBoard.run.${session.run}`),
-          detail: "",
-          visible: true,
-          tone: session.run === "active" ? "live" : session.run === "failed" ? "blocked" : "idle",
-        } satisfies SessionStatusPresentation,
-        pullRequests: session.pullRequests.toSorted(
-          (left, right) =>
-            PULL_REQUEST_STATE_PRIORITY[left.state] - PULL_REQUEST_STATE_PRIORITY[right.state],
-        ),
-      }));
+      .map((session) => {
+        const moving = move?.key === session.key && move.sessionId === session.sessionId;
+        return {
+          moving,
+          key: session.key,
+          agentId: session.agentId,
+          columnId: moving ? move.columnId : session.columnId,
+          reason: session.reason,
+          headline: session.observerDigest?.headline,
+          lastActivityAt: session.lastActivityAt,
+          title: workboardLinkedSessionTitle(session),
+          agentName: agentDisplayName(
+            agents.find((agent) => agent.id === session.agentId),
+            session.agentId,
+          ),
+          sourceLabel: t(`workboard.sessionsBoard.source.${session.source}`),
+          status: {
+            state: session.run === "active" ? "running" : session.run,
+            label: t(`workboard.sessionsBoard.run.${session.run}`),
+            detail: "",
+            visible: true,
+            tone: session.run === "active" ? "live" : session.run === "failed" ? "blocked" : "idle",
+          } satisfies SessionStatusPresentation,
+          pullRequests: session.pullRequests.toSorted(
+            (left, right) =>
+              PULL_REQUEST_STATE_PRIORITY[left.state] - PULL_REQUEST_STATE_PRIORITY[right.state],
+          ),
+        };
+      });
+    const sessionsByColumn = Map.groupBy(sessions, (session) => session.columnId);
+    const scope = snapshot?.board.sessions?.scope ?? props.board.sessions?.scope;
+    const filtered = hasSessionsScopeFilters(scope);
+    const scopedEmpty =
+      filtered &&
+      controller.sessionsLoaded &&
+      controller.peopleFilter === "everyone" &&
+      (snapshot?.total ?? snapshot?.sessions.length ?? 0) === 0;
     return {
       canWrite: host.connection.canWrite,
+      scopedEmpty: scopedEmpty
+        ? scope?.includeSessionKeys?.length === 0
+          ? ("picked" as const)
+          : ("filtered" as const)
+        : undefined,
       boardOptions: [
         { value: "__all__", label: t("workboard.allBoards") },
         ...props.boards.map((board) => ({ value: board.id, label: workboardBoardName(board) })),
@@ -122,6 +148,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
       writable: host.connection.connected && host.connection.canWrite && !controller.busy,
       hasDock: controller.hasDock,
       hasSnapshot: Boolean(snapshot),
+      sessionsLoaded: controller.sessionsLoaded,
       loading: controller.loading,
       nextCursor: snapshot?.nextCursor,
       canLoad: host.connection.connected && !controller.busy,
@@ -139,10 +166,26 @@ export function SessionsBoard(props: SessionsBoardProps) {
         label: column.label,
         description: column.description,
         color: host.components.resolveAppearanceColor(column.color) || "var(--muted)",
-        sessions: sessions.filter((session) => session.columnId === column.id),
+        sessions: sessionsByColumn.get(column.id) ?? [],
       })),
     };
   });
+
+  // One shared action menu serves every tile, like the Cards board.
+  const menuId = `workboard-session-menu-${createUniqueId()}`;
+  const [menuKey, setMenuKey] = createSignal<string>();
+  let menuPanel!: HTMLDivElement;
+  let menuTrigger: HTMLButtonElement | undefined;
+  const menuPopover = workboardPopoverRef("end", false, () => menuTrigger);
+  const prepareMenu = (sessionKey: string, trigger: HTMLButtonElement) => {
+    if (menuTrigger === trigger) {
+      return;
+    }
+    menuPanel.hidePopover();
+    menuTrigger?.setAttribute("aria-expanded", "false");
+    menuTrigger = trigger;
+    setMenuKey(sessionKey);
+  };
 
   const startDrag = (event: DragEvent, sessionKey: string) => {
     if (!state().writable) {
@@ -218,26 +261,8 @@ export function SessionsBoard(props: SessionsBoardProps) {
             {state().warning}
           </div>
         ) : null}
-        {!state().hasSnapshot && state().loading ? (
+        {!state().sessionsLoaded && state().loading ? (
           <div role="status">{t("workboard.sessionsBoard.loading")}</div>
-        ) : null}
-        {state().nextCursor ? (
-          <div class="workboard-pagination" role="status">
-            <span>
-              {t("workboard.sessionsBoard.partial", {
-                count: String(state().loaded),
-                total: String(state().total),
-              })}
-            </span>
-            <button
-              class="btn"
-              type="button"
-              disabled={state().loading || !state().canLoad}
-              onClick={() => void props.controller.loadMore()}
-            >
-              {t("workboard.sessionsBoard.loadMore")}
-            </button>
-          </div>
         ) : null}
         <div class="workboard-board-viewport">
           <div
@@ -253,7 +278,11 @@ export function SessionsBoard(props: SessionsBoardProps) {
                   ]}
                   data-session-column={column().id}
                   style={{ "--workboard-column-accent": column().color }}
-                  aria-label={`${column().label}, ${column().sessions.length}`}
+                  aria-label={
+                    state().sessionsLoaded
+                      ? `${column().label}, ${column().sessions.length}`
+                      : column().label
+                  }
                   onDragOver={(event: DragEvent) => {
                     if (!state().writable || !props.controller.draggedKey) {
                       return;
@@ -278,7 +307,9 @@ export function SessionsBoard(props: SessionsBoardProps) {
                   <header class="workboard-column__header" title={column().description}>
                     <h2>
                       {column().label}
-                      <span class="workboard-column__count">{column().sessions.length}</span>
+                      {state().sessionsLoaded ? (
+                        <span class="workboard-column__count">{column().sessions.length}</span>
+                      ) : null}
                     </h2>
                   </header>
                   <div class="workboard-column__cards">
@@ -293,9 +324,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
                             },
                           ]}
                           data-session-key={session().key}
-                          title={[session().title, session().sourceLabel, session().reason]
-                            .filter(Boolean)
-                            .join("\n")}
+                          aria-busy={session().moving ? "true" : undefined}
                           draggable={state().writable ? "true" : "false"}
                           onClick={() =>
                             props.host.sessions.open({
@@ -306,9 +335,38 @@ export function SessionsBoard(props: SessionsBoardProps) {
                           onDragStart={(event: DragEvent) => startDrag(event, session().key)}
                           onDragEnd={() => props.controller.drag()}
                         >
-                          <button class="workboard-session-tile__title" type="button">
-                            {session().title}
-                          </button>
+                          <span class="workboard-session-tile__header">
+                            <button
+                              class="workboard-session-tile__title"
+                              type="button"
+                              aria-description={
+                                session().moving
+                                  ? undefined
+                                  : [session().sourceLabel, session().reason]
+                                      .filter(Boolean)
+                                      .join("\n")
+                              }
+                            >
+                              {session().title}
+                            </button>
+                            {state().canWrite ? (
+                              <button
+                                type="button"
+                                class="workboard-card__menu-trigger workboard-session-tile__menu-trigger"
+                                aria-label={t("workboard.sessionsBoard.sessionActions")}
+                                aria-haspopup="dialog"
+                                aria-expanded="false"
+                                popovertarget={menuId}
+                                draggable="false"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  prepareMenu(session().key, event.currentTarget);
+                                }}
+                              >
+                                {icons.moreHorizontal}
+                              </button>
+                            ) : null}
+                          </span>
                           {session().headline ? (
                             <span class="workboard-session-tile__headline">
                               {session().headline}
@@ -317,7 +375,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
                           <span class="workboard-session-tile__meta">
                             <span
                               class="workboard-session-tile__agent"
-                              title={`${session().agentName} (agent:${session().agentId})`}
+                              aria-description={`agent:${session().agentId}`}
                             >
                               <AgentAvatar
                                 agentId={session().agentId}
@@ -342,14 +400,45 @@ export function SessionsBoard(props: SessionsBoardProps) {
                           ) : null}
                           <span
                             class="workboard-session-tile__time"
-                            title={formatDateTimeMs(session().lastActivityAt)}
+                            aria-description={formatDateTimeMs(session().lastActivityAt)}
                           >
-                            {cardRelativeTime(session().lastActivityAt, Date.now())}
+                            {session().moving ? (
+                              t("workboard.sessionsBoard.moving")
+                            ) : (
+                              <RelativeTime timestamp={session().lastActivityAt} now={Date.now()} />
+                            )}
                           </span>
                         </div>
                       )}
                     </For>
-                    {column().sessions.length ? null : (
+                    {state().scopedEmpty && column().id === state().columns[0]?.id ? (
+                      <div class="workboard-sessions__scope-empty" role="status">
+                        <span>
+                          {t(
+                            state().scopedEmpty === "picked"
+                              ? "workboard.sessionsBoard.scope.emptyPicked"
+                              : "workboard.sessionsBoard.scope.emptyFiltered",
+                          )}
+                        </span>
+                        {state().canWrite ? (
+                          <button
+                            class="btn"
+                            type="button"
+                            disabled={!state().writable}
+                            onClick={() => props.onEditBoard()}
+                          >
+                            {t(
+                              state().scopedEmpty === "picked"
+                                ? "workboard.sessionsBoard.scope.pickSessions"
+                                : "workboard.sessionsBoard.scope.edit",
+                            )}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {!state().sessionsLoaded ||
+                    state().scopedEmpty ||
+                    column().sessions.length ? null : (
                       <span class="workboard-sessions__empty">
                         {t("workboard.sessionsBoard.empty")}
                       </span>
@@ -358,6 +447,56 @@ export function SessionsBoard(props: SessionsBoardProps) {
                 </section>
               )}
             </For>
+          </div>
+        </div>
+        {state().nextCursor ? (
+          <div class="workboard-sessions__pagination" role="status">
+            <span>
+              {t("workboard.sessionsBoard.loadedCount", {
+                count: String(state().loaded),
+                total: String(state().total),
+              })}
+            </span>
+            <button
+              class="btn"
+              type="button"
+              disabled={state().loading || !state().canLoad}
+              onClick={() => void props.controller.loadMore()}
+            >
+              {t("workboard.sessionsBoard.loadMore")}
+            </button>
+          </div>
+        ) : null}
+        <div
+          id={menuId}
+          popover="auto"
+          role="dialog"
+          aria-label={t("workboard.sessionsBoard.sessionActions")}
+          class="workboard-card__action-menu-panel"
+          ref={[
+            menuPopover,
+            (element) => {
+              menuPanel = element;
+            },
+          ]}
+          onClick={closeWorkboardPopoverOnAction}
+        >
+          <div class="workboard-card__menu-group">
+            <button
+              class="btn"
+              type="button"
+              autofocus
+              disabled={!state().writable}
+              onClick={() => {
+                const sessionKey = menuKey();
+                if (sessionKey) {
+                  void props.controller.hide(sessionKey);
+                }
+              }}
+            >
+              {icons.eyeOff}
+              <span>{t("workboard.sessionsBoard.hide")}</span>
+            </button>
           </div>
         </div>
       </div>

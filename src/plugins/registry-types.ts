@@ -47,6 +47,8 @@ import type {
 import type { PluginProviderRegistration } from "./provider-plugin.types.js";
 import type {
   ContextEngineRegistration,
+  LearnContributionRegistration,
+  MemoryBackendRegistration,
   MemoryCorpusSupplementRegistration,
   MemoryPluginCapabilityRegistration,
   MemoryPromptPreparationRegistration,
@@ -72,12 +74,15 @@ type PluginRegistrationOwner = {
 /** Agent tool factory registered by one plugin runtime. */
 export type PluginToolRegistration = PluginRegistrationOwner & {
   factory: import("./types.js").OpenClawPluginToolFactory;
+  verifyRead?: import("./tool-types.js").OpenClawPluginToolOptions["verifyRead"];
   /** Explicitly registered required-authority context, never inferred from plugin identity. */
   contextVersion?: 2;
   names: string[];
   declaredNames?: ReadonlySet<string>;
   optional: boolean;
   workspaceAccess?: boolean | "execute";
+  /** Shown only while one of `names` is callable; see listToolPromptGuidance. */
+  promptGuidance?: string;
   /** Loader-owned provenance. Missing values are conservative legacy registrations. */
   origin?: PluginOrigin;
 };
@@ -145,16 +150,12 @@ export type PluginAgentToolResultMiddlewareRegistration = PluginRegistrationOwne
   runtimes: AgentToolResultMiddlewareRuntime[];
   scopes?: AgentToolResultMiddlewareScope[];
 };
-export type PluginAgentToolResultMiddlewareOwner = {
-  pluginId: string;
-  runtimes: AgentToolResultMiddlewareRuntime[];
-  manifest: PluginManifestRecord;
-};
 export type PluginServiceRegistration = PluginRegistrationOwner & {
   readonly id: string;
   service:
     | import("./types.js").OpenClawPluginService
-    | import("./types.js").OpenClawPluginServiceV2;
+    | import("./types.js").OpenClawPluginServiceV2
+    | import("./types.js").OpenClawPluginServiceV3;
   origin: PluginOrigin;
   trustedOfficialInstall?: boolean;
 };
@@ -189,7 +190,12 @@ export type PluginSessionActionRegistryRegistration = PluginRegistrationOwner & 
 
 export type PluginRecord = {
   id: string;
+  /** Manifest opt-in; the replacement owner also checks registered resource surfaces. */
+  generationOverlap?: boolean;
   nativeSessionCatalog?: PluginManifestNativeSessionCatalogSetup;
+  manifestModelDefaults?: PluginManifestRecord["manifestModelDefaults"];
+  /** Manifest per-agent learned-skill folder name; the host resolves skill authoring roots from it. */
+  agentSkillsDir?: string;
   name: string;
   packageVersion?: string;
   version?: string;
@@ -258,6 +264,8 @@ export type PluginRecord = {
   uiCapabilities?: PluginManifestRecord["uiCapabilities"];
   mcpServers?: Record<string, PluginManifestMcpServer>;
   memorySlotSelected?: boolean;
+  /** Operator opted this non-owner memory plugin in as a passive backend for the slot owner. */
+  memoryBackend?: boolean;
   dependencyStatus?: PluginDependencyStatus;
 };
 
@@ -326,7 +334,6 @@ export type PluginRegistry = {
   migrationProviders: PluginOwnedProviderRegistration<
     import("./types.js").MigrationProviderPlugin
   >[];
-  agentToolResultMiddlewareOwners: PluginAgentToolResultMiddlewareOwner[];
   agentToolResultMiddlewares: PluginAgentToolResultMiddlewareRegistration[];
   agentHarnesses: (PluginRegistrationOwner & {
     harness: AgentHarness;
@@ -345,9 +352,11 @@ export type PluginRegistry = {
     handler: InternalHookHandler;
   }[];
   memoryCapabilities: MemoryPluginCapabilityRegistration[];
+  memoryBackends: MemoryBackendRegistration[];
   memoryCorpusSupplements: MemoryCorpusSupplementRegistration[];
   memoryPromptPreparations: MemoryPromptPreparationRegistration[];
   memoryPromptSupplements: MemoryPromptSupplementRegistration[];
+  learnContributions: LearnContributionRegistration[];
   sessionDiscussionProviders: Map<
     string,
     {
@@ -381,6 +390,12 @@ export type PluginRegistry = {
     pluginConfig?: Record<string, unknown>;
   })[];
   gatewayAccessPolicies: Array<PluginRegistrationOwner & { policy: PluginGatewayAccessPolicy }>;
+  repositoryIntegrations: Array<
+    PluginRegistrationOwner & {
+      assertCurrent: () => void;
+      integration: import("./repository-integration.types.js").RepositoryIntegration;
+    }
+  >;
   securityAuditCollectors: Array<
     PluginRegistrationOwner & {
       collector: import("./types.js").OpenClawPluginSecurityAuditCollector;

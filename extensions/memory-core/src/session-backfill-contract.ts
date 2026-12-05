@@ -21,6 +21,7 @@ export type SessionBackfillResult = {
   stagedEntries: number;
   writtenDiaryEntries: number;
   replacedDiaryEntries: number;
+  legacyProgress?: Array<{ source: string; firstLine: number; count: number }>;
   batchCount?: number;
   batches?: SessionBackfillBatchProgress[];
   rollback?: {

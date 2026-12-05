@@ -4,6 +4,7 @@
  * targets it needs. Leaf module: agent tools import it without cron's graph.
  */
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { ScheduledMemoryParent } from "../plugins/memory-audience.js";
 import type {
   ScheduledExecutionContextResult,
@@ -32,6 +33,7 @@ export function bindScheduledExecutionContext(
  * effect so a reset or removed parent, or a settled run, refuses the write.
  */
 export type ScheduledToolTargets = Readonly<{
+  telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
   boardSessionKey: string;
   assertCurrent: () => void;
   /**
@@ -46,6 +48,14 @@ export type ScheduledToolTargets = Readonly<{
   placement?: ScheduledExecutionFacts["placement"];
   /** The job's exec target pin, from the context's tool policy. */
   execTarget?: ScheduledExecutionFacts["toolPolicy"]["execTarget"];
+  /** A host-set ceiling on session inventory and history reads. */
+  sessionReadAgentOnly?: true;
+  /**
+   * The owner bit sessions this run spawns record in their lineage receipt: a
+   * child-placement occurrence's admitted owner bit, rechecked through
+   * `assertOwnerCurrent` when a requester holds it.
+   */
+  spawnSenderIsOwner?: boolean;
 }>;
 
 /**
@@ -63,13 +73,20 @@ export function readScheduledToolTargets(
   // Admission sets the recheck only for a requester-held owner bit; in-session and
   // ingress runs keep their existing owner checks.
   const ownerRecheck = senderBitOf(context) ? context.assertOwnerCurrent : undefined;
-  const { execTarget } = context.toolPolicy;
+  const { execTarget, sessionReadAgentOnly } = context.toolPolicy;
+  const { memory } = context.resources;
   return {
     boardSessionKey: context.resources.boardSessionKey,
+    telegramPostingRestrictions: context.telegramPostingRestrictions,
     assertCurrent: context.assertCurrent,
     ...(ownerRecheck ? { assertOwnerCurrent: ownerRecheck } : {}),
     ...(context.principal.kind === "ingress" ? {} : { placement: context.placement }),
     ...(execTarget ? { execTarget } : {}),
+    ...(sessionReadAgentOnly ? { sessionReadAgentOnly } : {}),
+    // Only a child-placement run row carries the receipt its spawned sessions follow.
+    ...(context.placement === "child" && memory.source === "parent"
+      ? { spawnSenderIsOwner: memory.owner }
+      : {}),
   };
 }
 
@@ -127,11 +144,9 @@ export function readScheduledIngressAutomationsScope(
   return context?.principal.kind === "ingress" ? context.toolPolicy.automations : undefined;
 }
 
-/** The parent whose memory audience a child run inherits, or undefined to resolve from the run row. */
-export function readScheduledMemoryParent(
-  run: OperationalRunInstanceRef | undefined,
+function memoryParentOf(
+  memory: ScheduledExecutionFacts["resources"]["memory"] | undefined,
 ): ScheduledMemoryParent | undefined {
-  const memory = run ? contextsByRun.get(run)?.resources.memory : undefined;
   if (memory?.source !== "parent") {
     return undefined;
   }
@@ -144,11 +159,34 @@ export function readScheduledMemoryParent(
   };
 }
 
+/** The parent whose memory audience a child run inherits, or undefined to resolve from the run row. */
+export function readScheduledMemoryParent(
+  run: OperationalRunInstanceRef | undefined,
+): ScheduledMemoryParent | undefined {
+  return memoryParentOf(run ? contextsByRun.get(run)?.resources.memory : undefined);
+}
+
+/**
+ * The receipt a child-placement occurrence stamps on its own `:run:` row, so
+ * sessions it spawns reach the same parent. In-session runs execute on their
+ * parent's row and detached runs have no parent, so neither records one.
+ */
+export function resolveScheduledRunMemoryReceipt(
+  result: ScheduledExecutionContextResult,
+): ScheduledMemoryParent | undefined {
+  return result.status === "ready" && result.facts.placement === "child"
+    ? memoryParentOf(result.facts.resources.memory)
+    : undefined;
+}
+
 // In-session runs keep their session turn's own command-owner check, and ingress
 // turns keep their existing surface; neither takes the bit from the context.
 function senderBitOf(
   facts: Pick<ScheduledExecutionFacts, "authority" | "placement" | "principal">,
 ): Readonly<{ senderIsOwner?: false }> | undefined {
+  if (facts.authority.basis === "operator-source" && !facts.authority.owner) {
+    return { senderIsOwner: false };
+  }
   if (facts.placement === "in-session" || facts.principal.kind === "ingress") {
     return undefined;
   }

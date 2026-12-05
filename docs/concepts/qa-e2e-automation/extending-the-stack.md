@@ -83,6 +83,24 @@ fixtures require linked `tool_search` receipts only in Codex execution cells;
 direct OpenClaw cells still prove tool calls and results. `sessions_spawn`
 remains the always-direct control and does not require discovery receipts.
 
+### Runtime efficiency benchmark
+
+The nightly core sweep runs two independent pairs over the same scenarios and
+models. Functional parity uses `qa suite --runtime-pair openclaw,codex`. This
+gives forced Codex cells direct access to all parity tools. The efficiency
+sweep uses `qa suite --token-efficiency` and selects each runtime through its
+model configuration, including ordinary Codex tool discovery. Choose primary and
+alternate models that both runtimes can execute. The live collector checks provider
+selection before starting either cell.
+
+Generate the efficiency report from the second suite summary with
+`qa parity-report --runtime-axis --token-efficiency --summary <path-to-qa-suite-summary.json>`.
+A live pair contributes
+to the comparison only when both cells record configured selection and their
+billed assistant turns came from the expected runtimes. The report lists
+missing or mismatched evidence and fails the gate. Mock estimates remain
+available for offline comparisons.
+
 ## Provider mock lanes
 
 `qa suite` has two local provider mock lanes:

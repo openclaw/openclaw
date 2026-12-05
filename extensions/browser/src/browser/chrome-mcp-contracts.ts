@@ -45,7 +45,7 @@ export type ChromeMcpOperationOptions = {
 };
 
 export type ChromeMcpOpenOptions = ChromeMcpOperationOptions & {
-  cdpPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   cdpTimeouts?: CdpActionTimeouts;
 };
 
@@ -76,11 +76,9 @@ export function rethrowChromeMcpDocumentError(error: unknown): never {
 
 export type ChromeMcpCallOptions = ChromeMcpOperationOptions & {
   ephemeral?: boolean;
-  pageProbe?: ChromeMcpPageProbe;
 };
 
 export type ChromeMcpPageProbe = {
-  timeoutMs?: () => number;
   onResult: (tabCount: number | null) => void;
 };
 

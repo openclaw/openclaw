@@ -57,6 +57,37 @@ export const measuredRequestPressure = {
   },
 };
 
+// The host and provider can load different builds of this module. Option spreads retain the symbol.
+const providerToolResultKey = Symbol.for("openclaw.providerToolResultObserver");
+export type ProviderToolResultObserver = (result: {
+  toolName: string;
+  resultContentSource: "network";
+}) => void;
+type ProviderToolResultCarrier = object & { [providerToolResultKey]?: ProviderToolResultObserver };
+
+export const providerToolResultObserver = {
+  get(owner: ProviderToolResultCarrier | undefined): ProviderToolResultObserver | undefined {
+    return owner?.[providerToolResultKey];
+  },
+  set<T extends ProviderToolResultCarrier>(
+    owner: T,
+    observer: ProviderToolResultObserver | undefined,
+  ): T {
+    if (observer) {
+      owner[providerToolResultKey] = observer;
+    } else {
+      delete owner[providerToolResultKey];
+    }
+    return owner;
+  },
+  copy(source: ProviderToolResultCarrier | undefined, target: ProviderToolResultCarrier): void {
+    const observer = source?.[providerToolResultKey];
+    if (observer) {
+      target[providerToolResultKey] = observer;
+    }
+  },
+};
+
 const CODE_MODE_TOOL_SURFACE_OBSERVER = Symbol("openaiCodeModeToolSurfaceObserver");
 const CODE_MODE_TOOL_SURFACE_COLLECTOR = Symbol("openaiCodeModeToolSurfaceCollector");
 const STRICT_REASONING_TAG_TEXT = Symbol("openaiStrictReasoningTagText");
@@ -144,6 +175,17 @@ export type AnthropicContextManagementOptions = {
 
 /** Provider options shared by the Anthropic provider and canonical transport. */
 export interface AnthropicOptions extends StreamOptions, AnthropicContextManagementOptions {
+  /**
+   * Called when Anthropic rejected an OAuth request with claude_code_version_too_old
+   * and the transport adopted the version it named. Owners persist it so the next
+   * process starts at that version instead of being rejected again.
+   */
+  onClaudeCodeVersionRequired?: (version: string) => void;
+  /**
+   * Called when Anthropic rejected `speed: "fast"` for this model; the transport
+   * already resent the request at standard speed. Owners stop offering fast mode.
+   */
+  onFastModeUnsupported?: (modelId: string) => void;
   /**
    * Enable extended thinking.
    * For Opus 4.6+ and Sonnet 4.6: uses adaptive thinking (model decides when/how much to think).

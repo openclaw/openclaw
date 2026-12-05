@@ -398,7 +398,7 @@ it.each(["success", "failed-write"])(
       interruption = startSessionControllerInterruption({
         scope: target.storePath,
         identities: [target.sessionKey, sessionId],
-        reason: termination.createAgentRunDirectAbortError(),
+        reason: termination.createAgentRunDirectAbortError("rpc"),
       });
       expect(registration.controller.signal.aborted).toBe(true);
       emitLifecycle({
@@ -600,7 +600,7 @@ it.for([
             expect.objectContaining({
               type: "custom_message",
               customType: "run-failed-before-reply",
-              content: "Your request couldn't be completed: Preparation failed",
+              content: "Your request couldn't be completed.",
               display: true,
               details: { runId, error: "Preparation failed" },
             }),

@@ -6,13 +6,13 @@ import { collectEnvSecretRefIds } from "../../config/resolution-facts.js";
 import { parseSecretRef } from "../../config/types.secrets.js";
 import { isDeletedAgentDatabasePath } from "../../infra/agent-database-readers.js";
 import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
-import { SqliteSnapshotCleanupError } from "../../infra/sqlite-readonly-location-cleanup.js";
+import { SqliteSnapshotCleanupError } from "../../infra/sqlite-lifecycle-errors.js";
 import {
   openSqliteReadOnlyDatabase,
   prepareSqliteReadOnlyLocationSync,
 } from "../../infra/sqlite-snapshot-source.js";
 import { withArtifactPreservingStateReads } from "../../state/openclaw-state-db-readonly.js";
-import { inspectSharedAuthStoreDatabaseTarget } from "./path-resolve.js";
+import { inspectSharedAuthStoreDatabaseTarget } from "./path-resolve.native.js";
 import { readAuthProfileRowsReadOnly } from "./sqlite-json.js";
 import { isMissingDatabasePath } from "./sqlite-read-pool.js";
 import { inspectAuthProfileJsonCellReadOnly, resolveAuthProfileDatabasePath } from "./sqlite.js";

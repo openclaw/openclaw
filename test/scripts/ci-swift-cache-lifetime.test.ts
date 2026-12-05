@@ -28,10 +28,15 @@ function runClockStep(owner: Step, now: number, started = "") {
   const code = owner.run?.match(/^python3 -I -S - <<'PYTHON'\n([\s\S]*)\nPYTHON\n?$/)?.[1];
   const result = spawnSync(
     "python3",
-    ["-I", "-S", "-c", `import time\ntime.monotonic = lambda: ${now}\n${code}`],
+    ["-I", "-S", "-c", `import time\ntime.time = time.monotonic = lambda: ${now}\n${code}`],
     {
       encoding: "utf8",
-      env: { ...process.env, CACHE_STARTED: started, GITHUB_OUTPUT: output },
+      env: {
+        ...process.env,
+        JOB_TIMEOUT_MINUTES: String(evaluateWorkflow(clock.env?.JOB_TIMEOUT_MINUTES)),
+        CACHE_STARTED: started,
+        GITHUB_OUTPUT: output,
+      },
     },
   );
   expect(result.status, result.stderr).toBe(0);
@@ -71,7 +76,8 @@ function selected(owner: Step, context: Context = {}) {
 it("bounds the optional cache tail after required Swift work", () => {
   expect(steps[0]).toBe(clock);
   expect(clock).toMatchObject({ "continue-on-error": true, "timeout-minutes": 1 });
-  const started = runClockStep(clock, 1234.5).started;
+  const outputs = runClockStep(clock, 1234.5);
+  const started = outputs.started;
   expect(started).toBe("1234.5");
   expect(runClockStep(budget, 1235, started).allowed).toBe("true");
   expect(budget.env?.CACHE_STARTED).toBe("${{ steps.swift-cache-clock.outputs.started }}");
@@ -87,6 +93,11 @@ it("bounds the optional cache tail after required Swift work", () => {
     matrix: { phase: "tests" },
   });
   expect(20 + minutes).toBeLessThanOrEqual(timeout - 5);
+  expect(
+    evaluateWorkflow(step("Swift test").env?.MACOS_SWIFT_JOB_DEADLINE, {
+      steps: { "swift-cache-clock": { outputs } },
+    }),
+  ).toBe(String(1234 + timeout * 60));
 });
 
 it.each([

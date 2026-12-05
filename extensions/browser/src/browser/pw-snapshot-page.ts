@@ -43,13 +43,11 @@ export async function collectSnapshotUrls(page: Page | Frame): Promise<SnapshotU
 
 export async function prepareSnapshotPageViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   ssrfPolicy?: SsrFPolicy;
 }): Promise<Page> {
-  const page = await getPageForTargetId({
-    cdpUrl: opts.cdpUrl,
-    targetId: opts.targetId,
-  });
+  const page = await getPageForTargetId(opts);
   if (opts.ssrfPolicy) {
     await assertPageNavigationCompletedSafely({
       cdpUrl: opts.cdpUrl,

@@ -6,6 +6,8 @@ import {
 import {
   asToolParamsRecord,
   jsonResult,
+  memoryRecallResult,
+  normalizeMemoryArtifactRelativePath,
   readFiniteNumberParam,
   readPositiveIntegerParam,
   readStringParam,
@@ -97,21 +99,18 @@ function readMemorySearchToolCooldown(key: string): MemoryCorpusFailure | undefi
   if (!entry) {
     return undefined;
   }
+  const { until, ...failure } = entry;
   // A configuration change may retain the previous failure for this one-minute pause.
-  if (entry.until <= Date.now()) {
+  if (until <= performance.now()) {
     memorySearchToolCooldowns.delete(key);
     return undefined;
   }
-  return {
-    error: entry.error,
-    deadline: entry.deadline,
-    ...(entry.code ? { code: entry.code } : {}),
-  };
+  return failure;
 }
 
 function recordMemorySearchToolCooldown(key: string, failure: MemoryCorpusFailure): void {
   memorySearchToolCooldowns.set(key, {
-    until: Date.now() + MEMORY_SEARCH_TOOL_COOLDOWN_MS,
+    until: performance.now() + MEMORY_SEARCH_TOOL_COOLDOWN_MS,
     ...failure,
   });
 }
@@ -244,8 +243,8 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
           !settings.searchSources.includes("sessions")
         ) {
           return jsonResult(
-            buildMemorySearchUnavailableResult("Session transcript search is not enabled.", {
-              warning: "Session transcript search is unavailable for this agent.",
+            buildMemorySearchUnavailableResult("Chat history search is not enabled.", {
+              warning: "Chat history search is unavailable for this agent.",
               action:
                 'If an exact session-history capability is available for this run, use it. Otherwise, ask the operator to enable semantic session search by enabling memory.search.experimental.sessionMemory and adding "sessions" to memory.search.sources.',
             }),
@@ -346,7 +345,9 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                     ...(attempted.code ? { code: attempted.code } : {}),
                   }
                 : { error: "memory search unavailable", deadline: false };
-            recordMemorySearchToolCooldown(agentId, failure);
+            if (!failure.deadline) {
+              recordMemorySearchToolCooldown(agentId, failure);
+            }
             return {
               corpus: "memory",
               outcome: "unavailable",
@@ -493,7 +494,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                 ...(recovery?.warning ? [recovery.warning] : []),
                 ...(memory?.outcome === "partial"
                   ? [
-                      "Only memory-file keyword matches are included; semantic memory retrieval did not finish within the search time limit. Session transcript results are not included.",
+                      "Only memory-file keyword matches are included; semantic memory retrieval did not finish within the search time limit. Chat history results are not included.",
                     ]
                   : []),
               ]);
@@ -505,7 +506,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                     outsideSearchMs: Math.max(0, elapsed - memoryValue.debug.searchMs),
                   }
                 : undefined;
-              return jsonResult({
+              const response = {
                 results: results.map((result) => presentation.get(result) ?? result),
                 provider: memoryValue?.provider,
                 model: memoryValue?.model,
@@ -518,7 +519,14 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                 // Another corpus can succeed while primary memory still needs repair.
                 ...(recovery?.action ? { action: recovery.action } : {}),
                 debug,
-              });
+              };
+              const untrusted = recalled.some(
+                (hit) =>
+                  hit.source === "memory" &&
+                  hit.provenance?.originClass === "untrusted" &&
+                  normalizeMemoryArtifactRelativePath(hit.path),
+              );
+              return memoryRecallResult(response, untrusted);
             },
           });
         } catch (error) {
@@ -526,7 +534,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
             throw resolveMemorySearchAbortError(callerSignal);
           }
           const failed = unavailableMemoryCorpus("memory", null, error);
-          if (requestedCorpus !== "wiki") {
+          if (requestedCorpus !== "wiki" && !failed.deadline) {
             recordMemorySearchToolCooldown(agentId, failed);
           }
           return jsonResult(

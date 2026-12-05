@@ -1,28 +1,16 @@
-// Release Version keeps the core and explicitly selected native release trains aligned.
+// Release Version keeps the core and macOS release metadata aligned.
 import fs from "node:fs";
 import path from "node:path";
-import { expectDefined } from "../packages/normalization-core/src/expect.js";
-import {
-  canonicalAndroidVersionCode,
-  normalizeAndroidVersionCode,
-  normalizePinnedAndroidVersion,
-  renderAndroidReleaseNotes,
-  renderAndroidVersionProperties,
-} from "./lib/android-version.ts";
+import { expectDefined } from "../packages/normalization-core/src/expect.ts";
 import { booleanFlag, parseFlagArgs } from "./lib/arg-utils.mts";
 import { parseReleaseVersion } from "./lib/release-version.mjs";
 import { versionValueFlag } from "./lib/version-script-args.ts";
 
-const MACOS_INFO_PLIST = "apps/macos/Sources/OpenClaw/Resources/Info.plist";
-const ANDROID_CHANGELOG_FILE = "apps/android/CHANGELOG.md";
-const ANDROID_RELEASE_NOTES_FILE = "apps/android/fastlane/metadata/android/en-US/release_notes.txt";
-const ANDROID_VERSION_FILE = "apps/android/version.json";
-const ANDROID_VERSION_PROPERTIES_FILE = "apps/android/Config/Version.properties";
+export const MACOS_INFO_PLIST = "apps/macos/Sources/OpenClaw/Resources/Info.plist";
 
 type ReleaseVersionMode = "check" | "write";
 
 type ReleaseVersionArgs = {
-  android: boolean;
   help: boolean;
   mode: ReleaseVersionMode;
   rootDir: string;
@@ -31,14 +19,8 @@ type ReleaseVersionArgs = {
 
 type ReleaseVersionPlan = ReturnType<typeof planReleaseVersion>;
 
-type AndroidVersionManifest = {
-  version?: unknown;
-  versionCode?: unknown;
-};
-
 export function parseReleaseVersionArgs(argv: string[]): ReleaseVersionArgs {
   const args: ReleaseVersionArgs = {
-    android: false,
     help: false,
     mode: "check",
     rootDir: path.resolve("."),
@@ -48,7 +30,6 @@ export function parseReleaseVersionArgs(argv: string[]): ReleaseVersionArgs {
     argv,
     args,
     [
-      booleanFlag("--android", "android", true, { repeatable: true }),
       booleanFlag("--check", "mode", "check", { repeatable: true }),
       booleanFlag("--write", "mode", "write", { repeatable: true }),
       booleanFlag("-h", "help", true, { repeatable: true }),
@@ -64,11 +45,7 @@ export function parseReleaseVersionArgs(argv: string[]): ReleaseVersionArgs {
   );
 }
 
-export function planReleaseVersion(params: {
-  android?: boolean;
-  rootDir?: string;
-  version: string;
-}) {
+export function planReleaseVersion(params: { rootDir?: string; version: string }) {
   const rootDir = path.resolve(params.rootDir ?? ".");
   const parsedVersion = parseReleaseVersion(params.version);
   if (!parsedVersion) {
@@ -89,9 +66,6 @@ export function planReleaseVersion(params: {
     planPackageJson(rootDir, packageVersion),
     planMacosInfoPlist(rootDir, parsedVersion),
   ];
-  if (params.android) {
-    changes.push(...planAndroidVersion(rootDir, parsedVersion.baseVersion));
-  }
 
   return {
     changes: changes.filter((change) => change.currentContent !== change.nextContent),
@@ -131,7 +105,6 @@ export function main(argv = process.argv.slice(2)): number {
   }
 
   const plan = planReleaseVersion({
-    android: args.android,
     rootDir: args.rootDir,
     version: args.version,
   });
@@ -176,6 +149,17 @@ function planMacosInfoPlist(
 ) {
   const filePath = path.join(rootDir, MACOS_INFO_PLIST);
   const currentContent = fs.readFileSync(filePath, "utf8");
+  return {
+    currentContent,
+    nextContent: stampMacosInfoPlist(currentContent, releaseVersion),
+    path: filePath,
+  };
+}
+
+export function stampMacosInfoPlist(
+  currentContent: string,
+  releaseVersion: NonNullable<ReturnType<typeof parseReleaseVersion>>,
+) {
   const buildVersion = [
     String(releaseVersion.year),
     String(releaseVersion.month).padStart(2, "0"),
@@ -188,60 +172,7 @@ function planMacosInfoPlist(
     releaseVersion.baseVersion,
     MACOS_INFO_PLIST,
   );
-  const nextContent = replacePlistString(
-    shortVersionContent,
-    "CFBundleVersion",
-    buildVersion,
-    MACOS_INFO_PLIST,
-  );
-  return { currentContent, nextContent, path: filePath };
-}
-
-function planAndroidVersion(rootDir: string, baseVersion: string) {
-  const versionPath = path.join(rootDir, ANDROID_VERSION_FILE);
-  const propertiesPath = path.join(rootDir, ANDROID_VERSION_PROPERTIES_FILE);
-  const changelogPath = path.join(rootDir, ANDROID_CHANGELOG_FILE);
-  const releaseNotesPath = path.join(rootDir, ANDROID_RELEASE_NOTES_FILE);
-  const versionContent = fs.readFileSync(versionPath, "utf8");
-  const propertiesContent = fs.readFileSync(propertiesPath, "utf8");
-  const changelogContent = fs.readFileSync(changelogPath, "utf8");
-  const releaseNotesContent = fs.readFileSync(releaseNotesPath, "utf8");
-  const manifest = JSON.parse(versionContent) as AndroidVersionManifest;
-  const currentVersion =
-    typeof manifest.version === "string" ? normalizePinnedAndroidVersion(manifest.version) : null;
-  const currentVersionCode =
-    typeof manifest.versionCode === "number" ? manifest.versionCode : Number.NaN;
-  const versionCode =
-    currentVersion === baseVersion
-      ? normalizeAndroidVersionCode(currentVersionCode, baseVersion)
-      : canonicalAndroidVersionCode(baseVersion);
-  const nextVersionContent = `${JSON.stringify({ version: baseVersion, versionCode }, null, 2)}\n`;
-  const nextPropertiesContent = renderAndroidVersionProperties({
-    canonicalVersion: baseVersion,
-    versionCode,
-  });
-  const nextReleaseNotesContent = renderAndroidReleaseNotes(
-    { canonicalVersion: baseVersion },
-    changelogContent,
-  );
-
-  return [
-    {
-      currentContent: versionContent,
-      nextContent: nextVersionContent,
-      path: versionPath,
-    },
-    {
-      currentContent: propertiesContent,
-      nextContent: nextPropertiesContent,
-      path: propertiesPath,
-    },
-    {
-      currentContent: releaseNotesContent,
-      nextContent: nextReleaseNotesContent,
-      path: releaseNotesPath,
-    },
-  ];
+  return replacePlistString(shortVersionContent, "CFBundleVersion", buildVersion, MACOS_INFO_PLIST);
 }
 
 function replacePlistString(content: string, key: string, value: string, filePath: string): string {
@@ -260,11 +191,10 @@ function replacePlistString(content: string, key: string, value: string, filePat
 function printUsage(): void {
   process.stdout.write(
     [
-      "Usage: node --import tsx scripts/release-version.ts --version <version> [--check|--write] [--android] [--root dir]",
+      "Usage: node --import tsx scripts/release-version.ts --version <version> [--check|--write] [--root dir]",
       "",
       "  --check    report release version drift without writing (default)",
       "  --write    update all selected version files after validating them",
-      "  --android  also align the independently pinned Android release train",
       "",
     ].join("\n"),
   );

@@ -12,11 +12,20 @@ import {
   loadAuthProfileStoreWithoutExternalProfilesAsync,
 } from "../../agents/auth-profiles/store-runtime.js";
 import { prepareCliDatabaseEngine } from "../../cli/database-engine-selection.js";
+import {
+  prepareGatewayRunBootstrap,
+  reloadTrustedGatewayRunEnvironment,
+  selectGatewayRunEnvironment,
+} from "../../cli/gateway-cli/pre-bootstrap.js";
 import { registerModelsCli } from "../../cli/models-cli.js";
 import { ensureConfigReady } from "../../cli/program/config-guard.js";
 import { agentsDeleteCommand } from "../../commands/agents.commands.delete.js";
-import { assertCronStateSchemaSupported } from "../../commands/doctor/cron/schema-safety.js";
+import { assertCronStateSchemaSupportedAsync } from "../../commands/doctor/cron/schema-safety.js";
 import { inspectCronOwnerRowsForDoctor } from "../../commands/doctor/cron/store-inventory.js";
+import {
+  collectStaleConfiguredAuthOrderWarnings,
+  maybeRepairStaleConfiguredAuthOrders,
+} from "../../commands/doctor/shared/stale-auth-order.js";
 import { saveModelProviderApiKey } from "../../commands/models/auth-api-key.js";
 import { runStartupConfigPreflight } from "../../commands/startup-config-preflight.js";
 import { captureConfigHealthStateStore } from "../../config/io.health-state.js";
@@ -36,6 +45,7 @@ import {
   withPluginCache,
 } from "../../plugins/plugin-cache.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import { recordAgentDatabaseAdmissions } from "../../state/agent-database-admission.js";
 import {
   withArtifactPreservingStateReads,
   withExistingOpenClawStateDatabaseArtifactPreservingReadOnly,
@@ -44,7 +54,7 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
-import { withEngineStoreAdmission } from "./admission-scope.js";
+import { installDatabaseProcessRole, withEngineStoreAdmission } from "./admission-scope.js";
 import { installDatabaseEngineSelection } from "./context.js";
 import { resetDatabaseEngineSelectionForTest } from "./context.test-support.js";
 import { withPostgresConnection } from "./postgres-store-metadata.js";
@@ -95,6 +105,129 @@ async function withDatabase(
 }
 
 describe.skipIf(!connection)("offline CLI on PostgreSQL", () => {
+  it("repairs a stale auth order only for the current PostgreSQL agent owner", async () => {
+    await withDatabase("doctor_order", async (client, prefix) => {
+      await withOpenClawTestState({ label: "postgres-doctor-order" }, async (state) => {
+        installDatabaseProcessRole("cli-oneshot");
+        installDatabaseEngineSelection({
+          effectiveEngines: resolveDatabaseFamilyEngines({
+            database: { engine: "sqlite", families: { agent: { engine: "postgres" } } },
+          }),
+          postgres: { connection: connection!, schemaPrefix: prefix },
+        });
+        const databasePath = await state.writeAuthProfiles({
+          version: 1,
+          profiles: { "fixture:live": { type: "api_key", provider: "fixture", key: "synthetic" } },
+        });
+        const cfg = { plugins: { enabled: false }, auth: { order: { fixture: ["fixture:gone"] } } };
+        const params = { cfg, env: state.env };
+        const preview = await collectStaleConfiguredAuthOrderWarnings({
+          ...params,
+          doctorFixCommand: "openclaw doctor --fix",
+        });
+        expect(preview.join("\n")).toContain("remove the stale override");
+        expect((await maybeRepairStaleConfiguredAuthOrders(params)).config.auth?.order).toEqual({});
+
+        // The anchor and previously admitted owner stay the same; only the server row changes.
+        using anchor = openNodeSqliteDatabase(databasePath, { readOnly: true });
+        const row = anchor.prepare("SELECT schema FROM openclaw_engine_anchor").get();
+        const schema = String(row?.schema).replaceAll('"', '""');
+        await client.query(
+          `UPDATE "${schema}".schema_meta SET agent_id = 'replacement' WHERE meta_key = 'primary'`,
+        );
+        const blocked = await maybeRepairStaleConfiguredAuthOrders(params);
+        expect(blocked.config).toBe(cfg);
+        expect(blocked.warnings?.join("\n")).toContain("Skipped auth.order repair");
+      });
+    });
+  });
+
+  it("cleans stale managed environment only after PostgreSQL auth stores are prepared", async () => {
+    await withDatabase("managed_env", async (_client, prefix) => {
+      const referenced = "OPENCLAW_TEST_PROFILE_REF";
+      const stale = "OPENCLAW_TEST_STALE_MANAGED";
+      const configReplacement = "OPENCLAW_TEST_CONFIG_REPLACEMENT";
+      await withOpenClawTestState(
+        {
+          label: "postgres-managed-env",
+          env: {
+            INVOCATION_ID: "postgres-managed-env",
+            OPENCLAW_SERVICE_MANAGED_ENV_KEYS: [referenced, stale, configReplacement].join(","),
+            [referenced]: "profile-value",
+            [stale]: "stale-value",
+            [configReplacement]: "stale-value",
+          },
+        },
+        async (state) => {
+          const database = {
+            engine: "sqlite" as const,
+            families: { agent: { engine: "postgres" as const } },
+            postgres: { connection: connection!, schemaPrefix: prefix },
+          };
+          installDatabaseProcessRole("cli-oneshot");
+          installDatabaseEngineSelection({
+            effectiveEngines: resolveDatabaseFamilyEngines({ database }),
+            postgres: database.postgres,
+          });
+          await state.writeConfig({
+            database,
+            gateway: { mode: "local" },
+            plugins: { enabled: false },
+            env: { vars: { [configReplacement]: "configured-value" } },
+          });
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles: {
+              "fixture:env": {
+                type: "api_key",
+                provider: "fixture",
+                keyRef: { source: "env", provider: "default", id: referenced },
+              },
+            },
+          });
+
+          const params = { opts: {}, runtime: defaultRuntime };
+          expect(await selectGatewayRunEnvironment(params)).toBe(true);
+          expect(await prepareGatewayRunBootstrap(params)).toBe(true);
+          expect(await reloadTrustedGatewayRunEnvironment({ runtime: defaultRuntime })).toBe(true);
+          expect(process.env[stale]).toBe("stale-value");
+          const reloadPrepared = () =>
+            reloadTrustedGatewayRunEnvironment({
+              runtime: defaultRuntime,
+              systemdStoresPrepared: true,
+            });
+          expect(await reloadPrepared()).toBe(true);
+          expect(process.env[stale]).toBe("stale-value");
+
+          recordAgentDatabaseAdmissions([], { source: "diagnostic" });
+          expect(await reloadPrepared()).toBe(true);
+          expect(process.env[stale]).toBe("stale-value");
+
+          recordAgentDatabaseAdmissions(
+            [
+              {
+                agentId: "optional",
+                paths: [],
+                code: "agent-database-inspection-pending",
+                reason: "Synthetic optional agent inspection pending",
+                repairHint: "Wait for the startup owner",
+              },
+            ],
+            { source: "startup" },
+          );
+          expect(await reloadPrepared()).toBe(true);
+          expect(process.env[stale]).toBe("stale-value");
+
+          recordAgentDatabaseAdmissions([], { source: "startup" });
+          expect(await reloadPrepared()).toBe(true);
+          expect(process.env[referenced]).toBe("profile-value");
+          expect(process.env[stale]).toBeUndefined();
+          expect(process.env[configReplacement]).toBe("configured-value");
+        },
+      );
+    });
+  });
+
   it("selects PostgreSQL before auth, persists a key, and leaves Gateway admission usable", async () => {
     await withDatabase("cli", async (client, prefix) => {
       await withOpenClawTestState(
@@ -190,6 +323,7 @@ describe.skipIf(!connection)("offline CLI on PostgreSQL", () => {
             await saveModelProviderApiKey({
               provider: "openai",
               apiKey: "sk-synthetic-offline-cli-replacement",
+              agentId: "main",
               agentDir: state.agentDir(),
             });
             const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(state.agentDir());
@@ -282,8 +416,8 @@ describe.skipIf(!connection)("PostgreSQL cron read-only owner", () => {
         };
         await saveCronJobsStore(storePath, store);
         await closeStateDatabaseForTest();
+        await assertCronStateSchemaSupportedAsync(state.env);
         const ownerRows = withEngineStoreAdmission(() => {
-          assertCronStateSchemaSupported(state.env);
           return withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(
             ({ db }) => inspectCronOwnerRowsForDoctor(db, cronStoreKey(storePath)),
             { env: state.env },

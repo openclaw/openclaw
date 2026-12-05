@@ -1,8 +1,11 @@
 import { measureElement, type Virtualizer } from "@tanstack/virtual-core";
-import { captureChatSessionScrollPosition, type ChatSessionScrollPosition } from "../scroll.ts";
-import type { TranscriptViewportMeasurement } from "./chat-transcript-scroll-events.ts";
+import {
+  captureChatSessionScrollPosition,
+  type ChatSessionScrollPosition,
+  type TranscriptViewportMeasurement,
+} from "./chat-transcript-scroll-events.ts";
 
-export const POSITION_RAIL_MARKER_HEIGHT = 12;
+export const POSITION_RAIL_MARKER_HEIGHT = 10;
 const POSITION_RAIL_MARKER_OVERSCAN = 6;
 
 export function positionRailWindowIndexes(
@@ -129,9 +132,17 @@ export function isTranscriptRangeCommitted(
     return (
       node !== undefined &&
       inner?.contains(node) === true &&
-      Number.parseFloat(node.style.getPropertyValue("contain-intrinsic-block-size")) === row.size
+      // This records the committed size without feeding it back into the row's styles.
+      (node.dataset.streamingRow === "true" ||
+        Math.abs(Number.parseFloat(node.dataset.rowSize ?? "") - row.size) < 1)
     );
   });
+}
+
+// Transcript rows are border boxes; a transformed client rect is not their layout height.
+export function transcriptRowLayoutHeight(row: HTMLElement): number {
+  const height = Number.parseFloat(getComputedStyle(row).height);
+  return Number.isFinite(height) ? height : row.offsetHeight;
 }
 
 export function readConnectedTranscriptRows(
@@ -151,19 +162,16 @@ export function readConnectedTranscriptRows(
   // Width changes and retired smooth commands can have undelivered sizes.
   // Ordinary row refs stay on TanStack's observer path; never clear its cache.
   const measurements: Array<{ index: number; height: number }> = [];
-  // Refs can arrive out of order during prepends; preserve DOM-order corrections.
-  const rows = [...rowElements]
-    .filter((row) => scrollElement.contains(row))
-    .toSorted(
-      (left, right) => virtualizer.indexFromElement(left) - virtualizer.indexFromElement(right),
-    );
-  for (const row of rows) {
-    const index = virtualizer.indexFromElement(row);
-    // Rows are border-boxes; read their fractional layout height, not a scaled
-    // client rect when a containing board or sidebar is transitioning.
-    const height = Number.parseFloat(getComputedStyle(row).height);
-    measurements.push({ index, height: Number.isFinite(height) ? height : row.offsetHeight });
+  for (const row of rowElements) {
+    if (scrollElement.contains(row) && row.dataset.preparedRow !== "true") {
+      measurements.push({
+        index: virtualizer.indexFromElement(row),
+        height: transcriptRowLayoutHeight(row),
+      });
+    }
   }
+  // Refs can arrive out of order during prepends; apply the measured indexes in DOM order.
+  measurements.sort((left, right) => left.index - right.index);
   return () => {
     let changed = false;
     for (const { index, height } of measurements) {
@@ -180,17 +188,34 @@ export function measureTranscriptRow(
   element: HTMLElement,
   entry: ResizeObserverEntry | undefined,
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
+  rowHeights?: WeakMap<Element, number>,
 ): number {
-  if (entry || !virtualizer.targetWindow?.ResizeObserver) {
+  const parked =
+    element.dataset.preparedRow === "true" && !element.hasAttribute("data-preparing-row");
+  if (!parked && (entry || !virtualizer.targetWindow?.ResizeObserver)) {
     // Rounded row heights accumulate when skipped overscan uses those measurements.
-    const size =
-      entry?.borderBoxSize?.[0]?.blockSize ?? measureElement(element, entry, virtualizer);
-    if (size !== 0 || virtualizer.scrollElement?.clientHeight !== 0) {
-      return size;
+    const box = entry?.borderBoxSize?.[0];
+    const size = box?.blockSize ?? measureElement(element, entry, virtualizer);
+    // A deferred zero can describe a hidden pane or an earlier parked row.
+    // Preserve that geometry even if the pane or row is visible again.
+    if (
+      size !== 0 ||
+      (box?.inlineSize !== 0 &&
+        virtualizer.scrollElement?.clientHeight !== 0 &&
+        element.offsetHeight === 0)
+    ) {
+      // Either observer can be ahead. Only read layout when their sizes disagree.
+      const anchored = entry && rowHeights?.get(element);
+      if (anchored === undefined || anchored === size) {
+        return size;
+      }
+      if (element.getClientRects().length) {
+        return transcriptRowLayoutHeight(element);
+      }
     }
   }
-  // Row registration waits for the observer's first layout; hidden panels retain
-  // their last measurement instead of replacing it with zero and moving the viewport.
+  // Parked rows have no visible extent. Retain their geometry until preparation or
+  // presentation resumes, also while a whole pane is hidden or awaiting layout.
   const index = virtualizer.indexFromElement(element);
   return (
     virtualizer.itemSizeCache.get(virtualizer.options.getItemKey(index)) ??
@@ -233,7 +258,7 @@ export function createPositionRailGutter(
     }
     disconnect();
     const column = columnElement();
-    if (!viewport?.isConnected || inner?.parentElement !== viewport || !region || !column) {
+    if (!viewport?.isConnected || !inner || !viewport.contains(inner) || !region || !column) {
       return;
     }
     observedViewport = viewport;
@@ -267,7 +292,7 @@ export function createPositionRailGutter(
   const read = () => {
     const viewport = scrollElement();
     const inner = innerElement();
-    if (!viewport?.isConnected || inner?.parentElement !== viewport) {
+    if (!viewport?.isConnected || !inner || !viewport.contains(inner)) {
       return null;
     }
     const left = viewport.getBoundingClientRect().left + viewport.clientLeft;

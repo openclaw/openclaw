@@ -9,7 +9,7 @@ import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type { SessionTranscriptStats } from "./session-accessor.sqlite-contract.js";
-import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 
 type TranscriptStatsRow = Omit<
@@ -45,6 +45,12 @@ const transcriptStatsQuery = createSqliteQueryCache((database: EngineConnection)
         point
           ? db.selectNoFrom([id.as("value"), sql.lit(0).as("key")])
           : sqliteStringSetEntries(parameter(encodeSqliteStringSet));
+      // The archive owns all three stats, even while navigation rows remain in transcript_events.
+      const hotIds = db
+        .selectFrom(requested().as("ids"))
+        .leftJoin("session_transcript_cold_archives as archive", "archive.session_id", "ids.value")
+        .where("archive.session_id", "is", null)
+        .select("ids.value");
       // Requested IDs, not session windows, own the result: diagnostics also read orphan raw/cold rows.
       return db
         .selectFrom(requested().as("target"))
@@ -60,20 +66,9 @@ const transcriptStatsQuery = createSqliteQueryCache((database: EngineConnection)
                 "size_bytes",
               ),
             ])
-            .$call((query) =>
-              point
-                ? query
-                    .where("session_id", "=", id)
-                    .$if(isPostgresSqlConnection(database), (pointQuery) =>
-                      pointQuery.groupBy("session_id"),
-                    )
-                : query
-                    .where(
-                      "session_id",
-                      "in",
-                      db.selectFrom(requested().as("ids")).select("ids.value"),
-                    )
-                    .groupBy("session_id"),
+            .where("session_id", point ? "=" : "in", hotIds)
+            .$if(!point || isPostgresSqlConnection(database), (query) =>
+              query.groupBy("session_id"),
             )
             .as("events"),
           "events.session_id",

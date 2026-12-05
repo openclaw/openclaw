@@ -9,6 +9,7 @@ import {
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
+  NODE_MCP_TOOLS_CALL_COMMAND,
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND as STOP_ENVIRONMENT,
   NODE_WORKER_SUPERVISOR_CANCEL_COMMAND as CANCEL_LAUNCH,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND as LAUNCH,
@@ -44,6 +45,7 @@ import {
   workspaceReply,
   tunnelLaunchPlan as plan,
 } from "./node-worker-tunnel.test-support.js";
+import { drainNodeWorkerWorkspace } from "./node-worker-workspace-drain.js";
 import { sameWorkerSessionTurnClaim } from "./placement-record.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 
@@ -151,6 +153,41 @@ function turnClaim(launchPlan = plan()) {
 }
 
 describe("node worker tunnel lifetime", () => {
+  it.each([
+    {
+      code: "INVALID_REQUEST",
+      disconnected: false,
+      message: /^Node workspace drain failed \(INVALID_REQUEST\)$/,
+    },
+    {
+      code: "TIMEOUT",
+      disconnected: true,
+      message: /\(TIMEOUT\); reconnect the session runner/,
+    },
+    {
+      code: undefined,
+      disconnected: true,
+      message: /\(UNAVAILABLE\); reconnect the session runner/,
+    },
+  ])("classifies a failed workspace drain for $code", async ({ code, disconnected, message }) => {
+    nodeTransport.invoke = async () => (code ? { ok: false, error: { code } } : { ok: false });
+    const failure = await drainNodeWorkerWorkspace({
+      gatewayNamespace: "gateway",
+      environmentId: record.environmentId,
+      ownerEpoch: record.ownerEpoch,
+      sessionId: "session-1",
+      timeoutMs: 1_000,
+      isAuthorized: () => true,
+      findNode: async () => ({
+        transport: nodeTransport,
+        node: (await nodeTransport.listCurrentNodes())[0]!,
+      }),
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure instanceof WorkerTunnelOwnerDisconnectedError).toBe(disconnected);
+    expect(failure).toMatchObject({ message: expect.stringMatching(message) });
+  });
+
   it("joins supported workspace drain when the node cannot stop its environment", async ({
     signal,
   }) => {
@@ -380,6 +417,20 @@ describe("node worker tunnel lifetime", () => {
       await Promise.allSettled([...launches, ...(stopping ? [stopping] : [])]);
       vi.useRealTimers();
     }
+  });
+
+  it("negotiates local MCP only for a paired host approved to invoke MCP", async () => {
+    const node = (await nodeTransport.listCurrentNodes())[0]!;
+    const manager = createManager();
+    const handle = await manager.start(startRequest());
+    nodeTransport.listCurrentNodes = async () => [
+      { ...node, commands: [NODE_MCP_TOOLS_CALL_COMMAND] },
+    ];
+    await expect(handle.supportsLocalMcp!()).resolves.toBe(false);
+    node.workerHost.localMcp = true;
+    await expect(handle.supportsLocalMcp!()).resolves.toBe(true);
+    nodeTransport.listCurrentNodes = async () => [{ ...node, commands: [] }];
+    await expect(handle.supportsLocalMcp!()).resolves.toBe(false);
   });
 
   it("reads the current destination's launch vocabulary with a legacy fallback while offline", async () => {

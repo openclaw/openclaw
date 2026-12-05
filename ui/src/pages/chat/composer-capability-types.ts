@@ -7,9 +7,12 @@ import type { ComposerLibraryProps } from "./composer-library-session.ts";
 export type ChatComposerPlusMenuView =
   | "root"
   | "skills"
+  | "resources"
   | "connectors"
   | "libraries"
-  | `library:${string}`;
+  | `library:${string}`
+  | `plugin:${string}`
+  | "session-tools";
 
 export type ChatComposerMenuSkill = {
   key: string;
@@ -27,6 +30,7 @@ export type ChatComposerCapabilityMenuProps = {
   skillsRead: Promise<readonly ChatComposerMenuSkill[] | null> | null;
   library?: ComposerLibraryProps;
   mcpServers: readonly McpServerSummary[];
+  mcpServersReadState: "ready" | "restricted" | "loading" | "unavailable";
   toolsEffectiveResult: ToolsEffectiveResult | null;
   toolsEffectiveLoading: boolean;
   toolsEffectiveError: boolean;

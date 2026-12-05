@@ -13,6 +13,7 @@ import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.
 import { isStringOption } from "../../utils/string-readers.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { isSecretRefHeaderValueMarker } from "../model-auth-markers.js";
+import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
 import {
   attachModelProviderRequestRouteFacts,
@@ -34,6 +35,7 @@ export type InlineModelEntry = Omit<ModelDefinitionConfig, "api" | "contextWindo
 };
 
 export type InlineProviderConfig = {
+  name?: string;
   baseUrl?: string;
   api?: ModelDefinitionConfig["api"];
   models?: ModelDefinitionConfig[];
@@ -168,7 +170,7 @@ export function buildInlineProviderModels(
             },
             providerRequest,
           ),
-          entry?.localService,
+          configuredLocalService(entry),
         ),
         options.providerMetadataOwners,
       );

@@ -7,6 +7,10 @@ import {
   maybeRepairOpenAICodexAuthConfig,
 } from "../doctor-auth-flat-profiles.js";
 import type { DoctorPrompter } from "../doctor-prompter.js";
+import {
+  proveCronBindingsBeforeAuthRename,
+  type CronBindingRenameProofs,
+} from "./cron/inference-binding-rename.js";
 
 /** Complete only verified imports or explicitly requested auth repairs through the same owners. */
 export async function repairAuthProfileMigration(params: {
@@ -19,6 +23,12 @@ export async function repairAuthProfileMigration(params: {
   const planned =
     params.profileIdMap ?? collectOpenAICodexAuthProfileStoreIdMap({ cfg: params.cfg, env });
   const config = structuredClone(params.cfg);
+  // Proof must precede the rename: renaming rotates the old account's authorization lifetime.
+  const bindingProofs: CronBindingRenameProofs = await proveCronBindingsBeforeAuthRename({
+    cfg: params.cfg,
+    env,
+    profileIdMap: planned,
+  }).catch(() => new Map());
   const imported = await maybeMigrateAuthProfileJsonStoresToSqlite({
     cfg: config,
     env,
@@ -82,6 +92,9 @@ export async function repairAuthProfileMigration(params: {
     warnings: [...imported.warnings, ...aliases.warnings, ...repaired.warnings],
     findings,
     profileIdMap: aliases.profileIdMap,
+    cronBindingRenameProofs: new Map(
+      [...bindingProofs].filter(([, proof]) => aliases.profileIdMap.has(proof.profileId)),
+    ),
   };
 }
 

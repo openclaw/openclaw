@@ -8,6 +8,14 @@ import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
 import type { FollowupRun } from "./queue/types.js";
 
+/** Transcript-only continuations have no new person-authored input to announce. */
+export function isAutomaticTranscriptFollowup(run: FollowupRun): boolean {
+  return (
+    run.run.inputProvenance?.kind === "internal_system" &&
+    run.run.suppressNextUserMessagePersistence === true
+  );
+}
+
 /** Internal continuations reuse the transcript, not the source turn's admission. */
 export function buildTranscriptFollowupRun(
   base: FollowupRun,
@@ -67,6 +75,7 @@ export function expireSkillLibraryAuthoring(
       target: "personal",
       defaultTarget: "personal",
       multipleProfiles: grant.multipleProfiles,
+      expired: true,
       bind: () => {},
       invoke: async () => {
         throw new SkillLibraryError("AUTHORITY_EXPIRED", message);

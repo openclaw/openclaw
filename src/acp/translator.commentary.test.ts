@@ -16,8 +16,11 @@ async function createHarness() {
       preamble: { retainedText: "" },
       ...options,
     });
-  const tool = (toolCallId: string, phase: "start" | "result") =>
-    send("agent", { stream: "tool", data: { phase, name: "read", toolCallId } });
+  const tool = (toolCallId: string, phase: "start" | "result", textLengthBeforeTool?: number) =>
+    send("agent", {
+      stream: "tool",
+      data: { phase, name: "read", toolCallId, textLengthBeforeTool },
+    });
   const round = async (id = "read") => {
     await tool(id, "start");
     await tool(id, "result");
@@ -76,6 +79,16 @@ it("delivers the complete answer after two tool rounds", async () => {
   }
   await expect(h.answer(answer)).resolves.toEqual({ stopReason: "end_turn" });
   expect(h.updates()).toEqual([...expected, answer]);
+});
+
+it("finishes a partially streamed answer when the final omits the pre-tool text", async () => {
+  await h.chat("Checking.");
+  await h.tool("read", "start", "Checking.".length);
+  await h.tool("read", "result");
+  await h.chat("Checking.\n\nIt's");
+  await h.chat("", { replace: true });
+  await expect(h.finish("It's noon.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Checking.", ...readUpdates, "\n\nIt's", " noon."]);
 });
 
 it("streams preamble-only snapshots once per item before the tool", async () => {

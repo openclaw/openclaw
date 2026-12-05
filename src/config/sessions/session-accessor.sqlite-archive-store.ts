@@ -25,13 +25,17 @@ import {
   publishPreparedSessionStateArchives,
   publishSessionStateArchivesInWorker,
 } from "./session-archive-publication.js";
-import { ARCHIVE_RETENTION_BATCH_SIZE } from "./session-history-archive-pruning.types.js";
+import {
+  ARCHIVE_RETENTION_BATCH_SIZE,
+  type SessionArchivePruningSource,
+} from "./session-history-archive-pruning.types.js";
 
 /** Publishes derived archive files after their canonical rows and deletions commit. */
 export async function publishSessionStateArchives(
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "ownerStorePath" | "path">,
   requested: readonly SessionLifecycleArchivedTranscript[],
   assertSourceCurrent?: () => void,
+  recoverySessionKeys?: readonly string[],
 ): Promise<SessionLifecycleArchivedTranscript[]> {
   assertSourceCurrent?.();
   const databaseOptions = resolveSessionReclamationDatabaseOptions(toDatabaseOptions(scope));
@@ -66,6 +70,7 @@ export async function publishSessionStateArchives(
         return publishSessionStateArchivesInWorker({
           scope: { ...scope, path: databaseOptions.path },
           requested,
+          recoverySessionKeys,
           assertCurrent,
           signal,
         });
@@ -113,6 +118,7 @@ export async function publishSessionStateArchives(
                   materializedPlans: [],
                   archiveDirectory: resolveSqliteTranscriptArchiveDirectory(scope),
                   requested: requestedForPass,
+                  recoverySessionKeys,
                 },
               });
               assertOwnerCurrent();
@@ -147,6 +153,7 @@ export async function publishSessionStateArchives(
             },
           },
           signal,
+          recoverySessionKeys !== undefined,
         );
       } catch (operationError) {
         try {
@@ -172,6 +179,7 @@ export async function prunePublishedSessionArchivesByRetention(params: {
   rules: readonly { olderThanMs: number; reason: "deleted" | "reset" }[];
   scope: Pick<ResolvedSqliteReadScope, "agentId" | "env" | "path">;
   assertCurrent?: () => void;
+  source?: SessionArchivePruningSource;
 }): Promise<number> {
   const rules = new Map(
     params.rules
@@ -239,5 +247,6 @@ export async function prunePublishedSessionArchivesByRetention(params: {
       return removed;
     },
     params.assertCurrent,
+    params.source,
   );
 }

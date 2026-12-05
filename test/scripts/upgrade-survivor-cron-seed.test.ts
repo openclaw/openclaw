@@ -190,7 +190,7 @@ if (args[0] === "config") {
   assert.equal(fs.existsSync(boot), process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE === "auto-auth");
   const sessions = read(path.join(state, "agents", "main", "sessions", "sessions.json"));
   assert.deepEqual(Object.values(sessions).map((entry) => entry.sessionId),
-    ["upgrade-main-session", "upgrade-direct-session", "upgrade-group-session"]);
+    ["upgrade-main-session", "upgrade-direct-session", "upgrade-group-session", "upgrade-policy-child"]);
   for (const entry of Object.values(sessions)) assert.equal(read(entry.sessionFile).id, entry.sessionId);
   assert.equal(read(path.join(state, "agents", "main", "sessions", "legacy-session.json")).id, "legacy-session");
   assert.equal(fs.existsSync(path.join(process.env.OPENCLAW_TEST_WORKSPACE_DIR, "IDENTITY.md")), true);
@@ -311,7 +311,7 @@ const baselineJobs = [
   { id: "job-ops", name: "survivor-ops-owner", agentId: "ops" },
 ];
 
-type Owner = { agentId?: string; effectiveAgentId?: string };
+type Owner = { agentId?: string; effectiveAgentId?: string | null };
 function migratedJobs(main: Owner = {}, ops: Owner = {}) {
   return baselineJobs.map((job, index) => ({
     ...job,
@@ -330,6 +330,16 @@ it.each<[string, ReturnType<typeof migratedJobs>]>([
   expect(() => assertLegacyOperatorCronOwners({ jobs }, { jobs: baselineJobs })).not.toThrow();
 });
 const ownerError = "cron owner unresolved or changed: survivor-default-owner";
+
+it("preserves an unresolved owner only when witnessed on the canonical baseline", () => {
+  const baseline = { jobs: baselineJobs, defaultCronOwner: null };
+  expect(() =>
+    assertLegacyOperatorCronOwners({ jobs: migratedJobs({ effectiveAgentId: null }) }, baseline),
+  ).not.toThrow();
+  expect(() => assertLegacyOperatorCronOwners({ jobs: migratedJobs() }, baseline)).toThrow(
+    ownerError,
+  );
+});
 it.each<[string, ReturnType<typeof migratedJobs>, string]>([
   [
     "duplicate",

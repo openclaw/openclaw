@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import path from "node:path";
+import { syncKnowledgeDirectory } from "./directory-sync.js";
 import { RECORD_MAX_BYTES, AUXILIARY_MAX_BYTES } from "./limits.js";
 import { digest, MAX_ENTRIES } from "./scan-primitives.js";
 import { SOURCE_DESCRIPTOR_MAX_BYTES } from "./source-descriptors.js";
@@ -7,17 +8,16 @@ import { SOURCE_DESCRIPTOR_MAX_BYTES } from "./source-descriptors.js";
 // Backslash or any C0 control character.
 const UNSAFE_PATH_CHARACTER = new RegExp(String.raw`[\\\u0000-\u001f]`);
 
-export type PublicationRole = "record" | "auxiliary" | "source-descriptor";
+export type PublicationRole = "record" | "auxiliary" | "source-descriptor" | "artifact";
 /** Classify only canonical destinations; retained names inherit their destination role. */
 export function publicationRole(relative: string): PublicationRole {
   if (/\/artifacts\/sources\/[^/]+\.json$/.test(relative)) {
     return "source-descriptor";
   }
-  if (
-    relative.endsWith(".md") &&
-    !relative.includes("/artifacts/") &&
-    !relative.includes("/.knowledge-history/")
-  ) {
+  if (relative.includes("/artifacts/")) {
+    return "artifact";
+  }
+  if (relative.endsWith(".md") && !relative.includes("/.knowledge-history/")) {
     return "record";
   }
   return "auxiliary";
@@ -29,8 +29,8 @@ const byteLimit = (role: PublicationRole) =>
       ? SOURCE_DESCRIPTOR_MAX_BYTES
       : AUXILIARY_MAX_BYTES;
 
-/** Synchronous file operations keep the SQLite publisher fence held throughout
- * each filesystem boundary. No user path is accepted by the mutation API. */
+/** The storage worker serializes publication; file boundaries preserve editor changes.
+ * No user path is accepted by the mutation API. */
 export class PublicationFiles {
   readonly root: string;
   private readonly stamp: string;
@@ -147,18 +147,15 @@ export class PublicationFiles {
       ) {
         throw new Error("Publication file changed");
       }
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, used));
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: role === "artifact" }).decode(
+        bytes.subarray(0, used),
+      );
     } finally {
       fs.closeSync(fd);
     }
   }
   sync(directory: string) {
-    const fd = fs.openSync(directory, fs.constants.O_RDONLY);
-    try {
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
+    syncKnowledgeDirectory(directory);
   }
   exclusive(relative: string, raw: string, role = publicationRole(relative)) {
     if (Buffer.byteLength(raw) > byteLimit(role)) {
@@ -176,7 +173,7 @@ export class PublicationFiles {
     } finally {
       fs.closeSync(fd);
     }
-    this.sync(path.dirname(filename));
+    // The journal can recreate a lost stage; publish syncs the installed names.
   }
   /** Move old inode aside, compare *after* displacement, install with no-clobber
    * link. Editor writes through an open old fd remain on the retained inode.

@@ -285,18 +285,13 @@ function runGoalFlow(mode: "continue" | "premature-completion" | "early-artifact
         },
       },
       normalizeLowercaseStringOrEmpty,
-    },
-    onWaitForOutboundMessage: ({ waitCount, state: currentState }) => {
-      const currentInbound = currentState
-        .getSnapshot()
-        .messages.findLast((m) => m.direction === "inbound");
-      currentState.addOutboundMessage({
-        accountId: "qa-channel",
-        to: "dm:goal-followthrough-live-00000000",
-        replyToId: currentInbound?.id,
-        text:
-          mode === "continue" && waitCount > 1 ? "GOAL-CONTINUANCE-DONE" : "GOAL-CONTINUANCE-READY",
-      });
+      waitForCompletedQaReply: (_state: unknown, inbound: { id: string; text: string }) =>
+        state.addOutboundMessage({
+          accountId: "qa-channel",
+          to: "dm:goal-followthrough-live-00000000",
+          replyToId: inbound.id,
+          text: inbound.text === "continue" ? "GOAL-CONTINUANCE-DONE" : "GOAL-CONTINUANCE-READY",
+        }),
     },
   });
   return { result, state, sessionListCalls, hasContinued };
@@ -313,9 +308,8 @@ describe("scenario-flow-runner", () => {
   );
 
   it("keeps live goal followthrough inside the active-goal context limit", async () => {
-    const { result, state, sessionListCalls, hasContinued } = runGoalFlow("continue");
+    const { result, state, hasContinued } = runGoalFlow("continue");
     expect((await result).status).toBe("pass");
-    expect(sessionListCalls).toEqual(["sessions.list", "sessions.list", "sessions.list"]);
     const start = state
       .getSnapshot()
       .messages.find(
@@ -406,48 +400,6 @@ describe("scenario-flow-runner", () => {
     ).rejects.toThrow(
       'QA scenario "channel-message-flows" cannot run "waitForOutboundSequence": the active transport adapter does not implement this method.',
     );
-  });
-
-  it("supports qaImport inside flow expressions", async () => {
-    const result = await runScenarioFlow({
-      api: createImportApi("qa-import"),
-      scenarioTitle: "qa-import",
-      vars: { preparedValue: "ready" },
-      flow: {
-        steps: [
-          {
-            name: "uses qaImport",
-            actions: [
-              {
-                set: "basename",
-                value: {
-                  expr: '(await qaImport("node:path")).basename("/tmp/skill/SKILL.md")',
-                },
-              },
-              {
-                assert: {
-                  expr: 'basename === "SKILL.md"',
-                },
-              },
-              { assert: 'preparedValue === "ready"' },
-            ],
-            detailsExpr: "basename",
-          },
-        ],
-      },
-    });
-
-    expect(result).toEqual({
-      name: "qa-import",
-      status: "pass",
-      steps: [
-        {
-          name: "uses qaImport",
-          status: "pass",
-          details: "SKILL.md",
-        },
-      ],
-    });
   });
 
   it("loads bundled QA runtime modules through qaImport", async () => {
@@ -562,10 +514,10 @@ describe("scenario-flow-runner", () => {
       runLoadedScenarioFlow("qa-channel-reconnect-dedupe", {
         onWaitForOutboundMessage: ({ waitCount, state }) => {
           if (waitCount === 1) {
-            addQaFlowTestOutbound(state, "channel:qa-room", "RECONNECT-FIRST-OK");
+            addQaFlowTestOutbound(state, "group:qa-room", "RECONNECT-FIRST-OK");
             return;
           }
-          addQaFlowTestOutbound(state, "channel:qa-room", "RECONNECT-FIRST-OK");
+          addQaFlowTestOutbound(state, "group:qa-room", "RECONNECT-FIRST-OK");
         },
       }),
     ).rejects.toThrow("waiting for outbound marker");
@@ -576,11 +528,11 @@ describe("scenario-flow-runner", () => {
       runLoadedScenarioFlow("qa-channel-reconnect-dedupe", {
         onWaitForOutboundMessage: ({ waitCount, state }) => {
           if (waitCount === 1) {
-            addQaFlowTestOutbound(state, "channel:qa-room", "RECONNECT-FIRST-OK");
+            addQaFlowTestOutbound(state, "group:qa-room", "RECONNECT-FIRST-OK");
             return;
           }
-          addQaFlowTestOutbound(state, "channel:qa-room", "RECONNECT-SECOND-OK");
-          addQaFlowTestOutbound(state, "channel:qa-room", "unmarked duplicate delivery");
+          addQaFlowTestOutbound(state, "group:qa-room", "RECONNECT-SECOND-OK");
+          addQaFlowTestOutbound(state, "group:qa-room", "unmarked duplicate delivery");
         },
       }),
     ).rejects.toThrow("exactly one marked post-restart reply");

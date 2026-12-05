@@ -162,6 +162,7 @@ struct QuickChatView: View {
         ZStack(alignment: .topLeading) {
             if self.model.text.isEmpty {
                 Text(verbatim: self.model.messagePlaceholder)
+                    .lineLimit(1)
                     .font(.system(size: 16))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 2)
@@ -258,7 +259,7 @@ struct QuickChatView: View {
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
         .disabled(!self.model.canCaptureWindow)
-        .help("Continue a recent conversation")
+        .help("Recent conversations")
         .accessibilityLabel("Continue a recent conversation")
     }
 
@@ -308,7 +309,6 @@ struct QuickChatView: View {
         }
         .buttonStyle(.plain)
         .disabled(!self.model.canSend)
-        .help("Send message")
         .accessibilityLabel("Send message")
         .accessibilityIdentifier("quick-chat-send")
     }
@@ -367,6 +367,7 @@ struct QuickChatView: View {
             fastModeIsInherited: self.model.speed.override == nil,
             showsFastMode: self.model.speed.showsControls,
             supportsFastMode: self.model.speed.supportsFastMode,
+            keepsSessionDefaultVisible: true,
             isEnabled: self.model.canUseModelControls && !self.model.isUpdatingModel,
             onSelectThinkingLevel: self.model.selectThinkingLevel,
             onSelectFastMode: { self.model.selectSpeed($0.map { $0 ? .on : .off }) })
@@ -490,7 +491,9 @@ struct QuickChatView: View {
         if case let .failed(message) = self.model.sendState { return (message, true) }
         if let message = self.model.textContextCaptureMessage { return (message, false) }
         if let message = self.model.dictationStatusMessage { return (message, true) }
-        if let message = self.model.modelControlStatusMessage { return (message, true) }
+        if self.model.connectionGate == .available, let message = self.model.modelControlStatusMessage {
+            return (message, true)
+        }
         if let message = self.replyBinding.pasteStatusMessage { return (message, true) }
         if let message = self.model.connectionStatusMessage { return (message, false) }
         return nil

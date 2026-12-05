@@ -332,7 +332,6 @@ ${snapshot.raw}`;
 
   it("does not auto-restore read snapshots when observation is disabled", async () => {
     const { io, configPath } = createTestConfigIO(home, vi.fn(), { observe: false });
-    const auditPath = path.join(home, ".openclaw", "logs", "config-audit.jsonl");
     await seedConfigBackup(configPath, recoverableCoreConfig);
     const clobbered = await writeConfigRaw(configPath, {
       meta: { lastTouchedVersion: "2026.5.28" },
@@ -343,7 +342,9 @@ ${snapshot.raw}`;
     expect(snapshot.valid).toBe(true);
     expect(snapshot.config.gateway?.mode).toBeUndefined();
     await expectRaw(configPath, clobbered.raw);
-    await expectPathMissing(auditPath);
+    expect(listConfigAuditRecordsForTests({ env: { HOME: home }, homedir: () => home })).toEqual(
+      [],
+    );
   });
 
   it("does not auto-restore include-authored roots from stale full-file backups", async () => {
@@ -409,12 +410,12 @@ ${snapshot.raw}`;
     const { io, configPath } = createTestConfigIO(home);
     await fsp.mkdir(path.dirname(configPath), { recursive: true });
     await fsp.writeFile(
-      path.join(path.dirname(configPath), "future-meta.json5"),
-      '{ meta: { lastTouchedVersion: "9999.1.1" } }\n',
+      path.join(path.dirname(configPath), "included-meta.json5"),
+      '{ meta: { lastTouchedVersion: "2026.4.22" } }\n',
       "utf-8",
     );
     await seedConfigBackup(configPath, {
-      $include: "./future-meta.json5",
+      $include: "./included-meta.json5",
       gateway: { mode: "local" },
     });
     const clobbered = await writeConfigRaw(configPath, {});
@@ -433,7 +434,7 @@ ${snapshot.raw}`;
     expect(allowSuspiciousRecovery).toHaveBeenCalledTimes(2);
     expect(await listClobberFiles(configPath)).toHaveLength(0);
 
-    expect(candidateVersion).toBe("9999.1.1");
+    expect(candidateVersion).toBe("2026.4.22");
     expect(currentConfig).toBeDefined();
     expect(currentConfig?.meta).toBeUndefined();
     await expectRaw(configPath, clobbered.raw);
@@ -479,81 +480,162 @@ ${snapshot.raw}`;
     await expect(readObserveEvents(auditPath)).resolves.toEqual([]);
   });
 
-  it.each(["async", "sync"] as const)(
-    "%s backup recovery defers while the forensic snapshot lock is held",
-    async (mode) => {
-      const { configPath, auditPath, warn, backupRaw, clobbered, input } = await backupCase();
-      const lockPath = `${configPath}.clobber.lock`;
-      await fsp.mkdir(lockPath);
-      const recover = () => recoverBackup(input, mode);
-
-      await recover();
-
-      await expectRaw(configPath, clobbered.raw);
-      expect(await listClobberFiles(configPath)).toEqual([]);
-      expect(await readObserveEvents(auditPath)).toEqual([]);
-      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("recovery deferred"));
-      await fsp.rmdir(lockPath);
-
-      await recover();
-
-      await expectRaw(configPath, backupRaw);
-      expect(await listClobberFiles(configPath)).toHaveLength(1);
-      expect((await readObserveEvents(auditPath)).at(-1)?.restoredFromBackup).toBe(true);
-    },
-  );
-
-  it("prefix recovery defers while the forensic snapshot lock is held", async () => {
-    const { io, configPath, warn } = createTestConfigIO(home, vi.fn(), { observe: false });
-    const cleanRaw = `${JSON.stringify({ gateway: { mode: "local" } })}\n`;
-    const pollutedRaw = `status output\n${cleanRaw}`;
-    await fsp.mkdir(path.dirname(configPath), { recursive: true });
-    await fsp.writeFile(configPath, pollutedRaw);
-    const snapshot = await io.readConfigFileSnapshot();
-    expect(snapshot.valid).toBe(false);
+  it("async backup recovery defers while the forensic snapshot lock is held", async () => {
+    const { configPath, auditPath, warn, backupRaw, clobbered, input } = await backupCase();
     const lockPath = `${configPath}.clobber.lock`;
     await fsp.mkdir(lockPath);
 
-    await expect(io.recoverConfigFromJsonRootSuffix(snapshot)).resolves.toBe(false);
+    await recoverBackup(input, "async");
 
-    await expectRaw(configPath, pollutedRaw);
-    expect(await listClobberFiles(configPath)).toEqual([]);
-    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("recovery deferred"));
-    await fsp.rmdir(lockPath);
-
-    await expect(io.recoverConfigFromJsonRootSuffix(snapshot)).resolves.toBe(true);
-    await expectRaw(configPath, cleanRaw);
-    const clobbered = await listClobberFiles(configPath);
-    expect(clobbered).toHaveLength(1);
-    await expectRaw(path.join(path.dirname(configPath), clobbered[0]!), pollutedRaw);
-  });
-
-  it("last-known-good recovery defers while the forensic snapshot lock is held", async () => {
-    const { deps, configPath, auditPath, warn, snapshot, brokenRaw, input } = await lastGoodCase({
-      gateway: { mode: "local", auth: { mode: "token", token: "secret-token" } },
-      channels: { discord: { enabled: true, dmPolicy: "pairing" } },
-    });
-    const healthBefore = readConfigHealthStateFromStore(deps);
-    const lockPath = `${configPath}.clobber.lock`;
-    await fsp.mkdir(lockPath);
-
-    await expect(recoverConfigFromLastKnownGoodCore(input)).resolves.toBe(false);
-
-    await expectRaw(configPath, brokenRaw);
+    await expectRaw(configPath, clobbered.raw);
     expect(await listClobberFiles(configPath)).toEqual([]);
     expect(await readObserveEvents(auditPath)).toEqual([]);
-    expect(readConfigHealthStateFromStore(deps)).toEqual(healthBefore);
     expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("recovery deferred"));
     await fsp.rmdir(lockPath);
 
-    await expect(recoverConfigFromLastKnownGoodCore(input)).resolves.toBe(true);
-    await expectRaw(configPath, snapshot.raw);
-    expect((await readObserveEvents(auditPath)).at(-1)).toMatchObject({
-      restoredFromBackup: true,
-      restoredBackupPath: resolveLastKnownGoodConfigPath(configPath),
+    await recoverBackup(input, "async");
+
+    await expectRaw(configPath, backupRaw);
+    await expectArchive(configPath, clobbered.raw);
+    expect((await readObserveEvents(auditPath)).at(-1)?.restoredFromBackup).toBe(true);
+  });
+
+  it.each(
+    (["async", "sync", "prefix", "last-good"] as const).flatMap((route) =>
+      (["lock", "archive"] as const).map((failure) => ({ route, failure })),
+    ),
+  )("$route recovery preserves source bytes after $failure failure", async ({ route, failure }) => {
+    const { deps, configPath, auditPath, warn } = makeDeps(home);
+    const good = await makeSnapshot(
+      configPath,
+      route === "last-good"
+        ? {
+            gateway: { mode: "local", auth: { mode: "token", token: "secret-token" } },
+            channels: { discord: { enabled: true, dmPolicy: "pairing" } },
+          }
+        : recoverableCoreConfig,
+    );
+    const backupRaw = `// Authored recovery settings\n${good.raw}`;
+    await fsp.writeFile(`${configPath}.bak`, backupRaw);
+    if (route === "last-good") {
+      good.raw = backupRaw;
+      await fsp.writeFile(configPath, backupRaw);
+      expect(await createConfigIO(deps).promoteConfigSnapshotToLastKnownGood(good)).toBe(true);
+    }
+    const originalRaw =
+      route === "prefix"
+        ? `status output\n${backupRaw}`
+        : route === "last-good"
+          ? "{ gateway: { mode: 123 } }\n"
+          : clobberedUpdateChannelRaw;
+    await fsp.writeFile(configPath, originalRaw);
+    let armed = true;
+    let failures = 0;
+    const rejectPreservation = (target: unknown, operation: "lock" | "archive") => {
+      if (
+        armed &&
+        operation === failure &&
+        typeof target === "string" &&
+        (operation === "lock"
+          ? target === `${configPath}.clobber.lock`
+          : target.startsWith(`${configPath}.clobbered.`))
+      ) {
+        failures++;
+        throw Object.assign(new Error(`forensic ${failure} unavailable`), {
+          code: failure === "lock" ? "EACCES" : "ENOSPC",
+        });
+      }
+    };
+    const failingFs: ObserveRecoveryDeps["fs"] = {
+      ...fs,
+      mkdirSync: (...args) => {
+        rejectPreservation(args[0], "lock");
+        return fs.mkdirSync(...args);
+      },
+      writeFileSync: (...args) => {
+        rejectPreservation(args[0], "archive");
+        return fs.writeFileSync(...args);
+      },
+      promises: {
+        ...fs.promises,
+        mkdir: new Proxy(fs.promises.mkdir, {
+          async apply(target, _receiver, args: Parameters<typeof fsp.mkdir>) {
+            rejectPreservation(args[0], "lock");
+            return target(...args);
+          },
+        }),
+        writeFile: async (...args) => {
+          rejectPreservation(args[0], "archive");
+          return fs.promises.writeFile(...args);
+        },
+      },
+    };
+    const recoveryDeps = { ...deps, fs: failingFs };
+    const io = createConfigIO({
+      ...createTestConfigIO(home, warn, { observe: false }).ioOptions,
+      fs: failingFs,
     });
-    expectWarnContaining(warn, "Config auto-restored from last-known-good:");
-    expectWarnContaining(warn, "Rejected validation details: gateway.mode: Expected string.");
+    const snapshot =
+      route === "prefix" ? await io.readConfigFileSnapshot() : invalidSnapshot(good, originalRaw);
+    const recover = () =>
+      route === "prefix"
+        ? io.recoverConfigFromJsonRootSuffix(snapshot)
+        : route === "last-good"
+          ? recoverConfigFromLastKnownGoodCore({
+              deps: recoveryDeps,
+              snapshot,
+              reason: "test-invalid-config",
+              prepareCandidate: approveRecoveryCandidate,
+            })
+          : recoverBackup(
+              {
+                deps: recoveryDeps,
+                configPath,
+                raw: originalRaw,
+                parsed: clobberedUpdateChannelConfig,
+                prepareBackup: approveRecoveryCandidate,
+              },
+              route,
+            );
+    const healthBefore = readConfigHealthStateFromStore(deps).entries ?? {};
+    const result = await recover();
+
+    await expectRaw(configPath, originalRaw);
+    await expectRaw(`${configPath}.bak`, backupRaw);
+    expect(failures).toBe(1);
+    expect(await listClobberFiles(configPath)).toEqual([]);
+    expect(await readObserveEvents(auditPath)).toEqual([]);
+    expect(readConfigHealthStateFromStore(deps).entries ?? {}).toEqual(healthBefore);
+    expectWarnContaining(warn, "recovery deferred");
+    if (route === "last-good") {
+      await expectRaw(resolveLastKnownGoodConfigPath(configPath), backupRaw);
+    }
+    if (route === "prefix" || route === "last-good") {
+      expect(result).toBe(false);
+    } else {
+      // Ordinary reads may use the validated backup in memory while disk repair is deferred.
+      expect(result).toEqual({ raw: backupRaw, parsed: recoverableCoreConfig });
+    }
+
+    armed = false;
+    const retryResult = await recover();
+
+    if (route === "prefix" || route === "last-good") {
+      expect(retryResult).toBe(true);
+    }
+    await expectRaw(configPath, route === "prefix" ? good.raw : backupRaw);
+    await expectRaw(`${configPath}.bak`, backupRaw);
+    await expectArchive(configPath, originalRaw);
+    if (route === "last-good") {
+      await expectRaw(resolveLastKnownGoodConfigPath(configPath), backupRaw);
+      expect((await readObserveEvents(auditPath)).at(-1)).toMatchObject({
+        restoredFromBackup: true,
+        restoredBackupPath: resolveLastKnownGoodConfigPath(configPath),
+      });
+      expectWarnContaining(warn, "Rejected validation details: gateway.mode: Expected string.");
+    } else if (route !== "prefix") {
+      expect((await readObserveEvents(auditPath)).at(-1)?.restoredFromBackup).toBe(true);
+    }
   });
 
   it.each([

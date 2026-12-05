@@ -10,10 +10,9 @@ import { showConfirmDialog } from "./confirm-dialog.ts";
 registerSessionPlacementEnglish();
 
 export function formatBatchSessionRemovalError(error: unknown): string {
-  const message = formatUiError(error);
   return readSessionWorkspaceRecoveryRequiredError(error)
-    ? `${message} ${t("sessionsView.workspaceRecoveryBatchHint")}`
-    : message;
+    ? t("sessionsView.workspaceRecoveryBatchHint")
+    : formatUiError(error);
 }
 
 /** One explicit loss decision and one retry of the already requested removal. */
@@ -60,6 +59,7 @@ export async function withSessionWorkspaceRecovery<T>(params: {
       authorize();
       const action = params.action === "delete" ? "Delete" : "Archive";
       const confirmed = await showConfirmDialog({
+        title: t("sessionsView.discardWorkspaceTitle"),
         message: t(`sessionsView.discardWorkspace${action}Confirm`, {
           session: params.session.label,
         }),

@@ -275,7 +275,6 @@ function runBatch(
   onTriggerDisposition?: (disposition: "fired" | "dropped" | "error" | "busy") => void,
 ) {
   return cron.run(job.id, "force", {
-    evaluateTrigger: true,
     streamBatch: batch,
     payload: job.payload,
     onTriggerDisposition,
@@ -311,7 +310,8 @@ describe("cron stream trigger composition", () => {
       message: "gate message",
       state: { seen: true },
     }));
-    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+    // A once trigger disarms only after the run completes, including its default announce delivery.
+    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const, delivered: true }));
     await withStream(
       { trigger: { script: "json({ fire: true })" } },
       { evaluateCronTrigger, runIsolatedAgentJob },
@@ -334,6 +334,8 @@ describe("cron stream trigger composition", () => {
   it("passes a batch to a script payload without a gate and persists its state", async () => {
     const runScriptJob = vi.fn(async () => ({
       status: "ok" as const,
+      delivered: false,
+      deliverySuppressionReason: "empty" as const,
       stateChanged: true,
       state: { revision: 2 },
     }));
@@ -388,7 +390,7 @@ describe("cron stream trigger composition", () => {
         expect(alert?.channel).toBe("telegram");
         expect(alert?.to).toBe("19098680");
         expect(alert?.payload).toEqual({
-          text: 'Automation "failing stream payload" failed 1 times\nCheck automation history for details.',
+          text: 'Automation "failing stream payload" failed\nCheck automation history for details.',
         });
         expect(
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id)?.state

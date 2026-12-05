@@ -1,10 +1,10 @@
 import { onCleanup } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
-import { MCP_APP_OPEN_EVENT, type McpAppOpenDetail } from "../../components/mcp-app-launch.ts";
 import {
-  MCP_APP_RESOURCE_MENTION_EVENT,
-  type McpAppResourceMentionDetail,
-} from "../../components/mcp-app-resource-mention.ts";
+  MCP_APP_OPEN_EVENT,
+  type McpAppOpenEventDetail,
+  type McpAppOpenDetail,
+} from "../../components/mcp-app-launch.ts";
 import {
   WIDGET_PROMPT_EVENT,
   MCP_APP_CONTEXT_EVENT,
@@ -14,7 +14,7 @@ import {
   type McpAppFileOpenEventDetail,
   type McpAppContextEventDetail,
   type WidgetPromptEventDetail,
-} from "../../components/mcp-app-security.ts";
+} from "../../components/mcp-app-pane-events.ts";
 import { t } from "../../i18n/index.ts";
 import { registerMcpAppEnglish } from "../../i18n/locales/en-mcp-app.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
@@ -22,21 +22,10 @@ import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { mcpAppMessageInput } from "../../lib/mcp-app-message.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
-import { uploadsEnabled } from "../../lib/uploads.ts";
 import { generateUUID } from "../../lib/uuid.ts";
-import {
-  releaseChatAttachmentPayloads,
-  generateAttachmentId,
-  registerChatAttachmentPayload,
-} from "./attachment-payload-store.ts";
+import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import {
-  resolveChatAttachmentLimits,
-  admitAttachmentFiles,
-  chatAttachmentBatchBytes,
-} from "./components/chat-attachment-admission.ts";
-import { encodeTextAsDataUrl } from "./components/chat-attachment-text.ts";
 import { sessionWorkspaceForHost } from "./components/chat-session-workspace-state.ts";
 import type { SessionWorkspacePreview } from "./components/chat-sidebar-content-types.ts";
 
@@ -47,11 +36,10 @@ registerMcpAppEnglish();
 declare global {
   interface HTMLElementEventMap {
     [WIDGET_PROMPT_EVENT]: CustomEvent<WidgetPromptEventDetail>;
-    [MCP_APP_RESOURCE_MENTION_EVENT]: CustomEvent<McpAppResourceMentionDetail>;
     [MCP_APP_MESSAGE_EVENT]: CustomEvent<McpAppMessageEventDetail>;
     [MCP_APP_FILE_OPEN_EVENT]: CustomEvent<McpAppFileOpenEventDetail>;
     [MCP_APP_CONTEXT_EVENT]: CustomEvent<McpAppContextEventDetail>;
-    [MCP_APP_OPEN_EVENT]: CustomEvent<McpAppOpenDetail>;
+    [MCP_APP_OPEN_EVENT]: CustomEvent<McpAppOpenEventDetail>;
   }
 }
 
@@ -60,11 +48,9 @@ type ChatPaneMcpAppState = ChatComposerScope &
     ChatPageHost,
     | "sessionKey"
     | "assistantAgentId"
-    | "chatAttachments"
-    | "uploadConfig"
-    | "hello"
     | "handleSendChat"
     | "handleOpenSidebar"
+    | "handleCloseSidebar"
     | "sessionWorkspaceState"
     | "connectionEpoch"
     | "sessions"
@@ -80,9 +66,9 @@ export type ChatPaneMcpAppOwner = {
   presented: boolean;
   agentId?: string;
   launch?: McpAppOpenDetail;
-  replaceAttachments: (attachments: ChatPaneMcpAppState["chatAttachments"]) => void;
   /** Captures this state; the workspace owner still owns file admission and rendering. */
   openFile: (path: string) => void | Promise<SessionWorkspacePreview | undefined>;
+  openAppPanel?: (slot: "detail" | "workspace") => void;
 };
 
 /** Create inside the mounted pane's Solid owner. */
@@ -110,7 +96,7 @@ export function createChatPaneMcpApps(options: {
   }
 
   function openLaunch(owner: ChatPaneMcpAppOwner, launch: McpAppOpenDetail, fileSuffix = ""): void {
-    owner.state.handleOpenSidebar({
+    const slot = owner.state.handleOpenSidebar({
       kind: "mcp-app",
       title: launch.entrypoint.title,
       launch,
@@ -148,6 +134,9 @@ export function createChatPaneMcpApps(options: {
         label: launch.entrypoint.title,
       },
     });
+    if (slot) {
+      owner.openAppPanel?.(slot);
+    }
   }
 
   function presentedEventOwner(event: CustomEvent<{ sessionKey: string }>) {
@@ -164,41 +153,6 @@ export function createChatPaneMcpApps(options: {
     if (text) {
       void options.current()?.state.handleSendChat(text);
     }
-  }
-
-  function receiveResourceMention(event: CustomEvent<McpAppResourceMentionDetail>): void {
-    const owner = presentedEventOwner(event);
-    if (!owner || !uploadsEnabled(owner.state.uploadConfig)) {
-      return;
-    }
-    const detail = event.detail;
-    const state = owner.state;
-    const { resource } = detail;
-    const title = resource.title || resource.name;
-    const text = JSON.stringify({ serverName: detail.serverName, resource }, null, 2);
-    const file = new File([text], `${title.replace(/[\\/]/gu, "-")}.txt`, { type: "text/plain" });
-    if (
-      !admitAttachmentFiles(
-        [file],
-        resolveChatAttachmentLimits(state.hello?.policy),
-        chatAttachmentBatchBytes(state.chatAttachments),
-      ).length
-    ) {
-      return;
-    }
-    event.preventDefault();
-    const attachment = registerChatAttachmentPayload({
-      attachment: {
-        id: generateAttachmentId(),
-        mimeType: file.type,
-        fileName: file.name,
-        sizeBytes: file.size,
-        origin: "file",
-      },
-      dataUrl: encodeTextAsDataUrl(text),
-      file,
-    });
-    owner.replaceAttachments([...state.chatAttachments, attachment]);
   }
 
   function receiveMessage(event: CustomEvent<McpAppMessageEventDetail>): void {
@@ -299,20 +253,25 @@ export function createChatPaneMcpApps(options: {
     });
   }
 
-  function receiveOpen(event: CustomEvent<McpAppOpenDetail>): void {
+  function receiveOpen(event: CustomEvent<McpAppOpenEventDetail>): void {
     const owner = presentedEventOwner(event);
     const detail = event.detail;
-    if (!owner || detail.owner !== owner.context.gateway.snapshot.client) {
+    if (!owner) {
       return;
     }
-    event.preventDefault();
-    openLaunch(owner, detail, `:${detail.filePath ?? ""}`);
+    if ("present" in detail) {
+      event.preventDefault();
+      detail.present(owner);
+    } else if (detail.owner === owner.context.gateway.snapshot.client) {
+      event.preventDefault();
+      openLaunch(owner, detail, `:${detail.filePath ?? ""}`);
+    }
   }
 
   // Pane-local listeners keep split-view prompts with their iframe.
+
   const element = options.element;
   const stopEvents = [
-    listen(element, MCP_APP_RESOURCE_MENTION_EVENT, { handleEvent: receiveResourceMention }),
     listen(element, MCP_APP_MESSAGE_EVENT, { handleEvent: receiveMessage }),
     listen(element, MCP_APP_FILE_OPEN_EVENT, { handleEvent: receiveFile }),
     listen(element, MCP_APP_CONTEXT_EVENT, { handleEvent: receiveContext }),

@@ -23,7 +23,13 @@ it("shared search/get/health roundtrip uses native publication, provenance and r
     candidates: ["trigger", "project"],
     projectFilter: false,
   });
-  const result = await provider.search({ query: "Orchid" });
+  // The shared memory client omits the keyword mode, so an extra word must not hide the page.
+  const literal = await provider.search({ query: "Orchid" });
+  const result = await provider.search({ query: "Orchid fertilizer" });
+  expect(literal.warning).not.toContain("retried");
+  expect(result.warning).toBe(
+    `${literal.warning} No record matched every search word; retried with any non-stopword.`,
+  );
   expect(result.hits.length).toBe(1);
   const hit = result.hits[0];
   expect(hit.reference).toStrictEqual({
@@ -43,7 +49,7 @@ it("shared search/get/health roundtrip uses native publication, provenance and r
   await provider.close();
   await provider.close();
   await expect(provider.search({ query: "Orchid" })).rejects.toThrow(/closed/);
-  expect((await f.service.record({ id: saved.id }, f.tool)).record!.id).toBe(saved.id);
+  expect((await f.service.record_detail({ id: saved.id }, f.tool)).record!.id).toBe(saved.id);
 });
 
 it("ungranted conversation audiences never acquire private scope", async () => {
@@ -316,7 +322,7 @@ it("unsupported corpus/project filters are explicit, mixed corpus is partial", a
   await f.save("Orchid note");
   const { provider } = await f.open();
   await expect(provider.search({ query: "Orchid", sources: ["sessions"] })).rejects.toThrow(
-    /transcripts/,
+    "Knowledge does not search chat history; use conversation-history tools.",
   );
   await expect(provider.search({ query: "Orchid", activeProjectKeys: ["x"] })).rejects.toThrow(
     /project/,
@@ -499,7 +505,7 @@ it("automatic candidates exclude withdrawn, superseded and invalid recall blocks
 
   const { provider } = await f.open();
   expect((await provider.candidates({ kind: "trigger" })).hits).toStrictEqual([]);
-  const inspected = await f.service.record({ id: invalid.id }, f.tool);
+  const inspected = await f.service.record_detail({ id: invalid.id }, f.tool);
   expect(inspected.record).toBeTruthy();
   expect(inspected.record!.valid).toBe(true);
   expect(inspected.issues.some((issue) => issue.code === "invalid-recall")).toBeTruthy();

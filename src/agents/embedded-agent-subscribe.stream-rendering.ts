@@ -20,10 +20,8 @@ import { findFinalTagMatches } from "../shared/text/final-tags.js";
 import { hasOrphanReasoningCloseBoundary } from "../shared/text/reasoning-tags.js";
 import { trimTextPreservingCode } from "../shared/text/text-projection.js";
 import type { BlockChunkMetadata } from "./embedded-agent-block-chunker.js";
-import {
-  isMessagingToolDuplicateNormalized,
-  normalizeTextForComparison,
-} from "./embedded-agent-helpers/messaging-dedupe.js";
+import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
+import { visibleMessagingToolEvidence } from "./embedded-agent-messaging-evidence.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
   shouldSuppressSourceReplyOutput,
@@ -128,7 +126,6 @@ export function createStreamRendering({
   pushAssistantText,
   shouldSkipAssistantText,
 }: StreamRenderingParams) {
-  const messagingToolSentTextsNormalized = state.messagingToolSentTextsNormalized;
   const partialReplyDirectiveAccumulator = createStreamingDirectiveAccumulator();
   let reasoningProjection = createAssistantThinkingStream();
   const coveredBlockSources = new Map<
@@ -363,7 +360,7 @@ export function createStreamRendering({
     ) {
       return;
     }
-    const blockReplyText = options?.final === false ? text : text.trimEnd();
+    const blockReplyText = options?.final === true ? text.trimEnd() : text;
     const hasPendingAudioDirective = state.pendingAssistantReplyDirectives?.audioAsVoice === true;
     if (!blockReplyText.trim() && !options?.finalReply && !hasPendingAudioDirective) {
       return;
@@ -403,18 +400,24 @@ export function createStreamRendering({
       return;
     }
 
+    const normalizedChunk = normalizeTextForComparison(chunk);
     // Only check committed (successful) messaging tool texts - checking pending texts
     // is risky because if the tool fails after suppression, the user gets no response
-    const normalizedChunk = normalizeTextForComparison(chunk);
-    const normalizedReplaySuffix = prefixReplayCandidate
-      ? normalizeTextForComparison(blockReplySuffix.trimStart())
-      : "";
+    const repeatedTexts = prefixReplayCandidate
+      ? [chunk.trim(), blockReplySuffix.trim()]
+      : [chunk.trim()];
     const isMessagingDuplicate =
-      isMessagingToolDuplicateNormalized(normalizedChunk, messagingToolSentTextsNormalized) ||
-      (prefixReplayCandidate &&
-        isMessagingToolDuplicateNormalized(
-          normalizedReplaySuffix,
-          messagingToolSentTextsNormalized,
+      state.currentSourceMessagingToolSentTexts.some(
+        (sent) => sent.text && repeatedTexts.includes(sent.text.trim()),
+      ) ||
+      // Legacy subscriptions without a source route can only compare their visible aggregate.
+      (!params.currentChannelId &&
+        !params.currentMessagingTarget &&
+        visibleMessagingToolEvidence(
+          state.messagingToolSentTargets,
+          state.messagingToolSentTexts,
+        ).messagingToolSentTexts.some(
+          (sentText) => Boolean(sentText.trim()) && repeatedTexts.includes(sentText.trim()),
         ));
     if (isMessagingDuplicate) {
       if (prefixReplayCandidate) {
@@ -527,7 +530,7 @@ export function createStreamRendering({
     };
     addReplyPayloadMediaFailures(payload, mediaFailures);
     const emittedBlockSourceRange =
-      chunk === text.trimEnd() &&
+      chunk === blockReplyText &&
       cleanedText === chunk &&
       !sourceAlreadyEmitted &&
       !options?.reconciledSourceBreak
@@ -536,7 +539,7 @@ export function createStreamRendering({
     emitBlockReply(payload, {
       assistantMessageIndex,
       blockSourceText:
-        chunk === text.trimEnd() &&
+        chunk === blockReplyText &&
         cleanedText === chunk &&
         (options?.sourceStart === undefined || emittedBlockSourceRange !== undefined)
           ? blockSourceText
@@ -685,6 +688,7 @@ export function createStreamRendering({
     state.partialBlockState = createAssistantStreamBlockState();
     state.assistantStream = undefined;
     state.nextCommentaryAt = undefined;
+    state.commentaryTextProjection = undefined;
     state.currentSourceMessagingToolHeldPartial = undefined;
     state.lastBlockReplyText = undefined;
     state.lastStreamedReasoning = undefined;

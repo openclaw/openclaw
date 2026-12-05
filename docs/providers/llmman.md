@@ -868,7 +868,15 @@ container, or service account.
     }
     ```
 
-    With this declaration, `openclaw agent --model llmman/qwen3.8 --thinking off`, `/think off`, and `openclaw infer model run --local --model llmman/qwen3.8 --thinking off --prompt "Reply with exactly: pong" --json` map the thinking setting to `chat_template_kwargs.enable_thinking`. Without it, the generic proxy defaults do not send this control or `reasoning_effort`.
+    With this declaration, `--thinking off` on an agent turn, `/think off`, and `openclaw infer model run --local --model llmman/qwen3.8 --thinking off --prompt "Reply with exactly: pong" --json` map the thinking setting to `chat_template_kwargs.enable_thinking`. Without it, the generic proxy defaults do not send this control or `reasoning_effort`.
+
+    Run `openclaw agents list` and use your agent's ID in place of the example
+    `main`. The separate `thinking-demo` session leaves your normal session's
+    saved thinking level unchanged.
+
+    ```bash
+    openclaw agent --agent main --session-key thinking-demo --model llmman/qwen3.8 --thinking off --message "Reply with exactly: pong"
+    ```
 
     The lean `infer model run` path does not read the agent-level `params` recipe above; use the compatibility declaration and `--thinking off` for that check. Do not combine a fixed `enable_thinking` agent param with per-run control, since the fixed param overrides the generated value. Apply Qwen-specific controls to a hybrid ref only if both its local and hosted backends accept them.
 
@@ -928,7 +936,7 @@ container, or service account.
     }
     ```
 
-    Embedding models are capped to their trained context regardless of `LLMMAN_CONTEXT_LENGTH`. See [Memory config](/reference/memory-config#remote-endpoint-config) for the remaining fields.
+    An embedding model's context is `LLMMAN_CONTEXT_LENGTH` capped to its trained context, and its batch size matches, so memory grows with it. Qwen3-Embedding-0.6B (Q8_0, llmman 0.1.661, CPU) used 3.6 GiB at its 32,768-token trained context, 956 MiB at `LLMMAN_CONTEXT_LENGTH=8192`, and 283 MiB at `2048`. On a small host, run a separate embedding daemon (own `LLMMAN_HOST` port) with a lower value. See [Memory config](/reference/memory-config#remote-endpoint-config) for the remaining fields.
 
     On a small host, set `LLMMAN_NUM_PARALLEL=1` in the daemon's environment: llmman 0.1.564 starts four slots for an embedding model by default, which took EmbeddingGemma from 501 MiB to 1.77 GiB at the same batch speed.
 

@@ -10,7 +10,6 @@ import { loggingState } from "../../logging/state.js";
 import { escapeSkillXml, formatSkillsCompactForPrompt } from "../loading/skill-contract.js";
 import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
-import { SkillResourceDeliveryLimitError } from "./resource-delivery-error.js";
 import {
   materializeSkillResources,
   prepareSkillResourceDelivery as prepareDelivery,
@@ -73,7 +72,7 @@ async function expectFile(base: string, name: string, content: string, mode?: nu
   }
 }
 
-it("accepts 8 MiB of combined resources and identifies aggregate overflow", async () => {
+it("keeps an oversized skill catalog usable with whole instructions and a delivery note", async () => {
   let lastSupport = "";
   for (const name of ["alpha", "beta"]) {
     const directory = await writeSkill(name);
@@ -88,7 +87,18 @@ it("accepts 8 MiB of combined resources and identifies aggregate overflow", asyn
   expect(delivery?.skills.map((skill) => skill.name)).toEqual(["alpha", "beta"]);
 
   await fs.appendFile(lastSupport, "a");
-  await expect(prepare(snapshot)).rejects.toBeInstanceOf(SkillResourceDeliveryLimitError);
+  const bounded = (await prepare(snapshot))!;
+  expect(bounded.skills.map((skill) => skill.name)).toEqual(["alpha", "beta"]);
+  expect(
+    bounded.skills
+      .flatMap((skill) => skill.files)
+      .reduce((bytes, file) => bytes + Buffer.byteLength(file.content, file.encoding ?? "utf8"), 0),
+  ).toBeLessThanOrEqual(8 * 1024 * 1024);
+  const worker = await materialize(bounded);
+  const beta = worker.snapshot.resolvedSkills.find((skill) => skill.name === "beta")!;
+  expect(await read(beta.filePath)).toContain(markdown);
+  expect(await read(beta.filePath)).toContain("Supporting files were omitted");
+  expect(existsSync(path.join(beta.baseDir, "reference-3.txt"))).toBe(false);
 });
 
 it("reserves delivery slots for prompted and explicit skills before additional discovery", async () => {
@@ -115,6 +125,10 @@ it("reserves delivery slots for prompted and explicit skills before additional d
     modelVisible: true,
   });
   expect(delivery?.skills.some((skill) => skill.name === "guide-256")).toBe(false);
+  await fs.rm(path.join(workspace, "skills", "guide-001"), { recursive: true });
+  const refreshed = await prepare(snapshot, [selected("zz-explicit", hidden)]);
+  expect(refreshed?.skills).toHaveLength(256);
+  expect(refreshed?.skills.some((skill) => skill.name === "guide-255")).toBe(true);
 });
 
 it("recreates stable session paths and prompt bytes independent of delivery order", async () => {
@@ -202,6 +216,61 @@ it("rewrites unambiguous XML catalog locations without choosing between same-nam
       `<location>${escapeSkillXml(second.filePath)}</location>`,
     ),
   );
+});
+
+it("rewrites catalog locations in a full system prompt that names the catalog tag inline", async () => {
+  await writeSkill("guide");
+  const snapshot = await loadSnapshot();
+  const materialized = await materialize((await prepare(snapshot))!);
+  const source = snapshot.resolvedSkills![0]!;
+  const target = materialized.snapshot.resolvedSkills[0]!;
+  // Worker and node-host turns pass the whole system prompt; its Skills section names the tag.
+  // A `~/`-compact location moves only through the catalog's by-name map, not a path rewrite.
+  const catalog = formatSkillsCompactForPrompt([
+    { ...source, filePath: "~/gateway/skills/guide/SKILL.md" },
+  ]);
+  const prompt = [
+    "## Skills",
+    "Scan `<available_skills>` for a matching workflow.",
+    "The entries follow as <available_skills>",
+    catalog,
+  ].join("\n");
+  const moved = materialized.rewriteReferences(prompt);
+  expect(moved).toContain(`<location>${escapeSkillXml(target.filePath)}</location>`);
+  expect(moved).not.toContain("~/gateway/");
+  // User text reaches the same rewriter and is never refused. With a pasted second catalog the
+  // prompt has no single catalog: raw host paths still move, while `~/`-compact or escaped
+  // locations stay as written (accepted). A location-shaped line outside it is a raw path too.
+  const rawCatalog = formatSkillsCompactForPrompt([source]);
+  const hostLocation = /<location>(.*)<\/location>/.exec(rawCatalog)?.[1];
+  expect(hostLocation).not.toBe(escapeSkillXml(target.filePath));
+  const warn = vi.fn();
+  const previousConsole = loggingState.rawConsole;
+  setLoggerOverride({ level: "silent", consoleLevel: "warn" });
+  loggingState.rawConsole = { log: vi.fn(), info: vi.fn(), warn, error: vi.fn() };
+  try {
+    expect(materialized.rewriteReferences(`${rawCatalog}\n${rawCatalog}`)).not.toContain(
+      `<location>${hostLocation}</location>`,
+    );
+    // The give-up is visible: one warning naming the cause and next step, never the text.
+    expect(warn).toHaveBeenCalledOnce();
+    const warning = warn.mock.calls.flat().map(String).join("\n");
+    expect(warning).toContain("more than one <available_skills> block");
+    expect(warning).not.toContain(String(hostLocation));
+    warn.mockClear();
+    // User messages normally hold no catalog block; they never warn.
+    const userLine = `    <location>${path.join(path.dirname(source.filePath), "check.sh")}</location>`;
+    for (const text of [userLine, `${prompt}\n${userLine}`]) {
+      expect(materialized.rewriteReferences(text)).toContain(
+        `    <location>${path.join(target.baseDir, "check.sh")}</location>`,
+      );
+    }
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    loggingState.rawConsole = previousConsole;
+    setLoggerOverride(null);
+    resetLogger();
+  }
 });
 
 it("never replaces or cleans a live session's skill inputs and isolates other sessions", async () => {

@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, linkSync, readFileSync, unlinkSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { getNodeSqliteKysely, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { isSqliteDatabaseAdmissionFactCurrent } from "../infra/sqlite-database-admission-record.js";
 import {
@@ -10,13 +11,22 @@ import {
 import { SQLITE_WORKER_PREPARE_COMMAND } from "../infra/sqlite-worker-contract.js";
 import * as operationAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { runWithSqliteWorkerStateContext } from "../infra/sqlite-worker-state-context.js";
+import { getSqliteWorkerActorIdentity } from "../infra/sqlite-worker-store.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
+import { PLUGIN_LIFECYCLE_LEASE_IDENTITY } from "../plugins/plugin-lifecycle-lease-identity.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { readConfigMachineStateRowInDatabase } from "./config-machine-state-row.js";
 import { writeConfigMachineState } from "./config-machine-state-write.js";
-import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  registerOpenClawStateDatabaseAsyncResource,
+} from "./openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
+import { getOpenClawStateWorkerOwner } from "./openclaw-state-worker-owner.js";
+import { createOpenClawStateWorkerLease } from "./openclaw-state-worker-store.js";
 import * as worker from "./openclaw-state.worker.js";
 
 let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
@@ -52,6 +62,28 @@ afterEach(async () => {
   activeBackend = undefined;
   await closeOpenClawStateDatabaseAsync();
   await state.cleanup();
+});
+
+it("prepares plugin publication for a writer while artifact cleanup only acquires the lease", async () => {
+  const { backend } = await openBackend();
+  const prepare = backend[SQLITE_WORKER_PREPARE_COMMAND];
+  assert.isDefined(prepare);
+  const input = {
+    identity: { ...PLUGIN_LIFECYCLE_LEASE_IDENTITY, owner: "plugin-maintenance" },
+    leaseMs: 60_000,
+    operationLabel: "plugins.lifecycle.lease",
+  };
+  const cleanup = { type: "stateLease.acquire" as const, input };
+  expect(prepare(cleanup.type, cleanup)).toBeUndefined();
+  expect(backend.prepare?.(cleanup)).toBeUndefined();
+  const loading = prepare("stateLease.acquire", {
+    type: "stateLease.acquire",
+    input: { ...input, prepareCommand: "plugins.metadata.index.refresh" },
+  });
+  // The carrier schedules a compile-cache flush when this hook reports a cold load.
+  expect(loading).toBeInstanceOf(Promise);
+  await loading;
+  expect(prepare("plugins.metadata.index.refresh")).toBeUndefined();
 });
 
 it.each([false, true])(
@@ -159,10 +191,12 @@ it.each(["removed", "replaced"] as const)("refuses a %s locator with a hardlink"
     expect(() => run(() => backend.execute(command))).toThrow(
       kind === "removed" ? /ENOENT/ : /identity changed/,
     );
-    expect([
-      readFileSync(alias),
-      kind === "removed" ? existsSync(databasePath) : readFileSync(databasePath),
-    ]).toEqual([original, kind === "removed" ? false : original]);
+    expectBytesEqual(readFileSync(alias), original, "retained hardlink");
+    if (kind === "removed") {
+      expect(existsSync(databasePath)).toBe(false);
+    } else {
+      expectBytesEqual(readFileSync(databasePath), original, "replaced locator");
+    }
   }
 });
 
@@ -189,5 +223,41 @@ it("rejects leaked readers and unfinished transactions through the same actor se
     if (db.isTransaction) {
       db.exec("ROLLBACK");
     }
+  }
+});
+
+it("joins shared-state leases before actor retirement and refuses fresh shutdown admission", async () => {
+  const writer = openOpenClawStateDatabase();
+  const context = captureOpenClawStateWorkerContext({ path: writer.path });
+  const lease = createOpenClawStateWorkerLease(context);
+  await lease.ready;
+  const store = await getOpenClawStateWorkerOwner().open(context);
+  assert(store);
+  const entered = createDeferredCore();
+  const finish = createDeferredCore();
+  const unregister = registerOpenClawStateDatabaseAsyncResource({
+    async close() {
+      entered.resolve();
+      await finish.promise;
+      await lease.retire();
+    },
+  });
+  const closing = drainGlobalSingletonLifecycleState("shared-state");
+  try {
+    await entered.promise;
+    expect(() => getSqliteWorkerActorIdentity(store)).not.toThrow();
+    expect(() => captureOpenClawStateWorkerContext({ path: writer.path })).toThrow(/closed/);
+    expect(writer.db.isOpen).toBe(true);
+    finish.resolve();
+    await closing;
+    expect(() => getSqliteWorkerActorIdentity(store)).toThrow(/unavailable/);
+    expect(writer.db.isOpen).toBe(false);
+    expect(context.admission.assertCurrent).toThrow(/admission changed/);
+    expect(openOpenClawStateDatabase({ path: writer.path }).db.isOpen).toBe(true);
+  } finally {
+    finish.resolve();
+    await lease.retire();
+    await closing;
+    unregister();
   }
 });

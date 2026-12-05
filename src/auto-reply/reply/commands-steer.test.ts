@@ -34,7 +34,7 @@ function buildParams(commandBody: string) {
 
 async function beginActiveOperation(
   sessionKey: string,
-  sessionId = "session-active",
+  sessionId: string,
   authorityRun = createMockFollowupRun({ run: { sessionId, sessionKey } }),
 ) {
   const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });

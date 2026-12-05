@@ -25,9 +25,11 @@ type MockRequestSnapshot = {
   body?: Record<string, unknown>;
   cursor?: number;
   plannedToolArgs?: Record<string, unknown>;
+  plannedToolCallId?: string;
   plannedToolName?: string;
   prompt?: string;
   toolOutput?: string;
+  toolOutputCallId?: string;
 };
 
 type GatewayHandle = Awaited<
@@ -239,6 +241,46 @@ describe("Gateway chat RPCs", () => {
       vi.useRealTimers();
     }
   });
+
+  it(
+    "reports turn overrides without changing the saved session modes",
+    { timeout: 120_000 },
+    async () => {
+      const { gateway, mock } = await startChatGateway({
+        mutateConfig: (cfg) => ({
+          ...cfg,
+          tools: { ...cfg.tools, toolSearch: { enabled: false } },
+        }),
+      });
+      const sessionKey = `agent:qa:status-${randomUUID()}`;
+      const saved = { thinkingLevel: "medium", fastMode: true };
+      await gateway.call("sessions.create", { key: sessionKey, agentId: "qa" });
+      await gateway.call("sessions.patch", { key: sessionKey, ...saved });
+      const run = (await gateway.call("chat.send", {
+        sessionKey,
+        message: "Telegram current session_status QA check",
+        thinking: "high",
+        fastMode: false,
+        idempotencyKey: randomUUID(),
+      })) as GatewayChatRun;
+      expect(await waitForRun(gateway, run.runId)).toMatchObject({ status: "ok" });
+      const requests = await readMockJson<MockRequestSnapshot[]>(
+        expectDefined(mock, "provider").baseUrl,
+        "/debug/requests",
+      );
+      const call = expectDefined(
+        requests.find((r) => r.plannedToolName === "session_status"),
+        "status tool call",
+      );
+      expect(call.body?.reasoning).toMatchObject({ effort: "high" });
+      expect(
+        requests.find((r) => r.toolOutputCallId === call.plannedToolCallId)?.toolOutput,
+      ).toContain("think high · fast off");
+      expect(await gateway.call("sessions.describe", { key: sessionKey })).toMatchObject({
+        session: saved,
+      });
+    },
+  );
 
   it("preserves model and history whitespace", { timeout: 120_000 }, async () => {
     harness = await startChatGateway();
@@ -591,6 +633,75 @@ describe("Gateway chat RPCs", () => {
             active: false,
           })),
         );
+    },
+  );
+
+  it(
+    "denies a model-planned dynamic predicate in a separate Gateway process",
+    { timeout: 120_000 },
+    async () => {
+      harness = await startChatGateway({
+        mutateConfig: (config) => ({
+          ...config,
+          tools: {
+            ...config.tools,
+            exec: { host: "gateway", security: "allowlist", ask: "off", safeBins: [] },
+          },
+        }),
+      });
+      const { gateway, mock } = harness;
+      if (!mock) {
+        throw new Error("mock provider did not start");
+      }
+      onTestFailed(() => {
+        process.stderr.write(gateway.logs().slice(-12_000) + "\n");
+      });
+      await fs.writeFile(`${gateway.workspaceDir}/proof.txt`, "fixture");
+      const policy = (await gateway.call("exec.approvals.get", {})) as { hash: string };
+      await gateway.call("exec.approvals.set", {
+        baseHash: policy.hash,
+        file: {
+          version: 1,
+          defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+        },
+      });
+
+      const run = async (command: string) => {
+        const cursor = await readMockJson<MockRequestCursor>(mock.baseUrl, "/debug/request-cursor");
+        await sendAndWait({
+          gateway,
+          sessionKey: `agent:qa:predicate-proof-${randomUUID()}`,
+          message: [
+            "Tool progress QA check.",
+            `Call the exec tool exactly once with this exact command before answering: \`${command}\`.`,
+            "Reply exactly `PREDICATE_PROOF_DONE`.",
+          ].join(" "),
+        });
+        const requests = await readMockJson<MockRequestSnapshot[]>(
+          mock.baseUrl,
+          `/debug/requests?after=${cursor.cursor}`,
+        );
+        const planned = expectDefined(
+          requests.find(
+            (request) =>
+              request.plannedToolName === "exec" && request.plannedToolArgs?.command === command,
+          ),
+          "model-planned exec call",
+        );
+        const callId = expectDefined(planned.plannedToolCallId, "model-planned exec call id");
+        const result = expectDefined(
+          requests.find((request) => request.toolOutputCallId === callId),
+          "paired exec result",
+        );
+        return expectDefined(result.toolOutput, "paired exec output");
+      };
+
+      const staticOutput = await run("test -e proof.txt && pwd");
+      expect(staticOutput).toContain(gateway.workspaceDir);
+
+      const dynamicOutput = await run("test -e *.txt && pwd");
+      expect(dynamicOutput).toContain("exec denied: allowlist miss");
+      expect(dynamicOutput).not.toContain(gateway.workspaceDir);
     },
   );
 

@@ -30,6 +30,7 @@ import {
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import type { projectSessionActor } from "../session-identity-projection.js";
+import { readSessionMemberProfile } from "../session-member-profile.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import {
   getSessionRowProjection,
@@ -43,7 +44,7 @@ import {
   prepareProjectedSessionSharing,
   prepareSessionSharingProfiles,
 } from "../session-sharing-read.js";
-import { createSessionListEntryFilter, isGatewayAdmin } from "../session-sharing.js";
+import { createSessionListEntryFilter } from "../session-sharing.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { loadUsageStatusStaleWhileRevalidate } from "./models-auth-status-usage-cache.js";
 import { respondError } from "./response.js";
@@ -51,16 +52,15 @@ import type { GatewayRequestHandlers } from "./types.js";
 import { formatDateLabel, resolveDayBucket } from "./usage-date-range.js";
 import {
   createUsageOverviewReporter,
+  prepareUsageOverviewUsage,
   withVisibleUsageOverviewRows,
 } from "./usage-overview-report.js";
 import {
   resolveSessionUsageFileOrRespond,
   resolveUsageDateRangeOrRespond,
+  usageCostHandler,
 } from "./usage-request.js";
-import {
-  loadCostUsageSummaryCached,
-  loadSessionsUsageSnapshotCached,
-} from "./usage-result-cache.js";
+import { loadSessionsUsageSnapshotCached } from "./usage-result-cache.js";
 import {
   loadUsageOverviewSummaries,
   loadUsageSessionSummaries,
@@ -97,64 +97,7 @@ export const usageHandlers: GatewayRequestHandlers = {
     });
     respond(true, summary, undefined);
   },
-  "usage.cost": async ({ respond, params, context, client }) => {
-    const dateRange = resolveUsageDateRangeOrRespond(params ?? {}, respond);
-    if (!dateRange) {
-      return;
-    }
-    const { interpretation: dateInterpretation, range } = dateRange;
-    const config = context.getRuntimeConfig();
-    if (
-      !isGatewayAdmin(client ?? null) &&
-      ["none", "invited"].includes(operatorSessionCap(client ?? null, config) ?? "")
-    ) {
-      respondError(
-        respond,
-        ErrorCodes.FORBIDDEN,
-        "Aggregate usage includes sessions hidden by your operator role; ask an administrator to review Gateway-wide usage.",
-      );
-      return;
-    }
-    const { startMs, endMs } = range;
-    const requestedAgentId = params?.agentId;
-    const requestedAgentScope = params?.agentScope;
-    if (requestedAgentId !== undefined && typeof requestedAgentId !== "string") {
-      respondError(respond, ErrorCodes.INVALID_REQUEST, "agentId must be a string");
-      return;
-    }
-    if (requestedAgentScope !== undefined && requestedAgentScope !== "all") {
-      respondError(respond, ErrorCodes.INVALID_REQUEST, "agentScope must be 'all' when provided");
-      return;
-    }
-    const agentId = normalizeOptionalString(requestedAgentId);
-    if (requestedAgentScope === "all" && agentId) {
-      respondError(
-        respond,
-        ErrorCodes.INVALID_REQUEST,
-        "agentScope=all cannot be combined with agentId",
-      );
-      return;
-    }
-    const agentScope = requestedAgentScope === "all" ? "all" : undefined;
-    let effectiveAgentId = agentId;
-    if (!agentScope && !effectiveAgentId) {
-      const requestedAgent = resolveRequestedSessionAgentId(config, "main");
-      if (!requestedAgent.ok) {
-        respond(false, undefined, requestedAgent.error);
-        return;
-      }
-      effectiveAgentId = requestedAgent.agentId;
-    }
-    const summary = await loadCostUsageSummaryCached({
-      startMs,
-      endMs,
-      dayBucket: resolveDayBucket(dateInterpretation),
-      config,
-      agentId: effectiveAgentId,
-      agentScope,
-    });
-    respond(true, summary, undefined);
-  },
+  "usage.cost": usageCostHandler,
   "sessions.usage": withUsageRequestBudget(async ({ respond, params, context, client }, budget) => {
     if (!assertValidParams(params, validateSessionsUsageParams, "sessions.usage", respond)) {
       return;
@@ -187,7 +130,7 @@ export const usageHandlers: GatewayRequestHandlers = {
     const profileId = gatewayClientSessionCreator(client ?? null)?.id;
     const visibilityIdentity = sessionCap && profileId ? `${profileId}:${sessionCap}` : undefined;
     const { startMs, endMs, includeUntimestamped } = range;
-    const dayBucket = resolveDayBucket(dateInterpretation);
+    const dayBucket = resolveDayBucket(dateInterpretation, range.civilDays);
     const limit = p.projection === "overview" ? 50 : (p.limit ?? 50);
     const hasOverviewOptions =
       p.projection === "overview" ||
@@ -264,8 +207,6 @@ export const usageHandlers: GatewayRequestHandlers = {
         specificKey,
         includeContextWeight,
         creatorKey,
-        // Paging, sorting, and usage filters derive from the same source snapshot.
-        overview: overviewOptions !== undefined,
         projection: p.projection === "overview" ? "overview" : "detail",
         includeAllContext,
         ...(visibilityIdentity ? { visibilityIdentity } : {}),
@@ -284,7 +225,6 @@ export const usageHandlers: GatewayRequestHandlers = {
                 startMs,
                 endMs,
                 visibilityFilter,
-                ...(p.projection === "overview" ? { statistics: false as const } : {}),
               }),
             () => [],
           );
@@ -296,9 +236,15 @@ export const usageHandlers: GatewayRequestHandlers = {
           const mergedEntries = matchedEntries
             .filter(({ creator }) => !creatorKey || creator.key === creatorKey)
             .map(({ entry }) => entry);
-          if (mergedEntries.reduce((count, entry) => count + entry.instances.length, 0) > 20_000) {
+          // Overview reports stay inside the request deadline and read budget, returning a
+          // marked partial result when a large range exceeds them. Detail reports decode every
+          // instance's full rollup, so they keep a size limit.
+          if (
+            p.projection !== "overview" &&
+            mergedEntries.reduce((count, entry) => count + entry.instances.length, 0) > 20_000
+          ) {
             throw new UsageSessionInvalidRequestError(
-              "Usage includes more than 20,000 session instances; narrow the date range or select a session.",
+              "Usage details include more than 20,000 session instances; narrow the date range or open a session.",
             );
           }
 
@@ -370,6 +316,19 @@ export const usageHandlers: GatewayRequestHandlers = {
               hasContextWeight: Boolean(merged.contextWeight),
               contextWeight: includeContextWeight ? (merged.contextWeight ?? null) : undefined,
             });
+          }
+
+          // Prepare reusable cohorts only once the overview is fully summarized.
+          if (overviewSummaries && !summarizing) {
+            await budget.read(
+              () =>
+                prepareUsageOverviewUsage({
+                  usage: overviewSummaries.usage,
+                  rows: sessions.filter((row) => !creatorKey || row.creatorKey === creatorKey),
+                  dayBucket: resolveUsageCostWorkerDayBucket(dayBucket),
+                }),
+              () => undefined,
+            );
           }
 
           return {
@@ -509,7 +468,7 @@ export const usageHandlers: GatewayRequestHandlers = {
                   !currentFilter(
                     session.key,
                     current,
-                    Boolean(profileId && membership?.has(profileId)),
+                    readSessionMemberProfile(profileId, membership).present,
                   ))
               : currentSessionCap === "none" || currentSessionCap === "invited"
           ) {
@@ -620,10 +579,15 @@ export const usageHandlers: GatewayRequestHandlers = {
               aggregates: accumulator.finish(),
             };
       }
-      const creatorOptions = new Map<string, SessionUsageCreator>();
+      const creatorOptions = new Map<string, SessionUsageCreator & { sessionCount: number }>();
       for (const row of visible) {
         if (row.creatorKey) {
-          creatorOptions.set(row.creatorKey, { key: row.creatorKey, actor: row.createdActor });
+          const option = creatorOptions.get(row.creatorKey);
+          creatorOptions.set(row.creatorKey, {
+            key: row.creatorKey,
+            actor: row.createdActor,
+            sessionCount: (option?.sessionCount ?? 0) + 1,
+          });
         }
       }
       const partial = budget.exhausted()
@@ -670,8 +634,33 @@ export const usageHandlers: GatewayRequestHandlers = {
     if (!resolved) {
       return;
     }
+    let matchesTimestamp: ((ms: number) => boolean) | undefined;
+    if (params?.selectedDays !== undefined) {
+      if (
+        !assertValidParams(
+          params,
+          validateSessionsUsageParams,
+          "sessions.usage.timeseries",
+          respond,
+        )
+      ) {
+        return;
+      }
+      const dates = resolveUsageDateRangeOrRespond(params, respond);
+      if (!dates) {
+        return;
+      }
+      const days = new Set(params.selectedDays);
+      const { startMs, endMs } = dates.range;
+      // A sample can span midnight. Select the original turns in the displayed calendar first.
+      matchesTimestamp = (ms) =>
+        ms >= startMs &&
+        ms <= endMs &&
+        (!days.size || days.has(formatDateLabel(ms, dates.interpretation)));
+    }
     const timeseries = await loadSessionUsageTimeSeries({
       ...resolved,
+      matchesTimestamp,
       maxPoints: 200,
     });
 
@@ -679,7 +668,7 @@ export const usageHandlers: GatewayRequestHandlers = {
       respondError(
         respond,
         ErrorCodes.INVALID_REQUEST,
-        `No transcript found for session: ${resolved.key}`,
+        `No chat history found for session: ${resolved.key}`,
       );
       return;
     }

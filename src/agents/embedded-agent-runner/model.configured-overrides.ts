@@ -27,12 +27,14 @@ import {
   modelTransportRoutesMatch,
   resolveCatalogOwnedModelCompat,
 } from "../model-compat-catalog.js";
-import { modelKey, normalizeStaticProviderModelId } from "../model-ref-shared.js";
+import { modelKey } from "../model-ref-shared.js";
+import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
 } from "../model-suppression.js";
 import { resolveProviderEndpoint } from "../provider-attribution.js";
+import { configuredLocalService } from "../provider-local-service-target.js";
 import { attachModelProviderLocalService } from "../provider-local-service.js";
 import {
   attachModelProviderRequestRouteFacts,
@@ -402,7 +404,7 @@ export function applyConfiguredProviderOverrides(params: {
     return undefined;
   }
   const configuredStaticCatalogModel =
-    configuredModel || !discoveredModel
+    configuredModel || !discoveredModel || discoveredModel.maxTokensSource === "configured"
       ? (params.staticCatalogModel ?? params.getStaticCatalogModel?.())
       : undefined;
   const metadataOverrideModel =
@@ -528,7 +530,14 @@ export function applyConfiguredProviderOverrides(params: {
     resolvedMaxTokens,
     contextWindow,
   );
-  let catalogModel = params.staticCatalogModel ?? discoveredModel ?? configuredStaticCatalogModel;
+  // Output-limit provenance does not confer ownership of route capabilities.
+  // Resolve the catalog donor for configured rows instead of losing its defaults.
+  let catalogModel =
+    params.staticCatalogModel ??
+    (discoveredModel?.maxTokensSource === "configured"
+      ? configuredStaticCatalogModel
+      : discoveredModel) ??
+    configuredStaticCatalogModel;
   let hasCatalogOwnedModel = discoveredModel
     ? configuredStaticCatalogModel !== undefined || discoveredModel.maxTokensSource !== "configured"
     : configuredStaticCatalogModel !== undefined;
@@ -676,7 +685,7 @@ export function applyConfiguredProviderOverrides(params: {
         } as Model, // SAFETY: Runtime models allow an omitted unknown output cap.
         providerRequest,
       ),
-      providerConfig.localService,
+      configuredLocalService(providerConfig),
     ),
     params.providerMetadataOwners,
   );

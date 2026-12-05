@@ -1,5 +1,6 @@
 import type { AgentToolSurfacePresentation } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
+import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
 import type { HookContext } from "../agent-tools.before-tool-call.js";
 import {
@@ -15,7 +16,8 @@ import {
 } from "../local-model-lean.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../tool-schema-projection.js";
-import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../tool-search-types.js";
+import { boundPreparedToolSearchConfig, copyToolSearchConfig } from "../tool-search-config.js";
+import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../tool-search-protocol.js";
 import {
   clearToolSearchCatalog,
   createToolSearchCatalogRef,
@@ -52,6 +54,8 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
     modelToolsEnabled: boolean;
     /** False when the harness cannot dispatch an unregistered catalog name directly. */
     supportsDeferredToolCalls?: boolean;
+    /** True when the runner loads an on-demand catalog tool on its first direct call by name. */
+    loadsOnDemandTools?: boolean;
     prompt?: string;
     runId?: string;
     runtimeToolAllowlist?: readonly string[];
@@ -61,6 +65,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
     scheduledToolPolicy?: ScheduledToolPolicyContext;
     sourceReplyDeliveryMode?: string;
   },
+  pluginExecutionAuthority?: AdmittedRunOperatorAuthority,
 ) {
   const presentation = input.presentation;
   const params = presentation
@@ -77,7 +82,8 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
       ? {
           codeModeControlsEnabled: presentation.codeMode.enabled,
           toolSearchControlsEnabled: presentation.toolSearch.enabled,
-          toolSearchConfig: presentation.toolSearch,
+          toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
+          toolSearchProfileDefaults: undefined,
           toolSearchRuntimeConfig: params.config,
         }
       : resolveAgentToolSurfacePlan({
@@ -87,12 +93,15 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
           isRawModelRun: params.isRawModelRun === true,
         });
   if (params.supportsDeferredToolCalls === false && plan.toolSearchConfig.mode === "directory") {
-    plan.toolSearchConfig = { ...plan.toolSearchConfig, mode: "tools" };
+    plan.toolSearchConfig = boundPreparedToolSearchConfig({
+      ...plan.toolSearchConfig,
+      mode: "tools",
+    });
     plan.toolSearchRuntimeConfig = {
       ...plan.toolSearchRuntimeConfig,
       tools: {
         ...plan.toolSearchRuntimeConfig?.tools,
-        toolSearch: plan.toolSearchConfig,
+        toolSearch: copyToolSearchConfig(plan.toolSearchConfig),
       },
     };
   }
@@ -104,6 +113,9 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
   } = plan;
   const toolSearchCatalogRef =
     toolSearchControlsEnabled || codeModeControlsEnabled ? createToolSearchCatalogRef() : undefined;
+  if (toolSearchCatalogRef && params.loadsOnDemandTools === true) {
+    toolSearchCatalogRef.loadsOnDemandTools = true;
+  }
   const runtimeToolAllowlist = mergeForcedEmbeddedAttemptToolsAllow(params.runtimeToolAllowlist, {
     forceToolNames: [
       ...(toolSearchControlsEnabled ? TOOL_SEARCH_CONTROL_TOOL_NAMES : []),
@@ -164,7 +176,9 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
     const controls = createControls
       ? createControls({
           ...params,
+          pluginExecutionAuthority,
           runtimeConfig: codeModeControlsEnabled ? params.config : toolSearchRuntimeConfig,
+          toolSearchConfig,
           modelContextWindowTokens: params.contextTokenBudget ?? params.model?.contextWindow,
           catalogRef: toolSearchCatalogRef,
           abortSignal: prepared?.abortSignal ?? params.abortSignal,
@@ -206,6 +220,7 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
       projectedTools: projectedCompactedTools,
       diagnostics: schemaProjection.diagnostics,
       promptToolPolicy: createAgentHarnessPromptToolPolicy({
+        diagnosticIdentity: params,
         tools: effectiveTools,
         catalogRef: toolSearchCatalogRef,
         codeModeControlsEnabled,
@@ -213,10 +228,10 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
           toolSearchControlsEnabled || codeModeControlsEnabled
             ? {
                 config: codeModeControlsEnabled ? params.config : toolSearchRuntimeConfig,
-                toolSearchDirectoryLean: presentation?.toolSearchDirectoryLean,
                 agentId: params.agentId,
                 sessionKey: params.sessionKey,
                 contextTokenBudget: params.contextTokenBudget ?? params.model?.contextWindow,
+                toolSearchConfig,
               }
             : undefined,
       }),
