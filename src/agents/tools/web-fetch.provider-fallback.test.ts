@@ -418,6 +418,51 @@ describe("web_fetch", () => {
     });
   });
 
+  it("reads CSV served with Excel's content type without a provider", async () => {
+    global.fetch = withFetchPreconnect(
+      vi.fn(
+        async () =>
+          new Response("region,revenue\nNorth,42", {
+            headers: {
+              "content-type": "application/vnd.ms-excel",
+              "content-disposition": 'attachment; filename="report.csv"',
+            },
+          }),
+      ),
+    );
+    const details = requireDetails(
+      await execute(fallbackTool({ cacheTtlMinutes: 0 }), "report.csv"),
+    );
+
+    expect(details.contentType).toBe("application/vnd.ms-excel");
+    expect(details.text).toContain("region,revenue");
+    expect(details.text).toContain("North,42");
+  });
+
+  it("keeps binary workbooks on the extraction path despite a CSV filename", async () => {
+    const binaryWorkbook = new Uint8Array([
+      0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    global.fetch = withFetchPreconnect(
+      vi.fn(
+        async () =>
+          new Response(binaryWorkbook, {
+            headers: {
+              "content-type": "application/vnd.ms-excel",
+              "content-disposition": 'attachment; filename="report.csv"',
+            },
+          }),
+      ),
+    );
+    const tool = fallbackTool({ cacheTtlMinutes: 0 });
+
+    await expect(execute(tool, "binary-workbook")).rejects.toThrow(/document/i);
+    setProvider(async () => ({ text: "Extracted quarterly revenue: 42" }));
+    expect((await execute(tool, "binary-workbook")).details).toMatchObject({
+      text: expect.stringContaining("Extracted quarterly revenue: 42"),
+    });
+  });
+
   it("does not pass operator request headers to provider fallbacks", async () => {
     failDirectFetch();
     const providerExecute = vi.fn(async (_input: unknown) => ({ text: "provider body" }));

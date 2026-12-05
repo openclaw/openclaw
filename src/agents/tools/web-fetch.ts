@@ -304,6 +304,32 @@ function normalizeContentType(value: string | null | undefined): string | undefi
   return value?.split(";", 1)[0]?.trim().toLowerCase() || undefined;
 }
 
+const READABLE_TEXT_SAMPLE_CHARS = 4_096;
+const READABLE_TEXT_MAX_SUSPICIOUS_RATIO = 0.01;
+
+// Excel's MIME type is also used for delimited text exports, so the declared
+// type alone cannot decide between a workbook and CSV. Binary workbooks decode
+// with NULs or invalid sequences; readable text does not.
+function looksLikeReadableText(text: string): boolean {
+  if (!text) {
+    return false;
+  }
+  const sample = text.slice(0, READABLE_TEXT_SAMPLE_CHARS);
+  let suspicious = 0;
+  for (let index = 0; index < sample.length; index += 1) {
+    const code = sample.charCodeAt(index);
+    if (code === 0) {
+      return false;
+    }
+    const isControl =
+      code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0c && code !== 0x0d;
+    if (code === 0xfffd || isControl) {
+      suspicious += 1;
+    }
+  }
+  return suspicious / sample.length <= READABLE_TEXT_MAX_SUSPICIOUS_RATIO;
+}
+
 function normalizeProviderFinalUrl(value: unknown): string | undefined {
   const trimmed = normalizeOptionalString(value);
   if (!trimmed || containsAsciiControlCharacter(trimmed) || trimmed.includes(" ")) {
@@ -732,18 +758,29 @@ export function createWebFetchTool(options?: {
                 : undefined;
               extension = getFileExtension(fileName) ?? getFileExtension(finalUrl);
             }
+            // Excel's MIME type also covers CSV/TSV exports. Decode those as
+            // text when the bytes are readable, while keeping real binary
+            // workbooks on the document-extraction path.
+            let documentBodyResult: Awaited<ReturnType<typeof readResponseText>> | undefined;
             if (extension && DOCUMENT_EXTENSIONS.has(extension)) {
-              const payload = await fetchProviderPayload(url);
-              if (payload) {
-                return payload;
+              if (contentType === "application/vnd.ms-excel") {
+                documentBodyResult = await readResponseText(res, { maxBytes: maxResponseBytes });
+                throwIfFetchAborted(signal);
               }
-              throw new Error(
-                "Web fetch can't read this document without a service that extracts its text. " +
-                  "Learn more: https://docs.openclaw.ai/tools/web-fetch#firecrawl-fallback",
-              );
+              if (!documentBodyResult || !looksLikeReadableText(documentBodyResult.text)) {
+                const payload = await fetchProviderPayload(url);
+                if (payload) {
+                  return payload;
+                }
+                throw new Error(
+                  "Web fetch can't read this document without a service that extracts its text. " +
+                    "Learn more: https://docs.openclaw.ai/tools/web-fetch#firecrawl-fallback",
+                );
+              }
             }
 
-            const bodyResult = await readResponseText(res, { maxBytes: maxResponseBytes });
+            const bodyResult =
+              documentBodyResult ?? (await readResponseText(res, { maxBytes: maxResponseBytes }));
             throwIfFetchAborted(signal);
             const body = bodyResult.text;
             const normalizedContentType =
