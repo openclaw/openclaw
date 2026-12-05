@@ -522,9 +522,13 @@ export function createProcessTool(
           );
           const runtime = scopedSession ? describeRunningSession(scopedSession) : undefined;
           const ended = record.exited && record.endedAt !== undefined;
+          // The placeholder describes the retained output, not the requested page: a page of blank
+          // lines is real output and must not claim the process recorded nothing.
+          const body =
+            totalLines === 0 ? (scopedSession ? "(no output yet)" : "(no output recorded)") : slice;
           const text =
             renderExecDroppedOutputNote(record) +
-            (slice || (scopedSession ? "(no output yet)" : "(no output recorded)")) +
+            body +
             defaultTailNote(totalLines, window.usingDefaultTail) +
             (ended ? `\n\n${finishedSessionText(record)}` : "");
           const output = runtime

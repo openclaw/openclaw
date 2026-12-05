@@ -24,10 +24,14 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
+  addSession,
+  appendOutput,
   getFinishedSession,
+  markExited,
   processSessionInstanceId,
   waitForExecScope,
 } from "./bash-process-registry.js";
+import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import * as supervisorExit from "./bash-tools.exec-runtime.test-support.js";
 import { createExecTool, createProcessTool } from "./bash-tools.js";
@@ -305,6 +309,32 @@ it("does not default to elevated when not allowed", async () => {
     timeoutSec: 5,
   });
   expect(text(await execute(tool, shellEcho("hi")))).toContain("hi");
+});
+
+it("pages a blank log line without claiming nothing was recorded", async () => {
+  const seedFinished = (id: string, output: string) => {
+    const session = createProcessSessionFixture({ id, backgrounded: true });
+    session.notifyOnExit = false;
+    addSession(session);
+    if (output) {
+      appendOutput(session, "stdout", output);
+    }
+    markExited(session, 0, null, "completed");
+    return session.id;
+  };
+
+  const sessionId = seedFinished("blank-log", "alpha\n\nomega\n");
+  const whole = await processAction({ action: "log", sessionId });
+  expect(text(whole)).toMatch(/^alpha\n\nomega\n\nProcess exited with code 0\.$/);
+  const blank = await processAction({ action: "log", sessionId, offset: 1, limit: 1 });
+  expect(blank.details).toMatchObject({ totalLines: 3, truncated: false });
+  expect(text(blank)).not.toContain("(no output recorded)");
+  expect(text(blank)).toMatch(/^\n*Process exited with code 0\.$/);
+
+  const silent = seedFinished("silent-log", "");
+  expect(text(await processAction({ action: "log", sessionId: silent }))).toContain(
+    "(no output recorded)",
+  );
 });
 
 it("reads the unbounded offset and clamped tail log windows", async () => {
