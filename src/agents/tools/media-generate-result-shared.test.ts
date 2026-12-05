@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -6,11 +7,23 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { localWorkspaceProjectionPath } from "../../gateway/worker-environments/local-workspace-checkout.js";
+import * as workspaceProjection from "../../gateway/worker-environments/local-workspace-projection.js";
 import { STAGED_INPUT_GITIGNORE } from "../../media/staged-inputs.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
+import { resolveAttemptSpawnWorkspaceDir } from "../embedded-agent-runner/run/attempt-thread-helpers.js";
+import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
+import type { ResolveSandboxContextParams } from "../sandbox/context.js";
+import {
+  bindLocalSandboxWorkspace,
+  prepareLocalSandboxWorkspace,
+} from "../sandbox/local-workspace.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
+import { insertRegistryWorktree } from "../worktrees/registry.js";
 import { resolveMediaGenerateToolContext } from "./media-generate-background.js";
 import { buildMediaGenerateToolExecutionResult } from "./media-generate-result-shared.js";
 import { loadMediaToolReferences } from "./media-tool-shared.js";
@@ -31,6 +44,13 @@ const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO2f7z8AAAAASUVORK5CYII=",
   "base64",
 );
+// Staging copies opaque bytes; the audio and video cases exercise that same boundary.
+const mediaFixtures = {
+  image: { type: "image", filename: "image.png", bytes: png },
+  music: { type: "audio", filename: "track.wav", bytes: Buffer.from("test audio") },
+  video: { type: "video", filename: "clip.mp4", bytes: Buffer.from("test video") },
+} as const;
+
 type Result = Awaited<ReturnType<typeof buildMediaGenerateToolExecutionResult>>;
 type ContextOptions = Parameters<typeof resolveMediaGenerateToolContext>[1];
 type BuildOptions = Parameters<typeof buildMediaGenerateToolExecutionResult>[0];
@@ -45,12 +65,12 @@ function projection(
   });
 }
 
-async function expectStaged(result: Result, workspace: string) {
+async function expectStaged(result: Result, workspace: string, expectedBytes = png) {
   const [relativePath] = result.details.sandboxPaths as string[];
   if (!relativePath) {
-    throw new Error("Expected a sandbox path for the generated image");
+    throw new Error("Expected a sandbox path for the generated media");
   }
-  await expect(fs.readFile(path.join(workspace, relativePath))).resolves.toEqual(png);
+  await expect(fs.readFile(path.join(workspace, relativePath))).resolves.toEqual(expectedBytes);
   return relativePath;
 }
 
@@ -59,18 +79,19 @@ function expectUnavailable(result: Result, reason = "Sandbox copy unavailable") 
   expect(result.wakeResult).toContain(reason);
 }
 
-async function fixture() {
+async function fixture(kind: BuildOptions["kind"] = "image") {
   const root = tempDirs.make("generated-media-result-");
   const workspace = path.join(root, "workspace");
   await fs.mkdir(workspace);
-  const mediaPath = path.join(root, "image.png");
-  await fs.writeFile(mediaPath, png);
+  const { type, filename, bytes } = mediaFixtures[kind];
+  const mediaPath = path.join(root, filename);
+  await fs.writeFile(mediaPath, bytes);
   const sandbox = { root: workspace, bridge: createHostSandboxFsBridge(workspace) };
   const acquireSandbox = async () => ({ ...sandbox, [Symbol.dispose]() {} });
   const params = {
-    kind: "image" as const,
+    kind,
     result: { provider: "test", model: "test", attempts: [] },
-    attachments: [{ type: "image" as const, path: mediaPath }],
+    attachments: [{ type, path: mediaPath }],
     mediaUrls: [mediaPath],
     maxBytes: 1024,
     details: {},
@@ -80,7 +101,7 @@ async function fixture() {
   const context = (options: ContextOptions) => {
     setRuntimeConfigSnapshot(options?.config ?? {});
     const resolved = resolveMediaGenerateToolContext(
-      "imageGenerationProviders",
+      `${kind}GenerationProviders`,
       { sandbox, ...options },
       { warn: vi.fn(), error: vi.fn() },
       true,
@@ -158,6 +179,128 @@ it.each(["size limit", "read-only workspace"])(
     expectDelivery(result);
     expectUnavailable(result, "Sandbox copy unavailable:");
     await expect(fs.readdir(workspace)).resolves.toEqual([]);
+  },
+);
+
+it.each([
+  ["image", "."],
+  ["image", "chapters/one"],
+  ["music", "."],
+  ["music", "chapters/one"],
+  ["video", "."],
+  ["video", "chapters/one"],
+] as const)(
+  "stages detached %s output after closing the managed rw worktree at %s",
+  async (kind, subdir) => {
+    await withOpenClawTestState({ label: "detached-media-worktree" }, async (state) => {
+      const { build, context, expectDelivery } = await fixture(kind);
+      const agentId = "main";
+      const sessionKey = `agent:main:subagent:${randomUUID()}`;
+      const config: OpenClawConfig = {
+        agents: { defaults: { sandbox: { mode: "all", workspaceAccess: "rw" } } },
+      };
+      const worktree = {
+        id: randomUUID(),
+        name: "image",
+        repoFingerprint: "media-test",
+        repoRoot: state.path("repo"),
+        path: state.path("worktree"),
+        branch: "openclaw/image",
+        baseRef: "main",
+        ownerKind: "session" as const,
+        ownerId: sessionKey,
+        createdAt: 1,
+        lastActiveAt: 1,
+      };
+      const canonicalCwd = path.join(worktree.path, subdir);
+      const projectedRoot = await localWorkspaceProjectionPath({ worktree, env: state.env });
+      const projectedCwd = path.join(projectedRoot, subdir);
+      await fs.mkdir(canonicalCwd, { recursive: true });
+      await fs.mkdir(projectedCwd, { recursive: true });
+      await insertRegistryWorktree(state.env, worktree);
+      await upsertSessionEntryCore(
+        { agentId, sessionKey, env: state.env },
+        {
+          sessionId: randomUUID(),
+          worktree: { id: worktree.id, branch: worktree.branch, repoRoot: worktree.repoRoot },
+        },
+      );
+      // Only checkout reuse, checkpoint I/O and the container are substituted. Both
+      // acquisitions run the registered session/worktree ownership and containment checks.
+      vi.spyOn(workspaceProjection, "reuseLocalWorkspaceProjection").mockResolvedValue(
+        projectedRoot,
+      );
+      vi.spyOn(workspaceProjection, "checkpointLocalWorkspace").mockResolvedValue(undefined);
+      const acquire = async (selection: ResolveSandboxContextParams) => {
+        if (!selection.agentId || !selection.sessionKey) {
+          throw new Error("Expected an agent-scoped sandbox request");
+        }
+        const cfg = selection.config ?? {};
+        const prepared = await prepareLocalSandboxWorkspace({
+          cfg,
+          agentId: selection.agentId,
+          sessionKey: selection.sessionKey,
+          workspaceDir: selection.workspaceDir,
+          sandbox: resolveSandboxConfigForAgent(cfg, selection.agentId),
+          assertCurrent: selection.assertCurrent,
+        });
+        if (!prepared) {
+          throw new Error("Expected the registered managed worktree");
+        }
+        const fsBridge = createHostSandboxFsBridge(prepared.workspaceDir);
+        const sandbox = createSandboxTestContext({
+          overrides: {
+            sessionKey: selection.sessionKey,
+            workspaceDir: prepared.workspaceDir,
+            workspaceCwd: prepared.workspaceCwd,
+            workspaceSource: "managed-worktree",
+            fsBridge,
+            backend: {
+              id: "docker",
+              runtimeId: "image-test",
+              runtimeLabel: "image-test",
+              workdir: "/workspace",
+              buildExecSpec: vi.fn(),
+              runShellCommand: vi.fn(),
+            },
+          },
+        });
+        bindLocalSandboxWorkspace(sandbox, prepared);
+        return {
+          ...sandbox,
+          fsBridge,
+          workspaceCwd: prepared.workspaceCwd,
+          [Symbol.dispose]: prepared[Symbol.dispose],
+        };
+      };
+      resolveSandboxContext.mockImplementation(acquire);
+      const media = await (async () => {
+        using origin = await acquire({ config, agentId, sessionKey, workspaceDir: canonicalCwd });
+        expect(origin.workspaceCwd).toBe(projectedCwd);
+        expect(origin.workspaceAccess).toBe("rw");
+        const spawnWorkspaceDir = resolveAttemptSpawnWorkspaceDir({
+          sandbox: origin,
+          resolvedWorkspace: canonicalCwd,
+        });
+        expect(spawnWorkspaceDir).toBeUndefined();
+        return context({
+          config,
+          agentSessionKey: sessionKey,
+          sandboxAgentId: agentId,
+          workspaceDir: origin.workspaceCwd,
+          cwd: origin.workspaceCwd,
+          spawnWorkspaceDir,
+          sandbox: { root: origin.workspaceDir, bridge: origin.fsBridge },
+        });
+      })();
+      const result = await build({ sandbox: media.acquireOutputSandbox });
+      expect(resolveSandboxContext).toHaveBeenLastCalledWith(
+        expect.objectContaining({ agentId, sessionKey, workspaceDir: canonicalCwd }),
+      );
+      expectDelivery(result);
+      const relativePath = await expectStaged(result, projectedRoot, mediaFixtures[kind].bytes);
+      expect(path.basename(relativePath)).toBe(mediaFixtures[kind].filename);
+    });
   },
 );
 

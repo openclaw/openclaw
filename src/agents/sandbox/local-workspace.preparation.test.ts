@@ -124,6 +124,7 @@ it.each([
   });
   expect(workspace).toMatchObject({
     workspaceDir: "/projection/fixture",
+    canonicalCwd: "/managed/fixture/src",
     workspaceCwd: path.join("/projection/fixture", "src"),
   });
   expect(mutate).not.toHaveBeenCalled();
