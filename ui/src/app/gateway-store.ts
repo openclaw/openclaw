@@ -420,6 +420,9 @@ export function createApplicationGateway(
             )
           : undefined;
       },
+      get knownModelCatalogRevision() {
+        return client === nextClient ? metadataObserver.offerRevision() : undefined;
+      },
       onHello: (hello: GatewayHelloOk) => {
         if (client !== nextClient) {
           return;

@@ -132,6 +132,7 @@ export function beginModelCatalogRead(
 export function beginModelCatalogSnapshot(
   client: ModelCatalogClient,
   scope?: ModelsListParams,
+  expectsAcknowledgment = false,
 ): ModelCatalogRead {
   const controller = new AbortController();
   const read = beginModelCatalogRead(client, scope && modelCatalogParams(scope), controller.signal);
@@ -146,7 +147,7 @@ export function beginModelCatalogSnapshot(
   };
   // Failed bootstrap replies are unsolicited responses. A missing snapshot must
   // fall back to the ordinary read, without waiting its full RPC timeout.
-  const timer = setTimeout(resolve, 1_000);
+  const timer = setTimeout(expectsAcknowledgment ? release : resolve, 1_000);
   const snapshot = { ...read, promise, release };
   read.cache.snapshot?.release();
   read.cache.snapshot = snapshot;
@@ -154,6 +155,13 @@ export function beginModelCatalogSnapshot(
 }
 
 const MAX_CACHED_MODEL_CATALOGS = 64;
+
+export function releaseModelCatalogSnapshot(read: ModelCatalogRead): void {
+  const snapshot = read.cache.snapshot;
+  if (snapshot && snapshot.signal === read.signal) {
+    snapshot.release();
+  }
+}
 
 export function modelCatalogParams(options: ModelsListParams): ModelsListParams {
   const { agentId, view = "configured", ...params } = options;

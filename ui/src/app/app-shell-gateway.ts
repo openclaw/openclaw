@@ -12,6 +12,7 @@ import {
 } from "../components/panel-toggle-contract.ts";
 import { rememberSessionPanelToggle } from "../components/session-panel-toggle-buffer.ts";
 import { i18n, isSupportedLocale, t } from "../i18n/index.ts";
+import { scheduleChatOptionalRead } from "../lib/chat/chat-read-scheduling.ts";
 import { storedChatOutboxScopeKey } from "../lib/chat/outbox-store-scope.ts";
 import { currentDisplayConfig } from "../lib/config/config-state-model.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
@@ -487,9 +488,7 @@ export class ShellGatewayOwner {
     this.host.shellNavigation.recoverDeletedActiveSession();
     if (snapshot.phase === "connected" && context) {
       const connectionBootstrap = context.connectionBootstrap;
-      void connectionBootstrap.run("runtime-config", () =>
-        this.ensureRuntimeConfig(snapshot, context.runtimeConfig),
-      );
+      void this.ensureRuntimeConfig(snapshot, context.runtimeConfig, true);
       if (context.agents && !context.agents.state.agentsList) {
         void connectionBootstrap.run("agents", () =>
           this.ensureAgentsList(snapshot, context.agents),
@@ -508,6 +507,7 @@ export class ShellGatewayOwner {
   ensureRuntimeConfig(
     snapshot: ApplicationContext["gateway"]["snapshot"],
     runtimeConfig = this.host.context?.runtimeConfig,
+    background = false,
   ): Promise<void> {
     // Config-gated sidebar routes require the snapshot before any settings page opens.
     if (snapshot.phase !== "connected" || !snapshot.client || !runtimeConfig?.state.connected) {
@@ -554,16 +554,26 @@ export class ShellGatewayOwner {
     const generation = ++this.preferenceGeneration;
     // Profile overrides and navigation do not depend on the operator config read.
     const profileReady = context ? this.refreshProfileAppearancePrefs(context) : Promise.resolve();
-    this.runtimeConfigReady = (
-      runtimeConfig.state.bootstrapConfig ? Promise.resolve() : runtimeConfig.ensureDisplayLoaded()
-    ).then(async () => {
-      if (
-        this.host.context !== context ||
-        this.runtimeConfigClient !== snapshot.client ||
-        this.runtimeConfigSource !== runtimeConfig ||
-        this.runtimeConfigProfileId !== profileId ||
-        this.preferenceGeneration !== generation
-      ) {
+    const isCurrent = () =>
+      this.host.context === context &&
+      this.runtimeConfigClient === snapshot.client &&
+      this.runtimeConfigSource === runtimeConfig &&
+      this.runtimeConfigProfileId === profileId &&
+      this.preferenceGeneration === generation;
+    const client = snapshot.client;
+    const ensureDisplay = () =>
+      isCurrent() ? runtimeConfig.ensureDisplayLoaded() : Promise.resolve();
+    const displayReady = runtimeConfig.state.bootstrapConfig
+      ? Promise.resolve()
+      : background && context
+        ? context.connectionBootstrap.run(
+            {},
+            () => scheduleChatOptionalRead(client, ensureDisplay),
+            { background: true },
+          )
+        : ensureDisplay();
+    this.runtimeConfigReady = displayReady.then(async () => {
+      if (!isCurrent()) {
         return;
       }
       await this.reconcileServerUiPrefs(runtimeConfig);

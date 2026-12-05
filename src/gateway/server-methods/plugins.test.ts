@@ -43,6 +43,7 @@ async function callHandler(
   method: string,
   params: Record<string, unknown>,
   registry = createEmptyPluginRegistry(),
+  hasCurrentClientAuthority?: () => boolean,
 ) {
   const respond = vi.fn<RespondFn>();
   const handler = expectDefined(pluginsHandlers[method], method);
@@ -51,6 +52,7 @@ async function callHandler(
       params,
       req: {} as never,
       client: null as never,
+      hasCurrentClientAuthority,
       isWebchatConnect: () => false,
       context: {
         getRuntimeConfig: () => ({}),
@@ -151,6 +153,31 @@ describe("plugin management Gateway handlers", () => {
     } finally {
       warning.mockRestore();
     }
+  });
+
+  it("revalidates the final plugin inventory without skipping projection or live authority", async () => {
+    inventory([workboard]);
+    const registry = createEmptyPluginRegistry();
+    const first = await callHandler("plugins.list", { ifResponse: "" }, registry);
+    expect(first.response).toMatchObject({
+      value: { plugins: [{ id: workboard.id, runtime: { state: "unloaded" } }] },
+    });
+    const { validator } = first.response as { validator: string };
+    expect(await callHandler("plugins.list", { ifResponse: validator }, registry)).toMatchObject({
+      ok: true,
+      response: { validator, unchanged: true },
+    });
+    expect(
+      await callHandler("plugins.list", { ifResponse: validator }, registry, () => false),
+    ).toMatchObject({ ok: false, response: undefined });
+    expect(
+      await callHandler("plugins.list", { ifResponse: validator, projection: "names" }, registry),
+    ).toMatchObject({ ok: true, response: { value: { plugins: [{ name: workboard.name }] } } });
+    inventory([workboard], false);
+    expect(await callHandler("plugins.list", { ifResponse: validator }, registry)).toMatchObject({
+      ok: true,
+      response: { value: { mutationAllowed: false } },
+    });
   });
 
   it("projects only names without dropping uninstalled entries or changing their order", async () => {

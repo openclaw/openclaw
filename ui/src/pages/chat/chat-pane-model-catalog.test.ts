@@ -480,19 +480,26 @@ describe("chat pane composer controls", () => {
     },
   );
 
-  it("retains the current catalog after sign-in while the replacement is held", async () => {
+  it("keeps the retained catalog and prioritizes startup history and queued sends over its replacement", async () => {
     const startup = createDeferred<unknown>();
     const catalog = createDeferred<unknown>();
-    const client = createTestGatewayClient(
-      makeRequestMock({
-        "chat.startup": () => startup.promise,
-        "models.list": () => catalog.promise,
-      }),
-    );
+    const resumed = createDeferred<void>();
+    const resumeOutboxes = vi.fn(() => resumed.promise);
+    const htmlStyle = document.documentElement.style.cssText;
+    const request = makeRequestMock({
+      "chat.startup": () => startup.promise,
+      "models.list": () => catalog.promise,
+    });
+    const client = createTestGatewayClient(request);
     const { state: host } = createRefreshChatPane(client);
     host.sessionKey = "agent:main";
     host.hello = gatewayHelloForMethods(["chat.metadata", "chat.startup"], []);
-    onTestFinished(() => retireChatMetadataRequests(host));
+    onTestFinished(() => {
+      resumed.resolve();
+      retireChatMetadataRequests(host);
+      host.sessions.dispose();
+      document.documentElement.style.cssText = htmlStyle;
+    });
     const cachedModel = {
       available: true,
       id: "cached-model",
@@ -519,20 +526,26 @@ describe("chat pane composer controls", () => {
       awaitHistory: true,
       deferBranches: true,
       startup: true,
+      resumeOutboxes,
     });
     release();
 
     expect(host.chatModelCatalog).toEqual([cachedModel]);
     expect(host.chatModelsLoading).toBe(false);
 
+    expect(requestCalls(request, "models.list")).toHaveLength(0);
+    expect(resumeOutboxes).not.toHaveBeenCalled();
     startup.resolve({
       messages: [],
       metadata: {
         commands: [],
       },
     });
-    catalog.resolve({ models: [{ ...cachedModel, id: "fresh-model", name: "Fresh Model" }] });
     await expect(refresh).resolves.toBeUndefined();
+    await waitForFast(() => expect(resumeOutboxes).toHaveBeenCalledOnce());
+    expect(requestCalls(request, "models.list")).toHaveLength(0);
+    resumed.resolve();
+    catalog.resolve({ models: [{ ...cachedModel, id: "fresh-model", name: "Fresh Model" }] });
     await waitForFast(() =>
       expect(host.chatModelCatalog).toEqual([
         { ...cachedModel, id: "fresh-model", name: "Fresh Model" },
