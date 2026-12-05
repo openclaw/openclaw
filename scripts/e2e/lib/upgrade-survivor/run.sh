@@ -1939,8 +1939,7 @@ update_candidate() {
   fi
   serving_candidate_identity="$candidate_identity"
   if [ "$verify_restart" = "1" ]; then
-    local STATUS_JSON="$observation_root/serving-status.json" STATUS_ERR="$observation_root/serving-status.err"
-    check_gateway_status || return "$?"
+    check_gateway_status "$observation_root/serving-status" || return "$?"
   fi
   if [ "$switch_to_stable" = "1" ]; then
     node --input-type=module - "$OPENCLAW_CONFIG_PATH" <<'NODE' || return "$?"
@@ -2505,7 +2504,7 @@ start_gateway() {
   openclaw_e2e_wait_gateway_ready "$gateway_pid" "$GATEWAY_LOG" "$((10#$budget * 4))" "$port" "$readiness_mode" || return "$?"
   ready_epoch="$(node -e "process.stdout.write(String(Date.now()))")" || return "$?"
   if [ -n "$serving_candidate_identity" ]; then
-    check_gateway_status || return "$?"
+    check_gateway_status "$ARTIFACT_ROOT/${CURRENT_PHASE:-gateway-start}-serving" || return "$?"
   fi
   start_seconds=$(((ready_epoch - start_epoch + 999) / 1000))
   if [ "$start_seconds" -gt "$budget" ]; then
@@ -2529,6 +2528,9 @@ check_gateway_probes() {
 }
 
 check_gateway_status() {
+  if [ -n "${1:-}" ]; then
+    local STATUS_JSON="$1.json" STATUS_ERR="$1.err"
+  fi
   local port=18789
   local gateway_ws_url="ws://127.0.0.1:$port"
   if [ "${SCENARIO:-}" = "watchos-direct-node" ]; then
@@ -3354,7 +3356,7 @@ if [ "$SCENARIO" = "watchos-direct-node" ]; then
   phase gateway-stop stop_gateway
   phase gateway-restart start_gateway
   phase gateway-restart-probes check_gateway_probes
-  phase gateway-restart-status check_gateway_status
+  phase gateway-restart-status check_gateway_status "$ARTIFACT_ROOT/restart-status"
   phase watchos-restart-reconnect watchos_reconnect_restarted_candidate
   phase assert-restarted-survival assert_survival
 fi
@@ -3373,7 +3375,7 @@ if [ "$SCENARIO" = "recovery-cleanup" ]; then
   phase recovery-offline node scripts/e2e/lib/upgrade-survivor/recovery-cleanup.mjs offline
   phase gateway-restart start_gateway
   phase gateway-restart-probes check_gateway_probes
-  phase gateway-restart-status check_gateway_status
+  phase gateway-restart-status check_gateway_status "$ARTIFACT_ROOT/restart-status"
   phase recovery-restarted node scripts/e2e/lib/upgrade-survivor/recovery-cleanup.mjs restarted
   phase assert-restarted-survival assert_survival
 fi

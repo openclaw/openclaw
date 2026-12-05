@@ -8,7 +8,10 @@ import {
   readSqliteTranscriptPayload,
   sqliteTranscriptPayloadColumns,
 } from "../../../lib/sqlite-transcript-payload.mjs";
-import { assertCompletedUpdate } from "../../../lib/update-receipt.mjs";
+import {
+  assertCompletedUpdate,
+  assertTerminalUpdateReceipt,
+} from "../../../lib/update-receipt.mjs";
 import {
   UPGRADE_SURVIVOR_ASSERTION_SCENARIOS,
   usesCronOwnerAtBaseline,
@@ -1773,11 +1776,19 @@ function assertStatusJson([file, candidate, trialFile, updateFile]) {
     if (updateFile) {
       const receipt = readUpdateJson(updateFile);
       const run = receipt.run ?? receipt;
-      if (run.phase === "activating" || fs.statSync(trialFile, { throwIfNoEntry: false })) {
-        trial = readJson(trialFile);
-        assert(trial.runId && trial.runId === run.runId, "Launcher settled a different update");
+      const hasTrial = fs.statSync(trialFile, { throwIfNoEntry: false }) !== undefined;
+      if (run.status === "skipped" && run.reason === "already-current") {
+        assertTerminalUpdateReceipt(run, "skipped");
+        assert(!hasTrial, "Already-current update started a release trial");
       } else {
-        assertCompletedUpdate(receipt);
+        if (run.phase !== "activating" || run.status !== "running") {
+          assertCompletedUpdate(receipt);
+        }
+        if (receipt.phase !== undefined || hasTrial) {
+          assert(hasTrial, "Update reported activation without a launcher trial");
+          trial = readJson(trialFile);
+          assert(trial.runId && trial.runId === run.runId, "Launcher settled a different update");
+        }
       }
     } else if (trialFile) {
       trial = readJson(trialFile);

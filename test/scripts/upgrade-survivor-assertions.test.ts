@@ -392,6 +392,29 @@ describe("upgrade recovery result assertions", () => {
       { step: "notice:activating", status: "skipped" },
     ],
   };
+  it("accepts already-current but not a claimed activation without a trial", () => {
+    const root = mkdtempSync(join(tmpdir(), "qa-update-status-"));
+    try {
+      const build = { version: lifecycle.after.version, buildId: "selected" };
+      const candidate = join(root, "candidate.json");
+      const receipt = join(root, "update.json");
+      writeJson(candidate, build);
+      const verify = () =>
+        runJsonAssertion(
+          "assert-status-json",
+          { rpc: { ok: true, server: build } },
+          candidate,
+          join(root, ".trial"),
+          receipt,
+        );
+      writeJson(receipt, { ...lifecycle, status: "skipped", reason: "already-current" });
+      expect(verify().status).toBe(0);
+      writeJson(receipt, lifecycle);
+      expect(verify().stderr).toContain("without a launcher trial");
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
   it.each([
     { name: "terminal success", patch: {}, status: 0 },
     { name: "prepared activation", patch: { phase: "activating", status: "running" }, status: 1 },

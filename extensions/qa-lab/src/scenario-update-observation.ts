@@ -54,7 +54,19 @@ export async function observeQaGatewayUpdate(
         () => "Update trial did not settle",
       );
     }
+    if (options.expected !== "rollback") {
+      assert.notEqual(trial.phase, "rolled-back", "Update trial rolled back");
+    }
+    const archive = gateway.runtimeEnv.OPENCLAW_CURRENT_PACKAGE_TGZ;
+    assert(archive, "Cannot verify this update without the selected candidate package");
+    const { stdout } = await promisify(execFile)(
+      "tar",
+      ["-xOf", archive, "package/dist/build-info.json"],
+      { timeout: Math.max(1, options.deadlineMs - Date.now()) },
+    );
+    const candidate = candidateIdentity.parse(JSON.parse(stdout));
     if (options.expected === "rollback") {
+      assert.equal(trial.buildId, candidate.buildId, "Launcher rolled back a different candidate");
       assert.equal(trial.phase, "rolled-back", "Expected an update rollback");
       assert.equal(trial.outcome?.status, "rolled-back", "Missing expected rollback outcome");
       await gateway.call("health", {}, { deadlineMs: options.deadlineMs });
@@ -71,15 +83,6 @@ export async function observeQaGatewayUpdate(
       );
       return;
     }
-    assert.notEqual(trial.phase, "rolled-back", "Update trial rolled back");
-    const archive = gateway.runtimeEnv.OPENCLAW_CURRENT_PACKAGE_TGZ;
-    assert(archive, "Cannot verify this update without the selected candidate package");
-    const { stdout } = await promisify(execFile)(
-      "tar",
-      ["-xOf", archive, "package/dist/build-info.json"],
-      { timeout: Math.max(1, options.deadlineMs - Date.now()) },
-    );
-    const candidate = candidateIdentity.parse(JSON.parse(stdout));
     if (options.expected === "preparation") {
       assert.equal(trial.phase, "pending", "Expected a prepared release, not an activated update");
       assert.equal(trial.buildId, candidate.buildId, "Updater prepared a different build");
