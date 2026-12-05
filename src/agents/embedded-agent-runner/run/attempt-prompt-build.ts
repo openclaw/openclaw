@@ -521,7 +521,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
       ? buildSystemUpdateMessage(
           runtimeContextForHook,
           "runtime-context",
-          true,
+          false,
           "append",
           escapedProjection ? contextFragments : undefined,
         )

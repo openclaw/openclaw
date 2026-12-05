@@ -229,7 +229,7 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     const capture = async (native: boolean, history = source) => {
       const { payload } = await captureAnthropicRequest("provider", {
         model: {
-          id: "claude-opus-5",
+          id: "claude-opus-5-5",
           baseUrl: native ? "https://api.anthropic.com" : "https://proxy.example/v1",
           input: ["text", "image"],
         },
@@ -255,13 +255,13 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
     };
     const native = await capture(true);
     expect(native.at(-1)).toEqual({
-      role: "user",
-      content: `OpenClaw runtime context:\n${fallback.content}\nEnd OpenClaw runtime context.`,
+      role: "system",
+      content: [{ type: "text", text: fallback.content }],
     });
     const proxy = await capture(false);
     expect(proxy.at(-1)).toEqual({
       role: "user",
-      content: `OpenClaw runtime context:\n${fallback.content}\nEnd OpenClaw runtime context.`,
+      content: fallback.content,
     });
     expect(await capture(true)).toEqual(native);
     const replay = await capture(false, [
@@ -354,7 +354,7 @@ describe("prepareEmbeddedAttemptPromptContext", () => {
       if (dispatchedFallback) {
         expect(carrier?.details).toMatchObject({
           kind: "runtime-context",
-          turnScoped: true,
+          turnScoped: false,
           replay: "append",
         });
         expect(carrier?.content.match(/Use the backup provider's visual guidance\./g)).toHaveLength(

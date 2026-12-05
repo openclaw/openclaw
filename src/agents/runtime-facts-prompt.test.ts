@@ -205,11 +205,17 @@ it("omits snapshots the request already carries unchanged, in either stored carr
   const first = await buildRuntimeFactsContext(input);
   const carriers = [
     buildRuntimeContextCustomMessage("ignored", first),
-    buildSystemUpdateMessage(projectRuntimeContextFragments(first), "runtime-context", true),
+    buildSystemUpdateMessage(projectRuntimeContextFragments(first), "runtime-context", false),
   ];
   for (const carrier of carriers) {
     expect(omitCarriedSnapshots([carrier])(first)).toEqual([]);
   }
+  const expiring = buildSystemUpdateMessage(
+    projectRuntimeContextFragments(first),
+    "runtime-context",
+    true,
+  );
+  expect(omitCarriedSnapshots([expiring])(first)).toEqual(omitCarriedSnapshots([])(first));
   // The latest copy of a snapshot is the one compared, so a change is sent again.
   vi.spyOn(mediaActivity, "listMediaGenerationOperations").mockReturnValue([]);
   expect(omitCarriedSnapshots([carriers[0]])(await buildRuntimeFactsContext(input))).toEqual([
