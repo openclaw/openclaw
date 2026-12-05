@@ -1209,8 +1209,8 @@ const postgresConformancePaths = [
   "src/config/sessions/**",
   "src/agents/harness/context-engine-turn-outbox*",
   // Shared bootstrap/lifecycle, database, cron, and harness inputs can change
-  // what runs against PostgreSQL; unrelated RPC feature modules cannot.
-  ...(ordinaryPullRequest && !releaseGate && !fullUiPullRequest
+  // what runs against PostgreSQL. Older targets without test ownership keep the fallback.
+  ...(isPostgresConformanceTestTarget && ordinaryPullRequest && !releaseGate && !fullUiPullRequest
     ? [
         "src/gateway/server.ts",
         "src/gateway/server-test-support.ts",
