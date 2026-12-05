@@ -6,6 +6,7 @@ import {
   isRpcSourceActive,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { findSessionControllerEntries } from "../../sessions/session-controller.state.js";
+import type { SessionTarget } from "../../sessions/session-controller.target.js";
 import { resolveAgentTurnRunObserver } from "../agent-turn/principal.js";
 import { projectInFlightRunSnapshot } from "../chat-inflight-snapshot.js";
 import { selectInFlightRun } from "../chat-inflight-snapshot.runtime.js";
@@ -17,7 +18,7 @@ import {
   type SessionRuntimeScope,
 } from "../session-runtime-scope.js";
 import type { GatewaySessionRow } from "../session-utils.types.js";
-import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
+import { resolveAuthenticatedGatewayOperatorProfileId } from "./gateway-personal-caller.js";
 import type { VisibleActiveSessionRunState } from "./shared-types.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
@@ -25,17 +26,18 @@ export function resumeHistoryToolEvents(
   context: GatewayRequestHandlerOptions["context"],
   client: GatewayRequestHandlerOptions["client"],
   runId: string,
-  sessionId: string | undefined,
+  sessionId: string,
+  target: SessionTarget,
 ) {
   const deviceId = client?.connect.device?.id;
-  const source = getRpcSourceForGateway(runId, context.resolveGatewayContext);
+  const profileId = resolveAuthenticatedGatewayOperatorProfileId(client);
+  const source = getRpcSourceForGateway(runId, context.resolveGatewayContext, target);
   if (
     !deviceId ||
-    !sessionId ||
+    !profileId ||
     source?.adapter.kind !== "chat-send" ||
     source.adapter.requester?.deviceId !== deviceId ||
-    source.adapter.initiatingPersonalOperator?.profileId !==
-      resolveAuthenticatedPersonalGatewayProfileId(client) ||
+    source.adapter.admittedOperatorAuthority?.profileId !== profileId ||
     getRpcSourceIdentity(source).sessionId !== sessionId ||
     !isRpcSourceActive(source)
   ) {
@@ -43,12 +45,15 @@ export function resumeHistoryToolEvents(
   }
   const operation = source.input.claim?.operation;
   const producer = operation && resolveActiveEmbeddedRunOwnerForOperation(operation);
-  const target = producer?.runId ?? runId;
-  if (target === runId || context.chatRunState.registry.peek(target)?.clientRunId === runId) {
+  const producerId = producer?.runId ?? runId;
+  if (
+    producerId === runId ||
+    context.chatRunState.registry.peek(producerId)?.clientRunId === runId
+  ) {
     resolveAgentTurnRunObserver({
       principal: client,
       registerToolEventRecipient: context.registerToolEventRecipient,
-    })?.(target);
+    })?.(producerId);
   }
 }
 

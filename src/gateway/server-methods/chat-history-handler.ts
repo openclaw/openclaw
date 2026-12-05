@@ -54,6 +54,7 @@ import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-a
 import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
 import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
+import { captureRuntimeSessionTarget } from "../session-runtime-scope.js";
 import { resolveGatewayModelThinkingProfile } from "../session-utils-model.js";
 import { getSessionDefaults, resolveSessionModelRef } from "../session-utils.js";
 import { withPreparedSessionResolve } from "../sessions-resolve.js";
@@ -629,10 +630,16 @@ export async function handleChatHistoryRequest({
       if (
         method === "chat.history" &&
         isCurrentSession &&
+        sessionId &&
+        boundedInFlightRun &&
         params.resumeToolEventsForRun &&
         inFlightRun?.runId === params.resumeToolEventsForRun
       ) {
-        resumeHistoryToolEvents(context, client, inFlightRun.runId, sessionId);
+        const target = captureRuntimeSessionTarget(
+          { storePath, physicalPaths: read.physicalPaths },
+          { sessionKey: canonicalKey, aliases: [sessionKey], agentId: sessionAgentId },
+        );
+        resumeHistoryToolEvents(context, client, inFlightRun.runId, sessionId, target);
       }
       respond(true, presentHistory(payload));
       return undefined;

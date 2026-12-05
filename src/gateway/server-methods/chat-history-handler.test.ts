@@ -6,6 +6,8 @@ import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { validateChatHistoryParams } from "../../../packages/gateway-protocol/src/index.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../../acp/runtime/session-meta-fixture.test-support.js";
@@ -525,7 +527,7 @@ it("hands live tool events only to the replacement that resumes its own chat-sen
   withHistoryState(async () => {
     const scope = await seedSession("tool-recovery");
     const runId = "active-chat-send";
-    const owner = ensureProfileForEmail("tool-owner@example.test").id;
+    const owner = GATEWAY_OWNER_PROFILE_ID;
     const other = ensureProfileForEmail("other-reader@example.test").id;
     const device = "acp-device";
     const readers = [
@@ -533,6 +535,7 @@ it("hands live tool events only to the replacement that resumes its own chat-sen
       ["wrong-run", owner, device, true, runId + "-other"],
       ["wrong-device", owner, "other-device", true, runId],
       ["wrong-profile", other, device, true, runId],
+      ["no-profile", undefined, device, true, runId],
       ["no-cap", owner, device, false, runId],
       ["replacement", owner, device, true, runId],
     ] as const;
@@ -542,38 +545,34 @@ it("hands live tool events only to the replacement that resumes its own chat-sen
         device: { id, publicKey: "key", signature: "signature", signedAt: 1, nonce: "nonce" },
         caps: toolCap ? [GATEWAY_CLIENT_CAPS.TOOL_EVENTS] : [],
       });
-      peer.client.authenticatedUserProfile = dispatchProfile(profileId);
+      peer.client.authenticatedUserProfile = profileId ? dispatchProfile(profileId) : undefined;
       peer.client.internal = { authenticatedOperator: true };
       return Object.assign(peer, { resumeToolEventsForRun });
     });
     const { broadcastToConnIds } = broadcastFor(peers);
     const context = await createHistoryReadContext({ broadcastToConnIds });
     context.registerToolEventRecipient = context.chatRunState.toolEventRecipients.add;
+    const admitted = createTestOperatorAuthority({ profileId: owner, scopes: [] });
     await registerActiveRpcSourceForTest(
       runId,
       {
         kind: "chat-send",
         requester: { connectionId: "disconnected", deviceId: device },
-        initiatingPersonalOperator: createTestOperatorAuthority({ profileId: owner, scopes: [] }),
+        admittedOperatorAuthority: admitted,
+        initiatingPersonalOperator: admitted,
       },
       { ...scope, storeScope: captureRpcTargetForTest(scope).storeScope },
     );
     context.chatRunState.registry.add(runId, { sessionKey: scope.sessionKey, clientRunId: runId });
     const handler = await createHistoryEventHandler(context);
     try {
-      const responses = [];
       for (const { client, resumeToolEventsForRun } of peers) {
-        responses.push(
-          await requestHistory(
-            "chat.history",
-            {
-              sessionKey: scope.sessionKey,
-              ...(resumeToolEventsForRun ? { resumeToolEventsForRun } : {}),
-            },
-            context,
-            client,
-          ),
-        );
+        const plain = { sessionKey: scope.sessionKey };
+        const resume = { ...plain, resumeToolEventsForRun };
+        // An older Gateway gets the same plain history read as the bridge's compatibility path.
+        const params = resumeToolEventsForRun && validateChatHistoryParams(resume) ? resume : plain;
+        const response = await requestHistory("chat.history", params, context, client);
+        expect(expectSuccess(response).inFlightRun).toMatchObject({ runId });
       }
       await handler({
         runId,
@@ -590,9 +589,6 @@ it("hands live tool events only to the replacement that resumes its own chat-sen
       expect(deliveries).toMatchObject([
         ["replacement", { runId, stream: "tool", data: { toolCallId: "after-snapshot" } }],
       ]);
-      for (const response of responses) {
-        expect(expectSuccess(response).inFlightRun).toMatchObject({ runId });
-      }
     } finally {
       await handler.dispose();
       context.chatRunState.clear();
