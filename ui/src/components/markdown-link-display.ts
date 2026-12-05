@@ -1,4 +1,6 @@
 import type { ControlUiLinkReaderPreview } from "../../../src/shared/control-ui-link-reader.js";
+import { resolveControlUiPaths } from "../app/browser.ts";
+import { releasedSessionQuery } from "../app/released-session-query.ts";
 import type { ChatLinkDisplay, ChatRowDisplay } from "../lib/chat/row-display-facts.ts";
 import {
   SESSION_TITLE_TARGET_SELECTOR,
@@ -64,14 +66,21 @@ function linkDisplayKey(target: HTMLElement): string | undefined {
   const raw = target.dataset.sessionHref ?? target.getAttribute("href");
   const url = raw ? URL.parse(raw, globalThis.location.href) : null;
   const reader = target.classList.contains("markdown-github-item");
-  // Session titles are path-only. Reader queries may change the answer or carry credentials.
-  return url &&
-    !url.username &&
-    !url.password &&
-    !(reader && url.search) &&
-    /^https?:$/u.test(url.protocol)
-    ? `${reader ? "pr" : "session"}:${url.origin}${url.pathname}`
-    : undefined;
+  if (
+    !url ||
+    url.username ||
+    url.password ||
+    (reader && url.search) ||
+    !/^https?:$/u.test(url.protocol)
+  ) {
+    return undefined;
+  }
+  const key = `${reader ? "pr" : "session"}:${url.origin}${url.pathname}`;
+  // Only the session selector identifies a title. Never persist the rest of the query.
+  const session =
+    url.search &&
+    releasedSessionQuery(url, resolveControlUiPaths(location.pathname)[0])?.sessionKey;
+  return session ? `${key}?session=${encodeURIComponent(session)}` : key;
 }
 
 export function registerSessionTitleTarget(
