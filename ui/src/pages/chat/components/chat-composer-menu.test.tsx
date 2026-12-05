@@ -604,7 +604,9 @@ it("keeps skill navigation live through failure, retry and a retired connection 
   await waitForSolid(() => expect(document.activeElement).toBe(libraryRow));
   failed.reject(new Error("Synthetic skill read failure"));
   await waitForSolid(() =>
-    expect(view.getByRole("alert").textContent).toContain("Couldn’t load skills"),
+    expect(view.getByRole("alert").textContent).toBe(
+      "Couldn’t load skills for this agent. Close and reopen the + menu, then select Skills again.",
+    ),
   );
   expect(panel.matches(":popover-open")).toBe(true);
   expect(view.getByRole("menuitem", { name: "Skills", hidden: true })).toBe(back);

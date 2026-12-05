@@ -58,7 +58,8 @@ const catalog = {
           noTools: "No tools available for this MCP server.",
         },
         loadingSkills: "Loading skills…",
-        skillsLoadFailed: "Couldn’t load skills. Try again.",
+        skillsLoadFailed:
+          "Couldn’t load skills for this agent. Close and reopen the + menu, then select Skills again.",
         noSkills: "No skills available.",
         noConnectors: "No MCP servers configured.",
         depsMissing: "This skill’s requirements aren’t met.",
