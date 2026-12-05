@@ -4,7 +4,10 @@ import {
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
 import { resolveSessionAgentIds } from "../agents/agent-scope.js";
-import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  isAgentToolExecutionAvailable,
+} from "../agents/agent-tool-availability.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { hasMixedCliInput } from "../agents/cli-runner/input-attribution.js";
 import {
@@ -12,6 +15,7 @@ import {
   type PairedComputerUseAvailability,
 } from "../agents/computer-use-node-capabilities.js";
 import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import type { InstalledSkill } from "../agents/installed-skill-catalog.js";
 import { loadNodeExecAvailability } from "../agents/node-exec-availability.js";
 import { pickSandboxToolPolicy } from "../agents/sandbox-tool-policy.js";
 import { prepareSessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store.js";
@@ -71,6 +75,8 @@ type McpLoopbackScopeParams = {
   authProfileStore?: AuthProfileStore;
   authProfileStoreAgentDir?: string;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+  /** Run-owned installed-skill catalog for `skills_read` and `skills_search`; a CLI run supplies it. */
+  installedSkills?: readonly InstalledSkill[];
   /** Run-owned configured MCP tools; only an exclusive CLI run supplies them. */
   bundledTools?: readonly AnyAgentTool[];
   /** Host-selected coding owners for pre-grant projection only. */
@@ -354,6 +360,7 @@ async function constructMcpLoopbackTools(
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,
     skillLibraryAuthoring: params.skillLibraryAuthoring,
+    installedSkills: params.installedSkills,
     bundledTools: params.bundledTools,
     nativeCronCreatorToolAllowlist: context.nativeCronCreatorToolAllowlist ?? undefined,
     agentDir: params.authProfileStoreAgentDir,
@@ -381,7 +388,9 @@ async function constructMcpLoopbackTools(
   return {
     agentId: scoped.agentId,
     workspaceDir: scoped.workspaceDir,
-    tools: tools.filter((tool) => presentedNames.has(tool.name)),
+    // The grant cap can remove a tool another tool's affordance depends on, such as
+    // `skills_read` for body matches in `skills_search`; bind them to the final set.
+    tools: finalizeAgentToolAvailability(tools.filter((tool) => presentedNames.has(tool.name))),
     toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
     sessionFacts,
   };

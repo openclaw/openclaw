@@ -352,6 +352,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   ...(boundClientGrant?.skillLibraryAuthoring
                     ? { skillLibraryAuthoring: boundClientGrant.skillLibraryAuthoring }
                     : {}),
+                  ...(boundClientGrant?.installedSkills
+                    ? { installedSkills: boundClientGrant.installedSkills }
+                    : {}),
                   ...(boundClientGrant?.bundledTools
                     ? { bundledTools: boundClientGrant.bundledTools }
                     : {}),
