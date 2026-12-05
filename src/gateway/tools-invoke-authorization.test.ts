@@ -8,6 +8,7 @@ import {
 import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { callGatewayTool } from "../agents/tools/gateway.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -20,6 +21,7 @@ import { linkOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.wor
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import type * as GatewayCall from "./call.js";
+import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "./methods/core-method-policy.js";
 import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
@@ -211,6 +213,79 @@ it("refuses tool execution when its memory session closes during the before-tool
     });
     expect(runtime.beforeHook).toHaveBeenCalledOnce();
     expect(runtime.execute).not.toHaveBeenCalled();
+  });
+});
+
+describe("standalone tools wait for Gateway startup", () => {
+  // Plugins register before_tool_call policies during startup; a tool must not run before then.
+  it("refuses HTTP calls with a retryable 503 until startup methods unlock", async () => {
+    await withToolsInvokeTestState({ label: "startup-tool-http" }, async () => {
+      server.setUnavailableGatewayMethods(STARTUP_UNAVAILABLE_GATEWAY_METHODS);
+      const refused = await postToolsInvoke({ name: "session_status" });
+      expect(refused.status).toBe(503);
+      expect(refused.headers.get("retry-after")).toBe("1");
+      expect(await refused.json()).toEqual({
+        error: { message: "tools.invoke unavailable during gateway startup", type: "unavailable" },
+      });
+      expect(runtime.beforeHook).not.toHaveBeenCalled();
+      expect(runtime.execute).not.toHaveBeenCalled();
+
+      server.setUnavailableGatewayMethods([]);
+      expect((await postToolsInvoke({ name: "session_status" })).status).toBe(200);
+      expect(runtime.beforeHook).toHaveBeenCalledOnce();
+      expect(runtime.execute).toHaveBeenCalledOnce();
+    });
+  });
+
+  it.each([
+    { caller: "operator socket", admittedRun: false },
+    { caller: "tool inside an admitted run", admittedRun: true },
+  ])("WebSocket startup refusal for $caller", async ({ admittedRun }) => {
+    await withToolsInvokeTestState({ label: "startup-tool-ws" }, async () => {
+      const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+        buildRequestContext: () => ({
+          getRuntimeConfig: () => runtime.cfg,
+          unavailableGatewayMethods: new Set(STARTUP_UNAVAILABLE_GATEWAY_METHODS),
+        }),
+      });
+      const dispatch = () =>
+        dispatcher.dispatch(
+          {
+            type: "req",
+            id: "startup-tool",
+            method: "tools.invoke",
+            params: { name: "session_status" },
+          },
+          createOperatorWsClient({ scopes: ["operator.write"] }),
+        );
+      await (admittedRun
+        ? withGatewayToolCallerIdentity(
+            {
+              agentId: "main",
+              sessionKey: "agent:main:main",
+              operationalRunInstance: { instanceId: "startup-run-instance", runId: "startup-run" },
+            },
+            dispatch,
+          )
+        : dispatch());
+      const response = await awaitResponseFrame("startup-tool");
+      if (admittedRun) {
+        // Work admitted before startup finished keeps using its tools.
+        expect(response).toMatchObject({ ok: true, payload: { ok: true } });
+        expect(runtime.execute).toHaveBeenCalledOnce();
+      } else {
+        expect(response).toMatchObject({
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: "tools.invoke unavailable during gateway startup",
+            retryable: true,
+          },
+        });
+        expect(runtime.beforeHook).not.toHaveBeenCalled();
+        expect(runtime.execute).not.toHaveBeenCalled();
+      }
+    });
   });
 });
 

@@ -53,6 +53,13 @@ export function createToolsInvokeHttpTestServer(params: {
       }
       context.getGatewayMethodRegistry = () => registry;
     },
+    setUnavailableGatewayMethods(this: void, methods: Iterable<string>) {
+      const context = resolveGatewayContext?.();
+      if (!context) {
+        throw new Error("Expected initialized Gateway context");
+      }
+      context.unavailableGatewayMethods = new Set(methods);
+    },
     resetContext() {
       const context = createGatewayRequestContext(makeContextParams());
       resolveGatewayContext = () => context;

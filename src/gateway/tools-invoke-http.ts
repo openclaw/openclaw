@@ -57,6 +57,16 @@ export async function handleToolsInvokeHttpRequest(
   if (req.socket.destroyed || res.destroyed || res.socket?.destroyed) {
     return true;
   }
+  // Plugins register their before_tool_call policies during startup. Until startup methods unlock
+  // (the same fact chat.send waits for), a tool would run without those policies.
+  if (opts.resolveGatewayContext?.()?.unavailableGatewayMethods?.has("tools.invoke")) {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Retry-After", "1");
+    sendJson(res, 503, {
+      error: { message: "tools.invoke unavailable during gateway startup", type: "unavailable" },
+    });
+    return true;
+  }
   const abortController = new AbortController();
   const operatorAccessAuthority = requestAuth.operatorAccessAuthority;
   // Admitted once above; operator access revocation applies to the next request.
