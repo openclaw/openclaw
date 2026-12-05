@@ -94,7 +94,7 @@ const enOpenClawId = {
       "Sign in through Tailscale or another personal sign-in, or on the computer that runs this claw.",
     errorSignInCancelled: "Sign-in was cancelled in OpenClaw ID.",
     errorDeviceSignInUnsupported:
-      "OpenClaw ID can't sign in this browser yet. Sign in on the computer that runs this claw.",
+      "OpenClaw ID doesn’t offer this kind of sign-in. On the computer running OpenClaw, open the Control UI at its localhost address and sign in there.",
     signInUnconfigured:
       "OpenClaw ID is not set up for this claw. Ask the person who manages it to finish setup.",
     signedIn: "Signed in to OpenClaw ID as {account}",

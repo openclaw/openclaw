@@ -43,6 +43,15 @@ describe("OpenClaw ID display errors", () => {
     );
   });
 
+  it("points an unsupported device sign-in to the Control UI on localhost", () => {
+    const diagnostic = "the OpenClaw ID issuer offers no device sign-in";
+    expect(openClawIdUiError(refusal("device_unsupported", diagnostic), "signIn")).toEqual({
+      message:
+        "OpenClaw ID doesn’t offer this kind of sign-in. On the computer running OpenClaw, open the Control UI at its localhost address and sign in there.",
+      detail: diagnostic,
+    });
+  });
+
   it("keeps local-only instructions specific to sign-in and setup", () => {
     const error = refusal("not_local_operator");
     expect(openClawIdUiError(error, "signIn").message).toMatch(/^Sign in through Tailscale/);
