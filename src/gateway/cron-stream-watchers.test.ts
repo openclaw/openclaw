@@ -832,31 +832,26 @@ describe("cron stream watchers", () => {
 });
 
 describe("resolveStreamStopReason", () => {
-  const base = {
-    triggersEnabled: true,
-    cronEnabled: true,
-    restartExhausted: false,
-    isStream: true,
-  };
-
   it("selects trust-disabled when triggers are off, even if cron is also off", () => {
-    expect(resolveStreamStopReason({ ...base, triggersEnabled: false, cronEnabled: false })).toBe(
-      "trust-disabled",
-    );
+    expect(resolveStreamStopReason(job(), false, false)).toBe("trust-disabled");
   });
 
   it("selects the remediable cron-disabled when only global cron is off", () => {
     // Direct-mutation regression: cron off + triggers on must not fall through to
     // the generic stopped reason, matching reconcile's cron-disabled remediation.
-    expect(resolveStreamStopReason({ ...base, cronEnabled: false })).toBe("cron-disabled");
+    expect(resolveStreamStopReason(job(), false, true)).toBe("cron-disabled");
   });
 
-  it("prefers restart-exhausted over the generic disabled reason", () => {
-    expect(resolveStreamStopReason({ ...base, restartExhausted: true })).toBe("restart-exhausted");
+  it("reports restart exhaustion for an enabled watcher", () => {
+    expect(resolveStreamStopReason(job({ state: { streamRestartExhausted: true } }))).toBe(
+      "restart-exhausted",
+    );
   });
 
-  it("uses disabled for a live stream job and schedule-update otherwise", () => {
-    expect(resolveStreamStopReason(base)).toBe("disabled");
-    expect(resolveStreamStopReason({ ...base, isStream: false })).toBe("schedule-update");
+  it("uses disabled for a paused stream job and schedule-update for a non-stream job", () => {
+    expect(resolveStreamStopReason(job({ enabled: false }))).toBe("disabled");
+    expect(resolveStreamStopReason(job({ schedule: { kind: "every", everyMs: 1000 } }))).toBe(
+      "schedule-update",
+    );
   });
 });
