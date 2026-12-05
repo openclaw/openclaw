@@ -4,9 +4,11 @@ import type { SessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 import { resolveZstdCodec } from "./zstd-codec.js";
 
-// Cache data is rebuildable. Semantic changes get a new version; old rows are
-// ignored and rebuilt instead of normalized through a runtime compatibility path.
-export const USAGE_COST_ROLLUP_VERSION = 14;
+// Cache data is rebuildable. A version bump hides every stored row until a rescan rebuilds
+// it, which takes days on a large store, so bump only when cost or token semantics change.
+// Rows of another version are rebuilt, never read through a compatibility path.
+// The next bump goes to 15: some development builds wrote rows stamped 14.
+export const USAGE_COST_ROLLUP_VERSION = 13;
 const USAGE_COST_ROLLUP_FORMAT_VERSION = 1;
 export const USAGE_COST_ROLLUP_SCOPE = "session-cost-usage-rollup-v3";
 /**
