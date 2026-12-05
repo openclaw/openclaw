@@ -51,6 +51,7 @@ describe("chat account selection", () => {
     request: GatewayRequestHandler,
     selection: ChatAccountSelection | null,
     modelAuthStatusResult?: ModelAuthStatusResult,
+    model = "openai/gpt-5.5",
   ) {
     const container = document.body.appendChild(document.createElement("div"));
     onTestFinished(() => container.remove());
@@ -70,7 +71,7 @@ describe("chat account selection", () => {
             client: state.client,
             ownsScope: () => current,
             selection: state.chatAccountSelection,
-            model: "openai/gpt-5.5",
+            model,
             disabled: false,
             onSelect,
             navigate,
@@ -321,6 +322,242 @@ describe("chat account selection", () => {
     expect(view.container.textContent).not.toContain("Old connection account");
     view.select("account:openai:old");
     expect(view.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("lists and selects alternate usable shared accounts when personal inventory is empty", async () => {
+    const request = vi.fn().mockResolvedValue({
+      profileId: "owner",
+      links: [],
+      accounts: [],
+    } satisfies UsersListModelAccountsResult);
+    const view = mountAccountControl(
+      request,
+      {
+        kind: "shared",
+        label: "Primary Claude",
+        authProfileId: "anthropic:primary",
+        source: "shared",
+      },
+      {
+        ts: 1,
+        providers: [
+          {
+            provider: "anthropic",
+            authProvider: "anthropic",
+            status: "ok",
+            profiles: [
+              {
+                profileId: "anthropic:primary",
+                type: "oauth",
+                status: "ok",
+                displayName: "Primary Claude",
+                email: "primary@example.com",
+              },
+              {
+                profileId: "anthropic:backup",
+                type: "oauth",
+                status: "ok",
+                displayName: "Backup Claude",
+                email: "backup@example.com",
+              },
+              {
+                profileId: "anthropic:refreshing",
+                type: "oauth",
+                status: "expired",
+                reasonCode: "expired",
+                displayName: "Refreshing Claude",
+              },
+              {
+                profileId: "anthropic:revoked",
+                type: "oauth",
+                status: "expired",
+                reasonCode: "revoked",
+                displayName: "Revoked Claude",
+              },
+              {
+                profileId: "anthropic:missing",
+                type: "api_key",
+                status: "missing",
+                displayName: "Missing Claude",
+              },
+            ],
+          },
+        ],
+      },
+      "anthropic/claude-sonnet-4",
+    );
+    view.open();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith("users.listModelAccounts", {}));
+    flush();
+
+    expect(view.container.textContent).toContain("Backup Claude");
+    expect(view.container.textContent).toContain("backup@example.com");
+    expect(view.container.textContent).toContain("Refreshing Claude");
+    expect(view.container.textContent).not.toContain("Revoked Claude");
+    expect(view.container.textContent).not.toContain("Missing Claude");
+
+    view.select("account:anthropic:backup");
+    expect(view.onSelect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        authProfileId: "anthropic:backup",
+        provider: "anthropic",
+        label: "Backup Claude",
+        authType: "oauth",
+        selected: false,
+      }),
+    );
+  });
+
+  it("matches shared accounts by credential authProvider without leaking minimax-portal into minimax", async () => {
+    const request = vi.fn().mockResolvedValue({
+      profileId: "owner",
+      links: [],
+      accounts: [],
+    } satisfies UsersListModelAccountsResult);
+    const view = mountAccountControl(
+      request,
+      {
+        kind: "shared",
+        label: "MiniMax Primary",
+        authProfileId: "minimax:primary",
+        source: "shared",
+      },
+      {
+        ts: 1,
+        providers: [
+          {
+            provider: "minimax",
+            authProvider: "minimax",
+            status: "ok",
+            profiles: [
+              {
+                profileId: "minimax:primary",
+                type: "api_key",
+                status: "static",
+                displayName: "MiniMax Primary",
+              },
+              {
+                profileId: "minimax:secondary",
+                type: "api_key",
+                status: "static",
+                displayName: "MiniMax Secondary",
+              },
+            ],
+          },
+          {
+            provider: "minimax-cn",
+            authProvider: "minimax",
+            status: "ok",
+            profiles: [
+              {
+                profileId: "minimax-cn:work",
+                type: "api_key",
+                status: "ok",
+                displayName: "MiniMax CN Work",
+              },
+            ],
+          },
+          {
+            provider: "minimax-portal",
+            authProvider: "minimax-portal",
+            status: "ok",
+            profiles: [
+              {
+                profileId: "minimax-portal:oauth",
+                type: "oauth",
+                status: "ok",
+                displayName: "MiniMax Portal OAuth",
+              },
+            ],
+          },
+        ],
+      },
+      "minimax/MiniMax-M2.5",
+    );
+    view.open();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith("users.listModelAccounts", {}));
+    flush();
+
+    expect(view.container.textContent).toContain("MiniMax Secondary");
+    expect(view.container.textContent).toContain("MiniMax CN Work");
+    expect(view.container.textContent).not.toContain("MiniMax Portal OAuth");
+    expect(
+      view.container.querySelector('[data-chat-account-option="account:minimax-portal:oauth"]'),
+    ).toBeNull();
+
+    view.select("account:minimax-cn:work");
+    expect(view.onSelect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        authProfileId: "minimax-cn:work",
+        provider: "minimax",
+        label: "MiniMax CN Work",
+      }),
+    );
+  });
+
+  it("deduplicates shared accounts already in personal inventory and disambiguates duplicate labels", async () => {
+    const request = vi.fn().mockResolvedValue({
+      profileId: "owner",
+      links: [],
+      accounts: [
+        {
+          authProfileId: "openai:shared-and-personal",
+          provider: "openai",
+          label: "Team Account",
+          authType: "oauth",
+          selected: false,
+        },
+      ],
+    } satisfies UsersListModelAccountsResult);
+    const view = mountAccountControl(
+      request,
+      {
+        kind: "automatic",
+      },
+      {
+        ts: 1,
+        providers: [
+          {
+            provider: "openai",
+            authProvider: "openai",
+            status: "ok",
+            profiles: [
+              {
+                profileId: "openai:shared-and-personal",
+                type: "oauth",
+                status: "ok",
+                displayName: "Shared Duplicate Name",
+              },
+              {
+                profileId: "openai:shared-only",
+                type: "oauth",
+                status: "ok",
+                displayName: "Team Account",
+              },
+            ],
+          },
+        ],
+      },
+    );
+    view.open();
+    await vi.waitFor(() =>
+      expect(view.container.textContent).not.toContain("Shared Duplicate Name"),
+    );
+    flush();
+
+    const options = [
+      ...view.container.querySelectorAll<HTMLButtonElement>("[data-chat-account-option]"),
+    ].map((el) => ({
+      value: el.dataset.chatAccountOption,
+      text: el.textContent?.trim(),
+    }));
+    expect(options.filter((o) => o.value === "account:openai:shared-and-personal")).toHaveLength(1);
+    expect(options.find((o) => o.value === "account:openai:shared-and-personal")?.text).toContain(
+      "openai:shared-and-personal",
+    );
+    expect(options.find((o) => o.value === "account:openai:shared-only")?.text).toContain(
+      "openai:shared-only",
+    );
   });
 });
 
