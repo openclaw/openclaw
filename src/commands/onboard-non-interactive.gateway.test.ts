@@ -15,6 +15,7 @@ import {
   gatewayServiceMock,
   healthCommandMock,
   installGatewayDaemonNonInteractiveMock,
+  pluginLifecycleLeaseState,
   readLastGatewayErrorLineMock,
   readTestConfig,
   resolveTestConfigPath,
@@ -137,7 +138,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
             ok: false,
             error: {
               type: "cli_error",
-              message: expect.stringContaining("Gateway did not become reachable"),
+              message: expect.stringContaining("Gateway readiness was not confirmed"),
             },
             phase: "gateway-health",
             classification: "not-listening",
@@ -235,6 +236,16 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
       } finally {
         releaseFirstSetup?.();
       }
+    });
+  });
+
+  it("releases the plugin lease so the Gateway can apply the saved config before health", async () => {
+    await withStateDir("state-onboard-reload-", async (stateDir) => {
+      gatewayReachableState.mock = vi.fn(async () => ({
+        ok: pluginLifecycleLeaseState.depth === 0,
+      }));
+      await setupLocal(stateDir, { skipHealth: false });
+      expect(healthCommandMock).toHaveBeenCalledOnce();
     });
   });
 
@@ -443,7 +454,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
       );
 
       expect(log.mock.calls.flat().join("\n")).toMatch(
-        /Setup complete; gateway was not installed or started because daemon installation was explicitly skipped\.[\s\S]*Gateway did not become reachable[\s\S]*Classification: not-listening[\s\S]*only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`[\s\S]*openclaw onboard --install-daemon[\s\S]*openclaw onboard --skip-health/,
+        /Setup complete; gateway was not installed or started because daemon installation was explicitly skipped\.[\s\S]*Gateway readiness was not confirmed[\s\S]*Classification: not-listening[\s\S]*only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`[\s\S]*openclaw onboard --install-daemon[\s\S]*openclaw onboard --skip-health/,
       );
       expect(gatewayReachableState.mock).toHaveBeenCalledOnce();
       expect(waitForGatewayReachableMock).not.toHaveBeenCalled();

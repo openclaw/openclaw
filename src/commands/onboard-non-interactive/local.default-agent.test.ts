@@ -53,7 +53,7 @@ vi.mock("./local/gateway-config.js", () => ({
 }));
 
 import { runNonInteractiveSetup } from "../onboard-non-interactive.js";
-import { runNonInteractiveLocalSetup } from "./local.js";
+import { finishNonInteractiveLocalSetup, prepareNonInteractiveLocalSetup } from "./local.js";
 
 afterEach(() => {
   closeOpenClawAgentDatabasesForTest();
@@ -71,17 +71,20 @@ const localOptions = {
   skipHealth: true,
 } satisfies OnboardOptions;
 
-function runLocal(
+async function runLocal(
   opts: Partial<OnboardOptions>,
   baseConfig: OpenClawConfig = {},
   sourceConfigBeforeMigrations = baseConfig,
 ) {
-  return runNonInteractiveLocalSetup({
+  const local = await prepareNonInteractiveLocalSetup({
     opts: { ...localOptions, ...opts },
     runtime,
     baseConfig,
     sourceConfigBeforeMigrations,
   });
+  if (local) {
+    await finishNonInteractiveLocalSetup(local);
+  }
 }
 
 function runSetup(opts: OnboardOptions) {
@@ -117,7 +120,9 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
     // An early config conflict can leave the one-shot real writer unused.
     mocks.commitConfig
       .mockReset()
-      .mockImplementation(async ({ nextConfig }: { nextConfig: OpenClawConfig }) => nextConfig);
+      .mockImplementation(async ({ nextConfig }: { nextConfig: OpenClawConfig }) => ({
+        nextConfig,
+      }));
     mocks.ensureOnboardingAgent.mockImplementation(
       async ({ config }: { config: OpenClawConfig }) => ({
         config,

@@ -324,8 +324,8 @@ async function resolveGatewayHealthProbeAuth(
   return probeAuth;
 }
 
-/** Runs local non-interactive setup from config mutation through health verification. */
-export async function runNonInteractiveLocalSetup(params: {
+/** Commits setup while onboarding owns the plugin lifecycle lease. */
+export async function prepareNonInteractiveLocalSetup(params: {
   opts: OnboardOptions;
   runtime: RuntimeEnv;
   baseConfig: OpenClawConfig;
@@ -354,7 +354,7 @@ export async function runNonInteractiveLocalSetup(params: {
       runtime,
       "An agent roster already exists. Use `openclaw agents team create` to add a team.",
     );
-    return;
+    return undefined;
   }
   const firstAgentName = opts.agentName ?? (opts.team ? "coordinator" : "main");
   const workspaceConflict = resolveOnboardingWorkspaceConflict(
@@ -411,7 +411,7 @@ export async function runNonInteractiveLocalSetup(params: {
       `Flags: ${inferredAuthChoice.matches.map((match) => match.label).join(", ")}`,
     ].join("\n");
     rejectOnboardingOption(opts, runtime, message);
-    return;
+    return undefined;
   }
   const authChoice = opts.authChoice ?? inferredAuthChoice?.choice ?? "skip";
 
@@ -424,7 +424,7 @@ export async function runNonInteractiveLocalSetup(params: {
     defaultPort: resolveGatewayPort(baseConfig),
   });
   if (!gatewayResult) {
-    return;
+    return undefined;
   }
   nextConfig = gatewayResult.nextConfig;
   // Preserve existing skill install config when the operator opted out of the
@@ -468,7 +468,7 @@ export async function runNonInteractiveLocalSetup(params: {
       target: authTarget,
     });
     if (!nextConfigAfterAuth) {
-      return;
+      return undefined;
     }
     nextConfig = nextConfigAfterAuth;
   }
@@ -503,7 +503,7 @@ export async function runNonInteractiveLocalSetup(params: {
   });
 
   nextConfig = applyWizardMetadata(nextConfig, { command: "onboard", mode });
-  nextConfig = await commitNonInteractiveOnboardConfig({
+  const committed = await commitNonInteractiveOnboardConfig({
     nextConfig,
     baseConfig: created.configBase,
     baseHash: effectiveBaseHash,
@@ -514,6 +514,19 @@ export async function runNonInteractiveLocalSetup(params: {
     await import("../../infra/state-migrations.daemon-runtime-pins.js");
   initializeFreshDaemonRuntimePinMigration(process.env);
 
+  return { opts, runtime, committed, gatewayResult, finalTarget, authChoice, mode };
+}
+
+export async function finishNonInteractiveLocalSetup({
+  opts,
+  runtime,
+  committed,
+  gatewayResult,
+  finalTarget,
+  authChoice,
+  mode,
+}: NonNullable<Awaited<ReturnType<typeof prepareNonInteractiveLocalSetup>>>) {
+  const nextConfig = committed.nextConfig;
   const daemonRuntimeRaw = opts.daemonRuntime ?? DEFAULT_GATEWAY_DAEMON_RUNTIME;
   let daemonInstallStatus: Parameters<
     typeof logNonInteractiveOnboardingFailure
@@ -583,7 +596,17 @@ export async function runNonInteractiveLocalSetup(params: {
       ? resolveGatewayStartupTiming()
       : { deadlineMs: 15_000 };
     const probeAuth = await resolveGatewayHealthProbeAuth(nextConfig);
+    // Compare the hello against this write, not a cached pair of Gateway revisions.
+    const { loadGatewayConfigRevisionProjector } =
+      await import("../../gateway/config-revision-token.js");
+    const { hashRuntimeConfigValue } = await import("../../config/runtime-snapshot-value-fact.js");
+    const expectedAppliedConfigHash = committed.persistedSourceConfig
+      ? (await loadGatewayConfigRevisionProjector()).projectResolvedHash(
+          hashRuntimeConfigValue(committed.persistedSourceConfig),
+        )
+      : null;
     const probeParams = {
+      expectedAppliedConfigHash,
       url: links.wsUrl,
       token: probeAuth.token,
       password: probeAuth.password,
@@ -611,7 +634,7 @@ export async function runNonInteractiveLocalSetup(params: {
       if (!explicitlySkippedAbsentGateway || !opts.json) {
         logNonInteractiveOnboardingFailure({
           ...healthFailureContext,
-          message: `Gateway did not become reachable at ${links.wsUrl}.`,
+          message: `Gateway readiness was not confirmed at ${links.wsUrl}.`,
           detail,
           diagnostics,
           hints: !opts.installDaemon
@@ -647,6 +670,7 @@ export async function runNonInteractiveLocalSetup(params: {
         await healthCommandNonExiting(
           {
             json: false,
+            requireReady: true,
             timeoutMs: opts.installDaemon && process.platform === "win32" ? 90_000 : 10_000,
             config: nextConfig,
             // Keep derived credentials on the Gateway configured by this setup run.
