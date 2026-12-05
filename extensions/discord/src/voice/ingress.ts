@@ -75,10 +75,15 @@ export async function resolveDiscordVoiceIngressContext(params: {
   if (!access.ok) {
     return null;
   }
+  const policySpeaker = await params.speakerContext.resolvePolicyIdentity(
+    entry.agentSessionContext.groupSpace,
+    userId,
+  );
   return {
     extraSystemPrompt: buildDiscordGroupSystemPrompt(access.channelConfig),
     isCurrent: access.isCurrent,
     senderIsOwner: speaker.senderIsOwner,
+    ...policySpeaker,
     speakerLabel: speaker.label,
   };
 }
@@ -131,7 +136,12 @@ export async function runDiscordVoiceAgentTurn(params: {
         messageProvider: DISCORD_VOICE_MESSAGE_PROVIDER,
         accountId: params.accountId,
         extraSystemPrompt: context.extraSystemPrompt,
-        runContext: { senderId: params.userId },
+        runContext: {
+          ...params.entry.agentSessionContext,
+          senderId: params.userId,
+          senderName: context.senderName,
+          senderUsername: context.senderUsername,
+        },
         allowModelOverride: Boolean(voiceModel),
         model: voiceModel,
         toolsAllow: params.toolsAllow,

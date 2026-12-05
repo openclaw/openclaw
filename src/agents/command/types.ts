@@ -47,6 +47,9 @@ export type AgentRunContext = {
   currentThreadTs?: string;
   currentInboundAudio?: boolean;
   senderId?: string | null;
+  senderName?: string | null;
+  senderUsername?: string | null;
+  senderE164?: string | null;
   /** Server-verified identity used only by personal MCP. */
   mcpRequesterProfileId?: string;
   replyToMode?: "off" | "first" | "all" | "batched";

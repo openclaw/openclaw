@@ -16,6 +16,7 @@ const logger = createSubsystemLogger("discord/voice");
 type DiscordVoiceAgentControlParams = {
   entry: VoiceSessionEntry;
   accountId: string;
+  userId: string;
   text: string;
   mode?: unknown;
   toolsAllow?: string[];
@@ -58,6 +59,10 @@ async function controlDiscordVoiceAgentRun(params: DiscordVoiceAgentControlParam
         originatingChannel: "discord",
         messageProvider: "discord-voice",
         agentAccountId: params.accountId,
+        ...params.entry.agentSessionContext,
+        senderId: params.userId,
+        senderName: context?.senderName,
+        senderUsername: context?.senderUsername,
         senderIsOwner: params.context.senderIsOwner,
         disableTools: false,
         traceAuthorized: false,

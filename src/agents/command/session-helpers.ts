@@ -67,6 +67,9 @@ export function prepareCommandUserTurnTranscript(
     groupChannel: runContext.groupChannel,
     groupSpace: runContext.groupSpace,
     senderId: runContext.senderId,
+    senderName: runContext.senderName,
+    senderUsername: runContext.senderUsername,
+    senderE164: runContext.senderE164,
   });
   const userTurnTranscriptRecorder =
     (internalSessionTarget ? undefined : params.opts.userTurnTranscriptRecorder) ??
