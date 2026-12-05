@@ -490,8 +490,13 @@ describe("createOllamaStreamFn thinking events", () => {
     const custom = "custom-test-value";
     await withNativeServer(
       (req, res) => {
+        const proxyAuth = req.headers["x-proxy-auth"];
+        if (req.headers.authorization !== `Bearer ${bearer}` || proxyAuth !== custom) {
+          res.writeHead(401).end();
+          return;
+        }
         res.writeHead(200, { "content-type": "application/x-ndjson" });
-        const error = `stream echoed ${req.headers.authorization} ${req.headers["x-proxy-auth"]}`;
+        const error = `stream echoed ${req.headers.authorization} ${proxyAuth}`;
         res.end(`${JSON.stringify({ error })}\n`);
       },
       async (streamFn) => {
