@@ -102,7 +102,9 @@ sleep() { :; }
 export GIT_UPDATE=0
 if [[ "$scenario" == full ]]; then
   original="$(git -C "$repo" rev-parse HEAD)"
+  git -C "$repo" config status.showUntrackedFiles no
   echo keep > "$repo/local-note"
+  ensure_node() { exit 90; }
   ensure_pnpm() { exit 90; }
   result=0
   (OPENCLAW_VERSION="$expected"; install_openclaw_from_git "$repo") > "$work/dirty.log" 2>&1 || result=$?

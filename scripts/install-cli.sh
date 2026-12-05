@@ -1249,7 +1249,8 @@ install_openclaw_from_git() {
 
   local git_ref
   git_ref="$(resolve_git_openclaw_ref)"
-  if [[ -z "$(git -C "$repo_dir" status --porcelain 2>/dev/null || true)" ]]; then
+  classify_git_install_checkout "$repo_dir" "$git_ref" || return 1
+  if [[ -z "$GIT_REF_KIND" ]]; then
     log "Using git ref: ${git_ref}"
     if [[ "$fresh_checkout" -eq 0 ]]; then
       emit_json step name git-update status start
@@ -1259,7 +1260,6 @@ install_openclaw_from_git() {
       emit_json step name git-update status ok
     fi
   else
-    use_dirty_git_checkout "$repo_dir" "$git_ref" || return 1
     log "Repo is dirty; skipping git checkout/update"
     emit_json step name git-update status warn reason dirty
   fi
