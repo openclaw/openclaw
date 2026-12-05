@@ -74,7 +74,7 @@ it.each([
       );
       const project = join(root, "project");
       mkdirSync(project);
-      writeFileSync(join(root, "npmrc"), `registry=http://127.0.0.1:${address.port}/\n`);
+      writeFileSync(join(root, "npmrc"), `registry=http://127.0.0.1:${address.port}/\njson=true\n`);
       if (testCase.project) {
         writeFileSync(join(project, "package.json"), "{}\n");
         writeFileSync(
