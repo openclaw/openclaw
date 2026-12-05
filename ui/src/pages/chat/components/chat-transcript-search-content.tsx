@@ -9,6 +9,7 @@ import type { TranscriptSearchProps } from "./chat-transcript-search.tsx";
 registerEnglishCatalog(registerChatSessionEnglish);
 
 export function TranscriptSearchContent(props: TranscriptSearchProps & { query: string }) {
+  let retryReveal: (() => void) | undefined;
   onSettled(() => {
     const search = props.search;
     let reading = false;
@@ -26,6 +27,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
           if (!presented || !page?.connected || page.error || !(await page.onSearchEarlier?.())) {
             break;
           }
+          retryReveal?.();
         }
       } finally {
         reading = false;
@@ -34,6 +36,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
     search.resumeEarlierHistory = resume;
     void resume();
     return () => {
+      retryReveal = undefined;
       if (search.resumeEarlierHistory === resume) {
         search.resumeEarlierHistory = undefined;
       }
@@ -78,21 +81,32 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
               onSettled(() => {
                 if (transcript.scrollElement && search.snapshot.query.trim() === query) {
                   // Rows for the new offset and sections Find opens can appear after it settles.
-                  let frames = 0;
+                  let framesLeft = 0;
+                  // A late page renews the pending reveal, never a match already shown.
+                  const rearm = () => {
+                    if (!framesLeft) {
+                      requestAnimationFrame(reveal);
+                    }
+                    framesLeft = 60;
+                  };
+                  retryReveal = rearm;
                   const reveal = () => {
                     const element = transcript.scrollElement;
                     const matcher = search.snapshot.highlightMatcher;
-                    if (!element || !matcher || search.snapshot.query.trim() !== query) {
+                    if (
+                      !element ||
+                      !matcher ||
+                      retryReveal !== rearm ||
+                      search.snapshot.query.trim() !== query
+                    ) {
                       return;
                     }
                     const viewport = element.getBoundingClientRect();
                     let first: DOMRect | undefined;
-                    let shown = false;
                     let hidden = false;
                     for (const bubble of transcript.messageElements?.elements.values() ?? []) {
                       const box = bubble.getBoundingClientRect();
                       if (box.bottom > viewport.top && box.top < viewport.bottom) {
-                        shown = true;
                         const entry = matcher.matchBlock(bubble).nodes[0];
                         const match = entry?.matches[0];
                         if (entry && match) {
@@ -107,12 +121,15 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                         }
                       }
                     }
-                    if ((!shown || hidden) && ++frames < 60) {
+                    if ((!first || hidden) && --framesLeft > 0) {
                       requestAnimationFrame(reveal);
-                    } else if (
-                      first &&
-                      (first.top < viewport.top || first.bottom > viewport.bottom)
-                    ) {
+                      return;
+                    }
+                    if (!first) {
+                      return;
+                    }
+                    retryReveal = undefined;
+                    if (first.top < viewport.top || first.bottom > viewport.bottom) {
                       transcript.scrollToOffset(
                         element.scrollTop +
                           first.top -
@@ -121,7 +138,7 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                       );
                     }
                   };
-                  transcript.scrollToOffset(0, () => requestAnimationFrame(reveal));
+                  transcript.scrollToOffset(0, rearm);
                 }
               });
             }
