@@ -27,7 +27,7 @@ export default {
     cardChangedBeforeEdit:
       "This editor doesn’t have the latest version of the card. Cancel and reopen it.",
     editConflict:
-      "The card changed while you were editing. Review the latest values before saving your edits.",
+      "The card changed, and Workboard kept your edits. Review the form before you save again.",
     scheduledStartBlocked: "This card is scheduled. Wait until its scheduled time to start it.",
     alreadyStarted:
       "This card already has a linked session. To start a different session, clear the link in Edit card.",
