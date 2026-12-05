@@ -116,7 +116,7 @@ function setSchemaVersions(sqlitePath: string, user: number, metadata: number) {
   db.exec(`PRAGMA user_version = ${user};`);
   sessionSqlFixture(
     db,
-  )`UPDATE schema_meta SET schema_version = ${metadata} WHERE meta_key = 'primary'`.run();
+  )`UPDATE schema_meta SET schema_version = ${metadata}, min_reader = NULL WHERE meta_key = 'primary'`.run();
 }
 
 function failureMarkdown(report: Awaited<ReturnType<typeof runDoctorSessionSqlite>>) {

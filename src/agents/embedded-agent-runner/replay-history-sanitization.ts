@@ -266,9 +266,9 @@ export function* normalizeReplaySequence<T, B>(
       normalized &&
       adapter.role(normalized) === "assistant" &&
       !adapter.sourceContentWasString(message) &&
-      adapter.mirrorCandidate(normalized) &&
       previous &&
       adapter.role(previous) === "assistant" &&
+      adapter.mirrorCandidate(normalized) &&
       !adapter.hasCalls(previous) &&
       adapter.hasNonemptyArrayContent(previous) &&
       adapter.hasNonemptyArrayContent(normalized) &&

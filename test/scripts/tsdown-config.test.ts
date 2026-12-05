@@ -1011,6 +1011,10 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
             .map((chunk) => [chunk.fileName, chunk] as const),
         ),
       );
+      // The updater counts every emitted chunk, even ones no repair imports.
+      for (const chunk of chunks.values()) {
+        expect(chunk.code, chunk.fileName).not.toContain("src/gateway/operator-session-run.ts");
+      }
       const queue = Object.keys(entries).map((entry) => `${entry}.js`);
       const visited = new Set<string>();
       const dependencies = JSON.parse(fs.readFileSync("package.json", "utf8")).dependencies;

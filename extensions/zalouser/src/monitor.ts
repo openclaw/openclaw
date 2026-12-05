@@ -263,7 +263,6 @@ export async function monitorZalouserProvider(options: ZalouserMonitorOptions) {
           buildZalouserGroupCandidates({
             groupId: chatId,
             groupName,
-            includeGroupIdAlias: true,
             allowNameMatching,
           }),
         );
