@@ -170,7 +170,8 @@ it.for([
           throw error;
         },
       });
-      expect(process.sessionKey).toBeUndefined();
+      expect(process.sessionKey).toBe(sessionKey);
+      expect(process.notifySessionTarget).toBeUndefined();
       expect(process.notifyOnExitRemoval).toBeDefined();
     }
     const retained =
