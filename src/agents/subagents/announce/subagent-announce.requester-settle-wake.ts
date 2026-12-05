@@ -275,12 +275,17 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   // continues it; earlier partitions wake the requester as ordinary settle turns.
   const followup =
     pauseNotice || pendingMembers.length > 0 ? undefined : getFollowupForCohort(settledBatch);
-  const getRequesterRun = () =>
+  const readRequesterRun = (continuationRunId?: string, taskRunId?: string) =>
     followup
       ? undefined
       : (getLatestLiveSubagentRunByChildSessionKey(
           requesterSessionKey,
-          (entry) => entry.pauseReason === "sessions_yield",
+          (entry) =>
+            entry.pauseReason === "sessions_yield" ||
+            (continuationRunId !== undefined &&
+              taskRunId !== undefined &&
+              entry.runId === continuationRunId &&
+              (entry.taskRunId ?? entry.runId) === taskRunId),
           requesterAgentId,
         ) ??
         getLatestLiveSubagentRunByChildSessionKey(
@@ -288,7 +293,12 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
           undefined,
           requesterAgentId,
         ));
-  const requesterRun = getRequesterRun();
+  const requesterRun = readRequesterRun();
+  const requesterTaskRunId = requesterRun
+    ? (requesterRun.taskRunId ?? requesterRun.runId)
+    : undefined;
+  let activeContinuationRunId: string | undefined;
+  const getRequesterRun = () => readRequesterRun(activeContinuationRunId, requesterTaskRunId);
   const isRequesterRunCurrent = captureRequesterRunOwner(requesterRun);
   const isBatchDeliveryClosed = () =>
     isRequesterSettleDeliveryClosed({
@@ -392,6 +402,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     });
     const { batchKey } = identity;
     const directIdempotencyKey = identity.runId;
+    activeContinuationRunId = directIdempotencyKey;
     const sourceReceiptAdmission = createRequesterSettleReceiptAdmission({
       requester,
       readCurrent: requesterCurrent.readCurrent,
