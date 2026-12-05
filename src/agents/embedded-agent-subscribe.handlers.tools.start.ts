@@ -197,7 +197,9 @@ function readPreToolCommentary(message: AssistantTextSource | undefined): string
   const content = toolIndex < 0 ? blocks : blocks.slice(0, toolIndex);
   const phased = content.some(
     (block) =>
-      isAssistantTextContentBlockType(block?.type) && parseAssistantTextSignature(block)?.phase,
+      block &&
+      isAssistantTextContentBlockType(block.type) &&
+      parseAssistantTextSignature(block)?.phase,
   );
   return phased ? "" : extractAssistantVisibleText({ ...message, content });
 }
