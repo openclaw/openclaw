@@ -1209,7 +1209,10 @@ const enChatToolOperations = {
         },
         session_project: {
           list: listLabels("projects"),
-          move: moveLabels("chat to project"),
+          move: {
+            ...moveLabels("chat to project"),
+            requested: "Requested project move",
+          },
         },
         subagents: {
           wait: waitLabels("for subagents"),
