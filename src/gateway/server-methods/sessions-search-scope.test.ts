@@ -1,7 +1,10 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
+import type { AgentToolGatewayRequestCaller } from "../../agents/tools/in-process-gateway.js";
+import { createSessionsSearchTool } from "../../agents/tools/sessions-search-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   persistSessionTranscriptTurn,
@@ -109,12 +112,80 @@ async function seed(
       {
         cwd: "/fixture",
         updateMode: "none",
-        messages: [{ message: { role: "user", content: text }, now: Date.now() }],
+        messages: [
+          {
+            eventId: `${sessionId}-message`,
+            message: { role: "user", content: text },
+            now: Date.now(),
+          },
+        ],
       },
     );
   }
   return sessionKey;
 }
+
+test("guides recall past a current-session echo to an earlier anchored hit", async () => {
+  await withSearchState(async () => {
+    const config: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      tools: { sessions: { visibility: "agent" } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const viewer = ensureProfileForEmail("recall-reader@example.test").id;
+    const decision = "The quasar calibration uses a violet filter.";
+    const request = "Calibration: find the earlier conversation.";
+    const earlier = await seed("main", "earlier", viewer, decision);
+    const current = await seed("main", "current", viewer, request);
+    const context = requestContext(config);
+    const client = identifiedClient(viewer);
+    const tool = createSessionsSearchTool({
+      config,
+      agentSessionKey: current,
+      callGateway: async <T>({ method, params }: Parameters<AgentToolGatewayRequestCaller>[0]) => {
+        if (method !== "sessions.search" || !isRecord(params)) {
+          throw new Error("Unexpected session search request");
+        }
+        const reply = await search(context, client, params);
+        expect(reply.ok, reply.error?.message).toBe(true);
+        return reply.payload as T;
+      },
+    });
+    const currentHit = {
+      sessionKey: current,
+      sessionId: "main-current",
+      messageId: "main-current-message",
+      snippet: expect.stringContaining(request),
+    };
+    const earlierHit = {
+      sessionKey: earlier,
+      sessionId: "main-earlier",
+      messageId: "main-earlier-message",
+      snippet: expect.stringContaining(decision),
+    };
+    const run = async (query: string, options: { sessionKey?: string; limit?: number } = {}) =>
+      (await tool.execute("recall", { query, ...options })).details;
+    const echo = await run("earlier conversation");
+    expect(echo).toMatchObject({ results: [currentHit] });
+    for (const [result, expected] of [
+      [await run("quasar"), { results: [earlierHit] }],
+      [await run("calibration"), { results: [currentHit, earlierHit] }],
+      [await run("calibration", { limit: 1 }), { results: [currentHit], truncated: true }],
+      [await run("earlier conversation", { sessionKey: "current" }), { results: [currentHit] }],
+      [await run("unmatched"), { results: [] }],
+    ] as const) {
+      expect(result).toMatchObject(expected);
+      expect(result).not.toHaveProperty("warning", expect.stringContaining("sessions_list"));
+    }
+
+    expect(echo).toHaveProperty("warning", expect.stringContaining("sessions_list"));
+    const { warning } = echo as { warning: string };
+    expect(warning).toMatch(/this (?:chat|session|conversation)|current/i);
+    expect(warning).toMatch(/earlier|prior|past|previous|other/i);
+    expect(warning).toMatch(/specific|topic|distinctive|keywords/i);
+    expect(warning).toContain("sessions_history");
+  });
+});
 
 const paletteScope = {
   configuredAgentsOnly: true,

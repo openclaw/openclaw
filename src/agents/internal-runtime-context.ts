@@ -96,10 +96,10 @@ export function projectRuntimeContextFragments(
 }
 
 /**
- * Conversation data a stored carrier holds: its producer fragments, or the blocks of a
- * projected system update. Other carrier forms yield none.
+ * Fragments a stored carrier holds: its producer fragments, or the blocks of a projected
+ * system update. Other carrier forms yield none.
  */
-export function readRuntimeContextConversationData(message: unknown): string[] {
+export function readRuntimeContextFragments(message: unknown): RuntimeContextFragment[] {
   if (
     typeof message !== "object" ||
     message === null ||
@@ -109,24 +109,24 @@ export function readRuntimeContextConversationData(message: unknown): string[] {
   }
   const fragments = Reflect.get(Reflect.get(message, "details") ?? {}, "fragments");
   if (Array.isArray(fragments)) {
-    return fragments.flatMap((fragment: Partial<RuntimeContextFragment>) =>
-      fragment?.kind === "conversation-data" && typeof fragment.text === "string"
-        ? [fragment.text]
-        : [],
+    return fragments.filter(
+      (fragment: Partial<RuntimeContextFragment>): fragment is RuntimeContextFragment =>
+        typeof fragment?.kind === "string" && typeof fragment.text === "string",
     );
   }
   const content = Reflect.get(message, "content");
   if (typeof content !== "string") {
     return [];
   }
-  // Projected blocks are a label line plus one JSON string literal, which has no raw newline.
-  return content.split("\n\n").flatMap((block) => {
+  // Projected data blocks are a label line plus one JSON string literal, which has no raw
+  // newline. Other blocks are read as instruction text (a heartbeat block keeps its label).
+  return content.split("\n\n").flatMap((block): RuntimeContextFragment[] => {
     if (!block.startsWith(CONVERSATION_DATA_LABEL)) {
-      return [];
+      return [{ kind: "runtime-instruction", text: block }];
     }
     try {
       const text: unknown = JSON.parse(block.slice(CONVERSATION_DATA_LABEL.length));
-      return typeof text === "string" ? [text] : [];
+      return typeof text === "string" ? [{ kind: "conversation-data", text }] : [];
     } catch {
       return [];
     }

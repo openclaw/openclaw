@@ -107,6 +107,31 @@ it("finishes the answer after reconnecting during an unseen tool call", async ()
   expect(h.updates()).toEqual([text, "\n\nThe file", " names two colors."]);
 });
 
+it("delivers the answer after disconnecting partway through narration", async () => {
+  const { runId } = h;
+  const narration = "Reading the file.";
+  const answer = "The file names two colors.";
+  await h.chat("Reading");
+  h.agent.handleGatewayDisconnect("closed");
+  const events = [{ runId, stream: "tool", data: { phase: "start", bufferEnd: narration.length } }];
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history"
+      ? { inFlightRun: { runId, text: narration + "\n\nThe file", events } }
+      : { status: "timeout" },
+  );
+  h.agent.handleGatewayReconnect();
+  await expect(h.finish(answer)).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Reading", answer]);
+});
+
+it("ignores an incompatible final when a live tool offset exceeds the displayed text", async () => {
+  await h.chat("Earlier answer.");
+  await h.tool("read", "start", 40);
+  await h.tool("read", "result");
+  await expect(h.finish("Rewritten answer.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Earlier answer.", ...readUpdates]);
+});
+
 it("streams preamble-only snapshots once per item before the tool", async () => {
   const pending = [
     h.preamble("first", "Checking"),

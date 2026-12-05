@@ -308,6 +308,7 @@ export async function buildBrowserGatewayConnectPlan({
           "model-selection-policy",
           "model-wait-status",
           "question-form-message",
+          "question-requester-session",
           ...(!isNativeMobileHost() ? ["ui-agent-github-settings", "ui-commands"] : []),
           "ultrafast",
           "usage-refreshing",
