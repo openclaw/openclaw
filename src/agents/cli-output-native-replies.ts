@@ -101,7 +101,7 @@ export function createClaudeNativeReplies(
       externalId: string | undefined,
     ) {
       if (!isRecord(record.message)) {
-        return false;
+        return undefined;
       }
       // Deltas can arrive before their first identified snapshot. Naming that
       // message must not move its boundary past the text already on screen.
@@ -111,17 +111,17 @@ export function createClaudeNativeReplies(
         start(record.message.id);
       }
       if (!sessionId || !externalId) {
-        return false;
+        return undefined;
       }
       const reply = claudeNativeReply(record, sessionId, externalId);
       if (!reply) {
-        return false;
+        return undefined;
       }
       callbacks.onNativeReply?.(reply);
       if (callbacks.onNativeReplyRejected) {
         ids.add(externalId);
       }
-      return true;
+      return { reply, start: textStart };
     },
     reject(text: string) {
       rejectedAt = textStart;

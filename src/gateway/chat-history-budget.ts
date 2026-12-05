@@ -16,6 +16,7 @@ import {
   stringifyJsonWithUtf8Bytes,
 } from "../infra/json-utf8-bytes.js";
 import { logLargePayload } from "../logging/diagnostic-payload.js";
+import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import { SerializedJsonArray, SerializedJsonField } from "./serialized-json.js";
@@ -201,6 +202,63 @@ export function reportOmittedChatHistory(params: {
   return omittedCount;
 }
 
+/** A live native row can arrive in history before the canonical run row commits. */
+function deliveredNativePrefix(
+  snapshot: InFlightRunSnapshot,
+  page: unknown[] | SerializedJsonArray,
+) {
+  const receipts = new Map<string, { session: string; end: number }>();
+  for (const event of snapshot.events ?? []) {
+    const { nativeReplyId, cliSessionId, nativeReplyEnd } = event.data;
+    if (
+      event.stream === "assistant" &&
+      typeof nativeReplyId === "string" &&
+      typeof cliSessionId === "string" &&
+      typeof nativeReplyEnd === "number" &&
+      nativeReplyEnd <= snapshot.text.length
+    ) {
+      receipts.set(nativeReplyId, { session: cliSessionId, end: nativeReplyEnd });
+    }
+  }
+  if (!receipts.size) {
+    return undefined;
+  }
+  let end = 0;
+  const indices: number[] = [];
+  for (const [index, message] of (page instanceof SerializedJsonArray
+    ? page.materialize()
+    : page
+  ).entries()) {
+    const row = asOptionalRecord(message);
+    const meta = asOptionalRecord(row?.["__openclaw"]);
+    if (
+      row?.role !== "assistant" ||
+      meta?.importedFrom !== "claude-cli" ||
+      typeof meta.externalId !== "string"
+    ) {
+      continue;
+    }
+    const receipt = receipts.get(meta.externalId);
+    if (!receipt || receipt.session !== meta.cliSessionId || receipt.end <= end) {
+      continue;
+    }
+    const text = extractAssistantPhaseText(message);
+    if (text && snapshot.text.slice(end, receipt.end) === (end ? "\n\n" : "") + text) {
+      indices.push(index);
+      end = receipt.end;
+    }
+  }
+  return indices.length
+    ? {
+        wire: {
+          textFromMessage: indices.length === 1 ? indices[0] : indices,
+          text: snapshot.text.slice(end),
+        },
+        source: undefined,
+      }
+    : undefined;
+}
+
 function evictedPreamble(
   snapshot: InFlightRunSnapshot,
   retained: number,
@@ -269,7 +327,8 @@ export function boundInFlightRunSnapshotForChatHistory(
   const retried = params.preambleSource
     ? evictedPreamble(params.snapshot, 0, params.messages, params.preambleSource)
     : undefined;
-  const full = retried ? { ...params.snapshot, ...retried.wire } : params.snapshot;
+  const delivered = deliveredNativePrefix(params.snapshot, params.messages) ?? retried;
+  const full = delivered ? { ...params.snapshot, ...delivered.wire } : params.snapshot;
   if (retainIfWithinBudget(full)) {
     return reply();
   }
@@ -311,7 +370,7 @@ export function boundInFlightRunSnapshotForChatHistory(
   let completeTail = !params.snapshot.text;
   if (params.snapshot.text) {
     const preamble =
-      retried ?? evictedPreamble(params.snapshot, bounded.events?.length ?? 0, params.messages);
+      delivered ?? evictedPreamble(params.snapshot, bounded.events?.length ?? 0, params.messages);
     if (!preamble) {
       completeTail = retainIfWithinBudget({ ...bounded, text: params.snapshot.text });
     } else if (retainIfWithinBudget({ ...bounded, ...preamble.wire })) {
