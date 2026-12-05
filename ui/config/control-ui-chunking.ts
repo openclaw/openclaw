@@ -538,9 +538,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/markdown-live.ts":
     case "ui/src/components/markdown-streaming.ts":
     case "ui/src/components/markdown-tokens.ts":
-      // Media and live events load before text streams. Keep repair behind its
-      // existing lazy owner so those readers do not fetch the streaming parser.
-      return "chat-streaming-runtime";
+      // Only live Chat uses these; static Markdown still loads its own parser.
+      return "chat-transcript-runtime";
     case "ui/src/styles/session-panel-rail.css":
       // Inline consumers keep their text; the raw sheet shares the cross-route style group.
       return /[?&]inline(?:[=&]|$)/u.test(id) ? "session-panel-rail-inline" : undefined;
@@ -579,7 +578,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     return "markdown-highlight-runtime";
   }
   if (moduleIdIncludesPackage(id, "remend")) {
-    return "chat-streaming-runtime";
+    return "chat-transcript-runtime";
   }
   if (
     moduleIdIncludesPackage(id, "dompurify") ||
