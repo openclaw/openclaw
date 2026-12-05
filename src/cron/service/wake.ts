@@ -251,11 +251,13 @@ export async function wake(
       nextChanceMs = Math.min(nextChanceMs, runAtMs);
       continue;
     } else {
+      if (candidate.schedule.kind !== "cron") {
+        // An interval's next run depends on when its pending slot settles.
+        nextChanceMs = Math.min(nextChanceMs, runAtMs);
+        continue;
+      }
       const next = computeJobNextRunAtMs(candidate, pendingMs);
-      nextChanceMs = Math.min(
-        nextChanceMs,
-        candidate.schedule.kind === "cron" ? (next ?? Infinity) : runAtMs,
-      );
+      nextChanceMs = Math.min(nextChanceMs, next ?? Infinity);
       if (
         next === undefined ||
         next > confirmedAtMs ||
