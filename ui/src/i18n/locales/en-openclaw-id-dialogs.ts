@@ -55,7 +55,8 @@ const enOpenClawIdDialogs = {
     welcomeAskName: "What should people here call you?",
     welcomeName: "Your name",
     welcomeSkip: "Skip for now",
-    welcomeNameFailed: "Your name was not saved. Try again.",
+    welcomeNameFailed:
+      "OpenClaw couldn’t confirm that it saved your name. Select Continue to try again, or choose Skip for now.",
     welcomeAskPhoto: "Nice to meet you, {name}. Want to add a photo?",
     welcomePhoto: "Upload photo",
     welcomePhotoSkip: "Not now",

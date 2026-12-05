@@ -54,6 +54,19 @@ suite.define(() => {
             presenceUsers: [{ id: "profile-member", name: "sam.rivera", self: true }],
           };
           const gateway = await installMockGateway(page, scenario, {
+            // Hold the first reply and model a local send exception after dispatch.
+            afterInitScript: `
+              (() => {
+                const send = WebSocket.prototype.send;
+                WebSocket.prototype.send = function (frame) {
+                  send.call(this, frame);
+                  if (JSON.parse(frame).method === "users.setDisplayName") {
+                    WebSocket.prototype.send = send;
+                    throw new TypeError("Synthetic transport exception after dispatch");
+                  }
+                };
+              })();
+            `,
             requestHandlers: {
               "users.setDisplayName": (input) => ({
                 profile: {
@@ -132,11 +145,29 @@ suite.define(() => {
           await capture("1-ask-name");
           // Listening early turns on chooser interception well before the keypress that needs it.
           page.on("filechooser", () => {});
+          const nameTarget = { profileId: "profile-member", displayName: "Sam Rivera" };
+          await gateway.deferNext("users.setDisplayName", nameTarget);
           await name.fill("Sam Rivera");
           await name.press("Enter");
-          await gateway.waitForRequest("users.setDisplayName", {
-            match: { profileId: "profile-member", displayName: "Sam Rivera" },
+          const firstNameRequest = await gateway.waitForRequest("users.setDisplayName", {
+            match: nameTarget,
           });
+          const nameError = step.getByRole("alert");
+          await nameError.waitFor();
+          expect
+            .soft(await nameError.textContent())
+            .toBe(
+              "OpenClaw couldn’t confirm that it saved your name. Select Continue to try again, or choose Skip for now.",
+            );
+          expect(await name.inputValue()).toBe("Sam Rivera");
+          expect(await skip.isEnabled()).toBe(true);
+          expect(await gateway.getRequests("users.setDisplayName")).toHaveLength(1);
+          await proceed.click();
+          const secondNameRequest = await gateway.waitForRequest("users.setDisplayName", {
+            after: 1,
+            match: nameTarget,
+          });
+          expect(secondNameRequest.id).not.toBe(firstNameRequest.id);
           await step.getByText("Nice to meet you, Sam Rivera. Want to add a photo?").waitFor();
           expect(await composer.count()).toBe(0);
 
@@ -192,7 +223,7 @@ suite.define(() => {
               "OpenClaw couldn’t confirm that it saved your photo. Choose Upload photo to try again, or select Not now.",
             );
           expect(await gateway.getRequests("users.setAvatar")).toHaveLength(1);
-          expect(await gateway.getRequests("users.setDisplayName")).toHaveLength(1);
+          expect(await gateway.getRequests("users.setDisplayName")).toHaveLength(2);
           expect(await upload.isEnabled()).toBe(true);
 
           if (viewport.width === 390) {
