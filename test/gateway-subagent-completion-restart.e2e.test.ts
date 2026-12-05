@@ -394,6 +394,7 @@ it
     };
     // A resumed child's run takes over its record under the resumed run's id.
     const readChildRun = () => {
+      assert(childKey);
       const db = openNodeSqliteDatabase(path.join(instance.stateDir, "state", "openclaw.sqlite"), {
         readOnly: true,
       });
