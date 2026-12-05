@@ -1557,9 +1557,10 @@ const enSettings = {
       gitDiverged: "Diverged · {ahead} ahead, {behind} behind",
       gitFetchFailed: "Couldn’t check the update source. Try again.",
       gitNoUpstream: "No tracked upstream is configured",
-      gitComparisonFailed: "Could not compare this checkout with its tracked upstream",
+      gitComparisonFailed:
+        "OpenClaw couldn’t compare the installed version with its Git update source.",
       checking: "Checking for updates…",
-      checkRequired: "Check for updates successfully before starting an update.",
+      checkRequired: "Select Check for updates when available. The check must succeed first.",
       updating: "Updating…",
       attemptedAt: "Attempted",
       beforeUpdate: "Before update",
