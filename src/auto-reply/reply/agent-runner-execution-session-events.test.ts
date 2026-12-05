@@ -17,6 +17,7 @@ import {
 } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
@@ -152,6 +153,79 @@ describe("ordinary session event execution", () => {
       }
       if (runtime === "cli") {
         expect(staticPrompts).toEqual(Array(2).fill("Stable shared session instructions"));
+      }
+    },
+  );
+
+  it.for(["embedded", "cli"] as const)(
+    "does not offer NO_REPLY to a subagent exec wake in the %s turn, which must return a result",
+    async (runtime) => {
+      const followupRun = createFollowupRun({
+        sessionKey: "agent:main:subagent:child",
+        messageProvider: "webchat",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      });
+      if (runtime === "cli") {
+        useCliFallback(followupRun);
+      }
+      const prompts: string[] = [];
+      const inspect = async (params: RunEmbeddedAgentInternalParams | RunCliAgentParams) => {
+        prompts.push(params.prompt);
+        return { payloads: [{ text: "done" }], meta: {} };
+      };
+      state.runEmbeddedAgentMock.mockImplementation(inspect);
+      state.runCliAgentMock.mockImplementation(inspect);
+
+      const result = await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun }),
+        commandBody: "Exec completed (job-5678, code 0) :: build ok",
+      });
+
+      expect(result.outcome).toMatchObject({ kind: "settled", status: "ok" });
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain("[OpenClaw exec completion]");
+      expect(prompts[0]).toContain("requested results not yet delivered");
+      expect(prompts[0]).toContain("must end with a visible result");
+      expect(prompts[0]).not.toContain("NO_REPLY");
+    },
+  );
+
+  it.each([
+    { steered: false, offersSilence: true },
+    { steered: true, offersSilence: false },
+  ])(
+    "offers NO_REPLY to a main-chat exec wake only when no person is owed a result (steered=$steered)",
+    async ({ steered, offersSilence }) => {
+      const followupRun = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+      });
+      const { replyOperation } = createMockReplyOperation();
+      if (steered) {
+        // A person's message already joined this operation and is owed an answer.
+        markReplyOperationUserReplyAccepted(replyOperation, "result-required");
+      }
+      const prompts: string[] = [];
+      state.runEmbeddedAgentMock.mockImplementation(
+        async (params: RunEmbeddedAgentInternalParams) => {
+          prompts.push(params.prompt);
+          return { payloads: [{ text: "done" }], meta: {} };
+        },
+      );
+
+      await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun, replyOperation }),
+        commandBody: "Exec completed (job-9012, code 0) :: build ok",
+      });
+
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain("[OpenClaw exec completion]");
+      if (offersSilence) {
+        expect(prompts[0]).toContain("reply NO_REPLY only");
+      } else {
+        expect(prompts[0]).toContain("must end with a visible result");
+        expect(prompts[0]).not.toContain("NO_REPLY");
       }
     },
   );
