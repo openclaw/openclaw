@@ -145,6 +145,17 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
     const fence = candidateFence?.reopenLine ? candidateFence : null;
     const charLimit = maxChars - (fence ? fence.closeLine.length + 1 : 0);
     const lineLimit = Math.max(1, maxLines - (fence ? 1 : 0));
+    // Prefer a line boundary over filling the remaining budget. Without this the segment
+    // limit below cuts inside the line, which splits table rows and their header apart.
+    if (current) {
+      const wholeEnd = lineStart + line.length;
+      if (
+        !fits({ start: current.start, end: wholeEnd }) &&
+        fits({ start: lineStart, end: wholeEnd })
+      ) {
+        current = flush(current);
+      }
+    }
     const content = current ? raw(current) : (ranges.fenceAt(consumed)?.reopenLine ?? "");
     // An original closer consumes its reservation; splitting it first would turn markers into code.
     const segmentLimit =
