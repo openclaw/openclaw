@@ -298,7 +298,7 @@ export class NodeWorkerChildLifecycle {
         adapter,
         buildRoutedNodeWorkerProcessTurn(
           descriptor,
-          active.idleRetention,
+          active.idleRetention === true,
           params.assertWorkspaceCurrent,
         ),
       );
