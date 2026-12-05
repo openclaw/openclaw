@@ -7,7 +7,10 @@
 // retired registry refuse every call instead, so a retired registry re-admits before construction.
 import { isPreparedModelRuntimePluginLifecycleFailure } from "../agents/prepared-model-runtime-admission-errors.js";
 import { isPluginReloadingError } from "../plugins/plugin-replacement-retry.js";
-import { isPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
+import {
+  capturePluginRegistryLifecycleEpoch,
+  isPluginRegistryActivated,
+} from "../plugins/registry-lifecycle.js";
 import {
   ExpiredPluginRegistryScopeError,
   withPluginRuntimeGatewayRequestScope,
@@ -18,6 +21,15 @@ import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/gener
 // A retired generation never becomes current again, so a grant re-admits once and stays out.
 const retiredGrantScopes = new WeakSet<PluginRuntimeGatewayRequestScope>();
 
+// A replaced generation loses its epoch at once, but counts as retired only after its last turn.
+function isReplacedGeneration(registry: PluginRuntimeGatewayRequestScope["pluginRegistry"]) {
+  return (
+    registry !== undefined &&
+    isPluginRegistryActivated(registry) &&
+    capturePluginRegistryLifecycleEpoch(registry) === undefined
+  );
+}
+
 /** Runs grant work in its request scope, outside its plugin generation once that retired. */
 export function runInMcpGrantRequestScope<T>(
   scope: PluginRuntimeGatewayRequestScope,
@@ -25,7 +37,9 @@ export function runInMcpGrantRequestScope<T>(
 ): T {
   return withPluginRuntimeGatewayRequestScope(
     scope,
-    retiredGrantScopes.has(scope) ? () => runOutsidePluginRuntimeGenerationScope(run) : run,
+    retiredGrantScopes.has(scope) || isReplacedGeneration(scope.pluginRegistry)
+      ? () => runOutsidePluginRuntimeGenerationScope(run)
+      : run,
   );
 }
 
@@ -40,10 +54,6 @@ export async function resolveInMcpGrantRequestScope<T>(
   signal: AbortSignal,
 ): Promise<T> {
   try {
-    const registry = retiredGrantScopes.has(scope) ? undefined : scope.pluginRegistry;
-    if (registry && isPluginRegistryRetired(registry)) {
-      retiredGrantScopes.add(scope);
-    }
     return await runInMcpGrantRequestScope(scope, resolve);
   } catch (error) {
     if (

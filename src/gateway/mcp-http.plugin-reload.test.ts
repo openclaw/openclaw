@@ -16,9 +16,11 @@ import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getPluginInstance, type PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { isPluginRegistryRetired, supersedePluginRegistry } from "../plugins/registry-lifecycle.js";
 import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
+  stageActivePluginRegistry,
   waitForPluginRegistryRetirement,
 } from "../plugins/runtime.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
@@ -215,13 +217,17 @@ function writeProbePlugin(bundledDir: string, id: string, tool: string) {
 }
 
 // A reload either replaces the run's plugin (its old instance fails) or leaves it loaded (its
-// old registry handle only refuses callbacks); both retire the run's generation.
-it.for(["disposes", "keeps"] as const)(
-  "keeps a run-bound grant's tools working after a plugin reload retires its generation (%s the old instance)",
+// old registry handle only refuses callbacks). Both replace the run's generation, which counts as
+// retired only once its last turn ends.
+it.for(["disposes", "keeps", "keeps, with turns still running on,"] as const)(
+  "keeps a run-bound grant's tools working after a plugin reload replaces its generation (%s the old instance)",
   (variant, { signal }) => expectGrantToolsAfterReload(variant, signal),
 );
 
-function expectGrantToolsAfterReload(variant: "disposes" | "keeps", signal: AbortSignal) {
+function expectGrantToolsAfterReload(
+  variant: "disposes" | "keeps" | "keeps, with turns still running on,",
+  signal: AbortSignal,
+) {
   return fixtureLifetime.run(async () => {
     const root = fixtureLifetime.createTempDir("mcp-grant-generation-");
     const bundledDir = path.join(root, "bundled");
@@ -258,7 +264,12 @@ function expectGrantToolsAfterReload(variant: "disposes" | "keeps", signal: Abor
         }
         return { pluginRegistry, metadataSnapshot, reloaded };
       });
-      setActivePluginRegistry(generation.pluginRegistry);
+      if (variant === "keeps, with turns still running on," && reload?.previousRegistry) {
+        stageActivePluginRegistry(generation.pluginRegistry, null, "default");
+        supersedePluginRegistry(reload.previousRegistry);
+      } else {
+        setActivePluginRegistry(generation.pluginRegistry);
+      }
       hooks.initializeGlobalHookRunner(generation.pluginRegistry);
       return generation;
     };
@@ -315,7 +326,10 @@ function expectGrantToolsAfterReload(variant: "disposes" | "keeps", signal: Abor
             replacePluginIds: [],
           });
           expect(next.reloaded).toBe(original.reloaded);
-          await waitForPluginRegistryRetirement(original.pluginRegistry);
+          if (variant === "keeps") {
+            await waitForPluginRegistryRetirement(original.pluginRegistry);
+          }
+          expect(isPluginRegistryRetired(original.pluginRegistry)).toBe(variant === "keeps");
         }
 
         // The unrelated plugin's tool and the reloaded plugin's tool both keep working,
