@@ -650,7 +650,7 @@ describe("approved OpenClaw ID account menu", () => {
         status: { state: "keys_refused", key: "endpoint", reason: "key_mismatch" },
       }),
     );
-    expect(endpointRefused.text).toContain("Remote access is off");
+    expect(endpointRefused.text).toContain("Remote access is off: a key file has the wrong key");
     expect(endpointRefused.labels).toContain("Unlink from OpenClaw ID");
     const superseded = menu(status({ link: linked }), {
       state: "failed",

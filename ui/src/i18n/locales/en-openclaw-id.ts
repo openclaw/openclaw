@@ -131,7 +131,7 @@ const enOpenClawId = {
     unlinkFromOpenClawId: "Unlink from OpenClaw ID",
     keyRecoverySignIn: "Sign in with OpenClaw ID from the account menu, then move to new keys.",
     keysMissing: "Remote access is off: a key file is missing",
-    keysMismatch: "Remote access is off: a key file doesn't match",
+    keysMismatch: "Remote access is off: a key file has the wrong key",
     keysRefusedDetail:
       "Restore the original key files and restart, or move this claw to new keys with your recovery kit.",
     bindingSuperseded: "Newer keys are in use for this claw",
