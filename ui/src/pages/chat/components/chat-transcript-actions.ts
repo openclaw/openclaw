@@ -64,7 +64,7 @@ export function createTranscriptActions(
       ? (entryId) => context.actions?.onRewindMessage?.(entryId) ?? false
       : undefined,
     loadFullAssistantMessage: props.loadFullAssistantMessage
-      ? async (request) => context.actions?.loadFullAssistantMessage?.(request)
+      ? async (request, signal) => context.actions?.loadFullAssistantMessage?.(request, signal)
       : undefined,
     personActivity: props.personActivity
       ? {

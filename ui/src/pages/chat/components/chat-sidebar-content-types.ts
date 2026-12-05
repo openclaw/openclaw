@@ -150,6 +150,7 @@ type SidebarFullMessageRequest = {
 
 export type SidebarFullMessageLoader = (
   request: SidebarFullMessageRequest,
+  signal?: AbortSignal,
 ) => Promise<Partial<ChatMessageGetResult> | null | undefined>;
 
 type MarkdownSidebarContent = {

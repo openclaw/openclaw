@@ -134,7 +134,9 @@ export function createSidebarFullMessageLoader(
   if (cache.load) {
     return cache.load;
   }
-  cache.load = async (request) => {
+  cache.load = async (request, signal) => {
+    // A cached body must not revive a reader whose navigation already retired.
+    signal?.throwIfAborted();
     if (!state.client || !state.connected) {
       return null;
     }
@@ -176,6 +178,7 @@ export function createSidebarFullMessageLoader(
         messageId: request.messageId,
         maxChars,
       },
+      { signal },
     );
     if (
       !state.connected ||

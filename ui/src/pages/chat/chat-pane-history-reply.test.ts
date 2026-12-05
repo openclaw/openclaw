@@ -475,3 +475,139 @@ it("reports a historical original with no display text as unavailable", async ()
   expect(state.chatMessages).toBe(messages);
   expect(request).toHaveBeenCalledOnce();
 });
+
+const cappedOriginal = {
+  ...message,
+  content: "Original preview",
+  __openclaw: { id: sourceId, truncated: true, reason: "display-cap" },
+};
+
+it.each(["historical", undefined])(
+  "opens the bounded full original outside residency for origin %s",
+  async (historyOrigin) => {
+    const request = vi.fn(async (method: string) =>
+      method === "chat.history"
+        ? { ...page([cappedOriginal]), historyOrigin, sessionId: "reply-session" }
+        : { ok: true, message },
+    );
+    const { pane, state } = fixture(request);
+    const messages = state.chatMessages;
+    const pagination = state.chatHistoryPagination;
+    const cache = [...state.chatMessagesBySession];
+    const open = vi.spyOn(state, "handleOpenSidebar");
+    await pane.openReplyMessage(sourceId);
+    expect(open).toHaveBeenCalledExactlyOnceWith({ kind: "markdown", content: "Original answer" });
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "chat.history",
+      "chat.message.get",
+    ]);
+    expect(request).toHaveBeenLastCalledWith(
+      "chat.message.get",
+      expect.objectContaining({
+        messageId: sourceId,
+        sessionId: "reply-session",
+        maxChars: 500_000,
+      }),
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(state.chatMessages).toBe(messages);
+    expect(state.chatHistoryPagination).toBe(pagination);
+    expect([...state.chatMessagesBySession]).toEqual(cache);
+  },
+);
+
+it.each([{ ok: false, unavailableReason: "not_found" }, undefined])(
+  "reports an unavailable full original without admitting its preview: %j",
+  async (full) => {
+    const request = vi.fn(async (method: string) =>
+      method === "chat.history"
+        ? { ...page([cappedOriginal]), historyOrigin: "historical", sessionId: "reply-session" }
+        : full,
+    );
+    const { pane, state } = fixture(request);
+    const messages = state.chatMessages;
+    const open = vi.spyOn(state, "handleOpenSidebar");
+    await pane.openReplyMessage(sourceId);
+    expect(state.lastError).toBe("The original message is unavailable.");
+    expect(open).not.toHaveBeenCalled();
+    expect(state.chatMessages).toBe(messages);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "chat.history",
+      "chat.message.get",
+    ]);
+  },
+);
+
+it("aborts an unanswered full-original read when its pane navigation retires", async () => {
+  const response = createDeferred<{ ok: boolean; message: typeof message }>();
+  let signal: AbortSignal | undefined;
+  const request = vi.fn((method: string, _params: unknown, options?: { signal?: AbortSignal }) => {
+    if (method === "chat.history") {
+      return { ...page([cappedOriginal]), historyOrigin: "historical", sessionId: "reply-session" };
+    }
+    signal = options?.signal;
+    const abort = () => response.reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    return response.promise.finally(() => signal?.removeEventListener("abort", abort));
+  });
+  const { pane, state } = fixture(request);
+  const open = vi.spyOn(state, "handleOpenSidebar");
+  const navigation = pane.openReplyMessage(sourceId);
+  let settled = false;
+  void navigation.finally(() => {
+    settled = true;
+  });
+  try {
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(signal).toBeInstanceOf(AbortSignal);
+    pane.resetOlderMessagesViewport();
+    expect(signal?.aborted).toBe(true);
+    await vi.waitFor(() => expect(settled).toBe(true));
+    expect(open).not.toHaveBeenCalled();
+    expect(state.lastError).toBeNull();
+  } finally {
+    response.resolve({ ok: true, message });
+    await navigation;
+  }
+});
+
+it.each([
+  {
+    name: "a capped field",
+    parts: [
+      {
+        ...cappedOriginal,
+        __openclaw: { ...cappedOriginal.__openclaw, truncatedField: "content" },
+      },
+    ],
+  },
+  {
+    name: "a stream segment",
+    parts: [
+      {
+        ...cappedOriginal,
+        openclawStreamFallback: {
+          source: "segment",
+          itemId: "part",
+          replacementText: "Original preview",
+          startLine: 0,
+          endLine: 0,
+        },
+      },
+    ],
+  },
+  { name: "multiple parts", parts: [cappedOriginal, cappedOriginal] },
+])("keeps $name in the selected source read", async ({ parts }) => {
+  const request = vi.fn().mockResolvedValue({
+    ...page(parts),
+    historyOrigin: "historical",
+    sessionId: "reply-session",
+  });
+  const { pane } = fixture(request);
+  await pane.openReplyMessage(sourceId);
+  expect(request).toHaveBeenCalledExactlyOnceWith(
+    "chat.history",
+    expect.objectContaining({ messageId: sourceId, limit: 1 }),
+    { signal: expect.any(AbortSignal) },
+  );
+});

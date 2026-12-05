@@ -3,6 +3,14 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { TranscriptHistoryInput } from "./chat-scroll-input.ts";
 
+class TestTouchEvent extends Event {
+  readonly touches: Array<{ clientX: number; clientY: number }>;
+  constructor(type: string, y: number | number[], x = 0) {
+    super(type, { bubbles: true });
+    this.touches = (Array.isArray(y) ? y : [y]).map((clientY) => ({ clientX: x, clientY }));
+  }
+}
+
 afterEach(() => {
   document.body.replaceChildren();
   vi.unstubAllGlobals();
@@ -79,18 +87,15 @@ it("uses the canonical native-key contract in both directions", () => {
   const direct = inputFixture();
   expect(direct.read(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }))).toBe(1);
   expect(direct.read(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }))).toBe(-1);
+  expect(direct.read(new KeyboardEvent("keydown", { key: " ", bubbles: true }))).toBe(1);
+  expect(
+    direct.read(new KeyboardEvent("keydown", { key: " ", shiftKey: true, bubbles: true })),
+  ).toBe(-1);
   const native = inputFixture(document.createElement("input"));
   expect(native.read(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))).toBe(0);
 });
 
 it("reads vertical touch intent in both directions and retires it on reset or end", () => {
-  class TestTouchEvent extends Event {
-    readonly touches: Array<{ clientX: number; clientY: number }>;
-    constructor(type: string, y: number | number[], x = 0) {
-      super(type, { bubbles: true });
-      this.touches = (Array.isArray(y) ? y : [y]).map((clientY) => ({ clientX: x, clientY }));
-    }
-  }
   vi.stubGlobal("TouchEvent", TestTouchEvent);
   const { read, input } = inputFixture();
   for (const dy of [-12, 12]) {
@@ -120,6 +125,29 @@ it("reads vertical touch intent in both directions and retires it on reset or en
   expect(input.readBoundaryDirection(new KeyboardEvent("keydown", { key: "End" }), 0, null)).toBe(
     0,
   );
+});
+
+it.each([-1, 1] as const)("chains nested touch only at its uncontained edge: %i", (direction) => {
+  vi.stubGlobal("TouchEvent", TestTouchEvent);
+  const nested = document.createElement("div");
+  nested.style.overflowY = "auto";
+  Object.defineProperties(nested, {
+    clientHeight: { value: 100 },
+    scrollHeight: { value: 200 },
+  });
+  const { read } = inputFixture(nested);
+  const swipe = () => {
+    read(new TestTouchEvent("touchstart", 100));
+    return read(new TestTouchEvent("touchmove", 100 - direction * 12));
+  };
+  nested.scrollTop = direction < 0 ? 100 : 0;
+  expect(swipe()).toBe(0);
+  nested.scrollTop = direction < 0 ? 0 : 100;
+  expect(swipe()).toBe(direction);
+  for (const overscroll of ["contain", "none"]) {
+    nested.style.overscrollBehaviorY = overscroll;
+    expect(swipe()).toBe(0);
+  }
 });
 
 it.each([-1, 1] as const)(

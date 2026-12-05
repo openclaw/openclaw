@@ -6,13 +6,16 @@ import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
+import { createTranscriptActions } from "./components/chat-transcript-actions.ts";
+import { threadProps } from "./components/chat-transcript.test-support.ts";
 
 const messageRequest = { sessionKey: "agent:main:example", messageId: "answer" };
 const result = { ok: true, message: { role: "assistant", content: "The full answer" } };
 
 function fixture(request = vi.fn().mockResolvedValue(result)) {
   const client = createGatewayBrowserClientFixture({
-    request: (method, params) => (method === "chat.message.get" ? request(method, params) : {}),
+    request: (method, params, options) =>
+      method === "chat.message.get" ? request(method, params, options) : {},
   });
   const { pane, state, context } = createRefreshChatPane(client);
   state.sessionKey = messageRequest.sessionKey;
@@ -28,11 +31,62 @@ function fixture(request = vi.fn().mockResolvedValue(result)) {
   context.gateway.snapshot.selfUser = { id: "alice", name: "Alice" };
   const load = () => createSidebarFullMessageLoader(state, context.gateway)!;
   const expectRead = (input: typeof messageRequest & { sessionId?: string }) =>
-    expect(request).toHaveBeenLastCalledWith("chat.message.get", { ...input, maxChars: 500_000 });
+    expect(request).toHaveBeenLastCalledWith(
+      "chat.message.get",
+      { ...input, maxChars: 500_000 },
+      { signal: undefined },
+    );
   return { pane, state, context, session, load, request, expectRead };
 }
 
 describe("explicit full-message reads", () => {
+  it("cancels only the retired reader through retained actions and caches the surviving read", async () => {
+    const responses = [createDeferred<typeof result>(), createDeferred<typeof result>()];
+    const request = vi.fn(
+      (_method: string, _params: unknown, options?: { signal?: AbortSignal }) => {
+        const response = responses[request.mock.calls.length - 1]!;
+        const signal = options?.signal;
+        const abort = () => response.reject(signal?.reason);
+        signal?.addEventListener("abort", abort, { once: true });
+        return response.promise.finally(() => signal?.removeEventListener("abort", abort));
+      },
+    );
+    const { load } = fixture(request);
+    const context: Parameters<typeof createTranscriptActions>[0] = {};
+    const actions = createTranscriptActions(
+      context,
+      threadProps("full-message", messageRequest.sessionKey, [], {
+        loadFullAssistantMessage: load(),
+      }),
+    ).actions;
+    const first = new AbortController();
+    const second = new AbortController();
+    const retired = actions.loadFullAssistantMessage!(messageRequest, first.signal);
+    const retiredOutcome = retired.catch((error: unknown) => error);
+    const surviving = actions.loadFullAssistantMessage!(messageRequest, second.signal);
+    try {
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request.mock.calls.map((call) => call[2]?.signal)).toEqual([
+        first.signal,
+        second.signal,
+      ]);
+      const reason = new DOMException("Reader retired", "AbortError");
+      first.abort(reason);
+      expect(await retiredOutcome).toBe(reason);
+      expect(second.signal.aborted).toBe(false);
+      responses[1]!.resolve(result);
+      expect(await surviving).toEqual(result);
+      expect(await actions.loadFullAssistantMessage!(messageRequest)).toEqual(result);
+      expect(request).toHaveBeenCalledTimes(2);
+      const stopped = AbortSignal.abort(reason);
+      await expect(actions.loadFullAssistantMessage!(messageRequest, stopped)).rejects.toBe(reason);
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      responses.forEach((response) => response.resolve(result));
+      await Promise.allSettled([retired, surviving]);
+    }
+  });
+
   it.each(["sharing or config", "role", "scopes"] as const)(
     "rechecks full-message reads after current %s authority changes without rerendering",
     async (change) => {

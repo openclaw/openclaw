@@ -157,11 +157,14 @@ export async function revealOriginalMessage(
           !row?.openclawStreamFallback
         ) {
           const load = createSidebarFullMessageLoader(state, pane.context.gateway);
-          const full = await load?.({
-            ...anchor,
-            sessionKey: state.sessionKey,
-            agentId: scopedAgentIdForSession(state, state.sessionKey),
-          }).catch(() => undefined);
+          const full = await load?.(
+            {
+              ...anchor,
+              sessionKey: state.sessionKey,
+              agentId: scopedAgentIdForSession(state, state.sessionKey),
+            },
+            signal,
+          ).catch(() => undefined);
           if (!currentPassage()) {
             return;
           }

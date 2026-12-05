@@ -13,8 +13,14 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import * as historyWorker from "../../config/sessions/session-history-worker-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import { readRunFailureNotice } from "../../shared/run-failure-notice.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import { serializeGatewayFrame } from "../serialized-json.js";
 import { performGatewaySessionReset } from "../session-reset-service.js";
+import { createRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import {
   expectHistoryError,
   expectHistoryPayload,
@@ -437,3 +443,86 @@ it("validates explicit incognito continuity through actor custody without a nati
     expect(worker).not.toHaveBeenCalled();
   });
 });
+
+it.each([false, true])(
+  "keeps a held failure scoped to its current transcript (serialized: %s)",
+  async (acceptsSerializedJson) => {
+    await withHistoryState(async () => {
+      await captureRuntimeConfigAsyncReader()();
+      const key = "agent:main:held-history-failure";
+      const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+      const previous = await seed("main", key, "previous", "Earlier note");
+      await recordGatewaySessionRunFailure({
+        target: { ...previous, storePath },
+        runId: "held-run",
+        error: "Earlier failure",
+      });
+      const current = await seed("main", key, "current", "Current note");
+      await patchSessionEntryCore(current, () => ({ lastRunId: "held-run", status: "failed" }));
+      await recordGatewaySessionRunFailure({
+        target: { ...current, storePath },
+        runId: "held-run",
+        error: "Current failure",
+      });
+      const hold = Object.assign(createDeferredCore<string | null | undefined>(), {
+        event: {
+          runId: "held-run",
+          sessionId: current.sessionId,
+          seq: 1,
+          ts: 1,
+          stream: "lifecycle" as const,
+          data: { phase: "error" },
+        },
+      });
+      const source = createRpcSourceForTest(
+        { chatFailurePresentation: hold },
+        {
+          ...current,
+          runId: "held-run",
+          storeScope: storePath,
+        },
+      );
+      registerRpcSource("held-run", source);
+      const request = historyRpc(await createHistoryReadContext(), key);
+      const read = async (sessionId?: string) => {
+        const payload = historyPayload(
+          await request(
+            "chat.history",
+            sessionId ? { sessionId, messageId: `${sessionId}-message`, limit: 80 } : { limit: 80 },
+            { acceptsSerializedJson },
+          ),
+        );
+        return JSON.parse(serializeGatewayFrame({ type: "res", payload }).toString()).payload;
+      };
+      try {
+        const held = await read(current.sessionId);
+        expect(held.historyOrigin).toBe("current");
+        expect(held.messages).toContainEqual(expect.objectContaining({ content: "Current note" }));
+        expect(
+          held.messages.map((message: unknown) => readRunFailureNotice(message)).filter(Boolean),
+        ).toEqual([]);
+        expect((await read()).deltaCursor).toBeUndefined();
+        const historical = await read(previous.sessionId);
+        expect(historical.historyOrigin).toBe("historical");
+        expect(
+          historical.messages
+            .map((message: unknown) => readRunFailureNotice(message))
+            .filter(Boolean),
+        ).toEqual([expect.objectContaining({ runId: "held-run" })]);
+        delete source.adapter.chatFailurePresentation;
+        hold.resolve(undefined);
+        const released = await read(current.sessionId);
+        expect(released.historyOrigin).toBe("current");
+        expect(
+          released.messages
+            .map((message: unknown) => readRunFailureNotice(message))
+            .filter(Boolean),
+        ).toEqual([expect.objectContaining({ runId: "held-run" })]);
+        expect((await read()).deltaCursor).toEqual(expect.any(String));
+      } finally {
+        delete source.adapter.chatFailurePresentation;
+        hold.resolve(undefined);
+      }
+    });
+  },
+);
