@@ -78,6 +78,7 @@ function resolveDeliveryReceipt(
 function resolveDeliveredThreadPlacement(
   params: SourceReplyTranscriptMirrorParams,
   currentThreadId: string | undefined,
+  threadAddressing: ReturnType<typeof resolveChannelThreadAddressing>,
 ): SourceReplyThreadPlacement | undefined {
   const receipt = resolveDeliveryReceipt(params);
   if (!receipt) {
@@ -90,7 +91,15 @@ function resolveDeliveredThreadPlacement(
   const deliveredReplyToId = normalizeOptionalString(receipt.replyToId);
   if (deliveredReplyToId) {
     const currentMessageId = normalizeMessageIdValue(params.toolContext?.currentMessageId);
-    return deliveredReplyToId === currentThreadId || deliveredReplyToId === currentMessageId
+    if (deliveredReplyToId === currentThreadId || deliveredReplyToId === currentMessageId) {
+      return "match";
+    }
+    // currentMessageId stays the run's first inbound message after later messages are
+    // steered in. Outside a thread, a quote in a direct chat on an address-threaded
+    // channel stays in that chat, so quoting a steered message is still this source.
+    return !currentThreadId &&
+      params.toolContext?.currentChatType === "direct" &&
+      threadAddressing === "address"
       ? "match"
       : "mismatch";
   }
@@ -102,7 +111,11 @@ function resolveSourceReplyThreadPlacement(
   threadAddressing: ReturnType<typeof resolveChannelThreadAddressing>,
 ): SourceReplyThreadPlacement {
   const currentThreadId = normalizeOptionalString(params.toolContext?.currentThreadTs);
-  const deliveredPlacement = resolveDeliveredThreadPlacement(params, currentThreadId);
+  const deliveredPlacement = resolveDeliveredThreadPlacement(
+    params,
+    currentThreadId,
+    threadAddressing,
+  );
   if (deliveredPlacement) {
     return deliveredPlacement;
   }
