@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import type { ModelProviderConfig } from "../config/types.models.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { restorePreparedSyntheticAuthFacts } from "../plugins/provider-synthetic-auth.js";
 import { discoverModelsFromCapturedSources } from "./agent-model-discovery.js";
 import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "./plugin-model-catalog.js";
 import { AuthStorage } from "./sessions/auth-storage.js";
@@ -61,6 +63,45 @@ it.each(["runtime", "configured"])("keeps a deferred catalog with a current %s k
     expect(registry.getAll()).toEqual([]);
   }
 });
+
+it.each(["llama-cpp", "llama-app"])(
+  "keeps the discovered %s model with provider-owned synthetic auth and no saved key",
+  (provider) => {
+    const workspaceDir = "/fixture/workspace";
+    const baseUrl = "http://127.0.0.1:11600/v1";
+    const config: OpenClawConfig = {
+      models: { providers: { [provider]: { baseUrl, models: [] } } },
+    };
+    // Catalog workers read a closed auth generation. The marker is a prepared
+    // provider fact, not a saved key or a credential borrowed from the catalog.
+    restorePreparedSyntheticAuthFacts(
+      [
+        {
+          providerRef: provider,
+          result: { apiKey: `${provider}-local`, source: "fixture provider auth", mode: "api-key" },
+        },
+      ],
+      [{ config, workspaceDir }],
+    );
+    const registry = readCatalog(AuthStorage.inMemory(), {
+      config,
+      workspaceDir,
+      pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+        plugins: [{ ...catalogOwner, providers: [provider], activation: { onStartup: false } }],
+      }),
+      pluginCatalogs: catalogs({
+        [provider]: {
+          ...generatedProvider,
+          baseUrl,
+          models: [{ id: "qwen2.5-0.5b", name: "Qwen2.5 0.5B", contextWindow: 32768 }],
+        },
+      }),
+    });
+
+    expect(registry.getError()).toBeUndefined();
+    expect(registry.getAll().map((model) => model.id)).toEqual(["qwen2.5-0.5b"]);
+  },
+);
 
 it("preserves authored rows independently of deferred generated membership", () => {
   const registry = readCatalog(AuthStorage.inMemory(), {
