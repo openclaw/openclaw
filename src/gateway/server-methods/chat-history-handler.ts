@@ -632,14 +632,21 @@ export async function handleChatHistoryRequest({
         isCurrentSession &&
         sessionId &&
         boundedInFlightRun &&
-        params.resumeToolEventsForRun &&
-        inFlightRun?.runId === params.resumeToolEventsForRun
+        inFlightRun &&
+        params.resumeToolEventsForRun
       ) {
         const target = captureRuntimeSessionTarget(
           { storePath, physicalPaths: read.physicalPaths },
           { sessionKey: canonicalKey, aliases: [sessionKey], agentId: sessionAgentId },
         );
-        resumeHistoryToolEvents(context, client, inFlightRun.runId, sessionId, target);
+        resumeHistoryToolEvents(
+          context,
+          client,
+          params.resumeToolEventsForRun,
+          inFlightRun.runId,
+          sessionId,
+          target,
+        );
       }
       respond(true, presentHistory(payload));
       return undefined;
