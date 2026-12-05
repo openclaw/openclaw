@@ -69,6 +69,7 @@ import { createTuiPluginApprovalController } from "./tui-plugin-approvals.js";
 import { TuiProcessTerminal } from "./tui-process-terminal.js";
 import { createTuiQuestionController } from "./tui-questions.js";
 import { createSessionActions } from "./tui-session-actions.js";
+import { matchesTuiSessionSelection } from "./tui-session-events.js";
 import { retireTuiPrivateCommandDisplay } from "./tui-session-projection.js";
 import { createTuiRunIdTracker } from "./tui-session-run-coordinator.js";
 import { beginTuiShutdown } from "./tui-shutdown.js";
@@ -544,6 +545,7 @@ async function runTuiUnlocked(
       if (currentAgentId === value) {
         return;
       }
+      chatLog.dismissBtw();
       currentAgentId = value;
       invalidateSessionRunOwnership();
       notifySessionChanged();
@@ -552,6 +554,9 @@ async function runTuiUnlocked(
       return currentSessionKey;
     },
     set currentSessionKey(value: string) {
+      if (!matchesTuiSessionSelection(this, { agentId: currentAgentId, sessionKey: value })) {
+        chatLog.dismissBtw();
+      }
       currentSessionKey = value;
       notifySessionChanged();
     },
