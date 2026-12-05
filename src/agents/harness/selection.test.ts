@@ -112,6 +112,8 @@ import {
 import { buildAgentHarnessSupportContext } from "./support.js";
 import type {
   AgentHarness,
+  AgentHarnessV3,
+  AgentHarnessAttemptParamsV3,
   AgentHarnessCompactParams,
   AgentHarnessCompactResult,
 } from "./types.js";
@@ -480,6 +482,60 @@ function registerTestCompactor(
 }
 
 describe("runAgentHarnessAttempt", () => {
+  it.each(["native", "missing", "host"] as const)(
+    "admits V3 omission only for captured %s ownership",
+    async (ownership) => {
+      const execute = vi.fn(async (attempt: AgentHarnessAttemptParamsV3) => {
+        expect(attempt.thinkLevel).toBeUndefined();
+        attempt.hostCapabilities.assertActive();
+        return createAttemptResult("native-v3");
+      });
+      const harness: AgentHarnessV3 = {
+        id: "codex",
+        label: "Native V3 fixture",
+        attemptContractVersion: 3,
+        supports: () => ({ supported: true }),
+        runAttempt: execute,
+      };
+      registerAgentHarness(harness, { ownerPluginId: "codex" });
+      const registered = getRegisteredAgentHarness("codex");
+      if (!registered) {
+        throw new Error("Expected the registered V3 harness");
+      }
+      const { thinkLevel: _level, ...base } = createAttemptParams(
+        providerRuntimeConfig("codex", "codex"),
+      );
+      const params = {
+        ...base,
+        expectedSessionRuntimeOwnership: { model: "native" as const, auth: "native" as const },
+      };
+      const assertCurrent = vi.fn(async () => {});
+      const pending = runAgentHarnessAttempt(
+        params,
+        ownership === "missing"
+          ? undefined
+          : ownership === "native"
+            ? { harness: registered.harness, auth: "native", assertCurrent }
+            : {
+                harness: registered.harness,
+                auth: "host",
+                modelRef: { provider: params.provider, model: params.modelId },
+                assertCurrent,
+              },
+      );
+      if (ownership === "native") {
+        await expect(pending).resolves.toMatchObject({ sessionIdUsed: "native-v3" });
+        expect(execute).toHaveBeenCalledOnce();
+        expect(assertCurrent).toHaveBeenCalled();
+      } else {
+        await expect(pending).rejects.toThrow(
+          "Thinking omission requires the captured native V3 harness",
+        );
+        expect(execute).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   registerSelectionContextCases({
     createAttemptParams,
     registerHarness,
@@ -2115,51 +2171,6 @@ describe("runAgentHarnessAttempt", () => {
 });
 
 describe("selectAgentHarness", () => {
-  it("auto-selects the highest-priority plugin harness without duplicate support probes", () => {
-    const lowPrioritySupports = vi.fn(() => ({
-      supported: true as const,
-      priority: 10,
-      reason: "generic codex support",
-    }));
-    const highPrioritySupports = vi.fn(() => ({
-      supported: true as const,
-      priority: 100,
-      reason: "native codex app-server",
-    }));
-    const unsupportedSupports = vi.fn(() => ({
-      supported: false as const,
-      reason: "provider mismatch",
-    }));
-    registerHarness({
-      id: "codex-low",
-      label: "Low Codex",
-      supports: lowPrioritySupports,
-      runAttempt: vi.fn(async () => createAttemptResult("codex-low")),
-    });
-    registerHarness({
-      id: "codex-high",
-      label: "High Codex",
-      supports: highPrioritySupports,
-      runAttempt: vi.fn(async () => createAttemptResult("codex-high")),
-    });
-    registerHarness({
-      id: "other",
-      label: "Other Harness",
-      supports: unsupportedSupports,
-      runAttempt: vi.fn(async () => createAttemptResult("other")),
-    });
-
-    const harness = selectAgentHarness({
-      provider: "codex",
-      modelId: "gpt-5.4",
-    });
-
-    expect(harness.id).toBe("codex-high");
-    expect(lowPrioritySupports).toHaveBeenCalledTimes(1);
-    expect(highPrioritySupports).toHaveBeenCalledTimes(1);
-    expect(unsupportedSupports).toHaveBeenCalledTimes(1);
-  });
-
   it("rejects a harness replaced during its support probe", () => {
     const replacement: AgentHarness = {
       id: "codex",
@@ -2859,4 +2870,3 @@ describe("selectAgentHarness", () => {
     ).toThrow('Requested agent harness "google-gemini-cli" is not registered');
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

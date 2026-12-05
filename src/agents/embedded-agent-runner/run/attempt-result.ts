@@ -1,11 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { findPlainTextToolCallName } from "../../../../packages/tool-call-repair/src/index.js";
+import { classifyPlainTextToolCall } from "../../../../packages/tool-call-repair/src/index.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
 import {
   extractAssistantTextForPhase,
   extractAssistantTranscriptSourceText,
 } from "../../../shared/chat-message-content.js";
+import { findCodeRegions, isInsideCode } from "../../../shared/text/code-regions.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { prepareTerminalAssistantReply } from "../../assistant-terminal-reply.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
@@ -253,25 +254,8 @@ export function completeEmbeddedAttemptResult(
   );
   const clientToolCalls =
     completedClientToolCalls.length > 0 ? completedClientToolCalls : undefined;
-  // The runtime has settled. Progress sent as the last tool batch was written
-  // after every other tool result; an empty stop after it is the reply.
   const terminalAssistant = state.currentAttemptCompletedAssistant ?? state.currentAttemptAssistant;
   const closingReply = prepareTerminalAssistantReply(terminalAssistant);
-  const progressIsReply =
-    subscription.endsWithSourceProgress() &&
-    resolveReplyExpectation(attempt) !== "result-required" &&
-    state.terminal.kind === "ok" &&
-    terminalAssistant?.stopReason === "stop" &&
-    closingReply.terminalReply.disposition !== "visible";
-  const completeLastProgress = <T extends { sourceReplyFinal?: boolean }>(sends: T[]): T[] => {
-    const index = sends.findLastIndex((send) => send.sourceReplyFinal === false);
-    return progressIsReply && index >= 0
-      ? sends.with(index, Object.assign({}, sends[index], { sourceReplyFinal: true }))
-      : sends;
-  };
-  const messagingToolSourceReplyPayloads = completeLastProgress(
-    evidence.messagingToolSourceReplyPayloads,
-  );
   const settledTurnFinalizationContext = resolveSettledTurnFinalizationContext({
     assistant: state.currentAttemptCompletedAssistant ?? state.currentAttemptAssistant,
     assistantTexts,
@@ -284,7 +268,7 @@ export function completeEmbeddedAttemptResult(
     keptAnswer?.assistant ?? terminalAssistant,
   );
   const assistant = resolveCurrentAttemptAssistant(state);
-  let textToolCallName: string | undefined;
+  let textToolCall: ReturnType<typeof classifyPlainTextToolCall>;
   if (
     state.terminal.kind === "ok" &&
     assistant?.stopReason === "stop" &&
@@ -294,8 +278,10 @@ export function completeEmbeddedAttemptResult(
       input.prepared.toolCatalog.toolSearchRunPlan;
     // Deferred names need native correction too; detection never executes text.
     const allowedToolNames = new Set([...liveAllowedToolNames, ...capabilityToolNames]);
-    const hasToolName = (name: string) =>
-      Boolean(resolveToolCallName(name, allowedToolNames, undefined, true));
+    const classify = (text: string) =>
+      classifyPlainTextToolCall(text, allowedToolNames, (name) =>
+        resolveToolCallName(name, allowedToolNames, undefined, true),
+      );
     const sourceText = extractAssistantTranscriptSourceText(assistant) ?? "";
     const renderedText =
       assistant === terminalAssistant
@@ -303,16 +289,31 @@ export function completeEmbeddedAttemptResult(
         : prepareTerminalAssistantReply(assistant).text;
     const commentary = extractAssistantTextForPhase(assistant, { phase: "commentary" });
     const renderedSource = commentary ? `${commentary}\n${renderedText}` : renderedText;
-    const name =
-      allowedToolNames.size > 0
-        ? (findPlainTextToolCallName(sourceText, hasToolName) ??
-          (renderedSource !== sourceText
-            ? findPlainTextToolCallName(renderedSource, hasToolName)
-            : undefined))
-        : undefined;
-    textToolCallName = name
-      ? (resolveToolCallName(name, allowedToolNames, undefined, true) ?? undefined)
-      : undefined;
+    textToolCall =
+      classify(sourceText) ??
+      (renderedSource !== sourceText ? classify(renderedSource) : undefined);
+    if (!textToolCall && allowedToolNames.size > 0) {
+      // A reply can also stop inside, or right after, a call written in the middle of a line.
+      // A bare opening tag with nothing else is prose that names the tag.
+      const inlineStart = sourceText.lastIndexOf("<function=");
+      const inlineTail = sourceText.slice(Math.max(inlineStart, 0));
+      const inlineOpen = inlineTail.replace(/<\/function>\s*(?:<\/tool_calls?>\s*)?$/i, "");
+      const inlineCall =
+        /^<function=([^<>\s]+)>\s*(<parameter=(?![\s\S]*<\/function>)[\s\S]*)?$/.exec(inlineOpen);
+      const name =
+        input.preparedStreamRuntime.lastReplyScrubbedEndingToolName?.() ??
+        (inlineCall !== null &&
+        (inlineCall[2] !== undefined ||
+          inlineOpen !== inlineTail ||
+          /<tool_calls?>\s*$/i.test(sourceText.slice(0, inlineStart))) &&
+        !isInsideCode(inlineStart, findCodeRegions(sourceText))
+          ? inlineCall[1]
+          : undefined);
+      const allowed = name && resolveToolCallName(name, allowedToolNames, undefined, true);
+      if (allowed) {
+        textToolCall = { name: allowed };
+      }
+    }
   }
   const accessProgram = asOptionalRecord(
     sessionRuntime.transport.effectiveExtraParams.accessPrograms,
@@ -323,7 +324,7 @@ export function completeEmbeddedAttemptResult(
     accessProgram === "daybreak_red"
       ? { cyberAccessProgram: accessProgram }
       : {}),
-    ...(textToolCallName ? { textToolCallAttempt: true, textToolCallName } : {}),
+    ...(textToolCall ? { textToolCallAttempt: true, textToolCallName: textToolCall.name } : {}),
     ...state,
     ...evidence,
     ...(attempt.inputAlreadyDelivered ? { inputAlreadyDelivered: true as const } : {}),
@@ -341,9 +342,6 @@ export function completeEmbeddedAttemptResult(
     latestMcpAppChannelView: subscription.getLatestMcpAppChannelView(),
     latestMcpConnectAction: subscription.getLatestMcpConnectAction(),
     lastAssistantTextMessageIndex: subscription.getLastAssistantTextMessageIndex(),
-    messagingToolSentTargets: completeLastProgress(evidence.messagingToolSentTargets),
-    messagingToolSourceReplyPayloads,
-    sourceReplyDeliveryState: progressIsReply ? "delivered" : evidence.sourceReplyDeliveryState,
     cloudCodeAssistFormatError: Boolean(
       state.lastAssistant?.errorMessage &&
       isCloudCodeAssistFormatError(state.lastAssistant.errorMessage),
@@ -364,7 +362,9 @@ export function completeEmbeddedAttemptResult(
       : 0;
   const visibleBlockReplyCount = subscription.getVisibleBlockReplyCount();
   const synthesizedPayloadCount =
-    visibleBlockReplyCount + pendingToolMediaPayloadCount + messagingToolSourceReplyPayloads.length;
+    visibleBlockReplyCount +
+    pendingToolMediaPayloadCount +
+    evidence.messagingToolSourceReplyPayloads.length;
   const emptyAssistantReplyIsSilent = shouldTreatEmptyAssistantReplyAsSilent({
     terminalReplyExpectation: resolveReplyExpectation(attempt),
     payloadCount: 0,

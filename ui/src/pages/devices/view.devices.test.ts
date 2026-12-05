@@ -126,6 +126,36 @@ describe("devices pending rendering", () => {
     ]);
   });
 
+  it.each([
+    [undefined, "key", "key", "Studio workstation"],
+    ["Reported now", "key", "key", "Reported now"],
+    [undefined, "new-key", "key", "device-1"],
+    [undefined, undefined, "key", "device-1"],
+    [undefined, "key", undefined, "device-1"],
+  ] as const)(
+    "names the decision from the request or a verified pairing (%s, %s, %s)",
+    (displayName, requestKey, pairedKey, expected) => {
+      const approve = vi.fn();
+      const container = renderDevicesContainer({
+        devicesList: {
+          pending: [
+            { deviceId: "device-1", requestId: "req-1", displayName, publicKey: requestKey },
+          ],
+          paired: [
+            { deviceId: "device-1", operatorLabel: "Studio workstation", publicKey: pairedKey },
+          ],
+        },
+        onDeviceApprove: approve,
+      });
+      const row = getSettingsRow(getSection(container, "Pending approval"), expected);
+      expect(action(row, "approve").getAttribute("aria-label")).toBe(`Approve ${expected}`);
+      expect(action(row, "reject").getAttribute("aria-label")).toBe(`Reject ${expected}`);
+      expect(row.querySelector(".device-fact__id")?.textContent).toContain("device-1");
+      action(row, "approve").click();
+      expect(approve).toHaveBeenCalledWith("req-1");
+    },
+  );
+
   it("falls back to roles when role is absent", () => {
     const container = renderDevicesContainer({
       devicesList: {
@@ -652,7 +682,7 @@ describe("devices inventory rendering", () => {
 
   it("shows token rows with rotate and revoke inside the open row", () => {
     const rotations: Array<{ deviceId: string; name: string; role: string }> = [];
-    const revocations: Array<{ deviceId: string; role: string }> = [];
+    const revocations: Array<{ deviceId: string; name: string; role: string }> = [];
     const container = renderDevicesContainer({
       devicesList: {
         pending: [],
@@ -671,7 +701,8 @@ describe("devices inventory rendering", () => {
       },
       onDeviceRotate: (device, role) =>
         rotations.push({ deviceId: device.id, name: device.name, role }),
-      onDeviceRevoke: (deviceId, role) => revocations.push({ deviceId, role }),
+      onDeviceRevoke: (device, role) =>
+        revocations.push({ deviceId: device.id, name: device.name, role }),
     });
     const section = getInventorySection(container);
 
@@ -696,7 +727,7 @@ describe("devices inventory rendering", () => {
     // The rotate callback carries the row label, so the outcome dialog can name it.
     expect(rotations).toEqual([{ deviceId: "device-1", name: "Device One", role: "operator" }]);
     findButton(section, "Revoke").click();
-    expect(revocations).toEqual([{ deviceId: "device-1", role: "operator" }]);
+    expect(revocations).toEqual([{ deviceId: "device-1", name: "Device One", role: "operator" }]);
   });
 
   it("points an OpenClaw ID browser to the Access page instead of offering removal", () => {
@@ -720,9 +751,7 @@ describe("devices inventory rendering", () => {
     expect(buttons).not.toContain("Remove…");
     expect(buttons).toContain("Rotate");
     expect(section.textContent).toContain("Manage people on the Access page");
-    expect(section.querySelector("a")?.getAttribute("href")).toBe(
-      "/plugin?plugin=openclaw-id-access&id=access",
-    );
+    expect(section.querySelector("a")?.getAttribute("href")).toBe("/access");
   });
 
   it("keeps roles and scopes no token carries", () => {
@@ -826,4 +855,35 @@ describe("devices access gating", () => {
     expect(onNodeReject).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain("Command approvals");
   });
+});
+
+it("shows an actionable old-node background Stop warning", () => {
+  const container = renderDevicesContainer({
+    nodes: [
+      {
+        nodeId: "old",
+        displayName: "Old node",
+        connected: true,
+        paired: true,
+        sessionHost: true,
+        workerHost: { requesterProcessStop: false },
+      },
+      {
+        nodeId: "new",
+        displayName: "New node",
+        connected: true,
+        paired: true,
+        sessionHost: true,
+        workerHost: { requesterProcessStop: true },
+      },
+    ],
+  });
+  const rows = Array.from(getInventorySection(container).querySelectorAll(".device-entry"));
+  const old = rows.find((row) => row.textContent?.includes("Old node"));
+  const current = rows.find((row) => row.textContent?.includes("New node"));
+  expect(old?.textContent).toContain("Background Stop limited");
+  expect(old?.querySelector(".device-entry__facts")?.textContent).toContain(
+    "openclaw node restart",
+  );
+  expect(current?.textContent).not.toContain("Background Stop limited");
 });

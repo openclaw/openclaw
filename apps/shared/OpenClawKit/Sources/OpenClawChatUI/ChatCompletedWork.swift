@@ -626,7 +626,9 @@ extension OpenClawChatMessage {
     }
 
     var hasWorkReplyContent: Bool {
-        self.hasWorkMedia || (self.role.lowercased() == "assistant" && ChatMessageVisibleText.hasVisibleText(in: self))
+        self
+            .hasWorkMedia ||
+            (self.role.lowercased() == "assistant" && ChatMessageVisibleText.hasWorkReplyText(in: self))
     }
 
     var workPhase: String? {
@@ -687,11 +689,12 @@ extension OpenClawChatMessage {
     /// A row that shows only tool operations: no narration, media, final answer, or the
     /// failure that ended its run (web isActivityGroup, chat-turn-presentation.ts:497-524).
     var isActivityRow: Bool {
-        guard !self.isForwardedTurnBoundary, !self.hasWorkMedia else { return false }
+        guard !self.isForwardedTurnBoundary else { return false }
         let role = self.role.lowercased()
-        if ["tool", "toolresult", "tool_result"].contains(role) { return true }
-        return role == "assistant" && !self.hasWorkReplyContent && self.workPhase != "final_answer" &&
-            !self.endsRunInFailure && self.content.contains { $0.isToolCall || $0.isToolResult }
+        if ["tool", "toolresult", "tool_result"].contains(role) { return !self.hasWorkMedia }
+        // A plain reply has no tool operation. Don't parse all its text to establish that.
+        return role == "assistant" && self.content.contains { $0.isToolCall || $0.isToolResult } &&
+            !self.hasWorkReplyContent && self.workPhase != "final_answer" && !self.endsRunInFailure
     }
 
     /// Where a reply ends: visible assistant output that is not commentary. Without a phase, a stop

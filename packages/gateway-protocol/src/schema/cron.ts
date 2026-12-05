@@ -508,21 +508,26 @@ export const CronJobSchema = closedObject({
   declarationKey: Type.Optional(CronDeclarationKeySchema),
   displayName: Type.Optional(CronDisplayNameSchema),
   ownerProfileId: Type.Optional(NonEmptyString),
+  // Read only: only the Gateway can offer an ownership handoff.
+  pendingOwnerProfileId: Type.Optional(NonEmptyString),
   owner: Type.Optional(CronOwnerSchema),
   scheduledToolPolicy: Type.Optional(CronScheduledToolPolicySchema),
   streamExecutionHost: Type.Optional(
     Type.Union([Type.Literal("gateway"), Type.Literal("sandbox")]),
   ),
-  /**
-   * Report-only stored payload kind. Present when `payload` is a compatibility placeholder, such
-   * as the reserved agentTurn sentinel of a requester-scheduled plugin command.
-   */
+  /** Report-only details for payloads with a private storage envelope. */
   payloadSource: Type.Optional(
-    closedObject({
-      kind: Type.Literal("pluginCommand"),
-      pluginId: NonEmptyString,
-      command: NonEmptyString,
-    }),
+    Type.Union([
+      closedObject({
+        kind: Type.Literal("pluginCommand"),
+        pluginId: NonEmptyString,
+        command: NonEmptyString,
+      }),
+      closedObject({
+        kind: Type.Literal("scriptCopy"),
+        runAsProfileId: Type.Optional(NonEmptyString),
+      }),
+    ]),
   ),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
@@ -627,6 +632,8 @@ export const CronScratchSetResultSchema = Type.Union([
 /** Creates a scheduled job with schedule, target, payload, and delivery policy. */
 export const CronAddParamsSchema = closedObject({
   name: NonEmptyString,
+  /** Save a disabled script copy bound to the authenticated cloner's source. */
+  activationPending: Type.Optional(Type.Literal(true)),
   declarationKey: Type.Optional(CronDeclarationKeySchema),
   displayName: Type.Optional(CronDisplayNameSchema),
   owner: Type.Optional(CronOwnerSchema),

@@ -3,7 +3,7 @@ import type { AgentHarness, AgentHarnessSupport } from "./types.js";
 
 /** Returns a prepared negative auto-selection fact, or undefined when full support needs probing. */
 export function resolveAgentHarnessAutoSelectionHint(params: {
-  harness: AgentHarness;
+  harness: Pick<AgentHarness, "autoSelection">;
   provider: string;
 }): AgentHarnessSupport | undefined {
   const providerIds = params.harness.autoSelection?.providerIds;

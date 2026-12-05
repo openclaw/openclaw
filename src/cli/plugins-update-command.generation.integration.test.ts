@@ -3,10 +3,12 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig as Config } from "../config/types.js";
 import type { PluginInstallRecord as Install } from "../config/types.plugins.js";
-import { listPluginDoctorStateMigrationEntries } from "../plugins/doctor-contract-registry.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
+import { attachPluginInstallTransaction } from "../plugins/install-transaction.js";
 import { installPluginFromNpmSpec } from "../plugins/install.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
+import * as UpdateConsent from "../plugins/update-capability-consent.js";
 import { updateNpmInstalledPlugins } from "../plugins/update.js";
 import { defaultRuntime } from "../runtime.js";
 import {
@@ -124,7 +126,12 @@ it("publishes the replacement Doctor config when a ClawHub update reuses the ins
   await withInstalledPlugin("clawhub", async ({ state, config, previous, root }) => {
     // Load the old contract before replacement to exercise generation invalidation.
     expect(
-      listPluginDoctorStateMigrationEntries({ config, env: state.env, pluginIds: ["codex"] }),
+      await readPluginDoctorContracts({
+        config,
+        env: state.env,
+        pluginIds: ["codex"],
+        surface: "stateMigrations",
+      }),
     ).toHaveLength(2);
     const next = { ...previous, version: "2026.9.7" };
     vi.mocked(updateNpmInstalledPlugins).mockImplementation(async (params) => {
@@ -169,5 +176,68 @@ it.each([
     expect(installPluginFromNpmSpec).toHaveBeenLastCalledWith(
       expect.objectContaining({ spec: test.expected, dryRun: true }),
     );
+  });
+});
+
+it("persists a missing-payload same-version reinstall and reports a plugin change", async () => {
+  await withInstalledPlugin("npm", async ({ state, config, previous, root }) => {
+    // Consent has separate staged-artifact coverage; keep this record identity unchanged.
+    vi.spyOn(UpdateConsent, "preparePluginUpdateCapabilityConsent").mockReturnValue({
+      onBeforePluginArtifactCommit: async () => {},
+      acceptInstallRecord: (record) => record,
+    });
+    const record = {
+      ...previous,
+      version: VERSION,
+      resolvedVersion: VERSION,
+      resolvedSpec: `${packageName}@${VERSION}`,
+      integrity: "sha512-fixture",
+      shasum: "fixture",
+    };
+    await seedInstalledPluginIndex({ codex: record }, { config, env: state.env });
+    fs.rmSync(root, { recursive: true });
+    const transaction = {
+      commit: vi.fn(async () => {}),
+      rollback: vi.fn(async () => {
+        fs.rmSync(root, { recursive: true, force: true });
+      }),
+    };
+    vi.mocked(installPluginFromNpmSpec).mockImplementation(async () => {
+      writePackage(root, VERSION);
+      return attachPluginInstallTransaction(
+        {
+          ok: true,
+          pluginId: "codex",
+          targetDir: root,
+          version: VERSION,
+          extensions: ["./index.mjs"],
+          npmResolution: {
+            name: packageName,
+            version: VERSION,
+            resolvedSpec: `${packageName}@${VERSION}`,
+            integrity: record.integrity,
+            shasum: record.shasum,
+          },
+        },
+        transaction,
+      );
+    });
+    let changed: boolean | undefined;
+    vi.mocked(updateNpmInstalledPlugins).mockImplementation(async (params) => {
+      expect(params.config.plugins?.installs?.codex).toEqual(record);
+      const result = await actualUpdate.updateNpmInstalledPlugins(params);
+      expect(result.config.plugins?.installs?.codex).toStrictEqual({
+        ...record,
+        installedAt: expect.any(String),
+        resolvedAt: undefined,
+      });
+      changed = result.changed;
+      return result;
+    });
+    await runPluginUpdateCommand({ ids: ["codex"], opts: {} });
+    expect(fs.existsSync(path.join(root, "package.json"))).toBe(true);
+    expect(transaction.rollback).not.toHaveBeenCalled();
+    expect(transaction.commit).toHaveBeenCalledOnce();
+    expect(changed).toBe(true);
   });
 });

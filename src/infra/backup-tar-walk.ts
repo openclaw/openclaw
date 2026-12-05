@@ -126,7 +126,7 @@ export async function* walkBackupTar(params: {
             `Backup cannot store a long path containing a newline: ${JSON.stringify(unreadable)}. Rename it and retry.`,
           );
         }
-        yield new params.tar.Pax(header).encode();
+        yield Buffer.from(new params.tar.Pax(header).encode());
       }
       yield block;
       if (handle) {

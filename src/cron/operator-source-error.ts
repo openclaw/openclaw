@@ -1,3 +1,7 @@
+import { OperatorRefusalError, operatorRefusalText } from "../gateway/operator-refusal.js";
+import { createCronRunDiagnosticsFromError } from "./run-diagnostics.js";
+import type { CronStoredJob } from "./types.js";
+
 export class CronOperatorSourceError extends Error {
   constructor(cause: unknown) {
     const reason = cause instanceof Error ? cause.message : String(cause);
@@ -9,13 +13,26 @@ export class CronOperatorSourceError extends Error {
 }
 
 /** A refused operator source ends the job's runs for good; any other error keeps propagating. */
-export function cronOperatorSourceRefusal(error: unknown) {
+export function cronOperatorSourceRefusal(
+  error: unknown,
+  job?: Pick<CronStoredJob, "requiresOperatorSource">,
+) {
   if (!(error instanceof CronOperatorSourceError)) {
     throw error;
   }
   return {
     status: "error" as const,
-    error: error.message,
+    error: job?.requiresOperatorSource
+      ? operatorRefusalText(
+          error.cause instanceof OperatorRefusalError && error.cause.refusal === "sign-in-ended"
+            ? "automation-script-sign-in-ended"
+            : "automation-script-source-required",
+          "run this script",
+        )
+      : error.message,
+    ...(job?.requiresOperatorSource
+      ? { diagnostics: createCronRunDiagnosticsFromError("cron-preflight", error) }
+      : {}),
     errorClassification: { kind: "permanent" as const },
     executionStarted: false,
   };

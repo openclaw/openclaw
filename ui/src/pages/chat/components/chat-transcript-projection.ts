@@ -98,6 +98,7 @@ export function projectChatTranscript(
   const asyncQuestionGeneration = state.asyncQuestionGeneration;
   const realtimeConversation = projectRealtimeTalkConversation(props);
   const { asyncQuestions, selectedSession: activeSession } = props;
+  const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);
   const mediaPolicyKey = assistantMediaPolicyKey(activeSession, props.mediaPolicyEpoch);
   const { showReasoning, reasoning } = projectChatReasoning(props);
@@ -112,6 +113,7 @@ export function projectChatTranscript(
     sessionKey: props.sessionKey,
     archiveNotice: buildChatArchiveNotice(props.transcriptMetadata ?? activeSession),
     runId: props.runId ?? null,
+    soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
     compactionStatus: props.compactionStatus,
     locale,
     messages: props.messages,
@@ -128,6 +130,7 @@ export function projectChatTranscript(
     queue: props.queue,
     initialTurnId: props.initialTurnId,
     pendingInputs: props.pendingInputs,
+    canResend: props.canResend,
     workerSetupPending: ["requested", "provisioning", "syncing", "starting"].includes(
       activeSession?.placement?.state ?? "",
     ),
@@ -139,6 +142,7 @@ export function projectChatTranscript(
         : undefined,
     showToolCalls: props.showToolCalls,
     persistCommentary: props.persistCommentary,
+    revealedMessageKeys: props.replyMessageAccess?.revealedMessageKeys,
     runWorking: Boolean(props.runWorking),
     runFinalizing: props.runFinalizing,
     runActive: Boolean(props.runActive),
@@ -148,7 +152,8 @@ export function projectChatTranscript(
     replyPeople,
     replyLocalPerson: localParticipantIdentityKey(props.userId),
     searchOpen: search.open,
-    searchQuery: search.query,
+    searchQuery: search,
+    skillCommands: searchFiltering ? props.skillCommands : undefined,
     messageRecovery: searchFiltering
       ? {
           messages: expandedAssistantMessages,
@@ -159,7 +164,7 @@ export function projectChatTranscript(
         }
       : undefined,
   } satisfies Parameters<typeof buildCachedChatItems>[0];
-  const { snapshot, live, resolveLiveStream } = createTranscriptStreamSource(
+  const { snapshot, live, resolveLiveStream, liveReplyMissesSearch } = createTranscriptStreamSource(
     chatItemsInput,
     searchFiltering,
   );
@@ -177,7 +182,7 @@ export function projectChatTranscript(
     sessionKey: props.sessionKey,
     messages: props.messages,
     activeRunId: props.runActive || props.runWorking ? props.runId : null,
-    activeRunIds: activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined,
+    activeRunIds,
     runWorking: Boolean(props.runWorking),
     searchActive: searchFiltering,
     showToolCalls: props.showToolCalls,
@@ -228,7 +233,12 @@ export function projectChatTranscript(
   );
   const replyNavigationId = props.replyMessageAccess?.navigationId;
   if (replyNavigationId) {
-    expandReplyTargetWork(transcriptItems, expandedToolCards, replyNavigationId);
+    expandReplyTargetWork(
+      transcriptItems,
+      expandedToolCards,
+      replyNavigationId,
+      props.replyMessageAccess?.revealedMessageKeys,
+    );
   }
   const readerExpandedWork = state.readerExpandedWork?.keys;
   const isWorkExpanded = (key: string) =>
@@ -248,7 +258,10 @@ export function projectChatTranscript(
     expandedToolCards.get(id);
   const toggleToolCardExpanded = (id: string, expanded?: boolean) =>
     toggleExpansionState(expandedToolCards, id, expanded);
-  const noSearchMatches = searchFiltering && !props.loading && transcriptItems.length === 0;
+  const showingSearchResults = searchFiltering && !props.loading;
+  // A retained stream can be highlighted, but it isn't a saved history row to return to.
+  const noSearchHistoryRows =
+    showingSearchResults && transcriptItems.every((item) => item.kind === "stream-run");
   const hasTypingActors = (props.typingActors?.length ?? 0) > 0;
   // An empty page is not an empty conversation. Keep the transcript mounted
   // while older history exists so the reader can request the next page.
@@ -504,7 +517,7 @@ export function projectChatTranscript(
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
     messages: props.messages,
     showToolCalls: props.showToolCalls,
-    search: search.open ? { query: search.query.trim(), empty: noSearchMatches } : null,
+    search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,
   });
   const contentRows: PlacedContentRow[] = [];
   const appendContent = (key: string, content: NativeTranscriptView, after?: string | null) =>
@@ -629,6 +642,7 @@ export function projectChatTranscript(
         kind: "notice",
         item,
         modelCatalog: props.modelCatalog,
+        presented,
         onPermissionRetry: actions.onPermissionRetry,
         recovery: props,
       };
@@ -645,7 +659,7 @@ export function projectChatTranscript(
       ? projectTranscriptChain(
           // Navigation expands the stabilized row keys of the visible cache;
           // the gallery cache owns membership, not mounted disclosure identity.
-          buildCachedChatItems({ ...chatItemsInput, searchOpen: false, searchQuery: "" }),
+          buildCachedChatItems({ ...chatItemsInput, searchOpen: false, searchQuery: undefined }),
           {
             ...transcriptChainOptions,
             searchActive: false,
@@ -695,7 +709,8 @@ export function projectChatTranscript(
               : message,
         },
     isEmpty,
-    noSearchMatches,
+    noSearchMatches: () =>
+      noSearchHistoryRows && (transcriptItems.length === 0 || liveReplyMissesSearch()),
     isLoading,
     showLoadingSkeleton,
     searchOpen: search.open,

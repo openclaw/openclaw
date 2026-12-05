@@ -7,7 +7,10 @@ import { hasLoadedDetailsSubagents } from "../chat-spawned-subagent.ts";
 import { hasListedDetailsSubagents } from "../chat-subagent-wait.ts";
 import { ProcessesPanelData } from "../processes-panel-data.ts";
 import { hasDesktopEnvironment } from "./chat-details-environment-data.ts";
-import { hasDesktopDetailsPeople } from "./chat-details-people-data.ts";
+import {
+  desktopDetailsPeopleState,
+  desktopPeopleSnapshotUpdate,
+} from "./chat-details-people-data.ts";
 import { createDetailsProcessesPresentation } from "./chat-details-processes-presentation.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { getChatOutputsCount, hasChatDesktopOutputs } from "./chat-outputs-data.ts";
@@ -34,13 +37,17 @@ export function ChatDetailsObservers(props: {
 }) {
   const app = useOptionalApplication();
   const gateway = app ? projectGateway(app.gateway) : undefined;
+  const self = () => gateway?.read().snapshot.selfUser;
+  const people = createMemo(() => desktopDetailsPeopleState(props.chat, self()));
+  // Discovery can confirm a personal chat even when there is no Details panel to mount.
+  const peopleUpdate = createMemo(() => desktopPeopleSnapshotUpdate(props.chat, self(), people()));
   const hasEnvironment = createMemo(() => Boolean(props.chat && hasDesktopEnvironment(props.chat)));
   const hasKnownContent = createMemo(() => {
     const chat = props.chat;
     return Boolean(
       chat &&
       (hasEnvironment() ||
-        hasDesktopDetailsPeople(chat, gateway?.read().snapshot.selfUser?.identity) ||
+        people() === "shown" ||
         hasListedDetailsSubagents(chat) ||
         (!hasLoadedDetailsSubagents(chat) &&
           !chat.subagentSessionsUnavailable &&
@@ -129,17 +136,25 @@ export function ChatDetailsObservers(props: {
       (snapshot?.errorKind !== "read" && snapshot?.error),
     );
   };
-  onSettled(() =>
+  onSettled(() => {
     props.onReady({
       automations: automationInventory,
       processes,
       hasKnownContent,
       hasContent: () => hasOutputs() || hasAutomations() || hasProcesses(),
-    }),
-  );
+    });
+  });
   return (
     <>
       {automationInventory.lifecycle}
+      <Show when={peopleUpdate()} keyed>
+        {(update) => {
+          onSettled(() => {
+            update.write({ selfOnlyPeople: update.selfOnlyPeople });
+          });
+          return null;
+        }}
+      </Show>
       <Show when={outputsDemand()} keyed>
         {(retain) => {
           onSettled(retain);

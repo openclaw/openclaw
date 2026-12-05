@@ -10,6 +10,7 @@ import type { SessionEntry } from "../sessions/session-manager-types.js";
 import * as promptPool from "../sessions/system-prompt-pool.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createComputerTool } from "../tools/computer-tool.js";
+import { log } from "./logger.js";
 import {
   clearEmbeddedSessionPromptStates,
   beginSessionSystemPrompt,
@@ -725,10 +726,11 @@ describe("session tool surface", () => {
     expect(JSON.stringify((await read.execute("x", {})).content)).toContain("read ran");
   });
 
-  it("admits new tools and changed schemas on a surface that still filters per turn", async () => {
+  it("admits new tools but serves pinned definitions on a surface that still filters per turn", async () => {
     const entries: SessionEntry[] = [];
     surface([tool("read")]);
     await persist(entries);
+    const info = vi.spyOn(log, "info").mockImplementation(() => {});
     const admit = (tools: AnyAgentTool[]) =>
       prepareSessionToolSurface({
         state: fixture.state,
@@ -737,11 +739,18 @@ describe("session tool surface", () => {
         entries,
         tools,
         admitNewTools: true,
+        sessionId: "filtering-session",
       });
     const changedRead = tool("read", "read v2", { type: "object", properties: {} });
     const replyTurn = admit([changedRead, tool("message")]);
     expect(names(replyTurn)).toEqual(["message", "read"]);
-    expect(replyTurn.find((entry) => entry.name === "read")?.description).toBe("read v2");
+    // The changed build is served the pinned bytes, and the drift is reported once.
+    expect(definitions(replyTurn)[1]).toEqual(definitions([tool("read")])[0]);
+    admit([changedRead, tool("message")]);
+    expect(info.mock.calls.map(([line]) => line)).toEqual([
+      "[prompt-cache] tool definition differs from the session pin; serving the pinned definition: tool=read fields=description,parameters.properties.read sessionId=filtering-session",
+    ]);
+    info.mockRestore();
     const pinnedComputer = definitions(admit([changedRead, tool("message"), createComputerTool()]));
     const nodeComputer = createComputerTool({
       pairedNodeComputerUse: { actions: ["screenshot", "list_windows"] },

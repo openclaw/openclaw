@@ -1,7 +1,9 @@
 import path from "node:path";
-import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
+import {
+  providerToolResultObserver,
+  resolveCompactionThreshold,
+} from "@openclaw/ai/internal/shared";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
-import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { getRuntimeConfigSnapshot } from "../../../config/config.js";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
@@ -29,7 +31,7 @@ import {
   ensureGlobalUndiciDispatcherStreamTimeouts,
   ensureGlobalUndiciEnvProxyDispatcher,
 } from "../../../infra/net/undici-global-dispatcher.js";
-import { getAgentScopedMediaLocalRoots } from "../../../media/local-roots.js";
+import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import {
   resolveProviderRuntimePluginHandle,
@@ -51,7 +53,7 @@ import type { guardSessionManager } from "../../session-tool-result-guard-wrappe
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/index.js";
-import { boundSessionToolResult } from "../../sessions/session-tool-result-preparation.js";
+import { setSessionToolResultSpill } from "../../sessions/session-tool-result-preparation.js";
 import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
@@ -414,45 +416,32 @@ export function installEmbeddedAttemptContextGuards(input: {
     contextWindowTokens: contextTokenBudget,
   });
 
-  // Bound every executed result before its first send, after result hooks ran.
+  // Full outputs of results the session bounds go where this run's reader can open them.
   const spill =
     input.sandbox?.enabled && input.sandbox.fsBridge
       ? { sandbox: { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge } }
       : { owner: input.spillOwner };
-  const previousAfterToolCall = activeSession.agent.afterToolCall;
-  activeSession.agent.afterToolCall = async (context, signal) => {
-    const update = await previousAfterToolCall?.call(activeSession.agent, context, signal);
-    const result =
-      update?.content === undefined && update?.details === undefined
-        ? context.result
-        : {
-            ...context.result,
-            content: update.content ?? context.result.content,
-            details: update.details ?? context.result.details,
-          };
-    const bounded = await boundSessionToolResult(input.sessionManager, result, spill);
-    return bounded === result
-      ? update
-      : { ...update, content: bounded.content, details: bounded.details };
-  };
+  setSessionToolResultSpill(input.sessionManager, spill);
+  const previousProviderToolResult = providerToolResultObserver.get(activeSession.agent);
+  providerToolResultObserver.set(activeSession.agent, (result) =>
+    attempt.onToolOutcome?.({ ...result, toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.() }),
+  );
 
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
-    let localRoots: readonly string[] | undefined;
     const hydrated = await hydratePromptMediaMessages(messages, {
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,
       model: attempt.model,
-      maxBytes: MAX_IMAGE_BYTES,
       maxDimensionPx: resolveImageSanitizationLimits(attempt.config).maxDimensionPx,
       workspaceOnly: input.effectiveFsWorkspaceOnly,
       localRoots: input.effectiveFsWorkspaceOnly
         ? undefined
-        : () =>
-            (localRoots ??= getAgentScopedMediaLocalRoots(
-              attempt.config ?? {},
-              input.sessionAgentId,
-            )),
+        : sessionMediaLocalRoots({
+            cfg: attempt.config,
+            agentId: input.sessionAgentId,
+            sessionWorkspaceDir: input.effectiveWorkspace,
+          }),
       sandbox:
         input.sandbox?.enabled && input.sandbox.fsBridge
           ? { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge }
@@ -547,7 +536,7 @@ export function installEmbeddedAttemptContextGuards(input: {
     recordCacheTouch: cacheTouch.recordCacheTouch,
     remove: () => {
       activeSession.agent.transformContext = previousContextTransform;
-      activeSession.agent.afterToolCall = previousAfterToolCall;
+      providerToolResultObserver.set(activeSession.agent, previousProviderToolResult);
       removeToolResultGuard();
       removeContextEngineLoopHook?.();
       activeSession.agent.transformContext = previousCacheTtlTransform;

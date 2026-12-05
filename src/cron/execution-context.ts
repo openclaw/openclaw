@@ -13,8 +13,8 @@ import {
   decodeGatewayOperatorRecoverySource,
   type RestartRecoveryOperatorSource,
 } from "../gateway/operator-run-recovery-source.codec.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { hasTransferredCronOwner } from "./human-owner.js";
-import type { CronInferenceBinding } from "./inference-binding.js";
 import { resolveCronRunAdmissionSource } from "./run-authority.js";
 import type { CronRuntimeAuthority } from "./runtime-authority.js";
 import {
@@ -47,7 +47,7 @@ type ParentlessScheduledPrincipal =
    * A parent key without a link. A detached run reads the conversation's current
    * memory; every other decision equals the legacy one until bound.
    */
-  | Readonly<{ kind: "unbound-parent"; parentSessionKey: string }>
+  | Readonly<{ kind: "unbound-parent"; parent: ScheduledParentLink }>
   | Readonly<{ kind: "operator"; basis: "trusted-policy" | "unlinked-legacy" | "operator-source" }>
   | Readonly<{ kind: "ingress"; ingress: ScheduledIngress }>;
 
@@ -116,7 +116,6 @@ type ScheduledResourceScopes = Readonly<{
 }>;
 
 type ScheduledInferenceAccount =
-  | Readonly<{ kind: "bound"; binding: CronInferenceBinding }>
   | Readonly<{ kind: "runtime"; authority: CronRuntimeAuthority }>
   | Readonly<{ kind: "runtime-recovery-required" }>
   | Readonly<{ kind: "none" }>;
@@ -182,6 +181,7 @@ type BuilderJob = Pick<
   CronStoredJob,
   | "id"
   | "declarationKey"
+  | "sessionKey"
   | "sessionTarget"
   | "owner"
   | "scheduledToolPolicy"
@@ -192,7 +192,6 @@ type BuilderJob = Pick<
   | "createdActor"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
-  | "inferenceBinding"
   | "runtimeAuthority"
   | "runtimeAuthorityRecoveryRequired"
 >;
@@ -224,6 +223,10 @@ function profileIdOf(actor: SessionCreatedActor | undefined) {
   return actor?.type === "human" && actor.source === "profile" ? actor.id : undefined;
 }
 
+function parentLink(sessionKey: string, fallbackAgentId: string): ScheduledParentLink {
+  return { agentId: parseAgentSessionKey(sessionKey)?.agentId ?? fallbackAgentId, sessionKey };
+}
+
 /** The occurrence's principal; occurrence admission and the builder share this resolution. */
 export function resolveScheduledPrincipal(
   job: BuilderJob,
@@ -247,7 +250,10 @@ export function resolveScheduledPrincipal(
     }
     return {
       kind: "parent",
-      parent: { agentId: source.agentId, sessionKey: parent.sessionKey },
+      parent:
+        source.kind === "gateway"
+          ? parentLink(parent.sessionKey, source.agentId)
+          : { agentId: source.agentId, sessionKey: source.sessionKey },
       requester: { kind: "operator-source", source },
     };
   }
@@ -255,15 +261,21 @@ export function resolveScheduledPrincipal(
   if (source) {
     return {
       kind: "parent",
-      parent: { agentId: facts.agentId, sessionKey: source.sessionKey },
+      parent: parentLink(source.sessionKey, facts.agentId),
       requester: resolveScheduledRequester(job),
     };
   }
   const policy = job.scheduledToolPolicy;
+  // Jobs saved before `owner` existed name their conversation only as the top-level key.
+  // A run inside a session (`main`, `session:<key>`) uses that key as its own lane instead.
+  const runsInSession =
+    job.sessionTarget === "main" || Boolean(resolveCronSessionTargetSessionKey(job.sessionTarget));
   const parentKey =
-    (policy?.mode === "account" ? policy.ownerSessionKey : undefined) ?? job.owner?.sessionKey;
+    (policy?.mode === "account" ? policy.ownerSessionKey : undefined) ??
+    job.owner?.sessionKey ??
+    (runsInSession ? undefined : job.sessionKey);
   if (parentKey && policy?.mode !== "trusted") {
-    return { kind: "unbound-parent", parentSessionKey: parentKey };
+    return { kind: "unbound-parent", parent: parentLink(parentKey, facts.agentId) };
   }
   return {
     kind: "operator",
@@ -361,9 +373,6 @@ function resolveAutomationsScope(
 }
 
 function resolveInference(job: BuilderJob): ScheduledInferenceAccount {
-  if (job.inferenceBinding) {
-    return { kind: "bound", binding: job.inferenceBinding };
-  }
   if (job.runtimeAuthority) {
     return { kind: "runtime", authority: job.runtimeAuthority };
   }
@@ -462,8 +471,7 @@ export function buildScheduledExecutionContext(
       memory = {
         source: "parent",
         parent: {
-          agentId: facts.agentId,
-          sessionKey: principal.parentSessionKey,
+          ...principal.parent,
           sessionId: live.sessionId,
           ...(live.lifecycleRevision ? { lifecycleRevision: live.lifecycleRevision } : {}),
         },

@@ -485,6 +485,8 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             listSessionEntries: session.listSessionEntries,
             listSessionEntriesAsync: (params) =>
               runWithCurrentPluginScope(() => session.listSessionEntriesAsync(params)),
+            listSessionEntriesByKeyAsync: (params) =>
+              runWithCurrentPluginScope(() => session.listSessionEntriesByKeyAsync(params)),
             withSessionEntriesAsync: (params, consume) =>
               runWithCurrentPluginScope(() =>
                 session.withSessionEntriesAsync(params, (entries) => {

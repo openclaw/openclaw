@@ -13,7 +13,6 @@ import { t } from "../../../i18n/index.ts";
 import { registerDreamingEnglish } from "../../../i18n/locales/en-dreaming.ts";
 import { currentConfigObject } from "../../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { formatTimeMs } from "../../../lib/format.ts";
 import { GatewayPageBinding, type GatewayPageChange } from "../../../lib/gateway-page-binding.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
 import { isPluginEnabledInConfigSnapshot } from "../../../lib/plugin-activation.ts";
@@ -28,6 +27,7 @@ import {
   DREAM_PHRASE_KEYS,
   loadDreamingResource,
   resolveConfiguredDreaming,
+  resolveDreamingNextCycle,
   runDreamDiaryAction,
   updateDreamingEnabled,
   type DreamDiaryActionMethod,
@@ -50,15 +50,6 @@ type DreamingTaskScope = {
   epoch: number;
   state: DreamingState;
 };
-
-function resolveDreamingNextCycle(status: DreamingState["dreamingStatus"]): string | null {
-  const nextRunAtMs = Object.values(status?.phases ?? {})
-    .flatMap((phase) =>
-      phase.enabled && typeof phase.nextRunAtMs === "number" ? [phase.nextRunAtMs] : [],
-    )
-    .toSorted((a, b) => a - b)[0];
-  return formatTimeMs(nextRunAtMs, { hour: "numeric", minute: "2-digit" }, "") || null;
-}
 
 export type AgentMemoryState = ReturnType<typeof createAgentMemory>;
 

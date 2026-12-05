@@ -334,7 +334,7 @@ export function registerSessionNativeRuntimeConsentTests(support: {
       expect(stored).toMatchObject(nativeSelection);
       expect(stored).not.toHaveProperty("nativeRuntimeConsent");
     } finally {
-      clearFollowupQueue(sessionKey);
+      clearFollowupQueue(sessionKey, "reset");
     }
   });
 }

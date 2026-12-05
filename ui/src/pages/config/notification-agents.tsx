@@ -5,7 +5,7 @@ import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
-import { SettingsRow } from "../../components/solid/settings-ui.tsx";
+import { SettingsRow, type SettingIdentifier } from "../../components/solid/settings-ui.tsx";
 import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import type { AgentCapability } from "../../lib/agents/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -23,6 +23,7 @@ export type NotificationAgentOptions = {
 };
 type Selection = { mode: "inherit" | "all" | "specific"; ids: string[] };
 type AgentRowProps = NotificationAgentOptions & {
+  setting: SettingIdentifier;
   agentIds: string[] | undefined;
   inheritedAgentIds?: string[];
   inherit?: boolean;
@@ -76,6 +77,7 @@ export function NotificationAgentsRow(props: AgentRowProps) {
   return (
     <>
       <SettingsRow
+        setting={props.setting}
         title={t("configView.notifications.agents")}
         description={
           <Show when={props.submission}>
@@ -136,25 +138,29 @@ function AgentSelectionDialog(
   },
 ) {
   const [query, setQuery] = createSignal("");
-  // Keep unresolved saved IDs visible; absence from the authorized roster is not deletion.
-  const rows = createMemo(() => {
-    const agents = props.agentCatalog?.agentsList?.agents ?? [];
-    const options = agents.map((agent) => ({
+  const roster = createMemo(() => {
+    const rows = (props.agentCatalog?.agentsList?.agents ?? []).map((agent) => ({
       id: agent.id,
       name: normalizeAgentLabel(agent),
       available: true,
     }));
-    for (const id of new Set([...(props.agentIds ?? []), ...props.selection.ids])) {
-      if (!agents.some((agent) => agent.id === id)) {
-        options.push({ id, name: id, available: false });
-      }
-    }
+    return { rows, ids: new Set(rows.map((row) => row.id)) };
+  });
+  // Keep unresolved saved IDs visible; absence from the authorized roster is not deletion.
+  const options = createMemo(() => {
+    const { rows, ids } = roster();
+    const missing = [...new Set([...(props.agentIds ?? []), ...props.selection.ids])]
+      .filter((id) => !ids.has(id))
+      .map((id) => ({ id, name: id, available: false }));
+    return missing.length ? rows.concat(missing) : rows;
+  });
+  const rows = createMemo(() => {
     const search = query().trim().toLocaleLowerCase();
-    return options.filter(
-      (agent) =>
-        !search ||
-        [agent.name, agent.id].some((value) => value.toLocaleLowerCase().includes(search)),
-    );
+    return search
+      ? options().filter((agent) =>
+          [agent.name, agent.id].some((value) => value.toLocaleLowerCase().includes(search)),
+        )
+      : options();
   });
   const blocked = () =>
     props.disabled ||
@@ -225,7 +231,7 @@ function AgentSelectionDialog(
             <div>
               <For each={rows()} keyed={(row) => row.id}>
                 {(row) => (
-                  <label class="settings-row notification-agents__option">
+                  <label class="settings-row notification-agents__option" data-settings-info>
                     <Checkbox
                       checked={props.selection.ids.includes(row().id)}
                       disabled={
