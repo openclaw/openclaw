@@ -41,7 +41,9 @@ const remoteDefaults = resolveGlobalMap<string, RemoteDefaultPreparation>(
 const BASE_FRESHNESS_MS = 30_000;
 const FULL_COMMIT = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
 // A branch name, optionally spelled as its local or origin remote-tracking ref.
-const BRANCH_REF = /^(?:refs\/heads\/|(?:refs\/remotes\/)?origin\/)?([\w.][\w./-]*)$/u;
+const BRANCH_REF = /^(?:refs\/heads\/|(?:refs\/remotes\/)?origin\/)?(.+)$/u;
+// Special refs and revision syntax keep their Git meaning instead of naming a branch.
+const NOT_BRANCH = /^(?:-|HEAD$|@$)|\.\.|@\{|[\s~^:?*[\\\p{Cc}]/u;
 const baseObservers = resolveGlobalSet<(repoRoot: string, commit: string) => void>(
   Symbol.for("openclaw.worktreeBaseObservers"),
   "shared-state",
@@ -117,7 +119,8 @@ export async function resolveWorktreeBase(
   if (baseRef) {
     // A branch name starts from origin's last fetched tip: nothing advances a managed
     // clone's local branches. Tags, commits and branches only present locally stay exact.
-    const branch = FULL_COMMIT.test(baseRef) ? undefined : BRANCH_REF.exec(baseRef)?.[1];
+    const name = FULL_COMMIT.test(baseRef) ? undefined : BRANCH_REF.exec(baseRef)?.[1];
+    const branch = name && !NOT_BRANCH.test(name) ? name : undefined;
     const remoteRef = branch && `refs/remotes/origin/${branch}`;
     const refs = remoteRef
       ? (

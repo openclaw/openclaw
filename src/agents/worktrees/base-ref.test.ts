@@ -140,7 +140,7 @@ describe("worktree default-base preparation", () => {
     }
   });
 
-  it("prefers origin's fetched branch over a stale local branch and keeps tags exact", async () => {
+  it("prefers origin's fetched branch over a stale local branch and keeps tags and HEAD exact", async () => {
     const remote = await createRemote();
     const head = await git(repo, "rev-parse", "HEAD");
     const next = await git(
@@ -155,17 +155,24 @@ describe("worktree default-base preparation", () => {
     );
     await git(remote, "update-ref", "refs/heads/main", next);
     await git(remote, "update-ref", "refs/heads/v1", next);
+    await git(remote, "update-ref", "refs/heads/feature+fix", next);
     await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
     await git(repo, "tag", "v1", head);
+    await git(repo, "branch", "feature+fix", head);
 
-    for (const baseRef of ["main", "origin/main", "refs/heads/main"]) {
+    for (const baseRef of ["main", "origin/main", "refs/heads/main", "feature+fix"]) {
       await expect(resolveWorktreeBase(repo, baseRef)).resolves.toMatchObject({
         commit: next,
-        gitOperand: "refs/remotes/origin/main",
+        gitOperand: `refs/remotes/origin/${baseRef === "feature+fix" ? baseRef : "main"}`,
         recordRef: baseRef,
       });
     }
     await expect(resolveWorktreeBase(repo, "v1")).resolves.toMatchObject({ commit: head });
+    await expect(resolveWorktreeBase(repo, "HEAD")).resolves.toMatchObject({
+      commit: head,
+      gitOperand: "HEAD",
+    });
     expect(await git(repo, "rev-parse", "main")).toBe(head);
   });
 
