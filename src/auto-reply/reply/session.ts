@@ -876,6 +876,11 @@ async function initSessionStateAttemptLocked(
     sessionKey,
     sessionStore,
   });
+  // Every reader of this turn uses this one runtime identity: a direct message in the
+  // main session gets its peer-scoped key, so policy and browser tabs do not leak across DMs.
+  const runtimePolicySessionKey =
+    resolveRuntimePolicySessionKey({ agentId, cfg, ctx: sessionCtxForState, sessionKey }) ??
+    sessionKey;
   if (previousSessionEntry?.sessionId) {
     emitSessionAutoResetHook({
       ...sessionTarget,
@@ -896,15 +901,6 @@ async function initSessionStateAttemptLocked(
         });
       },
     });
-    // Direct-message browser tabs use a peer-scoped runtime identity even when
-    // their transcript aliases main; cleanup must carry both exact keys.
-    const runtimePolicySessionKey =
-      resolveRuntimePolicySessionKey({
-        agentId,
-        cfg,
-        ctx: sessionCtxForState,
-        sessionKey,
-      }) ?? sessionKey;
     void runWithGatewayIndependentRootWorkContinuation(async () => {
       await cleanupBrowserSessionsForLifecycleEnd({
         cfg,
@@ -977,6 +973,7 @@ async function initSessionStateAttemptLocked(
       previousSessionMemory,
       previousSessionResetMessages,
       sessionKey,
+      runtimePolicySessionKey,
       sessionId,
       isNewSession: isFirstSessionTurn,
       resetTriggered,
