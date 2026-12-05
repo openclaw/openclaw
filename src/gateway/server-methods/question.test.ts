@@ -643,6 +643,7 @@ it("uses operator-edited hosts and keeps invalid store submissions pending for r
     const id = await requestSecretQuestion();
     const value = "test-secret-value-retry-123";
     const answers = { answers: { secret_value: [value] } };
+    const write = vi.spyOn(storeWriteService, "write");
 
     const invalid = await call("question.resolve", {
       id,
@@ -654,6 +655,7 @@ it("uses operator-edited hosts and keeps invalid store submissions pending for r
       undefined,
       { code: "INVALID_REQUEST", message: expect.stringContaining("wildcard") },
     ]);
+    expect(write).not.toHaveBeenCalled();
     expect(manager.get(id)?.status).toBe("pending");
     expect(isSecretValueRegisteredForRedaction(value)).toBe(true);
 
