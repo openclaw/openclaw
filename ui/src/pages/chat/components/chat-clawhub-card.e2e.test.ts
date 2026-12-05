@@ -1,4 +1,5 @@
 import { writeFile } from "node:fs/promises";
+import { expect as expectBrowser } from "playwright/test";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { agentRoster } from "../../../e2e/agent-roster.test-support.ts";
 import { createControlUiE2eArtifactDir } from "../../../test-helpers/control-ui-e2e-artifacts.ts";
@@ -735,13 +736,19 @@ describeControlUiE2e("Chat plugin installation status", () => {
           expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
             mobileViewport.width,
           );
-          // Tap the rendered button without letting a locator scroll a clipped action into view.
           const cancel = surface.getByRole("button", { name: "Cancel", exact: true });
-          const point = await cancel.evaluate((button) => {
-            const { x, y, width, height } = button.getBoundingClientRect();
-            return { x: x + width / 2, y: y + height / 2 };
-          });
-          await page.touchscreen.tap(point.x, point.y);
+          const reopen = surface.getByRole("link", { name: "Reopen authorization", exact: true });
+          await expectBrowser(cancel).toBeInViewport({ ratio: 1 });
+          await expectBrowser(reopen).toBeInViewport({ ratio: 1 });
+          for (const label of [card.name, "Waiting for authorization"]) {
+            expect(
+              await surface
+                .getByText(label, { exact: true })
+                .evaluate((el) => el.scrollWidth <= el.clientWidth),
+              label,
+            ).toBe(true);
+          }
+          await cancel.tap();
           await gateway.waitForRequest("wizard.cancel", { match });
           await surface.getByRole("button", { name: "Retry", exact: true }).waitFor();
           await expect
