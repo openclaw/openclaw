@@ -485,21 +485,13 @@ export async function runScenarioFlow(params: {
   const result = await params.api.runScenario(params.scenarioTitle, steps);
   if (restart) {
     const checkpoint = vars.checkpointTranscript ?? vars.checkpoint;
-    const failedStep = result.steps.findIndex((step) => step.status === "fail");
-    const diagnostic = readQaRestartCheckpoint(result.details);
+    const failed = result.steps.find((step) => step.status === "fail");
+    const name = params.flow.steps.find((step) => step.name === failed?.name)?.name;
     result.restartTrace = {
       gatewayRestarts: null,
-      ...(failedStep >= 0
-        ? {
-            failedStep:
-              params.flow.steps.find((step) => step.name === result.steps[failedStep]?.name)
-                ?.name ?? `step ${failedStep + 1}`,
-          }
-        : {}),
-      ...(diagnostic ? { checkpoint: diagnostic } : {}),
-      ...(result.status === "fail" && restart.action
-        ? { failedAction: { ...restart.action } }
-        : {}),
+      failedStep: failed && (name ?? `step ${result.steps.indexOf(failed) + 1}`),
+      failedAction: failed && restart.action ? { ...restart.action } : undefined,
+      checkpoint: readQaRestartCheckpoint(result.details),
       turn: !restart.inboundAttempted
         ? "before-inbound"
         : isPlainObject(checkpoint) && checkpoint.hasPendingCodeModeWait === true

@@ -427,7 +427,7 @@ function restartTrace(cell?: RuntimeParityResult["cells"]["codex"]): QaRestartTr
     ? {
         checkpoint,
         turn: cell.toolCalls.some((c) => c.tool === "qa_restart_wait")
-          ? "pending-checkpoint"
+          ? "session-model-output"
           : "unknown",
         gatewayRestarts: null,
       }
