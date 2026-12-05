@@ -286,7 +286,9 @@ replace the requested commit. `--no-git-update` skips rebasing local `main` onto
 `origin/main`, but the installer still fetches `origin/main` when selecting
 that branch. Other branch and tag selectors still contact `origin`, and a
 missing requested commit is still fetched. The install fails if the requested
-object is unavailable or cannot resolve to a commit.
+object is unavailable or cannot resolve to a commit. A commit-pinned install
+also stops if the checkout has local changes, including untracked files. Commit
+or stash those files, or choose a clean checkout with `--git-dir`, then retry.
 
 ### Examples (install.sh)
 

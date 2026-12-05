@@ -492,6 +492,26 @@ checkout_git_openclaw_ref() {
     return 1
 }
 
+classify_git_install_checkout() {
+    local repo_dir="$1" ref="$2" status
+    GIT_REF_KIND=""
+    if [[ "$ref" =~ ^[[:xdigit:]]{40}$ ]]; then
+        if ! status="$(git -C "$repo_dir" status --porcelain --untracked-files=normal)"; then
+            installer_error "Cannot install commit $ref: could not check the checkout for local changes."
+            return 1
+        fi
+        [[ -z "$status" ]] && return 0
+        installer_error "Cannot install commit $ref: the checkout has local changes. Commit or stash them (including untracked files), or choose a clean --git-dir."
+        return 1
+    fi
+    [[ -n "$(git -C "$repo_dir" status --porcelain 2>/dev/null || true)" ]] || return 0
+    if git -C "$repo_dir" symbolic-ref --quiet HEAD >/dev/null; then
+        GIT_REF_KIND="moving"
+    else
+        GIT_REF_KIND="immutable"
+    fi
+}
+
 git_install_lockfile_flag() {
     if [[ "$1" == "moving" ]]; then
         echo "--no-frozen-lockfile"
