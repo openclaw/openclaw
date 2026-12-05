@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { createUpdateRunRecordFixture } from "../../../src/infra/update-run-record.test-support.ts";
 import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
 import { UpdateRunRecordSchema } from "../../../src/infra/update-run-schema.ts";
+import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
   createControlUiE2eContextOptions,
@@ -223,6 +224,20 @@ async function openUpdates(
       "update.runs.get": { run: runs[1], debugReport: DEBUG_REPORT },
     },
   });
+  // The Gateway returns the newest `limit` runs, as the history list and the older table rely on.
+  await page.addInitScript((ledger) => {
+    const mock = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
+    mock.setRequestHandler("update.runs.list", ({ params, respond }) => {
+      const limit =
+        params &&
+        typeof params === "object" &&
+        "limit" in params &&
+        typeof params.limit === "number"
+          ? params.limit
+          : ledger.length;
+      respond({ runs: ledger.slice(0, limit) });
+    });
+  }, runs);
   expect((await page.goto(`${suite.server.baseUrl}settings/updates`))?.status()).toBe(200);
   await gateway.waitForRequest("update.runs.list");
   return gateway;
@@ -509,9 +524,9 @@ suite.define(() => {
       await expect
         .poll(() => history.getByTestId("updates-history-summary").textContent())
         .toBe("Updated to 2026.12.2 in 17m 23s.");
-      // 30 runs: 18 same-version rebuilds or skipped checks, 12 version changes or failures, of
-      // which the list shows the newest 10.
-      expect(await history.locator(".updates-history__quiet").textContent()).toContain("(18)");
+      // The newest 25 runs hold 10 same-version rebuilds or skipped checks and 15 version changes
+      // or failures (a same-version rebuild whose plugin step failed counts); the list shows 10.
+      expect(await history.locator(".updates-history__quiet").textContent()).toContain("(10)");
       expect(await history.locator(".updates-history__row").count()).toBe(10);
       const breakdown = history.locator(".updates-history__breakdown");
       expect(await breakdown.getAttribute("data-run-id")).toBe(releaseGitRuns[0]!.runId);
@@ -537,13 +552,17 @@ suite.define(() => {
       );
       await shot(page, "release-failed");
 
+      // The older table lists every remaining update, including runs past the first read.
+      await history.getByRole("button", { name: "Show older updates", exact: true }).click();
+      await expect.poll(() => history.locator(".updates-history__older tbody tr").count()).toBe(8);
+      // An older in-place update, selected from that table, keeps its recorded stages.
       const legacy = releaseGitRuns.find(
         (run) =>
           run.status === "succeeded" &&
           !run.before.version &&
           !run.steps.some((step) => step.step.startsWith("prepare:")),
       )!;
-      await history.locator(`button[data-run-id="${legacy.runId}"]`).click();
+      await history.locator(`tr[data-run-id="${legacy.runId}"] button`).click();
       await expect.poll(() => breakdown.getAttribute("data-run-id")).toBe(legacy.runId);
       expect(await breakdown.locator(".updates-history__step").count()).toBeGreaterThan(1);
       await shot(page, "release-legacy");

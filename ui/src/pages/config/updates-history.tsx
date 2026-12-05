@@ -87,6 +87,7 @@ function timeRun(run: UpdateRunRecord): TimedRun {
       status === "failed" ||
       status === "rolled-back" ||
       run.repair.length > 0 ||
+      run.steps.some((step) => step.status === "failed") ||
       isUpdateRepairRun(run) ||
       (status === "succeeded" &&
         (!before.version || !after.version || before.version !== after.version)),
@@ -172,8 +173,8 @@ function measuredMs(span: UpdateRunSpan | null | undefined): number | undefined 
 
 /** Timed phases in stack order, with "other" when the phases leave a visible gap. */
 function stackSegments(timing: UpdateRunTiming) {
-  const parts = timing.phases.flatMap((phase) =>
-    phase.span.state === "measured" ? [{ key: phase.step as string, ms: phase.span.ms }] : [],
+  const parts = timing.phases.flatMap((phase): Array<{ key: string; ms: number }> =>
+    phase.span.state === "measured" ? [{ key: phase.step, ms: phase.span.ms }] : [],
   );
   const other = measuredMs(timing.other);
   if (other !== undefined && other >= 1000) {
@@ -898,20 +899,21 @@ function DebugReport(props: { client: GatewayBrowserClient; runId: string }) {
 
 function OlderRuns(props: {
   client: GatewayBrowserClient;
+  /** Updates the list above already shows. */
+  shownIds: ReadonlySet<string>;
   selectedId: string;
   onSelect: (entry: TimedRun) => void;
 }) {
   const [page, setPage] = createSignal(0);
-  // The list above holds the newest runs; this table reads the rest only when opened.
-  const older = createMemo(async () => {
+  // The list above holds the newest updates; this table reads the rest only when opened.
+  // Checks and same-version rebuilds stay out of it, as they do above.
+  const listed = createMemo(async () => {
     const result = await props.client.request<{ runs: UpdateRunRecord[] }>("update.runs.list", {
       limit: 100,
     });
-    return result.runs
-      .slice(LIST_RUNS)
-      .map(timeRun)
-      .filter((entry) => entry.attempt);
+    return result.runs.map(timeRun).filter((entry) => entry.attempt);
   });
+  const older = createMemo(() => listed().filter((entry) => !props.shownIds.has(entry.run.runId)));
   const pages = () => Math.max(1, Math.ceil(older().length / OLDER_PAGE));
   const rows = () => older().slice(page() * OLDER_PAGE, (page() + 1) * OLDER_PAGE);
   return (
@@ -1101,6 +1103,7 @@ function HistoryContent(props: UpdatesHistoryProps & { client: GatewayBrowserCli
         <Loading fallback={null}>
           <OlderRuns
             client={props.client}
+            shownIds={new Set(attempts().map((entry) => entry.run.runId))}
             selectedId={selected()?.run.runId ?? ""}
             onSelect={(entry) => {
               setOlderSelection(entry);
