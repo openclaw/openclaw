@@ -8,6 +8,9 @@ import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { showMoveKeysDialog } from "./move-keys-dialog.tsx";
 
 const invalidRecoveryCode = "NOT A RECOVERY CODE";
+const unavailableLookupPlaceholder = "DISPLAY PLACEHOLDER, NOT A RECOVERY CODE";
+const lowSequencePlaceholder = "SECOND DISPLAY PLACEHOLDER, NOT A RECOVERY CODE";
+const retryNotice = "OpenClaw couldn’t verify the keys for this Claw. Select Check to try again.";
 
 // Kit signing is covered by rebind.test.ts; hold commit settlement to exercise dismissal.
 const commit = vi.hoisted(() => ({
@@ -20,6 +23,12 @@ vi.mock("../../lib/openclaw-id/rebind.ts", async (importOriginal) => ({
   prepareRebind: async ({ kitText }: { kitText: string }) => {
     if (kitText === invalidRecoveryCode) {
       return { ok: false, code: "bad_kit" };
+    }
+    if (kitText === unavailableLookupPlaceholder) {
+      return { ok: false, code: "published_unavailable" };
+    }
+    if (kitText === lowSequencePlaceholder) {
+      return { ok: false, code: "binding_seq_too_low" };
     }
     return {
       ok: true,
@@ -68,7 +77,24 @@ async function click(label: string) {
   });
 }
 
-it("explains an unreadable recovery code without advancing to confirmation", async () => {
+it.each([
+  {
+    reason: "an unreadable recovery code",
+    placeholder: invalidRecoveryCode,
+    notice:
+      "OpenClaw couldn’t read that recovery code. Paste the full code from your recovery kit and select Check.",
+  },
+  {
+    reason: "an unavailable published-key lookup",
+    placeholder: unavailableLookupPlaceholder,
+    notice: retryNotice,
+  },
+  {
+    reason: "a binding sequence refusal",
+    placeholder: lowSequencePlaceholder,
+    notice: retryNotice,
+  },
+])("explains $reason without advancing to confirmation", async ({ placeholder, notice }) => {
   const result = showMoveKeysDialog({
     client: {} as GatewayBrowserClient,
     signedIn,
@@ -76,16 +102,14 @@ it("explains an unreadable recovery code without advancing to confirmation", asy
   });
   await vi.waitFor(() => expect(document.querySelector("input[type=password]")).not.toBeNull());
   const input = document.querySelector<HTMLInputElement>("input[type=password]")!;
-  input.value = invalidRecoveryCode;
+  input.value = placeholder;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await click("Check");
   await vi.waitFor(() =>
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
-      "OpenClaw couldn’t read that recovery code. Paste the full code from your recovery kit and select Check.",
-    ),
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(notice),
   );
   expect(input.disabled).toBe(false);
-  expect(input.value).toBe(invalidRecoveryCode);
+  expect(input.value).toBe(placeholder);
   expect(document.body.textContent).not.toContain("Confirm the new keys");
   await click("Cancel");
   expect(await result).toBe(false);

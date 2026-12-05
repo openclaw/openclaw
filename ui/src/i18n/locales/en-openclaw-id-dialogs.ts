@@ -141,7 +141,7 @@ const enOpenClawIdDialogs = {
     moveKeysUnverifiable:
       "The keys OpenClaw ID lists for this claw don't match your recovery kit, so nothing was signed. Ask OpenClaw ID support for help.",
     moveKeysUnavailable:
-      "Could not check the keys OpenClaw ID lists for this claw. Try again shortly.",
+      "OpenClaw couldn’t verify the keys for this Claw. Select Check to try again.",
     moveKeysBadKit:
       "OpenClaw couldn’t read that recovery code. Paste the full code from your recovery kit and select Check.",
     moveKeysDone: "This claw now uses new keys.",
