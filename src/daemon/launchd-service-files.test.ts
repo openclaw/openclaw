@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.js";
+import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
 import * as exec from "../process/exec.js";
 import { installLaunchAgent, stageLaunchAgent } from "./launchd-install.js";
 import {
@@ -266,9 +267,10 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     mockPlutil();
     const { env, args, plistPath, home } = fixture("removed-node", { FIXTURE: "started" });
     await seedCompletedRuntimePinMigration(env);
+    const { execPath } = stubNodeRuntime();
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     const oldNode = path.join(home, "node");
-    await fs.symlink(process.execPath, oldNode);
+    await fs.symlink(execPath, oldNode);
     await stageLaunchAgent({
       ...args,
       environment: { ...args.environment, ...env },
