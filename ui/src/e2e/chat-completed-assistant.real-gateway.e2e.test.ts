@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { webkit } from "playwright";
+import { type Page, webkit } from "playwright";
 import { expect, it, onTestFinished } from "vitest";
 import { persistColdLoadWarmState } from "../../../scripts/lib/control-ui-bench-warm-state.ts";
 import {
@@ -70,6 +70,37 @@ const suite = createControlUiE2eSuite({
     }
   },
 });
+
+async function holdOlderHistory(page: Page, key: string) {
+  let heldId: string | undefined;
+  const held = Promise.withResolvers<() => void>();
+  await page.routeWebSocket("**/*", (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((data) => {
+      const frame = asOptionalRecord(JSON.parse(data.toString()));
+      const params = asOptionalRecord(frame?.params);
+      if (
+        !heldId &&
+        frame?.method === "chat.history" &&
+        typeof frame.id === "string" &&
+        params?.sessionKey === key &&
+        params.cursor
+      ) {
+        heldId = frame.id;
+      }
+      server.send(data);
+    });
+    server.onMessage((data) => {
+      const frame = asOptionalRecord(JSON.parse(data.toString()));
+      if (heldId && frame?.id === heldId && frame.type === "res" && frame.ok) {
+        held.resolve(() => socket.send(data));
+      } else {
+        socket.send(data);
+      }
+    });
+  });
+  return { received: held.promise };
+}
 
 suite.define(() => {
   it("recovers a newly completed turn when returning to the retained conversation", async () => {
@@ -270,6 +301,80 @@ suite.define(() => {
     );
   });
 
+  it("shows the Find match when older history arrives late", async () => {
+    const key = "agent:main:shoreline-inspection";
+    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+      label: "Shoreline inspection",
+    });
+    const query = "amber survey marker";
+    const notes = Array.from(
+      { length: 150 },
+      (_, i) => `Station ${i + 1}: ${i === 74 ? query : "water level steady"}.`,
+    ).join("\n\n");
+    await appendTranscriptMessages(
+      { agentId: "main", sessionKey: key, sessionId, env: instance.env },
+      {
+        messages: Array.from({ length: 98 }, (_, i) => ({
+          message: {
+            role: i % 2 ? "assistant" : "user",
+            content: [
+              text(
+                i === 1
+                  ? `<details>\n<summary>Field notes</summary>\n\n${notes}\n\n</details>`
+                  : `Inspection update ${i + 1}.`,
+              ),
+            ],
+          },
+        })),
+      },
+    );
+    await suite.withPage(
+      { viewport: { width: 1280, height: 800 }, colorScheme: "light", serviceWorkers: "block" },
+      async ({ page }) => {
+        await pairFixture(page, instance);
+        const history = await holdOlderHistory(page, key);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await waitForControlUiGatewayReady(page);
+        await assertServedUi(page, suite.server.baseUrl);
+        const { pane } = chatControls(page);
+        await pane.getByText("Inspection update 98.", { exact: true }).waitFor();
+        await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+        await pane.getByRole("textbox", { name: "Search loaded messages" }).fill(query);
+        const release = await history.received;
+        await page.evaluate(async () => {
+          for (let i = 0; i < 150; i++) {
+            await new Promise<number>((resolve) => {
+              requestAnimationFrame(resolve);
+            });
+          }
+        });
+        release();
+        const thread = pane.locator(".chat-thread");
+        const match = thread.getByText("Station 75: amber survey marker.", { exact: true });
+        await match.waitFor();
+        try {
+          await expect
+            .poll(() =>
+              thread.evaluate((el) => {
+                const bounds = el.getBoundingClientRect();
+                return Array.from(CSS.highlights.get("openclaw-chat-search") ?? [], (range) => {
+                  const box = (range as Range).getBoundingClientRect();
+                  return box.height > 0 && box.top >= bounds.top && box.bottom <= bounds.bottom;
+                });
+              }),
+            )
+            .toEqual([true]);
+        } finally {
+          if (captureMedia) {
+            await page.screenshot({ path: path.join(suite.artifactDir, "late-find.png") });
+          }
+        }
+      },
+    );
+  });
+
   it("reveals the second palette match in one entry while older history is loading", async () => {
     const key = "agent:main:harbor-survey";
     const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
@@ -332,33 +437,7 @@ suite.define(() => {
     try {
       const page = await context.newPage();
       await pairFixture(page, instance);
-      let heldId: string | undefined;
-      const held = Promise.withResolvers<() => void>();
-      await page.routeWebSocket("**/*", (socket) => {
-        const server = socket.connectToServer();
-        socket.onMessage((data) => {
-          const frame = asOptionalRecord(JSON.parse(data.toString()));
-          const params = asOptionalRecord(frame?.params);
-          if (
-            !heldId &&
-            frame?.method === "chat.history" &&
-            typeof frame.id === "string" &&
-            params?.sessionKey === key &&
-            params.cursor
-          ) {
-            heldId = frame.id;
-          }
-          server.send(data);
-        });
-        server.onMessage((data) => {
-          const frame = asOptionalRecord(JSON.parse(data.toString()));
-          if (heldId && frame?.id === heldId && frame.type === "res" && frame.ok) {
-            held.resolve(() => socket.send(data));
-          } else {
-            socket.send(data);
-          }
-        });
-      });
+      const history = await holdOlderHistory(page, key);
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
       await waitForControlUiGatewayReady(page);
       await assertServedUi(page, suite.server.baseUrl);
@@ -379,7 +458,7 @@ suite.define(() => {
         return href;
       };
       const firstHit = await select("amber buoy");
-      const release = await held.promise;
+      const release = await history.received;
       const secondHit = await select("cobalt beacon");
       expect(secondHit.pathname + secondHit.search).toBe(firstHit.pathname + firstHit.search);
       expect(secondHit.hash).not.toBe(firstHit.hash);

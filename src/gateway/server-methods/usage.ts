@@ -210,7 +210,6 @@ export const usageHandlers: GatewayRequestHandlers = {
     // rows only for the table page and the selected sessions; filters keep per-session rows.
     const sqlOverview: UsageOverviewSqlPageOrder | undefined =
       p.projection === "overview" &&
-      groupingMode === "instance" &&
       !specificKey &&
       !creatorKey &&
       !visibilityFilter &&
@@ -259,6 +258,7 @@ export const usageHandlers: GatewayRequestHandlers = {
                       endMs,
                       includeUntimestamped,
                       dayBucket,
+                      grouping: groupingMode,
                       page: sqlOverview,
                     }),
                   () => undefined,
@@ -285,11 +285,19 @@ export const usageHandlers: GatewayRequestHandlers = {
                             agentId: agent.agentId,
                             sessionId: row.sessionId,
                             mtime: row.mtimeMs,
+                            key: row.sessionKey,
                           })),
                         ),
                         keys: new Set(
                           summedAgents.flatMap((agent) =>
                             agent.report.page.map((row) => row.sessionKey),
+                          ),
+                        ),
+                        historyElsewhere: new Set(
+                          summedAgents.flatMap((agent) =>
+                            agent.report.pageHistoryElsewhere.map(
+                              (row) => `${row.sessionKey}\0${row.sessionId}`,
+                            ),
                           ),
                         ),
                       },

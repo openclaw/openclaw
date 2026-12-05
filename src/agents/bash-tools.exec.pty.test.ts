@@ -164,6 +164,12 @@ test("PTY cursor queries and key modes survive output chunk boundaries", async (
     process.stdin.on('data', data => {
       if (phase === 'arrow') {
         console.log('ARROW=' + data.toString('hex'));
+        phase = 'reset';
+        process.stdout.write('\\x1bcRESET_READY\\n');
+        return;
+      }
+      if (phase === 'reset') {
+        console.log('RESET=' + data.toString('hex'));
         process.exit(0);
       }
       received[phase] += data.toString('hex');
@@ -196,12 +202,15 @@ test("PTY cursor queries and key modes survive output chunk boundaries", async (
       sessionId,
       keys: ["Up"],
     });
+    await expect.poll(() => run.session.aggregated, { timeout: 5_000 }).toContain("RESET_READY");
+    await processTool.execute("after-reset", { action: "send-keys", sessionId, keys: ["Home"] });
     const outcome = await run.promise;
     expect(warnings).toEqual([]);
     expect(outcome.exitCode).toBe(0);
     expect(outcome.aggregated).toContain("WHOLE=1b5b313b3152");
     expect(outcome.aggregated).toContain("SPLIT=1b5b313b3152");
     expect(outcome.aggregated).toContain("ARROW=1b4f41");
+    expect(outcome.aggregated).toContain("RESET=1b5b48");
   } finally {
     await stopProcess(run);
     deleteSession(run.session.id);

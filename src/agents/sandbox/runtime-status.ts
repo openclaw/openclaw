@@ -10,41 +10,26 @@ import {
   resolveAgentMainSessionKey,
 } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { loadSessionEntryReadOnlyResultInScope } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { resolveSqliteSessionKey } from "../../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
 } from "../../config/sessions/session-actor-storage-binding.js";
 import { assertSessionEntryCohortScope } from "../../config/sessions/session-entry-cohort-scope.js";
-import { captureNativeSessionEntryCurrentRead } from "../../config/sessions/session-entry-current-runtime.js";
 import {
   sessionIsolationProfileId,
   type SessionCreatedActor,
 } from "../../config/sessions/session-entry-provenance.js";
 import { SessionEntryChangedDuringReadError } from "../../config/sessions/session-entry-read-errors.js";
-import {
-  captureSessionEntryReadScope,
-  isNativeSessionEntryRead,
-} from "../../config/sessions/session-entry-read-request.js";
+import { isNativeSessionEntryRead } from "../../config/sessions/session-entry-read-request.js";
 import {
   readSessionEntriesFromStoreInWorker,
   withSessionEntryReadOnlyInWorker,
   withSessionEntriesFromStoreInWorker,
-  withSessionEntriesFromStoresInWorker,
 } from "../../config/sessions/session-entry-read-runtime.js";
-import type {
-  SessionEntryWorkerRead,
-  PreparedSessionEntryWorkerRead,
-  SessionEntryCohortReader,
-} from "../../config/sessions/session-entry-read-runtime.types.js";
+import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import { assertCapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
-import {
-  assertSessionStoreReadCandidate,
-  captureSessionStoreCandidateIdentities,
-} from "../../config/sessions/session-store-read-candidates.js";
-import { captureSessionStoreReadCandidates } from "../../config/sessions/session-store-target-inventory.js";
 import {
   collectSessionEntryLookupKeys,
   normalizeStoreSessionKey,
@@ -182,6 +167,25 @@ export function resolveSandboxRuntimeStatusAsync(params: SandboxRuntimeStatusPar
   );
 }
 
+/** The run session's own required sandbox, kept when a peer or synthetic key classifies its mode. */
+export async function resolveRunSessionSandboxGrant(
+  request: Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">,
+  source: { env: NodeJS.ProcessEnv; cwd: string; assertCurrent: () => void },
+): Promise<SandboxExecutionGrant | undefined> {
+  const ownSessionKey = request.sessionKey?.trim();
+  const classificationSessionKey = request.classificationSessionKey?.trim();
+  if (request.grant || !ownSessionKey || !classificationSessionKey) {
+    return request.grant;
+  }
+  return classificationSessionKey === ownSessionKey
+    ? undefined
+    : withSandboxRuntimeStatusInWorker(
+        { cfg: request.cfg, agentId: request.agentId, sessionKey: ownSessionKey },
+        source,
+        async (own) => sandboxGrantOf(own),
+      );
+}
+
 /** Keep the classification read's captured owner alive through one asynchronous policy preparation. */
 export async function withSandboxRuntimeStatusInWorker<T>(
   request: Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">,
@@ -198,18 +202,11 @@ export async function withSandboxRuntimeStatusInWorker<T>(
   consume: (runtime: ReturnType<typeof resolveSandboxRuntimeStatus>) => Promise<T>,
 ): Promise<T> {
   source.assertCurrent();
-  const ownSessionKey = request.sessionKey?.trim();
-  const classificationSessionKey = request.classificationSessionKey?.trim();
-  // A peer or synthetic classification key keeps the run session's own required sandbox.
-  const grant =
-    request.grant ??
-    (ownSessionKey && classificationSessionKey && classificationSessionKey !== ownSessionKey
-      ? await withSandboxRuntimeStatusInWorker(
-          { cfg: request.cfg, agentId: request.agentId, sessionKey: ownSessionKey },
-          { env: source.env, cwd: source.cwd, assertCurrent: source.assertCurrent },
-          async (own) => sandboxGrantOf(own),
-        )
-      : undefined);
+  const grant = await resolveRunSessionSandboxGrant(request, {
+    env: source.env,
+    cwd: source.cwd,
+    assertCurrent: source.assertCurrent,
+  });
   const params = grant ? { ...request, grant } : request;
   const classification = resolveSandboxClassification(params);
   const prepare = (entry: SessionEntry | undefined) => {
@@ -352,128 +349,6 @@ export async function withSandboxRuntimeStatusInWorker<T>(
       assertCurrent();
       read.assertCurrent();
       return result;
-    },
-  );
-}
-
-/** Read current memory policy when the durable sources reach their ordered publication. */
-export function withSandboxRuntimeStatusesInWorker<T>(
-  requests: readonly Omit<SandboxRuntimeStatusParams, "preparedSessionEntry">[],
-  source: { env: NodeJS.ProcessEnv; cwd: string; assertCurrent: () => void },
-  consume: (statuses: readonly ReturnType<typeof resolveSandboxRuntimeStatus>[]) => T,
-): Promise<T> {
-  source.assertCurrent();
-  const inputs: Array<SessionEntryWorkerRead & { sessionKeys: string[] }> = [];
-  const projections = requests.map((params) => {
-    const classification = resolveSandboxClassification(params);
-    const project = (entry: SessionEntry | undefined) =>
-      resolveSandboxRuntimeStatusForClassification(
-        { ...params, preparedSessionEntry: entry ?? null },
-        classification,
-      );
-    if (!classification.classificationSessionKey) {
-      return () => project(undefined);
-    }
-    const storePath = resolveSessionStorePathCore(params.cfg?.session?.store, {
-      agentId: classification.classificationAgentId,
-      env: source.env,
-    });
-    const target = {
-      agentId: classification.classificationAgentId,
-      sessionKey: resolveSqliteSessionKey(
-        classification.comparableSessionKey,
-        classification.classificationAgentId,
-      ),
-      storePath,
-      env: source.env,
-    };
-    const privateSource = captureSessionActorStorageOwner(target, {
-      assertCurrent: source.assertCurrent,
-      authorize() {},
-    });
-    if (privateSource) {
-      return () => project(readCapturedSessionActorEntry(privateSource, target.sessionKey));
-    }
-    const { scope } = captureSessionEntryReadScope({
-      agentId: classification.classificationAgentId,
-      sessionKey: resolveSqliteSessionKey(
-        classification.comparableSessionKey,
-        classification.classificationAgentId,
-      ),
-      storePath,
-      env: source.env,
-    });
-    if (isNativeSessionEntryRead(scope, scope.agentId)) {
-      const native = captureNativeSessionEntryCurrentRead(scope);
-      return () => {
-        native.assertSourceCurrent();
-        const read = loadSessionEntryReadOnlyResultInScope(scope);
-        if (!read.ok) {
-          throw read.error;
-        }
-        native.assertSourceCurrent();
-        return project(read.value);
-      };
-    }
-    let input = inputs.find(
-      (read) => read.agentId === scope.agentId && read.storePath === storePath,
-    );
-    if (!input) {
-      input = {
-        agentId: classification.classificationAgentId,
-        storePath,
-        env: scope.env,
-        sessionKeys: [],
-        projection: "exact",
-      };
-      inputs.push(input);
-    }
-    input.sessionKeys.push(
-      normalizeStoreSessionKey(scope.sessionKey),
-      ...collectSessionEntryLookupKeys(scope.sessionKey),
-    );
-    const index = inputs.indexOf(input);
-    return (reads: readonly PreparedSessionEntryWorkerRead[]) =>
-      project(
-        resolveSessionEntryCandidates({
-          entries: reads[index]!.result.entries,
-          sessionKey: scope.sessionKey,
-          canonicalKeys: true,
-        }).existing?.entry,
-      );
-  });
-  const captures = inputs.map((input) => {
-    const candidates = captureSessionStoreReadCandidates(input.storePath);
-    return { input, candidates, identities: captureSessionStoreCandidateIdentities(candidates) };
-  });
-  return withSessionEntriesFromStoresInWorker(
-    inputs,
-    (reads) => {
-      source.assertCurrent();
-      const statuses = projections.map((project) => project(reads));
-      source.assertCurrent();
-      const result = consume(statuses);
-      source.assertCurrent();
-      for (const read of reads) {
-        read.assertCurrent();
-      }
-      return result;
-    },
-    {
-      ordered: true,
-      prepareSource(input, database, identity) {
-        const captured = captures.find((capture) => capture.input === input)!;
-        const expected = captured.identities.get(
-          assertSessionStoreReadCandidate(database.path, captured.candidates),
-        );
-        if (
-          !expected ||
-          expected.key !== identity.key ||
-          expected.birthtime !== identity.birthtime
-        ) {
-          throw new Error("Sandbox classification source changed during batch preparation");
-        }
-      },
     },
   );
 }

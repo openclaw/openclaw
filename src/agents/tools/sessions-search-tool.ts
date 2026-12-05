@@ -453,11 +453,27 @@ export function createSessionsSearchTool(opts?: {
         visibleHits.sort(compareSessionTranscriptSearchHits);
         const limited = visibleHits.slice(0, limit);
         const capped = capSearchHits(limited, query);
+        const requesterDisplayKey = resolveDisplaySessionKey({
+          key: effectiveRequesterKey,
+          alias,
+          mainKey,
+        });
+        const requesterIsMain =
+          requesterDisplayKey === "main" || effectiveRequesterKey === mainSessionKey;
         const warnings = [
           indexing ? SESSIONS_SEARCH_INDEXING_WARNING : undefined,
           visibleHits.length === 0 ? SESSIONS_SEARCH_NO_MATCH_WARNING : undefined,
           archivedTranscriptsExcluded > 0
             ? `Search excludes ${archivedTranscriptsExcluded} archived chats. Restore a chat to include it in search.`
+            : undefined,
+          !sessionTarget &&
+          capped.items.length > 0 &&
+          visibleHits.every(({ sessionKey }) =>
+            requesterIsMain
+              ? sessionKey === "main" || sessionKey === mainSessionKey
+              : sessionKey === requesterDisplayKey,
+          )
+            ? "These matches are all from the current session. They don't rule out earlier work. To find another session, retry with distinctive topic words instead of the whole question, or use sessions_list and sessions_history if available."
             : undefined,
         ].filter(Boolean);
         return jsonResult({

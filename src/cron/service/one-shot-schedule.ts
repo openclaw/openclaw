@@ -84,11 +84,13 @@ export function computeOneShotNextRunAtMs(job: CronJob, lastRunStatus: CronRunSt
   }
   const atMs = job.schedule.kind === "at" ? parseAbsoluteTimeMs(job.schedule.at) : null;
   // A consumed occurrence stays ended unless the schedule was moved past the last run.
-  if ((job.state.oneShotEnded || lastRunStatus === "ok") && job.state.lastRunAtMs !== undefined) {
-    if (atMs !== null && Number.isFinite(atMs) && atMs > job.state.lastRunAtMs) {
-      return atMs;
+  if (job.state.oneShotEnded || lastRunStatus === "ok") {
+    const startedAt = job.state.oneShotEnded
+      ? (job.state.runningAtMs ?? job.state.lastRunAtMs)
+      : job.state.lastRunAtMs;
+    if (startedAt !== undefined && atMs !== null && atMs <= startedAt) {
+      return undefined;
     }
-    return undefined;
   }
-  return atMs !== null && Number.isFinite(atMs) ? atMs : undefined;
+  return atMs ?? undefined;
 }

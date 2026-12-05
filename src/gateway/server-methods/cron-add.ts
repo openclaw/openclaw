@@ -7,6 +7,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
+import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
 import {
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
@@ -251,6 +252,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
   // Resolve the preview before durable add so a preview failure cannot duplicate a retry.
   const previewContext = { cfg, defaultAgentId: context.cron.getDefaultAgentId() };
   const setupSession = creator.session;
+  const creatorProfileId = sessionCreatorProfileId(creatorOptions.createdActor);
   const keepDeclarationFor =
     !commandCreation.creation &&
     setupSession &&
@@ -322,6 +324,7 @@ export const cronAddHandler: GatewayRequestHandler = async ({
               job,
               input: jobCreate,
               callerScope,
+              creatorProfileId,
               defaultAgentId: context.cron.getDefaultAgentId(),
             }),
           ...(cronJobUsesToolRuntime(jobCreate)
