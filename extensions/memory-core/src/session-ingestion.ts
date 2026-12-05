@@ -330,6 +330,19 @@ async function statSessionSource(source: SessionIngestionSource) {
     : null;
 }
 
+/** Backfill owes every line from the first one a live sweep skipped without importing. */
+export function resolveSessionBackfillCheckpoint(
+  checkpoint: SessionIngestionFileState | undefined,
+): SessionIngestionFileState | undefined {
+  if (!checkpoint) {
+    return undefined;
+  }
+  const lastContentLine = Math.min(checkpoint.lastContentLine, checkpoint.backfillFromLine ?? 0);
+  return lastContentLine === checkpoint.lastContentLine
+    ? checkpoint
+    : { ...checkpoint, lastContentLine };
+}
+
 export async function scanSessionIngestionSource(params: {
   source: SessionIngestionSource;
   previous?: SessionIngestionFileState;
@@ -368,16 +381,14 @@ export async function scanSessionIngestionSource(params: {
   // rescan from the start when the completed export shows the prefix changed.
   const previous =
     params.previous && params.previous.contentHash.length > 0 ? params.previous : undefined;
-  const first = await scanSessionEntryLines(
-    params,
+  const startIndex =
     previous &&
-      !previous.entryIdsHash &&
-      fingerprint &&
-      (previous.size !== fingerprint.size || previous.mtimeMs !== fingerprint.mtimeMs)
+    !previous.entryIdsHash &&
+    fingerprint &&
+    (previous.size !== fingerprint.size || previous.mtimeMs !== fingerprint.mtimeMs)
       ? 0
-      : Math.max(0, previous?.lastContentLine ?? 0),
-    previous,
-  );
+      : Math.max(0, previous?.lastContentLine ?? 0);
+  const first = await scanSessionEntryLines(params, startIndex, previous);
   if (!first) {
     // Tolerant readers collapse transient failures to null. The stat boundary
     // above owns absence, so retain any prior checkpoint here.
@@ -433,12 +444,22 @@ export async function scanSessionIngestionSource(params: {
     }
     scan = rescan;
   }
+  const lastContentLine = Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity);
+  // Lines before the resumed cursor keep their unimported marker; a state saved
+  // before the marker existed cannot prove what it skipped, so backfill rechecks it.
+  const carriedBackfillLine =
+    scan === first && startIndex > 0 ? (previous?.backfillFromLine ?? 0) : Infinity;
   return {
     status: "scanned",
     candidates: scan.candidates,
     fileState: {
       ...terminalState,
-      lastContentLine: Math.min(scan.scannedEndIndex, scan.progressBlockIndex ?? Infinity),
+      lastContentLine,
+      backfillFromLine: Math.min(
+        lastContentLine,
+        carriedBackfillLine,
+        scan.firstSkippedIndex ?? Infinity,
+      ),
     },
     ...(scan.legacyMatch ? { legacyMatch: scan.legacyMatch } : {}),
     scannedEndIndex: scan.scannedEndIndex,
@@ -462,6 +483,8 @@ async function scanSessionEntryLines(
     legacyMatch?: { firstLine: number; count: number };
     candidates: SessionIngestionCandidate[];
     progressBlockIndex?: number;
+    /** First line passed over as "skip": never imported, still owed to backfill. */
+    firstSkippedIndex?: number;
     scannedEndIndex: number;
   } => ({
     seen: new Set<string>(),
@@ -508,6 +531,8 @@ async function scanSessionEntryLines(
     if (disposition !== "include") {
       if (disposition === "block") {
         state.progressBlockIndex ??= index;
+      } else {
+        state.firstSkippedIndex ??= index;
       }
       return;
     }

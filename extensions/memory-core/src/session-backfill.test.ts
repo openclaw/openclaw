@@ -17,7 +17,11 @@ import {
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeBackfillDiaryEntries } from "./dreaming-dreams-file.js";
-import { writeSessionIngestionState } from "./dreaming-ingestion-state.js";
+import {
+  readSessionIngestionState,
+  writeSessionIngestionState,
+} from "./dreaming-ingestion-state.js";
+import { ingestDreamingPhaseSignals } from "./dreaming-phases.js";
 import {
   clearMemoryCoreWorkspaceNamespace,
   SESSION_BACKFILL_REWIND_NAMESPACE,
@@ -297,6 +301,99 @@ describe("runSessionBackfill", () => {
     expect(second.continuation).toEqual({ advanced: true, hasMore: false });
     expect(exhausted.result.candidateCount).toBe(0);
     expect(exhausted.continuation).toEqual({ advanced: false, hasMore: false });
+  });
+
+  async function seedSweptWorkspace(prefix: string) {
+    const workspaceDir = await createIsolatedWorkspace(prefix);
+    await seedCanonicalTranscript("swept", [
+      ownerMessage("Keep offline router backups for twelve months.", "2026-10-05T12:00:00.000Z"),
+      ownerMessage("Review the router backup report tomorrow.", "2026-12-04T12:00:00.000Z"),
+    ]);
+    const before = await runBackfill(workspaceDir, { from: "2026-10-05", to: "2026-10-05" });
+    expect(before.candidateCount).toBe(1);
+    const sweep = () =>
+      ingestDreamingPhaseSignals({
+        workspaceDir,
+        nowMs: Date.parse("2026-12-04T18:00:00.000Z"),
+        cfg: { agents: { defaults: { workspace: workspaceDir, userTimezone: "UTC" } } },
+        config: { enabled: true, lookbackDays: 7, limit: 20, timezone: "UTC" },
+      } as unknown as Parameters<typeof ingestDreamingPhaseSignals>[0]);
+    await sweep();
+    const corpusDir = path.join(workspaceDir, "memory", ".dreams", "session-corpus");
+    // The live sweep ingests only the message inside its lookback.
+    expect(await fs.readdir(corpusDir)).toEqual(["2026-12-04.txt"]);
+    return { workspaceDir, sweep, corpusDir };
+  }
+
+  it("keeps history a Dreaming sweep skipped available to backfill", async () => {
+    const { workspaceDir, sweep, corpusDir } = await seedSweptWorkspace("swept-");
+
+    const preview = await runBackfill(workspaceDir, { from: "2026-10-05", to: "2026-10-05" });
+    expect(preview.candidateCount).toBe(1);
+    expect(preview.days[0]?.topCandidates[0]).toContain("Keep offline router backups");
+
+    const applied = await runBackfill(workspaceDir, {
+      apply: true,
+      from: "2026-10-05",
+      to: "2026-10-05",
+    });
+    expect(applied.days.map((day) => day.day)).toEqual(["2026-10-05"]);
+    expect(applied.stagedEntries).toBe(1);
+    // Neither the imported message nor the one Dreaming already ingested comes back.
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
+
+    const recentCorpus = await fs.readFile(path.join(corpusDir, "2026-12-04.txt"), "utf-8");
+    await sweep();
+    expect(await fs.readFile(path.join(corpusDir, "2026-12-04.txt"), "utf-8")).toBe(recentCorpus);
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
+  });
+
+  it("keeps skipped history owed to backfill across later appended sweeps", async () => {
+    const { workspaceDir, sweep, corpusDir } = await seedSweptWorkspace("appended-swept-");
+    await seedCanonicalTranscript("swept", [
+      ownerMessage("Renew the router support contract next week.", "2026-12-04T15:00:00.000Z"),
+    ]);
+    await sweep();
+    // The second sweep resumed from its cursor and imported only the appended message.
+    const recent = await fs.readFile(path.join(corpusDir, "2026-12-04.txt"), "utf-8");
+    expect(recent).toContain("Renew the router support contract");
+
+    const preview = await runBackfill(workspaceDir);
+    expect(preview.days.map((day) => day.day)).toEqual(["2026-10-05"]);
+    expect(preview.candidateCount).toBe(1);
+  });
+
+  it("reopens skipped history that backfill imported after a rollback", async () => {
+    const { workspaceDir } = await seedSweptWorkspace("rollback-swept-");
+    // Journaled rollback; without a baseline, rollback resets the agent's whole ingestion state.
+    await markSessionBackfillRewindBaseline({ workspaceDir, agentId: "main" });
+    expect((await runBackfill(workspaceDir, { apply: true })).stagedEntries).toBe(1);
+    expect((await runBackfill(workspaceDir)).candidateCount).toBe(0);
+
+    await runBackfill(workspaceDir, { rollback: true });
+
+    const preview = await runBackfill(workspaceDir);
+    expect(preview.days.map((day) => day.day)).toEqual(["2026-10-05"]);
+    expect(preview.candidateCount).toBe(1);
+  });
+
+  it("rechecks a Dreaming cursor saved before skipped history was tracked", async () => {
+    const { workspaceDir } = await seedSweptWorkspace("legacy-swept-");
+    const state = await readSessionIngestionState(workspaceDir);
+    // Older releases saved only the scan position.
+    const files = Object.fromEntries(
+      Object.entries(state.files).map(([key, file]) => {
+        const { backfillFromLine: _dropped, ...legacy } = file as typeof file & {
+          backfillFromLine?: number;
+        };
+        return [key, legacy];
+      }),
+    );
+    await writeSessionIngestionState(workspaceDir, { ...state, files });
+
+    const preview = await runBackfill(workspaceDir);
+    expect(preview.days.map((day) => day.day)).toEqual(["2026-10-05"]);
+    expect(preview.candidateCount).toBe(1);
   });
 
   it("does not advance the cursor past messages excluded by a date range", async () => {

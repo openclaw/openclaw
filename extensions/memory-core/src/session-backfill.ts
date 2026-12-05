@@ -40,6 +40,7 @@ import {
   foreignSessionIngestionSource,
   mergeTrackedMessageHashes,
   resolveAdmissionPolicy,
+  resolveSessionBackfillCheckpoint,
   resolveSessionIngestionFileCap,
   scanSessionIngestionSource,
   sessionExclusionReasons,
@@ -182,7 +183,8 @@ async function collectSessionBackfillCandidates(params: {
     ) {
       const scan = await scanSessionIngestionSource({
         source,
-        previous: params.files[source.stateKey],
+        // Live Dreaming advances past history outside its lookback without importing it.
+        previous: resolveSessionBackfillCheckpoint(checkpoint),
         seenMessages: params.seenMessages,
         timezone: params.timezone,
         verifyContent: true,
@@ -535,10 +537,8 @@ async function executeSessionBackfillBatchCore(
       scan.byLine.delete(hash);
     }
     hasMore ||= scan.byTime.size > 0;
-    scan.fileState = {
-      ...scan.fileState,
-      lastContentLine: Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity),
-    };
+    const lastContentLine = Math.min(scan.endIndex, scan.byLine.values().next().value ?? Infinity);
+    scan.fileState = { ...scan.fileState, lastContentLine, backfillFromLine: lastContentLine };
     nextFiles[scan.stateKey] = scan.fileState;
   }
   const continuation = { advanced: Boolean(params.apply) && candidateCount > 0, hasMore };
