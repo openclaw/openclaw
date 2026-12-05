@@ -291,8 +291,20 @@ describe("Gateway automation policy", () => {
         })(),
         "plugin service cron",
       );
-      const pluginInput = { ...jobInput, name: "plugin add", inferenceBinding: authored };
-      const plugin = await pluginCron.add(pluginInput);
+      // The plugin contract requires a description and a cron expression schedule.
+      const pluginInput = {
+        ...jobInput,
+        name: "plugin add",
+        description: "plugin add",
+        schedule: { kind: "cron", expr: "0 * * * *" },
+        inferenceBinding: authored,
+      };
+      await pluginCron.add(pluginInput);
+      // The plugin contract returns `unknown`; read the stored row instead.
+      const plugin = expectDefined(
+        (await readJobs()).jobs.find((job) => job.name === "plugin add"),
+        "plugin job",
+      );
       const ids = [plugin.id];
       // cron.update over RPC, and a released client's reminder account edit.
       const reminder = await cron.add({
