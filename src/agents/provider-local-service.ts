@@ -174,6 +174,7 @@ async function acquireProviderLocalService(
   managed.active += 1;
 
   let released = false;
+  let leasedProcess: ManagedLocalServiceProcess | undefined;
   let ownsStartup = false;
   let credentialRevoked = false;
   const authority = getProviderAuthAuthority(target);
@@ -192,8 +193,18 @@ async function acquireProviderLocalService(
       return;
     }
     released = true;
+    if (leasedProcess) {
+      leasedProcess.issuedLeases -= 1;
+    }
     managed.active -= 1;
     scheduleIdleStop(key, managed, service);
+  };
+  const leaseFor = (owned: ManagedLocalServiceProcess | undefined) => {
+    leasedProcess = owned;
+    if (owned) {
+      owned.issuedLeases += 1;
+    }
+    return createLocalServiceLease(release, owned ? managed.diagnostics : undefined, healthHeaders);
   };
 
   try {
@@ -208,17 +219,16 @@ async function acquireProviderLocalService(
           : false;
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
-      // Startup failure retires the shared process. No caller may acquire a
-      // healthy lease until that startup has settled successfully.
+      // Pending acquisitions and leases on a previous child must not block recovery.
       if (
         !managed.starting &&
-        healthy &&
         currentProcess &&
+        (healthy || currentProcess.issuedLeases > 0) &&
         managed.process === currentProcess &&
         !managed.processStop &&
         !hasLocalServiceProcessExited(currentProcess.child)
       ) {
-        return createLocalServiceLease(release, managed.diagnostics, healthHeaders);
+        return leaseFor(currentProcess);
       }
       if (!managed.starting) {
         ownsStartup = true;
@@ -249,12 +259,10 @@ async function acquireProviderLocalService(
       ownsStartup = false;
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
-      return createLocalServiceLease(
-        release,
+      return leaseFor(
         managed.process && !hasLocalServiceProcessExited(managed.process.child)
-          ? managed.diagnostics
+          ? managed.process
           : undefined,
-        healthHeaders,
       );
     } finally {
       target.onReadinessWait?.(false);
@@ -409,6 +417,14 @@ async function startAndWaitForLocalService(params: {
     return;
   }
   if (managed.process) {
+    // A caller can finish probing the previous child after its replacement starts serving.
+    if (
+      !managed.processStop &&
+      managed.process.issuedLeases > 0 &&
+      !hasLocalServiceProcessExited(managed.process.child)
+    ) {
+      return;
+    }
     log.info(`restarting unhealthy ${provider} local service`);
     await stopManagedProcess(managed, signal);
   }

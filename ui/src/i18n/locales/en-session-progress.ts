@@ -29,10 +29,10 @@ const enSessionProgress = {
     widgetAccessDenied: "Select a session you can access or change sharing for this session.",
     countLabel: "{completed} of {total} completed",
     runtime: {
-      children: "Delegated work: {activity}",
       running: "{count} running",
       queued: "{count} queued",
       waiting: "{count} waiting",
+      waitingOn: "Waiting on {names}",
       failed: "{count} failed",
       stopped: "{count} stopped",
       delegated: "Waiting for delegated work",

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { runWithAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
 import * as modelProfiles from "./model-profiles/built-in.js";
@@ -471,6 +472,49 @@ describe("applyAgentToolSurfaceCatalog", () => {
     );
     expect(result.catalogToolCount).toBe(2);
     expect(config.tools).toBeUndefined();
+  });
+
+  it("splits the always-loaded budget fairly across plugins and keeps the rest searchable", () => {
+    const pluginTool = (pluginId: string, name: string, descriptionChars: number, rank = 0) => {
+      const tool = { ...createStubTool(name), description: "x".repeat(descriptionChars) };
+      setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoadedRank: rank });
+      return tool;
+    };
+    const config: OpenClawConfig = {};
+    const plan = resolveAgentToolSurfacePlan({
+      ...basePlanParams,
+      config,
+      codeModeOverride: false,
+    });
+    const catalogRef = createToolSearchCatalogRef();
+    const result = applyAgentToolSurfaceCatalog({
+      tools: [
+        ...createToolSearchTools({ config, catalogRef, executeTool }),
+        pluginTool("zeta", "zeta_second", 300, 1),
+        pluginTool("zeta", "zeta_first", 300, 0),
+        pluginTool("alpha", "alpha_third", 3_000, 2),
+        pluginTool("alpha", "alpha_second", 1_600, 1),
+        pluginTool("alpha", "alpha_first", 4_000, 0),
+        pluginTool("beta", "beta_big", 3_800),
+        createStubTool("plugin_default"),
+      ],
+      config,
+      ...plan,
+      catalogRef,
+    });
+
+    expect(result.tools.map((tool) => tool.name)).toEqual([
+      "tool_search",
+      "tool_describe",
+      "dispatch_action",
+      "zeta_second",
+      "zeta_first",
+      "alpha_second",
+      "alpha_first",
+    ]);
+    expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(
+      expect.arrayContaining(["alpha_third", "beta_big", "plugin_default"]),
+    );
   });
 
   it("uses the schema-directory catalog in directory mode", () => {

@@ -1,5 +1,6 @@
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
+import { ensureColumn } from "./openclaw-state-db-schema-helpers.js";
 
 /**
  * Report usage per transcript source in quarter-hour rows, written with its rollup. The usage
@@ -18,7 +19,14 @@ CREATE TABLE IF NOT EXISTS session_usage_sources (
   source_id INTEGER PRIMARY KEY,
   rollup_key TEXT NOT NULL UNIQUE,
   pricing_fingerprint TEXT NOT NULL,
-  rollup_updated_at INTEGER NOT NULL
+  rollup_updated_at INTEGER NOT NULL,
+  rollup_facts TEXT,
+  facts_updated_at INTEGER,
+  session_id TEXT,
+  checkpoint_mtime_ms INTEGER,
+  checkpoint_generation TEXT,
+  timed INTEGER,
+  scanned_at INTEGER
 ) STRICT;
 
 -- quarter_time -1 holds usage without timestamps.
@@ -57,6 +65,13 @@ CREATE TABLE IF NOT EXISTS session_usage_quarters (
   FOREIGN KEY (source_id) REFERENCES session_usage_sources(source_id) ON DELETE CASCADE
 ) STRICT;
 
+-- Range totals read this index alone: a report sums a time range without visiting the table.
+CREATE INDEX IF NOT EXISTS session_usage_quarters_by_time ON session_usage_quarters (
+  quarter_time, source_id, input, output, cache_read, cache_write, total_tokens, total_cost,
+  input_cost, output_cost, cache_read_cost, cache_write_cost, missing_cost_entries,
+  cache_unmeasured_input
+);
+
 -- Empty strings stand for a missing provider or model.
 CREATE TABLE IF NOT EXISTS session_usage_models (
   source_id INTEGER NOT NULL,
@@ -94,16 +109,38 @@ CREATE TABLE IF NOT EXISTS session_usage_tools (
 
 const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_USAGE_TABLES_SQL, {
   tables: SESSION_USAGE_TABLES,
+  indexes: ["session_usage_quarters_by_time"],
 });
 
 /**
- * Whether this store keeps report usage rows. Installs the SQLite tables in the caller's
- * write transaction on first use; PostgreSQL stores have none.
+ * Rollup facts promoted to columns for SQL validity and freshness checks. They count only
+ * while `facts_updated_at` equals `rollup_updated_at`: a build that upserts the source without
+ * them leaves an older stamp behind.
  */
-export function ensureSessionUsageTables(db: EngineConnection): boolean {
+const SESSION_USAGE_SOURCE_FACT_COLUMNS = [
+  "facts_updated_at INTEGER",
+  "session_id TEXT",
+  "checkpoint_mtime_ms INTEGER",
+  "checkpoint_generation TEXT",
+  "timed INTEGER",
+  "scanned_at INTEGER",
+] as const;
+
+/**
+ * Whether this store keeps report usage rows. Installs the SQLite tables in the caller's
+ * write transaction on first use, and the columns added since on tables created before
+ * them; all follow that transaction's commit or rollback. PostgreSQL stores have none.
+ * Returns whether this call added the fact columns, so the caller fills them once.
+ */
+export function ensureSessionUsageTables(db: EngineConnection): { factsAdded: boolean } | false {
   if (isPostgresSqlConnection(db)) {
     return false;
   }
   ensureNativeSessionUsageSchema(db);
-  return true;
+  ensureColumn(db, "session_usage_sources", "rollup_facts TEXT");
+  let factsAdded = false;
+  for (const column of SESSION_USAGE_SOURCE_FACT_COLUMNS) {
+    factsAdded = ensureColumn(db, "session_usage_sources", column) || factsAdded;
+  }
+  return { factsAdded };
 }

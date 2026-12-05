@@ -44,6 +44,23 @@ struct NativeToolStatus: Equatable {
     }
 }
 
+struct NativeToolSearch {
+    private let query: String
+
+    init(query: String) {
+        self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isEmpty: Bool {
+        self.query.isEmpty
+    }
+
+    func filter<Item>(_ items: [Item], name: (Item) -> String) -> [Item] {
+        guard !self.isEmpty else { return items }
+        return items.filter { name($0).localizedStandardContains(self.query) }
+    }
+}
+
 /// A list section: every row in it shares a state, so the rows don't repeat it.
 struct NativeToolSection<Item: Identifiable>: Identifiable {
     let id: String

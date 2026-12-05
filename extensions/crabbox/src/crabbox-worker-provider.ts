@@ -707,6 +707,18 @@ export function createCrabboxWorkerProvider(
     supportsCleanupAcceptance: true,
     provisionBeforeInstallation: true,
     requiresNodeEnrollment: true,
+    resolveNodeRuntimeTarget: (profile, machineClass, os) => {
+      const { profile: parsed } = resolveCrabboxProvisionProfile(profile, machineClass, os);
+      // Native Crabbox configuration can select the CPU; do not guess it from the Gateway.
+      return {
+        platform:
+          parsed.target === "macos"
+            ? "darwin"
+            : parsed.target === "windows/normal"
+              ? "win32"
+              : "linux",
+      };
+    },
     resumeNode: createCrabboxNodeResumer({ resolveBinary, signal: providerAbort.signal }),
     supportsProjectPreparation: supportsCrabboxProjectPreparation,
     resolvePreparedIdleTimeoutMs: resolveCrabboxPreparedIdleTimeoutMs,

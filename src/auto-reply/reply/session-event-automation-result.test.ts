@@ -17,7 +17,6 @@ import {
 } from "../../agents/bash-tools.lifecycle.test-support.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
-import { createUnrecordedScheduledAccountRefusal } from "../../agents/scheduled-unrecorded-account.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { WorkspaceAccessUnavailableError } from "../../agents/workspace-access.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/outbound.types.js";
@@ -50,6 +49,7 @@ import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
 } from "../../gateway/openclaw-id/tunnel-principal.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
@@ -609,7 +609,7 @@ it.for([
   },
 );
 
-it.for(["stored", "direct", "unrelated"] as const)(
+it.for(["nested", "direct", "unrelated"] as const)(
   "records %s failure without expanding private causes or chat text",
   async (source, { signal }) => {
     await withOpenClawTestState(
@@ -626,16 +626,17 @@ it.for(["stored", "direct", "unrelated"] as const)(
           updatedAt: Date.now(),
           permissionMode: "full",
         });
+        const accountRefusal = new OperatorRefusalError("automation-account-missing", {
+          action: "run this automation",
+        });
         const refusal =
           source === "unrelated"
             ? new Error("Synthetic outer failure", {
                 cause: new Error("Synthetic private nested detail"),
               })
-            : createUnrecordedScheduledAccountRefusal({
-                runtime: "codex",
-                modelRef: "openai/gpt-5.5",
-                profileId: source === "stored" ? "openai:synthetic-account" : undefined,
-              });
+            : source === "nested"
+              ? new Error("Synthetic wrapper", { cause: accountRefusal })
+              : accountRefusal;
         model.mockReset().mockImplementation(async (params) => {
           await admitModelTurn(params);
           throw refusal;
@@ -660,21 +661,17 @@ it.for(["stored", "direct", "unrelated"] as const)(
             createGatewayCronTargetResolver(state.env, { warn() {} }).resolveCronTarget,
           );
           expect(outcome.status).toBe("error");
-          expect(outcome.error).toContain(refusal.message);
+          expect(outcome.error).toContain(
+            source === "unrelated" ? refusal.message : accountRefusal.message,
+          );
           expect(outcome.error).not.toContain("Synthetic private nested detail");
           if (source !== "unrelated") {
-            expect(outcome).toMatchObject({
-              errorClassification: { kind: "permanent" },
-              failureNotificationDetail: { kind: "inference-account-unrecorded" },
-            });
-            expect(outcome.diagnostics?.summary).toContain(
-              "Automation has no recorded inference account",
-            );
+            expect(outcome.diagnostics?.summary).toContain(accountRefusal.message);
           }
           const transcript = JSON.stringify(
             (await loadTranscriptEvents({ ...scope, sessionId })).map(readTranscriptEventMessage),
           );
-          expect(transcript).not.toContain("no recorded inference account");
+          expect(transcript).not.toContain(accountRefusal.message);
           expect(model).toHaveBeenCalledOnce();
         } finally {
           await drainGlobalSingletonLifecycleState("restart");

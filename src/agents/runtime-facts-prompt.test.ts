@@ -5,13 +5,12 @@ import { buildRuntimeContextCustomMessage } from "./embedded-agent-runner/run/ru
 import { projectRuntimeContextFragments } from "./internal-runtime-context.js";
 import type { MediaGenerationOperation } from "./media-generation-activity.js";
 import * as mediaActivity from "./media-generation-activity.js";
-import { buildRuntimeFactsContext } from "./runtime-facts-prompt.js";
+import { buildRuntimeFactsContext, omitCarriedSnapshots } from "./runtime-facts-prompt.js";
 
 const params = {
   capabilityToolNames: new Set(["exec"]),
   agentId: "main",
   cfg: {},
-  sentHistory: [] as unknown[],
 };
 const fact = (text: string) => ({ kind: "conversation-data", text });
 const temporal = fact(expect.stringContaining("## Temporal Context\n"));
@@ -206,11 +205,11 @@ it("omits snapshots the request already carries unchanged, in either stored carr
     buildRuntimeContextCustomMessage(projectRuntimeContextFragments(first), undefined, true),
   ];
   for (const carrier of carriers) {
-    await expectContext({ ...input, sentHistory: [carrier] }, []);
+    expect(omitCarriedSnapshots([carrier])(first)).toEqual([]);
   }
   // The latest copy of a snapshot is the one compared, so a change is sent again.
   vi.spyOn(mediaActivity, "listMediaGenerationOperations").mockReturnValue([]);
-  await expectContext({ ...input, sentHistory: [carriers[0]] }, [
+  expect(omitCarriedSnapshots([carriers[0]])(await buildRuntimeFactsContext(input))).toEqual([
     fact("## Media Generation Tasks\n- tool=image_generate; none"),
   ]);
 });

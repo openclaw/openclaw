@@ -8,11 +8,12 @@ import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { buildCodexUserMcpServersThreadConfigPatchForRun } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { resolveModelServiceTierContextTokens } from "openclaw/plugin-sdk/provider-model-metadata";
-import { deniesCodexNativeDelegation } from "../../native-tool-policy.js";
+import { collectCodexSafeDenyRequiredDisabledFeatures } from "../../native-tool-policy.js";
 import { normalizeCodexAppServerBindingModelProvider } from "./auth-profile.js";
 import { readCodexThreadToolResultMaxBytes } from "./client-fork-settings.js";
 import {
   CODEX_SESSION_OVERRIDABLE_LAYER_TYPES,
+  readCodexConfigValue,
   readCodexEffectiveConfig,
 } from "./config-layer-policy.js";
 import { assertCodexModelBackedReviewerEffectiveConfig } from "./config-reviewer.js";
@@ -582,16 +583,13 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     !ringZeroActive &&
     !messageOnlySourceReply &&
     params.params.scheduledRuntimeAuthority === undefined;
-  const imageGenerationDenied =
-    params.params.pluginHarnessToolPolicySafeDeniedTools?.includes("image_generate") === true;
-  // A session-tool deny is enforced by disabling native delegation, so managed
-  // requirements must not pin either delegation feature back on.
-  const nativeDelegationDenied = deniesCodexNativeDelegation(
-    params.params.pluginHarnessToolPolicySafeDeniedTools,
-  );
+  // A hidden child at its current depth cap cannot delegate through Codex either.
+  const leafSubagent = params.nativeExecutionPolicy?.subagentControlScope === "none";
   const additionalDeniedFeatures = [
-    ...(imageGenerationDenied ? ["image_generation"] : []),
-    ...(nativeDelegationDenied ? ["multi_agent", "multi_agent_v2"] : []),
+    ...collectCodexSafeDenyRequiredDisabledFeatures(
+      params.params.pluginHarnessToolPolicySafeDeniedTools,
+    ),
+    ...(leafSubagent ? ["multi_agent", "multi_agent_v2"] : []),
   ];
   if (restrictedToolSurface && params.nativeCodeModeEnabled !== false) {
     throw new Error("Codex restricted tool surfaces require native code mode to be disabled");
@@ -656,10 +654,15 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
       "Codex native code mode requires shell_tool, but the effective shell setting cannot be overridden. Ask your administrator to allow the shell, or select a tool policy that disables native code mode; no automation authority was captured.",
     );
   }
-  // Legacy managed layers can also pin delegation on outside requirements, as a
+  // Legacy managed layers can also pin denied features on outside requirements, as a
   // boolean, an alias such as collab, or a table such as [features.multi_agent_v2].
-  if (nativeDelegationDenied && isJsonObject(features)) {
-    assertCodexManagedConfigDoesNotPinNativeDelegation(features, effectiveConfig?.origins);
+  if (additionalDeniedFeatures.length > 0 && isJsonObject(features)) {
+    assertCodexManagedConfigDoesNotPinDeniedFeatures(
+      features,
+      effectiveConfig?.origins,
+      effectiveConfig?.layers,
+      additionalDeniedFeatures,
+    );
   }
   const ringZeroConfigFingerprint = ringZeroActive
     ? fingerprintJsonObject({
@@ -714,27 +717,62 @@ export async function withCodexThreadWriteCurrent(
   }
 }
 
-const CODEX_NATIVE_DELEGATION_FEATURE_KEYS: ReadonlyMap<string, string> = new Map([
-  ["multi_agent", "multi_agent"],
-  ["collab", "multi_agent"],
-  ["multi_agent_v2", "multi_agent_v2"],
+const CODEX_LEGACY_FEATURE_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["multi_agent", ["collab"]],
+  ["image_generation", ["imagegenext"]],
 ]);
 
-/** Rejects a non-overridable effective setting that enables native delegation. */
-function assertCodexManagedConfigDoesNotPinNativeDelegation(
+const isCodexFeatureEnabled = (value: unknown) =>
+  value === true || (isJsonObject(value) && value.enabled === true);
+
+/** Whether an active layer that session flags cannot override itself enables one of these features. */
+function codexManagedLayerEnablesFeature(
+  layers: readonly unknown[] | null | undefined,
+  keys: readonly string[],
+): boolean {
+  return (
+    layers?.some((layer) => {
+      if (
+        !isJsonObject(layer) ||
+        layer.disabledReason ||
+        !isJsonObject(layer.name) ||
+        typeof layer.name.type !== "string" ||
+        CODEX_SESSION_OVERRIDABLE_LAYER_TYPES.has(layer.name.type) ||
+        !isJsonObject(layer.config)
+      ) {
+        return false;
+      }
+      const config = layer.config;
+      return keys.some((key) =>
+        isCodexFeatureEnabled(readCodexConfigValue(config, `features.${key}`)),
+      );
+    }) === true
+  );
+}
+
+/** Rejects a non-overridable effective setting that enables a safe-denied native feature. */
+function assertCodexManagedConfigDoesNotPinDeniedFeatures(
   features: JsonObject,
   origins: Record<string, { name: { type: string } } | undefined> | undefined,
+  layers: readonly unknown[] | null | undefined,
+  deniedFeatures: readonly string[],
 ): void {
-  for (const [key, feature] of CODEX_NATIVE_DELEGATION_FEATURE_KEYS) {
-    const value = features[key];
-    const enabled = value === true || (isJsonObject(value) && value.enabled === true);
-    if (!enabled) {
-      continue;
-    }
-    // Codex reports a table's (and a boolean's) origin on its enabled field.
-    const origin = origins?.[`features.${key}.enabled`] ?? origins?.[`features.${key}`];
-    if (!CODEX_SESSION_OVERRIDABLE_LAYER_TYPES.has(origin?.name.type ?? "")) {
-      throw new Error(`Codex tool policy cannot override managed feature ${feature}`);
+  for (const feature of deniedFeatures) {
+    const keys = [feature, ...(CODEX_LEGACY_FEATURE_ALIASES.get(feature) ?? [])];
+    for (const key of keys) {
+      if (!isCodexFeatureEnabled(features[key])) {
+        continue;
+      }
+      // Codex reports a table's (and a boolean's) origin on its enabled field.
+      // Built-in defaults have no origin and remain overridable by session flags, so
+      // an origin-less value is managed only when an active managed layer enables it.
+      const origin = origins?.[`features.${key}.enabled`] ?? origins?.[`features.${key}`];
+      const nonOverridable = origin
+        ? !CODEX_SESSION_OVERRIDABLE_LAYER_TYPES.has(origin.name.type)
+        : codexManagedLayerEnablesFeature(layers, keys);
+      if (nonOverridable) {
+        throw new Error(`Codex tool policy cannot override managed feature ${feature}`);
+      }
     }
   }
 }

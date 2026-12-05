@@ -1,7 +1,6 @@
 import type { webhook } from "@line/bot-sdk";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
-  type buildChannelInboundEventContext,
   buildMentionRegexes,
   isChannelPartialDeliveryError,
   logInboundDrop,
@@ -92,7 +91,6 @@ interface LineHandlerContext {
   cfg: OpenClawConfig;
   account: ResolvedLineAccount;
   runtime: RuntimeEnv;
-  buildContext: typeof buildChannelInboundEventContext;
   mediaMaxBytes: number;
   processMessage: (
     ctx: LineInboundContext,
@@ -569,7 +567,6 @@ export async function handleLineWebhookEvents(
             resolveChannelIngress: decision.resolveBoundAccess,
             inboundHistory: historyReservation.inboundHistory,
             mentions: decision.mentions,
-            buildContext: context.buildContext,
           });
           if (messageContext) {
             await processMessage(messageContext, {
@@ -680,7 +677,6 @@ export async function handleLineWebhookEvents(
           account: context.account,
           commandAuthorized: decision.access.commandAccess.authorized,
           resolveChannelIngress: decision.resolveBoundAccess,
-          buildContext: context.buildContext,
         });
         if (!postbackContext) {
           return;

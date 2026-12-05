@@ -574,6 +574,10 @@ the earlier package-split measurement does not establish its performance.
 
 Only the app phases restore the app build cache. SwiftPM dependency caches remain
 restore-only in `packages`; the existing primary phase owns shared cache writes.
+On trusted pushes and scheduled runs, the test phase can save compiled products after the
+20-minute cutoff for dependency uploads. After recording input timestamps, it
+gives the upload at most two whole minutes and leaves five minutes for job
+startup and cleanup. With less than one full minute available, it skips the upload.
 The aggregate gate requires every selected phase to succeed.
 
 Debug Swift CI builds omit the IDE index and use line-table debug information.
@@ -1211,10 +1215,15 @@ limits.
 
 Hourly main CI builds the scheduled revision and enforces its absolute budgets.
 For differential checks, CI builds the selected checkout and the exact preflight
-base with the same installed Node, Vite, and dependencies. The temporary base's
-CSS sidecars are normalized through the candidate's pinned compressor before comparison. The
-report identifies both revisions and the toolchain. There is no manually updated
-CSS baseline, and the cumulative ceilings still bound a series of small changes.
+base with the same Node and build identity. Each revision uses its own locked
+dependencies, including Vite. The base install is frozen with lifecycle scripts
+disabled; an install failure stops the check. The temporary base's CSS sidecars
+are normalized through the candidate's pinned compressor before comparison.
+There is no manually updated CSS baseline, and the cumulative ceilings still
+bound a series of small changes. If historical source preparation or its UI
+build exits unsuccessfully, CI reports the unavailable comparison and enforces
+the candidate's absolute budgets. Candidate build failures, interrupted
+processes, and process-launch failures remain fatal.
 If a base already exceeds a size ceiling, the head may hold or reduce that
 surface, but growth beyond 64 bytes of gzip build variance fails the check.
 Request counts have no variance allowance. Locale comparisons track each locale

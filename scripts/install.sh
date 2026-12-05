@@ -2992,16 +2992,12 @@ install_openclaw_from_git() {
 
     local git_ref
     git_ref="$(resolve_git_openclaw_ref)"
-    if [[ -z "$(git -C "$repo_dir" status --porcelain 2>/dev/null || true)" ]]; then
+    classify_git_install_checkout "$repo_dir" "$git_ref" || return 1
+    if [[ -z "$GIT_REF_KIND" ]]; then
         ui_info "Using git ref: ${git_ref}"
         checkout_git_openclaw_ref "$repo_dir" "$git_ref"
     else
         ui_info "Repo has local changes; skipping git checkout/update"
-        if git -C "$repo_dir" symbolic-ref --quiet HEAD >/dev/null; then
-            GIT_REF_KIND="moving"
-        else
-            GIT_REF_KIND="immutable"
-        fi
     fi
 
     ensure_node "$repo_dir" || return $?
@@ -3258,22 +3254,28 @@ resolve_openclaw_version() {
     echo "$version"
 }
 
-gateway_service_refresh_mode() {
+gateway_service_refresh_plan() {
     local claw="$1" status_runtime=node
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
     fi
     { bounded_probe_output "openclaw daemon status --json" "$claw" daemon status --json || true; } | "$status_runtime" -e '
 try {
-  const { service } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  const port = gateway?.portSource === "service args" ? " " + gateway.port : "";
   const state = service?.runtime?.state;
   if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
-  else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart");
-  else console.log(state === "inactive" ? "stage" : "unknown");
+  else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart" + port);
+  else console.log(state === "inactive" ? "stage" + port : "unknown");
 } catch {
   console.log("unknown");
 }
 '
+}
+
+gateway_service_should_restart() {
+    local mode
+    read -r mode _ < <(gateway_service_refresh_plan "$1") && [[ "$mode" == restart ]]
 }
 
 refresh_gateway_service_if_loaded() {
@@ -3285,15 +3287,19 @@ refresh_gateway_service_if_loaded() {
         return 0
     fi
 
-    local mode
+    local mode port
     local -a install_args=(gateway install --force)
-    mode="$(gateway_service_refresh_mode "$claw")"
+    read -r mode port < <(gateway_service_refresh_plan "$claw") || mode=unknown
     case "$mode" in
-        stage) install_args+=(--stage-only) ;;
+        stage)
+            can_refresh_stopped_gateway "$claw" || return 0
+            install_args+=(--stage-only)
+            ;;
         restart) ;;
         unknown) ui_warn "Could not check whether the Gateway was running; leaving it unchanged"; return 0 ;;
         *) return 0 ;;
     esac
+    if [[ -n "$port" ]]; then install_args+=(--port "$port"); fi
 
     ui_info "Refreshing loaded gateway service"
     if ! refresh_output="$({ set +x; "$claw" "${install_args[@]}"; } 2>&1 | sed -n -e 's/^Replacing unsupported Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/^Replacing missing Gateway service Node .*; refreshing the install\.$/node-runtime-replaced/p' -e 's/.*SERVICE_DEFINITION_SEALED:.*/ask the privileged deployment owner to manually repair it/p' -e 's/.*SERVICE_DEFINITION_UNKNOWN:.*/inspect service-definition access and manually repair it/p')"; then
@@ -3342,7 +3348,7 @@ verify_installation() {
 
     if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
-    elif [[ "$(gateway_service_refresh_mode "$claw")" == restart ]]; then
+    elif gateway_service_should_restart "$claw"; then
         run_quiet_step "Checking gateway service" "$claw" gateway status --deep || {
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
@@ -3787,8 +3793,8 @@ install_with_bun() {
     if [[ -n "$old_claw" && "$old_claw" != "$OPENCLAW_BIN" ]]; then
         ui_info "Bun bin directory now takes precedence over ${old_claw} in this session."
     fi
-    local mode
-    mode="$(gateway_service_refresh_mode "$OPENCLAW_BIN")"
+    local mode port
+    read -r mode port < <(gateway_service_refresh_plan "$OPENCLAW_BIN") || mode=unknown
     # Service installation persists TMPDIR; never record installer scratch.
     if [[ -n "$caller_tmpdir_set" ]]; then
         TMPDIR="$caller_tmpdir"
@@ -3796,8 +3802,11 @@ install_with_bun() {
         unset TMPDIR
     fi
     local -a pin_args=(gateway install --runtime bun --runtime-path "$BUN_PATH" --force)
+    if [[ -n "$port" ]]; then pin_args+=(--port "$port"); fi
     if [[ "$mode" == stage ]]; then
-        run_quiet_step "Pinning stopped Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}" --stage-only || ui_warn "Could not refresh the stopped Gateway's service files. Check them with: $(openclaw_command_for_user "$OPENCLAW_BIN") gateway status --deep"
+        if can_refresh_stopped_gateway "$OPENCLAW_BIN"; then
+            run_quiet_step "Pinning stopped Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}" --stage-only || ui_warn "Could not refresh the stopped Gateway's service files. Check them with: $(openclaw_command_for_user "$OPENCLAW_BIN") gateway status --deep"
+        fi
     elif [[ "$mode" == restart ]]; then
         run_quiet_step "Pinning existing Gateway to Bun" "$OPENCLAW_BIN" "${pin_args[@]}"
     elif [[ "$mode" == unknown ]]; then
@@ -3987,7 +3996,7 @@ main() {
             ui_info "Updating plugins"
             OPENCLAW_UPDATE_IN_PROGRESS=1 run_with_safe_stdin "$claw" plugins update --all || true
         else
-            run_doctor || return $?
+            OPENCLAW_UPDATE_IN_PROGRESS=1 run_doctor || return $?
             should_open_dashboard=true
             local user_claw
             user_claw="$(openclaw_command_for_user "${OPENCLAW_BIN:-}")"
@@ -4005,7 +4014,7 @@ main() {
         if [[ -z "$claw" ]]; then
             claw="$(resolve_installed_openclaw_bin || true)"
         fi
-        if [[ -n "$claw" && "$(gateway_service_refresh_mode "$claw")" == restart ]]; then
+        if [[ -n "$claw" ]] && gateway_service_should_restart "$claw"; then
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_info "Gateway daemon detected; restarting"

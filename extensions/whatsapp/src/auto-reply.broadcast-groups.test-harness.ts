@@ -49,7 +49,9 @@ export async function monitorWebChannelWithCapture(resolver: unknown): Promise<{
   const spies = createWebInboundDeliverySpies();
   const { listenerFactory, getOnMessage } = createWebListenerFactoryCapture();
 
-  await monitorWebChannel(false, listenerFactory, false, resolver as never);
+  await monitorWebChannel(false, listenerFactory, false, resolver as never, undefined, undefined, {
+    channelRuntime: createPluginRuntimeMock().channel,
+  });
   const onMessage = getOnMessage();
   if (!onMessage) {
     throw new Error("Missing onMessage handler");

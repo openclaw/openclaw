@@ -1,4 +1,3 @@
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { lineConfig } from "./channel-account.test-support.js";
@@ -75,7 +74,6 @@ async function disableBlockStreamingFor(line: LineConfig, startupLine: LineConfi
   } as unknown as Parameters<typeof setLineRuntime>[0]);
 
   const monitor = await monitorLineProvider({
-    buildContext: buildChannelInboundEventContext,
     channelAccessToken: "token",
     channelSecret: "secret", // pragma: allowlist secret
     config: lineConfig(startupLine),

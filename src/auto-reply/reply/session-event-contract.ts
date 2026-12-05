@@ -78,6 +78,8 @@ export type SessionEventReceipt = {
 };
 
 export type SessionEventTarget = {
+  /** A queued manual wake must still meet its creating RPC's grant at the fresh start. */
+  requiredQueuedStartScope?: "operator.write";
   /** Host-captured producer authority, never a structural plugin input. */
   assertCurrent?: () => void;
   /** Captured internal-only completion policy for a retained producer. */
@@ -119,6 +121,8 @@ export type SessionEventOptions = {
   sourceTurnId?: string;
   /** Run that started the producer's work; a provenance fact for this turn, never authority. */
   sourceRunId?: string;
+  /** The exec producer already owns retry and terminal disposition in its owed row. */
+  execResultStored?: true;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
   /** Host-owned original reply anchor paired with an interrupted request's saved route. */
@@ -206,6 +210,7 @@ export type ScheduledSessionAutomation = {
 
 /** Producer callbacks stay bound to the queued occurrence, not a later dispatcher. */
 export type SessionEventExecution = {
+  requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   /** Live completion originated in a scheduled run; never confers its authority. */
   scheduledOrigin?: true;
   /** The producing run's model; replaces only the agent default for this turn. */

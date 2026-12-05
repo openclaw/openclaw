@@ -118,8 +118,8 @@ describe("prepareEmbeddedAttemptSessionBoundary", () => {
       attempt: {
         sessionId: "boundary-move",
         prompt: continuation.content,
-        model: { api: "openai-completions", baseUrl: "http://127.0.0.1:8080/v1" },
       },
+      replayCompletedMoves: true,
       getUserTranscriptContexts: () => undefined,
       ...createBoundaryInputDefaults(),
     });

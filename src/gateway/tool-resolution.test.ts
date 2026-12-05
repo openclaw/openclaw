@@ -9,6 +9,7 @@ import {
   getAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
 import {
   getGatewayToolCallerIdentity,
   wrapToolWithGatewayCallerIdentity,
@@ -62,23 +63,31 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => setRuntimeConfigSnapshot({}));
 
 it.each([
-  ["webchat", false, true],
-  ["whatsapp", false, false],
-  ["webchat", true, false],
-] as const)(
-  "gates ask_user in %s (deny: %s, available: %s)",
-  async (messageProvider, deny, available) => {
-    const result = await resolveTools({
-      cfg: {
-        plugins: { enabled: false },
-        tools: { allow: ["ask_user"], deny: deny ? ["ask_user"] : [] },
-      },
-      messageProvider,
-      senderIsOwner: true,
-    });
-    expect(toolNames(result).includes("ask_user")).toBe(available);
-  },
-);
+  ["webchat", false, "callable"],
+  ["whatsapp", false, "refused"],
+  ["webchat", true, "absent"],
+] as const)("gates ask_user in %s (deny: %s): %s", async (messageProvider, deny, expected) => {
+  const result = await resolveTools({
+    cfg: {
+      plugins: { enabled: false },
+      tools: { allow: ["ask_user"], deny: deny ? ["ask_user"] : [] },
+    },
+    messageProvider,
+    senderIsOwner: true,
+  });
+  const askUser = result.tools.find((tool) => tool.name === "ask_user");
+  if (expected === "absent") {
+    // Config policy still removes it; only per-turn facts keep a session's listing.
+    expect(askUser).toBeUndefined();
+    return;
+  }
+  assert(askUser);
+  expect(isAgentToolExecutionAvailable(askUser)).toBe(expected === "callable");
+  if (expected === "refused") {
+    const refused = await askUser.execute("whatsapp-question", { question: "Which one?" });
+    expect(JSON.stringify(refused.content)).toContain("Ask the question in your reply instead.");
+  }
+});
 
 it("retains a computer execution across MCP catalog rebuilds and releases it with its run", async () => {
   const cfg = { plugins: { enabled: false }, tools: { allow: ["computer"] } };
@@ -363,6 +372,23 @@ it.each([
   },
 );
 
+function installTelegramToolCatalogFixture() {
+  const registry = captureActivePluginRegistrySnapshot();
+  onTestFinished(() => restoreActivePluginRegistrySnapshot(registry));
+  setActivePluginRegistry(
+    createTestRegistry([
+      {
+        pluginId: "telegram",
+        source: "test",
+        plugin: {
+          ...createChannelTestPluginBase({ id: "telegram" }),
+          outbound: createDirectOutboundTestAdapter({ channel: "telegram" }),
+        },
+      },
+    ]),
+  );
+}
+
 it.each([
   {
     label: "explicit policy cap",
@@ -437,20 +463,7 @@ it.each([
     providerCodingProfile,
     expected,
   }) => {
-    const registry = captureActivePluginRegistrySnapshot();
-    onTestFinished(() => restoreActivePluginRegistrySnapshot(registry));
-    setActivePluginRegistry(
-      createTestRegistry([
-        {
-          pluginId: "telegram",
-          source: "test",
-          plugin: {
-            ...createChannelTestPluginBase({ id: "telegram" }),
-            outbound: createDirectOutboundTestAdapter({ channel: "telegram" }),
-          },
-        },
-      ]),
-    );
+    installTelegramToolCatalogFixture();
     const result = await resolve({
       cfg: {
         plugins: { enabled: false },
@@ -473,6 +486,50 @@ it.each([
     expect(toolNames(result).toSorted()).toEqual(expected);
   },
 );
+
+it("preserves the admitted session catalog while honoring isolated cron message requests", async () => {
+  installTelegramToolCatalogFixture();
+  const cfg = {
+    plugins: { enabled: false },
+    tools: { profile: "coding" },
+  } satisfies OpenClawConfig;
+  const admission = prepareSystemAgentRunAdmission(cfg, "message-catalog", "main", "test");
+  onTestFinished(() => admission.close());
+  const admittedRunContext = await admission.admit("embedded");
+  const context = {
+    sessionKey: "agent:main:telegram:group:fixture",
+    workspaceDir: os.tmpdir(),
+    messageProvider: "telegram",
+    senderIsOwner: true,
+  };
+  const cache = new McpLoopbackToolCache();
+  const withMessage = { ...context, toolsAllow: ["message", "read"] };
+  const requested = await cache.resolve({
+    cfg,
+    context: withMessage,
+    admittedRunContext,
+  });
+  const readOnly = await cache.resolve({
+    cfg,
+    context: { ...context, toolsAllow: ["read"] },
+    admittedRunContext,
+  });
+  expect(requested.toolSchema).toEqual(readOnly.toolSchema);
+  expect(toolNames(requested)).not.toContain("message");
+
+  const cronContext = { ...withMessage, sessionKey: "agent:main:cron:fixture:run:fixture-run" };
+  const cron = await cache.resolve({ cfg, context: cronContext, admittedRunContext });
+  const message = cron.tools.find((tool) => tool.name === "message");
+  expect(message).toBeDefined();
+  expect(message && isAgentToolExecutionAvailable(message)).toBe(true);
+
+  const denied = await cache.resolve({
+    cfg: { ...cfg, tools: { ...cfg.tools, deny: ["message"] } },
+    context: cronContext,
+    admittedRunContext,
+  });
+  expect(toolNames(denied)).not.toContain("message");
+});
 
 it("keeps managed shell tools subject to explicit denies", async () => {
   const cfg = {

@@ -162,11 +162,33 @@ public struct OpenClawChatComposerTool: Identifiable, Equatable, Sendable {
     }
 }
 
+public enum OpenClawChatConnectorStatus: Equatable, Sendable {
+    case notConnected, toolsPending, toolsListed, noTools, signInRequired, signInPending
+    case error(String)
+
+    public var label: String {
+        switch self {
+        case .notConnected: String(localized: "Not connected yet")
+        case .toolsPending: String(localized: "Tools pending")
+        case .toolsListed: String(localized: "Tools listed")
+        case .noTools: String(localized: "No tools")
+        case .signInRequired: String(localized: "Sign-in required")
+        case .signInPending: String(localized: "Sign-in pending")
+        case .error: String(localized: "Failing")
+        }
+    }
+}
+
 public struct OpenClawChatComposerConnector: Identifiable, Equatable, Sendable {
     public let name: String
     public let baseEnabled: Bool
     public let tools: [OpenClawChatComposerTool]
-    public let notice: String?
+    public let status: OpenClawChatConnectorStatus?
+
+    public func listLabel(allowed: Bool) -> String {
+        guard allowed else { return String(localized: "Blocked") }
+        return self.status?.label ?? String(localized: "Allowed")
+    }
 
     public var id: String {
         self.name
@@ -184,12 +206,12 @@ public struct OpenClawChatComposerConnector: Identifiable, Equatable, Sendable {
         name: String,
         baseEnabled: Bool,
         tools: [OpenClawChatComposerTool],
-        notice: String? = nil)
+        status: OpenClawChatConnectorStatus? = nil)
     {
         self.name = name
         self.baseEnabled = baseEnabled
         self.tools = tools
-        self.notice = notice
+        self.status = status
     }
 }
 
@@ -259,8 +281,8 @@ struct ChatComposerAddRows: Equatable {
 
     init(_ catalog: OpenClawChatComposerCapabilityCatalog) {
         self.settings = catalog.sessionSettingsAvailable
-        self.skills = self.settings && (!catalog.skillsAvailable || catalog.skills.contains(where: \.isUsable))
-        self.connectors = self.settings && (!catalog.connectorsAvailable || !catalog.connectors.isEmpty)
+        self.skills = self.settings && catalog.skillsAvailable && catalog.skills.contains(where: \.isUsable)
+        self.connectors = self.settings && catalog.connectorsAvailable && !catalog.connectors.isEmpty
     }
 }
 

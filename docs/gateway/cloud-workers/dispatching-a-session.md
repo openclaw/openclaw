@@ -12,6 +12,11 @@ In **New session**, choose a device under **Cloud**. The picker uses **This comp
 
 Administrators can run an authorized session on a configured cloud profile, including a fresh workspace without a repository. An operator with `operator.write` can also dispatch a session they created to a profile listed in their current role’s `workerProfiles`. An omitted or empty list grants no additional cloud dispatch access. Session ownership and current role grants are revalidated before placement lifecycle changes commit. Setup scripts and moves to cloud profiles remain administrator-only.
 
+Shared-secret CLI connections have no named role grant. For explicit profile
+dispatch, pass `--admin` to `openclaw gateway call sessions.dispatch` to request
+`operator.admin`. The Gateway still checks that the connection may hold that scope.
+See [Gateway calls](/cli/gateway/query#gateway-call-%3Cmethod%3E).
+
 Fresh workspaces can be created and dispatched concurrently. Creating another session's workspace does not invalidate a dispatch already in preparation; changes to the selected session's own workspace binding or archive status still prevent stale dispatch.
 
 If the session already has an active turn, `sessions.dispatch` returns a busy error without interrupting the turn or starting worker provisioning. Wait for the turn to finish and retry dispatch.
