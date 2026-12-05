@@ -437,7 +437,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
         if (useSecretEgress && !defaults?.operationalRunInstance) {
           throw new Error("Secret egress proxy requires an admitted agent run instance");
         }
-        const { env, requestedEnv, legacyScratchRequestedEnv, executionContext } =
+        const { env, requestedEnv, reviewEnvKeys, legacyScratchRequestedEnv, executionContext } =
           resolvePreparedExecEnvironment({
             execParams: params,
             host,
@@ -463,6 +463,7 @@ export function createExecTool(defaults?: ExecToolDefaults) {
           onApprovalReview: (review: ExecToolApprovalReview) => (approvalReview = review),
           env,
           requestedEnv,
+          reviewEnvKeys,
           sessionKey: defaults?.sessionKey,
           sessionId: defaults?.sessionId,
           sessionStore: defaults?.sessionStore,

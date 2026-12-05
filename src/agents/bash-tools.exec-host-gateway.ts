@@ -634,7 +634,10 @@ export async function processGatewayAllowlist(
         argv: autoReviewResolvedPath ? autoReviewSingleSegment?.argv : undefined,
         resolvedPath: autoReviewResolvedPath,
         cwd: params.workdir,
-        envKeys: Object.keys(params.requestedEnv ?? {}).toSorted(),
+        envKeys:
+          params.reviewEnvKeys !== undefined
+            ? [...params.reviewEnvKeys].toSorted()
+            : Object.keys(params.requestedEnv ?? {}).toSorted(),
         host: "gateway" as const,
         reason: requiresInlineEvalApproval
           ? "strict-inline-eval"

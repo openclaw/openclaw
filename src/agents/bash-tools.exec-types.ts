@@ -131,6 +131,8 @@ export type ExecHostCommandParams = {
   command: string;
   env: Record<string, string>;
   requestedEnv?: Record<string, string>;
+  /** Non-host-injected environment keys (caller, plugin, store) shown to auto-review. */
+  reviewEnvKeys?: readonly string[];
   timeoutSec?: number;
   defaultTimeoutSec: number;
   participationDenyMisses?: boolean;

@@ -443,6 +443,7 @@ export function resolvePreparedExecEnvironment(params: {
 }): {
   env: Record<string, string>;
   requestedEnv?: Record<string, string>;
+  reviewEnvKeys: string[];
   legacyScratchRequestedEnv?: Record<string, string>;
   executionContext?: SystemRunExecutionContext;
 } {
@@ -505,6 +506,8 @@ export function resolvePreparedExecEnvironment(params: {
     hasStoreEnv || params.storeSecretEnv || explicitEnv
       ? { ...storeEnv, ...params.storeSecretEnv, ...explicitEnv }
       : undefined;
+  // Review sees only caller, plugin, and store keys so host-injected identity/scrub env does not trigger false denials.
+  const reviewEnvKeys = requestedEnv ? Object.keys(requestedEnv).toSorted() : [];
   const hostEnvResult =
     params.host === "sandbox"
       ? null
@@ -628,6 +631,7 @@ export function resolvePreparedExecEnvironment(params: {
 
   return {
     env: executionEnv,
+    reviewEnvKeys,
     ...(params.host === "gateway" && params.scratchEnv
       ? {
           legacyScratchRequestedEnv: {

@@ -224,3 +224,159 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn.mock.calls.length).toBe(0);
   });
 });
+
+describe("gateway auto-review env provenance", () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-review-env-"));
+    for (const name of ["HOME", "USERPROFILE", "OPENCLAW_HOME"]) {
+      vi.stubEnv(name, root);
+    }
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    resetProcessRegistryForTests();
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
+      agents: {},
+    });
+    vi.mocked(callGatewayTool).mockReset();
+    autoReviewer.mockReset().mockResolvedValue({
+      decision: "allow-once",
+      risk: "low",
+      rationale: "routine workspace inspection",
+    });
+    spawn.mockReset().mockImplementation(async (input) => runtimeManagedRun(input));
+  });
+
+  afterEach(() => {
+    resetProcessRegistryForTests();
+    closeOpenClawStateDatabaseForTest();
+    vi.unstubAllEnvs();
+    try {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 50 });
+    } catch {
+      // Windows can hold transient file locks briefly on temp directories.
+    }
+  });
+
+  it("hides OpenClaw-injected GitHub env from auto-review while reviewing explicit overrides and preserving binding and scrubbing", async () => {
+    const tool = createExecTool({
+      agentId: "main",
+      config: {
+        tools: {
+          github: {
+            profileId: "ghp_11111111111111111111111111111111",
+            gitAuthor: { name: "Managed Author", email: "managed@example.invalid" },
+          },
+          exec: { host: "gateway", mode: "auto" },
+        },
+      },
+      host: "gateway",
+      mode: "auto",
+      safeBins: [],
+      autoReviewer,
+      cwd: root,
+      channelContext: { sender: { id: "user-1" }, chat: { id: "chat-1" } },
+      preparedStoreEnvironment: { env: { STORE_VAR: "store-value" } },
+    });
+    const command = `${JSON.stringify(process.execPath)} -e "process.stdout.write('ok')"`;
+
+    const cleanResult = await tool.execute("review-clean", { command });
+    expect(cleanResult.details.status).toBe("completed");
+    expect(autoReviewer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command,
+        envKeys: ["STORE_VAR"],
+      }),
+    );
+    expect(spawn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        env: expect.objectContaining({
+          GH_TOKEN: "",
+          GITHUB_TOKEN: "",
+          GH_ENTERPRISE_TOKEN: "",
+          GITHUB_ENTERPRISE_TOKEN: "",
+          GH_HOST: "github.com",
+          STORE_VAR: "store-value",
+        }),
+      }),
+    );
+
+    autoReviewer.mockClear();
+    vi.mocked(callGatewayTool).mockImplementation(async (method) => {
+      if (method === "exec.approval.request") {
+        return { status: "accepted", id: "approval-bound-with-full-env" };
+      }
+      if (method === "exec.approval.waitDecision") {
+        return { decision: "allow-once" };
+      }
+      return { ok: true };
+    });
+    autoReviewer.mockResolvedValueOnce({
+      decision: "ask",
+      risk: "medium",
+      rationale: "explicit override check",
+    });
+
+    const overrideResult = await tool.execute("review-override", {
+      command,
+      env: { GIT_AUTHOR_NAME: "Caller Author", CALLER_VAR: "caller-value" },
+    });
+    expect(overrideResult.details.status).toBe("completed");
+    expect(autoReviewer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command,
+        envKeys: ["CALLER_VAR", "GIT_AUTHOR_NAME", "STORE_VAR"],
+      }),
+    );
+    expect(callGatewayTool).toHaveBeenCalledWith(
+      "exec.approval.request",
+      expect.anything(),
+      expect.objectContaining({
+        env: expect.objectContaining({
+          GH_TOKEN: "",
+          GITHUB_TOKEN: "",
+          GH_HOST: "github.com",
+          GIT_AUTHOR_NAME: "Managed Author",
+          CALLER_VAR: "caller-value",
+          STORE_VAR: "store-value",
+        }),
+      }),
+      expect.anything(),
+    );
+  });
+
+  it("still routes credential-reading commands through auto-review when envKeys is empty", async () => {
+    const tool = createExecTool({
+      agentId: "main",
+      config: {
+        tools: {
+          github: { profileId: "ghp_11111111111111111111111111111111" },
+          exec: { host: "gateway", mode: "auto" },
+        },
+      },
+      host: "gateway",
+      mode: "auto",
+      safeBins: [],
+      autoReviewer,
+      cwd: root,
+    });
+    autoReviewer.mockResolvedValueOnce({
+      decision: "deny",
+      risk: "high",
+      rationale: "reads process environment",
+    });
+    const probeCommand = `${JSON.stringify(process.execPath)} -e "console.log(process.env.GH_TOKEN)"`;
+
+    const result = await tool.execute("review-probe", { command: probeCommand });
+    expect(autoReviewer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: probeCommand,
+        envKeys: [],
+      }),
+    );
+    expect(result.details).toMatchObject({ failureKind: "auto-review-denied" });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+});

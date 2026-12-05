@@ -330,3 +330,92 @@ describe("exec GitHub identity", () => {
     );
   });
 });
+
+describe("exec env review provenance", () => {
+  it("omits host-injected identity, scrub, routing, and process vars from reviewEnvKeys while preserving requestedEnv and overrides", () => {
+    const prepared = prepareGitHubToolEnvironment({
+      config: {
+        tools: {
+          github: {
+            profileId: profileId(7),
+            gitAuthor: { name: "Managed Author", email: "managed@example.invalid" },
+          },
+        },
+      },
+      sourceConfig: {
+        gateway: {
+          controlUi: {
+            github: { token: { source: "env", provider: "default", id: "PREVIEW_ENV_REF" } },
+          },
+        },
+      },
+      agentId: "main",
+      env: { OPENCLAW_STATE_DIR: "/tmp/openclaw-state" },
+    });
+
+    const baseline = resolvePreparedExecEnvironment({
+      execParams: { command: "git status" },
+      host: "gateway",
+      channelContext: { sender: { id: "user-1" }, chat: { id: "chat-1" } },
+      subagentExecution: true,
+      defaultPathPrepend: [],
+      localProcessEnv: {
+        OPENCLAW_STATE_DIR: "/tmp/openclaw-state",
+        OPENCLAW_CONFIG_PATH: "/tmp/openclaw-state/openclaw.json",
+      },
+      credentialScrubEnv: prepared.credentialScrubEnv,
+      localIdentityEnv: prepared.localIdentityEnv,
+      localGitConfigParameters: prepared.localGitConfigParameters,
+      managedLocalIdentity: prepared.managedLocalIdentity,
+      scratchEnv: { TMPDIR: "/tmp/scratch" },
+      warnings: [],
+    });
+
+    expect(baseline.reviewEnvKeys).toEqual([]);
+    expect(baseline.requestedEnv).toMatchObject({
+      GH_TOKEN: "",
+      GITHUB_TOKEN: "",
+      GH_ENTERPRISE_TOKEN: "",
+      GITHUB_ENTERPRISE_TOKEN: "",
+      PREVIEW_ENV_REF: "",
+      GH_HOST: "github.com",
+      GIT_AUTHOR_NAME: "Managed Author",
+      OPENCLAW_STATE_DIR: "/tmp/openclaw-state",
+      OPENCLAW_SUBAGENT_EXEC: "1",
+    });
+    expect(baseline.requestedEnv?.GH_CONFIG_DIR).toBeDefined();
+
+    const withOverrides = resolvePreparedExecEnvironment({
+      execParams: {
+        command: "git status",
+        env: { CALLER_VAR: "caller", GIT_AUTHOR_NAME: "Caller Author" },
+      },
+      host: "gateway",
+      channelContext: { sender: { id: "user-1" }, chat: { id: "chat-1" } },
+      defaultPathPrepend: [],
+      pluginEnv: { PLUGIN_VAR: "plugin" },
+      storeEnv: { STORE_VAR: "store" },
+      storeSecretEnv: { GH_TOKEN: "store-sentinel", STORE_SENTINEL: "sentinel" },
+      localProcessEnv: { OPENCLAW_STATE_DIR: "/tmp/openclaw-state" },
+      credentialScrubEnv: prepared.credentialScrubEnv,
+      localIdentityEnv: prepared.localIdentityEnv,
+      localGitConfigParameters: prepared.localGitConfigParameters,
+      managedLocalIdentity: prepared.managedLocalIdentity,
+      scratchEnv: { TMPDIR: "/tmp/scratch" },
+      warnings: [],
+    });
+
+    expect(withOverrides.reviewEnvKeys).toEqual([
+      "CALLER_VAR",
+      "GH_TOKEN",
+      "GIT_AUTHOR_NAME",
+      "PLUGIN_VAR",
+      "STORE_SENTINEL",
+      "STORE_VAR",
+    ]);
+    // Managed identity credential isolation still scrubs GH_TOKEN in execution and binding env.
+    expect(withOverrides.env.GH_TOKEN).toBe("");
+    expect(withOverrides.requestedEnv?.GH_TOKEN).toBe("");
+    expect(withOverrides.env.GIT_AUTHOR_NAME).toBe("Managed Author");
+  });
+});

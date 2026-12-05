@@ -1330,4 +1330,68 @@ describe("processGatewayAllowlist", () => {
     });
     expect(commitAuthorizationMock).not.toHaveBeenCalled();
   });
+
+  it("uses reviewEnvKeys for auto-review while keeping full requestedEnv bound for human approvals", async () => {
+    const command = "node --version";
+    await configurePlanBackedCommand({ command });
+    enforcedCommandMock.mockReturnValue({ ok: true, command });
+    reviewerMock.mockResolvedValueOnce({
+      decision: "ask",
+      risk: "low",
+      rationale: "needs operator confirmation",
+    });
+    approvalDecisionMock.mockResolvedValueOnce("deny");
+    const fullRequestedEnv = {
+      GH_TOKEN: "",
+      GITHUB_TOKEN: "",
+      GH_ENTERPRISE_TOKEN: "",
+      GITHUB_ENTERPRISE_TOKEN: "",
+      GH_CONFIG_DIR: "/tmp/managed-gh",
+      GH_HOST: "github.com",
+      CUSTOM_CALLER_VAR: "1",
+    };
+
+    const result = await runGatewayAllowlist({
+      command,
+      ask: "on-miss",
+      autoReview: true,
+      requestedEnv: fullRequestedEnv,
+      reviewEnvKeys: [],
+      nonInteractiveApproval: false,
+      turnSourceChannel: "webchat",
+    });
+
+    expectCall(reviewerMock, {
+      command,
+      envKeys: [],
+    });
+    expect(gatewayMock).toHaveBeenCalledWith(
+      "exec.approval.request",
+      expect.anything(),
+      expect.objectContaining({ env: fullRequestedEnv }),
+      expect.anything(),
+    );
+    expect(result.deniedResult?.details.status).toBe("failed");
+
+    reviewerMock.mockClear();
+    reviewerMock.mockResolvedValueOnce({
+      decision: "allow-once",
+      risk: "low",
+      rationale: "allowed with explicit override review",
+    });
+    const allowedResult = await runGatewayAllowlist({
+      command,
+      ask: "on-miss",
+      autoReview: true,
+      requestedEnv: fullRequestedEnv,
+      reviewEnvKeys: ["CUSTOM_CALLER_VAR"],
+      turnSourceChannel: "webchat",
+    });
+
+    expectCall(reviewerMock, {
+      command,
+      envKeys: ["CUSTOM_CALLER_VAR"],
+    });
+    expect(allowedResult.execCommandOverride).toBe(command);
+  });
 });
