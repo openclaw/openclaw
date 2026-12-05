@@ -325,11 +325,13 @@ export async function writeStoredClaw(
   record: StoredClaw,
   assertCurrent?: () => void,
   roles: readonly PreparedMemberRole[] = [],
+  onCommitted?: () => void,
 ): Promise<void> {
   const store = openStore();
   const entries = new Map(Object.entries(clawStoreRows(record)));
   if (!roles.length) {
     await store.replace(entries, assertCurrent);
+    onCommitted?.();
     return;
   }
   const { setCanonicalUserProfileRolesWithCoreState } =
@@ -337,26 +339,20 @@ export async function writeStoredClaw(
   // A merged profile can hold several member accounts. Settle its actual
   // committed role transition once, even when import prepared both.
   const publications = new Map(roles.map((role) => [role.assignment.profileId, role]));
-  try {
-    await setCanonicalUserProfileRolesWithCoreState(
-      store.prepare(entries),
-      roles.map((role) => role.assignment),
-      {
-        assertCurrent: () => {
-          assertCurrent?.();
-          for (const role of roles) {
-            role.assertCurrent();
-          }
-        },
-        onCommitted: (profileId) => {
-          publications.get(profileId)?.onCommitted(profileId);
-        },
-        onRoleChanged: (change) => {
-          publications.get(change.profileId)?.onRoleChanged(change);
-        },
+  await setCanonicalUserProfileRolesWithCoreState(
+    store.prepare(entries),
+    roles.map((role) => role.assignment),
+    {
+      onCommitted,
+      assertCurrent: () => {
+        assertCurrent?.();
+        for (const role of roles) {
+          role.assertCurrent();
+        }
       },
-    );
-  } finally {
-    await Promise.all([...publications.values()].map((role) => role.settle()));
-  }
+      onRoleCommitted: (change) => {
+        publications.get(change.profileId)?.onRoleCommitted(change);
+      },
+    },
+  );
 }

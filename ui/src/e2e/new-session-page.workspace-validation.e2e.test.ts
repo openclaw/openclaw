@@ -639,7 +639,6 @@ suite.define(() => {
       await replaceGatewayClient(page);
 
       await expect.poll(() => gateway.getSocketCount()).toBe(socketsBefore + 1);
-      await expectRequests(gateway, "environments.list", environmentsBefore + 1);
       await expect
         .poll(async () =>
           (await gateway.getRequests("worktrees.branches"))
@@ -678,6 +677,13 @@ suite.define(() => {
       });
       await expectOpen(projectSelect, false);
       await expectInput(message, "preserve this replacement draft");
+
+      const discovery = (await gateway.getRequests("environments.list"))
+        .slice(environmentsBefore)
+        .map((request) => request.params);
+      expect(discovery).toHaveLength(2);
+      expect(discovery).toContainEqual({ projection: "profiles" });
+      expect(discovery).toContainEqual(expect.objectContaining({ includeProfiles: false }));
     });
   });
 

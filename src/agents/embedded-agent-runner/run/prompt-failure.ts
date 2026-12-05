@@ -1,4 +1,5 @@
 import { CompactionReplayRefreshRequiredError } from "@openclaw/ai/transports";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { formatRoleOrderingError } from "../../../shared/assistant-error-format.js";
@@ -216,6 +217,9 @@ export async function handleEmbeddedPromptFailure(input: {
       provider: preparedRuntime.provider,
       model: preparedRuntime.modelId,
       result: promptFailoverReason === "timeout" ? "timeout" : decision,
+      ...(runInput.runParams.modelRun && failedProfileId
+        ? { authProfileIdHash: redactIdentifier(failedProfileId) }
+        : {}),
       ...(reason ? { reason } : {}),
       stage: "prompt",
       ...(status !== undefined ? { status } : {}),

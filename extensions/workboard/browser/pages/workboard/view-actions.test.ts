@@ -714,7 +714,9 @@ describe("WorkboardView", () => {
     );
     const menu = openCardMenu(expectDefined(childCard, "dependent card"));
     const start = menu.querySelector<HTMLButtonElement>(".workboard-card__start");
-    expect(childCard?.textContent).toContain("1 blocked");
+    expect(childCard?.querySelector(".workboard-card__alert")?.textContent?.trim()).toBe(
+      "Waiting for Finish art pass",
+    );
     expect(start?.disabled).toBe(false);
     expect(start?.getAttribute("aria-label")).toBe("Run default agent");
     requireButton(menu, "View details").click();
@@ -756,7 +758,7 @@ describe("WorkboardView", () => {
       container.querySelector<HTMLElement>('[data-card-id="child"] .workboard-card'),
       "dependent card",
     );
-    expect(childRow.textContent).toContain("1 blocked");
+    expect(childRow.textContent).toContain("Waiting for Parent draft");
     childRow.click();
     renderView();
     const dependencies = expectDefined(

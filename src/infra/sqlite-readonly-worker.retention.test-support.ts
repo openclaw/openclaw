@@ -8,9 +8,9 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../process/spawn-broker/host.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { requireNodeSqlite } from "./node-sqlite.js";
 import { SQLITE_READONLY_CHILD_ARG } from "./runtime-process-entrypoints.js";
 import { cleanupSnapshotOperations } from "./sqlite-readonly-location-cleanup.js";
+import { seedAuthProfileRows } from "./sqlite-readonly-worker.auth-fixture.test-support.js";
 import {
   closeSqliteReadOnlyWorkersForBroker,
   createSqliteReadOnlyWorkerScope,
@@ -24,26 +24,7 @@ assert.ok(transport === "native" || transport === "broker");
 const gc = globalThis.gc;
 assert.ok(gc, "The retention child requires --expose-gc");
 const source = path.join(root, "source.sqlite");
-const store = {
-  version: 1,
-  profiles: { "fixture:default": { type: "api_key", provider: "fixture", key: "synthetic" } },
-};
-const state = { lastGood: { fixture: "fixture:default" } };
-const database = new (requireNodeSqlite().DatabaseSync)(source);
-try {
-  database.exec(`
-    CREATE TABLE auth_profile_store (store_key TEXT PRIMARY KEY, store_json TEXT);
-    CREATE TABLE auth_profile_state (state_key TEXT PRIMARY KEY, state_json TEXT);
-  `);
-  database
-    .prepare("INSERT INTO auth_profile_store VALUES (?, ?)")
-    .run("primary", JSON.stringify(store));
-  database
-    .prepare("INSERT INTO auth_profile_state VALUES (?, ?)")
-    .run("primary", JSON.stringify(state));
-} finally {
-  database.close();
-}
+const { store, state } = seedAuthProfileRows(source);
 const expected = {
   store: { status: "readable", raw: store },
   state: { status: "readable", raw: state },
