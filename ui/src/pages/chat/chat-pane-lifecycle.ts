@@ -73,6 +73,7 @@ import {
   getTranscriptState,
   resetThreadPresentation,
 } from "./components/chat-thread-interactions.ts";
+import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import { retainCreatedIncognitoComposerScope } from "./composer-persistence-state.ts";
 import {
   admitInitialChatTurn,
@@ -82,6 +83,9 @@ import {
 import { subscribeInitialTurnHandoff } from "./initial-turn-handoff.ts";
 import { applyChatCacheSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 import { closeSlot } from "./sidebar-layout.ts";
+
+// Hosts pass one object per explicit attach, so a remounted pane never stages it twice.
+const adoptedWorkContextAttachments = new WeakSet<object>();
 
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
@@ -225,6 +229,23 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       composer: () => getChatComposerState(this.presentationId).composerTextarea,
       updateComplete: this.awaitDomCommit(),
     });
+  }
+
+  /** Each supplied reference joins the composer once; sending or removing it consumes it. */
+  protected adoptWorkContextAttachment(): void {
+    const context = this.workContextAttachment;
+    const state = this.state;
+    if (!context || !state || adoptedWorkContextAttachments.has(context)) {
+      return;
+    }
+    adoptedWorkContextAttachments.add(context);
+    this.stagedAttachmentGatewayOwner ??= this.context.gateway.snapshot.client;
+    this.chatState
+      .attachmentInputProps(state)
+      .onAttachmentsChange([
+        ...state.chatAttachments.filter((attachment) => !attachment.workContext),
+        createChatWorkContextAttachment(context),
+      ]);
   }
 
   protected readonly handleDocumentKeydown = (event: KeyboardEvent) => {
@@ -410,6 +431,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     if (this.draft !== undefined) {
       this.state.handleChatDraftChange(this.draft, []);
     }
+    this.adoptWorkContextAttachment();
     // Admit the initial history read before installing secondary observers.
     // Its replies run after this task, when all subscriptions below are in place.
     this.applyApplicationConfig(this.context.config.current);
@@ -633,6 +655,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     ) {
       this.state.handleChatDraftChange(this.draft, []);
     }
+    this.adoptWorkContextAttachment();
     this.syncSessionReactions();
     this.syncRetainedBoardSession(this.resolveBoardView());
     this.resumeConfirmedRouteWork(changes.routeResolutionPending);

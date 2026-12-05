@@ -39,6 +39,7 @@ export function chatAttachmentDraftSignature(
       attachment.sizeBytes ?? -1,
       attachment.browserAnnotation ?? null,
       attachment.selectionAnnotation ?? null,
+      attachment.workContext ?? null,
     ]),
   ]);
 }

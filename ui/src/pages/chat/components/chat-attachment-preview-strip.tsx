@@ -206,7 +206,16 @@ function AttachmentTile(props: {
                   controls={props.controls}
                 />
               ) : (
-                <CompactAttachmentFile attachment={att()} />
+                <CompactAttachmentFile
+                  attachment={att()}
+                  metadata={
+                    att().workContext ? (
+                      <span class="chat-attachment-file__type">
+                        {t("chat.composer.pageContext")}
+                      </span>
+                    ) : undefined
+                  }
+                />
               )}
               <Show when={reading() && !preparing()}>
                 <span

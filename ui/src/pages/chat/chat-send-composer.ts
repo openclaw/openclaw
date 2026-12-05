@@ -77,7 +77,10 @@ export function clearSubmittedComposerState(
       ? host.chatAttachments.filter((attachment) => !isPastedTextAttachment(attachment))
       : retainAttachments === "annotations"
         ? host.chatAttachments.filter(
-            (attachment) => attachment.browserAnnotation || attachment.selectionAnnotation,
+            (attachment) =>
+              attachment.browserAnnotation ||
+              attachment.selectionAnnotation ||
+              attachment.workContext,
           )
         : [];
   releaseChatAttachmentPayloads(consumed);
@@ -206,7 +209,8 @@ function composerRetainsSubmittedAttachments(
   const retained = retainAll
     ? submittedAttachments?.filter((attachment) => !isPastedTextAttachment(attachment))
     : submittedAttachments?.filter(
-        (attachment) => attachment.browserAnnotation || attachment.selectionAnnotation,
+        (attachment) =>
+          attachment.browserAnnotation || attachment.selectionAnnotation || attachment.workContext,
       );
   return Boolean(
     retained?.length &&
@@ -215,7 +219,8 @@ function composerRetainsSubmittedAttachments(
       (attachment, index) =>
         attachment.id === host.chatAttachments[index]?.id &&
         attachment.browserAnnotation === host.chatAttachments[index]?.browserAnnotation &&
-        attachment.selectionAnnotation === host.chatAttachments[index]?.selectionAnnotation,
+        attachment.selectionAnnotation === host.chatAttachments[index]?.selectionAnnotation &&
+        attachment.workContext === host.chatAttachments[index]?.workContext,
     ),
   );
 }

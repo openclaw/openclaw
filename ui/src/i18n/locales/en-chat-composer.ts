@@ -59,6 +59,7 @@ const catalog = {
       cancelReply: "Cancel reply",
       attachmentPreview: "Attachment preview",
       browserAnnotation: "Browser annotation",
+      pageContext: "Page context",
       browserAnnotationPreview: "Browser annotation preview",
       browserAnnotationRegion: "{count} marked region",
       browserAnnotationRegions: "{count} marked regions",

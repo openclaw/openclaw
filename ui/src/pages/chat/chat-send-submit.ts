@@ -165,9 +165,10 @@ export async function handleSendChat(
         )
       : {};
   const hasAttachments = draft.attachments.length > 0;
-  // Selection comments and pasted text travel as message text, so only real files need uploads.
+  // Selection comments and pasted text travel as message text and references as work
+  // context, so only real files need uploads.
   if (
-    draft.attachments.some((item) => !item.selectionAnnotation) &&
+    draft.attachments.some((item) => !item.selectionAnnotation && !item.workContext) &&
     !uploadsEnabled(host.uploadConfig)
   ) {
     setChatError(host, uploadsDisabledMessage());
@@ -250,7 +251,10 @@ export async function handleSendChat(
   // Slash commands may use ordinary files, but annotations belong to the next model prompt.
   // Selection comments are already message text and never upload as files.
   const deliveredAttachments = draft.attachments.filter(
-    (item) => !item.selectionAnnotation && !(rawParsedCommand && item.browserAnnotation),
+    (item) =>
+      !item.selectionAnnotation &&
+      !item.workContext &&
+      !(rawParsedCommand && item.browserAnnotation),
   );
   const rejectOversizedAttachments = () => {
     const error = attachmentBatchRejection(deliveredAttachments, host.hello?.policy);
@@ -498,10 +502,13 @@ export async function handleSendChat(
   const quotedMessage =
     replyTarget && !replyToId && !intent ? prependReplyQuote(message, replyTarget) : message;
   const acceptsAmbientContext = acceptsChatAmbientContext(userMessage, quotedMessage, intent);
+  const attachedContext = draft.attachments.find((item) => item.workContext)?.workContext;
   const context = acceptsAmbientContext
     ? isInlineEditSubmission
       ? inlineEdit.source.workContext
-      : host.getWorkContext?.()
+      : attachedContext
+        ? { ...host.getWorkContext?.(), ...attachedContext }
+        : host.getWorkContext?.()
     : undefined;
   const workContext = context ? captureChatWorkContext(context) : undefined;
   const appContext = acceptsAmbientContext
