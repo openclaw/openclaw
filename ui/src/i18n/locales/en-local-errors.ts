@@ -25,7 +25,7 @@ const enLocalErrors = {
       "You need Gateway write access to manage browser notifications. Ask an admin for access.",
     readDenied: "Your Gateway access does not allow reading notification preferences.",
     vapidKey:
-      "Couldn’t retrieve the VAPID public key. Check the Gateway connection and try enabling notifications again.",
+      "The Gateway didn’t send the key needed for browser notifications. Check the Gateway connection before trying again.",
     serviceWorkerTimeout: "Service worker not ready (timed out)",
     unavailable:
       "Push notifications aren’t available in this browser. Try opening the Control UI in a browser that supports them.",
