@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -139,7 +140,8 @@ describe("createModelExecAutoReviewer", () => {
       envKeys: ["CUSTOM_TOKEN", "GH_TOKEN"],
       hostAddedEnvKeys: ["GH_TOKEN"],
     });
-    const prompt = String(complete.mock.calls[0]?.[0].context.messages[0]?.content);
+    const prompt = complete.mock.calls[0]?.[0].context.messages[0]?.content;
+    assert(typeof prompt === "string");
     const packet = prompt
       .split("UNTRUSTED_EXEC_REQUEST_JSON_BEGIN\n")[1]
       ?.split("\nUNTRUSTED_EXEC_REQUEST_JSON_END")[0];

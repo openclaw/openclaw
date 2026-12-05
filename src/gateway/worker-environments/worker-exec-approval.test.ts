@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -291,7 +292,8 @@ describe.skipIf(process.platform === "win32")("worker exec approval boundary", (
       .calls[0]?.[0].context.messages[0]?.content;
     expect(prompt).toContain('"command": "worker-marker"');
     expect(prompt).toContain(JSON.stringify(path.resolve(support.testState.root)));
-    const packet = String(prompt)
+    assert(typeof prompt === "string");
+    const packet = prompt
       .split("UNTRUSTED_EXEC_REQUEST_JSON_BEGIN\n")[1]
       ?.split("\nUNTRUSTED_EXEC_REQUEST_JSON_END")[0];
     expect(JSON.parse(packet ?? "null")).toMatchObject({
