@@ -156,7 +156,7 @@ it("keeps pairing actions together while respecting the caller's ceiling", async
   expect(labels()).toEqual(["Cancel", "Creating code"]);
   expect(dialog.querySelectorAll("button:enabled, input:enabled")).toHaveLength(0);
   pending.reject(new Error("Pairing failed. Try again."));
-  await shows("Couldn’t create a pairing code.");
+  await shows("Couldn’t get a pairing code. Select Create pairing code to try again.");
   expect(dialog.querySelector('[role="alert"]')?.nextElementSibling).toBe(actions());
   expect(dialog.lastElementChild).toBe(actions());
   expect(labels()).toEqual(["Cancel", "Create pairing code"]);
