@@ -115,7 +115,7 @@ export async function* walkBackupTar(params: {
       }
       const block = Buffer.alloc(512);
       if (new params.tar.Header(header).encode(block)) {
-        yield new params.tar.Pax(header).encode();
+        yield Buffer.from(new params.tar.Pax(header).encode());
       }
       yield block;
       if (handle) {

@@ -512,14 +512,12 @@ Thread-scoped chat sessions, such as keys ending in `:thread:<id>`, are not vali
 
 Messages and delayed replies are marked as inter-session data in the receiving prompt (`[Inter-session message ... isUser=false]`) and in transcript provenance. The receiving agent should treat them as tool-routed data, not as a direct end-user-authored instruction.
 
-Agent shell commands must not substitute operator CLI message RPCs for this
-path. With the inherited `OPENCLAW_SHELL=exec` marker, the CLI rejects
-`sessions.send`, `sessions.steer`, `chat.send`, `agent`, and `sessions.create`
-requests containing an initial message, task, or attachment. Use the session tool
-when available; a subagent without it should return its result through normal
-completion. A delivery failure does not authorize switching to the operator CLI.
-This check prevents accidental loss of attribution; the environment marker is
-not authentication or isolation from other processes running as the same OS user.
+Top-level agent scripts can use the operator CLI to start a session with a task
+or send a message. Unlike the session tool, this path does not identify the
+originating agent: the receiver can mistake the message for human input.
+Use the session tool when sender attribution matters. Subagent shells cannot
+use the operator CLI for `sessions.send`, `sessions.steer`, or `chat.send`;
+they should return their result through normal completion.
 
 Peers and Control UI requesters receive the settled reply once. The requester response is not fed back into the target, and no target announcement turn is generated. Delivery to the target's own channel does not suppress a distinct requester's reply.
 
@@ -556,6 +554,8 @@ the guidance was already admitted.
 ## Status and orchestration helpers
 
 `session_status` is the lightweight `/status`-equivalent tool for the current or another visible session. It reports usage, time, model/runtime state, and linked background-task context when present. Like `/status`, it can backfill sparse token/cache counters from the latest transcript usage entry, and `model=default` clears a per-session override. Use `sessionKey="current"` for the caller's current session; visible client labels such as `openclaw-tui` are not session keys.
+
+During a turn, the current session's card shows the thinking level and fast mode in use for that turn. This does not change the saved settings. Looking up another session shows that session's settings instead.
 
 Pass `capabilities: true` to add the session's tool inventory: the tools it exposes and, for each tool it does not expose, the reason (for example `Denied by tools.deny` or the active tool profile). The inventory comes from the same Gateway check as `/tools` and the Control UI tools panel. It describes that session only; other sessions, agents, or configuration can expose more. If the inventory cannot be read, status still returns and says the check failed. The agent's system prompt points here before the agent says OpenClaw cannot do something.
 

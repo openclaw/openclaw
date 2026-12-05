@@ -205,7 +205,10 @@ describe("openclaw-tools progress_card gating", () => {
   it("keeps human-question tools on permitted primary sessions", async () => {
     for (const toolName of ["ask_user", "secrets"] as const) {
       const includeTool = (agentSessionKey?: string) =>
-        shouldIncludePrimarySessionToolForOpenClawTools(toolName, { agentSessionKey });
+        shouldIncludePrimarySessionToolForOpenClawTools(toolName, {
+          agentSessionKey,
+          questionInputMode: "native",
+        });
       expect(includeTool()).toBe(false);
       expect(includeTool("agent:main:main")).toBe(true);
       expect(includeTool("agent:main:subagent:worker")).toBe(false);
@@ -288,17 +291,14 @@ describe("openclaw-tools progress_card gating", () => {
     expect(disabledTools).not.toContain("transcripts");
   });
 
-  it("lists task suggestions on every session turn and gates them without a gateway sink", async () => {
+  it("registers task suggestions only for sessions with an actionable gateway sink", () => {
     const withoutSession = createFastToolNames({
       cwd: "/repo",
       taskSuggestionDeliveryMode: "gateway",
     });
-    const withoutSink = createTestOpenClawTools({
+    const withoutSink = createFastToolNames({
       agentSessionKey: "agent:main:main",
       cwd: "/repo",
-      disableMessageTool: true,
-      disablePluginTools: true,
-      wrapBeforeToolCallHook: false,
     });
     const withSink = createFastToolNames({
       agentSessionKey: "agent:main:main",
@@ -308,12 +308,8 @@ describe("openclaw-tools progress_card gating", () => {
 
     expect(withoutSession).not.toContain("suggest_task");
     expect(withoutSession).not.toContain("dismiss_task");
-    // The session's list keeps them; a turn whose client cannot show suggestions refuses the call.
-    const suggest = expectToolNamed(withoutSink, "suggest_task");
-    expectToolNamed(withoutSink, "dismiss_task");
-    const refused = await suggest.execute("no-sink", {});
-    expect(refused.details).toMatchObject({ gated: true });
-    expect(JSON.stringify(refused.content)).toContain("Put the follow-up in your reply instead.");
+    expect(withoutSink).not.toContain("suggest_task");
+    expect(withoutSink).not.toContain("dismiss_task");
     expect(withSink).toEqual(expect.arrayContaining(["suggest_task", "dismiss_task"]));
   });
 
@@ -971,6 +967,43 @@ describe("gateway client capability tool filtering", () => {
       ),
     ).toBe(false);
   });
+
+  it.each([
+    { name: "unset settings", gateway: {}, theme: true, terminal: true },
+    {
+      name: "Control UI off",
+      gateway: { controlUi: { enabled: false } },
+      theme: false,
+      terminal: true,
+    },
+    {
+      name: "terminal off",
+      gateway: { terminal: { enabled: false } },
+      theme: true,
+      terminal: false,
+    },
+    {
+      name: "both off",
+      gateway: { controlUi: { enabled: false }, terminal: { enabled: false } },
+      theme: false,
+      terminal: false,
+    },
+  ] satisfies {
+    name: string;
+    gateway: NonNullable<OpenClawConfig["gateway"]>;
+    theme: boolean;
+    terminal: boolean;
+  }[])(
+    "offers theme and terminal by feature setting with $name",
+    ({ gateway, theme, terminal }) => {
+      const tools = createOpenClawTools({
+        agentSessionKey: "agent:main:main",
+        config: { gateway },
+      });
+      expect(hasTool(tools, "theme")).toBe(theme);
+      expect(hasTool(tools, "terminal")).toBe(terminal);
+    },
+  );
 
   it("does not let tools.allow resurrect a gated tool for a channel run", () => {
     const tools = createOpenClawCodingTools({

@@ -13,7 +13,10 @@ import { isReplyPayloadStatusNotice, type ReplyPayload } from "../../auto-reply/
 import { COLLABORATIVE_STEERING_DISABLED_TEXT } from "../../auto-reply/reply/dispatch-from-config.payloads.js";
 import { DispatchSessionRefreshRequiredError } from "../../auto-reply/reply/dispatch-session-refresh-error.js";
 import { MessageInjectionAuthorityError } from "../../auto-reply/reply/message-injection-authority.js";
-import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
+import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { clearAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
@@ -58,7 +61,7 @@ import type { GatewayRequestContext, RespondFn } from "./types.js";
 function formatReturnedAgentErrors(params: {
   payloads: Pick<ReplyPayload, "text">[];
   runtimeError?: string;
-  runtimeFailed: boolean;
+  fallbackError?: string;
   collaborativeSteeringRefused?: boolean;
 }): string | undefined {
   if (params.collaborativeSteeringRefused) {
@@ -72,7 +75,7 @@ function formatReturnedAgentErrors(params: {
     .filter((text): text is string => Boolean(text));
   const [primary, ...additional] = [...new Set(messages)];
   if (!primary || additional.length === 0) {
-    return primary || (params.runtimeFailed ? "agent run failed" : undefined);
+    return primary || params.fallbackError;
   }
   if (additional.length === 1) {
     return `${primary}\n\nAdditional error: ${additional[0]}`;
@@ -120,7 +123,9 @@ export function resolveChatSendReturnedOutcome(params: {
   const returnedAgentErrorMessage = formatReturnedAgentErrors({
     payloads: returnedAgentErrorPayloads,
     runtimeError: runtimeOutcome?.error,
-    runtimeFailed,
+    fallbackError: runtimeFailed
+      ? (readAgentRunTerminalError(params.dispatchResult) ?? "agent run failed")
+      : undefined,
     collaborativeSteeringRefused: params.collaborativeSteeringRefused,
   });
   return {
@@ -315,7 +320,14 @@ export function createChatSendDispatchErrorLifecycle(params: {
     "agentId" | "cfg" | "clientRunId" | "now" | "rawSessionKey" | "sessionKey" | "storePath"
   > &
     Partial<Pick<PreparedChatSendSession, "entry">>;
-  userTurnRecorder: Pick<UserTurnTranscriptRecorder, "hasPersisted" | "isBlocked">;
+  userTurnRecorder: Pick<
+    UserTurnTranscriptRecorder,
+    | "hasPersisted"
+    | "isBlocked"
+    | "getPendingInputMessage"
+    | "isPendingInputConsumed"
+    | "relinquishPendingInput"
+  >;
 }) {
   const {
     admission,
@@ -454,10 +466,19 @@ export function createChatSendDispatchErrorLifecycle(params: {
     }
 
     context.chatRunState.deleteAbortMarker(clientRunId);
+    // A drain can reject dispatch before the source receives its restart signal. Leave the
+    // acknowledged, unconsumed input to replay instead of appending it as a failed turn.
+    const replayPendingInput =
+      terminationFields.stopReason === "restart" &&
+      userTurnRecorder.getPendingInputMessage?.() !== undefined &&
+      !userTurnRecorder.isPendingInputConsumed?.();
+    if (replayPendingInput) {
+      userTurnRecorder.relinquishPendingInput?.();
+    }
     activeRunAbort.cleanup();
 
     persistDispatchErrorUserTurn =
-      userTurnRecorder.hasPersisted() || userTurnRecorder.isBlocked()
+      replayPendingInput || userTurnRecorder.hasPersisted() || userTurnRecorder.isBlocked()
         ? undefined
         : async () => {
             await persistUserTurnTranscript();

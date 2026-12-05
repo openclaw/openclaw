@@ -129,6 +129,8 @@ export interface ProcessSession {
   output: ProcessOutput;
   /** Every output chunk in order, beyond the in-memory caps; kept only when the agent needs it. */
   outputFile?: PrivateTempFileStream;
+  /** Existing supervisor log, while the durable process record retains it. */
+  logPath?: string;
   readonly aggregated: string;
   readonly tail: string;
   exitCode?: number | null;
@@ -323,6 +325,7 @@ function deleteFinishedSession(id: string): boolean {
 export function deleteSession(id: string) {
   const session = runningSessions.get(id);
   runningSessions.delete(id);
+  session?.durable?.remove();
   if (session && (session.backgrounded || activeExecSessions.get(id)?.promoted)) {
     queueProcessChange(session);
   }
@@ -533,8 +536,8 @@ export function markExited(
   wakeSessionPolls(session);
   if (session.backgrounded) {
     queueProcessChange(session);
-    exitWakeRecorder?.exited(session);
   }
+  exitWakeRecorder?.exited(session);
   if (!session.finalizing) {
     settleExecSessionFinalization(session);
   }

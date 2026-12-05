@@ -67,7 +67,7 @@ public final class OpenClawChatViewModel {
     var modelSelectionPolicy: OpenClawChatModelSelectionPolicy?
     var modelCatalogInvalidated = false
     var hasReceivedModelCatalog = false
-    public internal(set) var modelCatalogMessage: String?
+    var modelCatalogIssue: ChatModelCatalogIssue?
     /// The last effort, speed or model change that could not be saved, for the app's toast.
     public internal(set) var settingsChangeFailure: ChatSettingsChangeFailure?
     var modelCatalogCacheScopeOverride: String?
@@ -1327,7 +1327,7 @@ extension OpenClawChatViewModel {
         self.modelAvailabilityIsSessionScoped = false
         self.invalidateModelChoices()
         self.modelSelectionPolicy = nil
-        self.modelCatalogMessage = nil
+        self.modelCatalogIssue = nil
         self.narration = ChatNarration()
         replaceMessages(retained)
         self.isShowingCachedTranscript = !retained.isEmpty

@@ -1,13 +1,15 @@
 // Runs an `openclaw agent --local` turn in this process and writes its output the way the
 // Gateway route does.
-import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { FailoverError } from "../agents/failover/error.js";
 import { measureAgentStartup } from "../agents/startup-timing.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
 import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
+import { shouldShowDebugDetails } from "../cli/failure-output.js";
 import {
   startOneShotDiagnosticsExporters,
   type OneShotDiagnosticsHandle,
 } from "../plugins/one-shot-diagnostics.js";
+import { readProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { createYieldFollower } from "./agent-gateway-reply.js";
 
@@ -44,6 +46,34 @@ async function runEmbeddedAgentCommand(opts: EmbeddedAgentCommandOpts, runtime: 
   }
   try {
     return await agentCommand(opts, runtime);
+  } catch (error) {
+    if (
+      !(error instanceof FailoverError) ||
+      !error.requested ||
+      error.providerAuthoredUserMessage ||
+      shouldShowDebugDetails()
+    ) {
+      throw error;
+    }
+    const { MODEL_MEMORY_FAILURE_NOTICE } =
+      await import("../agents/failover/assistant-request-failure-copy.js");
+    // An exhausted chain keeps its raw diagnostics for debug. Only its fixed memory notice is public.
+    if (error.userMessage !== MODEL_MEMORY_FAILURE_NOTICE) {
+      throw error;
+    }
+    // A typed sign-in refusal or billing on any leg still owns the remedy.
+    const signIn = readProviderAuthFailure(error);
+    if (signIn) {
+      const { formatProviderAuthFailureForCli } = await import("./models/auth-login-gateway.js");
+      throw new Error(
+        formatProviderAuthFailureForCli(signIn.reason, signIn.message, error.provider),
+        { cause: error },
+      );
+    }
+    const { resolveAgentRunFailureNotice } = await import("../agents/command/lifecycle.js");
+    const copy =
+      resolveAgentRunFailureNotice(error, config).errorNotice ?? MODEL_MEMORY_FAILURE_NOTICE;
+    throw new Error(copy, { cause: error });
   } finally {
     await Promise.all([diagnostics?.stop(), stopLocalAuditWriter?.().catch(() => undefined)]);
   }
@@ -68,22 +98,7 @@ export async function runLocalAgentCliTurn(
 ) {
   const runTurn = async () => await runEmbeddedAgentCommand(opts, runtime);
   if (!opts.json) {
-    const { onAgentEventForRun } = await import("../infra/agent-events.js");
-    const runId = opts.runId?.trim();
-    const stopEvents = runId
-      ? onAgentEventForRun(runId, (event) => {
-          if (
-            event.stream === "run_status" &&
-            event.data.phase === "retrying" &&
-            event.data.reason === "route_unavailable" &&
-            typeof event.data.message === "string"
-          ) {
-            runtime.error(sanitizeTerminalText(event.data.message));
-            stopEvents?.();
-          }
-        })
-      : undefined;
-    const result = await runTurn().finally(stopEvents);
+    const result = await runTurn();
     markAgentRunExitCode(readAgentRunTerminalOutcome(result));
     return result;
   }
