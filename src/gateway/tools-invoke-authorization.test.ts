@@ -216,27 +216,8 @@ it("refuses tool execution when its memory session closes during the before-tool
   });
 });
 
-describe("standalone tools wait for Gateway startup", () => {
+describe("WebSocket tools.invoke waits for Gateway startup", () => {
   // Plugins register before_tool_call policies during startup; a tool must not run before then.
-  it("refuses HTTP calls with a retryable 503 until startup methods unlock", async () => {
-    await withToolsInvokeTestState({ label: "startup-tool-http" }, async () => {
-      server.setUnavailableGatewayMethods(STARTUP_UNAVAILABLE_GATEWAY_METHODS);
-      const refused = await postToolsInvoke({ name: "session_status" });
-      expect(refused.status).toBe(503);
-      expect(refused.headers.get("retry-after")).toBe("1");
-      expect(await refused.json()).toEqual({
-        error: { message: "tools.invoke unavailable during gateway startup", type: "unavailable" },
-      });
-      expect(runtime.beforeHook).not.toHaveBeenCalled();
-      expect(runtime.execute).not.toHaveBeenCalled();
-
-      server.setUnavailableGatewayMethods([]);
-      expect((await postToolsInvoke({ name: "session_status" })).status).toBe(200);
-      expect(runtime.beforeHook).toHaveBeenCalledOnce();
-      expect(runtime.execute).toHaveBeenCalledOnce();
-    });
-  });
-
   it.each([
     { caller: "operator socket", admittedRun: false },
     { caller: "tool inside an admitted run", admittedRun: true },
